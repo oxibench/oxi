@@ -11,6 +11,7 @@ pub const COMMANDS: &[&str] = &[
     "tools",
     "help",
     "mcp",
+    "models",
     "completions",
     "manpages",
 ];
@@ -222,7 +223,8 @@ const USAGE: &str = "oxi <INPUT>... <OUTPUT>                  convert by extensi
        oxi probe <FILE>... [--json]             say what a file is and what is inside
        oxi tools [--family F] [--json]          list tools and their options
        oxi help <TOOL>                          options, examples and limits of one tool
-       oxi mcp                                  start the MCP server";
+       oxi mcp                                  start the MCP server
+       oxi models list|download|verify|path     manage local ML model weights";
 
 /// Families this binary actually compiled in. `audio`, `video` and `ml` are
 /// advertised only with `--features full`.
@@ -358,6 +360,7 @@ and oxi_explain. full returns every user tool. Paths must sit inside --allow-dir
                     .value_name("LIST")
                     .help("Comma-separated families to expose in full mode, such as pdf,image"),
             ),
+        models_command(),
         Command::new("completions")
             .hide(true)
             .about("Generate shell completions")
@@ -379,6 +382,51 @@ and oxi_explain. full returns every user tool. Paths must sit inside --allow-dir
                     .help("Write one page per command into DIR instead of printing oxi.1"),
             ),
     ]
+}
+
+/// `oxi models <list|download|verify|path>`.
+fn models_command() -> Command {
+    let names = || {
+        Arg::new("names")
+            .value_name("NAME")
+            .num_args(0..)
+            .help("Model names, as `oxi models list` shows them")
+    };
+    Command::new("models")
+        .about("List, download and verify local ML model weights")
+        .long_about(
+            "List, download and verify local ML model weights.\n\n\
+Models live in OXI_MODEL_DIR, or the per-user data directory (`oxi models path`). \
+Every ml.* tool and pdf.ocr use it when --model-dir is not given. \
+Downloads use the system curl over HTTPS and are checked against the SHA-256 in MODELS.md.",
+        )
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(Command::new("list").about("Every known model: size, licence and whether it is installed"))
+        .subcommand(
+            Command::new("download")
+                .about("Download models with curl, verify them and move them into place")
+                .arg(names())
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .action(ArgAction::SetTrue)
+                        .help("Download every model in the manifest"),
+                )
+                .arg(
+                    Arg::new("accept-licence")
+                        .long("accept-licence")
+                        .visible_alias("accept-license")
+                        .action(ArgAction::SetTrue)
+                        .help("Accept a non-permissive weight licence (such as CC-BY-SA-4.0) without asking"),
+                ),
+        )
+        .subcommand(
+            Command::new("verify")
+                .about("Re-hash installed models (or the named ones) against the manifest")
+                .arg(names()),
+        )
+        .subcommand(Command::new("path").about("Print the model directory"))
 }
 
 /// The implicit-convert command: positional arguments and `-f`.

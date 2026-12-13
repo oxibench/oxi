@@ -138,6 +138,7 @@ impl Tool for ModelsTool {
                     ctx,
                     opts.model_dir.as_deref(),
                     &FileSpec {
+                        model: entry.name,
                         name: file.name,
                         bytes: file.bytes,
                         sha256: file.sha256,
@@ -417,6 +418,7 @@ fn read_manifest_file(ctx: &Ctx, tool: &str, dir: Option<&Path>, name: &str) -> 
         ctx,
         dir,
         &FileSpec {
+            model: entry.name,
             name: file.name,
             bytes: file.bytes,
             sha256: file.sha256,
@@ -457,7 +459,7 @@ fn ocr_model_paths(dir: Option<&Path>, opts: &OcrOpts) -> Result<Option<(String,
     }
 }
 
-const OCR_BYO_HINT: &str = "place ocrs models at ocr/text-detection.rten and ocr/text-recognition.rten (or .onnx) in model_dir, or pass det_model and rec_model; see MODELS.md";
+const OCR_BYO_HINT: &str = "run `oxi models download ocrs-en --accept-licence` (CC-BY-SA-4.0 weights), or place ocrs models at ocr/text-detection.rten and ocr/text-recognition.rten (or .onnx) in model_dir, or pass det_model and rec_model; see MODELS.md";
 
 /// No ONNX / .rten OCR models: check the PaddleOCR archives as before and
 /// explain that they are not executable.
@@ -468,10 +470,18 @@ fn legacy_ocr(ctx: &Ctx, dir: Option<&Path>) -> OxiError {
             "the pp-ocr-en files are PaddlePaddle inference archives, which this build cannot execute",
         )
         .with_hint(OCR_BYO_HINT),
-        Err(err) if err.code == "E-ML-MODEL-MISSING" && dir.is_some() => {
-            let hint = err.hint.clone().unwrap_or_default();
-            err.with_hint(format!("{hint}; or {OCR_BYO_HINT}"))
-        }
+        Err(err) if err.code == "E-ML-MODEL-MISSING" => match dir {
+            // The legacy archives are not runnable anyway: name what is.
+            Some(dir) => OxiError::usage(
+                "E-ML-MODEL-MISSING",
+                format!(
+                    "ml.ocr found no text-detection and text-recognition models in `{}`",
+                    dir.display()
+                ),
+            )
+            .with_hint(OCR_BYO_HINT),
+            None => err,
+        },
         Err(err) => err,
     }
 }
@@ -759,6 +769,35 @@ mod tests {
         c.limits.max_pixels = 10;
         let err = run_on(&c, "ml.ocr", vec![solid(8, 8)], json!({})).unwrap_err();
         assert_eq!(err.code, "E-LIMIT-PIXELS");
+    }
+
+    #[test]
+    fn ocr_with_an_empty_model_dir_points_at_the_ocrs_download() {
+        let tmp = Tmp::new();
+        let err = run(
+            "ml.ocr",
+            vec![solid(2, 2)],
+            json!({"lang": "eng", "model_dir": tmp.dir()}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        assert!(err.message.contains(&tmp.dir()), "{}", err.message);
+        let hint = err.hint.as_deref().unwrap_or("");
+        assert!(hint.contains("oxi models download ocrs-en"), "{hint}");
+    }
+
+    #[test]
+    fn missing_matting_weights_name_the_download_command() {
+        let tmp = Tmp::new();
+        let err = run(
+            "ml.remove-background",
+            vec![solid(2, 2)],
+            json!({"model_dir": tmp.dir()}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        let hint = err.hint.as_deref().unwrap_or("");
+        assert!(hint.contains("oxi models download u2netp"), "{hint}");
     }
 
     #[test]
@@ -1216,12 +1255,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-PAIR");
-        // model_dir without OCR models: the manifest hint also names the BYO route.
+        // model_dir without OCR models: the hint names the ocrs-en download
+        // and the bring-your-own route, not the unrunnable PaddleOCR archives.
         let err = run("ml.ocr", vec![solid(2, 2)], json!({"model_dir": tmp.dir()})).unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-MISSING");
         let hint = err.hint.clone().unwrap_or_default();
-        assert!(hint.contains("ocr/en_PP-OCRv3_det_infer.tar"), "{hint}");
+        assert!(hint.contains("ocrs-en"), "{hint}");
         assert!(hint.contains("det_model"), "{hint}");
+        assert!(!hint.contains("PP-OCR"), "{hint}");
         let mut c = ctx();
         c.limits.max_input_bytes = 8;
         tmp.put("big.onnx", &[0u8; 64]);

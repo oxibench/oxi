@@ -20,17 +20,23 @@ pub(crate) fn missing_dir(tool: &str, model: &str, file: &str, bytes: u64, url: 
         format!("{tool} needs model `{model}`, and model_dir was not set"),
     )
     .with_hint(format!(
-        "pass model_dir and place `{file}` in it ({bytes} bytes from {url})"
+        "run `oxi models download {model}`, or pass model_dir and place `{file}` in it ({bytes} bytes from {url})"
     ))
 }
 
-pub(crate) fn missing_file(dir: &std::path::Path, name: &str, bytes: u64, url: &str) -> OxiError {
+pub(crate) fn missing_file(
+    dir: &std::path::Path,
+    model: &str,
+    name: &str,
+    bytes: u64,
+    url: &str,
+) -> OxiError {
     OxiError::usage(
         "E-ML-MODEL-MISSING",
         format!("model file `{name}` is not in `{}`", dir.display()),
     )
     .with_hint(format!(
-        "place `{name}` in `{}` ({bytes} bytes from {url})",
+        "run `oxi models download {model}`, or place `{name}` in `{}` ({bytes} bytes from {url})",
         dir.display()
     ))
 }

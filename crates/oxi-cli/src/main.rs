@@ -9,6 +9,7 @@
 //! registry, the engine or the full command tree is built.
 
 mod args;
+mod models;
 mod report;
 mod tools;
 mod units;
@@ -174,6 +175,7 @@ fn dispatch(mode: Mode, raw: &[String], json: bool) -> Result<i32> {
                 Some(("tools", sub)) => cmd_tools(sub),
                 Some(("help", sub)) => cmd_help(sub),
                 Some(("mcp", sub)) => cmd_mcp(sub),
+                Some(("models", sub)) => cmd_models(sub),
                 Some(("completions", sub)) => cmd_completions(sub),
                 Some(("manpages", sub)) => cmd_manpages(sub),
                 _ => Ok(2),
@@ -527,10 +529,11 @@ fn cmd_convert(m: &ArgMatches) -> Result<i32> {
         .get_many::<String>("args")
         .map(|v| v.cloned().collect())
         .unwrap_or_default();
-    let pipeline = match opt_str(m, "filter") {
+    let mut pipeline = match opt_str(m, "filter") {
         Some(f) => Pipeline::from_filter(f)?,
         None => Pipeline::default(),
     };
+    models::add_model_dir_to_pipeline(&reg, &mut pipeline);
     let output_arg = match &s.output {
         Some(o) => Some(o.clone()),
         None if positional.len() >= 2 && !ends_in_inspect(&reg, &pipeline) => positional.pop(),
@@ -573,6 +576,9 @@ fn cmd_tool(m: &ArgMatches, reg: Arc<Registry>) -> Result<i32> {
     })?;
     let mut opts = tools::collect_options(tool, tm);
     expand_at_options(tool, &mut opts, &s.config.limits)?;
+    if let Some((dir, _)) = models::model_dir() {
+        models::add_model_dir(tool, &mut opts, &dir);
+    }
     let pipeline = Pipeline::single(tool.id(), opts);
     let inputs: Vec<String> = tm
         .get_many::<String>("inputs")
@@ -636,6 +642,7 @@ fn cmd_run(m: &ArgMatches) -> Result<i32> {
             ..s.job.clone()
         }
     };
+    models::add_model_dir_to_pipeline(&reg, &mut job.pipeline);
     job.inputs.extend(expand(&raw_inputs)?);
     if let Some(o) = &s.output {
         job.output = Output::parse(o)?;
@@ -809,6 +816,35 @@ fn cmd_help(m: &ArgMatches) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// `oxi models <list|download|verify|path>`.
+fn cmd_models(m: &ArgMatches) -> Result<i32> {
+    let s = settings(m)?;
+    let out = models::Out {
+        json: s.style.json,
+        quiet: s.style.quiet,
+    };
+    let names = |sub: &ArgMatches| -> Vec<String> {
+        sub.get_many::<String>("names")
+            .map(|v| v.cloned().collect())
+            .unwrap_or_default()
+    };
+    let cancel = cancel_token();
+    match m.subcommand() {
+        Some(("list", _)) => models::list(out, &cancel),
+        Some(("path", _)) => models::path(out),
+        Some(("verify", sub)) => models::verify(out, &names(sub), &cancel),
+        Some(("download", sub)) => models::download(
+            out,
+            &names(sub),
+            flag(sub, "all"),
+            flag(sub, "accept-licence"),
+            &cancel,
+        ),
+        _ => Err(OxiError::usage("E-USAGE", "missing models action")
+            .with_hint("run `oxi models --help`")),
+    }
 }
 
 /// `oxi mcp --allow-dir <DIR>...`.

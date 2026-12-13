@@ -721,9 +721,14 @@ fn help_lists_only_compiled_families_and_mcp_hides_convert_flags() {
     let text = stdout(&help);
     assert!(text.contains("Families:"), "{text}");
     assert!(text.contains("pdf"), "{text}");
-    assert!(!text.contains(" audio "), "{text}");
-    assert!(!text.contains(" video "), "{text}");
-    assert!(!text.contains(" ml "), "{text}");
+    let full = cfg!(feature = "full");
+    assert_eq!(text.contains(" audio "), full, "{text}");
+    assert_eq!(text.contains(" video "), full, "{text}");
+    assert_eq!(
+        text.contains(" ml "),
+        cfg!(any(feature = "ml", feature = "full")),
+        "{text}"
+    );
     let mcp = Command::new(OXI)
         .args(["mcp", "--help"])
         .env("NO_COLOR", "1")
@@ -778,4 +783,170 @@ fn archive_create_refuses_symlinks_and_keeps_the_file_mode() {
         text.contains("493") || text.contains("755") || text.contains("0o755"),
         "mode was not preserved: {text}"
     );
+}
+
+// ------------------------------------------------------------ oxi models
+
+/// Run `oxi` with `OXI_MODEL_DIR` set and `PATH` replaced by `path`, so the
+/// only `curl` it can find is the test's fake (or none at all).
+#[cfg(all(unix, any(feature = "ml", feature = "full")))]
+fn oxi_models(d: &Dir, path: &Path, args: &[&str]) -> Output {
+    Command::new(OXI)
+        .args(args)
+        .current_dir(d.path())
+        .env("OXI_MODEL_DIR", d.path().join("models"))
+        .env("PATH", path)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn models_path_follows_oxi_model_dir() {
+    let d = Dir::new();
+    let o = Command::new(OXI)
+        .args(["--json", "models", "path"])
+        .env("OXI_MODEL_DIR", d.path().join("m"))
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines = ndjson(&o);
+    assert_eq!(events(&lines), vec!["models-path"]);
+    assert_eq!(lines[0]["source"], "OXI_MODEL_DIR");
+    assert_eq!(lines[0]["exists"], false);
+    assert!(lines[0]["path"].as_str().unwrap().ends_with("m"));
+}
+
+#[cfg(not(any(feature = "ml", feature = "full")))]
+#[test]
+fn models_without_the_ml_feature_say_how_to_get_it() {
+    let d = Dir::new();
+    let o = d.oxi(&["models", "list"]);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("E-MODELS-UNAVAILABLE"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stderr(&o).contains("--features ml"), "{}", stderr(&o));
+}
+
+#[cfg(all(unix, any(feature = "ml", feature = "full")))]
+mod models_ml {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fake_curl(bin: &Path, body: &str) {
+        std::fs::create_dir_all(bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf '{body}' > \"$out\"\n"
+        );
+        let p = bin.join("curl");
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn list_json_has_every_model_with_its_licence() {
+        let d = Dir::new();
+        let o = oxi_models(&d, &d.path().join("bin"), &["--json", "models", "list"]);
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let lines = ndjson(&o);
+        assert!(lines.iter().all(|l| l["event"] == "model"));
+        let ocrs = lines.iter().find(|l| l["name"] == "ocrs-en").unwrap();
+        assert_eq!(ocrs["licence"], "CC-BY-SA-4.0");
+        assert_eq!(ocrs["licence_allowed"], false);
+        assert_eq!(ocrs["status"], "missing");
+        let u2 = lines.iter().find(|l| l["name"] == "u2netp").unwrap();
+        assert_eq!(u2["licence_allowed"], true);
+    }
+
+    #[test]
+    fn server_sending_wrong_bytes_exits_4_and_leaves_no_file() {
+        let d = Dir::new();
+        let bin = d.path().join("bin");
+        fake_curl(&bin, "this is not u2netp");
+        let o = oxi_models(&d, &bin, &["models", "download", "u2netp"]);
+        assert_eq!(code(&o), 4, "{}", stderr(&o));
+        assert!(stderr(&o).contains("E-ML-MODEL-SIZE"), "{}", stderr(&o));
+        let left: Vec<String> = d
+            .files()
+            .into_iter()
+            .filter(|f| f.starts_with("models"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    #[test]
+    fn missing_curl_exits_3_with_a_hint() {
+        let d = Dir::new();
+        let empty = d.path().join("empty-bin");
+        std::fs::create_dir_all(&empty).unwrap();
+        let o = oxi_models(&d, &empty, &["models", "download", "u2netp"]);
+        assert_eq!(code(&o), 3, "{}", stderr(&o));
+        assert!(stderr(&o).contains("E-MODELS-CURL"), "{}", stderr(&o));
+        assert!(stderr(&o).contains("install curl"), "{}", stderr(&o));
+    }
+
+    #[test]
+    fn restricted_licence_without_a_terminal_needs_the_flag() {
+        let d = Dir::new();
+        let bin = d.path().join("bin");
+        fake_curl(&bin, "x");
+        let o = oxi_models(&d, &bin, &["models", "download", "ocrs-en"]);
+        assert_eq!(code(&o), 2, "{}", stderr(&o));
+        assert!(stderr(&o).contains("E-MODELS-LICENCE"), "{}", stderr(&o));
+        assert!(stderr(&o).contains("--accept-licence"), "{}", stderr(&o));
+        assert!(!d.path().join("models").exists());
+    }
+
+    #[test]
+    fn hostile_model_names_are_usage_errors() {
+        let d = Dir::new();
+        let bin = d.path().join("bin");
+        fake_curl(&bin, "x");
+        for name in ["../u2netp", "/etc/passwd", "u2netp/.."] {
+            let o = oxi_models(&d, &bin, &["models", "download", name]);
+            assert_eq!(code(&o), 2, "{name}: {}", stderr(&o));
+            assert!(stderr(&o).contains("E-MODELS-UNKNOWN"), "{}", stderr(&o));
+        }
+        assert!(!d.path().join("models").exists());
+    }
+
+    #[test]
+    fn verify_reports_a_tampered_file_with_exit_4() {
+        let d = Dir::new();
+        d.write("models/matting/u2netp.onnx", b"tampered");
+        let bin = d.path().join("bin");
+        let o = oxi_models(&d, &bin, &["models", "verify"]);
+        assert_eq!(code(&o), 4, "{}", stdout(&o));
+        assert!(stdout(&o).contains("u2netp"), "{}", stdout(&o));
+        assert!(stdout(&o).contains("invalid"), "{}", stdout(&o));
+    }
+
+    #[test]
+    fn ml_tools_get_the_default_model_dir() {
+        let d = Dir::new();
+        d.write(
+            "one.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#,
+        );
+        let made = d.oxi(&["one.svg", "one.png"]);
+        assert_eq!(code(&made), 0, "{}", stderr(&made));
+        let o = Command::new(OXI)
+            .args(["-X", "ml", "remove-background", "one.png", "-o", "x.png"])
+            .current_dir(d.path())
+            .env("OXI_MODEL_DIR", d.path().join("models"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 2, "{}", stderr(&o));
+        let err = stderr(&o);
+        assert!(err.contains("E-ML-MODEL-MISSING"), "{err}");
+        assert!(
+            err.contains(&d.path().join("models").display().to_string()),
+            "{err}"
+        );
+        assert!(err.contains("oxi models download u2netp"), "{err}");
+    }
 }

@@ -12,6 +12,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// A file to load. Tests build these; the manifest converts into them.
 pub(crate) struct FileSpec<'a> {
+    /// Manifest model the file belongs to, for the missing-file hint.
+    pub model: &'a str,
     pub name: &'a str,
     pub bytes: u64,
     pub sha256: &'a str,
@@ -59,7 +61,7 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
         ))
     })?;
 
-    let missing = || missing_file(dir, file.name, file.bytes, file.url);
+    let missing = || missing_file(dir, file.model, file.name, file.bytes, file.url);
     let (canon_file, len) = resolve_jailed(dir, file.name, &missing)?;
     if len != file.bytes {
         return Err(size_mismatch(file.name, len, file.bytes));
@@ -392,6 +394,7 @@ mod tests {
 
     fn spec<'a>(name: &'a str, bytes: u64, sha: &'a str) -> FileSpec<'a> {
         FileSpec {
+            model: "test",
             name,
             bytes,
             sha256: sha,

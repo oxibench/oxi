@@ -11,6 +11,7 @@ oxi probe <FILE>... [--json]             say what a file is and what is inside
 oxi tools [--family F] [--json]          list tools and their options
 oxi help <TOOL>                          options, examples and limits of one tool
 oxi mcp --allow-dir <DIR>                start the MCP server
+oxi models list|download|verify|path     manage local ML model weights
 ```
 
 `oxi mcp` is built in (the `mcp` feature, on by default) and is the same server as the standalone `oxi-mcp` binary. A build without that feature returns `E-MCP-UNAVAILABLE`. See [MCP server](mcp.md) and [MCP mode](#mcp-server) below.
@@ -64,7 +65,7 @@ oxi logo.svg logo.pdf --explain        # print the route and whether it is lossl
 
 Raster-to-SVG (`oxi logo.png logo.svg` or `oxi image trace`) traces PNG, JPEG, WebP, GIF, BMP, TIFF, QOI, AVIF or HEIC images into scalable SVG paths locally with VTracer 1.0 (`--preset poster|bw|photo`, `--mode color|binary|watershed`, `--hierarchical stacked|cutout`, `--curve spline|polygon|pixel`).
 
-An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml` and pass `--engine ml --model-dir <dir>` to `oxi pdf ocr` or run `oxi ml ocr`.
+An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml`, run `oxi models download ocrs-en --accept-licence` once, then pass `--engine ml` to `oxi pdf ocr` or run `oxi ml ocr`. See [Local models](#local-models).
 
 ## Metadata stripping
 
@@ -101,6 +102,27 @@ The `apple` family (`crates/oxi-apple`) is linked automatically into macOS build
 | `oxi photo.png photo.heic` | `apple.encode.heic` | ImageIO HEIC encode (`--opt quality=85`) |
 
 OCR options: `--level accurate|fast`, `--languages en-US,fr-FR`, `--dpi 72..300` for PDF input, and a page selection. `remove-bg` options: `--threshold 0.0..1.0` and `--background '#ffffff'`. `deskew` options: `--enhance` for contrast cleanup. On other systems these tools return `E-APPLE-PLATFORM`; there, `cargo build -p oxi-cli --features heic,rar` adds the software HEIC decoder and RAR extraction.
+
+## Local models
+
+The `ml` family (`--features ml` or `full`) runs local weights that are not shipped with oxi. `oxi models` fetches them:
+
+```sh
+oxi models list                                 # name, size, licence, status
+oxi models download u2netp                      # one or more names
+oxi models download ocrs-en --accept-licence    # CC-BY-SA-4.0 weights
+oxi models download --all --accept-licence
+oxi models verify                               # re-hash installed files
+oxi models path                                 # print the directory
+```
+
+Models live in `OXI_MODEL_DIR` if it is set, otherwise in the per-user data directory: `~/Library/Application Support/oxibench/models` (macOS), `%LOCALAPPDATA%\oxibench\models` (Windows), `$XDG_DATA_HOME/oxibench/models` or `~/.local/share/oxibench/models` (Linux and others). Every tool with a `model_dir` option (`ml.*`, `pdf.ocr`) gets that directory when `--model-dir` is not given, including steps of `-f` filters and `oxi run` recipes named by full id. A bare verb such as `ocr` gets it only if every tool with that verb takes `model_dir`.
+
+`download` runs the system `curl` (shipped with macOS, Windows 10 and later, and most Linux distributions) without a shell, with `--fail --location --proto =https --proto-redir =https` and `--max-filesize` set to the expected size. It writes to a hidden temporary file next to the target, checks the size and SHA-256 from `MODELS.md` at the repository root, then renames it into place. A wrong download is deleted and exits 4 (`E-ML-MODEL-SIZE` or `E-ML-MODEL-HASH`); a failed transfer exits 3 (`E-MODELS-DOWNLOAD`); a missing curl exits 3 (`E-MODELS-CURL`); Ctrl-C stops curl, deletes the temporary file and exits 130. Files that are already present and valid are not downloaded again.
+
+A model whose weight licence is not permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, MPL-2.0) downloads only with `--accept-licence`, or after a yes at the prompt when stdin is a terminal. Otherwise it exits 2 with `E-MODELS-LICENCE`, naming the licence and the source, before anything is fetched. An unknown name (including anything with a path in it) exits 2 with `E-MODELS-UNKNOWN`.
+
+`verify` exits 0 when every checked model is intact, 4 when a file has the wrong size or hash, 2 when a named model is missing or partial, and 7 when the failures differ. With `--json`, `list`, `download` and `verify` print one `{"event": "model", ...}` line per model (name, version, licence, `licence_allowed`, size, status, files) and `path` prints one `{"event": "models-path", "path", "source", "exists"}` line. A build without the `ml` feature has no models: `oxi models` exits 3 with `E-MODELS-UNAVAILABLE`.
 
 ## MCP server
 

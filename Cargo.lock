@@ -6289,8 +6289,10 @@ dependencies = [
  "oxi",
  "oxi-core",
  "oxi-mcp",
+ "oxi-ml",
  "rpassword",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

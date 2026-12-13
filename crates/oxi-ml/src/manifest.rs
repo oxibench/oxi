@@ -39,7 +39,9 @@ impl Model {
     }
 
     pub(crate) fn spec(self) -> impl Iterator<Item = FileSpec<'static>> {
-        self.files.iter().map(|f| FileSpec {
+        let model = self.name;
+        self.files.iter().map(move |f| FileSpec {
+            model,
             name: f.name,
             bytes: f.bytes,
             sha256: f.sha256,
@@ -82,6 +84,26 @@ const MODELS: &[Model] = &[
                 bytes: 190,
                 sha256: "5662df9d2d03f0e8ca0d3b0649d6acbab904b6a14b3d3521463c71c37c668ce3",
                 url: "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/release/2.10/ppocr/utils/en_dict.txt",
+            },
+        ],
+    },
+    Model {
+        name: "ocrs-en",
+        version: "2026-09-13",
+        summary: "ocrs English text detection and recognition (ONNX), the weights `ml.ocr` runs",
+        licence: "CC-BY-SA-4.0",
+        files: &[
+            ModelFile {
+                name: "ocr/text-detection.onnx",
+                bytes: 2_499_479,
+                sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe",
+                url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
+            },
+            ModelFile {
+                name: "ocr/text-recognition.onnx",
+                bytes: 9_713_177,
+                sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
+                url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx",
             },
         ],
     },
