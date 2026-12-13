@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font-subset 1  "oxi-font-subset " 
+.SH NAME
+oxi\-font\-subset \- Keep only the glyphs for some text, Unicode ranges or a preset; layout features are kept
+.SH SYNOPSIS
+\fBoxi\-font\-subset\fR [\fB\-\-text\fR] [\fB\-u\fR|\fB\-\-unicodes\fR] [\fB\-\-preset\fR] [\fB\-\-ignore\-fstype\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Keep only the glyphs for some text, Unicode ranges or a preset; layout features are kept
+.SH OPTIONS
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Keep the glyphs needed to show this text
+.TP
+\fB\-u\fR, \fB\-\-unicodes\fR \fI<TEXT>\fR
+Unicode ranges to keep, such as `U+0020\-007E;U+00A0\-00FF` [repeatable, or separate with ;] [filter alias: u]
+.TP
+\fB\-\-preset\fR \fI<TEXT>\fR
+Named character set to keep
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+latin
+.IP \(bu 2
+latin\-ext
+.RE
+.TP
+\fB\-\-ignore\-fstype\fR[=\fI<BOOL>\fR]
+Subset even when the font\*(Aqs embedding bits forbid subsetting
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: font.subset  (* \-> *)
+See `oxi help font.subset` for examples.

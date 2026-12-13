@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-merge 1  "oxi-pdf-merge " 
+.SH NAME
+oxi\-pdf\-merge \- Concatenate PDFs in the order given
+.SH SYNOPSIS
+\fBoxi\-pdf\-merge\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Concatenate PDFs in the order given
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.merge  (pdf \-> pdf)
+See `oxi help pdf.merge` for examples.

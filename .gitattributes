@@ -4,9 +4,11 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 
-# Corpus binaries live in Git LFS. License notes stay in ordinary git.
-corpus/** filter=lfs diff=lfs merge=lfs -text
+# Large corpus binaries live in Git LFS. Smoke corpus (under 200 KB), scripts
+# and license notes stay in ordinary git so tests work without git-lfs.
+corpus/full/** filter=lfs diff=lfs merge=lfs -text
 corpus/**/*.md -filter -diff -merge text eol=lf
+corpus/**/*.py -filter -diff -merge text eol=lf
 corpus/**/*.txt -filter -diff -merge text eol=lf
 corpus/**/LICENSES.md -filter -diff -merge text eol=lf
 

@@ -12,10 +12,8 @@ name = "_oxi"
 crate-type = ["cdylib"]
 
 [dependencies]
-# `oxi` is default-features = false in the workspace. Enable only families
-# that compile in this checkout: data, text and crypto. The facade always
-# links detect, io and render.
-oxi = { workspace = true, features = ["data", "text", "crypto"] }
+# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
+oxi = { workspace = true, features = ["default"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-flip 1  "oxi-image-flip " 
+.SH NAME
+oxi\-image\-flip \- Mirror horizontally, vertically or both, every frame
+.SH SYNOPSIS
+\fBoxi\-image\-flip\fR [\fB\-\-direction\fR] [\fB\-\-orient\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Mirror horizontally, vertically or both, every frame
+.SH OPTIONS
+.TP
+\fB\-\-direction\fR \fI<TEXT>\fR
+Mirror direction [default: horizontal]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+horizontal
+.IP \(bu 2
+vertical
+.IP \(bu 2
+both
+.RE
+.TP
+\fB\-\-orient\fR[=\fI<BOOL>\fR]
+Apply the EXIF orientation first [default: true]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.flip  (<raster> \-> <raster>)
+See `oxi help image.flip` for examples.

@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-crypto-decrypt 1  "oxi-crypto-decrypt " 
+.SH NAME
+oxi\-crypto\-decrypt \- Decrypt an age file with \-\-password, or with identity files given as further inputs
+.SH SYNOPSIS
+\fBoxi\-crypto\-decrypt\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Decrypt an age file with \-\-password, or with identity files given as further inputs
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: crypto.decrypt  (* \-> *)
+See `oxi help crypto.decrypt` for examples.

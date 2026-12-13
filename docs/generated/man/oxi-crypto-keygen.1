@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-crypto-keygen 1  "oxi-crypto-keygen " 
+.SH NAME
+oxi\-crypto\-keygen \- Generate an age X25519 identity file (the input is ignored)
+.SH SYNOPSIS
+\fBoxi\-crypto\-keygen\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Generate an age X25519 identity file (the input is ignored)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: crypto.keygen  (* \-> txt)
+See `oxi help crypto.keygen` for examples.

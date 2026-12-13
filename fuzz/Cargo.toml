@@ -1,0 +1,143 @@
+[package]
+name = "oxibench-fuzz"
+description = "libFuzzer targets for Oxibench parsers"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+rust-version = "1.97"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxi-archive = { path = "../crates/oxi-archive" }
+oxi-audio = { path = "../crates/oxi-audio" }
+oxi-core = { path = "../crates/oxi-core" }
+oxi-crypto = { path = "../crates/oxi-crypto" }
+oxi-data = { path = "../crates/oxi-data" }
+oxi-detect = { path = "../crates/oxi-detect" }
+oxi-font = { path = "../crates/oxi-font" }
+oxi-image = { path = "../crates/oxi-image" }
+oxi-office = { path = "../crates/oxi-office" }
+oxi-pdf = { path = "../crates/oxi-pdf" }
+oxi-sheet = { path = "../crates/oxi-sheet" }
+oxi-slides = { path = "../crates/oxi-slides" }
+oxi-text = { path = "../crates/oxi-text" }
+oxi-video = { path = "../crates/oxi-video" }
+serde_json = "1"
+
+# Own workspace so this package is not a member of the repository workspace.
+[workspace]
+members = ["."]
+resolver = "3"
+
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.release]
+opt-level = 3
+debug = false
+incremental = false
+lto = false
+codegen-units = 16
+
+[[bin]]
+name = "detect"
+path = "fuzz_targets/detect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline"
+path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image"
+path = "fuzz_targets/image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "office"
+path = "fuzz_targets/office.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slides"
+path = "fuzz_targets/slides.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sheet"
+path = "fuzz_targets/sheet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data"
+path = "fuzz_targets/data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font"
+path = "fuzz_targets/font.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto"
+path = "fuzz_targets/crypto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio"
+path = "fuzz_targets/audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video"
+path = "fuzz_targets/video.rs"
+test = false
+doc = false
+bench = false

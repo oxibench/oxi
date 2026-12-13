@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-render 1  "oxi-pdf-render " 
+.SH NAME
+oxi\-pdf\-render \- Render pages to images
+.SH SYNOPSIS
+\fBoxi\-pdf\-render\fR [\fB\-\-dpi\fR] [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Render pages to images
+.SH OPTIONS
+.TP
+\fB\-\-dpi\fR \fI<N>\fR
+Resolution in dots per inch [range: 1..=2400] [default: 150]
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to render, such as `1\-3,7` (default all)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.render  (pdf \-> <raster>)
+See `oxi help pdf.render` for examples.

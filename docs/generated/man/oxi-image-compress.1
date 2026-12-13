@@ -1,0 +1,52 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-compress 1  "oxi-image-compress " 
+.SH NAME
+oxi\-image\-compress \- Re\-encode an image file smaller: toward a quality or a target size
+.SH SYNOPSIS
+\fBoxi\-image\-compress\fR [\fB\-\-quality\fR] [\fB\-\-target\-size\fR] [\fB\-\-opt\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Re\-encode an image file smaller: toward a quality or a target size
+.SH OPTIONS
+.TP
+\fB\-\-quality\fR \fI<N>\fR
+Quality for lossy formats, 1 (smallest) to 100 (best) [range: 1..=100] [filter alias: q]
+.TP
+\fB\-\-target\-size\fR \fI<TEXT>\fR
+Target file size such as 200k, 1.5M or 50000 (bytes); lossy formats search for the best quality that fits
+.TP
+\fB\-\-opt\-format\fR \fI<TEXT>\fR
+Output format; default keeps the input format
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+png
+.IP \(bu 2
+jpeg
+.IP \(bu 2
+webp
+.IP \(bu 2
+gif
+.IP \(bu 2
+tiff
+.IP \(bu 2
+bmp
+.IP \(bu 2
+ico
+.IP \(bu 2
+qoi
+.IP \(bu 2
+avif
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.compress  (* \-> *)
+See `oxi help image.compress` for examples.

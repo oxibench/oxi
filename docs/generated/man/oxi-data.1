@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data 1  "oxi-data " 
+.SH NAME
+oxi\-data \- data tools
+.SH SYNOPSIS
+\fBoxi\-data\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+data tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-data\-diff(1)
+Compare two documents structurally; report changes or produce a JSON Patch
+.TP
+oxi\-data\-format(1)
+Pretty\-print a JSON, NDJSON, YAML, TOML or XML file in its own format
+.TP
+oxi\-data\-merge(1)
+Deep\-merge documents left to right: objects merge by key, later scalars win
+.TP
+oxi\-data\-minify(1)
+Remove insignificant whitespace (YAML becomes one\-line flow style)
+.TP
+oxi\-data\-query(1)
+Select values with a JSONPath expression (RFC 9535); returns an array of matches
+.TP
+oxi\-data\-sort\-keys(1)
+Sort object keys alphabetically (by Unicode code point), recursively by default
+.TP
+oxi\-data\-validate(1)
+Validate documents against a JSON Schema (draft 2020\-12 by default), listing every violation
+.TP
+oxi\-data\-help(1)
+Print this message or the help of the given subcommand(s)

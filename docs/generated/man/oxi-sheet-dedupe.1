@@ -1,0 +1,35 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-dedupe 1  "oxi-sheet-dedupe " 
+.SH NAME
+oxi\-sheet\-dedupe \- Remove duplicate rows, comparing all or chosen columns
+.SH SYNOPSIS
+\fBoxi\-sheet\-dedupe\fR [\fB\-\-columns\fR] [\fB\-\-keep\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Remove duplicate rows, comparing all or chosen columns
+.SH OPTIONS
+.TP
+\fB\-\-columns\fR \fI<TEXT>\fR
+Columns that define a duplicate; empty means all columns [repeatable, or separate with ;]
+.TP
+\fB\-\-keep\fR \fI<TEXT>\fR
+Which of the duplicate rows to keep [default: first]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+first
+.IP \(bu 2
+last
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.dedupe  (<table> \-> <table>)
+See `oxi help sheet.dedupe` for examples.

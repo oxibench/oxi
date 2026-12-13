@@ -1,0 +1,35 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font 1  "oxi-font " 
+.SH NAME
+oxi\-font \- font tools
+.SH SYNOPSIS
+\fBoxi\-font\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+font tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-font\-coverage(1)
+List the characters of a text that a font has no glyph for
+.TP
+oxi\-font\-inspect(1)
+Names, metrics, glyph count, axes, Unicode coverage, features and embedding rights of a font
+.TP
+oxi\-font\-rename(1)
+Rename a font\*(Aqs family, subfamily, full and PostScript names in every name record
+.TP
+oxi\-font\-split(1)
+Split a TrueType/OpenType collection (.ttc/.otc) into one font file per face
+.TP
+oxi\-font\-subset(1)
+Keep only the glyphs for some text, Unicode ranges or a preset; layout features are kept
+.TP
+oxi\-font\-validate(1)
+Check a font\*(Aqs table directory, checksums, required tables and offsets
+.TP
+oxi\-font\-help(1)
+Print this message or the help of the given subcommand(s)

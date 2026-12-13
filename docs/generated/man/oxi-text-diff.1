@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-diff 1  "oxi-text-diff " 
+.SH NAME
+oxi\-text\-diff \- Unified diff of two text files
+.SH SYNOPSIS
+\fBoxi\-text\-diff\fR [\fB\-\-context\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Unified diff of two text files
+.SH OPTIONS
+.TP
+\fB\-\-context\fR \fI<N>\fR
+Unchanged lines of context around each change [range: 0..=1000] [default: 3]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.diff  (* \-> txt)
+See `oxi help text.diff` for examples.

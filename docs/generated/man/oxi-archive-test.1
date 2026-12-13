@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive-test 1  "oxi-archive-test " 
+.SH NAME
+oxi\-archive\-test \- Verify the integrity (CRCs, checksums) of every entry; fails on the first bad one
+.SH SYNOPSIS
+\fBoxi\-archive\-test\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Verify the integrity (CRCs, checksums) of every entry; fails on the first bad one
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: archive.test  (* \-> <data>)
+See `oxi help archive.test` for examples.

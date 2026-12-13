@@ -199,10 +199,21 @@ def test_unknown_tool_and_bad_option() -> None:
 def test_no_route_is_unsupported() -> None:
     require("data.decode.json")
     with pytest.raises(oxi.UnsupportedError) as caught:
-        oxi.convert(b'{"a": 1}', format="png", name="a.json")
+        oxi.convert(b'{"a": 1}', format="flac", name="a.json")
     assert caught.value.code == "E-NO-ROUTE"
     assert caught.value.exit_code == 3
     assert isinstance(caught.value, oxi.OxiError)
+
+
+def test_cross_family_conversions() -> None:
+    # Proves the full default family set (image, office, pdf) is linked.
+    assert len(oxi.tools()) >= 100
+    assert len(oxi.tools(all=True)) >= 190
+    png = Path(__file__).resolve().parents[3] / "corpus" / "smoke" / "valid" / "tiny.png"
+    jpg = oxi.convert(png.read_bytes(), format="jpeg", name="tiny.png")
+    assert isinstance(jpg, bytes) and jpg[:2] == b"\xff\xd8"
+    pdf = oxi.convert(b"# Hello\n\nFrom Python.\n", format="pdf", name="doc.md")
+    assert isinstance(pdf, bytes) and pdf[:4] == b"%PDF"
 
 
 def test_corrupt_input() -> None:

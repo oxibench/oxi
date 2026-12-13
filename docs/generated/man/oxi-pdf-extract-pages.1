@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-extract-pages 1  "oxi-pdf-extract-pages " 
+.SH NAME
+oxi\-pdf\-extract\-pages \- Keep only the selected pages, in the order given
+.SH SYNOPSIS
+\fBoxi\-pdf\-extract\-pages\fR [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Keep only the selected pages, in the order given
+.SH OPTIONS
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to keep, in order, such as `1\-3,7` [required]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.extract\-pages  (pdf \-> pdf)
+See `oxi help pdf.extract\-pages` for examples.

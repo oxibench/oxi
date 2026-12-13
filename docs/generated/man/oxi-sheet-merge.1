@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-merge 1  "oxi-sheet-merge " 
+.SH NAME
+oxi\-sheet\-merge \- Combine tables: append rows by column name, or keep inputs as separate sheets
+.SH SYNOPSIS
+\fBoxi\-sheet\-merge\fR [\fB\-\-mode\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Combine tables: append rows by column name, or keep inputs as separate sheets
+.SH OPTIONS
+.TP
+\fB\-\-mode\fR \fI<TEXT>\fR
+append: stack rows, matching columns by name; sheets: keep each input sheet separate [default: append]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+append
+.IP \(bu 2
+sheets
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.merge  (<table> \-> <table>)
+See `oxi help sheet.merge` for examples.

@@ -91,6 +91,18 @@ test('converts a buffer to a buffer', { skip: skip(canYaml, 'JSON/YAML codecs ar
   assert.deepEqual(JSON.parse(back.buffers[0].toString('utf8')), { b: 1, a: 'x' });
 });
 
+test('cross-family conversions work with full default family set', async () => {
+  assert.ok(tools().length >= 190);
+  const png = await readFile(join(import.meta.dirname, '../../../corpus/smoke/valid/tiny.png'));
+  const jpgRes = await convert({ data: png, name: 'tiny.png' }, { format: 'jpeg' });
+  assert.equal(jpgRes.ok, true);
+  assert.equal(jpgRes.buffers[0][0], 0xff);
+  assert.equal(jpgRes.buffers[0][1], 0xd8);
+  const pdfRes = await convert({ data: Buffer.from('# Hello\n\nFrom Node.\n'), name: 'doc.md' }, { format: 'pdf' });
+  assert.equal(pdfRes.ok, true);
+  assert.equal(pdfRes.buffers[0].subarray(0, 4).toString('ascii'), '%PDF');
+});
+
 test('pipeline step options and a verb method', { skip: skip(canFormat && canMinify, 'data.format is not in this build') }, async () => {
   const pretty = await pipeline({ data: jsonBuf, name: 't.json' })
     .step('data.format', { indent: 4 })

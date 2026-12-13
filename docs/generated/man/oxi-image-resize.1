@@ -1,0 +1,68 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-resize 1  "oxi-image-resize " 
+.SH NAME
+oxi\-image\-resize \- Resize to a width, height or scale (contain, cover or stretch), every frame, orientation\-aware
+.SH SYNOPSIS
+\fBoxi\-image\-resize\fR [\fB\-\-width\fR] [\fB\-\-height\fR] [\fB\-\-scale\fR] [\fB\-\-fit\fR] [\fB\-\-opt\-filter\fR] [\fB\-\-no\-upscale\fR] [\fB\-\-orient\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Resize to a width, height or scale (contain, cover or stretch), every frame, orientation\-aware
+.SH OPTIONS
+.TP
+\fB\-\-width\fR \fI<N>\fR
+Target width in pixels [range: 1..=65535]
+.TP
+\fB\-\-height\fR \fI<N>\fR
+Target height in pixels [range: 1..=65535]
+.TP
+\fB\-\-scale\fR \fI<NUM>\fR
+Scale factor instead of a size, such as 0.5 [range: 0.001..=100]
+.TP
+\fB\-\-fit\fR \fI<TEXT>\fR
+contain: fit inside the box; cover: fill the box and crop; stretch: exact size [default: contain]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+contain
+.IP \(bu 2
+cover
+.IP \(bu 2
+stretch
+.RE
+.TP
+\fB\-\-opt\-filter\fR \fI<TEXT>\fR
+Resampling filter [default: lanczos3]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+nearest
+.IP \(bu 2
+bilinear
+.IP \(bu 2
+bicubic
+.IP \(bu 2
+mitchell
+.IP \(bu 2
+lanczos3
+.RE
+.TP
+\fB\-\-no\-upscale\fR[=\fI<BOOL>\fR]
+Never enlarge the image
+.TP
+\fB\-\-orient\fR[=\fI<BOOL>\fR]
+Apply the EXIF orientation before resizing [default: true]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.resize  (<raster> \-> <raster>)
+See `oxi help image.resize` for examples.

@@ -86,7 +86,7 @@ Ctrl-C in the calling thread cancels the run and raises `KeyboardInterrupt`. `En
 
 ## What this build includes
 
-The extension links the **data**, **text** and **crypto** families, plus format detection. JSON, YAML, TOML, XML, plain text and age encryption are available. Office, PDF, image and the other families are not in this build; a missing route raises `UnsupportedError` (`E-NO-ROUTE`).
+The extension links the full default family set (`pdf`, `image`, `office`, `slides`, `sheet`, `archive`, `data`, `font`, `crypto`, `text`), plus format detection and `oxi-render`.
 
 ## NumPy
 

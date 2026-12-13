@@ -1,0 +1,35 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-sort 1  "oxi-sheet-sort " 
+.SH NAME
+oxi\-sheet\-sort \- Sort rows by one or more columns, ascending or descending (stable)
+.SH SYNOPSIS
+\fBoxi\-sheet\-sort\fR [\fB\-\-by\fR] [\fB\-\-nulls\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Sort rows by one or more columns, ascending or descending (stable)
+.SH OPTIONS
+.TP
+\fB\-\-by\fR \fI<TEXT>\fR
+Sort keys in order: `col`, `col:desc` or `\-col` [required] [repeatable, or separate with ;]
+.TP
+\fB\-\-nulls\fR \fI<TEXT>\fR
+Where empty cells go [default: last]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+first
+.IP \(bu 2
+last
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.sort  (<table> \-> <table>)
+See `oxi help sheet.sort` for examples.

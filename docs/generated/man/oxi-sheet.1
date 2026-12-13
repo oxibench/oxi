@@ -1,0 +1,47 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet 1  "oxi-sheet " 
+.SH NAME
+oxi\-sheet \- sheet tools
+.SH SYNOPSIS
+\fBoxi\-sheet\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+sheet tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-sheet\-clean(1)
+Trim whitespace, turn empty strings into nulls, fix encodings and line endings
+.TP
+oxi\-sheet\-dedupe(1)
+Remove duplicate rows, comparing all or chosen columns
+.TP
+oxi\-sheet\-filter(1)
+Keep rows that match a condition (comparisons, and/or/not, contains, is null)
+.TP
+oxi\-sheet\-head(1)
+Keep the first N rows of each sheet
+.TP
+oxi\-sheet\-merge(1)
+Combine tables: append rows by column name, or keep inputs as separate sheets
+.TP
+oxi\-sheet\-schema(1)
+Report column names, types (and inferred types of text columns) and null counts
+.TP
+oxi\-sheet\-select(1)
+Choose, reorder and rename columns
+.TP
+oxi\-sheet\-sort(1)
+Sort rows by one or more columns, ascending or descending (stable)
+.TP
+oxi\-sheet\-split(1)
+Write each sheet to its own file, named after the sheet
+.TP
+oxi\-sheet\-stats(1)
+Report row counts and per\-column min, max, mean and distinct count
+.TP
+oxi\-sheet\-help(1)
+Print this message or the help of the given subcommand(s)

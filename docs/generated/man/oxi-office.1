@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office 1  "oxi-office " 
+.SH NAME
+oxi\-office \- office tools
+.SH SYNOPSIS
+\fBoxi\-office\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+office tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-office\-compare(1)
+Compare two documents paragraph by paragraph and word by word
+.TP
+oxi\-office\-compare\-markup(1)
+Compare two documents and mark the changes: deletions struck in red, insertions underlined in blue
+.TP
+oxi\-office\-extract\-images(1)
+Save every image embedded in a document, one file per image
+.TP
+oxi\-office\-extract\-text(1)
+Extract the text of a document, with footnotes listed at the end
+.TP
+oxi\-office\-find\-replace(1)
+Find and replace text across formatting runs, keeping formatting
+.TP
+oxi\-office\-merge(1)
+Join documents into one; page setup, header and footer come from the first
+.TP
+oxi\-office\-stats(1)
+Count words, characters and paragraphs, and report pages when the file records them
+.TP
+oxi\-office\-template\-fill(1)
+Fill {{placeholders}} and repeat table rows from JSON data
+.TP
+oxi\-office\-help(1)
+Print this message or the help of the given subcommand(s)

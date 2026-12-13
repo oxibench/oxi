@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-edit-exif 1  "oxi-image-edit-exif " 
+.SH NAME
+oxi\-image\-edit\-exif \- Set or remove individual EXIF fields; lossless for PNG, JPEG and WebP
+.SH SYNOPSIS
+\fBoxi\-image\-edit\-exif\fR [\fB\-\-set\fR] [\fB\-\-remove\fR] [\fB\-\-reencode\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Set or remove individual EXIF fields; lossless for PNG, JPEG and WebP
+.SH OPTIONS
+.TP
+\fB\-\-set\fR \fI<TEXT>\fR
+Fields to set, as Tag=Value; separate several with `;` (Artist=Jane;Copyright=CC\-BY) [repeatable, or separate with ;]
+.TP
+\fB\-\-remove\fR \fI<TEXT>\fR
+Tags to remove by name, or `gps` for all location tags, or `all` [repeatable, or separate with ;]
+.TP
+\fB\-\-reencode\fR[=\fI<BOOL>\fR]
+Decode and re\-encode even when PNG, JPEG or WebP could be edited losslessly
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.edit\-exif  (* \-> *)
+See `oxi help image.edit\-exif` for examples.

@@ -683,6 +683,21 @@ impl Engine {
             }
         }
         let count = blobs.len();
+        if count > 1 {
+            // When a many-out IR tool (e.g. `pdf.render`) produces several outputs
+            // whose names were all derived from the same input stem, clear those
+            // colliding names so `write_one` numbers them `{stem}-001.{ext}`, ...
+            let mut seen_names = HashSet::with_capacity(count);
+            let has_duplicate_name = blobs
+                .iter()
+                .filter_map(|b| b.name.as_deref())
+                .any(|n| !seen_names.insert(n));
+            if has_duplicate_name {
+                for b in &mut blobs {
+                    b.name = None;
+                }
+            }
+        }
         for (i, blob) in blobs.into_iter().enumerate() {
             ctx.check_cancelled()?;
             out.outputs.push(self.write_one(
@@ -724,7 +739,13 @@ impl Engine {
             |f| f.extension().to_string(),
         );
         let name = blob.name.clone().unwrap_or_else(|| {
-            if ext.is_empty() {
+            if count > 1 {
+                if ext.is_empty() {
+                    format!("{stem}-{page:03}")
+                } else {
+                    format!("{stem}-{page:03}.{ext}")
+                }
+            } else if ext.is_empty() {
                 stem.to_string()
             } else {
                 format!("{stem}.{ext}")

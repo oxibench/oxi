@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-format 1  "oxi-data-format " 
+.SH NAME
+oxi\-data\-format \- Pretty\-print a JSON, NDJSON, YAML, TOML or XML file in its own format
+.SH SYNOPSIS
+\fBoxi\-data\-format\fR [\fB\-\-indent\fR] [\fB\-\-sort\-keys\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Pretty\-print a JSON, NDJSON, YAML, TOML or XML file in its own format
+.SH OPTIONS
+.TP
+\fB\-\-indent\fR \fI<N>\fR
+Spaces per indentation level (JSON and XML; YAML always uses 2) [range: 1..=16] [default: 2]
+.TP
+\fB\-\-sort\-keys\fR[=\fI<BOOL>\fR]
+Sort object keys
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.format  (* \-> *)
+See `oxi help data.format` for examples.

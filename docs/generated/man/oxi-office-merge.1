@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-merge 1  "oxi-office-merge " 
+.SH NAME
+oxi\-office\-merge \- Join documents into one; page setup, header and footer come from the first
+.SH SYNOPSIS
+\fBoxi\-office\-merge\fR [\fB\-\-separator\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Join documents into one; page setup, header and footer come from the first
+.SH OPTIONS
+.TP
+\fB\-\-separator\fR \fI<TEXT>\fR
+What goes between documents [default: page\-break]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+page\-break
+.IP \(bu 2
+rule
+.IP \(bu 2
+none
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.merge  (<doc> \-> <doc>)
+See `oxi help office.merge` for examples.

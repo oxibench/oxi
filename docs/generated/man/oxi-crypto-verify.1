@@ -1,0 +1,43 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-crypto-verify 1  "oxi-crypto-verify " 
+.SH NAME
+oxi\-crypto\-verify \- Check a file against an expected digest or a sha256sum/BSD checksum file (second input)
+.SH SYNOPSIS
+\fBoxi\-crypto\-verify\fR [\fB\-\-expected\fR] [\fB\-\-algorithm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Check a file against an expected digest or a sha256sum/BSD checksum file (second input)
+.SH OPTIONS
+.TP
+\fB\-\-expected\fR \fI<TEXT>\fR
+Expected digest as hex, optionally prefixed by the algorithm (`sha256:<hex>`)
+.TP
+\fB\-\-algorithm\fR \fI<TEXT>\fR
+Algorithm, when the digest length alone is ambiguous (BLAKE3 and SHA\-256 are both 64 digits)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+blake3
+.IP \(bu 2
+sha256
+.IP \(bu 2
+sha384
+.IP \(bu 2
+sha512
+.IP \(bu 2
+sha1
+.IP \(bu 2
+md5
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: crypto.verify  (* \-> <data>)
+See `oxi help crypto.verify` for examples.

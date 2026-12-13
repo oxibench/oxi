@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-metadata 1  "oxi-pdf-metadata " 
+.SH NAME
+oxi\-pdf\-metadata \- Read document metadata (title, author, dates, XMP)
+.SH SYNOPSIS
+\fBoxi\-pdf\-metadata\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Read document metadata (title, author, dates, XMP)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.metadata  (pdf \-> <data>)
+See `oxi help pdf.metadata` for examples.

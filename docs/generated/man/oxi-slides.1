@@ -1,0 +1,35 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-slides 1  "oxi-slides " 
+.SH NAME
+oxi\-slides \- slides tools
+.SH SYNOPSIS
+\fBoxi\-slides\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+slides tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-slides\-extract\-images(1)
+Extract the original image files used on the slides
+.TP
+oxi\-slides\-extract\-notes(1)
+Extract the speaker notes of every slide as plain text
+.TP
+oxi\-slides\-extract\-text(1)
+Extract the text of every slide as plain text, slide by slide
+.TP
+oxi\-slides\-merge(1)
+Merge PPTX decks into one, keeping each deck\*(Aqs layouts and masters
+.TP
+oxi\-slides\-outline(1)
+Export slide titles and bullet structure as a Markdown outline
+.TP
+oxi\-slides\-stats(1)
+Report slide, word, image, table and notes counts of a deck
+.TP
+oxi\-slides\-help(1)
+Print this message or the help of the given subcommand(s)

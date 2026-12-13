@@ -1,0 +1,69 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-color-convert 1  "oxi-image-color-convert " 
+.SH NAME
+oxi\-image\-color\-convert \- Convert to sRGB (using the ICC profile), grayscale or RGB, change bit depth or alpha
+.SH SYNOPSIS
+\fBoxi\-image\-color\-convert\fR [\fB\-\-space\fR] [\fB\-\-depth\fR] [\fB\-\-alpha\fR] [\fB\-\-background\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Convert to sRGB (using the ICC profile), grayscale or RGB, change bit depth or alpha
+.SH OPTIONS
+.TP
+\fB\-\-space\fR \fI<TEXT>\fR
+Colour model: srgb converts from the ICC profile to sRGB; gray and rgb change channels [default: keep]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+keep
+.IP \(bu 2
+srgb
+.IP \(bu 2
+gray
+.IP \(bu 2
+rgb
+.RE
+.TP
+\fB\-\-depth\fR \fI<TEXT>\fR
+Bits per sample [default: keep]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+keep
+.IP \(bu 2
+8
+.IP \(bu 2
+16
+.RE
+.TP
+\fB\-\-alpha\fR \fI<TEXT>\fR
+Alpha channel: add an opaque one, or remove it by flattening onto `background` [default: keep]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+keep
+.IP \(bu 2
+add
+.IP \(bu 2
+remove
+.RE
+.TP
+\fB\-\-background\fR \fI<TEXT>\fR
+Background for alpha removal [default: white]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.color\-convert  (<raster> \-> <raster>)
+See `oxi help image.color\-convert` for examples.

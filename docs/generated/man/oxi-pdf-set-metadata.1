@@ -1,0 +1,40 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-set-metadata 1  "oxi-pdf-set-metadata " 
+.SH NAME
+oxi\-pdf\-set\-metadata \- Set document metadata (Info dictionary, mirrored into XMP when present)
+.SH SYNOPSIS
+\fBoxi\-pdf\-set\-metadata\fR [\fB\-\-title\fR] [\fB\-\-author\fR] [\fB\-\-subject\fR] [\fB\-\-keywords\fR] [\fB\-\-creator\fR] [\fB\-\-producer\fR] [\fB\-\-clear\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Set document metadata (Info dictionary, mirrored into XMP when present)
+.SH OPTIONS
+.TP
+\fB\-\-title\fR \fI<TEXT>\fR
+Document title
+.TP
+\fB\-\-author\fR \fI<TEXT>\fR
+Author
+.TP
+\fB\-\-subject\fR \fI<TEXT>\fR
+Subject
+.TP
+\fB\-\-keywords\fR \fI<TEXT>\fR
+Keywords
+.TP
+\fB\-\-creator\fR \fI<TEXT>\fR
+Creating application
+.TP
+\fB\-\-producer\fR \fI<TEXT>\fR
+Producing application
+.TP
+\fB\-\-clear\fR[=\fI<BOOL>\fR]
+Remove every existing field first
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.set\-metadata  (pdf \-> pdf)
+See `oxi help pdf.set\-metadata` for examples.

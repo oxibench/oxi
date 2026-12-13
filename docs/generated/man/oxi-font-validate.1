@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font-validate 1  "oxi-font-validate " 
+.SH NAME
+oxi\-font\-validate \- Check a font\*(Aqs table directory, checksums, required tables and offsets
+.SH SYNOPSIS
+\fBoxi\-font\-validate\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Check a font\*(Aqs table directory, checksums, required tables and offsets
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: font.validate  (* \-> <data>)
+See `oxi help font.validate` for examples.

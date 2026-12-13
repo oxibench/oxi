@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-clean 1  "oxi-sheet-clean " 
+.SH NAME
+oxi\-sheet\-clean \- Trim whitespace, turn empty strings into nulls, fix encodings and line endings
+.SH SYNOPSIS
+\fBoxi\-sheet\-clean\fR [\fB\-\-trim\fR] [\fB\-\-empty\-to\-null\fR] [\fB\-\-fix\-encoding\fR] [\fB\-\-line\-endings\fR] [\fB\-\-retype\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Trim whitespace, turn empty strings into nulls, fix encodings and line endings
+.SH OPTIONS
+.TP
+\fB\-\-trim\fR[=\fI<BOOL>\fR]
+Trim leading and trailing whitespace in cells and column names [default: true]
+.TP
+\fB\-\-empty\-to\-null\fR[=\fI<BOOL>\fR]
+Turn empty text cells into empty (null) cells [default: true]
+.TP
+\fB\-\-fix\-encoding\fR[=\fI<BOOL>\fR]
+Repair UTF\-8 text that was mis\-decoded as Latin\-1 (mojibake) and drop NUL and BOM characters [default: true]
+.TP
+\fB\-\-line\-endings\fR[=\fI<BOOL>\fR]
+Turn CR LF and lone CR line endings inside cells into LF [default: true]
+.TP
+\fB\-\-retype\fR[=\fI<BOOL>\fR]
+Re\-infer column types of text columns after cleaning
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.clean  (<table> \-> <table>)
+See `oxi help sheet.clean` for examples.

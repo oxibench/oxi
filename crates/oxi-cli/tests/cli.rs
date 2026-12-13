@@ -213,7 +213,7 @@ fn exit_codes() {
         code(&d.oxi(&["--limit-input", "four", "a.txt", "o.txt"])),
         2
     );
-    assert_eq!(code(&d.oxi(&["mcp"])), 3);
+    assert_eq!(code(&d.oxi(&["mcp"])), 2);
     let o = d.oxi(&["help", "no-such-tool"]);
     assert_eq!(code(&o), 2);
     assert!(stderr(&o).contains("E-TOOL-UNKNOWN"));
@@ -511,4 +511,45 @@ fn ctrl_c_exits_130() {
     drop(stdin);
     assert_eq!(status.code(), Some(130), "status={status:?}");
     assert!(!d.exists("out.txt"));
+}
+
+#[test]
+fn mcp_subcommand_serves_jsonrpc() {
+    use std::io::Write;
+    let d = Dir::new();
+    // Missing --allow-dir fails with exit code 2.
+    let o = d.oxi(&["mcp"]);
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
+
+    // With --allow-dir, initialize + tools/list work over stdio.
+    let mut child = Command::new(OXI)
+        .args(["mcp", "--allow-dir", d.path().to_str().unwrap()])
+        .current_dir(d.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let lines: Vec<Json> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "oxibench");
+    assert!(lines[1]["result"]["tools"].as_array().unwrap().len() >= 50);
 }

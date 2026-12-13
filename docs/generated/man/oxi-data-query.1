@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-query 1  "oxi-data-query " 
+.SH NAME
+oxi\-data\-query \- Select values with a JSONPath expression (RFC 9535); returns an array of matches
+.SH SYNOPSIS
+\fBoxi\-data\-query\fR [\fB\-\-path\fR] [\fB\-\-with\-paths\fR] [\fB\-\-first\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Select values with a JSONPath expression (RFC 9535); returns an array of matches
+.SH OPTIONS
+.TP
+\fB\-\-path\fR \fI<TEXT>\fR
+JSONPath expression (RFC 9535), such as $.store.book[?@.price < 10].title [required]
+.TP
+\fB\-\-with\-paths\fR[=\fI<BOOL>\fR]
+Return {path, value} objects with each match\*(Aqs normalized path
+.TP
+\fB\-\-first\fR[=\fI<BOOL>\fR]
+Return the first match itself instead of an array (null when nothing matches)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.query  (<data> \-> <data>)
+See `oxi help data.query` for examples.

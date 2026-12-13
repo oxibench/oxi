@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-sign-visual 1  "oxi-pdf-sign-visual " 
+.SH NAME
+oxi\-pdf\-sign\-visual \- Stamp a visible signature block (NOT a cryptographic signature; proves nothing about the signer)
+.SH SYNOPSIS
+\fBoxi\-pdf\-sign\-visual\fR [\fB\-\-name\fR] [\fB\-\-reason\fR] [\fB\-\-location\fR] [\fB\-\-date\fR] [\fB\-\-page\fR] [\fB\-\-rect\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Stamp a visible signature block (NOT a cryptographic signature; proves nothing about the signer)
+.SH OPTIONS
+.TP
+\fB\-\-name\fR \fI<TEXT>\fR
+Name of the signer [required]
+.TP
+\fB\-\-reason\fR \fI<TEXT>\fR
+Reason for signing
+.TP
+\fB\-\-location\fR \fI<TEXT>\fR
+Place of signing
+.TP
+\fB\-\-date\fR \fI<TEXT>\fR
+Date text (default: today, from the run\*(Aqs clock)
+.TP
+\fB\-\-page\fR \fI<N>\fR
+Page to stamp (1\-based; default the last page) [range: 1..=1000000]
+.TP
+\fB\-\-rect\fR \fI<TEXT>\fR
+Stamp area as x,y,w,h in points (default bottom right)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.sign\-visual  (pdf \-> pdf)
+See `oxi help pdf.sign\-visual` for examples.

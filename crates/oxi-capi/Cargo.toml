@@ -1,11 +1,32 @@
 [package]
 name = "oxi-capi"
-description = "Oxibench shell: oxi-capi"
+description = "C ABI for the Oxibench engine (liboxi)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "oxi_capi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
 [dependencies]
-oxi.workspace = true
+# `oxi` is default-features = false in the workspace. This shell links the
+# default family set (pdf, image, office, slides, sheet, archive, data, font,
+# crypto, text). The facade always links detect, io and render.
+oxi = { workspace = true, features = ["default"] }
+serde_json.workspace = true
+
+# Workspace lints, with `unsafe_code` allowed: this shell is the C boundary.
+# A package cannot override a workspace forbid, so the set is copied.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"

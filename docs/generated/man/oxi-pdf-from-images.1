@@ -1,0 +1,40 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-from-images 1  "oxi-pdf-from-images " 
+.SH NAME
+oxi\-pdf\-from\-images \- Make a PDF with one image per page (pixels embedded losslessly)
+.SH SYNOPSIS
+\fBoxi\-pdf\-from\-images\fR [\fB\-\-page\-size\fR] [\fB\-\-dpi\fR] [\fB\-\-margin\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Make a PDF with one image per page (pixels embedded losslessly)
+.SH OPTIONS
+.TP
+\fB\-\-page\-size\fR \fI<TEXT>\fR
+Page size: fit (page matches each image), a4 or letter [default: fit]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+fit
+.IP \(bu 2
+a4
+.IP \(bu 2
+letter
+.RE
+.TP
+\fB\-\-dpi\fR \fI<NUM>\fR
+Image resolution when the image does not say (dots per inch) [range: 1..=10000] [default: 72.0]
+.TP
+\fB\-\-margin\fR \fI<NUM>\fR
+Margin around each image in points [range: 0..=1000] [default: 0.0]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.from\-images  (<raster> \-> pdf)
+See `oxi help pdf.from\-images` for examples.

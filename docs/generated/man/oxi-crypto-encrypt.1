@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-crypto-encrypt 1  "oxi-crypto-encrypt " 
+.SH NAME
+oxi\-crypto\-encrypt \- Encrypt any file with age, to a passphrase (scrypt) or to X25519 public keys
+.SH SYNOPSIS
+\fBoxi\-crypto\-encrypt\fR [\fB\-r\fR|\fB\-\-recipients\fR] [\fB\-a\fR|\fB\-\-armor\fR] [\fB\-\-work\-factor\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Encrypt any file with age, to a passphrase (scrypt) or to X25519 public keys
+.SH OPTIONS
+.TP
+\fB\-r\fR, \fB\-\-recipients\fR \fI<TEXT>\fR
+age X25519 public keys (`age1...`); without them the file is encrypted to \-\-password [repeatable, or separate with ;] [filter alias: r]
+.TP
+\fB\-a\fR, \fB\-\-armor\fR[=\fI<BOOL>\fR]
+Write ASCII\-armored (PEM\-style) output instead of binary [filter alias: a]
+.TP
+\fB\-\-work\-factor\fR \fI<N>\fR
+scrypt work factor as log2(N) for passphrase mode; 18 takes about a second [range: 10..=22] [default: 18]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: crypto.encrypt  (* \-> age)
+See `oxi help crypto.encrypt` for examples.

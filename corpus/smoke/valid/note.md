@@ -1,0 +1,3 @@
+# Smoke
+
+A short paragraph.

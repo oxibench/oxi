@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-slides-merge 1  "oxi-slides-merge " 
+.SH NAME
+oxi\-slides\-merge \- Merge PPTX decks into one, keeping each deck\*(Aqs layouts and masters
+.SH SYNOPSIS
+\fBoxi\-slides\-merge\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Merge PPTX decks into one, keeping each deck\*(Aqs layouts and masters
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: slides.merge  (pptx \-> pptx)
+See `oxi help slides.merge` for examples.

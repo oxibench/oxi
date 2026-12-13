@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-protect 1  "oxi-pdf-protect " 
+.SH NAME
+oxi\-pdf\-protect \- Encrypt with AES\-256 (PDF 2.0 security handler, revision 6) and a password
+.SH SYNOPSIS
+\fBoxi\-pdf\-protect\fR [\fB\-\-user\-password\fR] [\fB\-\-owner\-password\fR] [\fB\-\-no\-print\fR] [\fB\-\-no\-copy\fR] [\fB\-\-no\-modify\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Encrypt with AES\-256 (PDF 2.0 security handler, revision 6) and a password
+.SH OPTIONS
+.TP
+\fB\-\-user\-password\fR \fI<TEXT>\fR
+Password needed to open the file (default: the run\*(Aqs \-\-password)
+.TP
+\fB\-\-owner\-password\fR \fI<TEXT>\fR
+Password that lifts the restrictions (default: the user password)
+.TP
+\fB\-\-no\-print\fR[=\fI<BOOL>\fR]
+Forbid printing
+.TP
+\fB\-\-no\-copy\fR[=\fI<BOOL>\fR]
+Forbid copying text and images
+.TP
+\fB\-\-no\-modify\fR[=\fI<BOOL>\fR]
+Forbid editing, annotating and filling forms
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.protect  (pdf \-> pdf)
+See `oxi help pdf.protect` for examples.

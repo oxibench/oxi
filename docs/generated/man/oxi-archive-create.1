@@ -1,0 +1,56 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive-create 1  "oxi-archive-create " 
+.SH NAME
+oxi\-archive\-create \- Pack files into an archive (zip, tar, tar.gz, 7z, ...)
+.SH SYNOPSIS
+\fBoxi\-archive\-create\fR [\fB\-\-opt\-format\fR] [\fB\-\-level\fR] [\fB\-\-encrypt\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Pack files into an archive (zip, tar, tar.gz, 7z, ...)
+.SH OPTIONS
+.TP
+\fB\-\-opt\-format\fR \fI<TEXT>\fR
+Archive format to write [default: zip]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+zip
+.IP \(bu 2
+tar
+.IP \(bu 2
+tgz
+.IP \(bu 2
+tbz2
+.IP \(bu 2
+txz
+.IP \(bu 2
+tzst
+.IP \(bu 2
+7z
+.IP \(bu 2
+gz
+.IP \(bu 2
+bz2
+.IP \(bu 2
+xz
+.IP \(bu 2
+zstd
+.RE
+.TP
+\fB\-\-level\fR \fI<N>\fR
+Compression level, 0 (store) to 9 (smallest); the format\*(Aqs default when unset [range: 0..=9]
+.TP
+\fB\-\-encrypt\fR[=\fI<BOOL>\fR]
+Encrypt with AES\-256 using the run\*(Aqs password (ZIP only)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: archive.create  (* \-> *)
+See `oxi help archive.create` for examples.

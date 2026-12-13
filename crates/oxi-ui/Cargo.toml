@@ -1,11 +1,40 @@
 [package]
 name = "oxi-ui"
-description = "Oxibench shell: oxi-ui"
+description = "Oxibench workbench: one Dioxus app for the web and the desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
+[features]
+default = []
+# Native window (wry / system webview). Mutually exclusive with `web` in one binary.
+desktop = ["dioxus/desktop"]
+# Browser / WASM renderer. Build with `--target wasm32-unknown-unknown`.
+web = ["dioxus/web"]
+
 [dependencies]
-oxi.workspace = true
+serde_json.workspace = true
+dioxus = { version = "0.7.10", optional = true, default-features = false, features = [
+    "macro",
+    "html",
+    "signals",
+    "hooks",
+    "launch",
+] }
+
+# The facade's workspace entry turns default features off. Name the `default`
+# feature so native and WASM builds link the families the workbench drives.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+[[bin]]
+name = "oxi-ui"
+path = "src/main.rs"

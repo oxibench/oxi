@@ -1,0 +1,21 @@
+[application]
+name = "oxibench"
+default_platform = "web"
+
+[web.app]
+title = "Oxibench"
+
+[web.resource]
+script = ["register-sw.js"]
+style = []
+
+[web.watcher]
+watch_path = ["src", "public"]
+reload_html = true
+
+[bundle]
+identifier = "com.oxibench.workbench"
+publisher = "Oxibench"
+category = "Utility"
+short_description = "Probe, convert and batch files"
+long_description = "Oxibench workbench over the local engine. Files are not uploaded."

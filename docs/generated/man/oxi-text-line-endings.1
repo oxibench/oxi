@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-line-endings 1  "oxi-text-line-endings " 
+.SH NAME
+oxi\-text\-line\-endings \- Convert line endings to LF, CRLF or CR, warning when the input mixed them
+.SH SYNOPSIS
+\fBoxi\-text\-line\-endings\fR [\fB\-\-to\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Convert line endings to LF, CRLF or CR, warning when the input mixed them
+.SH OPTIONS
+.TP
+\fB\-\-to\fR \fI<TEXT>\fR
+Line ending to write [default: lf]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+lf
+.IP \(bu 2
+crlf
+.IP \(bu 2
+cr
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.line\-endings  (* \-> *)
+See `oxi help text.line\-endings` for examples.

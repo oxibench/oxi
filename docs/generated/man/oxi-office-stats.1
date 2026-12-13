@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-stats 1  "oxi-office-stats " 
+.SH NAME
+oxi\-office\-stats \- Count words, characters and paragraphs, and report pages when the file records them
+.SH SYNOPSIS
+\fBoxi\-office\-stats\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Count words, characters and paragraphs, and report pages when the file records them
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.stats  (* \-> <data>)
+See `oxi help office.stats` for examples.

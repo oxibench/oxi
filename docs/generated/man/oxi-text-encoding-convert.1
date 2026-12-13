@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-encoding-convert 1  "oxi-text-encoding-convert " 
+.SH NAME
+oxi\-text\-encoding\-convert \- Re\-encode text (default: detected encoding to UTF\-8); unmappable characters fail unless on_error=replace
+.SH SYNOPSIS
+\fBoxi\-text\-encoding\-convert\fR [\fB\-\-from\fR] [\fB\-\-to\fR] [\fB\-\-on\-error\fR] [\fB\-\-bom\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Re\-encode text (default: detected encoding to UTF\-8); unmappable characters fail unless on_error=replace
+.SH OPTIONS
+.TP
+\fB\-\-from\fR \fI<TEXT>\fR
+Source encoding (WHATWG label), or auto to detect it [default: auto]
+.TP
+\fB\-\-to\fR \fI<TEXT>\fR
+Target encoding (WHATWG label) [default: utf\-8]
+.TP
+\fB\-\-on\-error\fR \fI<TEXT>\fR
+Characters the target cannot hold, or malformed input: fail, or replace them (? and U+FFFD) [default: fail]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+fail
+.IP \(bu 2
+replace
+.RE
+.TP
+\fB\-\-bom\fR[=\fI<BOOL>\fR]
+Write a byte\-order mark (UTF\-8 and UTF\-16 only)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.encoding\-convert  (* \-> *)
+See `oxi help text.encoding\-convert` for examples.

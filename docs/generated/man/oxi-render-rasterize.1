@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-render-rasterize 1  "oxi-render-rasterize " 
+.SH NAME
+oxi\-render\-rasterize \- Render pages to images, one per page
+.SH SYNOPSIS
+\fBoxi\-render\-rasterize\fR [\fB\-\-dpi\fR] [\fB\-\-pages\fR] [\fB\-\-transparent\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Render pages to images, one per page
+.SH OPTIONS
+.TP
+\fB\-\-dpi\fR \fI<NUM>\fR
+Resolution in dots per inch (points are 1/72 inch) [range: 1..=2400] [default: 96.0]
+.TP
+\fB\-\-pages\fR \fI<N>\fR
+Pages to render, 1\-based; all pages when empty [repeatable, or separate with ;]
+.TP
+\fB\-\-transparent\fR[=\fI<BOOL>\fR]
+Leave the background transparent instead of white
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: render.rasterize  (<pages> \-> <raster>)
+See `oxi help render.rasterize` for examples.

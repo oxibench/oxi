@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive-list 1  "oxi-archive-list " 
+.SH NAME
+oxi\-archive\-list \- List the entries of an archive with sizes, modes, times and encryption
+.SH SYNOPSIS
+\fBoxi\-archive\-list\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+List the entries of an archive with sizes, modes, times and encryption
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: archive.list  (* \-> <data>)
+See `oxi help archive.list` for examples.

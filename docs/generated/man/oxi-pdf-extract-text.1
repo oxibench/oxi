@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-extract-text 1  "oxi-pdf-extract-text " 
+.SH NAME
+oxi\-pdf\-extract\-text \- Extract text in reading order (columns detected, tables as tab\-separated rows)
+.SH SYNOPSIS
+\fBoxi\-pdf\-extract\-text\fR [\fB\-\-pages\fR] [\fB\-\-page\-separator\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Extract text in reading order (columns detected, tables as tab\-separated rows)
+.SH OPTIONS
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to read, such as `1\-3,7` (default all)
+.TP
+\fB\-\-page\-separator\fR \fI<TEXT>\fR
+Text between pages [default: ]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.extract\-text  (pdf \-> txt)
+See `oxi help pdf.extract\-text` for examples.

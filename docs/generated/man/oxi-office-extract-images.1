@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-extract-images 1  "oxi-office-extract-images " 
+.SH NAME
+oxi\-office\-extract\-images \- Save every image embedded in a document, one file per image
+.SH SYNOPSIS
+\fBoxi\-office\-extract\-images\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Save every image embedded in a document, one file per image
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.extract\-images  (<doc> \-> *)
+See `oxi help office.extract\-images` for examples.

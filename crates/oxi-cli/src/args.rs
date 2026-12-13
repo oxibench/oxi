@@ -287,7 +287,16 @@ pub fn static_subcommands() -> Vec<Command> {
         Command::new("help")
             .about("Show options, examples and limits of a tool")
             .arg(Arg::new("topic").num_args(0..).value_name("TOOL")),
-        Command::new("mcp").about("Start the MCP server (built separately)"),
+        Command::new("mcp")
+            .about("Start the MCP server over stdio")
+            .arg(
+                Arg::new("allow-dir")
+                    .long("allow-dir")
+                    .value_name("DIR")
+                    .value_hint(ValueHint::DirPath)
+                    .action(ArgAction::Append)
+                    .help("Allow reading and writing files inside DIR (repeatable)"),
+            ),
         Command::new("completions")
             .hide(true)
             .about("Generate shell completions")

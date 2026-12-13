@@ -1,0 +1,14 @@
+[book]
+title = "Oxibench"
+description = "One memory-safe Rust engine that reads, transforms and writes common file formats."
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/oxibench/oxi"
+edit-url-template = "https://github.com/oxibench/oxi/edit/main/docs/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"

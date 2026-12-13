@@ -1,0 +1,55 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-annotate 1  "oxi-pdf-annotate " 
+.SH NAME
+oxi\-pdf\-annotate \- Add an annotation (note, free text, highlight, underline, strike\-out or box)
+.SH SYNOPSIS
+\fBoxi\-pdf\-annotate\fR [\fB\-\-kind\fR] [\fB\-\-page\fR] [\fB\-\-rect\fR] [\fB\-\-text\fR] [\fB\-\-color\fR] [\fB\-\-author\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Add an annotation (note, free text, highlight, underline, strike\-out or box)
+.SH OPTIONS
+.TP
+\fB\-\-kind\fR \fI<TEXT>\fR
+Kind of annotation [default: note]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+note
+.IP \(bu 2
+freetext
+.IP \(bu 2
+highlight
+.IP \(bu 2
+underline
+.IP \(bu 2
+strikeout
+.IP \(bu 2
+square
+.RE
+.TP
+\fB\-\-page\fR \fI<N>\fR
+Page to annotate (1\-based) [range: 1..=1000000] [default: 1]
+.TP
+\fB\-\-rect\fR \fI<TEXT>\fR
+Area as x,y,w,h in points from the bottom\-left [required]
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Text of the annotation
+.TP
+\fB\-\-color\fR \fI<TEXT>\fR
+Colour: #rrggbb, r,g,b or a name [default: yellow]
+.TP
+\fB\-\-author\fR \fI<TEXT>\fR
+Author shown by viewers
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.annotate  (pdf \-> pdf)
+See `oxi help pdf.annotate` for examples.

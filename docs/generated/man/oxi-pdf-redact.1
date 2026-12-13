@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-redact 1  "oxi-pdf-redact " 
+.SH NAME
+oxi\-pdf\-redact \- Redact: remove text and images inside areas or matching text from the content, then draw boxes
+.SH SYNOPSIS
+\fBoxi\-pdf\-redact\fR [\fB\-\-text\fR] [\fB\-\-ignore\-case\fR] [\fB\-\-rect\fR] [\fB\-\-pages\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Redact: remove text and images inside areas or matching text from the content, then draw boxes
+.SH OPTIONS
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Text to remove wherever it appears (exact substring)
+.TP
+\fB\-\-ignore\-case\fR[=\fI<BOOL>\fR]
+Match the text without regard to case
+.TP
+\fB\-\-rect\fR \fI<TEXT>\fR
+Areas to remove, each x,y,w,h in points from the bottom\-left (repeatable) [repeatable, or separate with ;]
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages the areas and text apply to, such as `1\-3` (default all)
+.TP
+\fB\-\-color\fR \fI<TEXT>\fR
+Colour of the boxes drawn over removed content [default: black]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.redact  (pdf \-> pdf)
+See `oxi help pdf.redact` for examples.

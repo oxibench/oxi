@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font-coverage 1  "oxi-font-coverage " 
+.SH NAME
+oxi\-font\-coverage \- List the characters of a text that a font has no glyph for
+.SH SYNOPSIS
+\fBoxi\-font\-coverage\fR [\fB\-\-text\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+List the characters of a text that a font has no glyph for
+.SH OPTIONS
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Text whose characters must be in the font [required]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: font.coverage  (* \-> <data>)
+See `oxi help font.coverage` for examples.

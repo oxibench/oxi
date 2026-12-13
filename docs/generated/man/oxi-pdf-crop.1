@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-crop 1  "oxi-pdf-crop " 
+.SH NAME
+oxi\-pdf\-crop \- Crop pages to a rectangle or by margins (sets the CropBox)
+.SH SYNOPSIS
+\fBoxi\-pdf\-crop\fR [\fB\-\-rect\fR] [\fB\-\-margin\fR] [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Crop pages to a rectangle or by margins (sets the CropBox)
+.SH OPTIONS
+.TP
+\fB\-\-rect\fR \fI<TEXT>\fR
+Visible area as x,y,w,h in points from the bottom\-left corner
+.TP
+\fB\-\-margin\fR \fI<TEXT>\fR
+Margins to cut in points: one value, or top,right,bottom,left
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to crop, such as `1\-3,7` (default all)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.crop  (pdf \-> pdf)
+See `oxi help pdf.crop` for examples.

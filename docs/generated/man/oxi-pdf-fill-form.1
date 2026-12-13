@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-fill-form 1  "oxi-pdf-fill-form " 
+.SH NAME
+oxi\-pdf\-fill\-form \- Fill AcroForm fields from a JSON object or name=value pairs
+.SH SYNOPSIS
+\fBoxi\-pdf\-fill\-form\fR [\fB\-\-values\fR] [\fB\-\-flatten\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Fill AcroForm fields from a JSON object or name=value pairs
+.SH OPTIONS
+.TP
+\fB\-\-values\fR \fI<TEXT>\fR
+Field values: a JSON object, or `name=value` pairs separated by `;` or new lines [required]
+.TP
+\fB\-\-flatten\fR[=\fI<BOOL>\fR]
+Flatten the form after filling it
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.fill\-form  (pdf \-> pdf)
+See `oxi help pdf.fill\-form` for examples.

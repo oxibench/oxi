@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-diff 1  "oxi-data-diff " 
+.SH NAME
+oxi\-data\-diff \- Compare two documents structurally; report changes or produce a JSON Patch
+.SH SYNOPSIS
+\fBoxi\-data\-diff\fR [\fB\-\-opt\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Compare two documents structurally; report changes or produce a JSON Patch
+.SH OPTIONS
+.TP
+\fB\-\-opt\-output\fR \fI<TEXT>\fR
+report: a structural change list; patch: an RFC 6902 JSON Patch that turns the first input into the second [default: report]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+report
+.IP \(bu 2
+patch
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.diff  (<data> \-> <data>)
+See `oxi help data.diff` for examples.

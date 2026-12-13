@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-crop 1  "oxi-image-crop " 
+.SH NAME
+oxi\-image\-crop \- Crop to a rectangle in displayed (EXIF\-oriented) coordinates, every frame
+.SH SYNOPSIS
+\fBoxi\-image\-crop\fR [\fB\-\-x\fR] [\fB\-\-y\fR] [\fB\-\-width\fR] [\fB\-\-height\fR] [\fB\-\-orient\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Crop to a rectangle in displayed (EXIF\-oriented) coordinates, every frame
+.SH OPTIONS
+.TP
+\fB\-\-x\fR \fI<N>\fR
+Left edge in pixels [default: 0]
+.TP
+\fB\-\-y\fR \fI<N>\fR
+Top edge in pixels [default: 0]
+.TP
+\fB\-\-width\fR \fI<N>\fR
+Width in pixels [required] [range: 1..=1000000]
+.TP
+\fB\-\-height\fR \fI<N>\fR
+Height in pixels [required] [range: 1..=1000000]
+.TP
+\fB\-\-orient\fR[=\fI<BOOL>\fR]
+Apply the EXIF orientation first, so coordinates match the displayed image [default: true]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.crop  (<raster> \-> <raster>)
+See `oxi help image.crop` for examples.

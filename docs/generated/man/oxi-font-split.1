@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font-split 1  "oxi-font-split " 
+.SH NAME
+oxi\-font\-split \- Split a TrueType/OpenType collection (.ttc/.otc) into one font file per face
+.SH SYNOPSIS
+\fBoxi\-font\-split\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Split a TrueType/OpenType collection (.ttc/.otc) into one font file per face
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: font.split  (* \-> *)
+See `oxi help font.split` for examples.

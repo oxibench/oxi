@@ -1,7 +1,15 @@
 [package]
 name = "xtask"
+description = "Oxibench dependency checks, docs generation, completions and size budgets"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [dependencies]
+oxi = { workspace = true, features = ["default"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

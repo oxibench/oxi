@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-frames-join 1  "oxi-image-frames-join " 
+.SH NAME
+oxi\-image\-frames\-join \- Assemble images into one animation (write it as GIF, WebP or APNG)
+.SH SYNOPSIS
+\fBoxi\-image\-frames\-join\fR [\fB\-\-delay\fR] [\fB\-\-loop\-count\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Assemble images into one animation (write it as GIF, WebP or APNG)
+.SH OPTIONS
+.TP
+\fB\-\-delay\fR \fI<N>\fR
+Delay per frame in milliseconds; default keeps each input\*(Aqs delay (100 for stills) [range: 0..=65535]
+.TP
+\fB\-\-loop\-count\fR \fI<N>\fR
+Loop count; 0 loops forever [range: 0..=65535] [default: 0]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.frames\-join  (<raster> \-> <raster>)
+See `oxi help image.frames\-join` for examples.

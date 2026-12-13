@@ -156,11 +156,7 @@ fn dispatch(mode: Mode, raw: &[String], json: bool) -> Result<i32> {
                 Some(("probe", sub)) => cmd_probe(sub),
                 Some(("tools", sub)) => cmd_tools(sub),
                 Some(("help", sub)) => cmd_help(sub),
-                Some(("mcp", _)) => Err(OxiError::unsupported(
-                    "E-MCP-UNAVAILABLE",
-                    "the MCP server is built separately and is not part of this binary yet",
-                )
-                .with_hint("build and run the oxi-mcp crate")),
+                Some(("mcp", sub)) => cmd_mcp(sub),
                 Some(("completions", sub)) => cmd_completions(sub),
                 Some(("manpages", sub)) => cmd_manpages(sub),
                 _ => Ok(2),
@@ -715,6 +711,43 @@ fn cmd_help(m: &ArgMatches) -> Result<i32> {
         _ => print!("{}", tools::tool_help(tools::find_tool(&reg, &words)?)),
     }
     Ok(0)
+}
+
+/// `oxi mcp --allow-dir <DIR>...`.
+#[cfg(feature = "mcp")]
+fn cmd_mcp(m: &ArgMatches) -> Result<i32> {
+    let s = settings(m)?;
+    let allow_dirs: Vec<std::path::PathBuf> = m
+        .get_many::<String>("allow-dir")
+        .map(|vals| vals.map(std::path::PathBuf::from).collect())
+        .unwrap_or_default();
+    if allow_dirs.is_empty() {
+        return Err(OxiError::usage(
+            "E-MCP-ALLOW-DIR",
+            "at least one --allow-dir is required to start the MCP server",
+        )
+        .with_hint("pass `--allow-dir /path/to/workspace` to confine file access"));
+    }
+    let mut engine_config = s.config;
+    // Match library/MCP default 60s timeout unless user explicitly set --timeout or --limit-time.
+    if opt_str(m, "timeout").is_none() && opt_str(m, "limit-time").is_none() {
+        engine_config.limits.timeout_ms = Limits::default().timeout_ms;
+    }
+    oxi_mcp::serve_stdio(oxi_mcp::McpConfig {
+        allow_dirs,
+        engine_config,
+        allow_experimental: s.job.allow_experimental,
+    })?;
+    Ok(0)
+}
+
+#[cfg(not(feature = "mcp"))]
+fn cmd_mcp(_m: &ArgMatches) -> Result<i32> {
+    Err(OxiError::unsupported(
+        "E-MCP-UNAVAILABLE",
+        "the MCP server feature was disabled in this build",
+    )
+    .with_hint("rebuild oxi-cli with the `mcp` feature enabled"))
 }
 
 /// Hidden: `oxi completions <shell>`.

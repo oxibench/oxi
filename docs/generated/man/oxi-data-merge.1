@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-merge 1  "oxi-data-merge " 
+.SH NAME
+oxi\-data\-merge \- Deep\-merge documents left to right: objects merge by key, later scalars win
+.SH SYNOPSIS
+\fBoxi\-data\-merge\fR [\fB\-\-arrays\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Deep\-merge documents left to right: objects merge by key, later scalars win
+.SH OPTIONS
+.TP
+\fB\-\-arrays\fR \fI<TEXT>\fR
+How arrays combine: replace (later wins), concat (append), merge (deep\-merge by index), union (append items not already present) [default: replace]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+replace
+.IP \(bu 2
+concat
+.IP \(bu 2
+merge
+.IP \(bu 2
+union
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.merge  (<data> \-> <data>)
+See `oxi help data.merge` for examples.

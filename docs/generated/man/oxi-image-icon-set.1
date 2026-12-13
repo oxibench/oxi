@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-icon-set 1  "oxi-image-icon-set " 
+.SH NAME
+oxi\-image\-icon\-set \- Make favicon.ico plus favicon, apple\-touch and Android PNG icons from one image
+.SH SYNOPSIS
+\fBoxi\-image\-icon\-set\fR [\fB\-\-ico\-sizes\fR] [\fB\-\-background\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Make favicon.ico plus favicon, apple\-touch and Android PNG icons from one image
+.SH OPTIONS
+.TP
+\fB\-\-ico\-sizes\fR \fI<N>\fR
+Icon sizes inside favicon.ico [range: 1..=256] [default: 16;32;48] [repeatable, or separate with ;]
+.TP
+\fB\-\-background\fR \fI<TEXT>\fR
+Background for apple\-touch\-icon.png, which iOS shows without transparency [default: white]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.icon\-set  (<raster> \-> *)
+See `oxi help image.icon\-set` for examples.

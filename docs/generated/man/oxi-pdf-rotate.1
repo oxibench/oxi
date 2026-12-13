@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-rotate 1  "oxi-pdf-rotate " 
+.SH NAME
+oxi\-pdf\-rotate \- Rotate pages clockwise by 90, 180 or 270 degrees
+.SH SYNOPSIS
+\fBoxi\-pdf\-rotate\fR [\fB\-\-angle\fR] [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Rotate pages clockwise by 90, 180 or 270 degrees
+.SH OPTIONS
+.TP
+\fB\-\-angle\fR \fI<N>\fR
+Clockwise angle: a multiple of 90 [range: \-270..=270] [default: 90]
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to rotate, such as `1\-3,7` (default all)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.rotate  (pdf \-> pdf)
+See `oxi help pdf.rotate` for examples.

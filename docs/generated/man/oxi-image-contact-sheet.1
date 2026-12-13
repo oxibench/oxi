@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-contact-sheet 1  "oxi-image-contact-sheet " 
+.SH NAME
+oxi\-image\-contact\-sheet \- Lay out thumbnails of many images in a uniform grid
+.SH SYNOPSIS
+\fBoxi\-image\-contact\-sheet\fR [\fB\-\-columns\fR] [\fB\-\-cell\fR] [\fB\-\-spacing\fR] [\fB\-\-background\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Lay out thumbnails of many images in a uniform grid
+.SH OPTIONS
+.TP
+\fB\-\-columns\fR \fI<N>\fR
+Images per row [range: 1..=100] [default: 4]
+.TP
+\fB\-\-cell\fR \fI<N>\fR
+Thumbnail cell size in pixels [range: 8..=4096] [default: 256]
+.TP
+\fB\-\-spacing\fR \fI<N>\fR
+Gap between cells and around the edge, in pixels [range: 0..=1000] [default: 8]
+.TP
+\fB\-\-background\fR \fI<TEXT>\fR
+Background colour [default: white]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.contact\-sheet  (<raster> \-> <raster>)
+See `oxi help image.contact\-sheet` for examples.

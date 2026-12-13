@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-validate 1  "oxi-pdf-validate " 
+.SH NAME
+oxi\-pdf\-validate \- Check a PDF\*(Aqs structure and its PDF/A claim (structural checks only; not veraPDF)
+.SH SYNOPSIS
+\fBoxi\-pdf\-validate\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Check a PDF\*(Aqs structure and its PDF/A claim (structural checks only; not veraPDF)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.validate  (pdf \-> <data>)
+See `oxi help pdf.validate` for examples.

@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-template-fill 1  "oxi-office-template-fill " 
+.SH NAME
+oxi\-office\-template\-fill \- Fill {{placeholders}} and repeat table rows from JSON data
+.SH SYNOPSIS
+\fBoxi\-office\-template\-fill\fR [\fB\-\-data\fR] [\fB\-\-missing\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Fill {{placeholders}} and repeat table rows from JSON data
+.SH OPTIONS
+.TP
+\fB\-\-data\fR \fI<TEXT>\fR
+JSON data for the placeholders (or give it as a second input)
+.TP
+\fB\-\-missing\fR \fI<TEXT>\fR
+What to do with placeholders that have no value [default: keep]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+keep
+.IP \(bu 2
+empty
+.IP \(bu 2
+error
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.template\-fill  (* \-> <doc>)
+See `oxi help office.template\-fill` for examples.

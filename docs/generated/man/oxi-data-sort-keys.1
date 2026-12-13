@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-sort-keys 1  "oxi-data-sort-keys " 
+.SH NAME
+oxi\-data\-sort\-keys \- Sort object keys alphabetically (by Unicode code point), recursively by default
+.SH SYNOPSIS
+\fBoxi\-data\-sort\-keys\fR [\fB\-\-shallow\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Sort object keys alphabetically (by Unicode code point), recursively by default
+.SH OPTIONS
+.TP
+\fB\-\-shallow\fR[=\fI<BOOL>\fR]
+Sort only the top\-level object instead of every object
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.sort\-keys  (<data> \-> <data>)
+See `oxi help data.sort\-keys` for examples.

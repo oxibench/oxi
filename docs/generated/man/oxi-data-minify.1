@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-data-minify 1  "oxi-data-minify " 
+.SH NAME
+oxi\-data\-minify \- Remove insignificant whitespace (YAML becomes one\-line flow style)
+.SH SYNOPSIS
+\fBoxi\-data\-minify\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Remove insignificant whitespace (YAML becomes one\-line flow style)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: data.minify  (* \-> *)
+See `oxi help data.minify` for examples.

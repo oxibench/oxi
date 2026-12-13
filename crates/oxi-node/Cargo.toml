@@ -12,10 +12,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Same families the Python shell found compiling in this checkout. The facade
-# always links detect, io and render. `default` pulls in crates other agents
-# are still editing.
-oxi = { workspace = true, features = ["data", "text", "crypto"] }
+# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
+oxi = { workspace = true, features = ["default"] }
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 serde = { version = "1", default-features = false }

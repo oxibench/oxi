@@ -1,0 +1,50 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-normalize 1  "oxi-text-normalize " 
+.SH NAME
+oxi\-text\-normalize \- Unicode\-normalize text (NFC by default), trim trailing whitespace, fix the final newline, convert tabs
+.SH SYNOPSIS
+\fBoxi\-text\-normalize\fR [\fB\-\-form\fR] [\fB\-\-trim\-trailing\fR] [\fB\-\-final\-newline\fR] [\fB\-\-tabs\-to\-spaces\fR] [\fB\-\-spaces\-to\-tabs\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Unicode\-normalize text (NFC by default), trim trailing whitespace, fix the final newline, convert tabs
+.SH OPTIONS
+.TP
+\fB\-\-form\fR \fI<TEXT>\fR
+Unicode normalization form [default: nfc]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+none
+.IP \(bu 2
+nfc
+.IP \(bu 2
+nfd
+.IP \(bu 2
+nfkc
+.IP \(bu 2
+nfkd
+.RE
+.TP
+\fB\-\-trim\-trailing\fR[=\fI<BOOL>\fR]
+Remove spaces and tabs at the end of every line
+.TP
+\fB\-\-final\-newline\fR[=\fI<BOOL>\fR]
+End the file with exactly one line break (none for an empty file)
+.TP
+\fB\-\-tabs\-to\-spaces\fR \fI<N>\fR
+Replace tabs with spaces, using tab stops this many columns apart [range: 1..=16]
+.TP
+\fB\-\-spaces\-to\-tabs\fR \fI<N>\fR
+Replace leading runs of this many spaces with tabs [range: 1..=16]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.normalize  (* \-> *)
+See `oxi help text.normalize` for examples.

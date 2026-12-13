@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-count 1  "oxi-text-count " 
+.SH NAME
+oxi\-text\-count \- Count bytes, characters, grapheme clusters, words and lines
+.SH SYNOPSIS
+\fBoxi\-text\-count\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Count bytes, characters, grapheme clusters, words and lines
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.count  (* \-> <data>)
+See `oxi help text.count` for examples.

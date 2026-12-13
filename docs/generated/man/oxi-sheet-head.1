@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-head 1  "oxi-sheet-head " 
+.SH NAME
+oxi\-sheet\-head \- Keep the first N rows of each sheet
+.SH SYNOPSIS
+\fBoxi\-sheet\-head\fR [\fB\-\-rows\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Keep the first N rows of each sheet
+.SH OPTIONS
+.TP
+\fB\-\-rows\fR \fI<N>\fR
+Number of rows to keep from the top of each sheet [default: 10] [filter alias: n]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.head  (<table> \-> <table>)
+See `oxi help sheet.head` for examples.

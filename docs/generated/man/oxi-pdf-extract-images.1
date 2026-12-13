@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-extract-images 1  "oxi-pdf-extract-images " 
+.SH NAME
+oxi\-pdf\-extract\-images \- Extract images: JPEGs as stored, other images as PNG (or raw pixels without a PNG encoder)
+.SH SYNOPSIS
+\fBoxi\-pdf\-extract\-images\fR [\fB\-\-pages\fR] [\fB\-\-min\-size\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Extract images: JPEGs as stored, other images as PNG (or raw pixels without a PNG encoder)
+.SH OPTIONS
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to read, such as `1\-3,7` (default all)
+.TP
+\fB\-\-min\-size\fR \fI<N>\fR
+Skip images smaller than this many pixels on either side [range: 1..=100000] [default: 1]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.extract\-images  (pdf \-> *)
+See `oxi help pdf.extract\-images` for examples.

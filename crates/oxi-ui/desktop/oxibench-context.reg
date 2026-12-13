@@ -1,0 +1,16 @@
+Windows Registry Editor Version 5.00
+
+; Template. Replace C:\\Path\\To\\oxi.exe with the installed CLI before importing.
+; Adds "Convert to PDF" on the Explorer context menu for Word documents.
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.docx\shell\OxibenchConvertPdf]
+@="Convert to PDF"
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.docx\shell\OxibenchConvertPdf\command]
+@="\"C:\\Path\\To\\oxi.exe\" \"%1\" \"%1.pdf\""
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.png\shell\OxibenchOpen]
+@="Open with Oxibench"
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.png\shell\OxibenchOpen\command]
+@="\"C:\\Path\\To\\oxi-ui.exe\" \"%1\""

@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-rotate 1  "oxi-image-rotate " 
+.SH NAME
+oxi\-image\-rotate \- Rotate clockwise by 90, 180, 270 (exact) or any angle (bilinear), every frame
+.SH SYNOPSIS
+\fBoxi\-image\-rotate\fR [\fB\-\-angle\fR] [\fB\-\-background\fR] [\fB\-\-expand\fR] [\fB\-\-orient\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Rotate clockwise by 90, 180, 270 (exact) or any angle (bilinear), every frame
+.SH OPTIONS
+.TP
+\fB\-\-angle\fR \fI<NUM>\fR
+Angle in degrees, clockwise; multiples of 90 are exact [required] [range: \-360..=360]
+.TP
+\fB\-\-background\fR \fI<TEXT>\fR
+Fill for uncovered corners: a name or #rrggbb[aa] [default: transparent]
+.TP
+\fB\-\-expand\fR[=\fI<BOOL>\fR]
+Grow the canvas to fit the rotated image (otherwise keep the size) [default: true]
+.TP
+\fB\-\-orient\fR[=\fI<BOOL>\fR]
+Apply the EXIF orientation first [default: true]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.rotate  (<raster> \-> <raster>)
+See `oxi help image.rotate` for examples.

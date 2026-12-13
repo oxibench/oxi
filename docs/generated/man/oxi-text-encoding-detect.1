@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text-encoding-detect 1  "oxi-text-encoding-detect " 
+.SH NAME
+oxi\-text\-encoding\-detect \- Detect a text file\*(Aqs encoding (BOM, UTF\-16 pattern, UTF\-8 check, then statistics)
+.SH SYNOPSIS
+\fBoxi\-text\-encoding\-detect\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Detect a text file\*(Aqs encoding (BOM, UTF\-16 pattern, UTF\-8 check, then statistics)
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: text.encoding\-detect  (* \-> <data>)
+See `oxi help text.encoding\-detect` for examples.

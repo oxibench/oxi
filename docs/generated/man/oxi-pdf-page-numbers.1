@@ -1,0 +1,58 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-page-numbers 1  "oxi-pdf-page-numbers " 
+.SH NAME
+oxi\-pdf\-page\-numbers \- Add page numbers
+.SH SYNOPSIS
+\fBoxi\-pdf\-page\-numbers\fR [\fB\-\-opt\-format\fR] [\fB\-\-position\fR] [\fB\-\-size\fR] [\fB\-\-margin\fR] [\fB\-\-start\fR] [\fB\-\-color\fR] [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Add page numbers
+.SH OPTIONS
+.TP
+\fB\-\-opt\-format\fR \fI<TEXT>\fR
+Label format; `{n}` is the page number and `{total}` the page count [default: {n}]
+.TP
+\fB\-\-position\fR \fI<TEXT>\fR
+Where on the page [default: bottom\-center]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+bottom\-center
+.IP \(bu 2
+bottom\-right
+.IP \(bu 2
+bottom\-left
+.IP \(bu 2
+top\-center
+.IP \(bu 2
+top\-right
+.IP \(bu 2
+top\-left
+.RE
+.TP
+\fB\-\-size\fR \fI<NUM>\fR
+Font size in points [range: 1..=200] [default: 10.0]
+.TP
+\fB\-\-margin\fR \fI<NUM>\fR
+Distance from the page edge in points [range: 0..=500] [default: 24.0]
+.TP
+\fB\-\-start\fR \fI<N>\fR
+Number of the first numbered page [range: \-100000..=100000] [default: 1]
+.TP
+\fB\-\-color\fR \fI<TEXT>\fR
+Colour: #rrggbb, r,g,b or a name [default: black]
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to number, such as `2\-` (default all)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.page\-numbers  (pdf \-> pdf)
+See `oxi help pdf.page\-numbers` for examples.

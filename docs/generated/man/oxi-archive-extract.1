@@ -1,0 +1,60 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive-extract 1  "oxi-archive-extract " 
+.SH NAME
+oxi\-archive\-extract \- Unpack an archive to its files, refusing unsafe paths
+.SH SYNOPSIS
+\fBoxi\-archive\-extract\fR [\fB\-\-include\fR] [\fB\-\-exclude\fR] [\fB\-\-strip\-components\fR] [\fB\-\-skip\-unsafe\fR] [\fB\-\-symlinks\fR] [\fB\-\-nested\fR] [\fB\-\-on\-collision\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Unpack an archive to its files, refusing unsafe paths
+.SH OPTIONS
+.TP
+\fB\-\-include\fR \fI<TEXT>\fR
+Only extract entries matching one of these globs (`*`, `?`, `**`) [repeatable, or separate with ;]
+.TP
+\fB\-\-exclude\fR \fI<TEXT>\fR
+Skip entries matching one of these globs [repeatable, or separate with ;]
+.TP
+\fB\-\-strip\-components\fR \fI<N>\fR
+Remove this many leading path components from each entry [range: 0..=255] [default: 0]
+.TP
+\fB\-\-skip\-unsafe\fR[=\fI<BOOL>\fR]
+Skip unsafe entries (path traversal, overlong names, hard links, devices) instead of failing
+.TP
+\fB\-\-symlinks\fR \fI<TEXT>\fR
+What to do with symbolic links; they are never followed or created [default: skip]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+skip
+.IP \(bu 2
+error
+.RE
+.TP
+\fB\-\-nested\fR[=\fI<BOOL>\fR]
+Also extract archives found inside the archive, under the same limits
+.TP
+\fB\-\-on\-collision\fR \fI<TEXT>\fR
+Names that differ only by letter case: rename the later one, or fail [default: rename]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+rename
+.IP \(bu 2
+error
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: archive.extract  (* \-> *)
+See `oxi help archive.extract` for examples.

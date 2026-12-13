@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-strip 1  "oxi-pdf-strip " 
+.SH NAME
+oxi\-pdf\-strip \- Remove metadata, XMP, JavaScript and actions, attachments, thumbnails and other hidden data
+.SH SYNOPSIS
+\fBoxi\-pdf\-strip\fR [\fB\-\-keep\-metadata\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Remove metadata, XMP, JavaScript and actions, attachments, thumbnails and other hidden data
+.SH OPTIONS
+.TP
+\fB\-\-keep\-metadata\fR[=\fI<BOOL>\fR]
+Keep the Info dictionary and XMP metadata
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.strip  (pdf \-> pdf)
+See `oxi help pdf.strip` for examples.

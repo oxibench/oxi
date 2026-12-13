@@ -1,0 +1,59 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image 1  "oxi-image " 
+.SH NAME
+oxi\-image \- image tools
+.SH SYNOPSIS
+\fBoxi\-image\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+image tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-image\-auto\-orient(1)
+Apply the EXIF orientation to the pixels and reset the tag to top\-left
+.TP
+oxi\-image\-color\-convert(1)
+Convert to sRGB (using the ICC profile), grayscale or RGB, change bit depth or alpha
+.TP
+oxi\-image\-compress(1)
+Re\-encode an image file smaller: toward a quality or a target size
+.TP
+oxi\-image\-contact\-sheet(1)
+Lay out thumbnails of many images in a uniform grid
+.TP
+oxi\-image\-crop(1)
+Crop to a rectangle in displayed (EXIF\-oriented) coordinates, every frame
+.TP
+oxi\-image\-edit\-exif(1)
+Set or remove individual EXIF fields; lossless for PNG, JPEG and WebP
+.TP
+oxi\-image\-flip(1)
+Mirror horizontally, vertically or both, every frame
+.TP
+oxi\-image\-frames\-join(1)
+Assemble images into one animation (write it as GIF, WebP or APNG)
+.TP
+oxi\-image\-frames\-split(1)
+Split an animation into one file per frame (frame\-001.png, ...)
+.TP
+oxi\-image\-icon\-set(1)
+Make favicon.ico plus favicon, apple\-touch and Android PNG icons from one image
+.TP
+oxi\-image\-montage(1)
+Tile many images at their own size into a grid, row or column
+.TP
+oxi\-image\-resize(1)
+Resize to a width, height or scale (contain, cover or stretch), every frame, orientation\-aware
+.TP
+oxi\-image\-rotate(1)
+Rotate clockwise by 90, 180, 270 (exact) or any angle (bilinear), every frame
+.TP
+oxi\-image\-strip(1)
+Remove EXIF, XMP, ICC and comments; lossless container edit for PNG, JPEG and WebP
+.TP
+oxi\-image\-help(1)
+Print this message or the help of the given subcommand(s)

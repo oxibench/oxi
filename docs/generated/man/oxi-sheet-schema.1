@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-schema 1  "oxi-sheet-schema " 
+.SH NAME
+oxi\-sheet\-schema \- Report column names, types (and inferred types of text columns) and null counts
+.SH SYNOPSIS
+\fBoxi\-sheet\-schema\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Report column names, types (and inferred types of text columns) and null counts
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.schema  (<table> \-> <data>)
+See `oxi help sheet.schema` for examples.

@@ -1,0 +1,42 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-crypto-hash 1  "oxi-crypto-hash " 
+.SH NAME
+oxi\-crypto\-hash \- Hash a file with BLAKE3, SHA\-256, SHA\-384, SHA\-512 (or SHA\-1 / MD5, not secure)
+.SH SYNOPSIS
+\fBoxi\-crypto\-hash\fR [\fB\-a\fR|\fB\-\-algorithm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Hash a file with BLAKE3, SHA\-256, SHA\-384, SHA\-512 (or SHA\-1 / MD5, not secure)
+.SH OPTIONS
+.TP
+\fB\-a\fR, \fB\-\-algorithm\fR \fI<TEXT>\fR
+Algorithms to compute; sha1 and md5 are for checksum compatibility only and are not secure [default: blake3] [repeatable, or separate with ;] [filter alias: a]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+blake3
+.IP \(bu 2
+sha256
+.IP \(bu 2
+sha384
+.IP \(bu 2
+sha512
+.IP \(bu 2
+sha1
+.IP \(bu 2
+md5
+.IP \(bu 2
+all
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: crypto.hash  (* \-> <data>)
+See `oxi help crypto.hash` for examples.

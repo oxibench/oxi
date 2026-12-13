@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-compare-markup 1  "oxi-office-compare-markup " 
+.SH NAME
+oxi\-office\-compare\-markup \- Compare two documents and mark the changes: deletions struck in red, insertions underlined in blue
+.SH SYNOPSIS
+\fBoxi\-office\-compare\-markup\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Compare two documents and mark the changes: deletions struck in red, insertions underlined in blue
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.compare\-markup  (<doc> \-> <doc>)
+See `oxi help office.compare\-markup` for examples.

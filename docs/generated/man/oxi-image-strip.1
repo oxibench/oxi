@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-strip 1  "oxi-image-strip " 
+.SH NAME
+oxi\-image\-strip \- Remove EXIF, XMP, ICC and comments; lossless container edit for PNG, JPEG and WebP
+.SH SYNOPSIS
+\fBoxi\-image\-strip\fR [\fB\-\-keep\-icc\fR] [\fB\-\-keep\-orientation\fR] [\fB\-\-reencode\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Remove EXIF, XMP, ICC and comments; lossless container edit for PNG, JPEG and WebP
+.SH OPTIONS
+.TP
+\fB\-\-keep\-icc\fR[=\fI<BOOL>\fR]
+Keep the ICC colour profile
+.TP
+\fB\-\-keep\-orientation\fR[=\fI<BOOL>\fR]
+Keep a minimal EXIF orientation tag (or, when re\-encoding, rotate the pixels) so the image still displays upright [default: true]
+.TP
+\fB\-\-reencode\fR[=\fI<BOOL>\fR]
+Decode and re\-encode even when PNG, JPEG or WebP could be edited losslessly
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.strip  (* \-> *)
+See `oxi help image.strip` for examples.

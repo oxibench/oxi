@@ -1,0 +1,167 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi 1  "oxi 0.1.0" 
+.SH NAME
+oxi \- Read, transform and write every common file format
+.SH SYNOPSIS
+\fBoxi\fR <INPUT>... <OUTPUT>                  convert by extension: oxi a.docx a.pdf
+.br
+\fBoxi\fR <FAMILY> <ACTION> [INPUTS] [OPTS]    run a tool: oxi pdf merge a.pdf b.pdf \-o out.pdf
+.br
+\fBoxi\fR <INPUT> \-f "<FILTER>" <OUTPUT>       pipeline: oxi scan.pdf \-f "ocr:lang=eng | compress:q=70" out.pdf
+.br
+\fBoxi\fR run <RECIPE> [INPUTS]                run a saved pipeline (YAML or JSON)
+.br
+\fBoxi\fR probe <FILE>... [\-\-json]             say what a file is and what is inside
+.br
+\fBoxi\fR tools [\-\-family F] [\-\-json]          list tools and their options
+.br
+\fBoxi\fR help <TOOL>                          options, examples and limits of one tool
+.br
+\fBoxi\fR mcp                                  start the MCP server
+.SH DESCRIPTION
+Read, transform and write every common file format
+.SH OPTIONS
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<PATH>\fR
+Output path, directory (`dir/`), template (`out/{stem}\-p{page:03}.png`) or `\-` for stdout
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Overwrite existing outputs
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Plan and validate, write nothing
+.TP
+\fB\-\-explain\fR
+Print the planner\*(Aqs route and cost
+.TP
+\fB\-\-via\fR \fI<FORMAT>\fR
+Force the conversion through this format
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR
+Output format, when the output has no extension
+.TP
+\fB\-\-json\fR
+NDJSON events on stdout, human text off
+.TP
+\fB\-j\fR, \fB\-\-jobs\fR \fI<N>\fR
+Worker threads [default: CPU count]
+.TP
+\fB\-\-mem\-limit\fR \fI<SIZE>\fR
+Peak memory budget for inputs in flight, such as 2G [default: 2G]
+.TP
+\fB\-\-timeout\fR \fI<DURATION>\fR
+Abort a single file after this time, such as 60s [default: none]
+.TP
+\fB\-\-password\fR
+Prompt for a password (or read OXI_PASSWORD)
+.TP
+\fB\-\-strip\-metadata\fR
+Remove EXIF, author and document metadata
+.TP
+\fB\-\-deterministic\fR
+Byte\-identical output for identical input
+.TP
+\fB\-\-in\-place\fR
+Allow outputs to replace their inputs
+.TP
+\fB\-\-font\-dir\fR \fI<DIR>\fR
+Extra font directory (repeatable)
+.TP
+\fB\-X\fR, \fB\-\-experimental\fR
+Enable experimental tools
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print only errors
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+More output (\-vv for progress)
+.TP
+\fB\-\-opt\fR \fI<KEY=VALUE>\fR
+Option for implicit conversion steps, such as quality=80 (repeatable)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH LIMITS
+.TP
+\fB\-\-limit\-input\fR \fI<SIZE>\fR
+Largest input file [default: 2G]
+.TP
+\fB\-\-limit\-pixels\fR \fI<N>\fR
+Most decoded pixels per image [default: 268000000]
+.TP
+\fB\-\-limit\-pages\fR \fI<N>\fR
+Most pages, sheets or slides [default: 10000]
+.TP
+\fB\-\-limit\-ratio\fR \fI<N>\fR
+Largest decompression ratio [default: 100]
+.TP
+\fB\-\-limit\-decompressed\fR \fI<SIZE>\fR
+Most decompressed bytes in total [default: 4G]
+.TP
+\fB\-\-limit\-depth\fR \fI<N>\fR
+Deepest XML or object nesting [default: 64]
+.TP
+\fB\-\-limit\-entries\fR \fI<N>\fR
+Most archive entries [default: 100000]
+.TP
+\fB\-\-limit\-time\fR \fI<DURATION>\fR
+Wall time per file, same as \-\-timeout [default: none]
+.SH SUBCOMMANDS
+.TP
+oxi\-run(1)
+Run a saved pipeline (YAML or JSON recipe) over inputs
+.TP
+oxi\-probe(1)
+Say what a file is and what is inside it
+.TP
+oxi\-tools(1)
+List tools and their options
+.TP
+oxi\-help(1)
+Show options, examples and limits of a tool
+.TP
+oxi\-mcp(1)
+Start the MCP server (built separately)
+.TP
+oxi\-pdf(1)
+pdf tools
+.TP
+oxi\-image(1)
+image tools
+.TP
+oxi\-office(1)
+office tools
+.TP
+oxi\-slides(1)
+slides tools
+.TP
+oxi\-sheet(1)
+sheet tools
+.TP
+oxi\-archive(1)
+archive tools
+.TP
+oxi\-data(1)
+data tools
+.TP
+oxi\-font(1)
+font tools
+.TP
+oxi\-crypto(1)
+crypto tools
+.TP
+oxi\-text(1)
+text tools
+.TP
+oxi\-render(1)
+render tools
+.SH EXTRA
+Families: pdf image office slides sheet archive data font crypto text audio video ml render
+Inputs: paths, globs (`\*(Aq*.pdf\*(Aq`, expanded by oxi), `\-` for stdin, `@list.txt` for a file list.
+Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt input, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.
+.SH VERSION
+v0.1.0

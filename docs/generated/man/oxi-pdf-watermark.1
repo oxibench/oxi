@@ -1,0 +1,58 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-watermark 1  "oxi-pdf-watermark " 
+.SH NAME
+oxi\-pdf\-watermark \- Stamp a text watermark, or the first page of a second input (an image or PDF), on pages
+.SH SYNOPSIS
+\fBoxi\-pdf\-watermark\fR [\fB\-\-text\fR] [\fB\-\-size\fR] [\fB\-\-opacity\fR] [\fB\-\-angle\fR] [\fB\-\-color\fR] [\fB\-\-position\fR] [\fB\-\-scale\fR] [\fB\-\-behind\fR] [\fB\-\-pages\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Stamp a text watermark, or the first page of a second input (an image or PDF), on pages
+.SH OPTIONS
+.TP
+\fB\-\-text\fR \fI<TEXT>\fR
+Watermark text (ignored when an image or PDF is given as a second input) [default: CONFIDENTIAL]
+.TP
+\fB\-\-size\fR \fI<NUM>\fR
+Font size in points [range: 1..=1000] [default: 48.0]
+.TP
+\fB\-\-opacity\fR \fI<NUM>\fR
+Opacity, 0 (invisible) to 1 (opaque) [range: 0..=1] [default: 0.3]
+.TP
+\fB\-\-angle\fR \fI<NUM>\fR
+Rotation in degrees, counter\-clockwise [range: \-360..=360] [default: 45.0]
+.TP
+\fB\-\-color\fR \fI<TEXT>\fR
+Colour: #rrggbb, r,g,b or a name [default: gray]
+.TP
+\fB\-\-position\fR \fI<TEXT>\fR
+Where to place it [default: center]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+center
+.IP \(bu 2
+top
+.IP \(bu 2
+bottom
+.RE
+.TP
+\fB\-\-scale\fR \fI<NUM>\fR
+Width of an image watermark as a fraction of the page width [range: 0.01..=1] [default: 0.5]
+.TP
+\fB\-\-behind\fR[=\fI<BOOL>\fR]
+Draw under the page content instead of over it
+.TP
+\fB\-\-pages\fR \fI<TEXT>\fR
+Pages to mark, such as `1\-3,7` (default all)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.watermark  (pdf \-> pdf)
+See `oxi help pdf.watermark` for examples.

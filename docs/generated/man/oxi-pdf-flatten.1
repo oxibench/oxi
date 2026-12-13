@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-flatten 1  "oxi-pdf-flatten " 
+.SH NAME
+oxi\-pdf\-flatten \- Flatten form fields (and optionally annotations) into page content
+.SH SYNOPSIS
+\fBoxi\-pdf\-flatten\fR [\fB\-\-annotations\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Flatten form fields (and optionally annotations) into page content
+.SH OPTIONS
+.TP
+\fB\-\-annotations\fR[=\fI<BOOL>\fR]
+Also flatten comments and other annotations, not just form fields
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.flatten  (pdf \-> pdf)
+See `oxi help pdf.flatten` for examples.

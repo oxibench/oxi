@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-montage 1  "oxi-image-montage " 
+.SH NAME
+oxi\-image\-montage \- Tile many images at their own size into a grid, row or column
+.SH SYNOPSIS
+\fBoxi\-image\-montage\fR [\fB\-\-columns\fR] [\fB\-\-spacing\fR] [\fB\-\-background\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Tile many images at their own size into a grid, row or column
+.SH OPTIONS
+.TP
+\fB\-\-columns\fR \fI<N>\fR
+Images per row; default puts all in one row [range: 1..=1000]
+.TP
+\fB\-\-spacing\fR \fI<N>\fR
+Gap between images in pixels [range: 0..=1000] [default: 0]
+.TP
+\fB\-\-background\fR \fI<TEXT>\fR
+Background colour [default: transparent]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, all processed together (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.montage  (<raster> \-> <raster>)
+See `oxi help image.montage` for examples.

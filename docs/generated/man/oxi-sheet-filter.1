@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-filter 1  "oxi-sheet-filter " 
+.SH NAME
+oxi\-sheet\-filter \- Keep rows that match a condition (comparisons, and/or/not, contains, is null)
+.SH SYNOPSIS
+\fBoxi\-sheet\-filter\fR [\fB\-\-expr\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Keep rows that match a condition (comparisons, and/or/not, contains, is null)
+.SH OPTIONS
+.TP
+\fB\-\-expr\fR \fI<TEXT>\fR
+Condition rows must meet, such as `age >= 18 and city = \*(AqOslo\*(Aq` [required] [filter alias: where]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.filter  (<table> \-> <table>)
+See `oxi help sheet.filter` for examples.

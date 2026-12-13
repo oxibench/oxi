@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-reorder 1  "oxi-pdf-reorder " 
+.SH NAME
+oxi\-pdf\-reorder \- Reorder pages (a list such as 3,1,2 or `reverse`)
+.SH SYNOPSIS
+\fBoxi\-pdf\-reorder\fR [\fB\-\-order\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Reorder pages (a list such as 3,1,2 or `reverse`)
+.SH OPTIONS
+.TP
+\fB\-\-order\fR \fI<TEXT>\fR
+New order such as `3,1,2`, or `reverse`; unlisted pages follow in their old order [required]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.reorder  (pdf \-> pdf)
+See `oxi help pdf.reorder` for examples.

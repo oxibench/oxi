@@ -1,0 +1,54 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-tools 1  "oxi-tools " 
+.SH NAME
+oxi\-tools \- List tools and their options
+.SH SYNOPSIS
+\fBoxi\-tools\fR [\fB\-\-family\fR] [\fB\-\-stable\fR] [\fB\-\-all\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+List tools and their options
+.SH OPTIONS
+.TP
+\fB\-\-family\fR \fI<FAMILY>\fR
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+pdf
+.IP \(bu 2
+image
+.IP \(bu 2
+office
+.IP \(bu 2
+slides
+.IP \(bu 2
+sheet
+.IP \(bu 2
+archive
+.IP \(bu 2
+data
+.IP \(bu 2
+font
+.IP \(bu 2
+crypto
+.IP \(bu 2
+text
+.IP \(bu 2
+audio
+.IP \(bu 2
+video
+.IP \(bu 2
+ml
+.IP \(bu 2
+render
+.RE
+.TP
+\fB\-\-stable\fR
+Only stable tools (frozen within a major version)
+.TP
+\fB\-\-all\fR
+Include codecs and converters, not only user tools
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-split 1  "oxi-sheet-split " 
+.SH NAME
+oxi\-sheet\-split \- Write each sheet to its own file, named after the sheet
+.SH SYNOPSIS
+\fBoxi\-sheet\-split\fR [\fB\-\-opt\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Write each sheet to its own file, named after the sheet
+.SH OPTIONS
+.TP
+\fB\-\-opt\-format\fR \fI<TEXT>\fR
+Format of each output file [default: xlsx]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+xlsx
+.IP \(bu 2
+ods
+.IP \(bu 2
+csv
+.IP \(bu 2
+tsv
+.IP \(bu 2
+parquet
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.split  (<table> \-> *)
+See `oxi help sheet.split` for examples.

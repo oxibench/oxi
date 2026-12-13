@@ -1,0 +1,35 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive 1  "oxi-archive " 
+.SH NAME
+oxi\-archive \- archive tools
+.SH SYNOPSIS
+\fBoxi\-archive\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+archive tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-archive\-create(1)
+Pack files into an archive (zip, tar, tar.gz, 7z, ...)
+.TP
+oxi\-archive\-extract(1)
+Unpack an archive to its files, refusing unsafe paths
+.TP
+oxi\-archive\-list(1)
+List the entries of an archive with sizes, modes, times and encryption
+.TP
+oxi\-archive\-protect(1)
+Encrypt every entry of a ZIP with AES\-256 using the password
+.TP
+oxi\-archive\-test(1)
+Verify the integrity (CRCs, checksums) of every entry; fails on the first bad one
+.TP
+oxi\-archive\-unlock(1)
+Remove the encryption of a ZIP using the password
+.TP
+oxi\-archive\-help(1)
+Print this message or the help of the given subcommand(s)

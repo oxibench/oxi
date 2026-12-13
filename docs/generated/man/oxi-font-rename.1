@@ -1,0 +1,31 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-font-rename 1  "oxi-font-rename " 
+.SH NAME
+oxi\-font\-rename \- Rename a font\*(Aqs family, subfamily, full and PostScript names in every name record
+.SH SYNOPSIS
+\fBoxi\-font\-rename\fR [\fB\-\-family\fR] [\fB\-\-subfamily\fR] [\fB\-\-full\-name\fR] [\fB\-\-postscript\-name\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Rename a font\*(Aqs family, subfamily, full and PostScript names in every name record
+.SH OPTIONS
+.TP
+\fB\-\-family\fR \fI<TEXT>\fR
+New family name [required]
+.TP
+\fB\-\-subfamily\fR \fI<TEXT>\fR
+New subfamily (style) name; defaults to the current one
+.TP
+\fB\-\-full\-name\fR \fI<TEXT>\fR
+New full name; defaults to family and subfamily
+.TP
+\fB\-\-postscript\-name\fR \fI<TEXT>\fR
+New PostScript name; defaults to family\-subfamily without spaces
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: font.rename  (* \-> *)
+See `oxi help font.rename` for examples.

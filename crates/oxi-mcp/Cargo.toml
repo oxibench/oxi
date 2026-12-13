@@ -1,11 +1,22 @@
 [package]
 name = "oxi-mcp"
-description = "Oxibench shell: oxi-mcp"
+description = "Oxibench shell: MCP server over stdio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "oxi-mcp"
+path = "src/main.rs"
+
 [dependencies]
-oxi.workspace = true
+oxi = { workspace = true, features = ["default"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

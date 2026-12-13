@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-archive-unlock 1  "oxi-archive-unlock " 
+.SH NAME
+oxi\-archive\-unlock \- Remove the encryption of a ZIP using the password
+.SH SYNOPSIS
+\fBoxi\-archive\-unlock\fR [\fB\-\-level\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Remove the encryption of a ZIP using the password
+.SH OPTIONS
+.TP
+\fB\-\-level\fR \fI<N>\fR
+Compression level, 0 (store) to 9 (smallest) [range: 0..=9]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: archive.unlock  (zip \-> zip)
+See `oxi help archive.unlock` for examples.

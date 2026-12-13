@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-sheet-select 1  "oxi-sheet-select " 
+.SH NAME
+oxi\-sheet\-select \- Choose, reorder and rename columns
+.SH SYNOPSIS
+\fBoxi\-sheet\-select\fR [\fB\-\-columns\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Choose, reorder and rename columns
+.SH OPTIONS
+.TP
+\fB\-\-columns\fR \fI<TEXT>\fR
+Columns to keep, in order; rename with `old:new` or `old as new` [required] [repeatable, or separate with ;]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: sheet.select  (<table> \-> <table>)
+See `oxi help sheet.select` for examples.

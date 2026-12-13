@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf-compress 1  "oxi-pdf-compress " 
+.SH NAME
+oxi\-pdf\-compress \- Shrink a PDF: recompress streams, downsample large images, drop unused objects
+.SH SYNOPSIS
+\fBoxi\-pdf\-compress\fR [\fB\-\-quality\fR] [\fB\-\-max\-dpi\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Shrink a PDF: recompress streams, downsample large images, drop unused objects
+.SH OPTIONS
+.TP
+\fB\-\-quality\fR \fI<N>\fR
+JPEG quality for re\-encoded images, 1\-100 [range: 1..=100] [default: 75] [filter alias: q]
+.TP
+\fB\-\-max\-dpi\fR \fI<N>\fR
+Downsample images placed above this resolution (dots per inch) [range: 10..=2400] [default: 150]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: pdf.compress  (pdf \-> pdf)
+See `oxi help pdf.compress` for examples.

@@ -99,7 +99,7 @@ Unknown config keys fail with `E-CONFIG-PARSE`.
 
 ## Building
 
-`npm run build` compiles the addon for the host and copies it into `npm/<triple>/`. CI cross-compiles the other seven triples (Linux glibc and musl, macOS, Windows, x64 and arm64). This checkout enables the `data`, `text` and `crypto` engine families.
+`npm run build` compiles the addon for the host and copies it into `npm/<triple>/`. CI cross-compiles the other seven triples (Linux glibc and musl, macOS, Windows, x64 and arm64). This checkout enables the full default engine family set (`pdf`, `image`, `office`, `slides`, `sheet`, `archive`, `data`, `font`, `crypto`, `text`).
 
 ## Licence
 

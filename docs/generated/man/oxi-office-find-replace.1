@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-office-find-replace 1  "oxi-office-find-replace " 
+.SH NAME
+oxi\-office\-find\-replace \- Find and replace text across formatting runs, keeping formatting
+.SH SYNOPSIS
+\fBoxi\-office\-find\-replace\fR [\fB\-\-find\fR] [\fB\-\-replace\fR] [\fB\-\-regex\fR] [\fB\-\-ignore\-case\fR] [\fB\-\-whole\-word\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Find and replace text across formatting runs, keeping formatting
+.SH OPTIONS
+.TP
+\fB\-\-find\fR \fI<TEXT>\fR
+Text (or pattern, with \-\-regex) to find [required]
+.TP
+\fB\-\-replace\fR \fI<TEXT>\fR
+Replacement text; with \-\-regex, $1 or ${name} insert capture groups [default: ]
+.TP
+\fB\-\-regex\fR[=\fI<BOOL>\fR]
+Treat `find` as a regular expression
+.TP
+\fB\-\-ignore\-case\fR[=\fI<BOOL>\fR]
+Match regardless of letter case
+.TP
+\fB\-\-whole\-word\fR[=\fI<BOOL>\fR]
+Match whole words only
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: office.find\-replace  (<doc> \-> <doc>)
+See `oxi help office.find\-replace` for examples.

@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-text 1  "oxi-text " 
+.SH NAME
+oxi\-text \- text tools
+.SH SYNOPSIS
+\fBoxi\-text\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+text tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-text\-count(1)
+Count bytes, characters, grapheme clusters, words and lines
+.TP
+oxi\-text\-diff(1)
+Unified diff of two text files
+.TP
+oxi\-text\-diff\-report(1)
+Compare two text files line by line and report the changes as data
+.TP
+oxi\-text\-encoding\-convert(1)
+Re\-encode text (default: detected encoding to UTF\-8); unmappable characters fail unless on_error=replace
+.TP
+oxi\-text\-encoding\-detect(1)
+Detect a text file\*(Aqs encoding (BOM, UTF\-16 pattern, UTF\-8 check, then statistics)
+.TP
+oxi\-text\-line\-endings(1)
+Convert line endings to LF, CRLF or CR, warning when the input mixed them
+.TP
+oxi\-text\-normalize(1)
+Unicode\-normalize text (NFC by default), trim trailing whitespace, fix the final newline, convert tabs
+.TP
+oxi\-text\-help(1)
+Print this message or the help of the given subcommand(s)

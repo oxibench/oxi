@@ -1,0 +1,104 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-pdf 1  "oxi-pdf " 
+.SH NAME
+oxi\-pdf \- pdf tools
+.SH SYNOPSIS
+\fBoxi\-pdf\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+pdf tools
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+oxi\-pdf\-annotate(1)
+Add an annotation (note, free text, highlight, underline, strike\-out or box)
+.TP
+oxi\-pdf\-compress(1)
+Shrink a PDF: recompress streams, downsample large images, drop unused objects
+.TP
+oxi\-pdf\-crop(1)
+Crop pages to a rectangle or by margins (sets the CropBox)
+.TP
+oxi\-pdf\-extract\-attachments(1)
+Extract embedded files (document attachments and file attachment annotations)
+.TP
+oxi\-pdf\-extract\-images(1)
+Extract images: JPEGs as stored, other images as PNG (or raw pixels without a PNG encoder)
+.TP
+oxi\-pdf\-extract\-pages(1)
+Keep only the selected pages, in the order given
+.TP
+oxi\-pdf\-extract\-tables(1)
+Extract tables (from ruling lines, or from column alignment) as one sheet per table
+.TP
+oxi\-pdf\-extract\-text(1)
+Extract text in reading order (columns detected, tables as tab\-separated rows)
+.TP
+oxi\-pdf\-fill\-form(1)
+Fill AcroForm fields from a JSON object or name=value pairs
+.TP
+oxi\-pdf\-flatten(1)
+Flatten form fields (and optionally annotations) into page content
+.TP
+oxi\-pdf\-from\-images(1)
+Make a PDF with one image per page (pixels embedded losslessly)
+.TP
+oxi\-pdf\-linearize(1)
+Linearize for fast web view (first page first; hint tables are approximate)
+.TP
+oxi\-pdf\-merge(1)
+Concatenate PDFs in the order given
+.TP
+oxi\-pdf\-metadata(1)
+Read document metadata (title, author, dates, XMP)
+.TP
+oxi\-pdf\-ocr(1)
+Recognise text on scanned pages and add it as an invisible, searchable layer (needs `ml.ocr`)
+.TP
+oxi\-pdf\-page\-numbers(1)
+Add page numbers
+.TP
+oxi\-pdf\-protect(1)
+Encrypt with AES\-256 (PDF 2.0 security handler, revision 6) and a password
+.TP
+oxi\-pdf\-redact(1)
+Redact: remove text and images inside areas or matching text from the content, then draw boxes
+.TP
+oxi\-pdf\-render(1)
+Render pages to images
+.TP
+oxi\-pdf\-reorder(1)
+Reorder pages (a list such as 3,1,2 or `reverse`)
+.TP
+oxi\-pdf\-rotate(1)
+Rotate pages clockwise by 90, 180 or 270 degrees
+.TP
+oxi\-pdf\-set\-metadata(1)
+Set document metadata (Info dictionary, mirrored into XMP when present)
+.TP
+oxi\-pdf\-sign\-visual(1)
+Stamp a visible signature block (NOT a cryptographic signature; proves nothing about the signer)
+.TP
+oxi\-pdf\-split(1)
+Split a PDF into one file per page, per range or every N pages
+.TP
+oxi\-pdf\-strip(1)
+Remove metadata, XMP, JavaScript and actions, attachments, thumbnails and other hidden data
+.TP
+oxi\-pdf\-to\-pdfa(1)
+Convert to PDF/A\-2b, best effort (embeds fonts, sRGB output intent, XMP; no veraPDF guarantee)
+.TP
+oxi\-pdf\-unlock(1)
+Remove encryption using the password you supply (never cracks passwords)
+.TP
+oxi\-pdf\-validate(1)
+Check a PDF\*(Aqs structure and its PDF/A claim (structural checks only; not veraPDF)
+.TP
+oxi\-pdf\-watermark(1)
+Stamp a text watermark, or the first page of a second input (an image or PDF), on pages
+.TP
+oxi\-pdf\-help(1)
+Print this message or the help of the given subcommand(s)

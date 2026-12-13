@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH oxi-image-auto-orient 1  "oxi-image-auto-orient " 
+.SH NAME
+oxi\-image\-auto\-orient \- Apply the EXIF orientation to the pixels and reset the tag to top\-left
+.SH SYNOPSIS
+\fBoxi\-image\-auto\-orient\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUTS\fR] 
+.SH DESCRIPTION
+Apply the EXIF orientation to the pixels and reset the tag to top\-left
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIINPUTS\fR]
+Input files, each processed on its own (globs, `\-`, @list.txt)
+.SH EXTRA
+Tool id: image.auto\-orient  (<raster> \-> <raster>)
+See `oxi help image.auto\-orient` for examples.
