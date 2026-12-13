@@ -137,7 +137,9 @@ impl<'a> Resolver<'a> {
         if self.set.has(requested) {
             return requested.to_string();
         }
+        // Keep a serif document serif: `Georgia` gives `Liberation Serif`.
         let used = oxi_render::fonts::substitute(requested)
+            .or_else(|| Some(oxi_render::fonts::closest_family(requested)))
             .filter(|s| self.set.has(s))
             .map(str::to_string)
             .unwrap_or_else(|| {

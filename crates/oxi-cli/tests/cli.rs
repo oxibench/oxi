@@ -983,3 +983,19 @@ fn rendering_html_misnamed_as_pdf_into_a_directory_writes_png() {
     assert!(d.exists("out/page.png"), "{}", stdout(&o));
     assert!(!d.exists("out/page.html"));
 }
+
+#[test]
+fn rendering_a_pdf_into_a_directory_writes_png_pages() {
+    let d = Dir::new();
+    d.write("notes.md", b"# Title\n\nOne page of text.\n");
+    let o = d.oxi(&["notes.md", "notes.pdf"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    // Rendered pages used to be wrapped back into one-page PDFs.
+    let o = d.oxi(&["pdf", "render", "notes.pdf", "--dpi", "30", "-o", "pages/"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+    assert!(d.exists("pages/notes.png"), "{}", stdout(&o));
+    // Image tools still write their input's format.
+    let o = d.oxi(&["pages/notes.png", "-f", "rotate:angle=90", "-o", "rot/"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+    assert!(d.exists("rot/notes.png"), "{}", stdout(&o));
+}

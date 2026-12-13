@@ -293,8 +293,12 @@ impl<'a> Gen<'a> {
             gap(LEADING, PARA_GAP_TIGHT),
             em(LEADING)
         );
-        let _ = writeln!(head, "#set list(spacing: 0.65em)");
+        let _ = writeln!(head, "#set list(spacing: 0.65em, marker: ([•], [◦], [▪]))");
         let _ = writeln!(head, "#set enum(spacing: 0.65em)");
+        let _ = writeln!(
+            head,
+            "#show link: it => underline(text(fill: rgb(\"#0563c1\"), it))"
+        );
         let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
         let _ = writeln!(head, "#show heading: set block(above: 14pt, below: 7pt)");
         let _ = writeln!(head, "#set table(stroke: 0.5pt + luma(110), inset: 4pt)");
@@ -557,7 +561,8 @@ impl<'a> Gen<'a> {
         if style.align != Align::Left {
             let _ = writeln!(self.out, "#set align({})", align(style.align));
         }
-        let left = style.indent_left.max(0.0);
+        // A hanging first line starts left of the paragraph's left indent.
+        let left = (style.indent_left + style.indent_first.min(0.0)).max(0.0);
         let right = style.indent_right.max(0.0);
         let padded = left > 0.0 || right > 0.0;
         if padded {
@@ -574,7 +579,17 @@ impl<'a> Gen<'a> {
             );
             self.behind = Some(f);
         }
+        // Typst lays out text alone in a block without making a paragraph,
+        // so `first-line-indent` and `hanging-indent` apply only inside an
+        // explicit `par`.
+        let indented = style.indent_first != 0.0;
+        if indented {
+            self.out.push_str("#par[");
+        }
         self.inlines(inlines);
+        if indented {
+            self.out.push(']');
+        }
         if fill.is_some() {
             self.out.push(']');
         }
@@ -613,6 +628,15 @@ impl<'a> Gen<'a> {
                 width,
                 height,
             } => self.image(*resource, alt, *width, *height),
+            Inline::Footnote(blocks) if matches!(blocks.as_slice(), [Block::Para { .. }]) => {
+                self.out.push_str("#footnote[");
+                if let Some(Block::Para { inlines, .. }) = blocks.first() {
+                    self.container += 1;
+                    self.inlines(inlines);
+                    self.container -= 1;
+                }
+                self.out.push(']');
+            }
             Inline::Footnote(blocks) => {
                 self.out.push_str("#footnote[");
                 self.container += 1;
@@ -635,7 +659,19 @@ impl<'a> Gen<'a> {
 
     /// One text run: the text as a string literal, wrapped in style functions.
     fn run(&mut self, text: &str, s: &TextStyle) {
-        let mut body = format!("#{};", lit(text));
+        // Typst shapes U+0009 to nothing, which glues "Name\tPage" together.
+        // The IR has no tab stops; a half-inch gap stands in for one.
+        let mut body = text
+            .split('\t')
+            .map(|part| {
+                if part.is_empty() {
+                    String::new()
+                } else {
+                    format!("#{};", lit(part))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("#h(36pt);");
         if s.superscript {
             body = format!("#super[{body}]");
         } else if s.subscript {
@@ -716,7 +752,7 @@ impl<'a> Gen<'a> {
         let w = w.clamp(1.0, self.text_width);
         let _ = write!(
             self.out,
-            "#block(above: 0.65em, below: 0.65em)[#image({}, width: {}, height: {}, fit: \"contain\"",
+            "#box(baseline: 0pt)[#image({}, width: {}, height: {}, fit: \"contain\"",
             lit(&img.path),
             pt(w),
             pt(h.max(1.0))
@@ -724,7 +760,7 @@ impl<'a> Gen<'a> {
         if !alt.is_empty() {
             let _ = write!(self.out, ", alt: {}", lit(alt));
         }
-        self.out.push_str("))]");
+        self.out.push_str(")]");
     }
 
     fn table(&mut self, t: &DocTable) {
@@ -844,7 +880,12 @@ impl<'a> Gen<'a> {
         self.out.push_str(&args.join(", "));
         self.out.push_str(")[");
         let saved = std::mem::take(&mut self.out);
+        let saved_behind = self.behind;
+        if c.fill.is_some() {
+            self.behind = c.fill;
+        }
         self.blocks(&c.blocks);
+        self.behind = saved_behind;
         let content = std::mem::replace(&mut self.out, saved);
         self.out.push_str(&content);
         self.out.push(']');

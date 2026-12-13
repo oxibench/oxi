@@ -585,7 +585,9 @@ fn shading_lists_and_images_lay_out() {
         markup.contains("#block(fill: rgb(\"#1a1a2e\"), inset: 8pt, width: 100%)"),
         "{markup}"
     );
-    assert!(markup.contains("#block(above: 0.65em, below: 0.65em)"));
+    // Images sit inline in their paragraph, side by side like Word.
+    assert!(markup.contains("#box(baseline: 0pt)[#image("), "{markup}");
+    assert!(!markup.contains("))]"), "{markup}");
     assert!(markup.contains("spacing: 0.65em"));
     assert!(markup.contains("leading: 0.65em"));
     assert!(markup.contains("rgb(\"#111111\")"), "{markup}");
@@ -820,4 +822,36 @@ fn tight_spacing_in_lists_and_hostile_spacing_values() {
     let pdf = pdf_with(&ctx, &doc).unwrap();
     let (_, text) = text_of(&pdf);
     assert!(text.contains("Weird") && text.contains("#read"), "{text}");
+}
+
+fn markup(doc: &Doc) -> String {
+    let (ctx, _) = ctx();
+    oxi_typst_bridge::to_markup(&ctx, doc).unwrap().0
+}
+
+#[test]
+fn indents_tabs_and_images_reach_the_markup() {
+    let hang = Block::Para {
+        style: ParaStyle {
+            indent_left: 36.0,
+            indent_first: -36.0,
+            ..ParaStyle::default()
+        },
+        inlines: vec![t("Hanging")],
+    };
+    let doc = Doc {
+        blocks: vec![hang, p(vec![t("Name\tPage")])],
+        ..Doc::default()
+    };
+    let m = markup(&doc);
+    // Indents need an explicit paragraph to take effect in Typst.
+    assert!(m.contains("hanging-indent: 36pt"), "{m}");
+    assert!(m.contains("#par[#\"Hanging\";]"), "{m}");
+    // The hanging first line starts at the margin, not at the left indent.
+    assert!(!m.contains("#pad(left: 36pt"), "{m}");
+    // A tab becomes a gap, not nothing.
+    assert!(m.contains("#\"Name\";#h(36pt);#\"Page\";"), "{m}");
+    // The PDF still lays out.
+    let (_, text) = text_of(&pdf(&doc));
+    assert!(text.contains("Hanging"), "{text}");
 }

@@ -890,17 +890,20 @@ impl Engine {
                     let format = input_format.ok_or_else(|| {
                         OxiError::internal("no input format to encode this value")
                     })?;
-                    // A raster left over from a document whose real format
-                    // differs from its name (HTML saved as `.pdf`) has no
-                    // route back to that format: write it as PNG instead.
-                    let raster = matches!(other, Value::Raster(_)).then(|| other.clone());
-                    let mut blob = match ctx.to_format(other, format) {
-                        Err(e) if e.code == "E-NO-ROUTE" => match raster {
-                            Some(r) => ctx.to_format(r, FormatId("png"))?,
-                            None => return Err(e),
-                        },
-                        res => res?,
+                    // A raster left over from a non-image input (pages rendered
+                    // from a PDF or document) is written as PNG: encoding it back
+                    // to the input's format would wrap each page in a new PDF, or
+                    // fail when that format has no route from a raster (HTML
+                    // saved as `.pdf`).
+                    let from_image = format
+                        .info()
+                        .is_some_and(|i| i.family == oxi_core::Family::Image);
+                    let format = if matches!(other, Value::Raster(_)) && !from_image {
+                        FormatId("png")
+                    } else {
+                        format
                     };
+                    let mut blob = ctx.to_format(other, format)?;
                     if blob.name.is_none() {
                         let ext = blob.format.unwrap_or(format).extension();
                         blob.name = Some(format!("{stem}.{ext}"));
