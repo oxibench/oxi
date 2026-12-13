@@ -14,6 +14,7 @@ use oxi_core::ir::{
 };
 use oxi_core::{Bytes, Ctx, OxiError, Result};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- tokenizer
 
@@ -1131,7 +1132,7 @@ impl<'a> Converter<'a> {
     fn merged_decls(&self, e: &Element) -> Vec<(String, String)> {
         let mut decls = Vec::new();
         for r in self.sheet.matching(e) {
-            decls.extend(declarations(&r.body));
+            decls.extend(r.body.iter().cloned());
         }
         if let Some(st) = e.attr("style") {
             decls.extend(declarations(st));
@@ -1358,8 +1359,15 @@ fn paint_blocks(blocks: &mut [Block], fill: Color) {
 struct CssRule {
     spec: u16,
     sel: Sel,
-    body: String,
+    /// Index of the rule body, shared by every selector of one rule.
+    body_id: usize,
+    body: Arc<Vec<(String, String)>>,
 }
+
+/// Selectors kept from all `<style>` blocks. Real stylesheets stay far below.
+const MAX_CSS_SELECTORS: usize = 20_000;
+/// Declarations kept across all rule bodies.
+const MAX_CSS_DECLS: usize = 50_000;
 
 enum Sel {
     Tag(String),
@@ -1434,18 +1442,35 @@ impl Sheet {
             .filter(|r| r.matches(e))
             .collect();
         rules.sort_by_key(|r| r.spec);
-        rules
+        // One body listed under several matching selectors (`p, p, p {..}`)
+        // applies once, at its last (highest) position.
+        let mut seen = std::collections::HashSet::new();
+        let mut unique: Vec<&CssRule> = rules
+            .into_iter()
+            .rev()
+            .filter(|r| seen.insert(r.body_id))
+            .collect();
+        unique.reverse();
+        unique
     }
 }
 
 fn load_sheet(root: &Element) -> Sheet {
-    let mut rules = Vec::new();
+    let mut acc = SheetAcc::default();
     for st in root.descendants() {
         if st.name == "style" {
-            rules.extend(parse_sheet(&st.text()));
+            parse_sheet_into(&st.text(), &mut acc);
         }
     }
-    Sheet::new(rules)
+    Sheet::new(acc.rules)
+}
+
+/// Rules gathered so far, with the shared caps on selectors and declarations.
+#[derive(Default)]
+struct SheetAcc {
+    rules: Vec<CssRule>,
+    bodies: usize,
+    decls: usize,
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -1461,30 +1486,42 @@ fn strip_css_comments(css: &str) -> String {
     out
 }
 
-fn parse_sheet(css: &str) -> Vec<CssRule> {
+/// Parse one stylesheet into `acc`. Each rule body is parsed once and shared
+/// by its selectors; rules past the caps are dropped.
+fn parse_sheet_into(css: &str, acc: &mut SheetAcc) {
     let css = strip_css_comments(css);
-    let mut rules = Vec::new();
     let mut rest = css.as_str();
     while let Some(start) = rest.find('{') {
         let sel = rest[..start].trim();
         rest = rest.get(start + 1..).unwrap_or("");
         let end = rest.find('}').unwrap_or(rest.len());
-        let body = rest.get(..end).unwrap_or("").to_string();
+        let body = rest.get(..end).unwrap_or("");
         rest = rest.get(end + 1..).unwrap_or("");
         if sel.is_empty() || sel.starts_with('@') {
             continue;
         }
+        let decls = declarations(body);
+        if acc.decls.saturating_add(decls.len()) > MAX_CSS_DECLS {
+            return;
+        }
+        acc.decls += decls.len();
+        let body = Arc::new(decls);
+        let body_id = acc.bodies;
+        acc.bodies += 1;
         for part in sel.split(',') {
+            if acc.rules.len() >= MAX_CSS_SELECTORS {
+                return;
+            }
             if let Some((spec, sel)) = simple_selector(part) {
-                rules.push(CssRule {
+                acc.rules.push(CssRule {
                     spec,
                     sel,
-                    body: body.clone(),
+                    body_id,
+                    body: Arc::clone(&body),
                 });
             }
         }
     }
-    rules
 }
 
 /// The subject of `sel` (the last compound), ignoring combinators and pseudos.
@@ -2143,6 +2180,31 @@ mod tests {
             decode(&ctx(), &Bytes::from(html)).unwrap_err().code,
             "E-LIMIT-DEPTH"
         );
+    }
+
+    #[test]
+    fn repeated_selectors_do_not_multiply_rule_bodies() {
+        // `p,p,...{color:red;...}`: 20k selectors on a 10k-declaration body
+        // used 4+ GB and minutes. Bodies are now shared and capped.
+        let html = format!(
+            "<style>{}{{{}}}</style><body><p>x</p><p class=a>y</p></body>",
+            vec!["p"; 20_000].join(","),
+            "color:red;".repeat(10_000)
+        );
+        let start = std::time::Instant::now();
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(d.plain_text(), "x\ny\n");
+    }
+
+    #[test]
+    fn shared_rule_bodies_still_style_text() {
+        let html = "<style>h9, .big, p { font-weight: bold }</style><p>t</p>";
+        let mut acc = SheetAcc::default();
+        parse_sheet_into("h9, .big, p { font-weight: bold }", &mut acc);
+        assert_eq!(acc.rules.len(), 3);
+        assert_eq!(acc.bodies, 1);
+        assert!(decode(&ctx(), &Bytes::from(html)).is_ok());
     }
 
     #[test]
