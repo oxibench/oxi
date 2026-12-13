@@ -49,6 +49,6 @@ window class with `xprop WM_CLASS` and adjust `oxibench.desktop`.
 ## CLI and ML
 
 The CLI installs separately: `./install.sh`, the `.deb`/`.rpm` from `packaging/nfpm`, AUR
-(`packaging/aur`), Nix (`packaging/nix`) or Homebrew on Linux. The release CLI is a single static
-binary (about 30.1 MiB). Optional ML tools (`--features ml`) need model files fetched separately;
+(`packaging/aur`), Nix (`packaging/nix`) or Homebrew on Linux. The release CLI is a single
+binary (about 30 MiB on macOS arm64; the Linux size was not measured). Optional ML tools (`--features ml`) need model files fetched separately;
 see `MODELS.md`. The macOS-only `apple` family is absent on Linux.

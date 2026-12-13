@@ -15,7 +15,7 @@ All timings were measured on Apple Silicon (`arm64-apple-macosx`) with the strip
 | DOCX → PDF (built-in Typst) | `46.8 ms`, `34.2 MiB` | LibreOffice `~1,400 ms` |
 | BLAKE3 file hash | `7.8 ms` | `shasum` SHA-256 `12.2 ms` |
 | MCP `tools/list`, compact | `5` tools, `4,718 B` | n/a |
-| MCP `tools/list`, full | `117` tools, `163,007 B` | compact is `-97.1%` |
+| MCP `tools/list`, full | `118` tools, `166,052 B` (default macOS build) | compact is `-97.2%` |
 | Web workbench, Simple Mode | `124` browser-local tools | n/a |
 
 The DOCX → PDF row measures a simple generated document. It says nothing about how well a complex Word file lays out; see the trade-offs below.
@@ -78,7 +78,7 @@ oxi image trace logo.png -o logo.svg --preset poster --curve spline
 
 `oxi mcp --allow-dir ./workspace` starts a stdio MCP server built into the CLI.
 
-- **Small discovery cost.** The compact default exposes 5 tools (`oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool`, `oxi_explain`) in `4,718 B`. The full catalog is 117 tools in `163,007 B`. That is `-97.1%` of the prompt tokens spent on tool definitions. Agents find the right tool with `oxi_search_tools` instead of loading every schema.
+- **Small discovery cost.** The compact default exposes 5 tools (`oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool`, `oxi_explain`) in `4,718 B`. The full catalog is 118 tools in `166,052 B` on the default macOS build. That is `-97.2%` of the prompt tokens spent on tool definitions. Agents find the right tool with `oxi_search_tools` instead of loading every schema.
 - **Jailed paths.** Every path is checked against `--allow-dir`. With no allowed directory every path is refused. Symlinks that leave the jail, `..` traversal and `-` (stdin/stdout) are refused before the engine opens anything.
 - **Structured results.** Replies are JSON (paths, sizes, probe reports, plans). File bytes are never echoed into the model's context.
 - `dry_run` plans a job and writes nothing.

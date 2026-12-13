@@ -13,9 +13,9 @@
   <p>
     <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-e8622b?style=flat-square"></a>
     <img alt="Pure Rust" src="https://img.shields.io/badge/rust-forbid(unsafe__code)-1c1f24?style=flat-square&logo=rust">
-    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-30.2%20MiB-1c1f24?style=flat-square">
+    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-~30%20MiB-1c1f24?style=flat-square">
     <img alt="Cold Start" src="https://img.shields.io/badge/cold%20start-4.6%20ms-198754?style=flat-square">
-    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-214%20total%20(112%20user--facing)-1c1f24?style=flat-square">
+    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-219%20total%20(112%20user--facing,%20macOS)-1c1f24?style=flat-square">
     <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1c1f24?style=flat-square"></a>
   </p>
 
@@ -38,10 +38,10 @@ Most file workflows glue together Ghostscript, ImageMagick, Pandoc, LibreOffice,
 
 **Oxibench replaces the whole stack with one memory-safe Rust engine** compiled into every shell you need:
 
-- **One 30.2 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
+- **One CLI binary (`oxi`, about 30 MiB stripped)** — cold starts in **4.6 ms** (measured, see [Benchmarks](#benchmarks)), and the default macOS build registers 219 tools in 12 families (15 with `--features full`) covering PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC.
 - **Native Desktop App (`oxi-ui` / `Oxibench.app`)** — Graphite & Oxide Copper workbench with Studio, Batch, and Watch modes, Dark & Light themes, GPU micro-animations, subtle Web Audio tactile sounds, and a live `</> CLI` recipe drawer.
 - **Zero-Upload Web Workbench (`site/`)** — normie-friendly **Simple mode (default)** with a universal "Drop anything" box, `⌘K` search, and 120+ instant browser + WebAssembly tools, plus a one-click **Advanced mode** toggle for CLI pipelines, `--explain` route planning, SDKs, and MCP.
-- **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `163 KB` full catalog — **97.1% smaller** context footprint).
+- **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `166 KB` full catalog — **97.2% smaller** context footprint).
 
 ---
 
@@ -95,7 +95,7 @@ Run locally with any static file server (for example `python3 -m http.server -d 
 
 ## Benchmarks
 
-Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](bench/compare.py) with the stripped `--profile cli` binary (`target/cli/oxi`, **30.1 MiB**, 3-run median):
+Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](bench/compare.py) with the stripped `--profile cli` binary (`target/cli/oxi`, **30.1 MiB** at the time, 3-run median). These are one machine's numbers from that run; rerun `python3 bench/compare.py` to reproduce them:
 
 | Operation | Oxibench (`oxi`) | Peak RSS | Reference Tool | Result |
 | :--- | ---: | ---: | :--- | :--- |
@@ -113,7 +113,7 @@ Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](benc
 
 Solid Brotli-11 packing of all 20 bundled fonts (`7.43 MB → 2.21 MiB`, -68.7%), `brotli` / `miniz_oxide` deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI in half — from **61.5 MiB → 30.1 MiB (-51%)** — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
 
-Split `@oxibench/wasm` browser modules load on demand per family: `core` (**1.63 MB** gzipped), `sheet` (**1.82 MB** gz), `archive` (**1.95 MB** gz), `font` (**2.25 MB** gz), `video` (**2.54 MB** gz), `audio` (**2.63 MB** gz).
+Split `@oxibench/wasm` browser modules load on demand per family, at roughly `core` **1.6 MB**, `sheet` **1.8 MB**, `archive` **1.9 MB**, `font` **2.1 MB**, `video` **2.5 MB** and `audio` **2.6 MB** gzipped; the per-module table with the measurement date is in [`crates/oxi-wasm/README.md`](crates/oxi-wasm/README.md).
 
 ---
 
@@ -122,7 +122,7 @@ Split `@oxibench/wasm` browser modules load on demand per family: `core` (**1.63
 ### Install / Build the CLI
 
 ```sh
-# Build the slimmed 30.1 MiB CLI from source (Rust toolchain pinned in rust-toolchain.toml)
+# Build the size-optimised CLI from source (Rust toolchain pinned in rust-toolchain.toml)
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --profile cli -p oxi-cli
 # Output: target/cli/oxi
@@ -162,7 +162,7 @@ oxi tools --family pdf
 oxi help pdf.compress
 ```
 
-> **Smart safety guard:** An image is not a document. Running `oxi scan.png scan.docx` refuses to silently drop pixels into a blank document, returns `E-NO-ROUTE`, and points straight to on-device OCR (`oxi apple ocr-doc` on macOS).
+> **Smart safety guard:** An image is not a document. Running `oxi scan.png scan.docx` refuses to silently drop pixels into a blank document: it exits 3 with `E-NO-ROUTE` and a hint that OCR is needed. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that OCR on-device.
 
 Inputs accept file paths, globs (`'*.pdf'`), `-` for stdin, or `@list.txt`. Flags include `-y` (overwrite), `-n` (dry run), `--explain` (print route), `--deterministic` (byte-identical output), `--strip-metadata`, `--timeout`, and `--json` (NDJSON event stream). Exit codes: `0` ok, `1` internal, `2` usage, `3` unsupported, `4` corrupt, `5` limit, `6` password, `7` batch partial failure, `130` cancelled.
 
@@ -189,11 +189,11 @@ On non-macOS targets, `oxi-apple` compiles cleanly as a stub returning `E-APPLE-
 
 ## Compact MCP Server for AI Agents
 
-Expose Oxibench's full toolset (`111` user-facing tools + built-ins, `117` tools in full MCP mode) to Claude, Cursor, Windsurf, or any MCP client without bloating the model's context window:
+Expose Oxibench's full toolset (`112` user-facing tools plus 6 built-ins, `118` tools in full MCP mode on the default macOS build) to Claude, Cursor, Windsurf, or any MCP client without bloating the model's context window:
 
 ```sh
-oxi mcp --allow-dir ./workspace               # compact default: 5 tools (4,718 B — 97.1% smaller!)
-oxi mcp --allow-dir ./workspace --mode full   # full catalog (117 tools, 163,007 B)
+oxi mcp --allow-dir ./workspace               # compact default: 5 tools (4,718 B — 97.2% smaller)
+oxi mcp --allow-dir ./workspace --mode full   # full catalog (118 tools, 166,052 B)
 oxi mcp --allow-dir ./workspace --mode full --families pdf,image
 ```
 
@@ -247,17 +247,17 @@ if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 | Family | Formats & Capabilities |
 | :--- | :--- |
 | **`pdf`** | Merge, split, compress, rotate, crop, watermark, page numbers, sign stamp, protect/unlock, redact, validate, PDF/A-2b, `pdf.to-svg`, `pdf.ocr`, `pdf.strip`, extract text/images |
-| **`image`** | PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, QOI, AVIF, lossless SVG vector IR, resize, crop, rotate, adjust, strip EXIF |
+| **`image`** | PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, QOI, AVIF, lossless SVG vector IR, raster → SVG tracing, resize, crop, rotate, flip, compress, color convert, auto-orient, strip/edit EXIF |
 | **`office`** | DOCX, ODT, RTF, HTML, Markdown, EPUB, Typst layout → PDF, rich `PDF → DOCX`, `office.strip` |
 | **`slides`** | PPTX, ODP → PDF/PNG, merge, outline, extract text/notes/images, stats, `slides.strip` |
-| **`sheet`** | XLSX, ODS, CSV, TSV, Parquet, clean, dedupe, filter, sort, select, merge, split, schema, stats, `sheet.strip` |
+| **`sheet`** | XLSX, ODS, CSV, TSV, clean, dedupe, filter, sort, select, merge, split, schema, stats, `sheet.strip` |
 | **`archive`** | ZIP (AES-256), TAR, GZ, BZ2, XZ, ZSTD, 7z, create, extract (zip-slip jailed), list, test, protect/unlock, `archive.strip` |
 | **`data`** | JSON, YAML, TOML, XML, NDJSON, format, minify, validate (JSON Schema), diff, JSONPath query |
 | **`font`** | TTF, OTF, WOFF, WOFF2, inspect, subset, coverage, validate, rename, split collections |
 | **`crypto`** | `age` X25519 / passphrase encryption & decryption, BLAKE3, SHA-256/384/512, checksum verify, universal `crypto.strip` |
 | **`text`** | Encoding detect & convert, line endings, Unicode NFC/NFKC normalize, diff, word/grapheme counts |
 | **`apple`** *(macOS)* | Vision OCR (`apple.ocr`, `ocr-pdf`, `ocr-doc`), Lift Subject (`remove-bg`), `deskew`, `barcode`, hardware ImageIO HEIC |
-| **`audio` / `video` / `ml`** *(opt-in `--features full`)* | WAV, FLAC, OGG, MP3, AAC, MP4, WebM, MKV, GIF import, experimental pure-Rust background removal, OCR, Whisper speech-to-text and Real-ESRGAN upscaling (`oxi models download`) |
+| **`audio` / `video` / `ml`** *(opt-in `--features full`)* | WAV, FLAC, OGG and Opus read/write; MP3, AAC and M4A read only; MP4/MOV and WebM/MKV remux, thumbnails, frames, GIF → MP4/WebM; experimental pure-Rust background removal, OCR, Whisper speech-to-text and Real-ESRGAN upscaling (`oxi models download`) |
 
 ---
 

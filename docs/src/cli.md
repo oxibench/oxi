@@ -65,7 +65,7 @@ oxi logo.svg logo.pdf --explain        # print the route and whether it is lossl
 
 Raster-to-SVG (`oxi logo.png logo.svg` or `oxi image trace`) traces PNG, JPEG, WebP, GIF, BMP, TIFF, QOI, AVIF or HEIC images into scalable SVG paths locally with VTracer 1.0 (`--preset poster|bw|photo`, `--mode color|binary|watershed`, `--hierarchical stacked|cutout`, `--curve spline|polygon|pixel`).
 
-An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml`, run `oxi models download ocrs-en --accept-licence` once, then pass `--engine ml` to `oxi pdf ocr` or run `oxi ml ocr`. See [Local models](#local-models).
+An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml`, run `oxi models download ocrs-en --accept-licence` once, then pass `--engine ml -X` to `oxi pdf ocr` or run `oxi ml ocr -X` (the `ml.*` tools are experimental, so both need `-X`). See [Local models](#local-models).
 
 ## Metadata stripping
 
@@ -105,7 +105,7 @@ OCR options: `--level accurate|fast`, `--languages en-US,fr-FR`, `--dpi 72..300`
 
 ## Local models
 
-The `ml` family (`--features ml` or `full`) runs local weights that are not shipped with oxi. `oxi models` fetches them:
+The `ml` family (`--features ml` or `full`) runs local weights that are not shipped with oxi. Its tools are experimental: run them with `-X`, for example `oxi ml ocr scan.png -X`. `oxi models` fetches them:
 
 ```sh
 oxi models list                                 # name, size, licence, status

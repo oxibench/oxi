@@ -2,7 +2,7 @@
 
 ## Prebuilt CLI
 
-`install.sh` (and `install.ps1` on Windows) downloads a release archive from GitHub Releases of `oxibench/oxi`, checks SHA-256 against the published `SHA256SUMS`, and copies `oxi` into a directory you can write to. The default prefix is `$HOME/.local`. The script does not use sudo and is meant to be downloaded and read before it is run.
+`install.sh` (and `install.ps1` on Windows) downloads a release archive from GitHub Releases of `oxibench/oxi`, checks SHA-256 against the published `SHA256SUMS`, and copies `oxi` into a directory you can write to. The default prefix is `$HOME/.local` (binary in `$HOME/.local/bin`) for `install.sh` and `%LOCALAPPDATA%\oxi` (binary in `%LOCALAPPDATA%\oxi\bin`) for `install.ps1`, which takes `-Prefix`, `-Version` and `-Target`. The script does not use sudo and is meant to be downloaded and read before it is run.
 
 ```sh
 ./install.sh --prefix "$HOME/.local"
@@ -72,7 +72,7 @@ npm run build
 npm test
 ```
 
-The addon links the same families as the Python extension: the default set, plus `apple` on macOS. Prebuilt platform packages are optional dependencies under `npm/<triple>/`, so a published install does not compile. Node 22 or newer is what the package declares.
+The addon links the same families as the Python extension: the default set, plus `apple` on macOS. Prebuilt platform packages are optional dependencies under `npm/<triple>/`, so a published install does not compile. The package declares Node 18 or newer (`engines` in `package.json`).
 
 ## WASM
 

@@ -4,11 +4,11 @@
 
 ```powershell
 scoop install oxi                  # once the Scoop bucket is published
-winget install Oxibench.Oxi
-.\install.ps1                      # from a checkout: downloads, verifies SHA256SUMS, installs to %USERPROFILE%\.local\bin
+winget install Oxibench.Oxi        # once the winget manifest is published
+.\install.ps1                      # from a checkout: downloads, verifies SHA256SUMS, installs to %LOCALAPPDATA%\oxi\bin (-Prefix to change)
 ```
 
-x86_64 and ARM64 builds are published. The release CLI is one static binary of about 30.1 MiB.
+x86_64 and ARM64 builds are published. The release CLI is one binary of about 30 MiB (size measured on macOS arm64; not measured on Windows).
 Manifests live in `packaging/scoop` and `packaging/winget`.
 
 ## Desktop workbench

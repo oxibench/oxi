@@ -1,5 +1,5 @@
-# Normalize structured data (JSON, TOML, XML, YAML, CSV) into cleanly
-# formatted YAML with sorted keys.
+# Normalize structured data (JSON, NDJSON, TOML, XML, YAML) into cleanly
+# formatted YAML with sorted keys. CSV is not accepted: data.format refuses it.
 #
 # Run: oxi run examples/recipes/data-normalize-yaml.yaml config.json -o config.yaml
 version: 1

@@ -2,15 +2,17 @@
 
 MCP server for [Oxibench](https://github.com/oxibench/oxi). It speaks newline-delimited JSON-RPC 2.0 on stdin and stdout (protocol `2024-11-05` and `2025-03-26`) and calls the same engine as the `oxi` CLI. There is no format logic in this crate.
 
-The process lists four built-in tools plus every user-facing registry tool:
+By default (`--mode compact`) `tools/list` returns five tools, about 4.7 KB. `--mode full` returns six built-in tools plus one MCP tool per user-facing registry tool (118 tools on the default macOS build); `--families pdf,image` narrows the registry part.
 
-| Tool | What it does |
-| --- | --- |
-| `oxi_probe` | Format, size, hash and security flags for one file. |
-| `oxi_convert` | Convert a file. The output extension or `format` picks the target. |
-| `oxi_run` | Run a filter string or a recipe. |
-| `oxi_explain` | Show the route and the paths that would be written. Writes nothing. |
-| `data_format`, `image_resize`, `pdf_merge`, … | One MCP tool per user tool. The name is the id with `.` and `-` turned into `_`. |
+| Tool | Mode | What it does |
+| --- | --- | --- |
+| `oxi_probe` | both | Format, size, hash and security flags for one file. |
+| `oxi_convert` | both | Convert a file. The output extension or `format` picks the target. |
+| `oxi_search_tools` | both | Find registry tools and their option schemas. |
+| `oxi_run_tool` | both | Run one registry tool by id. |
+| `oxi_explain` | both | Show the route and the paths that would be written. Writes nothing. |
+| `oxi_run` | full | Run a filter string or a recipe. |
+| `data_format`, `image_resize`, `pdf_merge`, … | full | One MCP tool per user tool. The name is the id with `.` and `-` turned into `_`. |
 
 Codecs (`data.decode.json` and the rest) are not listed. Use `oxi_convert` for those.
 

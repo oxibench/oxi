@@ -8,7 +8,7 @@ Steps are separated by `|`. A step is a verb or a tool id, then options as `key=
 
 ```sh
 oxi scan.pdf -f "compress:q=70" out.pdf
-oxi notes.json -f "format:indent=2" notes.json -y
+oxi notes.json -f "format:indent=2" notes.json --in-place
 oxi a.json -f "minify | sort-keys" a.min.json
 ```
 
