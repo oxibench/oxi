@@ -7,7 +7,12 @@
 //! header row, PNG and JPEG images, two sections with different page sizes and
 //! orientations, a header and a footer with PAGE / NUMPAGES fields, footnotes,
 //! hyperlinks, dotted tab leaders, a text box, right-to-left and CJK runs,
-//! page breaks, keep-with-next and character formatting.
+//! page breaks, keep-with-next and character formatting. The last section
+//! adds roman, letter, zero-padded and parenthesised list labels, Wingdings
+//! bullets, a form line with left and right tab stops and underscore
+//! leaders, a borderless layout table, a table with cell borders only, and
+//! a centred heading style; the first page has its own header and even
+//! pages another (`w:titlePg`, `w:evenAndOddHeaders`).
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{Cursor, Write};
@@ -93,6 +98,9 @@ const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="
 <Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>
 <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
 <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+<Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+<Override PartName="/word/header3.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
 <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
 </Types>"#;
 
@@ -112,6 +120,9 @@ const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 <Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
 <Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.jpeg"/>
 <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/report" TargetMode="External"/>
+<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/>
+<Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header3.xml"/>
+<Relationship Id="rId12" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
 </Relationships>"#;
 
 const THEME: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -142,6 +153,9 @@ fn styles_with(extra: &str) -> String {
 <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
 <w:pPr><w:keepNext/><w:spacing w:before="40" w:after="0"/><w:outlineLvl w:val="2"/></w:pPr>
 <w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:color w:val="1F3763"/><w:sz w:val="24"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
+<w:pPr><w:keepNext/><w:spacing w:before="360" w:after="120"/><w:jc w:val="center"/><w:outlineLvl w:val="3"/></w:pPr>
+<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:b/><w:sz w:val="24"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
 <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr>
 <w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/></w:rPr></w:style>
@@ -179,11 +193,22 @@ fn numbering() -> String {
 <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="360" w:hanging="360"/></w:pPr></w:lvl>
 <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="792" w:hanging="432"/></w:pPr></w:lvl>
 </w:abstractNum>
+<w:abstractNum w:abstractNumId="4">
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/><w:lvlJc w:val="right"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
+<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%2)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl>
+<w:lvl w:ilvl="2"><w:start w:val="8"/><w:numFmt w:val="decimalZero"/><w:lvlText w:val="%1-%3"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>
+</w:abstractNum>
+<w:abstractNum w:abstractNumId="5">
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61607;"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings" w:hint="default"/></w:rPr></w:lvl>
+<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61656;"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings" w:hint="default"/></w:rPr></w:lvl>
+</w:abstractNum>
 <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
 <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
 <w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>
 <w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num>
 <w:num w:numId="5"><w:abstractNumId w:val="3"/></w:num>
+<w:num w:numId="6"><w:abstractNumId w:val="4"/></w:num>
+<w:num w:numId="7"><w:abstractNumId w:val="5"/></w:num>
 </w:numbering>"#
     )
 }
@@ -205,6 +230,23 @@ fn header() -> String {
 <w:hdr {W}><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:t>Contoso Ltd</w:t></w:r><w:r><w:tab/></w:r><w:r><w:tab/></w:r><w:r><w:t>Confidential</w:t></w:r></w:p></w:hdr>"#
     )
 }
+
+fn first_header() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr {W}><w:p><w:pPr><w:pStyle w:val="Header"/><w:jc w:val="right"/></w:pPr><w:r><w:t>Board copy</w:t></w:r></w:p></w:hdr>"#
+    )
+}
+
+fn even_header() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr {W}><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:t>Even page header</w:t></w:r></w:p></w:hdr>"#
+    )
+}
+
+const SETTINGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:evenAndOddHeaders/><w:defaultTabStop w:val="720"/></w:settings>"#;
 
 fn footer() -> String {
     format!(
@@ -385,17 +427,70 @@ fn body() -> String {
     b.push_str("<w:p><w:r><w:t>After the table, before the page break.</w:t></w:r><w:r><w:br w:type=\"page\"/></w:r><w:r><w:t>First text on the page after a manual break.</w:t></w:r></w:p>");
     // End of section 1 (Letter portrait), next page.
     b.push_str(
-        "<w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/><w:footerReference w:type=\"default\" r:id=\"rId5\"/><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:pPr></w:p>",
+        "<w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/><w:headerReference w:type=\"first\" r:id=\"rId10\"/><w:headerReference w:type=\"even\" r:id=\"rId11\"/><w:footerReference w:type=\"default\" r:id=\"rId5\"/><w:footerReference w:type=\"first\" r:id=\"rId5\"/><w:footerReference w:type=\"even\" r:id=\"rId5\"/><w:titlePg/><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:pPr></w:p>",
     );
     b.push_str(&p("Heading1", "Appendix"));
     b.push_str(&p(
         "",
         "This section is Letter landscape: it is wider than it is tall.",
     ));
+    b.push_str(&appendix());
     // Final section: landscape.
     b.push_str(
         "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/><w:footerReference w:type=\"default\" r:id=\"rId5\"/><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>",
     );
+    b
+}
+
+/// A cell with optional `w:tcPr` content.
+fn cell(tcpr: &str, text: &str) -> String {
+    format!(
+        "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/>{tcpr}</w:tcPr><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p></w:tc>"
+    )
+}
+
+/// Content of the landscape section.
+fn appendix() -> String {
+    let mut b = String::new();
+    b.push_str(&li(6, 0, "Roman one"));
+    b.push_str(&li(6, 0, "Roman two"));
+    b.push_str(&li(6, 1, "Lettered in parentheses"));
+    b.push_str(&li(6, 1, "Second lettered"));
+    b.push_str(&li(6, 2, "Zero-padded with the roman prefix"));
+    b.push_str(&li(6, 2, "Next zero-padded"));
+    b.push_str(&li(6, 0, "Roman three"));
+    b.push_str(&li(7, 0, "Wingdings square bullet"));
+    b.push_str(&li(7, 1, "Wingdings arrow bullet"));
+    // A form line: left stops with an underscore leader, then a right stop.
+    b.push_str(
+        "<w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:leader=\"underscore\" w:pos=\"5040\"/><w:tab w:val=\"left\" w:pos=\"5760\"/><w:tab w:val=\"right\" w:leader=\"underscore\" w:pos=\"12960\"/></w:tabs></w:pPr><w:r><w:t xml:space=\"preserve\">Signed:</w:t></w:r><w:r><w:tab/></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space=\"preserve\">Date:</w:t></w:r><w:r><w:tab/></w:r></w:p>",
+    );
+    b.push_str(
+        "<w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:leader=\"dot\" w:pos=\"2880\"/></w:tabs></w:pPr><w:r><w:t xml:space=\"preserve\">Item</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>left stop at two inches</w:t></w:r></w:p>",
+    );
+    b.push_str(&p("Heading4", "Signatures"));
+    // A layout table: no style borders and every border switched off.
+    b.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/><w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"nil\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>");
+    b.push_str(&format!(
+        "<w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+        cell("", "Prepared by"),
+        cell("", "Approved by"),
+        cell("", "J. Doe, Finance"),
+        cell("", "R. Roe, Board")
+    ));
+    b.push_str(&p(
+        "",
+        "A table with only a coloured rule under its header:",
+    ));
+    let rule = "<w:tcBorders><w:bottom w:val=\"single\" w:sz=\"12\" w:space=\"0\" w:color=\"C00000\"/></w:tcBorders>";
+    b.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>");
+    b.push_str(&format!(
+        "<w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+        cell(rule, "Metric"),
+        cell(rule, "Value"),
+        cell("", "Churn"),
+        cell("", "2.1%")
+    ));
     b
 }
 
@@ -416,6 +511,9 @@ pub fn business_docx() -> Vec<u8> {
         ("word/numbering.xml", numbering().as_bytes()),
         ("word/footnotes.xml", footnotes().as_bytes()),
         ("word/header1.xml", header().as_bytes()),
+        ("word/header2.xml", first_header().as_bytes()),
+        ("word/header3.xml", even_header().as_bytes()),
+        ("word/settings.xml", SETTINGS.as_bytes()),
         ("word/footer1.xml", footer().as_bytes()),
         ("word/theme/theme1.xml", THEME.as_bytes()),
         ("word/media/image1.png", &png),
@@ -439,6 +537,9 @@ pub fn package(body: &str, extra_styles: &str) -> Vec<u8> {
         ("word/numbering.xml", numbering().as_bytes()),
         ("word/footnotes.xml", footnotes().as_bytes()),
         ("word/header1.xml", header().as_bytes()),
+        ("word/header2.xml", first_header().as_bytes()),
+        ("word/header3.xml", even_header().as_bytes()),
+        ("word/settings.xml", SETTINGS.as_bytes()),
         ("word/footer1.xml", footer().as_bytes()),
         ("word/theme/theme1.xml", THEME.as_bytes()),
         ("word/media/image1.png", &png),

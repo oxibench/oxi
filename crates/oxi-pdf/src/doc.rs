@@ -363,6 +363,7 @@ fn decode_doc(ctx: &Ctx, inputs: Vec<Value>, _: ()) -> Result<Vec<Value>> {
                         widths: Vec::new(),
                         header_rows: 1,
                         rows,
+                        ..DocTable::default()
                     }));
                 }
             }

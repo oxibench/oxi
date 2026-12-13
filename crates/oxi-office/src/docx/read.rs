@@ -11,11 +11,13 @@ use crate::container::{Container, resolve_path};
 use crate::util::{self, from_twips, snap_page};
 use crate::xml::{self, Element};
 use oxi_core::ir::{
-    Align, Block, Cell, Color, Doc, DocTable, Field, Inline, Meta, PageSetup, ParaStyle, Resource,
+    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, ListStyle, Meta,
+    NumberFormat, PageSetup, ParaStyle, Resource, TabAlign, TabLeader, TabStop, TableBorders,
     TextStyle,
 };
 use oxi_core::{Bytes, Ctx, OxiError, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 /// One package relationship.
 #[derive(Debug, Clone)]
@@ -103,10 +105,16 @@ struct PProps {
     num_id: Option<String>,
     ilvl: Option<u32>,
     outline: Option<u8>,
+    /// Tab stops in twips, in the order set; `None` clears an inherited stop.
+    tabs: Vec<(i64, Option<TabStop>)>,
 }
 
 impl PProps {
     fn over(&mut self, o: &PProps) {
+        // Tab stops accumulate along the style chain; `clear` removes one.
+        if self.tabs.len() < 256 {
+            self.tabs.extend(o.tabs.iter().take(64).cloned());
+        }
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
@@ -143,6 +151,8 @@ struct RProps {
     size: Option<f32>,
     color: Option<Option<Color>>,
     highlight: Option<Option<Color>>,
+    /// Character spacing in points (`w:spacing`).
+    spacing: Option<f32>,
 }
 
 impl RProps {
@@ -152,7 +162,7 @@ impl RProps {
         }
         take!(
             bold, italic, underline, strike, sup, sub, small_caps, caps, hidden, font, size, color,
-            highlight
+            highlight, spacing
         );
     }
 }
@@ -205,6 +215,46 @@ fn parse_ppr(ppr: &Element) -> PProps {
                 if let Some(v) = e.attr("w:line").and_then(|v| v.trim().parse::<i64>().ok()) {
                     let auto = matches!(e.attr("w:lineRule"), None | Some("auto"));
                     p.line = Some((v, auto));
+                }
+            }
+            "w:tabs" => {
+                for t in e.children_named("w:tab").take(64) {
+                    let Some(pos) = t
+                        .attr("w:pos")
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .filter(|v| v.is_finite())
+                        .map(|v| v.round().clamp(-1e6, 1e6) as i64)
+                    else {
+                        continue;
+                    };
+                    let align = match t.attr("w:val").unwrap_or("left") {
+                        "clear" => {
+                            p.tabs.push((pos, None));
+                            continue;
+                        }
+                        // Bar tabs draw a rule and are not stops; list tabs
+                        // belong to numbering.
+                        "bar" | "num" => continue,
+                        "center" => TabAlign::Center,
+                        "right" | "end" => TabAlign::Right,
+                        "decimal" => TabAlign::Decimal,
+                        _ => TabAlign::Left,
+                    };
+                    let leader = match t.attr("w:leader").unwrap_or("none") {
+                        "dot" => TabLeader::Dot,
+                        "hyphen" => TabLeader::Hyphen,
+                        "underscore" | "heavy" => TabLeader::Underscore,
+                        "middleDot" => TabLeader::MiddleDot,
+                        _ => TabLeader::None,
+                    };
+                    p.tabs.push((
+                        pos,
+                        Some(TabStop {
+                            pos: from_twips(pos),
+                            align,
+                            leader,
+                        }),
+                    ));
                 }
             }
             "w:keepNext" => p.keep_next = Some(on_off(e)),
@@ -270,6 +320,13 @@ fn parse_rpr(rpr: &Element, theme: &Theme) -> RProps {
             "w:smallCaps" => r.small_caps = Some(on_off(e)),
             "w:caps" => r.caps = Some(on_off(e)),
             "w:vanish" | "w:specVanish" => r.hidden = Some(on_off(e)),
+            "w:spacing" => {
+                r.spacing = e
+                    .attr("w:val")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .map(|v| (v / 20.0).clamp(-100.0, 100.0));
+            }
             "w:vertAlign" => {
                 let v = e.attr("w:val").unwrap_or("baseline");
                 r.sup = Some(v == "superscript");
@@ -326,6 +383,98 @@ fn parse_rpr(rpr: &Element, theme: &Theme) -> RProps {
     r
 }
 
+// ---------------------------------------------------------------- borders
+
+/// Border sides as set at one level (table style, table, cell); `None` inherits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SideBorders {
+    top: Option<Border>,
+    right: Option<Border>,
+    bottom: Option<Border>,
+    left: Option<Border>,
+    inside_h: Option<Border>,
+    inside_v: Option<Border>,
+}
+
+impl SideBorders {
+    fn over(&mut self, o: &SideBorders) {
+        for (mine, theirs) in [
+            (&mut self.top, o.top),
+            (&mut self.right, o.right),
+            (&mut self.bottom, o.bottom),
+            (&mut self.left, o.left),
+            (&mut self.inside_h, o.inside_h),
+            (&mut self.inside_v, o.inside_v),
+        ] {
+            if theirs.is_some() {
+                *mine = theirs;
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == SideBorders::default()
+    }
+
+    fn table(&self) -> TableBorders {
+        TableBorders {
+            top: self.top.unwrap_or(Border::NONE),
+            right: self.right.unwrap_or(Border::NONE),
+            bottom: self.bottom.unwrap_or(Border::NONE),
+            left: self.left.unwrap_or(Border::NONE),
+            inside_h: self.inside_h.unwrap_or(Border::NONE),
+            inside_v: self.inside_v.unwrap_or(Border::NONE),
+        }
+    }
+}
+
+/// One `w:top` / `w:left` / ... border element.
+fn parse_border(e: &Element) -> Border {
+    match e.attr("w:val").unwrap_or("single") {
+        "nil" | "none" => Border::NONE,
+        kind => {
+            // Eighths of a point; Word's minimum is 2 (a quarter point).
+            let eighths = e
+                .attr("w:sz")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(4.0)
+                .clamp(2.0, 96.0);
+            let mut width = eighths / 8.0;
+            if matches!(
+                kind,
+                "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap"
+            ) {
+                width = (width * 2.0).min(12.0);
+            }
+            Border {
+                width,
+                color: e
+                    .attr("w:color")
+                    .filter(|c| !c.eq_ignore_ascii_case("auto"))
+                    .and_then(util::parse_hex_color),
+            }
+        }
+    }
+}
+
+fn parse_borders(e: &Element) -> SideBorders {
+    let mut b = SideBorders::default();
+    for c in e.elems() {
+        let slot = match c.name.as_str() {
+            "w:top" => &mut b.top,
+            "w:bottom" => &mut b.bottom,
+            "w:left" | "w:start" => &mut b.left,
+            "w:right" | "w:end" => &mut b.right,
+            "w:insideH" => &mut b.inside_h,
+            "w:insideV" => &mut b.inside_v,
+            _ => continue,
+        };
+        *slot = Some(parse_border(c));
+    }
+    b
+}
+
 // ---------------------------------------------------------------- styles
 
 #[derive(Debug, Clone, Default)]
@@ -337,6 +486,8 @@ struct Style {
     /// Table styles: cell fill and character formatting of each conditional
     /// region (`wholeTable`, `firstRow`, `band1Horz`, ...).
     regions: Vec<(String, Option<Color>, RProps)>,
+    /// Table styles: `w:tblPr/w:tblBorders`.
+    borders: SideBorders,
 }
 
 #[derive(Default)]
@@ -413,6 +564,11 @@ impl Styles {
                         .map(|r| parse_rpr(r, theme))
                         .unwrap_or_default(),
                     regions,
+                    borders: st
+                        .child("w:tblPr")
+                        .and_then(|p| p.child("w:tblBorders"))
+                        .map(parse_borders)
+                        .unwrap_or_default(),
                 },
             );
         }
@@ -463,6 +619,7 @@ impl Styles {
         for st in self.chain(id) {
             t.ppr.over(&st.ppr);
             t.rpr.over(&st.rpr);
+            t.borders.over(&st.borders);
             for (kind, fill, rpr) in &st.regions {
                 match t.regions.iter_mut().find(|(k, _, _)| k == kind) {
                     Some(slot) => {
@@ -493,6 +650,7 @@ struct TableStyle {
     /// Character properties of cell text.
     rpr: RProps,
     regions: Vec<(String, Option<Color>, RProps)>,
+    borders: SideBorders,
 }
 
 impl TableStyle {
@@ -652,6 +810,9 @@ struct Level {
     fmt: String,
     /// `w:lvlText`, such as `%1.%2.`.
     text: String,
+    /// Font of the label (`w:rPr/w:rFonts`), which decides what a bullet
+    /// character in a symbol font looks like.
+    font: Option<String>,
 }
 
 impl Level {
@@ -661,8 +822,55 @@ impl Level {
             start: 1,
             fmt: "decimal".into(),
             text: String::new(),
+            font: None,
         }
     }
+}
+
+/// The IR number format of a Word `w:numFmt`.
+fn number_format(fmt: &str) -> NumberFormat {
+    match fmt {
+        "decimalZero" => NumberFormat::DecimalZero,
+        "lowerRoman" => NumberFormat::LowerRoman,
+        "upperRoman" => NumberFormat::UpperRoman,
+        "lowerLetter" => NumberFormat::LowerLetter,
+        "upperLetter" => NumberFormat::UpperLetter,
+        "none" => NumberFormat::None,
+        _ => NumberFormat::Decimal,
+    }
+}
+
+/// The visible bullet of a `w:lvlText` drawn in `font`. Symbol and
+/// Wingdings bullets are private-use or ASCII code points that only look
+/// like bullets in those fonts; they become the Unicode character they show.
+fn bullet_text(text: &str, font: Option<&str>) -> String {
+    let font = font.unwrap_or_default().to_ascii_lowercase();
+    let wingdings = font.starts_with("wingdings");
+    let symbol = font == "symbol";
+    let mut out = String::new();
+    for c in text.chars().take(8) {
+        let pua = (0xF020..=0xF0FF).contains(&u32::from(c));
+        let code = if pua {
+            u32::from(c) - 0xF000
+        } else {
+            u32::from(c)
+        };
+        let ch = match (code, wingdings, symbol) {
+            (0xB7, _, _) => '\u{2022}',
+            (0xA7, true, _) | (0x6E, true, _) => '\u{25AA}',
+            (0xD8, true, _) => '\u{27A2}',
+            (0xFC, true, _) => '\u{2713}',
+            (0x76, true, _) => '\u{2756}',
+            (0x71, true, _) => '\u{274F}',
+            (0x6C, true, _) => '\u{25CF}',
+            (0xA8, _, true) => '\u{2666}',
+            (0x6F, _, _) if !wingdings => '\u{25E6}',
+            _ if pua || wingdings || symbol => '\u{2022}',
+            _ => c,
+        };
+        out.push(ch);
+    }
+    out
 }
 
 #[derive(Default)]
@@ -699,13 +907,19 @@ impl Numbering {
                     .chars()
                     .take(64)
                     .collect();
+                let font = l
+                    .child("w:rPr")
+                    .and_then(|r| r.child("w:rFonts"))
+                    .and_then(|f| f.attr("w:ascii").or_else(|| f.attr("w:hAnsi")))
+                    .map(str::to_string);
                 levels.insert(
                     ilvl,
                     Level {
-                        ordered: !matches!(fmt, "bullet" | "none"),
+                        ordered: fmt != "bullet",
                         start,
                         fmt: fmt.to_string(),
                         text,
+                        font,
                     },
                 );
             }
@@ -841,6 +1055,8 @@ enum Item {
         block: Block,
     },
     Quote(Block),
+    /// The section after the one whose `w:sectPr` is number `.0` starts here.
+    Section(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -892,8 +1108,20 @@ struct Walker<'a> {
     note_depth: u32,
     fields: Vec<FieldState>,
     warned: BTreeSet<&'static str>,
-    pending_section_break: bool,
-    first_sect: Option<Element>,
+    /// A new section starts before the next block: the index of the
+    /// `w:sectPr` that ended the previous one.
+    pending_section: Option<usize>,
+    /// Paragraph-level `w:sectPr`s of the body, in order.
+    sects: Vec<Element>,
+    /// Page setup of every section, filled once the body has been read.
+    section_pages: Vec<PageSetup>,
+    /// Depth inside tables, notes, text boxes and header parts, where a
+    /// `w:sectPr` cannot end a section.
+    nested: u32,
+    /// The package was written by Oxibench.
+    ours: bool,
+    /// Paragraph formatting of the heading styles in use, by level.
+    heading_styles: Vec<(u8, ParaStyle)>,
     blocks_seen: u64,
     /// Counters of numbered headings, per numbering instance and level.
     heading_counts: HashMap<String, [u32; 9]>,
@@ -953,7 +1181,8 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
         None => Styles::default(),
     };
     // Our own writer stores display-only defaults; they are not document formatting.
-    if written_by_oxibench(ctx, &mut c)? {
+    let ours = written_by_oxibench(ctx, &mut c)?;
+    if ours {
         styles.doc_ppr = PProps::default();
         styles.doc_rpr = RProps::default();
         // Its heading styles only make headings look like headings in Word.
@@ -1013,8 +1242,12 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
         note_depth: 0,
         fields: Vec::new(),
         warned: BTreeSet::new(),
-        pending_section_break: false,
-        first_sect: None,
+        pending_section: None,
+        sects: Vec::new(),
+        section_pages: Vec::new(),
+        nested: 0,
+        ours,
+        heading_styles: Vec::new(),
         blocks_seen: 0,
         heading_counts: HashMap::new(),
         table_props: Vec::new(),
@@ -1032,35 +1265,80 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
 
     let mut items = Vec::new();
     w.block_children(body, &mut items)?;
+    // Section `i` is set up by the `i`th paragraph-level `w:sectPr`; the last
+    // section by the body's own.
+    let mut sects = std::mem::take(&mut w.sects);
+    if let Some(last) = body.child("w:sectPr") {
+        sects.push(last.clone());
+    }
+    w.section_pages = sects.iter().map(page_setup).collect();
     let blocks = w.fold(items);
 
     // Page setup, header and footer from the first section.
-    let sect = w
-        .first_sect
-        .clone()
-        .or_else(|| body.child("w:sectPr").cloned());
     let mut doc = Doc {
         blocks,
         ..Doc::default()
     };
-    if let Some(sect) = &sect {
+    let even_and_odd = match find_part("settings") {
+        Some(p) => match w.c.read(ctx, &p)? {
+            Some(d) => xml::parse(ctx, &d, &p)?
+                .child("w:evenAndOddHeaders")
+                .is_some_and(on_off),
+            None => false,
+        },
+        None => false,
+    };
+    if let Some(sect) = sects.first() {
         doc.page = page_setup(sect);
-        for (kind, slot) in [("w:headerReference", 0u8), ("w:footerReference", 1u8)] {
-            let reference = sect
-                .children_named(kind)
-                .find(|h| matches!(h.attr("w:type"), None | Some("default")))
-                .and_then(|h| h.attr("r:id"))
-                .map(str::to_string);
-            if let Some(id) = reference {
-                let blocks = w.sub_part(&id)?;
-                if slot == 0 {
-                    doc.header = blocks;
-                } else {
-                    doc.footer = blocks;
+        let title_page = sect.child("w:titlePg").is_some_and(on_off);
+        for kind in ["w:headerReference", "w:footerReference"] {
+            let id_of = |ty: &str| {
+                sect.children_named(kind)
+                    .find(|h| h.attr("w:type").unwrap_or("default") == ty)
+                    .and_then(|h| h.attr("r:id"))
+                    .map(str::to_string)
+            };
+            let default_id = id_of("default");
+            for ty in ["default", "first", "even"] {
+                let wanted = match ty {
+                    "first" => title_page,
+                    "even" => even_and_odd,
+                    _ => true,
+                };
+                if !wanted {
+                    continue;
                 }
+                let reference = id_of(ty);
+                // The default part used for the first or even page too.
+                if ty != "default" && reference.is_some() && reference == default_id {
+                    continue;
+                }
+                // A first or even page with no part of its own is blank.
+                let blocks = match reference {
+                    Some(id) => w.sub_part(&id)?,
+                    None => Vec::new(),
+                };
+                let slot = match (kind, ty) {
+                    ("w:headerReference", "default") => {
+                        doc.header = blocks;
+                        continue;
+                    }
+                    ("w:footerReference", "default") => {
+                        doc.footer = blocks;
+                        continue;
+                    }
+                    ("w:headerReference", "first") => &mut doc.header_first,
+                    ("w:footerReference", "first") => &mut doc.footer_first,
+                    ("w:headerReference", _) => &mut doc.header_even,
+                    _ => &mut doc.footer_even,
+                };
+                *slot = Some(blocks);
             }
         }
     }
+    let mut heading_styles = std::mem::take(&mut w.heading_styles);
+    heading_styles.sort_by_key(|(l, _)| *l);
+    doc.heading_styles = heading_styles;
     doc.resources = std::mem::take(&mut w.media.resources);
     drop(w);
     doc.meta = read_core_props(ctx, &mut c)?;
@@ -1207,7 +1485,9 @@ impl Walker<'_> {
         let saved_part = std::mem::replace(&mut self.part, path);
         let saved_fields = std::mem::take(&mut self.fields);
         let mut items = Vec::new();
+        self.nested += 1;
         let r = self.block_children(&root, &mut items);
+        self.nested -= 1;
         self.rels = saved_rels;
         self.part = saved_part;
         self.fields = saved_fields;
@@ -1248,7 +1528,9 @@ impl Walker<'_> {
         }
         let saved_fields = std::mem::take(&mut self.fields);
         let mut items = Vec::new();
+        self.nested += 1;
         let r = self.block_children(&el, &mut items);
+        self.nested -= 1;
         if let Some((rels, part)) = saved {
             self.rels = rels;
             self.part = part;
@@ -1268,9 +1550,11 @@ impl Walker<'_> {
     }
 
     fn push_item(&mut self, out: &mut Vec<Item>, item: Item) {
-        if self.pending_section_break {
-            self.pending_section_break = false;
-            out.push(Item::Block(Block::PageBreak));
+        // Only at body level: not into a table cell, note or text box.
+        if self.nested == 0
+            && let Some(i) = self.pending_section.take()
+        {
+            out.push(Item::Section(i));
         }
         out.push(item);
     }
@@ -1381,10 +1665,15 @@ impl Walker<'_> {
                 });
             }
         }
-        if let Some(sect) = ppr.and_then(|x| x.child("w:sectPr"))
-            && self.first_sect.is_none()
+        // A `w:sectPr` in a body paragraph ends a section there.
+        let sect = ppr
+            .and_then(|x| x.child("w:sectPr"))
+            .filter(|_| self.nested == 0);
+        if let Some(level) = heading
+            && self.nested == 0
+            && !self.heading_styles.iter().any(|(l, _)| *l == level)
         {
-            self.first_sect = Some(sect.clone());
+            self.record_heading_style(level, &style_p, base_r.size);
         }
 
         let is_rule = ppr
@@ -1395,6 +1684,18 @@ impl Walker<'_> {
             && heading.is_none();
         if is_rule {
             self.push_item(out, Item::Block(Block::Rule));
+            return Ok(());
+        }
+        // The empty paragraph that only carries a section break is not content.
+        let sect_only = sect.is_some()
+            && pb.segments.is_empty()
+            && pb.extra.is_empty()
+            && pb.cur.iter().all(is_blank)
+            && heading.is_none();
+        if let Some(sect) = sect
+            && sect_only
+        {
+            self.end_section(sect);
             return Ok(());
         }
         let style = para_style(&eff_p, base_r.size);
@@ -1463,16 +1764,42 @@ impl Walker<'_> {
             self.push_item(out, item);
         }
         out.append(&mut pb.extra);
-        if let Some(sect) = ppr.and_then(|x| x.child("w:sectPr")) {
-            let kind = sect
-                .child("w:type")
-                .and_then(|t| t.attr("w:val"))
-                .unwrap_or("nextPage");
-            if kind != "continuous" {
-                self.pending_section_break = true;
-            }
+        if let Some(sect) = sect {
+            self.end_section(sect);
         }
         Ok(())
+    }
+
+    /// Record the end of a section; the next block starts the next one.
+    fn end_section(&mut self, sect: &Element) {
+        if self.sects.len() >= 4096 {
+            return;
+        }
+        let index = self.sects.len();
+        self.sects.push(sect.clone());
+        let kind = sect
+            .child("w:type")
+            .and_then(|t| t.attr("w:val"))
+            .unwrap_or("nextPage");
+        // A continuous break keeps flowing on the same page; its page setup
+        // is not applied.
+        if kind != "continuous" {
+            self.pending_section = Some(index);
+        }
+    }
+
+    /// The paragraph formatting heading `level`'s style gives, unless it is
+    /// our writer's display-only default.
+    fn record_heading_style(&mut self, level: u8, style_p: &PProps, size: Option<f32>) {
+        let mut hp = PProps::default();
+        hp.over(&self.styles.doc_ppr);
+        hp.over(style_p);
+        hp.tabs.clear();
+        let ps = para_style(&hp, size);
+        if self.ours && ps == super::write::default_heading_style(level) {
+            return;
+        }
+        self.heading_styles.push((level, ps));
     }
 
     /// Advance the counters of numbering instance `num` at `ilvl` and return
@@ -1840,7 +2167,10 @@ impl Walker<'_> {
             .cloned();
         if let Some(tx) = txbx {
             let mut items = Vec::new();
-            self.block_children(&tx, &mut items)?;
+            self.nested += 1;
+            let r = self.block_children(&tx, &mut items);
+            self.nested -= 1;
+            r?;
             pb.extra.extend(items);
             return Ok(());
         }
@@ -1888,7 +2218,10 @@ impl Walker<'_> {
         if let Some(tx) = all.iter().find(|d| d.name == "w:txbxContent") {
             let tx = (*tx).clone();
             let mut items = Vec::new();
-            self.block_children(&tx, &mut items)?;
+            self.nested += 1;
+            let r = self.block_children(&tx, &mut items);
+            self.nested -= 1;
+            r?;
             pb.extra.extend(items);
             return Ok(());
         }
@@ -1914,9 +2247,26 @@ impl Walker<'_> {
         // Nesting is bounded by the XML depth limit.
         self.table_props
             .push((style.ppr.clone(), style.rpr.clone()));
+        self.nested += 1;
         let out = self.table_inner(t, &style, &look);
+        self.nested -= 1;
         self.table_props.pop();
-        out
+        let mut out = out?;
+        // A table with no borders of its own and no style borders has none.
+        // Our writer's grid style is display-only: such a table had no borders
+        // in the IR.
+        let direct = tbl_pr
+            .and_then(|p| p.child("w:tblBorders"))
+            .map(parse_borders)
+            .unwrap_or_default();
+        let mut sides = style.borders;
+        sides.over(&direct);
+        out.borders = if self.ours && direct.is_empty() {
+            None
+        } else {
+            Some(sides.table())
+        };
+        Ok(out)
     }
 
     fn table_inner(&mut self, t: &Element, style: &TableStyle, look: &TblLook) -> Result<DocTable> {
@@ -1985,6 +2335,10 @@ impl Walker<'_> {
                     .and_then(|p| p.child("w:shd"))
                     .and_then(|s| s.attr("w:fill"))
                     .and_then(util::parse_hex_color);
+                let sides = pr
+                    .and_then(|p| p.child("w:tcBorders"))
+                    .map(parse_borders)
+                    .unwrap_or_default();
                 let mut items = Vec::new();
                 if vmerge != VMerge::Continue {
                     self.block_children(tc, &mut items)?;
@@ -2010,6 +2364,12 @@ impl Walker<'_> {
                     row_span: 1,
                     fill,
                     align: Align::Left,
+                    borders: CellBorders {
+                        top: sides.top,
+                        right: sides.right,
+                        bottom: sides.bottom,
+                        left: sides.left,
+                    },
                 };
                 util::lift_cell_align(&mut cell);
                 row.push(Raw { col, vmerge, cell });
@@ -2078,7 +2438,69 @@ impl Walker<'_> {
             widths,
             header_rows: header_rows.min(out_rows.len()),
             rows: out_rows,
+            borders: None,
         })
+    }
+
+    /// How a list at Word level `level` of numbering `num` labels its
+    /// items, nested inside lists `parents` (outermost first, as
+    /// `(numbering, level)`).
+    fn list_style(&self, num: &str, level: u32, lvl: &Level, parents: &[(&str, u32)]) -> ListStyle {
+        let depth = parents.len() + 1;
+        if !lvl.ordered {
+            let bullet = bullet_text(&lvl.text, lvl.font.as_deref());
+            // The renderer's own bullets per depth.
+            let default = ["\u{2022}", "\u{25E6}", "\u{25AA}"][(depth - 1) % 3];
+            return ListStyle {
+                bullet: if bullet == default {
+                    String::new()
+                } else {
+                    bullet
+                },
+                ..ListStyle::default()
+            };
+        }
+        let mut label = String::new();
+        let mut chars = lvl.text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '%'
+                && let Some(d) = chars.peek().and_then(|d| d.to_digit(10))
+                && (1..=9).contains(&d)
+            {
+                chars.next();
+                let l = d - 1;
+                if l == level {
+                    let _ = write!(label, "%{depth}");
+                } else if let Some(i) = parents
+                    .iter()
+                    .position(|(n, pl)| *n == num && *pl == l)
+                    .or_else(|| parents.iter().position(|(_, pl)| *pl == l))
+                {
+                    // The enclosing list at that level, preferably of the
+                    // same numbering.
+                    let _ = write!(label, "%{}", i + 1);
+                } else {
+                    // A level with no open list here shows its start value.
+                    let (fmt, start) = self
+                        .numbering
+                        .level(num, l)
+                        .map_or_else(|| ("decimal".to_string(), 1), |x| (x.fmt, x.start));
+                    label.push_str(&format_number(start, &fmt).replace('%', "%%"));
+                }
+            } else if c == '%' {
+                label.push_str("%%");
+            } else {
+                label.push(c);
+            }
+        }
+        if label == format!("%{depth}.") {
+            label.clear();
+        }
+        ListStyle {
+            format: number_format(&lvl.fmt),
+            label,
+            bullet: String::new(),
+        }
     }
 
     /// Fold list and quote items into nested blocks.
@@ -2089,6 +2511,7 @@ impl Walker<'_> {
             ordered: bool,
             start: u32,
             items: Vec<Vec<Block>>,
+            style: ListStyle,
         }
         fn close(stack: &mut Vec<Open>, out: &mut Vec<Block>) {
             if let Some(o) = stack.pop() {
@@ -2096,6 +2519,7 @@ impl Walker<'_> {
                     ordered: o.ordered,
                     start: o.start,
                     items: o.items,
+                    style: o.style,
                 };
                 attach(stack, out, list);
             }
@@ -2134,12 +2558,16 @@ impl Walker<'_> {
                                 let start = counters
                                     .get(&(num.clone(), level))
                                     .map_or(lvl.start, |c| c.saturating_add(1));
+                                let parents: Vec<(&str, u32)> =
+                                    stack.iter().map(|o| (o.num.as_str(), o.level)).collect();
+                                let style = self.list_style(&num, level, &lvl, &parents);
                                 stack.push(Open {
                                     level,
                                     num: num.clone(),
                                     ordered: lvl.ordered,
                                     start,
                                     items: Vec::new(),
+                                    style,
                                 });
                                 break;
                             }
@@ -2166,6 +2594,24 @@ impl Walker<'_> {
                         out.push(Block::Quote(std::mem::take(&mut quote)));
                     }
                     out.push(b);
+                }
+                Item::Section(i) => {
+                    while !stack.is_empty() {
+                        close(&mut stack, &mut out);
+                    }
+                    if !quote.is_empty() {
+                        out.push(Block::Quote(std::mem::take(&mut quote)));
+                    }
+                    out.push(match self.section_pages.get(i.saturating_add(1)) {
+                        Some(page) => Block::Para {
+                            style: ParaStyle {
+                                section_start: Some(*page),
+                                ..ParaStyle::default()
+                            },
+                            inlines: Vec::new(),
+                        },
+                        None => Block::PageBreak,
+                    });
                 }
             }
         }
@@ -2260,7 +2706,30 @@ fn para_style(p: &PProps, font_size: Option<f32>) -> ParaStyle {
         }),
         keep_with_next: p.keep_next.unwrap_or(false),
         page_break_before: p.page_break_before.unwrap_or(false),
+        tabs: resolve_tabs(&p.tabs),
+        section_start: None,
     }
+}
+
+/// The tab stops left after applying sets and clears in order, by position.
+fn resolve_tabs(tabs: &[(i64, Option<TabStop>)]) -> Vec<TabStop> {
+    let mut stops: BTreeMap<i64, TabStop> = BTreeMap::new();
+    for (pos, stop) in tabs {
+        match stop {
+            Some(t) => {
+                stops.insert(*pos, *t);
+            }
+            None => {
+                stops.remove(pos);
+            }
+        }
+    }
+    stops
+        .into_iter()
+        .filter(|(pos, _)| *pos >= 0)
+        .map(|(_, t)| t)
+        .take(64)
+        .collect()
 }
 
 fn text_style(r: &RProps, code: bool) -> TextStyle {
@@ -2277,6 +2746,7 @@ fn text_style(r: &RProps, code: bool) -> TextStyle {
         size: r.size,
         color: r.color.flatten(),
         highlight: r.highlight.flatten(),
+        letter_spacing: r.spacing.filter(|v| v.abs() >= 0.05),
     }
 }
 

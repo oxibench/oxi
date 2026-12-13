@@ -104,6 +104,7 @@ fn cell(text: &str) -> Cell {
         row_span: 1,
         fill: None,
         align: Align::Left,
+        borders: oxi_core::ir::CellBorders::default(),
     }
 }
 
@@ -150,6 +151,8 @@ fn rich() -> Doc {
         line_height: Some(1.5),
         keep_with_next: true,
         page_break_before: false,
+        tabs: Vec::new(),
+        section_start: None,
     };
     let mut merged = cell("merged across");
     merged.col_span = 2;
@@ -226,9 +229,11 @@ fn rich() -> Doc {
                             ordered: false,
                             start: 1,
                             items: vec![vec![p(vec![t("bullet a")])], vec![p(vec![t("bullet b")])]],
+                            style: oxi_core::ir::ListStyle::default(),
                         },
                     ],
                 ],
+                style: oxi_core::ir::ListStyle::default(),
             },
             Block::Table(DocTable {
                 widths: vec![100.0, 150.0, 120.0],
@@ -238,6 +243,7 @@ fn rich() -> Doc {
                     vec![merged, tall],
                     vec![cell("a"), cell("b")],
                 ],
+                borders: None,
             }),
             p(vec![
                 t("A "),
@@ -271,6 +277,7 @@ fn rich() -> Doc {
             mime: "image/png".into(),
             data: Bytes::from(png()),
         }],
+        ..Doc::default()
     }
 }
 
@@ -351,9 +358,11 @@ fn markdown_doc() -> Doc {
                             ordered: false,
                             start: 1,
                             items: vec![vec![p(vec![t("nested")])]],
+                            style: oxi_core::ir::ListStyle::default(),
                         },
                     ],
                 ],
+                style: oxi_core::ir::ListStyle::default(),
             },
             Block::Table(DocTable {
                 widths: vec![],
@@ -363,6 +372,7 @@ fn markdown_doc() -> Doc {
                     vec![cell("apple"), right],
                     vec![cell("pear"), right2],
                 ],
+                borders: None,
             }),
             p(vec![
                 Inline::Link {
@@ -472,4 +482,196 @@ fn deterministic_output() {
         let ctx = ctx();
         assert_eq!(encode(&ctx, fmt, &doc), encode(&ctx, fmt, &doc), "{fmt}");
     }
+}
+
+/// Lists with formats and labels, a section change, tab stops, borders,
+/// character spacing, heading styles and first / even page headers.
+fn layout_doc() -> Doc {
+    use oxi_core::ir::{
+        Border, CellBorders, ListStyle, NumberFormat, TabAlign, TabLeader, TabStop, TableBorders,
+    };
+    let red = Border {
+        width: 1.5,
+        color: Some(Color::rgba8(0xC0, 0, 0, 255)),
+    };
+    let mut ruled = cell("Metric");
+    ruled.borders = CellBorders {
+        bottom: Some(red),
+        ..CellBorders::default()
+    };
+    let landscape = PageSetup {
+        width: 792.0,
+        height: 612.0,
+        margin_top: 54.0,
+        margin_right: 54.0,
+        margin_bottom: 54.0,
+        margin_left: 54.0,
+        columns: 1,
+    };
+    Doc {
+        page: PageSetup {
+            width: 612.0,
+            height: 792.0,
+            ..PageSetup::default()
+        },
+        header: vec![p(vec![t("Running header")])],
+        footer: vec![p(vec![t("Footer")])],
+        header_first: Some(Vec::new()),
+        header_even: Some(vec![p(vec![t("Even header")])]),
+        heading_styles: vec![(
+            1,
+            ParaStyle {
+                align: Align::Center,
+                space_before: 12.0,
+                space_after: 6.0,
+                keep_with_next: true,
+                ..ParaStyle::default()
+            },
+        )],
+        blocks: vec![
+            Block::Heading {
+                level: 1,
+                inlines: vec![t("Title")],
+            },
+            Block::Para {
+                style: ParaStyle {
+                    tabs: vec![
+                        TabStop {
+                            pos: 72.0,
+                            align: TabAlign::Left,
+                            leader: TabLeader::None,
+                        },
+                        TabStop {
+                            pos: 468.0,
+                            align: TabAlign::Right,
+                            leader: TabLeader::Dot,
+                        },
+                    ],
+                    ..ParaStyle::default()
+                },
+                inlines: vec![t("Summary\t\t3")],
+            },
+            Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![ts(
+                    "spaced",
+                    TextStyle {
+                        letter_spacing: Some(1.5),
+                        small_caps: true,
+                        ..TextStyle::default()
+                    },
+                )],
+            },
+            Block::List {
+                ordered: true,
+                start: 2,
+                items: vec![
+                    vec![
+                        p(vec![t("roman")]),
+                        Block::List {
+                            ordered: true,
+                            start: 1,
+                            items: vec![vec![p(vec![t("legal")])]],
+                            style: ListStyle {
+                                format: NumberFormat::Decimal,
+                                label: "%1.%2.".into(),
+                                bullet: String::new(),
+                            },
+                        },
+                    ],
+                    vec![p(vec![t("roman 3")])],
+                ],
+                style: ListStyle {
+                    format: NumberFormat::UpperRoman,
+                    label: "(%1)".into(),
+                    bullet: String::new(),
+                },
+            },
+            Block::List {
+                ordered: false,
+                start: 1,
+                items: vec![vec![p(vec![t("arrow")])]],
+                style: ListStyle {
+                    bullet: "\u{27A2}".into(),
+                    ..ListStyle::default()
+                },
+            },
+            Block::Para {
+                style: ParaStyle {
+                    section_start: Some(landscape),
+                    ..ParaStyle::default()
+                },
+                inlines: Vec::new(),
+            },
+            Block::Table(DocTable {
+                widths: vec![100.0, 100.0],
+                header_rows: 0,
+                rows: vec![vec![ruled, cell("Value")], vec![cell("a"), cell("b")]],
+                borders: Some(TableBorders::default()),
+            }),
+            Block::Table(DocTable {
+                widths: vec![100.0],
+                header_rows: 0,
+                rows: vec![vec![cell("grid")]],
+                borders: Some(TableBorders {
+                    top: red,
+                    inside_h: Border {
+                        width: 0.25,
+                        color: None,
+                    },
+                    ..TableBorders::default()
+                }),
+            }),
+        ],
+        ..Doc::default()
+    }
+}
+
+#[test]
+fn docx_round_trip_keeps_layout_fields() {
+    let doc = layout_doc();
+    let got = round_trip("docx", &doc);
+    assert_same("docx", &doc, &got);
+    assert_eq!(doc.header_first, got.header_first, "first header");
+    assert_eq!(doc.header_even, got.header_even, "even header");
+    assert_eq!(doc.footer_first, got.footer_first, "first footer");
+    assert_eq!(doc.footer_even, got.footer_even, "even footer");
+    assert_eq!(doc.heading_styles, got.heading_styles, "heading styles");
+}
+
+#[test]
+fn html_list_types_small_caps_and_letter_spacing() {
+    use oxi_core::ir::NumberFormat;
+    let ctx = ctx();
+    let html = br#"<html><body><ol type="i" start="2"><li>two</li><li>three</li></ol>
+<ul style="list-style-type: square"><li>sq</li></ul>
+<ol style="list-style: upper-alpha inside"><li>A</li></ol>
+<p><span style="font-variant: small-caps; letter-spacing: 2pt">caps</span> <span style="letter-spacing: x">bad</span></p></body></html>"#;
+    let doc = decode(&ctx, "html", html.to_vec());
+    let styles: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::List { style, .. } => Some(style.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(styles.len(), 3, "{:#?}", doc.blocks);
+    assert_eq!(styles[0].format, NumberFormat::LowerRoman);
+    assert_eq!(styles[1].bullet, "\u{25AA}");
+    assert_eq!(styles[2].format, NumberFormat::UpperLetter);
+    let Some(Block::Para { inlines, .. }) = doc.blocks.last() else {
+        panic!("{:#?}", doc.blocks)
+    };
+    let Inline::Text { style, .. } = &inlines[0] else {
+        panic!()
+    };
+    assert!(style.small_caps);
+    assert_eq!(style.letter_spacing, Some(2.0));
+    // The HTML writer keeps the format.
+    let again = round_trip("html", &doc);
+    assert_eq!(again.blocks.len(), doc.blocks.len());
+    assert!(
+        matches!(&again.blocks[0], Block::List { style, .. } if style.format == NumberFormat::LowerRoman)
+    );
 }

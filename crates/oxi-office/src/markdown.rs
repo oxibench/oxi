@@ -200,6 +200,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                             ordered,
                             start,
                             items,
+                            style: oxi_core::ir::ListStyle::default(),
                         },
                     ),
                     Frame::Item(mut blocks, mut inl) => {
@@ -258,6 +259,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                             widths: Vec::new(),
                             header_rows,
                             rows,
+                            borders: None,
                         }),
                     ),
                     Frame::Note(label, blocks) => {
@@ -565,6 +567,7 @@ impl Md<'_> {
                 ordered,
                 start,
                 items,
+                ..
             } => {
                 let mut out = String::new();
                 for (n, item) in items.iter().enumerate() {

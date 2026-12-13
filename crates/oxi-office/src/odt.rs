@@ -610,6 +610,7 @@ impl OdtReader<'_> {
             ordered,
             start,
             items,
+            style: oxi_core::ir::ListStyle::default(),
         })
     }
 
@@ -1032,6 +1033,7 @@ impl OdtReader<'_> {
                         row_span: span("table:number-rows-spanned"),
                         fill,
                         align: Align::Left,
+                        borders: oxi_core::ir::CellBorders::default(),
                     };
                     util::lift_cell_align(&mut cell);
                     row.push(cell);
@@ -1059,6 +1061,7 @@ impl OdtReader<'_> {
             widths,
             header_rows,
             rows,
+            borders: None,
         })
     }
 }
@@ -1074,6 +1077,8 @@ fn para_style(p: &PP) -> ParaStyle {
         line_height: p.line,
         keep_with_next: p.keep.unwrap_or(false),
         page_break_before: p.brk.unwrap_or(false),
+        tabs: Vec::new(),
+        section_start: None,
     }
 }
 
@@ -1091,6 +1096,7 @@ fn text_style(t: &TP) -> TextStyle {
         size: t.size,
         color: t.color.flatten(),
         highlight: t.bg.flatten(),
+        letter_spacing: None,
     }
 }
 
@@ -1293,6 +1299,7 @@ impl OdtWriter<'_> {
                 ordered,
                 start,
                 items,
+                ..
             } => self.list(w, *ordered, *start, items, cell),
             Block::Table(t) => self.table(w, t),
             Block::Code { text, .. } => {
@@ -1339,6 +1346,7 @@ impl OdtWriter<'_> {
                         ordered,
                         start,
                         items,
+                        ..
                     } => self.list(w, *ordered, *start, items, cell),
                     other => self.block(w, other, Wcx::Body, cell),
                 }

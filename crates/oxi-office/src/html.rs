@@ -840,10 +840,12 @@ impl<'a> Converter<'a> {
                     }
                     items.push(blocks);
                 }
+                let style = list_style(e, &list_decls, ordered);
                 out.push(Block::List {
                     ordered,
                     start,
                     items,
+                    style,
                 });
             }
             "dl" => self.blocks(e, out)?,
@@ -972,6 +974,7 @@ impl<'a> Converter<'a> {
                         row_span: span("rowspan"),
                         fill,
                         align,
+                        borders: oxi_core::ir::CellBorders::default(),
                     });
                 }
                 rows.push(row);
@@ -1002,6 +1005,7 @@ impl<'a> Converter<'a> {
             widths,
             header_rows,
             rows,
+            borders: None,
         })
     }
 
@@ -1556,6 +1560,50 @@ fn ident(s: &str) -> Option<String> {
     Some(s.to_ascii_lowercase())
 }
 
+/// Number format or bullet of a list from `type` and `list-style-type`.
+fn list_style(e: &Element, decls: &[(String, String)], ordered: bool) -> oxi_core::ir::ListStyle {
+    use oxi_core::ir::{ListStyle, NumberFormat};
+    let mut kind: Option<String> = e.attr("type").map(|t| t.trim().to_string());
+    for (k, v) in decls {
+        if (k == "list-style-type" || k == "list-style")
+            && let Some(word) = v.split_whitespace().find(|w| {
+                !matches!(w.to_ascii_lowercase().as_str(), "inside" | "outside") && !w.contains('(')
+            })
+        {
+            kind = Some(word.to_string());
+        }
+    }
+    let Some(kind) = kind else {
+        return ListStyle::default();
+    };
+    if ordered {
+        let format = match kind.as_str() {
+            "i" | "lower-roman" => NumberFormat::LowerRoman,
+            "I" | "upper-roman" => NumberFormat::UpperRoman,
+            "a" | "lower-alpha" | "lower-latin" => NumberFormat::LowerLetter,
+            "A" | "upper-alpha" | "upper-latin" => NumberFormat::UpperLetter,
+            "decimal-leading-zero" => NumberFormat::DecimalZero,
+            "none" => NumberFormat::None,
+            _ => NumberFormat::Decimal,
+        };
+        ListStyle {
+            format,
+            ..ListStyle::default()
+        }
+    } else {
+        let bullet = match kind.to_ascii_lowercase().as_str() {
+            "circle" => "\u{25E6}",
+            "square" => "\u{25AA}",
+            "none" => "\u{200B}",
+            _ => "",
+        };
+        ListStyle {
+            bullet: bullet.to_string(),
+            ..ListStyle::default()
+        }
+    }
+}
+
 fn apply_css_decls(s: &mut TextStyle, decls: &[(String, String)]) {
     for (k, v) in decls {
         let lv = v.to_ascii_lowercase();
@@ -1579,6 +1627,11 @@ fn apply_css_decls(s: &mut TextStyle, decls: &[(String, String)]) {
                 _ => {}
             },
             "font-variant" | "font-variant-caps" => s.small_caps = lv.contains("small-caps"),
+            "letter-spacing" => {
+                s.letter_spacing = util::parse_length_pt(v)
+                    .filter(|v| v.is_finite() && v.abs() >= 0.05)
+                    .map(|v| v.clamp(-100.0, 100.0));
+            }
             "font-family" => s.font = css_font_family(v),
             "font-size" => {
                 if let Some(pt) = util::parse_length_pt(v) {
@@ -1875,15 +1928,32 @@ impl HtmlOut<'_> {
                 ordered,
                 start,
                 items,
+                style,
             } => {
+                use oxi_core::ir::NumberFormat;
                 if *ordered {
+                    let mut attrs = String::new();
                     if *start != 1 {
-                        self.out.push_str(&format!("<ol start=\"{start}\">\n"));
-                    } else {
-                        self.out.push_str("<ol>\n");
+                        attrs.push_str(&format!(" start=\"{start}\""));
                     }
+                    match style.format {
+                        NumberFormat::Decimal => {}
+                        NumberFormat::LowerRoman => attrs.push_str(" type=\"i\""),
+                        NumberFormat::UpperRoman => attrs.push_str(" type=\"I\""),
+                        NumberFormat::LowerLetter => attrs.push_str(" type=\"a\""),
+                        NumberFormat::UpperLetter => attrs.push_str(" type=\"A\""),
+                        NumberFormat::DecimalZero => {
+                            attrs.push_str(" style=\"list-style-type: decimal-leading-zero\"");
+                        }
+                        NumberFormat::None => attrs.push_str(" style=\"list-style-type: none\""),
+                    }
+                    self.out.push_str(&format!("<ol{attrs}>\n"));
                 } else {
-                    self.out.push_str("<ul>\n");
+                    match style.bullet.as_str() {
+                        "\u{25E6}" => self.out.push_str("<ul style=\"list-style-type: circle\">\n"),
+                        "\u{25AA}" => self.out.push_str("<ul style=\"list-style-type: square\">\n"),
+                        _ => self.out.push_str("<ul>\n"),
+                    }
                 }
                 for item in items {
                     self.out.push_str("<li>");
@@ -2115,6 +2185,9 @@ fn style_tags(s: &TextStyle) -> (String, String) {
     }
     if s.small_caps {
         css.push("font-variant: small-caps".into());
+    }
+    if let Some(ls) = s.letter_spacing.filter(|v| v.is_finite()) {
+        css.push(format!("letter-spacing: {}pt", num(ls)));
     }
     if !css.is_empty() {
         open.push_str(&format!("<span style=\"{}\">", esc(&css.join("; "))));

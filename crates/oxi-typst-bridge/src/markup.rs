@@ -17,7 +17,10 @@
 
 use crate::fonts::Resolver;
 use oxi_core::Ctx;
-use oxi_core::ir::{Align, Block, Cell, Color, Doc, DocTable, Field, Inline, ParaStyle, TextStyle};
+use oxi_core::ir::{
+    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Inline, ListStyle, NumberFormat,
+    PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders, TextStyle,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -166,6 +169,205 @@ fn align(a: Align) -> &'static str {
     }
 }
 
+/// `n` in a list number format.
+fn format_number(n: u32, f: NumberFormat) -> String {
+    fn letters(n: u32, upper: bool) -> String {
+        let n = n.max(1) - 1;
+        let base = if upper { b'A' } else { b'a' };
+        let ch = char::from(base + (n % 26) as u8);
+        // 27 is `aa`, 53 is `aaa`, as Word counts.
+        let reps = (n / 26 + 1).min(16) as usize;
+        std::iter::repeat_n(ch, reps).collect()
+    }
+    fn roman(n: u32, upper: bool) -> String {
+        if n == 0 || n >= 4000 {
+            return n.to_string();
+        }
+        const TABLE: [(u32, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut n = n;
+        let mut out = String::new();
+        for (v, s) in TABLE {
+            while n >= v {
+                out.push_str(s);
+                n -= v;
+            }
+        }
+        if upper { out.to_uppercase() } else { out }
+    }
+    match f {
+        NumberFormat::Decimal => n.to_string(),
+        NumberFormat::DecimalZero if n < 10 => format!("0{n}"),
+        NumberFormat::DecimalZero => n.to_string(),
+        NumberFormat::LowerRoman => roman(n, false),
+        NumberFormat::UpperRoman => roman(n, true),
+        NumberFormat::LowerLetter => letters(n, false),
+        NumberFormat::UpperLetter => letters(n, true),
+        NumberFormat::None => String::new(),
+    }
+}
+
+/// The label of item number `n` of a list at nesting `depth` (1-based)
+/// with `style`, inside list items `path` (outermost first).
+fn list_label(style: &ListStyle, depth: usize, n: u32, path: &[(NumberFormat, u32)]) -> String {
+    let default = format!("%{depth}.");
+    let template = if style.label.is_empty() {
+        default.as_str()
+    } else {
+        style.label.as_str()
+    };
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('%') => {
+                chars.next();
+                out.push('%');
+            }
+            Some(d) if d.is_ascii_digit() && d != '0' => {
+                chars.next();
+                let level = d.to_digit(10).map_or(0, |v| v as usize);
+                if level == depth {
+                    out.push_str(&format_number(n, style.format));
+                } else if let Some((f, v)) = level.checked_sub(1).and_then(|i| path.get(i)) {
+                    out.push_str(&format_number(*v, *f));
+                }
+            }
+            _ => out.push('%'),
+        }
+        if out.len() > 256 {
+            break;
+        }
+    }
+    out
+}
+
+/// Small capitals drawn from capitals: lowercase letters become capitals at
+/// 80% size, so the effect does not depend on the font having small caps.
+fn small_caps(text: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let mut lower = false;
+    let flush = |out: &mut String, run: &mut String, lower: bool| {
+        if run.is_empty() {
+            return;
+        }
+        if lower {
+            let _ = write!(out, "#text(size: 0.8em)[#{};]", lit(&run.to_uppercase()));
+        } else {
+            let _ = write!(out, "#{};", lit(run));
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        let l = c.is_lowercase();
+        if l != lower {
+            flush(&mut out, &mut run, lower);
+            lower = l;
+        }
+        run.push(c);
+    }
+    flush(&mut out, &mut run, lower);
+    out
+}
+
+/// A Typst stroke for `b`.
+fn stroke(b: &Border) -> String {
+    if !b.is_visible() {
+        return "none".to_string();
+    }
+    let paint = b.color.as_ref().map_or_else(|| "black".to_string(), color);
+    format!("{} + {}", pt(b.width.min(12.0)), paint)
+}
+
+/// The renderer's default table grid as borders.
+fn default_grid() -> TableBorders {
+    let line = Border {
+        width: 0.5,
+        color: Some(Color::rgba8(110, 110, 110, 255)),
+    };
+    TableBorders {
+        top: line,
+        right: line,
+        bottom: line,
+        left: line,
+        inside_h: line,
+        inside_v: line,
+    }
+}
+
+/// Typst tab-stop tuples `(position in pt, alignment, leader)`.
+fn tab_stops(tabs: &[TabStop]) -> String {
+    let mut out = String::from("(");
+    for t in tabs.iter().take(64) {
+        let a = match t.align {
+            TabAlign::Left => "l",
+            TabAlign::Center => "c",
+            TabAlign::Right => "r",
+            TabAlign::Decimal => "d",
+        };
+        let pos = if t.pos.is_finite() {
+            t.pos.clamp(0.0, 10_000.0)
+        } else {
+            0.0
+        };
+        let _ = write!(out, "({pos:.2}, \"{a}\", \"{}\"), ", leader_key(t.leader));
+    }
+    out.push(')');
+    out
+}
+
+fn leader_key(l: TabLeader) -> &'static str {
+    match l {
+        TabLeader::None => "",
+        TabLeader::Dot => ".",
+        TabLeader::Hyphen => "-",
+        TabLeader::Underscore => "_",
+        TabLeader::MiddleDot => "m",
+    }
+}
+
+/// Helpers the generated markup calls. `oxi-tab` moves to the next tab stop
+/// after the current position, measured from the left page margin `ml`
+/// within a column `pitch` points wide; stops are tuples from `tab_stops`.
+/// Right, centre and decimal stops take the rest of the line, which puts
+/// their text against the right margin, as tables of contents need; when
+/// nothing follows the tab (`last`), the gap ends at the stop itself.
+const HELPERS: &str = r#"#let oxi-leader(k) = if k == "." { repeat(gap: 0.12em)[.] } else if k == "-" { repeat[-] } else if k == "_" { repeat[\_] } else if k == "m" { repeat(gap: 0.12em)[·] } else { none }
+#let oxi-tab(stops, ml, pitch, last) = context {
+  let rx = (here().position().x - ml) / 1pt
+  rx = rx - calc.floor(rx / pitch) * pitch
+  let s = none
+  for st in stops {
+    if s == none and st.at(0) > rx + 0.5 { s = st }
+  }
+  if s == none {
+    h(((calc.floor(rx / 36) + 1) * 36 - rx) * 1pt)
+  } else if s.at(1) == "l" or last {
+    box(width: (s.at(0) - rx) * 1pt, oxi-leader(s.at(2)))
+  } else {
+    box(width: 1fr, oxi-leader(s.at(2)))
+  }
+}
+"#;
+
 /// An image the World serves, with its natural size in points.
 #[derive(Debug, Clone)]
 pub struct ImageRef {
@@ -190,6 +392,71 @@ pub struct Gen<'a> {
     text_width: f32,
     /// Dark paragraph fill currently being emitted, so light text stays light.
     behind: Option<Color>,
+    /// Page setup of the current section.
+    page: PageSetup,
+    /// Number format and number of each enclosing list item, outermost first.
+    list_path: Vec<(NumberFormat, u32)>,
+    /// Depth inside table cells, where positions are not page-relative.
+    in_cell: u32,
+    /// Tab stops of the paragraph being emitted.
+    tabs: Vec<TabStop>,
+    /// Tabs emitted so far in that paragraph.
+    tab_index: usize,
+    /// Index of the paragraph's last tab when no text follows it.
+    trailing_tab: Option<usize>,
+}
+
+/// Number of tab characters in `inlines`, and whether visible text follows
+/// the last one.
+fn count_tabs(inlines: &[Inline]) -> (usize, bool) {
+    fn walk(list: &[Inline], n: &mut usize, after: &mut bool) {
+        for i in list {
+            match i {
+                Inline::Text { text, .. } => {
+                    for part in text.split('\t').enumerate() {
+                        if part.0 > 0 {
+                            *n += 1;
+                            *after = false;
+                        }
+                        if !part.1.trim().is_empty() {
+                            *after = true;
+                        }
+                    }
+                }
+                Inline::Link { inlines, .. } => walk(inlines, n, after),
+                Inline::Image { .. } | Inline::Field(_) => *after = true,
+                _ => {}
+            }
+        }
+    }
+    let mut n = 0;
+    let mut after = false;
+    walk(inlines, &mut n, &mut after);
+    (n, after)
+}
+
+/// Text width of one column of `p`.
+fn text_width(p: &PageSetup) -> f32 {
+    let cols = f32::from(p.columns.max(1));
+    (((p.width - p.margin_left - p.margin_right).max(36.0) - 12.0 * (cols - 1.0)) / cols).max(36.0)
+}
+
+/// `#set page(...)` arguments for size, margins and columns.
+fn page_args(p: &PageSetup) -> String {
+    format!(
+        "width: {}, height: {}, margin: (top: {}, right: {}, bottom: {}, left: {}), columns: {}",
+        pt(p.width.max(36.0)),
+        pt(p.height.max(36.0)),
+        pt(p.margin_top.max(0.0)),
+        pt(p.margin_right.max(0.0)),
+        pt(p.margin_bottom.max(0.0)),
+        pt(p.margin_left.max(0.0)),
+        p.columns.clamp(1, 16)
+    )
+}
+
+fn is_section_start(b: &Block) -> bool {
+    matches!(b, Block::Para { style, .. } if style.section_start.is_some())
 }
 
 /// Options that change the output.
@@ -228,10 +495,6 @@ impl<'a> Gen<'a> {
         fonts: Resolver<'a>,
         images: &'a [Option<ImageRef>],
     ) -> Self {
-        let p = &doc.page;
-        let cols = f32::from(p.columns.max(1));
-        let text_width =
-            ((p.width - p.margin_left - p.margin_right).max(36.0) - 12.0 * (cols - 1.0)) / cols;
         Self {
             ctx,
             doc,
@@ -240,8 +503,14 @@ impl<'a> Gen<'a> {
             out: String::new(),
             container: 0,
             warned: BTreeSet::new(),
-            text_width: text_width.max(36.0),
+            text_width: text_width(&doc.page),
             behind: None,
+            page: doc.page,
+            list_path: Vec::new(),
+            in_cell: 0,
+            tabs: Vec::new(),
+            tab_index: 0,
+            trailing_tab: None,
         }
     }
 
@@ -301,6 +570,28 @@ impl<'a> Gen<'a> {
         );
         let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
         let _ = writeln!(head, "#show heading: set block(above: 14pt, below: 7pt)");
+        let mut seen = BTreeSet::new();
+        for (level, ps) in &doc.heading_styles {
+            let level = (*level).clamp(1, 6);
+            if !seen.insert(level) {
+                continue;
+            }
+            let lead = leading_for(ps.line_height).unwrap_or(LEADING);
+            let _ = writeln!(
+                head,
+                "#show heading.where(level: {level}): set block(above: {}, below: {})",
+                gap(lead, ps.space_before),
+                gap(lead, ps.space_after)
+            );
+            if ps.align != Align::Left {
+                let _ = writeln!(
+                    head,
+                    "#show heading.where(level: {level}): set align({})",
+                    align(ps.align)
+                );
+            }
+        }
+        head.push_str(HELPERS);
         let _ = writeln!(head, "#set table(stroke: 0.5pt + luma(110), inset: 4pt)");
         let _ = writeln!(
             head,
@@ -308,27 +599,37 @@ impl<'a> Gen<'a> {
         );
 
         // Page setup with header and footer.
-        let p = &doc.page;
-        let mut page = format!(
-            "#set page(width: {}, height: {}, margin: (top: {}, right: {}, bottom: {}, left: {}), columns: {}",
-            pt(p.width.max(36.0)),
-            pt(p.height.max(36.0)),
-            pt(p.margin_top.max(0.0)),
-            pt(p.margin_right.max(0.0)),
-            pt(p.margin_bottom.max(0.0)),
-            pt(p.margin_left.max(0.0)),
-            p.columns.clamp(1, 16)
-        );
-        for (name, blocks) in [("header", &doc.header), ("footer", &doc.footer)] {
-            if blocks.is_empty() {
+        let mut page = format!("#set page({}", page_args(&doc.page));
+        for (name, default, first, even) in [
+            ("header", &doc.header, &doc.header_first, &doc.header_even),
+            ("footer", &doc.footer, &doc.footer_first, &doc.footer_even),
+        ] {
+            let all_empty = default.is_empty()
+                && first.as_ref().is_none_or(Vec::is_empty)
+                && even.as_ref().is_none_or(Vec::is_empty);
+            if all_empty {
                 continue;
             }
-            self.container += 1;
-            self.out.clear();
-            self.blocks(blocks);
-            self.container -= 1;
-            let content = std::mem::take(&mut self.out);
-            let _ = write!(page, ", {name}: [{content}]");
+            let main = self.furniture(default);
+            if first.is_none() && even.is_none() {
+                let _ = write!(page, ", {name}: [{main}]");
+                continue;
+            }
+            // Pick the variant by physical page: the first page, then even
+            // and odd pages.
+            let first = first.as_ref().map(|b| self.furniture(b));
+            let even = even.as_ref().map(|b| self.furniture(b));
+            let _ = write!(page, ", {name}: context {{ let p = here().page(); ");
+            let mut chain = String::new();
+            if let Some(f) = &first {
+                let _ = write!(chain, "if p == 1 {{ [{f}] }} else ");
+            }
+            if let Some(e) = &even {
+                let _ = write!(chain, "if calc.even(p) {{ [{e}] }} else ");
+            }
+            let _ = write!(chain, "{{ [{main}] }}");
+            page.push_str(&chain);
+            page.push_str(" }");
         }
         page.push_str(")\n");
         head.push_str(&page);
@@ -339,6 +640,17 @@ impl<'a> Gen<'a> {
         head.push_str(&self.out);
         head.push('\n');
         head
+    }
+
+    /// Header or footer content.
+    fn furniture(&mut self, blocks: &[Block]) -> String {
+        self.container += 1;
+        let saved = std::mem::take(&mut self.out);
+        let saved_path = std::mem::take(&mut self.list_path);
+        self.blocks(blocks);
+        self.list_path = saved_path;
+        self.container -= 1;
+        std::mem::replace(&mut self.out, saved)
     }
 
     fn sep(&mut self) {
@@ -362,6 +674,14 @@ impl<'a> Gen<'a> {
                     .count();
                 (f, n)
             });
+            // A section start begins a new page itself.
+            if matches!(b, Block::PageBreak)
+                && self.container == 0
+                && blocks.get(i + 1).is_some_and(is_section_start)
+            {
+                i += 1;
+                continue;
+            }
             match run {
                 Some((f, n)) if n >= 2 => {
                     let group = blocks.get(i..i + n).unwrap_or_default();
@@ -438,29 +758,8 @@ impl<'a> Gen<'a> {
                 ordered,
                 start,
                 items,
-            } => {
-                if *ordered {
-                    let _ = write!(
-                        self.out,
-                        "#enum(tight: false, spacing: 0.65em, start: {}",
-                        *start
-                    );
-                } else {
-                    self.out.push_str("#list(tight: false, spacing: 0.65em");
-                }
-                self.container += 1;
-                for item in items {
-                    self.out
-                        .push_str(", [#set par(spacing: 0.65em, leading: 0.65em);");
-                    let saved = std::mem::take(&mut self.out);
-                    self.blocks(item);
-                    let inner = std::mem::replace(&mut self.out, saved);
-                    self.out.push_str(&inner);
-                    self.out.push(']');
-                }
-                self.container -= 1;
-                self.out.push(')');
-            }
+                style,
+            } => self.list(*ordered, *start, items, style),
             Block::Table(t) => self.table(t),
             Block::Code { lang, text } => {
                 self.out
@@ -502,7 +801,77 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn list(&mut self, ordered: bool, start: u32, items: &[Vec<Block>], style: &ListStyle) {
+        let depth = self.list_path.len() + 1;
+        if ordered {
+            let _ = write!(
+                self.out,
+                "#enum(tight: false, spacing: 0.65em, start: {start}"
+            );
+            if *style != ListStyle::default() {
+                // Labels are computed here, so formats Typst lacks and
+                // multi-level labels ("2.1.") come out as the source shows.
+                let labels: Vec<String> = (0..items.len())
+                    .map(|k| {
+                        let n = start.saturating_add(u32::try_from(k).unwrap_or(u32::MAX));
+                        lit(&list_label(style, depth, n, &self.list_path))
+                    })
+                    .collect();
+                let _ = write!(
+                    self.out,
+                    ", numbering: n => ({},).at(n - {start}, default: \"\")",
+                    labels.join(", ")
+                );
+            }
+        } else {
+            self.out.push_str("#list(tight: false, spacing: 0.65em");
+            if !style.bullet.is_empty() {
+                let _ = write!(self.out, ", marker: [#{};]", lit(&style.bullet));
+            }
+        }
+        self.container += 1;
+        for (k, item) in items.iter().enumerate() {
+            let n = start.saturating_add(u32::try_from(k).unwrap_or(u32::MAX));
+            self.list_path.push(if ordered {
+                (style.format, n)
+            } else {
+                (NumberFormat::None, n)
+            });
+            self.out
+                .push_str(", [#set par(spacing: 0.65em, leading: 0.65em);");
+            let saved = std::mem::take(&mut self.out);
+            self.blocks(item);
+            let inner = std::mem::replace(&mut self.out, saved);
+            self.out.push_str(&inner);
+            self.out.push(']');
+            self.list_path.pop();
+        }
+        self.container -= 1;
+        self.out.push(')');
+    }
+
+    /// Start a new section: a new page with `p`'s size and margins.
+    fn section(&mut self, p: &PageSetup) {
+        if self.container > 0 {
+            self.warn_once(
+                "W-OFFICE-SECTION",
+                "a section break inside a list, table or quote was dropped",
+            );
+            return;
+        }
+        let _ = write!(self.out, "#set page({})", page_args(p));
+        self.page = *p;
+        self.text_width = text_width(p);
+    }
+
     fn para(&mut self, style: &ParaStyle, inlines: &[Inline]) {
+        if let Some(p) = &style.section_start {
+            self.section(p);
+            if inlines.is_empty() {
+                return;
+            }
+            self.out.push_str("\n\n");
+        }
         if style.page_break_before && self.container == 0 {
             self.out.push_str("#pagebreak(weak: true)\n\n");
         }
@@ -586,7 +955,15 @@ impl<'a> Gen<'a> {
         if indented {
             self.out.push_str("#par[");
         }
+        let saved_tabs = std::mem::replace(&mut self.tabs, style.tabs.clone());
+        let saved_index = std::mem::replace(&mut self.tab_index, 0);
+        let (ntabs, text_after) = count_tabs(inlines);
+        let trailing = (ntabs > 0 && !text_after).then(|| ntabs - 1);
+        let saved_trailing = std::mem::replace(&mut self.trailing_tab, trailing);
         self.inlines(inlines);
+        self.tabs = saved_tabs;
+        self.tab_index = saved_index;
+        self.trailing_tab = saved_trailing;
         if indented {
             self.out.push(']');
         }
@@ -659,26 +1036,27 @@ impl<'a> Gen<'a> {
 
     /// One text run: the text as a string literal, wrapped in style functions.
     fn run(&mut self, text: &str, s: &TextStyle) {
-        // Typst shapes U+0009 to nothing, which glues "Name\tPage" together.
-        // The IR has no tab stops; a half-inch gap stands in for one.
-        let mut body = text
-            .split('\t')
-            .map(|part| {
-                if part.is_empty() {
-                    String::new()
-                } else {
-                    format!("#{};", lit(part))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("#h(36pt);");
+        // Typst shapes U+0009 to nothing, which glues "Name\tPage" together:
+        // each tab moves to the paragraph's next tab stop.
+        let mut body = String::new();
+        for (i, part) in text.split('\t').enumerate() {
+            if i > 0 {
+                let tab = self.tab();
+                body.push_str(&tab);
+            }
+            if part.is_empty() {
+                continue;
+            }
+            if s.small_caps {
+                body.push_str(&small_caps(part));
+            } else {
+                let _ = write!(body, "#{};", lit(part));
+            }
+        }
         if s.superscript {
             body = format!("#super[{body}]");
         } else if s.subscript {
             body = format!("#sub[{body}]");
-        }
-        if s.small_caps {
-            body = format!("#smallcaps[{body}]");
         }
         if s.underline {
             body = format!("#underline[{body}]");
@@ -710,6 +1088,12 @@ impl<'a> Gen<'a> {
         if let Some(sz) = s.size.filter(|v| v.is_finite() && *v > 0.0) {
             args.push(format!("size: {}", pt(sz.min(1000.0))));
         }
+        if let Some(t) = s
+            .letter_spacing
+            .filter(|v| v.is_finite() && v.abs() >= 0.01)
+        {
+            args.push(format!("tracking: {}", pt(t.clamp(-50.0, 50.0))));
+        }
         if let Some(c) = &s.color {
             let behind = s.highlight.as_ref().or(self.behind.as_ref());
             let ink = if is_light(c) && !behind.is_some_and(|b| !is_light(b)) {
@@ -727,6 +1111,34 @@ impl<'a> Gen<'a> {
             body = format!("#text({})[{body}]", args.join(", "));
         }
         self.out.push_str(&body);
+    }
+
+    /// Markup for one tab character of the current paragraph.
+    fn tab(&mut self) -> String {
+        let index = self.tab_index;
+        self.tab_index = self.tab_index.saturating_add(1);
+        if self.in_cell == 0 {
+            // Positions are relative to the page's left margin, as Word
+            // measures them; columns repeat the stops.
+            let p = &self.page;
+            let pitch = self.text_width + if p.columns > 1 { 12.0 } else { 0.0 };
+            return format!(
+                "#oxi-tab({}, {}, {:.2}, {});",
+                tab_stops(&self.tabs),
+                pt(p.margin_left.max(0.0)),
+                pitch.max(1.0),
+                self.trailing_tab == Some(index)
+            );
+        }
+        // Inside a table cell the origin is unknown: right-aligned stops take
+        // the rest of the line, anything else is a half-inch gap.
+        match self.tabs.get(index) {
+            Some(t) if t.align != TabAlign::Left => format!(
+                "#box(width: 1fr, oxi-leader(\"{}\"));",
+                leader_key(t.leader)
+            ),
+            _ => "#h(36pt);".to_string(),
+        }
     }
 
     fn fonts_mono(&mut self) -> String {
@@ -805,7 +1217,45 @@ impl<'a> Gen<'a> {
             })
             .collect();
         let _ = write!(self.out, "#table(columns: ({},)", cols.join(", "));
+        // Borders from the source are drawn per cell; with none, the
+        // renderer's light grid is used.
+        let bordered = t.borders.is_some()
+            || t.rows
+                .iter()
+                .flatten()
+                .any(|c| c.borders != oxi_core::ir::CellBorders::default());
+        let base = t.borders.unwrap_or_else(default_grid);
+        if bordered {
+            self.out.push_str(", stroke: none");
+        }
+        let edges = |c: Option<&Cell>, r: usize, rspan: usize, col: usize, span: usize| {
+            let cb = c.map(|c| c.borders).unwrap_or_default();
+            let top = cb
+                .top
+                .unwrap_or(if r == 0 { base.top } else { base.inside_h });
+            let bottom = cb.bottom.unwrap_or(if r + rspan >= nrows {
+                base.bottom
+            } else {
+                base.inside_h
+            });
+            let left = cb
+                .left
+                .unwrap_or(if col == 0 { base.left } else { base.inside_v });
+            let right = cb.right.unwrap_or(if col + span >= ncols {
+                base.right
+            } else {
+                base.inside_v
+            });
+            format!(
+                "stroke: (top: {}, right: {}, bottom: {}, left: {})",
+                stroke(&top),
+                stroke(&right),
+                stroke(&bottom),
+                stroke(&left)
+            )
+        };
         self.container += 1;
+        self.in_cell += 1;
         let header = t.header_rows.min(nrows);
         let mut covered: Vec<u32> = vec![0; ncols];
         for (r, row) in t.rows.iter().enumerate() {
@@ -827,7 +1277,8 @@ impl<'a> Gen<'a> {
                         let span = (c.col_span.max(1) as usize).min(ncols - col);
                         let rows_left = u32::try_from(limit - r).unwrap_or(1).max(1);
                         let rspan = c.row_span.clamp(1, rows_left);
-                        self.cell(c, span, rspan);
+                        let e = bordered.then(|| edges(Some(c), r, rspan as usize, col, span));
+                        self.cell(c, span, rspan, e);
                         for k in col..col + span {
                             if let Some(v) = covered.get_mut(k) {
                                 *v = rspan;
@@ -837,7 +1288,12 @@ impl<'a> Gen<'a> {
                     }
                     None => {
                         // Pad a short row so later rows keep their columns.
-                        self.out.push_str(", []");
+                        if bordered {
+                            let e = edges(None, r, 1, col, 1);
+                            let _ = write!(self.out, ", table.cell({e})[]");
+                        } else {
+                            self.out.push_str(", []");
+                        }
                         if let Some(v) = covered.get_mut(col) {
                             *v = 1;
                         }
@@ -858,13 +1314,17 @@ impl<'a> Gen<'a> {
                 self.out.push(')');
             }
         }
+        self.in_cell -= 1;
         self.container -= 1;
         self.out.push(')');
     }
 
-    fn cell(&mut self, c: &Cell, colspan: usize, rowspan: u32) {
+    fn cell(&mut self, c: &Cell, colspan: usize, rowspan: u32, edges: Option<String>) {
         self.out.push_str(", table.cell(");
         let mut args = Vec::new();
+        if let Some(e) = edges {
+            args.push(e);
+        }
         if colspan > 1 {
             args.push(format!("colspan: {colspan}"));
         }
@@ -884,7 +1344,10 @@ impl<'a> Gen<'a> {
         if c.fill.is_some() {
             self.behind = c.fill;
         }
+        // Lists in a cell number on their own.
+        let saved_path = std::mem::take(&mut self.list_path);
         self.blocks(&c.blocks);
+        self.list_path = saved_path;
         self.behind = saved_behind;
         let content = std::mem::replace(&mut self.out, saved);
         self.out.push_str(&content);

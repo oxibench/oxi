@@ -392,6 +392,18 @@ pub struct Doc {
     pub footer: Vec<Block>,
     /// Images referenced by `Inline::Image::resource` index.
     pub resources: Vec<Resource>,
+    /// Header of the first page when it differs from `header`. `Some(vec![])`
+    /// means the first page has no header; `None` means it uses `header`.
+    pub header_first: Option<Vec<Block>>,
+    /// Footer of the first page when it differs from `footer`; as `header_first`.
+    pub footer_first: Option<Vec<Block>>,
+    /// Header of even-numbered pages when it differs from `header`.
+    pub header_even: Option<Vec<Block>>,
+    /// Footer of even-numbered pages when it differs from `footer`.
+    pub footer_even: Option<Vec<Block>>,
+    /// Paragraph formatting of headings by level (1 to 6), from the source's
+    /// heading styles. A level that is not listed uses the renderer's default.
+    pub heading_styles: Vec<(u8, ParaStyle)>,
 }
 
 /// An embedded binary referenced from the document.
@@ -444,6 +456,42 @@ pub enum Align {
     Justify,
 }
 
+/// Alignment of the text at a tab stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// The decimal separator sits at the stop.
+    Decimal,
+}
+
+/// Characters that fill the gap before a tab stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Hyphen,
+    Underscore,
+    MiddleDot,
+}
+
+/// One tab stop of a paragraph.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TabStop {
+    /// Position in points from the left edge of the text area (the page
+    /// margin, not the paragraph indent).
+    pub pos: f32,
+    /// How the text after the tab aligns to the stop.
+    pub align: TabAlign,
+    /// Fill of the gap.
+    pub leader: TabLeader,
+}
+
 /// Paragraph-level formatting. `None` means "inherit the default".
 #[derive(Debug, Clone, PartialEq, Default)]
 #[allow(missing_docs)]
@@ -459,6 +507,12 @@ pub struct ParaStyle {
     pub line_height: Option<f32>,
     pub keep_with_next: bool,
     pub page_break_before: bool,
+    /// Explicit tab stops, sorted by position. Empty means only the default
+    /// stops (every half inch).
+    pub tabs: Vec<TabStop>,
+    /// This paragraph starts a new section: it begins a new page, and it and
+    /// everything after it (until the next section start) use this page setup.
+    pub section_start: Option<PageSetup>,
 }
 
 /// Character-level formatting. `None` means "inherit".
@@ -478,6 +532,8 @@ pub struct TextStyle {
     pub size: Option<f32>,
     pub color: Option<Color>,
     pub highlight: Option<Color>,
+    /// Extra space between characters in points; negative condenses.
+    pub letter_spacing: Option<f32>,
 }
 
 /// Block-level element.
@@ -505,6 +561,9 @@ pub enum Block {
         start: u32,
         #[allow(missing_docs)]
         items: Vec<Vec<Block>>,
+        /// Number format, label and bullet. The default is the renderer's own
+        /// numbering ("1.") or bullet.
+        style: ListStyle,
     },
     /// A table.
     Table(DocTable),
@@ -521,6 +580,38 @@ pub enum Block {
     Rule,
     /// A forced page break.
     PageBreak,
+}
+
+/// Number format of an ordered list level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub enum NumberFormat {
+    /// 1, 2, 3.
+    #[default]
+    Decimal,
+    /// 01, 02, ... 10.
+    DecimalZero,
+    LowerRoman,
+    UpperRoman,
+    LowerLetter,
+    UpperLetter,
+    /// No number is shown.
+    None,
+}
+
+/// How a list labels its items.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ListStyle {
+    /// Number format of this level (ordered lists).
+    pub format: NumberFormat,
+    /// Label template for ordered lists, as Word's level text: `%1` to `%9`
+    /// are the counters of the enclosing list levels, outermost first, each
+    /// in its own level's format; the last one in use is this list's own
+    /// counter. Examples: `%1.`, `(%1)`, `%1.%2.`. Empty means `%N.` for
+    /// this level `N`.
+    pub label: String,
+    /// Bullet text of an unordered list; empty means the renderer's default.
+    pub bullet: String,
 }
 
 /// Inline element.
@@ -567,6 +658,51 @@ pub enum Field {
     PageCount,
 }
 
+/// One border line.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Border {
+    /// Line width in points; zero or less means no line.
+    pub width: f32,
+    /// Line colour; `None` is automatic (black).
+    pub color: Option<Color>,
+}
+
+impl Border {
+    /// No line.
+    pub const NONE: Border = Border {
+        width: 0.0,
+        color: None,
+    };
+    /// Whether the border draws a line.
+    pub fn is_visible(&self) -> bool {
+        self.width.is_finite() && self.width > 0.0
+    }
+}
+
+/// Borders of a whole table. Every field defaults to no line.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(missing_docs)]
+pub struct TableBorders {
+    pub top: Border,
+    pub right: Border,
+    pub bottom: Border,
+    pub left: Border,
+    /// Lines between rows.
+    pub inside_h: Border,
+    /// Lines between columns.
+    pub inside_v: Border,
+}
+
+/// Borders set on one cell; `None` takes the side from the table.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(missing_docs)]
+pub struct CellBorders {
+    pub top: Option<Border>,
+    pub right: Option<Border>,
+    pub bottom: Option<Border>,
+    pub left: Option<Border>,
+}
+
 /// Table inside a `Doc`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DocTable {
@@ -576,6 +712,9 @@ pub struct DocTable {
     pub header_rows: usize,
     /// Rows of cells.
     pub rows: Vec<Vec<Cell>>,
+    /// Table borders. `None` means the renderer's default (a light grid);
+    /// `Some` with every side `Border::NONE` is a borderless table.
+    pub borders: Option<TableBorders>,
 }
 
 /// One table cell. A cell covered by a span is omitted from its row.
@@ -587,6 +726,8 @@ pub struct Cell {
     pub row_span: u32,
     pub fill: Option<Color>,
     pub align: Align,
+    /// Borders that override the table's on this cell.
+    pub borders: CellBorders,
 }
 
 impl Default for Cell {
@@ -597,6 +738,7 @@ impl Default for Cell {
             row_span: 1,
             fill: None,
             align: Align::Left,
+            borders: CellBorders::default(),
         }
     }
 }

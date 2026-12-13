@@ -1203,7 +1203,9 @@ mod tests {
                     row_span: 1,
                     fill: None,
                     align: oxi_core::ir::Align::Left,
+                    borders: oxi_core::ir::CellBorders::default(),
                 }]],
+                borders: None,
             }),
             para(vec![t("x"), Inline::Footnote(vec![para(vec![t("note")])])]),
         ]);

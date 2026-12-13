@@ -117,6 +117,7 @@ fn blocks(out: &mut String, list: &[Block], indent: &str, notes: &mut Vec<Vec<Bl
                 ordered,
                 start,
                 items,
+                ..
             } => {
                 for (n, item) in items.iter().enumerate() {
                     let marker = if *ordered {

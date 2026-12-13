@@ -207,6 +207,7 @@ fn reads_hand_written_docx() {
         ordered: true,
         start: 4,
         items,
+        ..
     }) = blocks.next()
     else {
         panic!("{:#?}", doc.blocks)

@@ -149,6 +149,7 @@ pub(crate) fn table_to_doc(ctx: &Ctx, table: &Table) -> Result<Doc> {
             widths,
             header_rows: 1,
             rows,
+            ..DocTable::default()
         }));
     }
     Ok(Doc {

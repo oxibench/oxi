@@ -69,6 +69,7 @@ fn cell(s: &str) -> Cell {
         row_span: 1,
         fill: None,
         align: Align::Left,
+        borders: oxi_core::ir::CellBorders::default(),
     }
 }
 
@@ -196,9 +197,11 @@ fn rich() -> Doc {
                             ordered: false,
                             start: 1,
                             items: vec![vec![p(vec![t("NestedBullet")])]],
+                            style: oxi_core::ir::ListStyle::default(),
                         },
                     ],
                 ],
+                style: oxi_core::ir::ListStyle::default(),
             },
             Block::Table(DocTable {
                 widths: vec![120.0, 120.0, 120.0],
@@ -208,6 +211,7 @@ fn rich() -> Doc {
                     vec![merged, tall],
                     vec![cell("CellA"), cell("CellB")],
                 ],
+                borders: None,
             }),
             Block::Code {
                 lang: Some("rust".into()),
@@ -223,6 +227,7 @@ fn rich() -> Doc {
             mime: "image/png".into(),
             data: Bytes::from(png()),
         }],
+        ..Doc::default()
     }
 }
 
@@ -240,7 +245,8 @@ fn pdf_reparses_with_pages_size_and_text() {
     for needle in [
         "MainHeading",
         "BodyTextwith",
-        "styled",
+        // Small capitals are drawn as reduced capitals.
+        "STYLED",
         "FootnoteText",
         "RunningHeader",
         "HeadA",
@@ -518,11 +524,13 @@ fn empty_and_degenerate_documents() {
                     row_span: 50,
                     ..cell("x")
                 }]],
+                borders: None,
             }),
             Block::List {
                 ordered: true,
                 start: 0,
                 items: vec![],
+                style: oxi_core::ir::ListStyle::default(),
             },
             Block::Quote(vec![Block::PageBreak]),
         ],
@@ -564,6 +572,7 @@ fn shading_lists_and_images_lay_out() {
                 ordered: false,
                 start: 1,
                 items: vec![vec![p(vec![t("Alpha")])], vec![p(vec![t("Beta")])]],
+                style: oxi_core::ir::ListStyle::default(),
             },
             p(vec![Inline::Image {
                 resource: 0,
@@ -778,6 +787,7 @@ fn tight_spacing_in_lists_and_hostile_spacing_values() {
                 ordered: false,
                 start: 1,
                 items: vec![vec![p(vec![t("A")]), p(vec![t("B")])]],
+                style: oxi_core::ir::ListStyle::default(),
             },
             Block::Para {
                 style: ParaStyle {
@@ -849,8 +859,11 @@ fn indents_tabs_and_images_reach_the_markup() {
     assert!(m.contains("#par[#\"Hanging\";]"), "{m}");
     // The hanging first line starts at the margin, not at the left indent.
     assert!(!m.contains("#pad(left: 36pt"), "{m}");
-    // A tab becomes a gap, not nothing.
-    assert!(m.contains("#\"Name\";#h(36pt);#\"Page\";"), "{m}");
+    // A tab moves to the next default stop, measured from the margin.
+    assert!(
+        m.contains("#\"Name\";#oxi-tab((), 72pt, 451.28, false);#\"Page\";"),
+        "{m}"
+    );
     // The PDF still lays out.
     let (_, text) = text_of(&pdf(&doc));
     assert!(text.contains("Hanging"), "{text}");

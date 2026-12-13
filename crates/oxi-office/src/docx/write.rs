@@ -9,7 +9,8 @@ use crate::container::ZipOut;
 use crate::util::{self, color_hex, twips};
 use crate::xml::Writer;
 use oxi_core::ir::{
-    Align, Block, Cell, Color, Doc, DocTable, Field, Inline, ParaStyle, Resource, TextStyle,
+    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Inline, ListStyle, NumberFormat,
+    PageSetup, ParaStyle, Resource, TabAlign, TabLeader, TextStyle,
 };
 use oxi_core::{Ctx, Result};
 use std::collections::BTreeMap;
@@ -24,6 +25,31 @@ const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 /// Marker in `docProps/app.xml`; the reader then ignores the display-only document defaults.
 pub const APP_NAME: &str = "Oxibench";
 
+/// Space before and after (twips) of the writer's built-in heading styles 1 to 6.
+const HEADING_SPACING: [(i64, i64); 6] = [
+    (360, 120),
+    (240, 120),
+    (240, 80),
+    (200, 80),
+    (200, 80),
+    (200, 80),
+];
+
+/// The paragraph formatting the writer's built-in style for heading `level`
+/// gives, as the reader sees it in a package this writer made.
+pub fn default_heading_style(level: u8) -> ParaStyle {
+    let (before, after) = HEADING_SPACING
+        .get(usize::from(level.clamp(1, 6)) - 1)
+        .copied()
+        .unwrap_or((200, 80));
+    ParaStyle {
+        space_before: util::from_twips(before),
+        space_after: util::from_twips(after),
+        keep_with_next: true,
+        ..ParaStyle::default()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Ctxt {
     Body,
@@ -31,12 +57,24 @@ enum Ctxt {
     Note,
 }
 
+/// One list instance: its own numbering definition.
+struct NumDef {
+    ordered: bool,
+    level: u32,
+    start: u32,
+    style: ListStyle,
+    /// Number formats of the enclosing lists, outermost first.
+    parents: Vec<NumberFormat>,
+}
+
 struct State<'a> {
     doc: &'a Doc,
     links: BTreeMap<String, String>,
     notes: Vec<String>,
-    nums: Vec<(bool, u32, u32)>, // (ordered, level, start)
+    nums: Vec<NumDef>,
     drawing_id: u32,
+    /// Number formats of the lists being written, outermost first.
+    list_formats: Vec<NumberFormat>,
 }
 
 /// Encode a `Doc` as DOCX bytes.
@@ -48,26 +86,111 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
         notes: Vec::new(),
         nums: Vec::new(),
         drawing_id: 0,
+        list_formats: Vec::new(),
     };
     let image_names: Vec<String> = unique_names(&doc.resources);
 
+    // Header and footer parts: (part file, relationship id, root tag, body).
+    let mut furniture: Vec<(String, String, &'static str, String)> = Vec::new();
+    let mut part = |st: &mut State<'_>, blocks: &[Block], tag: &'static str, n: usize| {
+        let mut w = Writer::default();
+        st.blocks(&mut w, blocks, Ctxt::Body, None)?;
+        let kind = if tag == "w:hdr" { "header" } else { "footer" };
+        let id = format!("rId{}{n}", if tag == "w:hdr" { "Header" } else { "Footer" });
+        furniture.push((format!("{kind}{n}.xml"), id.clone(), tag, w.out));
+        Ok::<String, oxi_core::OxiError>(id)
+    };
+    // References of the first section: (type, relationship id) per kind.
+    let mut refs: Vec<(&'static str, &'static str, String)> = Vec::new();
+    for (tag, kind, default, first, even) in [
+        (
+            "w:hdr",
+            "w:headerReference",
+            &doc.header,
+            &doc.header_first,
+            &doc.header_even,
+        ),
+        (
+            "w:ftr",
+            "w:footerReference",
+            &doc.footer,
+            &doc.footer_first,
+            &doc.footer_even,
+        ),
+    ] {
+        let default_id = if default.is_empty() {
+            None
+        } else {
+            Some(part(&mut st, default, tag, 1)?)
+        };
+        if let Some(id) = &default_id {
+            refs.push((kind, "default", id.clone()));
+        }
+        for (ty, blocks, n) in [("first", first, 2), ("even", even, 3)] {
+            match blocks {
+                Some(b) if !b.is_empty() => {
+                    let id = part(&mut st, b, tag, n)?;
+                    refs.push((kind, ty, id));
+                }
+                // An empty first or even part: Word leaves that page blank
+                // when the section has no reference of that type.
+                Some(_) => {}
+                // Same as the default, which the other kind's first or even
+                // part would otherwise blank.
+                None => {
+                    if let Some(id) = &default_id {
+                        refs.push((kind, ty, id.clone()));
+                    }
+                }
+            }
+        }
+    }
+    let title_page = doc.header_first.is_some() || doc.footer_first.is_some();
+    let even_and_odd = doc.header_even.is_some() || doc.footer_even.is_some();
+    refs.retain(|(_, ty, _)| match *ty {
+        "first" => title_page,
+        "even" => even_and_odd,
+        _ => true,
+    });
+
+    // Body, with one section-ending paragraph per section start.
     let mut body = Writer::default();
-    st.blocks(&mut body, &doc.blocks, Ctxt::Body, None)?;
+    let mut page = doc.page;
+    let mut first_section = true;
+    for b in &doc.blocks {
+        if let Block::Para { style, inlines } = b
+            && let Some(next) = style.section_start
+        {
+            body.open("w:p", &[]);
+            body.open("w:pPr", &[]);
+            sect_pr(
+                &mut body,
+                &page,
+                if first_section { &refs } else { &[] },
+                first_section && title_page,
+            );
+            body.close("w:pPr");
+            body.close("w:p");
+            first_section = false;
+            page = next;
+            if !inlines.is_empty() {
+                let mut plain = style.clone();
+                plain.section_start = None;
+                st.block(
+                    &mut body,
+                    &Block::Para {
+                        style: plain,
+                        inlines: inlines.clone(),
+                    },
+                    Ctxt::Body,
+                    None,
+                )?;
+            }
+            continue;
+        }
+        st.block(&mut body, b, Ctxt::Body, None)?;
+    }
     ctx.check_cancelled()?;
-    let header = if doc.header.is_empty() {
-        None
-    } else {
-        let mut w = Writer::default();
-        st.blocks(&mut w, &doc.header, Ctxt::Body, None)?;
-        Some(w.out)
-    };
-    let footer = if doc.footer.is_empty() {
-        None
-    } else {
-        let mut w = Writer::default();
-        st.blocks(&mut w, &doc.footer, Ctxt::Body, None)?;
-        Some(w.out)
-    };
 
     // document.xml
     let mut d = Writer::with_decl();
@@ -83,48 +206,13 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
     );
     d.open("w:body", &[]);
     d.raw(&body.out);
-    d.open("w:sectPr", &[]);
-    if header.is_some() {
-        d.empty(
-            "w:headerReference",
-            &[("w:type", "default"), ("r:id", "rIdHeader1")],
-        );
-    }
-    if footer.is_some() {
-        d.empty(
-            "w:footerReference",
-            &[("w:type", "default"), ("r:id", "rIdFooter1")],
-        );
-    }
-    let p = &doc.page;
-    let (pw, ph) = (twips(p.width).to_string(), twips(p.height).to_string());
-    let mut sz: Vec<(&str, &str)> = vec![("w:w", &pw), ("w:h", &ph)];
-    if p.width > p.height {
-        sz.push(("w:orient", "landscape"));
-    }
-    d.empty("w:pgSz", &sz);
-    let m = |v: f32| twips(v).to_string();
-    let (mt, mr, mb, ml) = (
-        m(p.margin_top),
-        m(p.margin_right),
-        m(p.margin_bottom),
-        m(p.margin_left),
+    // Later sections inherit the first section's headers and footers.
+    sect_pr(
+        &mut d,
+        &page,
+        if first_section { &refs } else { &[] },
+        first_section && title_page,
     );
-    d.empty(
-        "w:pgMar",
-        &[
-            ("w:top", &mt),
-            ("w:right", &mr),
-            ("w:bottom", &mb),
-            ("w:left", &ml),
-            ("w:header", "708"),
-            ("w:footer", "708"),
-            ("w:gutter", "0"),
-        ],
-    );
-    let cols = p.columns.max(1).to_string();
-    d.empty("w:cols", &[("w:num", &cols), ("w:space", "720")]);
-    d.close("w:sectPr");
     d.close("w:body");
     d.close("w:document");
 
@@ -161,11 +249,9 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
         "footnotes.xml",
         false,
     );
-    if header.is_some() {
-        rel(&mut rels, "rIdHeader1", "header", "header1.xml", false);
-    }
-    if footer.is_some() {
-        rel(&mut rels, "rIdFooter1", "footer", "footer1.xml", false);
+    for (name, id, tag, _) in &furniture {
+        let kind = if *tag == "w:hdr" { "header" } else { "footer" };
+        rel(&mut rels, id, kind, name, false);
     }
     for (i, name) in image_names.iter().enumerate() {
         rel(
@@ -208,25 +294,28 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
     };
 
     let mut z = ZipOut::new();
+    let part_names: Vec<(String, &'static str)> = furniture
+        .iter()
+        .map(|(name, _, tag, _)| (name.clone(), *tag))
+        .collect();
     z.add(
         "[Content_Types].xml",
-        content_types(doc, &header, &footer).as_bytes(),
+        content_types(doc, &part_names).as_bytes(),
     )?;
     z.add("_rels/.rels", root_rels(ctx).as_bytes())?;
     z.add("word/document.xml", d.out.as_bytes())?;
     z.add("word/_rels/document.xml.rels", rels.out.as_bytes())?;
-    z.add("word/styles.xml", STYLES.as_bytes())?;
-    z.add("word/settings.xml", SETTINGS.as_bytes())?;
+    z.add("word/styles.xml", styles(doc).as_bytes())?;
+    z.add("word/settings.xml", settings(even_and_odd).as_bytes())?;
     z.add("word/numbering.xml", numbering(&st.nums).as_bytes())?;
     z.add("word/footnotes.xml", footnotes(&st.notes).as_bytes())?;
     z.add("word/_rels/footnotes.xml.rels", part_rels(&st).as_bytes())?;
-    if let Some(h) = &header {
-        z.add("word/header1.xml", hdr_ftr("w:hdr", h).as_bytes())?;
-        z.add("word/_rels/header1.xml.rels", part_rels(&st).as_bytes())?;
-    }
-    if let Some(f) = &footer {
-        z.add("word/footer1.xml", hdr_ftr("w:ftr", f).as_bytes())?;
-        z.add("word/_rels/footer1.xml.rels", part_rels(&st).as_bytes())?;
+    for (name, _, tag, content) in &furniture {
+        z.add(&format!("word/{name}"), hdr_ftr(tag, content).as_bytes())?;
+        z.add(
+            &format!("word/_rels/{name}.rels"),
+            part_rels(&st).as_bytes(),
+        )?;
     }
     for (res, name) in doc.resources.iter().zip(&image_names) {
         ctx.check_cancelled()?;
@@ -237,6 +326,50 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
     }
     z.add("docProps/app.xml", APP.as_bytes())?;
     z.finish()
+}
+
+/// A `w:sectPr` for page setup `p` with header and footer references `refs`
+/// (`(element, type, relationship id)`).
+fn sect_pr(d: &mut Writer, p: &PageSetup, refs: &[(&str, &str, String)], title_page: bool) {
+    d.open("w:sectPr", &[]);
+    for kind in ["w:headerReference", "w:footerReference"] {
+        for (k, ty, id) in refs {
+            if *k == kind {
+                d.empty(kind, &[("w:type", ty), ("r:id", id)]);
+            }
+        }
+    }
+    let (pw, ph) = (twips(p.width).to_string(), twips(p.height).to_string());
+    let mut sz: Vec<(&str, &str)> = vec![("w:w", &pw), ("w:h", &ph)];
+    if p.width > p.height {
+        sz.push(("w:orient", "landscape"));
+    }
+    d.empty("w:pgSz", &sz);
+    let m = |v: f32| twips(v).to_string();
+    let (mt, mr, mb, ml) = (
+        m(p.margin_top),
+        m(p.margin_right),
+        m(p.margin_bottom),
+        m(p.margin_left),
+    );
+    d.empty(
+        "w:pgMar",
+        &[
+            ("w:top", &mt),
+            ("w:right", &mr),
+            ("w:bottom", &mb),
+            ("w:left", &ml),
+            ("w:header", "708"),
+            ("w:footer", "708"),
+            ("w:gutter", "0"),
+        ],
+    );
+    let cols = p.columns.max(1).to_string();
+    d.empty("w:cols", &[("w:num", &cols), ("w:space", "720")]);
+    if title_page {
+        d.empty("w:titlePg", &[]);
+    }
+    d.close("w:sectPr");
 }
 
 /// Distinct, container-safe file names for resources, in order.
@@ -305,11 +438,7 @@ impl State<'_> {
                 self.inlines(w, inlines, fill.as_ref())?;
                 w.close("w:p");
             }
-            Block::List {
-                ordered,
-                start,
-                items,
-            } => self.list(w, *ordered, *start, items, 0, cell_align)?,
+            Block::List { .. } => self.list(w, b, 0, cell_align)?,
             Block::Table(t) => self.table(w, t)?,
             Block::Code { text, .. } => {
                 w.open("w:p", &[]);
@@ -342,14 +471,46 @@ impl State<'_> {
     fn list(
         &mut self,
         w: &mut Writer,
-        ordered: bool,
-        start: u32,
-        items: &[Vec<Block>],
+        list: &Block,
         level: u32,
         cell_align: Option<Align>,
     ) -> Result<()> {
-        self.nums.push((ordered, level.min(8), start));
+        let Block::List {
+            ordered,
+            start,
+            items,
+            style,
+        } = list
+        else {
+            return Ok(());
+        };
+        let (ordered, start) = (*ordered, *start);
+        self.nums.push(NumDef {
+            ordered,
+            level: level.min(8),
+            start,
+            style: style.clone(),
+            parents: self.list_formats.clone(),
+        });
         let num_id = self.nums.len();
+        self.list_formats.push(if ordered {
+            style.format
+        } else {
+            NumberFormat::None
+        });
+        let r = self.list_items(w, items, num_id, level, cell_align);
+        self.list_formats.pop();
+        r
+    }
+
+    fn list_items(
+        &mut self,
+        w: &mut Writer,
+        items: &[Vec<Block>],
+        num_id: usize,
+        level: u32,
+        cell_align: Option<Align>,
+    ) -> Result<()> {
         for item in items {
             let mut rest = item.as_slice();
             match item.first() {
@@ -383,11 +544,7 @@ impl State<'_> {
             }
             for b in rest {
                 match b {
-                    Block::List {
-                        ordered,
-                        start,
-                        items,
-                    } => self.list(w, *ordered, *start, items, level + 1, cell_align)?,
+                    Block::List { .. } => self.list(w, b, level + 1, cell_align)?,
                     other => self.block(w, other, Ctxt::Body, cell_align)?,
                 }
             }
@@ -424,6 +581,30 @@ impl State<'_> {
         }
         if rule {
             w.raw("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>");
+        }
+        if let Some(s) = style.filter(|s| !s.tabs.is_empty()) {
+            w.open("w:tabs", &[]);
+            for t in &s.tabs {
+                let val = match t.align {
+                    TabAlign::Left => "left",
+                    TabAlign::Center => "center",
+                    TabAlign::Right => "right",
+                    TabAlign::Decimal => "decimal",
+                };
+                let leader = match t.leader {
+                    TabLeader::None => "none",
+                    TabLeader::Dot => "dot",
+                    TabLeader::Hyphen => "hyphen",
+                    TabLeader::Underscore => "underscore",
+                    TabLeader::MiddleDot => "middleDot",
+                };
+                let pos = twips(t.pos.max(0.0)).to_string();
+                w.empty(
+                    "w:tab",
+                    &[("w:val", val), ("w:leader", leader), ("w:pos", &pos)],
+                );
+            }
+            w.close("w:tabs");
         }
         if let Some(s) = style {
             let before = twips(s.space_before).to_string();
@@ -628,7 +809,22 @@ impl State<'_> {
     fn table(&mut self, w: &mut Writer, t: &DocTable) -> Result<()> {
         let ncols = util::grid_width(&t.rows).max(t.widths.len()).max(1);
         w.open("w:tbl", &[]);
-        w.raw("<w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>");
+        w.raw("<w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"0\" w:type=\"auto\"/>");
+        if let Some(b) = &t.borders {
+            w.open("w:tblBorders", &[]);
+            for (name, side) in [
+                ("w:top", &b.top),
+                ("w:left", &b.left),
+                ("w:bottom", &b.bottom),
+                ("w:right", &b.right),
+                ("w:insideH", &b.inside_h),
+                ("w:insideV", &b.inside_v),
+            ] {
+                border(w, name, side);
+            }
+            w.close("w:tblBorders");
+        }
+        w.raw("<w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>");
         w.open("w:tblGrid", &[]);
         for c in 0..ncols {
             match t.widths.get(c) {
@@ -684,6 +880,21 @@ impl State<'_> {
                     None => w.empty("w:vMerge", &[]),
                     _ => {}
                 }
+                if let Some(c) = cell.filter(|c| c.borders != oxi_core::ir::CellBorders::default())
+                {
+                    w.open("w:tcBorders", &[]);
+                    for (name, side) in [
+                        ("w:top", &c.borders.top),
+                        ("w:left", &c.borders.left),
+                        ("w:bottom", &c.borders.bottom),
+                        ("w:right", &c.borders.right),
+                    ] {
+                        if let Some(b) = side {
+                            border(w, name, b);
+                        }
+                    }
+                    w.close("w:tcBorders");
+                }
                 if let Some(fill) = cell.and_then(|c| c.fill.as_ref()) {
                     w.empty(
                         "w:shd",
@@ -712,6 +923,30 @@ impl State<'_> {
         w.close("w:tbl");
         Ok(())
     }
+}
+
+/// One border element; an invisible border is `nil`.
+fn border(w: &mut Writer, name: &str, b: &Border) {
+    if !b.is_visible() {
+        w.empty(name, &[("w:val", "nil")]);
+        return;
+    }
+    let sz = ((b.width.min(12.0) * 8.0).round() as i64)
+        .clamp(2, 96)
+        .to_string();
+    let color = b
+        .color
+        .as_ref()
+        .map_or_else(|| "auto".to_string(), color_hex);
+    w.empty(
+        name,
+        &[
+            ("w:val", "single"),
+            ("w:sz", &sz),
+            ("w:space", "0"),
+            ("w:color", &color),
+        ],
+    );
 }
 
 fn note_ref_mark(w: &mut Writer) {
@@ -756,6 +991,10 @@ fn rpr(w: &mut Writer, s: &TextStyle, char_style: Option<&str>) {
     }
     if let Some(c) = &s.color {
         w.empty("w:color", &[("w:val", &color_hex(c))]);
+    }
+    if let Some(sp) = s.letter_spacing.filter(|v| v.is_finite() && *v != 0.0) {
+        let tw = (f64::from(sp.clamp(-100.0, 100.0)) * 20.0).round() as i64;
+        w.empty("w:spacing", &[("w:val", &tw.to_string())]);
     }
     if let Some(size) = s.size {
         let hp = ((f64::from(size) * 2.0).round() as i64).max(1).to_string();
@@ -810,7 +1049,7 @@ fn run_text(w: &mut Writer, text: &str) {
     flush(w, &mut buf);
 }
 
-fn content_types(doc: &Doc, header: &Option<String>, footer: &Option<String>) -> String {
+fn content_types(doc: &Doc, parts: &[(String, &'static str)]) -> String {
     let mut w = Writer::with_decl();
     w.open(
         "Types",
@@ -867,11 +1106,13 @@ fn content_types(doc: &Doc, header: &Option<String>, footer: &Option<String>) ->
         "/word/footnotes.xml",
         format!("{wml}.footnotes+xml"),
     );
-    if header.is_some() {
-        over(&mut w, "/word/header1.xml", format!("{wml}.header+xml"));
-    }
-    if footer.is_some() {
-        over(&mut w, "/word/footer1.xml", format!("{wml}.footer+xml"));
+    for (name, tag) in parts {
+        let kind = if *tag == "w:hdr" { "header" } else { "footer" };
+        over(
+            &mut w,
+            &format!("/word/{name}"),
+            format!("{wml}.{kind}+xml"),
+        );
     }
     over(
         &mut w,
@@ -948,27 +1189,63 @@ fn footnotes(notes: &[String]) -> String {
     w.out
 }
 
-fn numbering(nums: &[(bool, u32, u32)]) -> String {
+/// Word's `w:numFmt` for a number format.
+fn num_fmt(f: NumberFormat) -> &'static str {
+    match f {
+        NumberFormat::Decimal => "decimal",
+        NumberFormat::DecimalZero => "decimalZero",
+        NumberFormat::LowerRoman => "lowerRoman",
+        NumberFormat::UpperRoman => "upperRoman",
+        NumberFormat::LowerLetter => "lowerLetter",
+        NumberFormat::UpperLetter => "upperLetter",
+        NumberFormat::None => "none",
+    }
+}
+
+/// Word level text for an IR label template; `%%` is a literal percent.
+fn lvl_text(label: &str, level: u32) -> String {
+    if label.is_empty() {
+        return format!("%{}.", level + 1);
+    }
+    label.replace("%%", "%")
+}
+
+/// `word/numbering.xml`: one definition per list, so each keeps its own
+/// format, label and start.
+fn numbering(nums: &[NumDef]) -> String {
+    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
     let mut w = Writer::with_decl();
     w.open("w:numbering", &[("xmlns:w", NS_W)]);
-    for (abs, ordered) in [(0, false), (1, true)] {
-        w.open("w:abstractNum", &[("w:abstractNumId", &abs.to_string())]);
+    for (i, n) in nums.iter().enumerate() {
+        w.open("w:abstractNum", &[("w:abstractNumId", &i.to_string())]);
         w.empty("w:multiLevelType", &[("w:val", "hybridMultilevel")]);
         for lvl in 0..9u32 {
             w.open("w:lvl", &[("w:ilvl", &lvl.to_string())]);
-            w.empty("w:start", &[("w:val", "1")]);
-            if ordered {
-                let fmt = match lvl % 3 {
-                    0 => "decimal",
-                    1 => "lowerLetter",
-                    _ => "lowerRoman",
-                };
-                w.empty("w:numFmt", &[("w:val", fmt)]);
-                w.empty("w:lvlText", &[("w:val", &format!("%{}.", lvl + 1))]);
-            } else {
+            let start = if lvl == n.level { n.start } else { 1 };
+            w.empty("w:start", &[("w:val", &start.to_string())]);
+            if lvl == n.level && !n.ordered {
                 w.empty("w:numFmt", &[("w:val", "bullet")]);
-                let sym = ["\u{2022}", "\u{25E6}", "\u{25AA}"][(lvl % 3) as usize];
+                let sym = if n.style.bullet.is_empty() {
+                    BULLETS[(lvl % 3) as usize]
+                } else {
+                    n.style.bullet.as_str()
+                };
                 w.empty("w:lvlText", &[("w:val", sym)]);
+            } else {
+                let (fmt, text) = if lvl == n.level {
+                    (n.style.format, lvl_text(&n.style.label, lvl))
+                } else {
+                    // Enclosing levels show as their lists do, for labels
+                    // such as `%1.%2.`.
+                    let f = n
+                        .parents
+                        .get(lvl as usize)
+                        .copied()
+                        .unwrap_or(NumberFormat::Decimal);
+                    (f, format!("%{}.", lvl + 1))
+                };
+                w.empty("w:numFmt", &[("w:val", num_fmt(fmt))]);
+                w.empty("w:lvlText", &[("w:val", &text)]);
             }
             w.empty("w:lvlJc", &[("w:val", "left")]);
             w.raw("<w:pPr>");
@@ -984,15 +1261,9 @@ fn numbering(nums: &[(bool, u32, u32)]) -> String {
         }
         w.close("w:abstractNum");
     }
-    for (i, (ordered, level, start)) in nums.iter().enumerate() {
+    for i in 0..nums.len() {
         w.open("w:num", &[("w:numId", &(i + 1).to_string())]);
-        w.empty(
-            "w:abstractNumId",
-            &[("w:val", if *ordered { "1" } else { "0" })],
-        );
-        w.open("w:lvlOverride", &[("w:ilvl", &level.to_string())]);
-        w.empty("w:startOverride", &[("w:val", &start.to_string())]);
-        w.close("w:lvlOverride");
+        w.empty("w:abstractNumId", &[("w:val", &i.to_string())]);
         w.close("w:num");
     }
     w.close("w:numbering");
@@ -1040,7 +1311,101 @@ fn core_props(doc: &Doc) -> String {
 
 const APP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Oxibench</Application></Properties>";
 
+/// `word/settings.xml`; `even_and_odd` turns on separate even-page headers.
+fn settings(even_and_odd: bool) -> String {
+    SETTINGS.replace(
+        "<w:defaultTabStop",
+        if even_and_odd {
+            "<w:evenAndOddHeaders/><w:defaultTabStop"
+        } else {
+            "<w:defaultTabStop"
+        },
+    )
+}
+
 const SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:defaultTabStop w:val=\"720\"/><w:characterSpacingControl w:val=\"doNotCompress\"/><w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>";
+
+/// Character formatting of the built-in heading styles 1 to 6.
+const HEADING_RPR: [&str; 6] = [
+    "<w:b/><w:sz w:val=\"36\"/>",
+    "<w:b/><w:sz w:val=\"30\"/>",
+    "<w:b/><w:sz w:val=\"26\"/>",
+    "<w:b/><w:i/><w:sz w:val=\"24\"/>",
+    "<w:b/><w:sz w:val=\"22\"/>",
+    "<w:i/><w:sz w:val=\"22\"/>",
+];
+
+/// `word/styles.xml`, with the document's heading paragraph formatting.
+fn styles(doc: &Doc) -> String {
+    let mut h = Writer::default();
+    for level in 1..=6u8 {
+        let ps = doc
+            .heading_styles
+            .iter()
+            .find(|(l, _)| *l == level)
+            .map_or_else(|| default_heading_style(level), |(_, p)| p.clone());
+        let id = format!("Heading{level}");
+        h.open("w:style", &[("w:type", "paragraph"), ("w:styleId", &id)]);
+        h.empty("w:name", &[("w:val", &format!("heading {level}"))]);
+        h.empty("w:basedOn", &[("w:val", "Normal")]);
+        h.empty("w:next", &[("w:val", "Normal")]);
+        h.empty("w:qFormat", &[]);
+        h.open("w:pPr", &[]);
+        if ps.keep_with_next {
+            h.empty("w:keepNext", &[]);
+        }
+        if ps.page_break_before {
+            h.empty("w:pageBreakBefore", &[]);
+        }
+        para_layout(&mut h, &ps);
+        h.empty("w:outlineLvl", &[("w:val", &(level - 1).to_string())]);
+        h.close("w:pPr");
+        let rpr = HEADING_RPR
+            .get(usize::from(level) - 1)
+            .copied()
+            .unwrap_or_default();
+        h.raw(&format!("<w:rPr>{rpr}</w:rPr>"));
+        h.close("w:style");
+    }
+    STYLES.replace("<!--HEADINGS-->", &h.out)
+}
+
+/// Spacing, indents and alignment of `s`, in `w:pPr` order. Defaults
+/// (no indent, left alignment) are left out.
+fn para_layout(w: &mut Writer, s: &ParaStyle) {
+    let before = twips(s.space_before).to_string();
+    let after = twips(s.space_after).to_string();
+    let line = s
+        .line_height
+        .map(|l| ((f64::from(l) * 240.0).round() as i64).to_string());
+    let mut a: Vec<(&str, &str)> = vec![("w:before", &before), ("w:after", &after)];
+    if let Some(l) = &line {
+        a.push(("w:line", l));
+        a.push(("w:lineRule", "auto"));
+    }
+    w.empty("w:spacing", &a);
+    if s.indent_left != 0.0 || s.indent_right != 0.0 || s.indent_first != 0.0 {
+        let left = twips(s.indent_left).to_string();
+        let right = twips(s.indent_right).to_string();
+        let first = twips(s.indent_first.abs()).to_string();
+        let mut ind: Vec<(&str, &str)> = vec![("w:left", &left), ("w:right", &right)];
+        if s.indent_first < 0.0 {
+            ind.push(("w:hanging", &first));
+        } else {
+            ind.push(("w:firstLine", &first));
+        }
+        w.empty("w:ind", &ind);
+    }
+    if s.align != Align::Left {
+        let jc = match s.align {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+            Align::Justify => "both",
+        };
+        w.empty("w:jc", &[("w:val", jc)]);
+    }
+}
 
 const STYLES: &str = concat!(
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
@@ -1049,12 +1414,7 @@ const STYLES: &str = concat!(
     "<w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>",
     "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>",
     "<w:style w:type=\"character\" w:default=\"1\" w:styleId=\"DefaultParagraphFont\"><w:name w:val=\"Default Paragraph Font\"/><w:uiPriority w:val=\"1\"/><w:semiHidden/></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"360\" w:after=\"120\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"30\"/></w:rPr></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"26\"/></w:rPr></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading4\"><w:name w:val=\"heading 4\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"80\"/><w:outlineLvl w:val=\"3\"/></w:pPr><w:rPr><w:b/><w:i/><w:sz w:val=\"24\"/></w:rPr></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading5\"><w:name w:val=\"heading 5\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"80\"/><w:outlineLvl w:val=\"4\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"22\"/></w:rPr></w:style>",
-    "<w:style w:type=\"paragraph\" w:styleId=\"Heading6\"><w:name w:val=\"heading 6\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"80\"/><w:outlineLvl w:val=\"5\"/></w:pPr><w:rPr><w:i/><w:sz w:val=\"22\"/></w:rPr></w:style>",
+    "<!--HEADINGS-->",
     "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:ind w:left=\"720\" w:right=\"720\"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>",
     "<w:style w:type=\"paragraph\" w:styleId=\"SourceCode\"><w:name w:val=\"Source Code\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F4F4F4\"/><w:spacing w:before=\"60\" w:after=\"60\"/></w:pPr><w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/><w:sz w:val=\"20\"/></w:rPr></w:style>",
     "<w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\"><w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:ind w:left=\"720\"/><w:contextualSpacing/></w:pPr></w:style>",

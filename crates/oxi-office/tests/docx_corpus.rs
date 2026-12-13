@@ -288,3 +288,314 @@ fn hostile_table_styles_and_numbering_do_not_panic() {
     let text = all_text(&doc);
     assert!(text.contains("inner") && text.contains("Heading"));
 }
+
+// ------------------------------------------------------------ layout fidelity
+
+use oxi_core::ir::{
+    Border, ListStyle, NumberFormat, ParaStyle, TabAlign, TabLeader, TabStop, TextStyle,
+};
+
+/// Every list in `blocks`, depth first, with its first item's text.
+fn lists(blocks: &[Block], out: &mut Vec<(ListStyle, u32, String)>) {
+    for b in blocks {
+        if let Block::List {
+            items,
+            style,
+            start,
+            ..
+        } = b
+        {
+            let mut first = String::new();
+            if let Some(Block::Para { inlines, .. }) = items.first().and_then(|i| i.first()) {
+                inl(inlines, &mut first);
+            }
+            out.push((style.clone(), *start, first));
+            for item in items {
+                lists(item, out);
+            }
+        }
+    }
+}
+
+fn list_named(doc: &Doc, first: &str) -> (ListStyle, u32) {
+    let mut all = Vec::new();
+    lists(&doc.blocks, &mut all);
+    all.into_iter()
+        .find(|(_, _, f)| f == first)
+        .map(|(s, n, _)| (s, n))
+        .unwrap_or_else(|| panic!("no list starting with {first:?}"))
+}
+
+fn para_with<'a>(blocks: &'a [Block], needle: &str) -> Option<(&'a ParaStyle, &'a [Inline])> {
+    for b in blocks {
+        match b {
+            Block::Para { style, inlines } => {
+                let mut s = String::new();
+                inl(inlines, &mut s);
+                if s.contains(needle) {
+                    return Some((style, inlines));
+                }
+            }
+            Block::List { items, .. } => {
+                if let Some(x) = items.iter().find_map(|i| para_with(i, needle)) {
+                    return Some(x);
+                }
+            }
+            Block::Table(t) => {
+                if let Some(x) = t
+                    .rows
+                    .iter()
+                    .flatten()
+                    .find_map(|c| para_with(&c.blocks, needle))
+                {
+                    return Some(x);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn run_style(inlines: &[Inline], needle: &str) -> TextStyle {
+    inlines
+        .iter()
+        .find_map(|i| match i {
+            Inline::Text { text, style } if text.contains(needle) => Some(style.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no run {needle:?} in {inlines:?}"))
+}
+
+#[test]
+fn list_number_formats_labels_and_bullets() {
+    let doc = decode(corpus::business_docx());
+    // Word's "%1." in decimal is the renderer's default.
+    assert_eq!(
+        list_named(&doc, "Grow enterprise accounts").0,
+        ListStyle::default()
+    );
+    let (letters, _) = list_named(&doc, "Hire two account managers");
+    assert_eq!(letters.format, NumberFormat::LowerLetter);
+    assert_eq!(letters.label, "%2)");
+    let (roman, _) = list_named(&doc, "Northern territory");
+    assert_eq!(roman.format, NumberFormat::LowerRoman);
+    assert_eq!(roman.label, "");
+    assert_eq!(
+        list_named(&doc, "Upper letter A").0.format,
+        NumberFormat::UpperLetter
+    );
+    // A legal outline keeps its multi-level label.
+    assert_eq!(list_named(&doc, "Legal sub-item").0.label, "%1.%2.");
+    // Symbol and Courier "o" bullets are the default bullets.
+    assert_eq!(list_named(&doc, "Bullet one").0, ListStyle::default());
+    assert_eq!(list_named(&doc, "Nested bullet").0, ListStyle::default());
+    // The appendix: upper roman, "(a)", zero-padded with a roman prefix.
+    let (r, _) = list_named(&doc, "Roman one");
+    assert_eq!((r.format, r.label.as_str()), (NumberFormat::UpperRoman, ""));
+    let (p, _) = list_named(&doc, "Lettered in parentheses");
+    assert_eq!(
+        (p.format, p.label.as_str()),
+        (NumberFormat::LowerLetter, "(%2)")
+    );
+    let (z, start) = list_named(&doc, "Zero-padded with the roman prefix");
+    assert_eq!(
+        (z.format, z.label.as_str()),
+        (NumberFormat::DecimalZero, "%1-%3")
+    );
+    assert_eq!(start, 8);
+    // Wingdings bullets become the characters they show.
+    assert_eq!(
+        list_named(&doc, "Wingdings square bullet").0.bullet,
+        "\u{25AA}"
+    );
+    assert_eq!(
+        list_named(&doc, "Wingdings arrow bullet").0.bullet,
+        "\u{27A2}"
+    );
+}
+
+#[test]
+fn a_landscape_section_starts_mid_document() {
+    let doc = decode(corpus::business_docx());
+    let starts: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Para { style, .. } => style.section_start,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    let p = starts[0];
+    assert!(
+        (p.width - 792.0).abs() < 0.5 && (p.height - 612.0).abs() < 0.5,
+        "{p:?}"
+    );
+    assert!((p.margin_left - 54.0).abs() < 0.5);
+    // The section begins right before the appendix heading; the empty
+    // paragraph that carried the break is gone.
+    let i = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Para { style, .. } if style.section_start.is_some()))
+        .unwrap();
+    assert!(matches!(
+        &doc.blocks[i + 1],
+        Block::Heading { level: 1, .. }
+    ));
+    assert!(!matches!(&doc.blocks[i - 1], Block::PageBreak));
+}
+
+#[test]
+fn tab_stops_with_alignment_and_leaders() {
+    let doc = decode(corpus::business_docx());
+    let (toc, _) = para_with(&doc.blocks, "Summary1")
+        .or_else(|| para_with(&doc.blocks, "Summary\t1"))
+        .unwrap();
+    assert_eq!(
+        toc.tabs,
+        [TabStop {
+            pos: 467.5,
+            align: TabAlign::Right,
+            leader: TabLeader::Dot
+        }]
+    );
+    let (form, _) = para_with(&doc.blocks, "Signed:").unwrap();
+    let kinds: Vec<_> = form
+        .tabs
+        .iter()
+        .map(|t| (t.pos, t.align, t.leader))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (252.0, TabAlign::Left, TabLeader::Underscore),
+            (288.0, TabAlign::Left, TabLeader::None),
+            (648.0, TabAlign::Right, TabLeader::Underscore)
+        ]
+    );
+    // Header style stops reach the header paragraph.
+    let (hdr, _) = para_with(&doc.header, "Contoso").unwrap();
+    assert_eq!(hdr.tabs.len(), 2);
+    assert_eq!(hdr.tabs[0].align, TabAlign::Center);
+}
+
+fn tables(blocks: &[Block]) -> Vec<oxi_core::ir::DocTable> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn table_and_cell_borders() {
+    let doc = decode(corpus::business_docx());
+    let ts = tables(&doc.blocks);
+    assert_eq!(ts.len(), 3);
+    // Table Grid: half-point automatic lines everywhere.
+    let grid = ts[0].borders.unwrap();
+    let half = Border {
+        width: 0.5,
+        color: None,
+    };
+    assert_eq!((grid.top, grid.inside_h, grid.inside_v), (half, half, half));
+    // The layout table has no lines at all.
+    let layout = ts[1].borders.unwrap();
+    for b in [
+        layout.top,
+        layout.bottom,
+        layout.left,
+        layout.right,
+        layout.inside_h,
+        layout.inside_v,
+    ] {
+        assert!(!b.is_visible(), "{layout:?}");
+    }
+    // No style and no borders: none; the header cells draw a red rule.
+    let ruled = &ts[2];
+    assert!(!ruled.borders.unwrap().top.is_visible());
+    let b = ruled.rows[0][0].borders.bottom.unwrap();
+    assert_eq!(b.width, 1.5);
+    assert_eq!(b.color.map(|c| (c.r * 255.0).round() as u8), Some(0xC0));
+    assert_eq!(ruled.rows[1][0].borders, Default::default());
+}
+
+#[test]
+fn small_caps_and_character_spacing() {
+    let doc = decode(corpus::business_docx());
+    let (_, inlines) = para_with(&doc.blocks, "expanded").unwrap();
+    assert!(run_style(inlines, "Small Caps").small_caps);
+    assert!(run_style(inlines, "ALL CAPS").letter_spacing.is_none());
+    assert_eq!(run_style(inlines, "expanded").letter_spacing, Some(3.0));
+}
+
+#[test]
+fn heading_styles_carry_alignment_and_spacing() {
+    let doc = decode(corpus::business_docx());
+    let style = |l: u8| {
+        doc.heading_styles
+            .iter()
+            .find(|(x, _)| *x == l)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| panic!("no heading {l} style: {:?}", doc.heading_styles))
+    };
+    let h1 = style(1);
+    assert_eq!((h1.space_before, h1.space_after), (12.0, 0.0));
+    assert!(h1.keep_with_next);
+    let h4 = style(4);
+    assert_eq!(h4.align, oxi_core::ir::Align::Center);
+    assert_eq!((h4.space_before, h4.space_after), (18.0, 6.0));
+}
+
+#[test]
+fn first_and_even_page_headers() {
+    let doc = decode(corpus::business_docx());
+    let text = |b: &[Block]| {
+        let mut s = String::new();
+        blocks(b, &mut s);
+        s
+    };
+    assert!(text(&doc.header).contains("Contoso Ltd"));
+    assert!(text(doc.header_first.as_deref().unwrap()).contains("Board copy"));
+    assert!(text(doc.header_even.as_deref().unwrap()).contains("Even page header"));
+    // The footers name the default part for every page.
+    assert_eq!(doc.footer_first, None);
+    assert_eq!(doc.footer_even, None);
+    // A title page with no first-page part has a blank first page.
+    let body = format!(
+        "{}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/><w:titlePg/></w:sectPr>",
+        corpus::p("", "x")
+    );
+    let doc = decode(corpus::package(&body, ""));
+    assert_eq!(doc.header_first, Some(Vec::new()));
+    assert_eq!(doc.footer_first, Some(Vec::new()));
+}
+
+#[test]
+fn hostile_layout_properties_do_not_panic() {
+    let numbering_hostile = r#"<w:style w:type="paragraph" w:styleId="T"><w:name w:val="t"/><w:pPr><w:tabs><w:tab w:val="right" w:pos="abc"/><w:tab w:val="clear" w:pos="-99999999999999999999"/><w:tab w:val="decimal" w:pos="1e300" w:leader="??"/><w:tab w:val="bar" w:pos="100"/></w:tabs></w:pPr><w:rPr><w:spacing w:val="NaN"/></w:rPr></w:style>"#;
+    let cell = r#"<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="-5" w:color="zz"/><w:bottom w:sz="99999999"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc>"#;
+    let body = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="T"/><w:tabs><w:tab w:val="left" w:pos="-720"/></w:tabs></w:pPr><w:r><w:rPr><w:spacing w:val="-999999"/></w:rPr><w:t>a&#9;b</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblBorders><w:top w:val="dashed" w:sz="1e9"/><w:insideH/></w:tblBorders></w:tblPr><w:tr>{cell}</w:tr></w:tbl>
+<w:p><w:pPr><w:sectPr><w:pgSz w:w="-1" w:h="NaN"/><w:type w:val="evenPage"/></w:sectPr></w:pPr></w:p>
+<w:p><w:pPr><w:sectPr><w:titlePg w:val="0"/></w:sectPr></w:pPr></w:p>{}"#,
+        corpus::p("", "after")
+    );
+    let doc = decode(corpus::package(&body, numbering_hostile));
+    let text = all_text(&doc);
+    assert!(text.contains("after") && text.contains('c'));
+    let (p, inlines) = para_with(&doc.blocks, "a").unwrap();
+    // Negative and unparsable stops are dropped; spacing is bounded.
+    assert!(p.tabs.iter().all(|t| t.pos >= 0.0 && t.pos.is_finite()));
+    let sp = run_style(inlines, "a").letter_spacing.unwrap();
+    assert!(sp.is_finite() && sp >= -100.0);
+    let t = tables(&doc.blocks).remove(0);
+    let b = t.borders.unwrap();
+    assert!(b.top.width <= 12.0 && b.inside_h.width > 0.0);
+    assert!(t.rows[0][0].borders.top.unwrap().width > 0.0);
+}

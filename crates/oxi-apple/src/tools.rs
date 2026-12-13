@@ -698,6 +698,7 @@ impl Tool for OcrDocTool {
             header: Vec::new(),
             footer: Vec::new(),
             resources: Vec::new(),
+            ..Doc::default()
         };
         Ok(vec![Value::Doc(Arc::new(doc))])
     }

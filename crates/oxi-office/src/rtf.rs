@@ -517,6 +517,7 @@ impl Reader<'_> {
                 None
             },
             highlight,
+            letter_spacing: None,
         }
     }
 
@@ -1398,6 +1399,7 @@ impl ListBuilder {
             ordered,
             start,
             items,
+            style: oxi_core::ir::ListStyle::default(),
         };
         match self.stack.last_mut() {
             Some(parent) => {
@@ -1481,6 +1483,7 @@ fn build_table(rows: Vec<(Vec<RawCell>, bool)>, color: &dyn Fn(i32) -> Option<Co
                     None
                 },
                 align: Align::Left,
+                borders: oxi_core::ir::CellBorders::default(),
             };
             util::lift_cell_align(&mut cell);
             row.push(G {
@@ -1524,6 +1527,7 @@ fn build_table(rows: Vec<(Vec<RawCell>, bool)>, color: &dyn Fn(i32) -> Option<Co
         widths,
         header_rows,
         rows: out_rows,
+        borders: None,
     }
 }
 
@@ -1539,6 +1543,8 @@ fn para_style(pp: &ParaProps) -> ParaStyle {
         line_height: (pp.slmult && pp.sl > 0).then(|| pp.sl as f32 / 240.0),
         keep_with_next: pp.keep,
         page_break_before: pp.pagebb,
+        tabs: Vec::new(),
+        section_start: None,
     }
 }
 
@@ -2182,6 +2188,7 @@ mod tests {
                             }],
                         }],
                     ],
+                    style: oxi_core::ir::ListStyle::default(),
                 },
             ],
             ..Doc::default()
