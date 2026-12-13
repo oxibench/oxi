@@ -2632,7 +2632,7 @@
       const go = el("button", { type: "button", class: "btn btn--primary", text: "Create PDF & Download" });
       let fileBase = "document";
       const updNote = () => {
-        const r = encodeWinAnsi(ta.value).replaced;
+        const r = encodeWinAnsi(ta.value.replace(/[\r\n\f]/g, "")).replaced;
         note.textContent = `${ta.value.length.toLocaleString()} characters` + (r ? ` · ${r} outside Latin-1 will print as “?” (standard Helvetica; the oxi CLI embeds full Unicode fonts).` : "");
         go.disabled = !ta.value.length;
       };

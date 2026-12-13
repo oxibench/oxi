@@ -64,14 +64,14 @@ window.OXI_CATS = [
   add("image-rotate", "image", "Rotate & flip", "Rotate 90°, 180° or 270°, and mirror horizontally or vertically.", "turn mirror flip orientation", "image:rotate", "oxi image rotate photo.jpg --angle 90 -o rotated.jpg");
   add("image-filters", "image", "Photo filters", "Grayscale, sepia, invert, blur, brightness, contrast and duotone.", "effects black white sepia blur", "image:filters", "oxi image color-convert photo.jpg --space gray -o gray.jpg");
   add("img-to-svg", "image", "Image to SVG (Vectorize)", "Trace any PNG, JPG or logo into crisp, editable vector SVG — unlimited, zero uploads.", "vectorize trace vector svg logo png jpg potrace vtracer convert outline", "image:vectorize", "oxi logo.png logo.svg", { popular: true, badge: "NEW" });
-  add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-color background transparent. Subject cut-outs on Windows, Linux and Mac: oxi ml remove-background.", "transparent cutout white background windows linux u2netp", "image:bgremove", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp", P);
+  add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-color background transparent. Subject cut-outs on Windows, Linux and Mac: oxi ml remove-background.", "transparent cutout white background windows linux u2netp", "image:bgremove", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp", P);
   add("screenshot-studio", "image", "Screenshot Studio", "Frame a screenshot in a window with a gradient backdrop and shadow.", "mockup beautify frame window shadow", "image:screenshot", null, { popular: true, badge: "New" });
   add("image-watermark", "image", "Watermark image", "Stamp your name or © on a photo, once or tiled.", "copyright stamp text overlay", "image:watermark", null);
   add("image-pixelate", "image", "Pixelate image", "Blur faces or details with a chunky pixel effect.", "censor mosaic hide blur", "image:pixelate", null);
   add("image-palette", "image", "Extract color palette", "Find the dominant colors of a photo with HEX codes.", "colors dominant swatches hex", "image:palette", null);
   add("image-base64", "image", "Image to Base64", "Turn an image into a data URI you can paste into HTML or CSS.", "data uri embed inline", "image:base64", null);
   add("svg-to-png", "image", "SVG to PNG", "Render an SVG to a sharp PNG at 1×, 2× or 4×.", "vector raster export png", "image:svgpng", "oxi logo.svg logo.png");
-  add("image-icon", "image", "Favicon & ICO maker", "Build a multi-size .ico favicon from any image.", "favicon ico icon 16 32 48", "image:ico", "oxi image icon-set logo.png --ico-sizes '16;32;48' -o icons/");
+  add("image-icon", "image", "Favicon & ICO maker", "Build a multi-size .ico favicon from any image.", "favicon ico icon 16 32 48", "image:ico", "oxi image icon-set logo.png --ico-sizes 16 --ico-sizes 32 --ico-sizes 48 -o icons/");
 
   /* ---------------- Documents (8) ---------------- */
   add("docx-to-pdf", "docs", "Word to PDF", "Convert a DOCX into a PDF that looks the same everywhere.", "docx word convert print", "wasm:docx", "oxi letter.docx letter.pdf", P);
@@ -88,7 +88,7 @@ window.OXI_CATS = [
   add("json-minify", "data", "JSON minifier", "Remove every space and newline from JSON.", "compact minify small", "data:jsonmin", "oxi data minify in.json -o min.json");
   add("json-flatten", "data", "Flatten / unflatten JSON", "Turn nested JSON into dotted keys and back.", "dot keys nested flat", "data:flatten", null);
   add("json-diff", "data", "Compare JSON", "See what was added, removed or changed between two JSON files.", "diff compare changes", "data:jsondiff", "oxi data diff a.json b.json");
-  add("json-path", "data", "JSONPath query", "Pick values out of JSON with paths like $.items[*].name.", "query select filter jq", "data:jsonpath", "oxi data query in.json --path '$.items[*].name'");
+  add("json-path", "data", "JSONPath query", "Pick values out of JSON with paths like $.items[*].name.", "query select filter jq", "data:jsonpath", "oxi data query in.json --path '$.items[*].name' -o -");
   add("csv-to-json", "data", "CSV to JSON", "Turn a spreadsheet export into a JSON array.", "convert csv json table", "data:csvjson", "oxi table.csv table.json", P);
   add("json-to-csv", "data", "JSON to CSV", "Turn a JSON array into a CSV you can open in Excel.", "convert excel table export", "data:jsoncsv", "oxi data.json data.csv");
   add("json-yaml", "data", "JSON ↔ YAML", "Convert between JSON and YAML both ways.", "yaml yml convert config", "data:yaml", "oxi config.json config.yaml");
@@ -102,17 +102,17 @@ window.OXI_CATS = [
   add("zip-extract", "archive", "Open ZIP", "List what is inside a .zip and save single files from it.", "unzip extract list browse", "zip:inspect", "oxi archive extract bundle.zip -o out/", P);
   add("file-inspect", "archive", "What is this file?", "Identify any file from its bytes, with size, type and SHA-256.", "identify magic type detect unknown", "inspect:file", "oxi probe mystery.bin");
   add("hex-viewer", "archive", "Hex viewer", "Look at the raw bytes of any file, 16 per row with ASCII.", "bytes binary dump raw", "hex:view", null);
-  add("file-compare", "archive", "Are these files identical?", "Compare two files byte for byte with SHA-256.", "duplicate same compare checksum", "crypto:compare", "oxi crypto hash a.bin b.bin --algorithm sha256");
-  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a tarball on the Rust engine.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/ -o src.tar.gz");
+  add("file-compare", "archive", "Are these files identical?", "Compare two files byte for byte with SHA-256.", "duplicate same compare checksum", "crypto:compare", "oxi crypto hash a.pdf b.pdf --algorithm sha256");
+  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a tarball on the Rust engine.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/* -o src.tar.gz");
   add("7z-extract", "archive", "Open 7z / RAR-free archives", "Unpack .7z, .tar.zst and .tar.gz archives.", "7zip 7z unpack", "wasm:archive", "oxi archive extract pack.7z -o out/");
-  add("zstd-compress", "archive", "Zstandard compress", "Compress a file with fast, modern Zstandard.", "zst zstd compress", "wasm:archive", "oxi big.log big.log.zst");
+  add("zstd-compress", "archive", "Zstandard compress", "Compress a file with fast, modern Zstandard.", "zst zstd compress", "wasm:archive", "oxi archive create big.log -o big.log.tar.zst");
 
   /* ---------------- Privacy & Security (10) ---------------- */
   add("password-gen", "privacy", "Password generator", "Strong random passwords with real entropy bits.", "random secure strong generate", "crypto:password", null, P);
   add("passphrase-gen", "privacy", "Passphrase generator", "Memorable multi-word passphrases from a secure random source.", "diceware words memorable", "crypto:passphrase", null);
   add("uuid-gen", "privacy", "UUID generator", "Random UUID v4 and time-ordered UUID v7, in bulk.", "guid id unique v4 v7", "crypto:uuid", null);
   add("secret-key", "privacy", "Secret key generator", "Random API keys and secrets as hex or Base64.", "api token key hex base64", "crypto:key", null);
-  add("checksum", "privacy", "Checksum (SHA-256)", "SHA-1, SHA-256, SHA-384 and SHA-512 of text or files, with verify.", "hash sha256 verify integrity", "crypto:hash", "oxi crypto hash file.iso --algorithm sha256", P);
+  add("checksum", "privacy", "Checksum (SHA-256)", "SHA-1, SHA-256, SHA-384 and SHA-512 of text or files, with verify.", "hash sha256 verify integrity", "crypto:hash", "oxi crypto hash file.zip --algorithm sha256", P);
   add("file-encrypt", "privacy", "Encrypt a file", "Lock any file with a password using AES-256-GCM.", "lock password aes secure", "crypto:encrypt", "oxi crypto encrypt secret.pdf -o secret.pdf.age", P);
   add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file you encrypted here with its password.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
   add("redact-text", "privacy", "Redact personal info", "Hide emails, phone numbers, card numbers and IP addresses in text.", "pii privacy mask hide gdpr", "crypto:redact", "oxi pdf redact in.pdf --text 'jane@example.com' -o redacted.pdf");
@@ -125,7 +125,7 @@ window.OXI_CATS = [
   add("slugify", "text", "Slug generator", "Turn titles into clean URL slugs.", "url slug permalink", "text:slug", null);
   add("line-tools", "text", "Sort & dedupe lines", "Sort, dedupe, reverse, shuffle or drop empty lines.", "sort unique duplicate lines shuffle", "text:lines", "oxi sheet dedupe list.csv -o unique.csv");
   add("find-replace", "text", "Find & replace", "Replace words or regex patterns across text.", "search replace regex", "text:replace", "oxi office find-replace doc.docx --find old --replace new -o out.docx");
-  add("text-diff", "text", "Compare text", "Line-by-line diff of two texts with additions and deletions.", "diff compare changes", "text:diff", "oxi text diff a.txt b.txt", P);
+  add("text-diff", "text", "Compare text", "Line-by-line diff of two texts with additions and deletions.", "diff compare changes", "text:diff", "oxi text diff a.txt b.txt -o -", P);
   add("text-extract", "text", "Extract emails & links", "Pull every email, URL, number or hashtag out of text.", "emails urls numbers find", "text:extract", null);
   add("smart-quotes", "text", "Smart quotes", "Switch between “curly” and \"straight\" quotes and dashes.", "typography quotes apostrophe", "text:quotes", null);
   add("line-numbers", "text", "Add line numbers", "Number every line, or strip numbers back out.", "number lines prefix", "text:numbers", null);
@@ -178,12 +178,12 @@ window.OXI_CATS = [
   /* ---------------- Local ML (Windows · Linux · Mac) & Apple Vision (6) ---------------- */
   const A = { badge: "Mac" };
   const ML = (cmds) => ({ badge: "All OS", cmds });
-  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Add a selectable text layer to scans, fully on-device: ML OCR (OCRia-nano-1) on Windows, Linux and Mac, Apple Vision on the Mac app.", "ocr scan searchable text windows linux ml ocria", "apple:ocr-pdf", "oxi pdf ocr scan.pdf -o out.pdf --engine ml",
-    ML([["Windows · Linux · macOS — local ML OCR (OCRia-nano-1)", "oxi pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
-  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into editable text: ML OCR on Windows, Linux and Mac, plus Apple Vision DOCX / Markdown on the Mac app.", "ocr docx markdown photo windows linux ml", "apple:ocr-doc", "oxi ml ocr page.jpg",
-    ML([["Windows · Linux · macOS — local ML OCR", "oxi ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
-  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects on-device: u2netp ML model on Windows, Linux and Mac, Apple Vision Lift Subject on the Mac app.", "remove background cutout subject windows linux ml u2netp", "apple:lift", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp",
-    ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
+  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Add a selectable text layer to scans, fully on-device: local ML OCR on Windows, Linux and Mac (models via `oxi models download ocrs-en`), Apple Vision on the Mac app.", "ocr scan searchable text windows linux ml ocrs", "apple:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
+    ML([["Windows · Linux · macOS — local ML OCR (ocrs models)", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi -X ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
+  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into editable text: ML OCR on Windows, Linux and Mac, plus Apple Vision DOCX / Markdown on the Mac app.", "ocr docx markdown photo windows linux ml", "apple:ocr-doc", "oxi -X ml ocr page.jpg",
+    ML([["Windows · Linux · macOS — local ML OCR", "oxi -X ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
+  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects on-device: u2netp ML model on Windows, Linux and Mac, Apple Vision Lift Subject on the Mac app.", "remove background cutout subject windows linux ml u2netp", "apple:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
+    ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
   add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec.", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
   add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents.", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
   add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);

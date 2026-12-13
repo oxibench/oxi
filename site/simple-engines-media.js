@@ -34,6 +34,7 @@
 
   /* ------------------------------------------------ ZIP parser & writer */
   function parseZipEntries(u8) {
+    if (u8.length < 22) return [];
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     let eocd = -1;
     const minOff = Math.max(0, u8.length - 65557);
@@ -41,27 +42,52 @@
       if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) return [];
-    const cdCount = dv.getUint16(eocd + 10, true);
+    let cdCount = dv.getUint16(eocd + 10, true);
     let off = dv.getUint32(eocd + 16, true);
+    // ZIP64: the real counts live in the ZIP64 end record.
+    if ((cdCount === 0xffff || off === 0xffffffff) && eocd >= 20 && dv.getUint32(eocd - 20, true) === 0x07064b50) {
+      const z64 = Number(dv.getBigUint64(eocd - 12, true));
+      if (z64 + 56 <= u8.length && dv.getUint32(z64, true) === 0x06064b50) {
+        cdCount = Number(dv.getBigUint64(z64 + 32, true));
+        off = Number(dv.getBigUint64(z64 + 48, true));
+      }
+    }
     const dec = new TextDecoder();
     const entries = [];
-    for (let i = 0; i < cdCount && off + 46 <= u8.length; i++) {
+    for (let i = 0; i < cdCount && off + 46 <= u8.length && i < 200000; i++) {
       if (dv.getUint32(off, true) !== 0x02014b50) break;
+      const flags = dv.getUint16(off + 8, true);
       const method = dv.getUint16(off + 10, true);
-      const compSize = dv.getUint32(off + 20, true);
-      const uncompSize = dv.getUint32(off + 24, true);
+      const crc = dv.getUint32(off + 16, true);
+      let compSize = dv.getUint32(off + 20, true);
+      let uncompSize = dv.getUint32(off + 24, true);
       const nameLen = dv.getUint16(off + 28, true);
       const extraLen = dv.getUint16(off + 30, true);
       const commentLen = dv.getUint16(off + 32, true);
-      const localOff = dv.getUint32(off + 42, true);
+      let localOff = dv.getUint32(off + 42, true);
+      if (off + 46 + nameLen + extraLen > u8.length) break;
       const name = dec.decode(u8.subarray(off + 46, off + 46 + nameLen));
-      entries.push({ name, method, compSize, uncompSize, localOff });
+      // ZIP64 extended sizes.
+      for (let e = off + 46 + nameLen; e + 4 <= off + 46 + nameLen + extraLen;) {
+        const id = dv.getUint16(e, true), sz = dv.getUint16(e + 2, true);
+        if (id === 0x0001) {
+          let q = e + 4;
+          if (uncompSize === 0xffffffff && q + 8 <= e + 4 + sz) { uncompSize = Number(dv.getBigUint64(q, true)); q += 8; }
+          if (compSize === 0xffffffff && q + 8 <= e + 4 + sz) { compSize = Number(dv.getBigUint64(q, true)); q += 8; }
+          if (localOff === 0xffffffff && q + 8 <= e + 4 + sz) { localOff = Number(dv.getBigUint64(q, true)); }
+        }
+        e += 4 + sz;
+      }
+      entries.push({ name, method, compSize, uncompSize, localOff, crc, encrypted: Boolean(flags & 1) });
       off += 46 + nameLen + extraLen + commentLen;
     }
     return entries;
   }
 
+  const ZIP_MAX_ENTRY = 512 * 1024 * 1024;
   async function extractZipEntry(u8, entry) {
+    if (entry.encrypted) throw new Error(`${entry.name} is password-protected; extract it with the oxi CLI (oxi archive unlock)`);
+    if (entry.uncompSize > ZIP_MAX_ENTRY) throw new Error(`${entry.name} is ${Math.round(entry.uncompSize / 1048576)} MiB unpacked, too large for the browser; use oxi archive extract`);
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     const lo = entry.localOff;
     if (lo + 30 > u8.length || dv.getUint32(lo, true) !== 0x04034b50) {
@@ -70,50 +96,88 @@
     const nameLen = dv.getUint16(lo + 26, true);
     const extraLen = dv.getUint16(lo + 28, true);
     const start = lo + 30 + nameLen + extraLen;
+    if (start + entry.compSize > u8.length) throw new Error(`${entry.name} is cut off: the archive is truncated`);
     const slice = u8.subarray(start, start + entry.compSize);
-    if (entry.method === 0) return slice;
-    if (entry.method === 8 && typeof DecompressionStream === "function") {
-      const ds = new DecompressionStream("deflate-raw");
-      const out = await new Response(new Blob([slice]).stream().pipeThrough(ds)).arrayBuffer();
-      return new Uint8Array(out);
-    }
-    throw new Error(`Compression method ${entry.method} requires desktop/CLI extraction`);
+    let out;
+    if (entry.method === 0) out = slice;
+    else if (entry.method === 8 && typeof DecompressionStream === "function") {
+      // Stream with a hard cap so a zip bomb cannot exhaust memory.
+      const reader = new Blob([slice]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        let r;
+        try { r = await reader.read(); } catch { throw new Error(`${entry.name}: the compressed data is damaged`); }
+        if (r.done) break;
+        total += r.value.length;
+        if (total > entry.uncompSize || total > ZIP_MAX_ENTRY) { reader.cancel().catch(() => {}); throw new Error(`${entry.name} unpacks to more bytes than its header says; refusing (possible zip bomb)`); }
+        chunks.push(r.value);
+      }
+      out = new Uint8Array(total);
+      let o = 0;
+      for (const c of chunks) { out.set(c, o); o += c.length; }
+    } else throw new Error(`Compression method ${entry.method} is not supported in the browser; use oxi archive extract`);
+    if (out.length !== entry.uncompSize || crc32(out) !== entry.crc) throw new Error(`${entry.name} failed its CRC check: the archive is damaged`);
+    return out;
   }
 
-  function buildZip(files) {
+  async function deflateRaw(bytes) {
+    if (typeof CompressionStream !== "function") return null;
+    const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  async function buildZip(files, when = new Date()) {
     const enc = new TextEncoder();
+    if (files.length > 65535) throw new Error("More than 65,535 files: use the oxi CLI (ZIP64)");
+    const dosTime = (when.getHours() << 11) | (when.getMinutes() << 5) | Math.floor(when.getSeconds() / 2);
+    const dosDate = (Math.max(0, when.getFullYear() - 1980) << 9) | ((when.getMonth() + 1) << 5) | when.getDate();
     const locals = [];
     const centrals = [];
     let offset = 0;
     for (const { name, bytes } of files) {
+      if (bytes.length >= 0xffffffff) throw new Error(`${name} is 4 GiB or larger: use the oxi CLI (ZIP64)`);
       const nameBytes = enc.encode(name);
       const crc = crc32(bytes);
+      const packed = bytes.length > 64 ? await deflateRaw(bytes) : null;
+      const useDeflate = packed && packed.length < bytes.length;
+      const data = useDeflate ? packed : bytes;
+      const method = useDeflate ? 8 : 0;
+      const utf8 = /[^\x20-\x7e]/.test(name) ? 0x0800 : 0;
       const lh = new Uint8Array(30 + nameBytes.length);
       const ldv = new DataView(lh.buffer);
       ldv.setUint32(0, 0x04034b50, true);
       ldv.setUint16(4, 20, true);
-      ldv.setUint16(8, 0, true); // STORE
+      ldv.setUint16(6, utf8, true);
+      ldv.setUint16(8, method, true);
+      ldv.setUint16(10, dosTime, true);
+      ldv.setUint16(12, dosDate, true);
       ldv.setUint32(14, crc, true);
-      ldv.setUint32(18, bytes.length, true);
+      ldv.setUint32(18, data.length, true);
       ldv.setUint32(22, bytes.length, true);
       ldv.setUint16(26, nameBytes.length, true);
       lh.set(nameBytes, 30);
-      locals.push(lh, bytes);
+      locals.push(lh, data);
 
       const ch = new Uint8Array(46 + nameBytes.length);
       const cdv = new DataView(ch.buffer);
       cdv.setUint32(0, 0x02014b50, true);
-      cdv.setUint16(4, 20, true);
+      cdv.setUint16(4, 0x0314, true); // made by: Unix, spec 2.0
       cdv.setUint16(6, 20, true);
-      cdv.setUint16(10, 0, true);
+      cdv.setUint16(8, utf8, true);
+      cdv.setUint16(10, method, true);
+      cdv.setUint16(12, dosTime, true);
+      cdv.setUint16(14, dosDate, true);
       cdv.setUint32(16, crc, true);
-      cdv.setUint32(20, bytes.length, true);
+      cdv.setUint32(20, data.length, true);
       cdv.setUint32(24, bytes.length, true);
       cdv.setUint16(28, nameBytes.length, true);
+      cdv.setUint32(38, (0o100644 << 16) >>> 0, true); // regular file, rw-r--r--
       cdv.setUint32(42, offset, true);
       ch.set(nameBytes, 46);
       centrals.push(ch);
-      offset += lh.length + bytes.length;
+      offset += lh.length + data.length;
+      if (offset >= 0xffffffff) throw new Error("The ZIP would exceed 4 GiB: use the oxi CLI (ZIP64)");
     }
     const cdSize = centrals.reduce((s, a) => s + a.length, 0);
     const eocd = new Uint8Array(22);
@@ -149,13 +213,19 @@
     let mime = file.type || "application/octet-stream";
     let suggestedIds = ["file-inspect", "hex-viewer", "checksum", "file-encrypt"];
 
-    if (head.startsWith("%PDF-")) {
+    if (u8.length === 0) {
+      format = "EMPTY";
+      details.push(["Note", "The file is empty (0 bytes): there is nothing to convert."]);
+      suggestedIds = ["file-inspect"];
+    } else if (head.startsWith("%PDF-")) {
       format = "PDF"; badgeClass = "fmt fmt--pdf"; mime = "application/pdf";
       const ver = head.slice(5, 8);
       const textAll = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(u8.length, 2_000_000)));
-      const pages = (textAll.match(/\/Type\s*\/Page\b(?!s)/g) || []).length;
+      let pages = (textAll.match(/\/Type\s*\/Page\b(?!s)/g) || []).length;
+      // Page objects inside compressed object streams are invisible here: fall back to the largest /Count.
+      if (!pages) for (const m of textAll.matchAll(/\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)|\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages\b/g)) pages = Math.max(pages, Number(m[1] || m[2]));
       details.push(["PDF Version", ver]);
-      if (pages > 0) details.push(["Pages (est.)", String(pages)]);
+      details.push(["Pages (est.)", pages > 0 ? String(pages) : "unknown (compressed; use pdf.info in the CLI)"]);
       if (textAll.includes("/Encrypt")) details.push(["Security", "Encrypted"]);
       suggestedIds = ["pdf-merge", "pdf-split", "pdf-rotate", "pdf-extract-text", "pdf-page-numbers", "pdf-watermark", "pdf-compress", "pdf-info"];
     } else if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47) {
@@ -275,8 +345,13 @@
       const c = document.createElement("canvas");
       c.width = s; c.height = s;
       const g = c.getContext("2d");
-      g.drawImage(img, 0, 0, s, s);
+      const iw = img.naturalWidth || img.width || s, ih = img.naturalHeight || img.height || s;
+      const k = Math.min(s / iw, s / ih);
+      const dw = Math.max(1, Math.round(iw * k)), dh = Math.max(1, Math.round(ih * k));
+      g.imageSmoothingQuality = "high";
+      g.drawImage(img, Math.floor((s - dw) / 2), Math.floor((s - dh) / 2), dw, dh);
       const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      if (!blob) throw new Error("The browser could not encode the icon");
       frames.push({ size: s, bytes: new Uint8Array(await blob.arrayBuffer()) });
     }
     const headerSize = 6 + frames.length * 16;
@@ -361,6 +436,7 @@
       el("option", { value: "image/jpeg", text: "JPEG (.jpg)" }),
       el("option", { value: "image/png", text: "PNG (.png)" }),
       el("option", { value: "image/bmp", text: "BMP (.bmp)" }),
+      mode === "convert" ? el("option", { value: "image/x-icon", text: "ICO (.ico, up to 256 px)" }) : null,
     );
     if (mode === "compress") fmtSel.value = "image/jpeg";
     if (["circle", "rounded", "bgremove", "screenshot", "svgpng", "strip"].includes(mode)) fmtSel.value = "image/png";
@@ -375,7 +451,14 @@
       el("option", { value: "1.3333", text: "4:3 Classic" }),
       el("option", { value: "1.7778", text: "16:9 Widescreen" }),
       el("option", { value: "0.8", text: "4:5 Portrait" }),
+      el("option", { value: "1.5", text: "3:2 Photo" }),
+      el("option", { value: "0.5625", text: "9:16 Story" }),
+      el("option", { value: "0.75", text: "3:4 Portrait" }),
     );
+    const zoomIn = el("input", { type: "range", min: "100", max: "400", value: "100" });
+    const posXIn = el("input", { type: "range", min: "0", max: "100", value: "50" });
+    const posYIn = el("input", { type: "range", min: "0", max: "100", value: "50" });
+    const tileCb = el("input", { type: "checkbox" });
     const radIn = el("input", { type: "range", min: "0", max: "160", value: "40" });
     const radOut = el("output", { text: "40px" });
     let rotDeg = 0, flipH = false, flipV = false;
@@ -387,6 +470,7 @@
       el("option", { value: "contrast(135%) saturate(125%)", text: "Vivid Punch" }),
       el("option", { value: "brightness(115%) contrast(92%)", text: "Warm Matte" }),
       el("option", { value: "hue-rotate(180deg)", text: "Hue Shift 180°" }),
+      el("option", { value: "duotone", text: "Duotone (navy → copper)" }),
     );
     const tolIn = el("input", { type: "range", min: "5", max: "120", value: "42" });
     const tolOut = el("output", { text: "42" });
@@ -420,7 +504,7 @@
     } else if (mode === "resize") {
       controls.append(field("Width (px)", wIn), field("Height (px)", hIn), el("label", { class: "sx-check" }, lockCb, "Lock ratio"), field("Format", fmtSel));
     } else if (mode === "crop") {
-      controls.append(field("Aspect ratio", ratioSel), field("Format", fmtSel));
+      controls.append(field("Aspect ratio", ratioSel), field("Zoom %", zoomIn), field("Horizontal position", posXIn), field("Vertical position", posYIn), field("Format", fmtSel));
     } else if (mode === "rounded") {
       controls.append(field("Corner radius", radIn, radOut));
     } else if (mode === "rotate") {
@@ -437,201 +521,323 @@
     } else if (mode === "screenshot") {
       controls.append(field("Backdrop", gradSel), field("Padding", padIn));
     } else if (mode === "watermark") {
-      controls.append(field("Watermark text", wmIn), field("Format", fmtSel));
+      controls.append(field("Watermark text", wmIn), el("label", { class: "sx-check" }, tileCb, "Tile across the image"), field("Format", fmtSel));
     } else if (mode === "pixelate") {
-      controls.append(field("Pixel block size", pixIn));
+      controls.append(field("Pixel block size", pixIn), field("Format", fmtSel));
     } else if (mode === "svgpng") {
       controls.append(field("Export scale", scaleSel));
     }
 
+    const MAX_PIXELS = 50 * 1000 * 1000; // browsers refuse canvases much larger than this
+    const errBox = el("div", { class: "sx-msg sx-msg--err", hidden: true });
+    const showErr = (t) => { errBox.hidden = !t; errBox.textContent = t || ""; if (t) { dlBtn.disabled = true; outBlob = null; afterImg.removeAttribute("src"); afterCap.textContent = ""; saveBadge.hidden = true; } };
+    let renderGen = 0;
+
+    function makeCanvas(w, h) {
+      if (!(w >= 1 && h >= 1) || w * h > MAX_PIXELS || w > 32767 || h > 32767) {
+        throw new Error(`The output would be ${Math.round(w)} × ${Math.round(h)} px, larger than this browser can handle (about ${MAX_PIXELS / 1e6} MP). Use the CLI for huge images.`);
+      }
+      const c = document.createElement("canvas");
+      c.width = Math.round(w); c.height = Math.round(h);
+      return c;
+    }
+
+    // Pixel-level filters, so they also work where canvas `filter` is unsupported (Safari).
+    function applyPixelFilter(c, name) {
+      const g = c.getContext("2d");
+      const im = g.getImageData(0, 0, c.width, c.height);
+      const d = im.data;
+      const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], gg = d[i + 1], b = d[i + 2];
+        if (name.startsWith("grayscale")) { const y = 0.2126 * r + 0.7152 * gg + 0.0722 * b; d[i] = d[i + 1] = d[i + 2] = y; }
+        else if (name.startsWith("sepia")) {
+          const k = 0.9;
+          d[i] = clamp(r * (1 - 0.607 * k) + gg * 0.769 * k + b * 0.189 * k);
+          d[i + 1] = clamp(r * 0.349 * k + gg * (1 - 0.314 * k) + b * 0.168 * k);
+          d[i + 2] = clamp(r * 0.272 * k + gg * 0.534 * k + b * (1 - 0.869 * k));
+        } else if (name.startsWith("invert")) { d[i] = 255 - r; d[i + 1] = 255 - gg; d[i + 2] = 255 - b; }
+        else if (name === "duotone") {
+          const t = (0.2126 * r + 0.7152 * gg + 0.0722 * b) / 255;
+          d[i] = 27 + (242 - 27) * t; d[i + 1] = 31 + (120 - 31) * t; d[i + 2] = 61 + (66 - 61) * t;
+        } else if (name.startsWith("contrast")) {
+          const ct = (v) => clamp((v - 128) * 1.35 + 128);
+          let nr = ct(r), ng = ct(gg), nb = ct(b);
+          const y = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+          nr = clamp(y + (nr - y) * 1.25); ng = clamp(y + (ng - y) * 1.25); nb = clamp(y + (nb - y) * 1.25);
+          d[i] = nr; d[i + 1] = ng; d[i + 2] = nb;
+        } else if (name.startsWith("brightness")) {
+          const f = (v) => clamp((v * 1.15 - 128) * 0.92 + 128);
+          d[i] = f(r); d[i + 1] = f(gg); d[i + 2] = f(b);
+        }
+      }
+      g.putImageData(im, 0, 0);
+    }
+    const ctxFilterWorks = (() => { try { const g = document.createElement("canvas").getContext("2d"); g.filter = "blur(1px)"; return g.filter === "blur(1px)"; } catch { return false; } })();
+
     async function render() {
       if (!srcImg || !srcFile) return;
+      const my = ++renderGen;
       extraBox.textContent = "";
       const stem = srcFile.name.replace(/\.[^.]+$/, "") || "image";
-      if (mode === "ico") {
-        outBlob = await buildIcoBlob(srcImg, [16, 32, 48]);
-        outName = `${stem}.ico`;
-        afterImg.src = srcUrl;
-        afterCap.textContent = `ICO (16, 32, 48 px) · ${ctx.fmtBytes(outBlob.size)}`;
+      try {
+        showErr("");
+        let tw = srcImg.naturalWidth || 0;
+        let th = srcImg.naturalHeight || 0;
+        if (!tw || !th) {
+          if (mode !== "svgpng") throw new Error("This image has no size the browser can read.");
+          tw = 300; th = 150;
+        }
+        if (mode === "base64") {
+          // Encode the original bytes untouched (no re-encoding, so nothing is lost).
+          const uri = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = () => rej(new Error("Could not read the file")); fr.readAsDataURL(srcFile); });
+          if (my !== renderGen || disposed) return;
+          const fixed = uri.replace(/^data:(?:application\/octet-stream)?;/, `data:${srcFile.type || "application/octet-stream"};`);
+          outBlob = srcFile; outName = srcFile.name;
+          afterImg.src = srcUrl;
+          afterCap.textContent = `${tw} × ${th} · data URI ${ctx.fmtBytes(fixed.length)}`;
+          saveBadge.hidden = false; saveBadge.className = "sx-save sx-save--up";
+          saveBadge.textContent = `${ctx.fmtBytes(srcFile.size)} → ${ctx.fmtBytes(fixed.length)} as text (+${srcFile.size ? Math.round(((fixed.length - srcFile.size) / srcFile.size) * 100) : 0}%)`;
+          dlBtn.disabled = true;
+          extraBox.append(ctx.panel("Base64 Data URI",
+            el("textarea", { readonly: true, value: fixed }),
+            el("div", { class: "sx-btns", style: { marginTop: "8px" } },
+              el("button", { type: "button", class: "btn btn--primary", text: "Copy Data URI", onClick: () => ctx.copy(fixed) }),
+              el("button", { type: "button", class: "btn btn--ghost", text: "Copy as CSS", onClick: () => ctx.copy(`background-image: url("${fixed}");`) }),
+              el("button", { type: "button", class: "btn btn--ghost", text: "Copy <img> tag", onClick: () => ctx.copy(`<img src="${fixed}" alt="" width="${tw}" height="${th}">`) }),
+            ),
+          ));
+          return;
+        }
+        if (mode === "ico" || fmtSel.value === "image/x-icon") {
+          const maxSide = Math.max(tw, th);
+          const sizes = mode === "ico" ? [16, 32, 48, 64, 128, 256].filter((s) => s <= Math.max(48, maxSide)) : [Math.min(256, maxSide)];
+          outBlob = await buildIcoBlob(srcImg, sizes);
+          if (my !== renderGen || disposed) return;
+          outName = `${stem}.ico`;
+          afterImg.src = srcUrl;
+          afterCap.textContent = `ICO (${sizes.join(", ")} px) · ${ctx.fmtBytes(outBlob.size)}`;
+          dlBtn.disabled = false;
+          return;
+        }
+
+        let c;
+        let g;
+        if (mode === "resize") {
+          const rw = Math.round(Number(wIn.value)), rh = Math.round(Number(hIn.value));
+          if (!(rw >= 1) || !(rh >= 1)) throw new Error("Width and height must be at least 1 px.");
+          c = makeCanvas(rw, rh); g = c.getContext("2d");
+          g.imageSmoothingQuality = "high";
+          g.drawImage(srcImg, 0, 0, c.width, c.height);
+        } else if (mode === "crop") {
+          const target = Number(ratioSel.value) || 1;
+          const zoom = Math.max(1, Number(zoomIn.value) / 100 || 1);
+          let sw = tw, sh = th;
+          if (tw / th > target) sw = th * target;
+          else sh = tw / target;
+          sw /= zoom; sh /= zoom;
+          const sx = (tw - sw) * (Number(posXIn.value) / 100), sy = (th - sh) * (Number(posYIn.value) / 100);
+          c = makeCanvas(Math.max(1, Math.round(sw)), Math.max(1, Math.round(sh))); g = c.getContext("2d");
+          g.imageSmoothingQuality = "high";
+          g.drawImage(srcImg, sx, sy, sw, sh, 0, 0, c.width, c.height);
+        } else if (mode === "circle") {
+          const s = Math.min(tw, th);
+          c = makeCanvas(s, s); g = c.getContext("2d");
+          g.beginPath(); g.arc(s / 2, s / 2, s / 2, 0, Math.PI * 2); g.clip();
+          g.drawImage(srcImg, (tw - s) / 2, (th - s) / 2, s, s, 0, 0, s, s);
+        } else if (mode === "rounded") {
+          const r = Math.min(Number(radIn.value) || 0, tw / 2, th / 2);
+          c = makeCanvas(tw, th); g = c.getContext("2d");
+          g.beginPath(); g.roundRect(0, 0, tw, th, r); g.clip();
+          g.drawImage(srcImg, 0, 0);
+        } else if (mode === "rotate") {
+          const swap = rotDeg === 90 || rotDeg === 270;
+          c = makeCanvas(swap ? th : tw, swap ? tw : th); g = c.getContext("2d");
+          g.translate(c.width / 2, c.height / 2);
+          g.scale(flipH ? -1 : 1, flipV ? -1 : 1); // flips act on the output, after rotating
+          g.rotate((rotDeg * Math.PI) / 180);
+          g.drawImage(srcImg, -tw / 2, -th / 2);
+        } else if (mode === "filters") {
+          c = makeCanvas(tw, th); g = c.getContext("2d");
+          const f = filterSel.value;
+          const pixel = /^(grayscale|sepia|invert|duotone|contrast|brightness)/.test(f);
+          if (!pixel && !ctxFilterWorks) throw new Error("This browser cannot blur or hue-shift on a canvas; try Chrome, Edge or Firefox.");
+          if (!pixel) g.filter = f;
+          g.drawImage(srcImg, 0, 0);
+          g.filter = "none";
+          if (pixel) applyPixelFilter(c, f);
+        } else if (mode === "bgremove") {
+          c = makeCanvas(tw, th); g = c.getContext("2d", { willReadFrequently: true });
+          g.drawImage(srcImg, 0, 0);
+          const im = g.getImageData(0, 0, tw, th);
+          const d = im.data;
+          const tr = bgTargetSel.value === "white" ? 255 : d[0];
+          const tg = bgTargetSel.value === "white" ? 255 : d[1];
+          const tb = bgTargetSel.value === "white" ? 255 : d[2];
+          const tol = Number(tolIn.value) || 40;
+          for (let i = 0; i < d.length; i += 4) {
+            const dist = Math.hypot(d[i] - tr, d[i + 1] - tg, d[i + 2] - tb);
+            if (dist < tol) d[i + 3] = 0;
+            else if (dist < tol + 18) d[i + 3] = Math.round(((dist - tol) / 18) * d[i + 3]);
+          }
+          g.putImageData(im, 0, 0);
+        } else if (mode === "screenshot") {
+          const pad = Number(padIn.value) || 56;
+          const barH = 34;
+          c = makeCanvas(tw + pad * 2, th + barH + pad * 2); g = c.getContext("2d");
+          const [c1, c2] = gradSel.value.split(",");
+          const bg = g.createLinearGradient(0, 0, c.width, c.height);
+          bg.addColorStop(0, c1); bg.addColorStop(1, c2);
+          g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+          g.save();
+          g.shadowColor = "rgba(0,0,0,0.42)"; g.shadowBlur = 34; g.shadowOffsetY = 16;
+          g.fillStyle = "#16181d";
+          g.beginPath(); g.roundRect(pad, pad, tw, th + barH, 14); g.fill();
+          g.restore();
+          g.save();
+          g.beginPath(); g.roundRect(pad, pad, tw, th + barH, 14); g.clip();
+          g.fillStyle = "#1f232b"; g.fillRect(pad, pad, tw, barH);
+          ["#ff5f57", "#febc2e", "#28c840"].forEach((col, i) => {
+            g.fillStyle = col; g.beginPath(); g.arc(pad + 18 + i * 18, pad + barH / 2, 5.5, 0, Math.PI * 2); g.fill();
+          });
+          g.drawImage(srcImg, pad, pad + barH);
+          g.restore();
+        } else if (mode === "watermark") {
+          c = makeCanvas(tw, th); g = c.getContext("2d");
+          g.drawImage(srcImg, 0, 0);
+          const text = wmIn.value || "© Oxibench";
+          const size = Math.max(12, Math.round(Math.min(tw, th * 1.6) / (tileCb.checked ? 14 : 9)));
+          g.font = `600 ${size}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+          g.fillStyle = "rgba(255,255,255,0.42)";
+          g.strokeStyle = "rgba(0,0,0,0.35)";
+          g.lineWidth = Math.max(1, size / 22);
+          g.textAlign = "center"; g.textBaseline = "middle";
+          const stamp = (x, y) => { g.save(); g.translate(x, y); g.rotate(-0.35); g.strokeText(text, 0, 0); g.fillText(text, 0, 0); g.restore(); };
+          if (tileCb.checked) {
+            const stepX = Math.max(g.measureText(text).width * 1.6, size * 4), stepY = size * 4;
+            let row = 0;
+            for (let y = stepY / 2; y < th + stepY; y += stepY, row++) for (let x = (row % 2) * stepX / 2; x < tw + stepX; x += stepX) stamp(x, y);
+          } else {
+            const fit = Math.min(1, (tw * 0.85) / Math.max(1, g.measureText(text).width));
+            if (fit < 1) g.font = `600 ${Math.max(10, Math.floor(size * fit))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+            stamp(tw / 2, th / 2);
+          }
+        } else if (mode === "pixelate") {
+          const blk = Math.max(4, Number(pixIn.value) || 12);
+          const sw = Math.max(1, Math.round(tw / blk));
+          const sh = Math.max(1, Math.round(th / blk));
+          const small = makeCanvas(sw, sh);
+          small.getContext("2d").drawImage(srcImg, 0, 0, sw, sh);
+          c = makeCanvas(tw, th); g = c.getContext("2d");
+          g.imageSmoothingEnabled = false;
+          g.drawImage(small, 0, 0, sw, sh, 0, 0, tw, th);
+        } else if (mode === "svgpng") {
+          const sc = Number(scaleSel.value) || 2;
+          c = makeCanvas(tw * sc, th * sc); g = c.getContext("2d");
+          g.drawImage(srcImg, 0, 0, c.width, c.height);
+        } else {
+          c = makeCanvas(tw, th); g = c.getContext("2d");
+          g.drawImage(srcImg, 0, 0);
+        }
+
+        if (mode === "palette") {
+          const p = document.createElement("canvas");
+          p.width = 64; p.height = 64;
+          const pg = p.getContext("2d", { willReadFrequently: true });
+          pg.drawImage(srcImg, 0, 0, 64, 64);
+          const px = pg.getImageData(0, 0, 64, 64).data;
+          const buckets = new Map();
+          for (let i = 0; i < px.length; i += 4) {
+            if (px[i + 3] < 128) continue;
+            const key = ((px[i] >> 4) << 8) | ((px[i + 1] >> 4) << 4) | (px[i + 2] >> 4);
+            const b = buckets.get(key) || [0, 0, 0, 0];
+            b[0] += px[i]; b[1] += px[i + 1]; b[2] += px[i + 2]; b[3]++;
+            buckets.set(key, b);
+          }
+          const toHex = (b) => `#${[b[0], b[1], b[2]].map((v) => Math.round(v / b[3]).toString(16).padStart(2, "0")).join("")}`;
+          const picked = [];
+          for (const b of [...buckets.values()].sort((x, y) => y[3] - x[3])) {
+            const rgb = [b[0] / b[3], b[1] / b[3], b[2] / b[3]];
+            if (picked.some((q) => Math.hypot(q.rgb[0] - rgb[0], q.rgb[1] - rgb[1], q.rgb[2] - rgb[2]) < 28)) continue;
+            picked.push({ rgb, hex: toHex(b), share: b[3] });
+            if (picked.length === 8) break;
+          }
+          const total = [...buckets.values()].reduce((a, b) => a + b[3], 0) || 1;
+          const sw = el("div", { class: "sx-swatches" }, ...picked.map(({ hex, share }) =>
+            el("button", { type: "button", class: "sx-swatch", onClick: () => ctx.copy(hex) },
+              el("i", { style: { background: hex } }),
+              el("span", { text: `${hex.toUpperCase()} · ${Math.round((share / total) * 100)}%` }),
+            ),
+          ));
+          extraBox.append(ctx.panel("Dominant colors (click to copy)", picked.length ? sw : el("p", { class: "muted", text: "The image is fully transparent." })));
+        }
+
+        const mime = fmtSel.value;
+        // JPEG and BMP have no alpha channel: flatten onto white instead of black.
+        if (mime === "image/jpeg" || mime === "image/bmp") {
+          const flat = makeCanvas(c.width, c.height);
+          const fg = flat.getContext("2d");
+          fg.fillStyle = "#ffffff"; fg.fillRect(0, 0, flat.width, flat.height);
+          fg.drawImage(c, 0, 0);
+          c = flat;
+        }
+        const q = Number(qIn.value) / 100;
+        const extMap = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/bmp": "bmp" };
+        const blob = mime === "image/bmp" ? canvasToBmpBlob(c) : await new Promise((res) => c.toBlob(res, mime, q));
+        if (disposed || my !== renderGen) return;
+        if (!blob) throw new Error("The browser could not encode this image (it may be too large).");
+        if (mime === "image/webp" && blob.type !== "image/webp") throw new Error("This browser cannot write WebP; pick PNG or JPEG.");
+        outBlob = blob;
+        outName = `${stem}-${mode}.${extMap[mime] || "png"}`;
+
+        deferRevoke(outUrl);
+        outUrl = URL.createObjectURL(outBlob);
+        afterImg.src = outUrl;
+        afterCap.textContent = `${c.width} × ${c.height} · ${ctx.fmtBytes(outBlob.size)}`;
+
+        const diffPct = srcFile.size ? Math.round(((outBlob.size - srcFile.size) / srcFile.size) * 100) : 0;
+        saveBadge.hidden = false;
+        saveBadge.className = `sx-save${diffPct > 0 ? " sx-save--up" : ""}`;
+        saveBadge.textContent = `${ctx.fmtBytes(srcFile.size)} → ${ctx.fmtBytes(outBlob.size)} (${diffPct > 0 ? "+" : ""}${diffPct}%)`;
         dlBtn.disabled = false;
-        return;
-      }
-
-      const c = document.createElement("canvas");
-      const g = c.getContext("2d");
-      let tw = srcImg.naturalWidth || 640;
-      let th = srcImg.naturalHeight || 400;
-
-      if (mode === "resize") {
-        tw = Math.max(1, Number(wIn.value) || tw);
-        th = Math.max(1, Number(hIn.value) || th);
-        c.width = tw; c.height = th;
-        g.drawImage(srcImg, 0, 0, tw, th);
-      } else if (mode === "crop") {
-        const target = Number(ratioSel.value) || 1;
-        let sw = tw, sh = th;
-        if (tw / th > target) sw = Math.round(th * target);
-        else sh = Math.round(tw / target);
-        c.width = sw; c.height = sh;
-        g.drawImage(srcImg, Math.round((tw - sw) / 2), Math.round((th - sh) / 2), sw, sh, 0, 0, sw, sh);
-      } else if (mode === "circle") {
-        const s = Math.min(tw, th);
-        c.width = s; c.height = s;
-        g.beginPath(); g.arc(s / 2, s / 2, s / 2, 0, Math.PI * 2); g.clip();
-        g.drawImage(srcImg, (tw - s) / 2, (th - s) / 2, s, s, 0, 0, s, s);
-      } else if (mode === "rounded") {
-        const r = Number(radIn.value) || 0;
-        c.width = tw; c.height = th;
-        g.beginPath(); g.roundRect(0, 0, tw, th, r); g.clip();
-        g.drawImage(srcImg, 0, 0);
-      } else if (mode === "rotate") {
-        const swap = rotDeg === 90 || rotDeg === 270;
-        c.width = swap ? th : tw; c.height = swap ? tw : th;
-        g.translate(c.width / 2, c.height / 2);
-        g.rotate((rotDeg * Math.PI) / 180);
-        g.scale(flipH ? -1 : 1, flipV ? -1 : 1);
-        g.drawImage(srcImg, -tw / 2, -th / 2);
-      } else if (mode === "filters") {
-        c.width = tw; c.height = th;
-        g.filter = filterSel.value;
-        g.drawImage(srcImg, 0, 0);
-      } else if (mode === "bgremove") {
-        c.width = tw; c.height = th;
-        g.drawImage(srcImg, 0, 0);
-        const im = g.getImageData(0, 0, tw, th);
-        const d = im.data;
-        const tr = bgTargetSel.value === "white" ? 255 : d[0];
-        const tg = bgTargetSel.value === "white" ? 255 : d[1];
-        const tb = bgTargetSel.value === "white" ? 255 : d[2];
-        const tol = Number(tolIn.value) || 40;
-        for (let i = 0; i < d.length; i += 4) {
-          const dist = Math.hypot(d[i] - tr, d[i + 1] - tg, d[i + 2] - tb);
-          if (dist < tol) d[i + 3] = 0;
-          else if (dist < tol + 18) d[i + 3] = Math.round(((dist - tol) / 18) * d[i + 3]);
-        }
-        g.putImageData(im, 0, 0);
-      } else if (mode === "screenshot") {
-        const pad = Number(padIn.value) || 56;
-        const barH = 34;
-        c.width = tw + pad * 2; c.height = th + barH + pad * 2;
-        const [c1, c2] = gradSel.value.split(",");
-        const bg = g.createLinearGradient(0, 0, c.width, c.height);
-        bg.addColorStop(0, c1); bg.addColorStop(1, c2);
-        g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
-        g.save();
-        g.shadowColor = "rgba(0,0,0,0.42)"; g.shadowBlur = 34; g.shadowOffsetY = 16;
-        g.fillStyle = "#16181d";
-        g.beginPath(); g.roundRect(pad, pad, tw, th + barH, 14); g.fill();
-        g.restore();
-        g.save();
-        g.beginPath(); g.roundRect(pad, pad, tw, th + barH, 14); g.clip();
-        g.fillStyle = "#1f232b"; g.fillRect(pad, pad, tw, barH);
-        ["#ff5f57", "#febc2e", "#28c840"].forEach((col, i) => {
-          g.fillStyle = col; g.beginPath(); g.arc(pad + 18 + i * 18, pad + barH / 2, 5.5, 0, Math.PI * 2); g.fill();
-        });
-        g.drawImage(srcImg, pad, pad + barH);
-        g.restore();
-      } else if (mode === "watermark") {
-        c.width = tw; c.height = th;
-        g.drawImage(srcImg, 0, 0);
-        g.save();
-        g.font = `600 ${Math.max(18, Math.round(tw / 18))}px -apple-system, sans-serif`;
-        g.fillStyle = "rgba(255,255,255,0.42)";
-        g.strokeStyle = "rgba(0,0,0,0.35)";
-        g.lineWidth = 2;
-        g.translate(tw / 2, th / 2);
-        g.rotate(-0.35);
-        g.textAlign = "center";
-        g.strokeText(wmIn.value || "© Oxibench", 0, 0);
-        g.fillText(wmIn.value || "© Oxibench", 0, 0);
-        g.restore();
-      } else if (mode === "pixelate") {
-        const blk = Math.max(4, Number(pixIn.value) || 12);
-        const sw = Math.max(1, Math.round(tw / blk));
-        const sh = Math.max(1, Math.round(th / blk));
-        const small = document.createElement("canvas");
-        small.width = sw; small.height = sh;
-        small.getContext("2d").drawImage(srcImg, 0, 0, sw, sh);
-        c.width = tw; c.height = th;
-        g.imageSmoothingEnabled = false;
-        g.drawImage(small, 0, 0, sw, sh, 0, 0, tw, th);
-      } else if (mode === "svgpng") {
-        const sc = Number(scaleSel.value) || 2;
-        c.width = Math.round(tw * sc); c.height = Math.round(th * sc);
-        g.drawImage(srcImg, 0, 0, c.width, c.height);
-      } else {
-        c.width = tw; c.height = th;
-        if (fmtSel.value === "image/jpeg") { g.fillStyle = "#ffffff"; g.fillRect(0, 0, tw, th); }
-        g.drawImage(srcImg, 0, 0);
-      }
-
-      if (mode === "palette") {
-        const p = document.createElement("canvas");
-        p.width = 64; p.height = 64;
-        const pg = p.getContext("2d");
-        pg.drawImage(srcImg, 0, 0, 64, 64);
-        const px = pg.getImageData(0, 0, 64, 64).data;
-        const buckets = new Map();
-        for (let i = 0; i < px.length; i += 4) {
-          if (px[i + 3] < 128) continue;
-          const r = px[i] & 0xe0, gg = px[i + 1] & 0xe0, b = px[i + 2] & 0xe0;
-          const hex = `#${[r, gg, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
-          buckets.set(hex, (buckets.get(hex) || 0) + 1);
-        }
-        const top = [...buckets.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-        const sw = el("div", { class: "sx-swatches" }, ...top.map(([hex]) =>
-          el("button", { type: "button", class: "sx-swatch", onClick: () => ctx.copy(hex) },
-            el("i", { style: { background: hex } }),
-            el("span", { text: hex.toUpperCase() }),
-          ),
-        ));
-        extraBox.append(ctx.panel("Dominant colors (click to copy)", sw));
-      }
-
-      const mime = fmtSel.value;
-      const q = Number(qIn.value) / 100;
-      const extMap = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/bmp": "bmp" };
-      outBlob = mime === "image/bmp" ? canvasToBmpBlob(c) : await new Promise((res) => c.toBlob(res, mime, q));
-      if (disposed || !outBlob) return;
-      outName = `${stem}-${mode}.${extMap[mime] || "png"}`;
-
-      deferRevoke(outUrl);
-      outUrl = URL.createObjectURL(outBlob);
-      afterImg.src = outUrl;
-      afterCap.textContent = `${c.width} × ${c.height} · ${ctx.fmtBytes(outBlob.size)}`;
-
-      const diffPct = srcFile.size ? Math.round(((outBlob.size - srcFile.size) / srcFile.size) * 100) : 0;
-      saveBadge.hidden = false;
-      saveBadge.className = `sx-save${diffPct > 0 ? " sx-save--up" : ""}`;
-      saveBadge.textContent = `${ctx.fmtBytes(srcFile.size)} → ${ctx.fmtBytes(outBlob.size)} (${diffPct > 0 ? "+" : ""}${diffPct}%)`;
-      dlBtn.disabled = false;
-
-      if (mode === "base64") {
-        const uri = c.toDataURL(mime, q);
-        extraBox.append(ctx.panel("Base64 Data URI",
-          el("textarea", { readonly: true, value: uri }),
-          el("div", { class: "sx-btns", style: { marginTop: "8px" } },
-            el("button", { type: "button", class: "btn btn--primary", text: "Copy Data URI", onClick: () => ctx.copy(uri) }),
-          ),
-        ));
+      } catch (err) {
+        if (my === renderGen && !disposed) showErr(err && err.message ? err.message : String(err));
       }
     }
 
     function loadFile(file) {
       if (disposed || !file) return;
       srcFile = file;
+      srcImg = null;
+      renderGen++;
+      outBlob = null;
+      dlBtn.disabled = true;
       deferRevoke(srcUrl);
+      if (!file.size) { showErr(`${file.name || "This file"} is empty (0 bytes).`); return; }
       const url = URL.createObjectURL(file);
       srcUrl = url;
       const img = new Image();
+      img.decoding = "async";
       img.onload = () => {
         if (disposed || srcUrl !== url) return;
+        const w = img.naturalWidth, h = img.naturalHeight;
+        if (w * h > MAX_PIXELS) { showErr(`This image is ${w} × ${h} px (${Math.round((w * h) / 1e6)} MP), too large to edit in the browser. Use the oxi CLI.`); return; }
         srcImg = img;
         beforeImg.src = url;
-        beforeCap.textContent = `${img.naturalWidth} × ${img.naturalHeight} · ${ctx.fmtBytes(file.size)}`;
-        wIn.value = String(img.naturalWidth);
-        hIn.value = String(img.naturalHeight);
+        beforeCap.textContent = `${w || "?"} × ${h || "?"} · ${ctx.fmtBytes(file.size)}`;
+        wIn.value = String(w || 300);
+        hIn.value = String(h || 150);
+        if (!["compress", "convert", "circle", "rounded", "bgremove", "screenshot", "svgpng"].includes(mode)) {
+          const t = (file.type || "").toLowerCase();
+          fmtSel.value = t === "image/jpeg" || t === "image/webp" || t === "image/bmp" ? t : "image/png";
+        }
         render();
+      };
+      img.onerror = () => {
+        if (disposed || srcUrl !== url) return;
+        beforeImg.removeAttribute("src");
+        beforeCap.textContent = "";
+        showErr(`${file.name || "This file"} could not be decoded as an image. It may be damaged, too large, or in a format this browser cannot read (try the oxi CLI).`);
       };
       img.src = url;
     }
@@ -651,7 +857,7 @@
     qIn.addEventListener("input", () => { qOut.textContent = `${qIn.value}%`; render(); });
     radIn.addEventListener("input", () => { radOut.textContent = `${radIn.value}px`; render(); });
     tolIn.addEventListener("input", () => { tolOut.textContent = tolIn.value; render(); });
-    [fmtSel, ratioSel, filterSel, bgTargetSel, gradSel, padIn, wmIn, pixIn, scaleSel].forEach((n) => n.addEventListener("input", render));
+    [fmtSel, ratioSel, filterSel, bgTargetSel, gradSel, padIn, wmIn, pixIn, scaleSel, zoomIn, posXIn, posYIn, tileCb].forEach((n) => n.addEventListener("input", render));
 
     mount.append(
       ctx.panel("1. Choose an image",
@@ -663,6 +869,7 @@
       controls.childNodes.length ? ctx.panel("2. Settings", controls) : null,
       ctx.panel("Result",
         el("div", { class: "sx-btns", style: { marginBottom: "10px" } }, dlBtn, saveBadge),
+        errBox,
         el("div", { class: "sx-previews" },
           el("div", { class: "sx-preview" }, el("div", { class: "sx-preview__box" }, beforeImg), beforeCap),
           el("div", { class: "sx-preview" }, el("div", { class: "sx-preview__box" }, afterImg), afterCap),
@@ -672,7 +879,7 @@
     );
 
     if (ctx.file) loadFile(ctx.file);
-    else makeSampleImageFile().then(loadFile);
+    else makeSampleImageFile().then((f) => { if (!srcFile) loadFile(f); });
   };
 
   /* ------------------------------------------------ PURE-JS RASTER → SVG VECTORIZER
@@ -1155,8 +1362,7 @@
           transparent: transCb.checked, colors: Number(colorsIn.value),
         });
       } catch (err) {
-        statsEl.hidden = false;
-        statsEl.textContent = `Could not trace this image: ${err && err.message ? err.message : err}`;
+        fail(`Could not trace this image: ${err && err.message ? err.message : err}`);
         return;
       }
       svgText = res.svg;
@@ -1174,16 +1380,29 @@
 
     const schedule = () => { clearTimeout(timer); timer = setTimeout(render, 60); };
 
+    // Clear the previous result so a bad file never leaves a stale SVG to download.
+    function fail(msg) {
+      svgText = "";
+      copyBtn.disabled = true;
+      dlBtn.disabled = true;
+      afterImg.removeAttribute("src");
+      afterCap.textContent = "";
+      statsEl.hidden = false;
+      statsEl.textContent = msg;
+    }
     function loadFile(file) {
       if (disposed || !file) return;
       srcFile = file;
+      srcImg = null;
       deferRevoke(srcUrl);
+      grid = null;
+      if (!file.size) { srcUrl = null; fail(`${file.name || "This file"} is empty (0 bytes).`); return; }
       const url = URL.createObjectURL(file);
       srcUrl = url;
-      grid = null;
       const img = new Image();
       img.onload = () => {
         if (disposed || srcUrl !== url) return;
+        if (img.naturalWidth * img.naturalHeight > 50e6) { fail(`This image is ${img.naturalWidth} × ${img.naturalHeight} px, too large to trace in the browser. Use oxi image trace.`); return; }
         srcImg = img;
         beforeImg.src = url;
         beforeCap.textContent = `${img.naturalWidth} × ${img.naturalHeight} · ${ctx.fmtBytes(file.size)}`;
@@ -1191,8 +1410,9 @@
       };
       img.onerror = () => {
         if (disposed || srcUrl !== url) return;
-        statsEl.hidden = false;
-        statsEl.textContent = "That file could not be decoded as an image.";
+        beforeImg.removeAttribute("src");
+        beforeCap.textContent = "";
+        fail(`${file.name || "That file"} could not be decoded as an image.`);
       };
       img.src = url;
     }
@@ -1228,19 +1448,39 @@
     );
 
     if (ctx.file) loadFile(ctx.file);
-    else makeLogoSampleFile().then(loadFile);
+    else makeLogoSampleFile().then((f) => { if (!srcFile) loadFile(f); });
   }
 
-  /* ------------------------------------------------ PURE-JS QR CODE ENCODER (v1–v6 ECC-M) */
-  const QR_SPEC = [
-    null,
-    { size: 21, dataBytes: 16, ecBytes: 10, align: [] },
-    { size: 25, dataBytes: 28, ecBytes: 16, align: [6, 18] },
-    { size: 29, dataBytes: 44, ecBytes: 26, align: [6, 22] },
-    { size: 33, dataBytes: 64, ecBytes: 18, blocks: 2, align: [6, 26] },
-    { size: 37, dataBytes: 86, ecBytes: 24, blocks: 2, align: [6, 30] },
-    { size: 41, dataBytes: 108, ecBytes: 16, blocks: 4, align: [6, 34] },
-  ];
+  /* ------------------------------------------------ PURE-JS QR CODE ENCODER (versions 1–40, byte mode)
+   * ISO/IEC 18004 model 2. Error-correction level is selectable (L, M, Q, H); the smallest
+   * version that fits is chosen and all eight masks are scored with the standard penalty rules. */
+  const QR_EC = {
+    // [ec codewords per block, number of blocks] for versions 1..40
+    L: { ec: [7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30], blocks: [1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25], bits: 1 },
+    M: { ec: [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28], blocks: [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49], bits: 0 },
+    Q: { ec: [13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30], blocks: [1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68], bits: 3 },
+    H: { ec: [17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30], blocks: [1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81], bits: 2 },
+  };
+  function qrRawModules(ver) {
+    let r = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) {
+      const na = Math.floor(ver / 7) + 2;
+      r -= (25 * na - 10) * na - 55;
+      if (ver >= 7) r -= 36;
+    }
+    return r;
+  }
+  const qrDataCodewords = (ver, lvl) => Math.floor(qrRawModules(ver) / 8) - QR_EC[lvl].ec[ver - 1] * QR_EC[lvl].blocks[ver - 1];
+  function qrAlign(ver) {
+    if (ver === 1) return [];
+    const n = Math.floor(ver / 7) + 2;
+    const step = ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+    const out = [6];
+    for (let pos = ver * 4 + 10; out.length < n; pos -= step) out.splice(1, 0, pos);
+    return out;
+  }
+  /** Largest UTF-8 payload (in bytes) one QR symbol can carry at this level. */
+  const qrCapacity = (lvl) => Math.floor((qrDataCodewords(40, lvl) * 8 - 4 - 16) / 8);
 
   const GF_EXP = new Uint8Array(512);
   const GF_LOG = new Uint8Array(256);
@@ -1274,101 +1514,154 @@
     return rem;
   }
 
-  function buildQrMatrix(text) {
-    const raw = new TextEncoder().encode(text || "https://oxibench.dev");
+  function buildQrMatrix(text, lvl = "M") {
+    const raw = new TextEncoder().encode(text);
     let ver = 1;
-    while (ver < QR_SPEC.length && raw.length + 2 > QR_SPEC[ver].dataBytes) ver++;
-    if (ver >= QR_SPEC.length) ver = QR_SPEC.length - 1;
-    const spec = QR_SPEC[ver];
-    const payload = raw.subarray(0, Math.max(0, spec.dataBytes - 2));
-
+    for (; ver <= 40; ver++) {
+      const cap = qrDataCodewords(ver, lvl) * 8;
+      if (4 + (ver < 10 ? 8 : 16) + raw.length * 8 <= cap) break;
+    }
+    if (ver > 40) {
+      const e = new Error(`Too long for one QR code: ${raw.length} bytes, but level ${lvl} holds at most ${qrCapacity(lvl)} bytes. Shorten the text or lower the error correction.`);
+      e.code = "QR_TOO_LONG";
+      throw e;
+    }
+    const dataLen = qrDataCodewords(ver, lvl);
     const bits = [];
-    const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >> i) & 1); };
-    pushBits(0b0100, 4); // byte mode
-    pushBits(payload.length, 8);
-    for (const b of payload) pushBits(b, 8);
-    pushBits(0, Math.min(4, spec.dataBytes * 8 - bits.length));
-    while (bits.length % 8 !== 0) bits.push(0);
-    const dataCW = [];
+    const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    pushBits(0b0100, 4);
+    pushBits(raw.length, ver < 10 ? 8 : 16);
+    for (const b of raw) pushBits(b, 8);
+    pushBits(0, Math.min(4, dataLen * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const data = [];
     for (let i = 0; i < bits.length; i += 8) {
       let v = 0;
       for (let k = 0; k < 8; k++) v = (v << 1) | bits[i + k];
-      dataCW.push(v);
+      data.push(v);
     }
-    const padBytes = [0xec, 0x11];
-    for (let p = 0; dataCW.length < spec.dataBytes; p++) dataCW.push(padBytes[p & 1]);
+    for (let p = 0; data.length < dataLen; p++) data.push(p & 1 ? 0x11 : 0xec);
 
-    const numBlocks = spec.blocks || 1;
-    const blockLen = spec.dataBytes / numBlocks;
-    const dataBlocks = [], ecBlocks = [];
-    for (let b = 0; b < numBlocks; b++) {
-      const slice = dataCW.slice(b * blockLen, (b + 1) * blockLen);
-      dataBlocks.push(slice);
-      ecBlocks.push(rsEncode(slice, spec.ecBytes));
+    // Split into blocks (short blocks first), add RS codewords, interleave.
+    const numBlocks = QR_EC[lvl].blocks[ver - 1], ecLen = QR_EC[lvl].ec[ver - 1];
+    const rawCw = Math.floor(qrRawModules(ver) / 8);
+    const numShort = numBlocks - (rawCw % numBlocks);
+    const shortLen = Math.floor(rawCw / numBlocks);
+    const blocks = [];
+    for (let b = 0, k = 0; b < numBlocks; b++) {
+      const len = shortLen - ecLen + (b < numShort ? 0 : 1);
+      const dat = data.slice(k, k + len);
+      k += len;
+      blocks.push({ dat, ec: rsEncode(dat, ecLen) });
     }
     const codewords = [];
-    for (let i = 0; i < blockLen; i++) for (const blk of dataBlocks) codewords.push(blk[i]);
-    for (let i = 0; i < spec.ecBytes; i++) for (const blk of ecBlocks) codewords.push(blk[i]);
+    for (let i = 0; i <= shortLen - ecLen; i++) for (const blk of blocks) if (i < blk.dat.length) codewords.push(blk.dat[i]);
+    for (let i = 0; i < ecLen; i++) for (const blk of blocks) codewords.push(blk.ec[i]);
 
-    const N = spec.size;
-    const mat = Array.from({ length: N }, () => new Int8Array(N).fill(-1));
-    const setFn = (r, c, v) => { if (r >= 0 && c >= 0 && r < N && c < N) mat[r][c] = v ? 1 : 0; };
+    const N = ver * 4 + 17;
+    const mat = Array.from({ length: N }, () => new Int8Array(N));
+    const fn = Array.from({ length: N }, () => new Uint8Array(N));
+    const setF = (r, c, v) => { if (r >= 0 && c >= 0 && r < N && c < N) { mat[r][c] = v ? 1 : 0; fn[r][c] = 1; } };
     const finder = (r0, c0) => {
       for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
         const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        const dark = inside && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
-        setFn(r0 + r, c0 + c, dark);
+        setF(r0 + r, c0 + c, inside && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4)));
       }
     };
     finder(0, 0); finder(0, N - 7); finder(N - 7, 0);
-    for (let i = 8; i < N - 8; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
-    for (const r of spec.align) for (const c of spec.align) {
+    for (let i = 0; i < N; i++) { if (!fn[6][i]) setF(6, i, i % 2 === 0); if (!fn[i][6]) setF(i, 6, i % 2 === 0); }
+    const al = qrAlign(ver);
+    for (const r of al) for (const c of al) {
       if ((r === 6 && c === 6) || (r === 6 && c === N - 7) || (r === N - 7 && c === 6)) continue;
-      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
-        setFn(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) setF(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+    }
+    // Reserve format areas (written after masking) and the dark module.
+    for (let i = 0; i < 9; i++) if (i !== 6) { setF(8, i, 0); setF(i, 8, 0); }
+    for (let i = 0; i < 8; i++) { setF(8, N - 1 - i, 0); setF(N - 1 - i, 8, 0); }
+    setF(N - 8, 8, 1);
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+      const vbits = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const bit = (vbits >>> i) & 1;
+        const a = N - 11 + (i % 3), b = Math.floor(i / 3);
+        setF(a, b, bit); setF(b, a, bit);
       }
     }
-    setFn(4 * ver + 9, 8, true); // dark module
 
-    // Reserve format areas
-    for (let i = 0; i < 9; i++) {
-      if (mat[8][i] === -1) mat[8][i] = 2;
-      if (mat[i][8] === -1) mat[i][8] = 2;
-    }
-    for (let i = 0; i < 8; i++) {
-      if (mat[8][N - 1 - i] === -1) mat[8][N - 1 - i] = 2;
-      if (mat[N - 1 - i][8] === -1) mat[N - 1 - i][8] = 2;
-    }
-
-    // Place data bits with mask 0: (r + c) % 2 === 0
+    // Zig-zag data placement.
     let bitIdx = 0;
-    const totalBits = codewords.length * 8;
-    for (let col = N - 1; col >= 1; col -= 2) {
-      if (col === 6) col--;
-      const up = ((col + (col < 6 ? 1 : 0)) % 4) === 0;
-      for (let step = 0; step < N; step++) {
-        const row = up ? N - 1 - step : step;
-        for (let dx = 0; dx < 2; dx++) {
-          const c = col - dx;
-          if (mat[row][c] !== -1) continue;
-          const bit = bitIdx < totalBits ? (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1 : 0;
+    const total = codewords.length * 8;
+    for (let right = N - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < N; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          const upward = ((right + 1) & 2) === 0;
+          const y = upward ? N - 1 - vert : vert;
+          if (fn[y][x]) continue;
+          mat[y][x] = bitIdx < total ? (codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1 : 0;
           bitIdx++;
-          mat[row][c] = bit ^ (((row + c) & 1) === 0 ? 1 : 0);
         }
       }
     }
 
-    // ECC M (00) + mask 0 (000) => 5-bit data = 0b00000 => format bits with BCH + mask 0x5412 = 0x5412
-    const fmt = 0x5412;
-    const fbit = (i) => (fmt >> i) & 1;
-    const c1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
-    const c2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
-    for (let i = 0; i < 15; i++) {
-      const b = fbit(14 - i);
-      mat[c1[i][0]][c1[i][1]] = b;
-      mat[c2[i][0]][c2[i][1]] = b;
+    const maskFns = [
+      (y, x) => (x + y) % 2 === 0, (y) => y % 2 === 0, (y, x) => x % 3 === 0, (y, x) => (x + y) % 3 === 0,
+      (y, x) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (y, x) => ((x * y) % 2) + ((x * y) % 3) === 0,
+      (y, x) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (y, x) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+    ];
+    const applyMask = (m) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!fn[y][x] && maskFns[m](y, x)) mat[y][x] ^= 1; };
+    const drawFormat = (m) => {
+      const dataBits = (QR_EC[lvl].bits << 3) | m;
+      let rem = dataBits;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      const f = ((dataBits << 10) | rem) ^ 0x5412;
+      const b = (i) => (f >>> i) & 1;
+      for (let i = 0; i <= 5; i++) mat[i][8] = b(i);
+      mat[7][8] = b(6); mat[8][8] = b(7); mat[8][7] = b(8);
+      for (let i = 9; i < 15; i++) mat[8][14 - i] = b(i);
+      for (let i = 0; i < 8; i++) mat[8][N - 1 - i] = b(i);
+      for (let i = 8; i < 15; i++) mat[N - 15 + i][8] = b(i);
+      mat[N - 8][8] = 1;
+    };
+    const penalty = () => {
+      let p = 0;
+      const runs = (get) => {
+        for (let a = 0; a < N; a++) {
+          let run = 1;
+          for (let b = 1; b <= N; b++) {
+            if (b < N && get(a, b) === get(a, b - 1)) run++;
+            else { if (run >= 5) p += run - 2; run = 1; }
+          }
+          for (let b = 0; b + 10 < N + 1; b++) {
+            const s = [];
+            for (let k = 0; k < 11 && b + k < N; k++) s.push(get(a, b + k));
+            if (s.length === 11 && (s.join("") === "10111010000" || s.join("") === "00001011101")) p += 40;
+          }
+        }
+      };
+      runs((a, b) => mat[a][b]);
+      runs((a, b) => mat[b][a]);
+      for (let y = 0; y < N - 1; y++) for (let x = 0; x < N - 1; x++) { const c = mat[y][x]; if (c === mat[y][x + 1] && c === mat[y + 1][x] && c === mat[y + 1][x + 1]) p += 3; }
+      let dark = 0;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) dark += mat[y][x];
+      p += Math.floor(Math.abs(dark * 20 - N * N * 10) / (N * N)) * 10;
+      return p;
+    };
+    let best = 0, bestP = Infinity;
+    for (let m = 0; m < 8; m++) {
+      applyMask(m); drawFormat(m);
+      const p = penalty();
+      if (p < bestP) { bestP = p; best = m; }
+      applyMask(m);
     }
-    return mat;
+    applyMask(best); drawFormat(best);
+    const out = mat.map((r) => Array.from(r));
+    out.version = ver;
+    out.level = lvl;
+    return out;
   }
 
   E.qr = function runQr(mount, ctx) {
@@ -1379,19 +1672,37 @@
     const qrBox = el("div", { class: "sx-qr" });
     let curSvg = "";
     let curMat = [];
+    const lvlSel = el("select", {},
+      el("option", { value: "L", text: "L — 7% (most data)" }),
+      el("option", { value: "M", text: "M — 15% (default)" }),
+      el("option", { value: "Q", text: "Q — 25%" }),
+      el("option", { value: "H", text: "H — 30% (logos, wear)" }),
+    );
+    lvlSel.value = "M";
+    const qrMsg = el("div", { class: "sx-msg sx-msg--ok" });
+    const dlBtns = [];
+    // WIFI: and vCard fields need their special characters escaped.
+    const wifiEsc = (v) => v.replace(/([\\;,:"])/g, "\\$1");
+    const vcEsc = (v) => v.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/([,;])/g, "\\$1");
 
     const inputs = el("div", { class: "sx-row" });
     let getPayload;
     if (mode === "wifi") {
       const ssid = el("input", { type: "text", value: "Oxibench-Guest" });
       const pass = el("input", { type: "text", value: "local-only-2026" });
-      const sec = el("select", {}, el("option", { value: "WPA", text: "WPA/WPA2" }), el("option", { value: "nopass", text: "Open" }));
+      const sec = el("select", {}, el("option", { value: "WPA", text: "WPA/WPA2/WPA3" }), el("option", { value: "WEP", text: "WEP" }), el("option", { value: "nopass", text: "Open (no password)" }));
+      const hidden = el("input", { type: "checkbox" });
       inputs.append(
         el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Network name (SSID)" }), ssid),
         el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Password" }), pass),
         el("label", { class: "sx-field" }, el("span", { text: "Security" }), sec),
+        el("label", { class: "sx-check" }, hidden, "Hidden network"),
       );
-      getPayload = () => `WIFI:T:${sec.value};S:${ssid.value};P:${pass.value};;`;
+      getPayload = () => {
+        if (!ssid.value) throw new Error("Enter the network name (SSID).");
+        if (sec.value !== "nopass" && !pass.value) throw new Error("Enter the Wi-Fi password, or choose Open.");
+        return `WIFI:T:${sec.value};S:${wifiEsc(ssid.value)};${sec.value === "nopass" ? "" : `P:${wifiEsc(pass.value)};`}${hidden.checked ? "H:true;" : ""};`;
+      };
     } else if (mode === "vcard") {
       const nm = el("input", { type: "text", value: "Alex Rivera" });
       const ph = el("input", { type: "tel", value: "+1-555-0199" });
@@ -1401,16 +1712,40 @@
         el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Phone" }), ph),
         el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Email" }), em),
       );
-      getPayload = () => `BEGIN:VCARD\nVERSION:3.0\nFN:${nm.value}\nTEL:${ph.value}\nEMAIL:${em.value}\nEND:VCARD`;
+      getPayload = () => {
+        const full = nm.value.trim();
+        if (!full) throw new Error("Enter a name.");
+        const parts = full.split(/\s+/);
+        const last = parts.length > 1 ? parts.pop() : "";
+        const lines = ["BEGIN:VCARD", "VERSION:3.0", `N:${vcEsc(last)};${vcEsc(parts.join(" "))};;;`, `FN:${vcEsc(full)}`];
+        if (ph.value.trim()) lines.push(`TEL;TYPE=CELL:${vcEsc(ph.value.trim())}`);
+        if (em.value.trim()) lines.push(`EMAIL:${vcEsc(em.value.trim())}`);
+        lines.push("END:VCARD");
+        return lines.join("\r\n");
+      };
     } else {
-      const txt = el("input", { type: "url", value: "https://oxibench.dev" });
-      inputs.append(el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "URL or text (up to 106 bytes)" }), txt));
-      getPayload = () => txt.value || "https://oxibench.dev";
+      const txt = el("textarea", { rows: "2", value: "https://oxibench.dev" });
+      inputs.append(el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "URL or any text" }), txt));
+      getPayload = () => { if (!txt.value) throw new Error("Type a URL or some text."); return txt.value; };
     }
 
     function render() {
-      const payload = getPayload();
-      curMat = buildQrMatrix(payload);
+      let payload;
+      try {
+        payload = getPayload();
+        curMat = buildQrMatrix(payload, lvlSel.value);
+      } catch (err) {
+        curMat = [];
+        curSvg = "";
+        qrBox.textContent = "";
+        qrMsg.className = "sx-msg sx-msg--err";
+        qrMsg.textContent = err.message;
+        dlBtns.forEach((b) => { b.disabled = true; });
+        return;
+      }
+      dlBtns.forEach((b) => { b.disabled = false; });
+      qrMsg.className = "sx-msg sx-msg--ok";
+      qrMsg.textContent = `Version ${curMat.version} (${curMat.length} × ${curMat.length} modules), level ${curMat.level}, ${new TextEncoder().encode(payload).length} bytes`;
       const N = curMat.length;
       const qz = 4;
       const dim = N + qz * 2;
@@ -1424,26 +1759,35 @@
       const bg = document.createElementNS(SVG_NS, "rect");
       bg.setAttribute("width", String(dim)); bg.setAttribute("height", String(dim)); bg.setAttribute("fill", bgIn.value);
       svg.appendChild(bg);
+      // One path for all dark modules (row runs), so large codes stay small and fast.
+      let d = "";
       for (let r = 0; r < N; r++) {
         for (let c = 0; c < N; c++) {
-          if (curMat[r][c] === 1) {
-            const rect = document.createElementNS(SVG_NS, "rect");
-            rect.setAttribute("x", String(c + qz));
-            rect.setAttribute("y", String(r + qz));
-            rect.setAttribute("width", "1");
-            rect.setAttribute("height", "1");
-            rect.setAttribute("fill", fgIn.value);
-            svg.appendChild(rect);
-          }
+          if (curMat[r][c] !== 1) continue;
+          let e = c;
+          while (e + 1 < N && curMat[r][e + 1] === 1) e++;
+          d += `M${c + qz} ${r + qz}h${e - c + 1}v1h-${e - c + 1}z`;
+          c = e;
         }
       }
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("fill", fgIn.value);
+      path.setAttribute("shape-rendering", "crispEdges");
+      svg.appendChild(path);
       qrBox.textContent = "";
       qrBox.appendChild(svg);
       curSvg = new XMLSerializer().serializeToString(svg);
     }
 
+    dlBtns.push(
+      el("button", { type: "button", class: "btn btn--primary", text: "Download SVG", onClick: () => { if (curSvg) ctx.download(curSvg, `oxibench-qr-${mode}.svg`, "image/svg+xml"); } }),
+      el("button", { type: "button", class: "btn btn--ghost", text: "Download PNG", onClick: () => downloadPng() }),
+      el("button", { type: "button", class: "btn btn--ghost", text: "Copy SVG", onClick: () => { if (curSvg) ctx.copy(curSvg); } }),
+    );
     function downloadPng() {
-      const N = curMat.length, qz = 4, scale = 12, dim = (N + qz * 2) * scale;
+      if (!curMat.length) return;
+      const N = curMat.length, qz = 4, scale = Math.max(4, Math.min(12, Math.floor(1200 / (N + 8)))), dim = (N + qz * 2) * scale;
       const c = document.createElement("canvas");
       c.width = dim; c.height = dim;
       const g = c.getContext("2d");
@@ -1456,8 +1800,10 @@
     }
 
     inputs.addEventListener("input", render);
+    inputs.addEventListener("change", render);
     fgIn.addEventListener("input", render);
     bgIn.addEventListener("input", render);
+    lvlSel.addEventListener("input", render);
 
     mount.append(
       ctx.panel("Content & colors",
@@ -1465,14 +1811,14 @@
         el("div", { class: "sx-row", style: { marginTop: "10px" } },
           el("label", { class: "sx-field" }, el("span", { text: "Foreground" }), fgIn),
           el("label", { class: "sx-field" }, el("span", { text: "Background" }), bgIn),
+          el("label", { class: "sx-field" }, el("span", { text: "Error correction" }), lvlSel),
         ),
       ),
+      qrMsg,
       ctx.panel("Live QR code",
         qrBox,
         el("div", { class: "sx-btns", style: { marginTop: "12px" } },
-          el("button", { type: "button", class: "btn btn--primary", text: "Download SVG", onClick: () => ctx.download(curSvg, `oxibench-qr-${mode}.svg`, "image/svg+xml") }),
-          el("button", { type: "button", class: "btn btn--ghost", text: "Download PNG", onClick: downloadPng }),
-          el("button", { type: "button", class: "btn btn--ghost", text: "Copy SVG", onClick: () => ctx.copy(curSvg) }),
+          ...dlBtns,
         ),
       ),
     );
@@ -1487,9 +1833,24 @@
       const list = [];
       const ul = el("ul", { class: "sx-files" });
       const buildBtn = el("button", { type: "button", class: "btn btn--primary", text: "Download ZIP", disabled: true, onClick: async () => {
-        const items = [];
-        for (const f of list) items.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
-        ctx.download(buildZip(items), "oxibench-bundle.zip", "application/zip");
+        try {
+          buildBtn.disabled = true;
+          const items = [];
+          const used = new Map();
+          for (const f of list) {
+            // Keep names unique and free of path separators.
+            let name = (f.name || "file").replace(/[\\/]+/g, "_").replace(/^\.+$/, "file") || "file";
+            const n = used.get(name.toLowerCase()) || 0;
+            used.set(name.toLowerCase(), n + 1);
+            if (n) { const dot = name.lastIndexOf("."); name = dot > 0 ? `${name.slice(0, dot)} (${n + 1})${name.slice(dot)}` : `${name} (${n + 1})`; }
+            items.push({ name, bytes: new Uint8Array(await f.arrayBuffer()) });
+          }
+          ctx.download(await buildZip(items), "oxibench-bundle.zip", "application/zip");
+        } catch (err) {
+          ctx.toast(err.message || String(err));
+        } finally {
+          buildBtn.disabled = list.length === 0;
+        }
       } });
       function draw() {
         ul.textContent = "";
@@ -1515,9 +1876,11 @@
       const entries = parseZipEntries(u8);
       outBox.textContent = "";
       if (!entries.length) {
-        outBox.append(el("div", { class: "sx-msg sx-msg--err", text: "No ZIP central directory found in this file." }));
+        const empty = u8.length >= 22 && new DataView(u8.buffer).getUint32(u8.length - 22, true) === 0x06054b50;
+        outBox.append(el("div", { class: `sx-msg ${empty ? "sx-msg--warn" : "sx-msg--err"}`, text: empty ? "This ZIP archive is empty." : u8.length ? "This is not a ZIP file (no central directory found). It may be damaged, or another archive type: try 7z-extract or the oxi CLI." : "The file is empty (0 bytes)." }));
         return;
       }
+      outBox.append(el("p", { class: "muted", text: `${entries.length} entr${entries.length === 1 ? "y" : "ies"}, ${ctx.fmtBytes(entries.reduce((a, e) => a + e.uncompSize, 0))} unpacked` }));
       const tbody = el("tbody");
       for (const entry of entries) {
         const btn = entry.name.endsWith("/") ? null : el("button", { type: "button", text: "Save", onClick: async () => {
@@ -1529,7 +1892,7 @@
         tbody.append(el("tr", {},
           el("td", { text: entry.name }),
           el("td", { class: "num", text: ctx.fmtBytes(entry.uncompSize) }),
-          el("td", { class: "num", text: entry.method === 0 ? "Stored" : entry.method === 8 ? "Deflate" : `Method ${entry.method}` }),
+          el("td", { class: "num", text: `${entry.method === 0 ? "Stored" : entry.method === 8 ? "Deflate" : `Method ${entry.method}`}${entry.encrypted ? " · encrypted" : ""}` }),
           el("td", {}, btn),
         ));
       }
@@ -1551,22 +1914,47 @@
   E.hex = function runHex(mount, ctx) {
     const { el } = ctx;
     const pre = el("pre", { class: "sx-out", text: "Drop any file to inspect its raw bytes." });
-    async function load(file) {
-      const u8 = new Uint8Array(await file.arrayBuffer());
-      const limit = Math.min(u8.length, 4096);
+    const PAGE = 16384;
+    let cur = null;
+    let gen = 0;
+    const info = el("span", { class: "muted" });
+    const offIn = el("input", { type: "text", placeholder: "Go to offset (hex 0x… or decimal)", style: { maxWidth: "220px" } });
+    const prevBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "← Previous", disabled: true, onClick: () => show(cur.start - PAGE) });
+    const nextBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Next →", disabled: true, onClick: () => show(cur.start + PAGE) });
+    const goBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Go", disabled: true, onClick: () => {
+      const v = offIn.value.trim();
+      const n = /^0x[0-9a-f]+$/i.test(v) ? parseInt(v, 16) : /^\d+$/.test(v) ? Number(v) : NaN;
+      if (!Number.isFinite(n) || n < 0 || n >= cur.file.size) { ctx.toast(`Offset must be between 0 and ${cur.file.size - 1}`); return; }
+      show(n - (n % 16));
+    } });
+    async function show(start) {
+      if (!cur) return;
+      const my = ++gen;
+      start = Math.max(0, Math.min(start, Math.max(0, cur.file.size - 1)));
+      // Read only the visible window, so multi-GB files work.
+      const u8 = new Uint8Array(await cur.file.slice(start, start + PAGE).arrayBuffer());
+      if (my !== gen) return;
+      cur.start = start;
       const lines = [];
-      for (let i = 0; i < limit; i += 16) {
-        const slice = u8.subarray(i, Math.min(i + 16, limit));
+      for (let i = 0; i < u8.length; i += 16) {
+        const slice = u8.subarray(i, Math.min(i + 16, u8.length));
         const hex = Array.from(slice).map((b) => b.toString(16).padStart(2, "0")).join(" ").padEnd(47, " ");
         const asc = Array.from(slice).map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("");
-        lines.push(`${i.toString(16).padStart(8, "0")}  ${hex}  |${asc}|`);
+        lines.push(`${(start + i).toString(16).padStart(8, "0")}  ${hex}  |${asc}|`);
       }
-      if (u8.length > limit) lines.push(`… showing first ${ctx.fmtBytes(limit)} of ${ctx.fmtBytes(u8.length)}`);
-      pre.textContent = lines.join("\n");
+      pre.textContent = cur.file.size ? lines.join("\n") : "The file is empty (0 bytes).";
+      info.textContent = cur.file.size ? `Bytes ${start.toLocaleString()}–${(start + u8.length - 1).toLocaleString()} of ${cur.file.size.toLocaleString()} (${ctx.fmtBytes(cur.file.size)})` : "";
+      prevBtn.disabled = start === 0;
+      nextBtn.disabled = start + PAGE >= cur.file.size;
+      goBtn.disabled = !cur.file.size;
+    }
+    function load(file) {
+      cur = { file, start: 0 };
+      show(0).catch((err) => { pre.textContent = `Could not read the file: ${err.message || err}`; });
     }
     mount.append(
       ctx.panel("Choose file", ctx.fileDrop({ label: "Drop any file for hex + ASCII dump", onFiles: (fs) => load(fs[0]) })),
-      ctx.panel("Bytes", pre),
+      ctx.panel("Bytes", el("div", { class: "sx-btns", style: { marginBottom: "8px", alignItems: "center" } }, prevBtn, nextBtn, offIn, goBtn, info), pre),
     );
     if (ctx.file) load(ctx.file);
   };
@@ -1616,7 +2004,9 @@
     async function handleFiles(files) {
       loadedFile = files[0];
       const info = await window.OXI_INSPECT_FILE(loadedFile);
-      const customCmd = (ctx.tool.cli || `oxi "${loadedFile.name}" out`).replace(/\b(?:a\.pdf|big\.pdf|report\.pdf|scan\.pdf|in\.pdf|locked\.pdf|letter\.docx|notes\.md|deck\.pptx|book\.xlsx|pack\.7z|big\.log|in\.txt)\b/, loadedFile.name);
+      // POSIX shell quoting so names with spaces, quotes or $ stay one argument.
+      const q = /^[\w@%+=:,./-]+$/.test(loadedFile.name) ? loadedFile.name : `'${loadedFile.name.replace(/'/g, "'\\''")}'`;
+      const customCmd = (ctx.tool.cli || `oxi probe ${q}`).replace(/\b(?:a\.pdf|big\.pdf|report\.pdf|scan\.pdf|in\.pdf|locked\.pdf|letter\.docx|notes\.md|deck\.pptx|book\.xlsx|pack\.7z|big\.log|in\.txt)\b/, () => q);
       cmdPre.textContent = customCmd;
       statusBox.textContent = "";
       statusBox.append(ctx.panel("File ready",
@@ -1642,7 +2032,7 @@
           el("button", { type: "button", class: "btn btn--ghost", text: "Open Desktop App & Install →", onClick: () => ctx.gotoAdvanced("install") }),
         ),
         ctx.tool.cat === "pdf" ? el("p", { class: "muted", style: { marginTop: "12px", fontSize: "12.5px", lineHeight: "19px" } },
-          "Scanned PDF? ", el("code", { text: "oxi pdf ocr scan.pdf -o out.pdf --engine ml" }),
+          "Scanned PDF? ", el("code", { text: "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml" }),
           " adds a searchable text layer with local ML OCR on Windows, Linux and macOS (Apple Vision is the macOS alternative).") : null,
       ),
     );
@@ -1663,7 +2053,7 @@
     mount.append(
       ctx.panel(crossPlatform ? "Local ML on Windows, Linux & Mac — plus Apple Vision on macOS" : "On-device macOS Apple Vision & ImageIO",
         el("div", { class: "sx-msg sx-msg--ok", text: crossPlatform
-          ? "Runs 100% on your own machine — zero cloud uploads, zero watermarks. The cross-platform ML engine (OCRia-nano-1 OCR, u2netp background removal) works the same on Windows, Linux and macOS; Mac users can also pick Apple Vision."
+          ? "Runs 100% on your own machine — zero cloud uploads, zero watermarks. The cross-platform ML engine (ocrs OCR, u2netp background removal, Whisper transcription) works the same on Windows, Linux and macOS; Mac users can also pick Apple Vision."
           : "Runs 100% locally on your Mac's Apple Neural Engine & ImageIO hardware — zero cloud uploads, zero watermarks. On Windows and Linux use the ML tools (oxi ml ocr, oxi ml remove-background) instead." }),
         ...blocks,
         el("div", { class: "sx-btns", style: { marginTop: "14px" } },
