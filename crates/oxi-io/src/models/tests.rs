@@ -238,7 +238,7 @@ fn second_ctrl_c_cleanup_deletes_the_file_in_flight() {
     let curl = bin.path().join("curl");
     fs::write(
         &curl,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'ab' > \"$out\"\nexec sleep 30\n",
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'ab'\nexec sleep 30\n",
     )
     .unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
@@ -313,7 +313,7 @@ fn stale_part_files_from_killed_downloads_are_removed() {
     assert!(other.exists(), "parts of other files are left alone");
 }
 
-/// A fake `curl`: a shell script that writes `body` to the `--output` path
+/// A fake `curl`: a shell script that writes `body` to stdout (oxi passes `--output -`)
 /// and exits with `code`. It records its arguments next to itself.
 #[cfg(unix)]
 fn fake_curl(bin: &Path, body: &str, code: i32) -> PathBuf {
@@ -321,7 +321,7 @@ fn fake_curl(bin: &Path, body: &str, code: i32) -> PathBuf {
     let path = bin.join("curl");
     let log = bin.join("args.txt");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf '{body}' > \"$out\"\nexit {code}\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf '{body}'\nexit {code}\n",
         log.display()
     );
     fs::write(&path, script).unwrap();
@@ -402,7 +402,7 @@ fn curl_failure_reports_its_exit_code_and_leaves_nothing() {
     let bin = TempDir::new(None).unwrap();
     let models = TempDir::new(None).unwrap();
     let cancel = CancelToken::new();
-    let curl = fake_curl(bin.path(), "partial", 22);
+    let curl = fake_curl(bin.path(), "pa", 22);
     let f = Fetcher {
         program: curl.as_os_str(),
         progress: false,
@@ -424,7 +424,7 @@ fn cancellation_kills_curl_and_removes_the_partial_file() {
     let curl = bin.path().join("curl");
     fs::write(
         &curl,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'ab' > \"$out\"\nexec sleep 30\n",
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'ab'\nexec sleep 30\n",
     )
     .unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
@@ -572,4 +572,65 @@ fn remove_model_never_follows_a_symlinked_folder() {
     let m = spec("m", "MIT", vec![abc_file("m/a.bin")]);
     assert_eq!(remove_model(models.path(), &m).unwrap(), 0);
     assert!(outside.path().join("a.bin").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_planted_at_the_temp_path_is_not_followed() {
+    let bin = TempDir::new(None).unwrap();
+    let models = TempDir::new(None).unwrap();
+    let victim_dir = TempDir::new(None).unwrap();
+    let dir = fs::canonicalize(models.path()).unwrap();
+    let victim = victim_dir.path().join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    let tmp = dir.join(format!(".abc.bin.{}.part", std::process::id()));
+    std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+    let curl = fake_curl(bin.path(), "abc", 0);
+    let cancel = CancelToken::new();
+    let f = Fetcher {
+        program: curl.as_os_str(),
+        progress: false,
+        cancel: &cancel,
+        on_bytes: None,
+    };
+    assert_eq!(
+        install_file(&f, &dir, &abc_file("abc.bin")).unwrap(),
+        Installed::Downloaded
+    );
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert!(
+        !fs::symlink_metadata(dir.join("abc.bin"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(dir.join("abc.bin")).unwrap(), b"abc");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_sending_past_the_size_is_stopped() {
+    let bin = TempDir::new(None).unwrap();
+    let models = TempDir::new(None).unwrap();
+    let dir = fs::canonicalize(models.path()).unwrap();
+    // Ignores --max-filesize, like curl before 8.4 without a length.
+    let path = bin.path().join("curl");
+    fs::write(
+        &path,
+        "#!/bin/sh\nwhile :; do printf 'xxxxxxxxxxxxxxxx'; done\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let cancel = CancelToken::new();
+    let f = Fetcher {
+        program: path.as_os_str(),
+        progress: false,
+        cancel: &cancel,
+        on_bytes: None,
+    };
+    let err = install_file(&f, &dir, &abc_file("abc.bin")).unwrap_err();
+    assert_eq!(err.code, "E-ML-MODEL-SIZE");
+    assert!(!dir.join("abc.bin").exists());
+    let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+    assert!(left.is_empty(), "no partial file is left");
 }

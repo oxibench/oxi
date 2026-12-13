@@ -429,8 +429,13 @@ or download the files listed by `oxi models list --json` yourself into `oxi mode
     )
 }
 
-/// Run curl for `url` into `out`. Returns an error that names curl's exit code.
-fn run_curl(f: &Fetcher<'_>, url: &str, out: &Path, max_bytes: u64) -> Result<()> {
+/// Run curl for `url`, writing to `out` through curl's stdout so curl never
+/// opens a path itself (a link planted at the temp path cannot redirect the
+/// write). Returns an error that names curl's exit code.
+fn run_curl(f: &Fetcher<'_>, url: &str, out: &fs::File, max_bytes: u64) -> Result<()> {
+    let sink = out
+        .try_clone()
+        .map_err(|e| OxiError::io("cannot hand the download file to curl", e))?;
     let mut cmd = Command::new(f.program);
     cmd.arg("--fail")
         .arg("--location")
@@ -446,6 +451,11 @@ fn run_curl(f: &Fetcher<'_>, url: &str, out: &Path, max_bytes: u64) -> Result<()
         .arg("2")
         .arg("--max-filesize")
         .arg(max_bytes.to_string())
+        // Give up on a stalled transfer: under 1 KB/s for two minutes.
+        .arg("--speed-limit")
+        .arg("1024")
+        .arg("--speed-time")
+        .arg("120")
         .arg("--show-error")
         .arg(if f.progress {
             "--progress-bar"
@@ -453,10 +463,10 @@ fn run_curl(f: &Fetcher<'_>, url: &str, out: &Path, max_bytes: u64) -> Result<()
             "--silent"
         })
         .arg("--output")
-        .arg(out)
+        .arg("-")
         .arg(url)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(sink))
         .stderr(if f.progress {
             Stdio::inherit()
         } else {
@@ -486,8 +496,20 @@ fn run_curl(f: &Fetcher<'_>, url: &str, out: &Path, max_bytes: u64) -> Result<()
             let _ = child.wait();
             return Err(OxiError::cancelled());
         }
+        let written = out.metadata().map(|m| m.len()).unwrap_or(0);
         if let Some(report) = f.on_bytes {
-            report(fs::metadata(out).map(|m| m.len()).unwrap_or(0));
+            report(written);
+        }
+        // Older curl (before 8.4) skips `--max-filesize` when the server
+        // sends no length or a false one: enforce the cap here too.
+        if written > max_bytes {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(OxiError::corrupt(
+                "E-ML-MODEL-SIZE",
+                format!("the server sent more than the expected {max_bytes} bytes for {url}"),
+            )
+            .with_hint("the download was deleted; the source may have changed"));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -566,9 +588,20 @@ pub fn install_file(f: &Fetcher<'_>, dir: &Path, file: &FileSpec) -> Result<Inst
     tmp_name.push(format!(".{}.part", std::process::id()));
     let tmp = canon_parent.join(tmp_name);
     remove_stale_parts(&canon_parent, leaf);
+    // Only a file this process creates is written: `create_new` refuses an
+    // existing path, a symbolic link included.
+    if fs::symlink_metadata(&tmp).is_ok() {
+        let _ = fs::remove_file(&tmp);
+    }
+    let out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| OxiError::io(format!("cannot create {}", tmp.display()), e))?;
     let mut guard = TempGuard::new(tmp.clone());
 
-    run_curl(f, &file.url, &tmp, file.bytes)?;
+    run_curl(f, &file.url, &out, file.bytes)?;
+    drop(out);
     match hash_state(&tmp, file.bytes, &file.sha256, f.cancel)? {
         FileState::Ok => {}
         FileState::Missing => {
