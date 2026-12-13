@@ -1,9 +1,16 @@
 /* Oxibench Simple mode · browser-local PDF engine.
- * A pure-JS PDF reader/writer (classic xref tables, PDF 1.0–1.7) plus the Simple-mode UI for
- * merge, split, rotate, watermark, page numbers, text extraction, images → PDF and text → PDF.
+ * A pure-JS PDF reader/writer plus the Simple-mode UI for merge, split, rotate, watermark,
+ * page numbers, text extraction, images → PDF and text → PDF.
+ * Reads PDF 1.0–2.0: classic xref tables, cross-reference streams (/Type /XRef, /W, /Index,
+ * /Prev chains), hybrid files (/XRefStm), object streams (/Type /ObjStm) and incremental updates.
+ * Streams are decoded with the browser's native DecompressionStream (FlateDecode + PNG/TIFF
+ * predictors), plus LZW, ASCIIHex and ASCII85. Output always uses a classic xref table; objects
+ * that lived in object streams are written as ordinary indirect objects and page content is
+ * copied byte-for-byte (never recompressed).
+ * Reading is async (decompression is async), so every function that opens a PDF returns a Promise.
  * Pure vanilla ES2022, zero external dependencies, zero network requests, zero innerHTML.
- * Encrypted PDFs and PDFs that use cross-reference streams are detected and refused with a
- * structured PdfError (never corrupt output); the UI then points to the `oxi` CLI.
+ * Encrypted PDFs are detected and refused with a structured PdfError (never corrupt output);
+ * the UI then points to the `oxi` CLI.
  */
 "use strict";
 
@@ -25,7 +32,7 @@
   const ERR = {
     notPdf: () => new PdfError("NOT_PDF", "This file is not a PDF (no %PDF- header).", "Choose a .pdf file."),
     encrypted: () => new PdfError("ENCRYPTED", "This PDF is encrypted or password-protected, so it can't be edited in the browser.", `Unlock it first: oxi pdf unlock in.pdf --password -o open.pdf. ${CLI_HINT}`),
-    xrefStream: () => new PdfError("XREF_STREAM", "This PDF stores its object table in a compressed cross-reference stream (PDF 1.5+), which the browser-local engine does not rewrite.", CLI_HINT),
+    unsupported: (msg) => new PdfError("UNSUPPORTED", msg, CLI_HINT),
     corrupt: (msg, cause) => new PdfError("CORRUPT", msg || "This PDF is damaged and could not be read.", CLI_HINT, cause),
     limit: (msg) => new PdfError("TOO_LARGE", msg, CLI_HINT),
     arg: (msg) => new PdfError("BAD_INPUT", msg, ""),
@@ -41,6 +48,11 @@
     maxInflateTotal: 384 * 1024 * 1024,
     maxCmapEntries: 200000,
     maxImagePixels: 80 * 1000 * 1000,
+    maxXrefEntries: 10000000,
+    maxXrefSections: 1000,
+    maxObjStms: 200000,
+    maxObjStmObjects: 1000000,
+    maxPredictorColumns: 1 << 20,
   };
 
   /* ================================================================ bytes */
@@ -324,17 +336,25 @@
   class PdfDoc {
     constructor(bytes) {
       this.b = bytes;
-      this.xref = new Map(); // num -> {off, gen, free}
+      this.xref = new Map(); // num -> {off, gen, free} | {stm, idx, gen}
       this.trailer = new PdfDict();
       this.cache = new Map();
       this.loading = new Set();
       this.scanTable = null;
+      this.objStms = new Map(); // stream num -> {data, first, nums: number[], offs: number[]} | null
       this.version = "1.4";
       this.repaired = false;
-      this.parse();
+      this.xrefStreams = false;
+      this.budget = { left: LIMITS.maxInflateTotal };
     }
 
-    parse() {
+    static async open(bytes) {
+      const doc = new PdfDoc(bytes);
+      await doc.parse();
+      return doc;
+    }
+
+    async parse() {
       const b = this.b;
       if (b.length > LIMITS.maxInput) throw ERR.limit("This PDF is larger than the 512 MB browser limit.");
       const head = indexOfBytes(b, "%PDF-", 0, Math.min(b.length, 1024));
@@ -342,15 +362,29 @@
       const vm = /^%PDF-(\d\.\d)/.exec(bytesLatin1(b, head, Math.min(b.length, head + 12)));
       if (vm) this.version = vm[1];
       let ok = false;
-      try { ok = this.readXrefChain(); } catch (e) {
-        if (e instanceof PdfError && (e.code === "ENCRYPTED" || e.code === "XREF_STREAM")) throw e;
+      try { ok = await this.readXrefChain(); } catch (e) {
+        if (e instanceof PdfError && (e.code === "ENCRYPTED" || e.code === "TOO_LARGE")) throw e;
         ok = false;
       }
-      if (!ok || !(this.trailer.get("Root") instanceof PdfRef)) this.repair();
+      this.cache.clear();
+      if (ok && this.trailer.get("Root") instanceof PdfRef) {
+        this.checkEncrypt();
+        try { await this.loadObjStms(); } catch (e) {
+          if (e instanceof PdfError && (e.code === "ENCRYPTED" || e.code === "TOO_LARGE")) throw e;
+          ok = false;
+        }
+        // A table that points nowhere useful (e.g. stale offsets) falls through to repair.
+        if (ok && !(this.resolve(this.trailer.get("Root")) instanceof PdfDict)) ok = false;
+      } else ok = false;
+      if (!ok) await this.repair();
+      this.checkEncrypt();
+    }
+
+    checkEncrypt() {
       if (this.trailer.has("Encrypt") && this.trailer.get("Encrypt") !== null) throw ERR.encrypted();
     }
 
-    readXrefChain() {
+    async readXrefChain() {
       const b = this.b;
       const sx = lastIndexOfBytes(b, "startxref");
       if (sx < 0) return false;
@@ -361,16 +395,20 @@
       const seen = new Set();
       let first = true;
       while (off !== null && off !== undefined) {
-        if (!isNum(off) || off < 0 || off >= b.length || seen.has(off) || seen.size > 1000) {
+        if (!isNum(off) || off < 0 || off >= b.length || seen.has(off) || seen.size >= LIMITS.maxXrefSections) {
           if (first) return false;
-          break;
+          break; // /Prev loop or bad /Prev: keep what we have
         }
         seen.add(off);
-        const trailer = this.readXrefSection(off);
-        if (!trailer) return first ? false : true;
+        const section = new Map();
+        const trailer = await this.readXrefSection(off, section, seen);
+        if (!trailer) { if (first) return false; break; }
         if (trailer.has("Encrypt") && trailer.get("Encrypt") !== null) throw ERR.encrypted();
-        if (trailer.has("XRefStm")) throw ERR.xrefStream();
-        for (const k of trailer.keys()) if (!this.trailer.has(k)) this.trailer.set(k, trailer.get(k));
+        for (const [num, e] of section) if (!this.xref.has(num)) this.xref.set(num, e);
+        for (const k of trailer.keys()) {
+          if (k === "Prev" || k === "XRefStm" || k === "Type" || k === "W" || k === "Index" || k === "Length" || k === "Filter" || k === "DecodeParms") continue;
+          if (!this.trailer.has(k)) this.trailer.set(k, trailer.get(k));
+        }
         const prev = trailer.get("Prev");
         off = isNum(prev) ? prev : null;
         first = false;
@@ -378,21 +416,14 @@
       return this.xref.size > 0;
     }
 
-    readXrefSection(off) {
+    /* One revision: a classic table (optionally with a hybrid /XRefStm) or an xref stream. */
+    async readXrefSection(off, section, seen) {
       const b = this.b;
       const lx = new Lexer(b, off);
       lx.skipWs();
       if (indexOfBytes(b, "xref", lx.pos, lx.pos + 4) !== lx.pos) {
-        // xref stream?  "N G obj << /Type /XRef ... >>"
-        const t1 = lx.next(), t2 = lx.next(), t3 = lx.next();
-        if (t1.t === "num" && t2.t === "num" && t3.t === "kw" && t3.v === "obj") {
-          const v = parseValue(lx, 0);
-          if (v instanceof PdfDict && isName(v.get("Type"), "XRef")) {
-            if (v.has("Encrypt")) throw ERR.encrypted();
-            throw ERR.xrefStream();
-          }
-        }
-        return null;
+        const r = await this.readXrefStream(off, section);
+        return r ? r.dict : null;
       }
       lx.pos += 4;
       for (;;) {
@@ -402,7 +433,7 @@
         const t2 = lx.next();
         if (t2.t !== "num") return null;
         const start = t.v, count = t2.v;
-        if (count < 0 || count > 10000000 || start < 0) return null;
+        if (count < 0 || count > LIMITS.maxXrefEntries || start < 0 || start > LIMITS.maxXrefEntries) return null;
         lx.skipWs();
         for (let i = 0; i < count; i++) {
           // tolerant entry parse: "oooooooooo ggggg n"
@@ -410,11 +441,123 @@
           if (eo.t !== "num" || eg.t !== "num" || et.t !== "kw") return null;
           const num = start + i;
           if (num === 0) continue;
-          if (!this.xref.has(num)) this.xref.set(num, { off: eo.v, gen: eg.v, free: et.v !== "n" });
+          if (!section.has(num)) section.set(num, { off: eo.v, gen: eg.v, free: et.v !== "n" });
         }
       }
       const tr = parseValue(lx, 0);
-      return tr instanceof PdfDict ? tr : null;
+      if (!(tr instanceof PdfDict)) return null;
+      const xs = tr.get("XRefStm");
+      if (isNum(xs) && xs >= 0 && xs < b.length && !seen.has(xs)) {
+        // Hybrid file: the stream lists the objects that PDF 1.4 readers see as free / absent.
+        seen.add(xs);
+        try {
+          const hidden = new Map();
+          const r = await this.readXrefStream(xs, hidden);
+          if (r) for (const [num, e] of hidden) { const cur = section.get(num); if (!cur || cur.free) section.set(num, e); }
+        } catch (e) { if (e instanceof PdfError && (e.code === "ENCRYPTED" || e.code === "TOO_LARGE")) throw e; }
+      }
+      return tr;
+    }
+
+    /* Parse "N G obj << /Type /XRef … >> stream … endstream" at `off`; fill `section`. */
+    async readXrefStream(off, section) {
+      const b = this.b;
+      const lx = new Lexer(b, off);
+      const t1 = lx.next(), t2 = lx.next(), t3 = lx.next();
+      if (t1.t !== "num" || t2.t !== "num" || t3.t !== "kw" || t3.v !== "obj") return null;
+      const dict = parseValue(lx, 0);
+      if (!(dict instanceof PdfDict) || !isName(dict.get("Type"), "XRef")) return null;
+      if (dict.has("Encrypt") && dict.get("Encrypt") !== null) throw ERR.encrypted();
+      const kw = lx.next();
+      if (kw.t !== "kw" || kw.v !== "stream") return null;
+      const stream = this.readStream(dict, lx.pos);
+      const data = await decodeStream(this, stream, this.budget, true);
+      const W = dict.get("W");
+      if (!Array.isArray(W) || W.length < 3) throw ERR.corrupt("A cross-reference stream has an invalid /W array.");
+      const w = W.slice(0, 3).map((x) => (Number.isInteger(x) && x >= 0 && x <= 8 ? x : -1));
+      if (w.some((x) => x < 0) || w[1] === 0) throw ERR.corrupt("A cross-reference stream has an invalid /W array.");
+      const rowLen = w[0] + w[1] + w[2];
+      const size = dict.get("Size");
+      if (!Number.isInteger(size) || size < 0) throw ERR.corrupt("A cross-reference stream has an invalid /Size.");
+      let index = dict.get("Index");
+      if (!Array.isArray(index)) index = [0, Math.min(size, LIMITS.maxXrefEntries)];
+      const rows = Math.floor(data.length / rowLen);
+      let row = 0;
+      const field = (p, n, dflt) => {
+        if (n === 0) return dflt;
+        let v = 0;
+        for (let k = 0; k < n; k++) v = v * 256 + data[p + k];
+        return v;
+      };
+      for (let i = 0; i + 1 < index.length && row < rows; i += 2) {
+        const start = index[i], count = index[i + 1];
+        if (!Number.isInteger(start) || !Number.isInteger(count) || start < 0 || count < 0 || start + count > LIMITS.maxXrefEntries) {
+          throw ERR.corrupt("A cross-reference stream has an invalid /Index.");
+        }
+        for (let k = 0; k < count && row < rows; k++, row++) {
+          const p = row * rowLen;
+          const type = field(p, w[0], 1);
+          const f2 = field(p + w[0], w[1], 0);
+          const f3 = field(p + w[0] + w[1], w[2], 0);
+          const num = start + k;
+          if (num === 0 || section.has(num)) continue;
+          if (type === 0) section.set(num, { off: 0, gen: f3, free: true });
+          else if (type === 1) section.set(num, { off: f2, gen: f3, free: false });
+          else if (type === 2) section.set(num, { stm: f2, idx: f3, gen: 0, free: false });
+          // other types: reserved, treated as the null object (absent)
+        }
+      }
+      this.xrefStreams = true;
+      return { dict };
+    }
+
+    /* Decode every object stream referenced by the xref (async), so get() stays synchronous. */
+    async loadObjStms() {
+      const nums = new Set();
+      for (const e of this.xref.values()) if (e.stm !== undefined) nums.add(e.stm);
+      if (nums.size > LIMITS.maxObjStms) throw ERR.limit("This PDF has too many object streams to process in the browser.");
+      for (const n of nums) await this.loadObjStm(n);
+    }
+
+    async loadObjStm(num) {
+      if (this.objStms.has(num)) return this.objStms.get(num);
+      this.objStms.set(num, null);
+      const e = this.xref.get(num);
+      let s = null;
+      if (e && !e.free && e.stm === undefined && isNum(e.off) && e.off >= 0 && e.off < this.b.length) s = this.loadAt(num, e);
+      if (!(s instanceof PdfStream) && this.scanTable) { const st = this.scanTable.table.get(num); if (st) s = this.loadAt(num, st); }
+      if (!(s instanceof PdfStream) || !isName(s.dict.get("Type"), "ObjStm")) return null;
+      let data;
+      try { data = await decodeStream(this, s, this.budget, true); } catch (err) {
+        if (err instanceof PdfError && (err.code === "TOO_LARGE" || err.code === "ENCRYPTED")) throw err;
+        return null; // damaged object stream: its objects read as null
+      }
+      const n = s.dict.get("N"), first = s.dict.get("First");
+      if (!Number.isInteger(n) || n < 0 || !Number.isInteger(first) || first < 0 || first > data.length) return null;
+      const nums = [], offs = [];
+      const lx = new Lexer(data.subarray(0, first), 0);
+      // /N may lie (hostile files claim billions): read pairs only while numbers are actually present.
+      const max = Math.min(n, LIMITS.maxObjStmObjects);
+      for (let i = 0; i < max; i++) {
+        const a = lx.next(), b2 = lx.next();
+        if (a.t !== "num" || b2.t !== "num" || !a.int || !b2.int || a.v < 0 || b2.v < 0) break;
+        nums.push(a.v);
+        offs.push(b2.v);
+      }
+      const entry = { data, first, nums, offs };
+      this.objStms.set(num, entry);
+      return entry;
+    }
+
+    objFromStm(num, e) {
+      const os = this.objStms.get(e.stm);
+      if (!os) return undefined;
+      let i = Number.isInteger(e.idx) && e.idx < os.nums.length && os.nums[e.idx] === num ? e.idx : os.nums.indexOf(num);
+      if (i < 0) return undefined;
+      const at = os.first + os.offs[i];
+      if (at >= os.data.length) return undefined;
+      const v = parseValue(new Lexer(os.data, at), 0);
+      return v instanceof PdfOp ? null : v;
     }
 
     buildScanTable() {
@@ -432,13 +575,40 @@
       return this.scanTable;
     }
 
-    repair() {
+    /* Rebuild the object table by scanning for "N G obj", including objects inside object streams. */
+    async repair() {
       this.repaired = true;
       const { table, text } = this.buildScanTable();
-      if (/\/Type\s*\/(XRef|ObjStm)\b/.test(text)) throw ERR.xrefStream();
       this.xref = new Map(table);
       this.cache.clear();
-      // trailer: last one with /Root
+      this.objStms.clear();
+      let xrefTrailer = null;
+      const stms = [];
+      if (/\/Type\s*\/(XRef|ObjStm)\b/.test(text)) {
+        if (table.size > LIMITS.maxObjectsCopied) throw ERR.limit("This PDF has too many objects to process in the browser.");
+        for (const [num, e] of table) {
+          const lx = new Lexer(this.b, e.off);
+          lx.next(); lx.next(); lx.next();
+          lx.skipWs();
+          if (this.b[lx.pos] !== 60 || this.b[lx.pos + 1] !== 60) continue; // not a dictionary
+          let d;
+          try { d = parseValue(lx, 0); } catch { continue; }
+          if (!(d instanceof PdfDict)) continue;
+          if (isName(d.get("Type"), "ObjStm")) stms.push(num);
+          else if (isName(d.get("Type"), "XRef")) {
+            if (d.has("Encrypt") && d.get("Encrypt") !== null) throw ERR.encrypted();
+            if (d.get("Root") instanceof PdfRef && (!xrefTrailer || e.off > xrefTrailer.off)) xrefTrailer = { off: e.off, dict: d };
+          }
+        }
+        if (stms.length > LIMITS.maxObjStms) throw ERR.limit("This PDF has too many object streams to process in the browser.");
+        for (const sn of stms) {
+          const os = await this.loadObjStm(sn);
+          if (!os) continue;
+          os.nums.forEach((n, idx) => { if (!this.xref.has(n)) this.xref.set(n, { stm: sn, idx, gen: 0, free: false }); });
+        }
+        this.cache.clear();
+      }
+      // trailer: last classic one with /Root, else the newest xref-stream dictionary, else find the catalog
       let idx = text.lastIndexOf("trailer");
       let found = null;
       while (idx >= 0 && !found) {
@@ -448,15 +618,18 @@
         } catch { /* keep looking */ }
         idx = idx > 0 ? text.lastIndexOf("trailer", idx - 1) : -1;
       }
-      if (found) {
+      if (!found && xrefTrailer) found = xrefTrailer.dict;
+      if (found && this.resolve(found.get("Root")) instanceof PdfDict) {
         this.trailer = found;
       } else {
         this.trailer = new PdfDict();
-        for (const [num, e] of table) {
-          const obj = this.loadAt(num, e);
+        if (found && found.has("Encrypt")) this.trailer.set("Encrypt", found.get("Encrypt"));
+        for (const [num, e] of this.xref) {
+          const obj = this.get(num);
           if (obj instanceof PdfDict && isName(obj.get("Type"), "Catalog")) { this.trailer.set("Root", new PdfRef(num, e.gen)); break; }
         }
       }
+      this.checkEncrypt();
       if (!(this.trailer.get("Root") instanceof PdfRef)) throw ERR.corrupt("No document catalog found; this PDF is damaged.");
     }
 
@@ -508,6 +681,7 @@
       try {
         const e = this.xref.get(num);
         if (e && e.free) v = null;
+        else if (e && e.stm !== undefined) v = this.objFromStm(num, e);
         else if (e && isNum(e.off) && e.off >= 0 && e.off < this.b.length) v = this.loadAt(num, e);
         if (v === undefined && !this.repaired) {
           const st = this.buildScanTable().table.get(num);
@@ -574,10 +748,9 @@
     }
   }
 
-  function openDoc(buf) {
-    const u8 = toU8(buf);
+  async function openDoc(buf) {
     try {
-      const doc = new PdfDoc(u8);
+      const doc = await PdfDoc.open(toU8(buf));
       doc.pages();
       return doc;
     } catch (e) {
@@ -731,6 +904,8 @@
       if (this.map.has(num)) return this.map.get(num);
       const src = this.doc.get(num);
       if (src === null || src === undefined) return null;
+      // Structural streams of the source are never content; copying them would plant stale tables.
+      if (src instanceof PdfStream && (isName(src.dict.get("Type"), "XRef") || isName(src.dict.get("Type"), "ObjStm"))) return null;
       if (++this.count > LIMITS.maxObjectsCopied) throw ERR.limit("This PDF has too many objects to process in the browser.");
       const nr = this.w.alloc();
       this.map.set(num, nr);
@@ -911,6 +1086,11 @@
       else { out.push(63); replaced++; }
     }
     return { bytes: Uint8Array.from(out), replaced };
+  }
+  const MAC_HIGH = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄¤‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+  function decodeMacRomanByte(b) {
+    if (b >= 0x80) return MAC_HIGH[b - 0x80] || "";
+    return decodeWinAnsiByte(b);
   }
   function decodeWinAnsiByte(b) {
     if (b >= 0x20 && b <= 0x7e) return String.fromCharCode(b);
@@ -1136,31 +1316,43 @@
   }
 
   /* ================================================================ edit operations */
-  function mergePdfs(buffers) {
+  async function mergePdfs(buffers) {
     try {
       if (!Array.isArray(buffers) || buffers.length < 1) throw ERR.arg("Add at least one PDF.");
-      const sources = buffers.map((b, i) => {
+      const sources = [];
+      for (let i = 0; i < buffers.length; i++) {
         try {
-          const doc = openDoc(b);
-          return { doc, indexes: doc.pages().map((_, k) => k) };
+          const doc = await openDoc(buffers[i]);
+          sources.push({ doc, indexes: doc.pages().map((_, k) => k) });
         } catch (e) {
           const err = wrapErr(e);
           err.fileIndex = i;
           err.message = `File ${i + 1}: ${err.message}`;
           throw err;
         }
-      });
+      }
       return assemble(sources, {});
     } catch (e) { throw wrapErr(e); }
   }
 
-  function splitPdf(buf, pages1Based) {
+  async function splitPdf(buf, pages1Based) {
     try {
-      const doc = openDoc(buf);
+      const doc = await openDoc(buf);
       const total = doc.pages().length;
       const list = Array.isArray(pages1Based) ? pages1Based : parsePageRanges(pages1Based, total);
       for (const n of list) if (!Number.isInteger(n) || n < 1 || n > total) throw ERR.arg(`Page ${n} is out of range (this PDF has ${total} pages).`);
       return assemble([{ doc, indexes: list.map((n) => n - 1) }], {});
+    } catch (e) { throw wrapErr(e); }
+  }
+
+  /* One single-page PDF per listed page, opening (and decompressing) the source only once. */
+  async function splitPdfPages(buf, pages1Based) {
+    try {
+      const doc = await openDoc(buf);
+      const total = doc.pages().length;
+      const list = Array.isArray(pages1Based) ? pages1Based : parsePageRanges(pages1Based, total);
+      for (const n of list) if (!Number.isInteger(n) || n < 1 || n > total) throw ERR.arg(`Page ${n} is out of range (this PDF has ${total} pages).`);
+      return list.map((n) => assemble([{ doc, indexes: [n - 1] }], {}));
     } catch (e) { throw wrapErr(e); }
   }
 
@@ -1170,11 +1362,11 @@
     return new Set(list.map((n) => n - 1));
   }
 
-  function rotatePdf(buf, angle, pages1Based) {
+  async function rotatePdf(buf, angle, pages1Based) {
     try {
       const a = Number(angle);
       if (![90, 180, 270, -90].includes(a)) throw ERR.arg("Angle must be 90, 180 or 270.");
-      const doc = openDoc(buf);
+      const doc = await openDoc(buf);
       const total = doc.pages().length;
       const sel = selectedSet(pages1Based, total);
       return assemble([{ doc, indexes: doc.pages().map((_, k) => k) }], {
@@ -1204,7 +1396,7 @@
     }
   }
 
-  function stampPdf(buf, opts) {
+  async function stampPdf(buf, opts) {
     try {
       const o = opts || {};
       const wm = typeof o.watermark === "string" ? o.watermark.trim().slice(0, 200) : "";
@@ -1218,7 +1410,7 @@
       const pos = ["left", "center", "right"].includes(o.numberPosition) ? o.numberPosition : "center";
       const vpos = o.numberVertical === "top" ? "top" : "bottom";
       const start = Number.isInteger(Number(o.startAt)) ? Number(o.startAt) : 1;
-      const doc = openDoc(buf);
+      const doc = await openDoc(buf);
       const total = doc.pages().length;
       const sel = selectedSet(o.pages, total);
       const selCount = sel ? sel.size : total;
@@ -1369,21 +1561,126 @@
     return Uint8Array.from(out);
   }
 
-  async function decodeStream(doc, stream, budget) {
+  /* PNG (10–15) and TIFF (2) predictors, as used by xref streams, object streams and images. */
+  function applyPredictor(data, parms) {
+    const get = (k, dflt) => { const v = parms instanceof PdfDict ? parms.get(k) : undefined; return v === undefined || v === null ? dflt : v; };
+    const pred = get("Predictor", 1);
+    if (!Number.isInteger(pred)) throw ERR.corrupt("A stream has an invalid /Predictor.");
+    if (pred <= 1) return data;
+    const colors = get("Colors", 1), bpc = get("BitsPerComponent", 8), cols = get("Columns", 1);
+    if (!Number.isInteger(colors) || colors < 1 || colors > 32) throw ERR.corrupt("A stream has invalid predictor /Colors.");
+    if (![1, 2, 4, 8, 16].includes(bpc)) throw ERR.corrupt("A stream has invalid predictor /BitsPerComponent.");
+    if (!Number.isInteger(cols) || cols < 1 || cols > LIMITS.maxPredictorColumns) throw ERR.corrupt("A stream has invalid predictor /Columns.");
+    const bpp = Math.max(1, Math.ceil((colors * bpc) / 8));
+    const rowLen = Math.ceil((colors * bpc * cols) / 8);
+    if (pred === 2) {
+      if (bpc !== 8) throw ERR.unsupported("TIFF predictor with fewer or more than 8 bits per component is not supported in the browser.");
+      const out = Uint8Array.from(data);
+      for (let r = 0; r + rowLen <= out.length; r += rowLen) for (let i = bpp; i < rowLen; i++) out[r + i] = (out[r + i] + out[r + i - bpp]) & 255;
+      return out;
+    }
+    if (pred < 10 || pred > 15) throw ERR.corrupt("A stream has an unknown /Predictor.");
+    const rows = Math.floor(data.length / (rowLen + 1));
+    const out = new Uint8Array(rows * rowLen);
+    let prev = new Uint8Array(rowLen);
+    for (let r = 0; r < rows; r++) {
+      const src = r * (rowLen + 1);
+      const type = data[src];
+      const o = r * rowLen;
+      const cur = out.subarray(o, o + rowLen);
+      for (let i = 0; i < rowLen; i++) {
+        const x = data[src + 1 + i];
+        const left = i >= bpp ? cur[i - bpp] : 0;
+        const up = prev[i];
+        const ul = i >= bpp ? prev[i - bpp] : 0;
+        let v;
+        switch (type) {
+          case 1: v = x + left; break;
+          case 2: v = x + up; break;
+          case 3: v = x + ((left + up) >> 1); break;
+          case 4: {
+            const pp = left + up - ul;
+            const pa = Math.abs(pp - left), pb = Math.abs(pp - up), pc = Math.abs(pp - ul);
+            v = x + (pa <= pb && pa <= pc ? left : pb <= pc ? up : ul);
+            break;
+          }
+          default: v = x; // 0 = None; unknown row types are passed through
+        }
+        cur[i] = v & 255;
+      }
+      prev = cur;
+    }
+    return out;
+  }
+
+  function lzwDecode(data, earlyChange, limit) {
+    const early = earlyChange === 0 ? 0 : 1;
+    const out = [];
+    let chunk = new Uint8Array(65536), clen = 0, total = 0;
+    const emit = (seq) => {
+      total += seq.length;
+      if (total > limit) throw ERR.limit("A compressed stream expands beyond the safety limit.");
+      for (let i = 0; i < seq.length; i++) {
+        if (clen === chunk.length) { out.push(chunk); chunk = new Uint8Array(65536); clen = 0; }
+        chunk[clen++] = seq[i];
+      }
+    };
+    let dict = [];
+    const reset = () => { dict = []; for (let i = 0; i < 256; i++) dict.push(Uint8Array.of(i)); dict.push(null, null); };
+    reset();
+    let bits = 9, buf = 0, nbuf = 0, prev = null;
+    for (let p = 0; p < data.length || nbuf >= bits;) {
+      while (nbuf < bits && p < data.length) { buf = ((buf << 8) | data[p++]) >>> 0; nbuf += 8; }
+      if (nbuf < bits) break;
+      const code = (buf >>> (nbuf - bits)) & ((1 << bits) - 1);
+      nbuf -= bits;
+      buf &= (1 << nbuf) - 1;
+      if (code === 256) { reset(); bits = 9; prev = null; continue; }
+      if (code === 257) break;
+      let entry;
+      if (code < dict.length && dict[code]) entry = dict[code];
+      else if (code === dict.length && prev) { entry = new Uint8Array(prev.length + 1); entry.set(prev); entry[prev.length] = prev[0]; }
+      else break; // corrupt code: keep what decoded
+      emit(entry);
+      if (prev && dict.length < 4096) { const n = new Uint8Array(prev.length + 1); n.set(prev); n[prev.length] = entry[0]; dict.push(n); }
+      prev = entry;
+      const next = dict.length + early;
+      bits = next >= 2048 ? 12 : next >= 1024 ? 11 : next >= 512 ? 10 : 9;
+    }
+    out.push(chunk.subarray(0, clen));
+    return concatBytes(out);
+  }
+
+  /* Decode a stream's filter chain. Returns null for image-only codecs (DCT, JBIG2, CCITT, JPX…)
+   * unless `strict`, where anything undecodable throws (xref and object streams must decode). */
+  async function decodeStream(doc, stream, budget, strict) {
     let filters = doc.resolve(stream.dict.get("Filter"));
     if (filters instanceof PdfName) filters = [filters];
     if (!Array.isArray(filters)) filters = [];
+    if (filters.length > 8) throw ERR.corrupt("A stream has too many filters.");
+    let parmsList = doc.resolve(stream.dict.get("DecodeParms"));
+    if (parmsList === undefined) parmsList = doc.resolve(stream.dict.get("DP"));
+    if (!Array.isArray(parmsList)) parmsList = [parmsList];
     let data = stream.data;
-    for (const f of filters) {
-      const name = f instanceof PdfName ? f.v : doc.resolve(f) instanceof PdfName ? doc.resolve(f).v : "";
+    for (let i = 0; i < filters.length; i++) {
+      const f = doc.resolve(filters[i]);
+      const name = f instanceof PdfName ? f.v : "";
+      const parms = doc.resolve(parmsList[i]);
+      const left = () => Math.min(LIMITS.maxInflate, budget.left);
       if (name === "FlateDecode" || name === "Fl") {
-        const limit = Math.min(LIMITS.maxInflate, budget.left);
-        data = await inflate(data, limit);
-        budget.left -= data.length;
-        if (budget.left <= 0) throw ERR.limit("Decompressed content exceeds the browser safety limit.");
+        data = await inflate(data, left());
+        data = applyPredictor(data, parms);
+      } else if (name === "LZWDecode" || name === "LZW") {
+        const ec = parms instanceof PdfDict ? parms.get("EarlyChange") : undefined;
+        data = lzwDecode(data, ec, left());
+        data = applyPredictor(data, parms);
       } else if (name === "ASCIIHexDecode" || name === "AHx") data = asciiHexDecode(data);
       else if (name === "ASCII85Decode" || name === "A85") data = ascii85Decode(data);
-      else return null; // LZW, RunLength, image codecs: not text
+      else if (name === "Crypt") { if (!isName(parms instanceof PdfDict ? parms.get("Name") : null, "Identity")) throw ERR.encrypted(); }
+      else if (strict) throw ERR.unsupported(`This PDF uses the ${name || "unknown"} filter on a structural stream, which the browser engine cannot decode.`);
+      else return null; // RunLength and image codecs: not text
+      budget.left -= data.length;
+      if (budget.left <= 0) throw ERR.limit("Decompressed content exceeds the browser safety limit.");
     }
     return data;
   }
@@ -1513,6 +1810,8 @@
       if (Array.isArray(ws)) { f.widths = ws.map((x) => { const v = doc.resolve(x); return isNum(v) ? v : 0; }); f.first = isNum(fc) ? fc : 0; }
       else if (/Helvetica|Arial/i.test(f.base)) f.std = "helv";
       const enc = doc.resolve(font.get("Encoding"));
+      const baseEnc = enc instanceof PdfDict ? doc.resolve(enc.get("BaseEncoding")) : enc;
+      if (isName(baseEnc, "MacRomanEncoding")) f.mac = true;
       if (enc instanceof PdfDict) {
         const diffs = doc.resolve(enc.get("Differences"));
         if (Array.isArray(diffs)) {
@@ -1533,7 +1832,9 @@
         if (data) { const cm = parseCMap(data); f.map = cm.map; f.spaces = cm.spaces; }
       } catch (e) { if (e instanceof PdfError && (e.code === "TOO_LARGE" || e.code === "UNSUPPORTED")) throw e; }
     }
-    if (f.spaces.length) f.twoByte = f.spaces.every((s) => s.len === 2);
+    // Simple fonts (Type1, TrueType, Type3) always use 1-byte codes, whatever codespace their ToUnicode declares.
+    if (!isName(sub, "Type0")) { f.spaces = []; f.simple = true; }
+    else if (f.spaces.length) f.twoByte = f.spaces.every((s) => s.len === 2);
     return f;
   }
 
@@ -1558,10 +1859,11 @@
       let ch;
       if (font.map) {
         ch = font.map.get(code + len * 0x100000000);
-        if (ch === undefined) ch = font.twoByte ? "" : decodeWinAnsiByte(code);
+        if (ch === undefined && font.simple) ch = font.map.get(code + 2 * 0x100000000); // <00xx> keys for 1-byte codes
+        if (ch === undefined) ch = font.twoByte ? "" : font.diffs && font.diffs.has(code) ? font.diffs.get(code) : font.mac ? decodeMacRomanByte(code) : decodeWinAnsiByte(code);
       } else if (font.twoByte) ch = "";
       else if (font.diffs && font.diffs.has(code)) ch = font.diffs.get(code);
-      else ch = decodeWinAnsiByte(code);
+      else ch = font.mac ? decodeMacRomanByte(code) : decodeWinAnsiByte(code);
       out.push({ ch: ch.replace(/[\u0000-\u0008\u000b-\u001f]/g, ""), code, len });
       i += len;
     }
@@ -1767,7 +2069,7 @@
 
   async function extractPdfText(buf) {
     let doc;
-    try { doc = openDoc(buf); } catch (e) { throw wrapErr(e); }
+    try { doc = await openDoc(buf); } catch (e) { throw wrapErr(e); }
     const budget = { left: LIMITS.maxInflateTotal };
     const fontCache = new Map();
     const pages = [];
@@ -1778,16 +2080,16 @@
   }
 
   /* ================================================================ inspection (never throws) */
-  function inspectPdf(buf) {
+  async function inspectPdf(buf) {
     try {
-      const doc = openDoc(buf);
+      const doc = await openDoc(buf);
       const info = doc.resolve(doc.trailer.get("Info"));
       let title = "";
       if (info instanceof PdfDict) {
         const t = doc.resolve(info.get("Title"));
         if (t instanceof PdfString) title = decodePdfText(t.bytes);
       }
-      return { ok: true, pages: doc.pages().length, version: doc.version, repaired: doc.repaired, title };
+      return { ok: true, pages: doc.pages().length, version: doc.version, repaired: doc.repaired, xrefStreams: doc.xrefStreams, objectStreams: doc.objStms.size, title };
     } catch (e) {
       const err = wrapErr(e);
       return { ok: false, code: err.code, message: err.message, hint: err.hint };
@@ -1838,9 +2140,9 @@
 
   const CORE = {
     PdfError, LIMITS,
-    buildPdfFromJpegs, mergePdfs, splitPdf, rotatePdf, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
+    buildPdfFromJpegs, mergePdfs, splitPdf, splitPdfPages, rotatePdf, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
     inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun, zipStore,
-    _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N },
+    _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
   root.OXI_PDF_CORE = CORE;
 
@@ -1873,8 +2175,8 @@
       const cmd = cliFor(names);
       const reason = info.code === "ENCRYPTED"
         ? "This PDF is password-protected or encrypted. Browser-local editing would have to decrypt it, so it was left untouched."
-        : info.code === "XREF_STREAM"
-          ? "This PDF uses compressed cross-reference streams (PDF 1.5+ object streams). The browser engine only rewrites classic-xref PDFs, so it was left untouched rather than risk a broken file."
+        : info.code === "UNSUPPORTED"
+          ? `${info.message || "This PDF uses a feature the browser engine cannot decode."} It was left untouched rather than risk a broken file.`
           : info.code === "NOT_PDF" ? "This file doesn't start with a PDF header." : info.message || "This PDF could not be read in the browser.";
       return el("div", { class: "sx-msg sx-msg--warn", role: "status" },
         el("b", { text: info.code === "NOT_PDF" ? "Not a PDF" : "Use the full engine for this file" }),
@@ -1889,7 +2191,7 @@
     }
     function errBox(err) {
       const e = err instanceof PdfError ? err : wrapErr(err);
-      if (e.code === "ENCRYPTED" || e.code === "XREF_STREAM" || e.code === "NOT_PDF") return noticeFor(e, []);
+      if (e.code === "ENCRYPTED" || e.code === "UNSUPPORTED" || e.code === "NOT_PDF") return noticeFor(e, []);
       return el("div", { class: "sx-msg sx-msg--err", role: "alert", text: `${e.message}${e.hint && e.code !== "BAD_INPUT" ? ` ${e.hint}` : ""}` });
     }
 
@@ -1918,10 +2220,10 @@
 
     async function readFile(file) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      return { name: file.name || "document.pdf", size: bytes.length, bytes, info: inspectPdf(bytes) };
+      return { name: file.name || "document.pdf", size: bytes.length, bytes, info: await inspectPdf(bytes) };
     }
-    const sampleEntry = () => { const bytes = makeSamplePdf(); return { name: "oxibench-sample.pdf", size: bytes.length, bytes, info: inspectPdf(bytes) }; };
-    const sampleBtn = (label, onPick) => el("button", { type: "button", class: "btn btn--ghost", text: label, onClick: () => onPick(sampleEntry()) });
+    const sampleEntry = async () => { const bytes = makeSamplePdf(); return { name: "oxibench-sample.pdf", size: bytes.length, bytes, info: await inspectPdf(bytes) }; };
+    const sampleBtn = (label, onPick) => el("button", { type: "button", class: "btn btn--ghost", text: label, onClick: () => sampleEntry().then((e) => { if (!disposed) onPick(e); }, fail) });
     const seg = (options, value, onChange) => {
       const wrap = el("div", { class: "sx-seg", role: "group" });
       const btns = options.map(([v, label]) => el("button", { type: "button", "aria-pressed": String(v === value), text: label, onClick: () => {
@@ -1958,7 +2260,7 @@
             el("div", {}, el("dt", { text: "File" }), el("dd", { text: entry.name })),
             el("div", {}, el("dt", { text: "Pages" }), el("dd", { text: String(entry.info.pages) })),
             el("div", {}, el("dt", { text: "Size" }), el("dd", { text: ctx.fmtBytes(entry.size) })),
-            el("div", {}, el("dt", { text: "PDF version" }), el("dd", { text: entry.info.version + (entry.info.repaired ? " (repaired xref)" : "") })),
+            el("div", {}, el("dt", { text: "PDF version" }), el("dd", { text: entry.info.version + (entry.info.xrefStreams ? " · compressed object table" : "") + (entry.info.repaired ? " (repaired xref)" : "") })),
           ));
         }
         resultBox.textContent = "";
@@ -2024,8 +2326,8 @@
         if (!disposed) draw();
       };
       go.addEventListener("click", busy(go, "Merging…", async () => {
-        const out = mergePdfs(list.map((f) => f.bytes));
-        const info = inspectPdf(out);
+        const out = await mergePdfs(list.map((f) => f.bytes));
+        const info = await inspectPdf(out);
         showResult(out, "merged.pdf", `${info.pages} pages from ${list.length} files`);
       }));
       mount.append(ctx.panel("PDFs to merge (in order)",
@@ -2054,10 +2356,11 @@
         const list = parsePageRanges(rangeIn.value, cur.info.pages);
         const base = baseName(cur.name);
         if (asZip) {
-          const files = list.map((n) => ({ name: `${base}-page-${String(n).padStart(3, "0")}.pdf`, bytes: splitPdf(cur.bytes, [n]) }));
+          const parts = await splitPdfPages(cur.bytes, list);
+          const files = list.map((n, i) => ({ name: `${base}-page-${String(n).padStart(3, "0")}.pdf`, bytes: parts[i] }));
           showResult(zipStore(files), `${base}-pages.zip`, `${files.length} single-page PDFs`);
         } else {
-          const out = splitPdf(cur.bytes, list);
+          const out = await splitPdf(cur.bytes, list);
           showResult(out, `${base}-pages-${describePages(list).replace(/[–]/g, "-").replace(/[^0-9,-]+/g, "").replace(/,/g, "_").slice(0, 40)}.pdf`, `${list.length} page${list.length === 1 ? "" : "s"}`);
         }
       }));
@@ -2084,7 +2387,7 @@
       refreshAll = () => { const cur = loader.get(); go.disabled = !cur || !cur.info.ok || upd() === false; };
       go.addEventListener("click", busy(go, "Rotating…", async () => {
         const cur = loader.get();
-        const out = rotatePdf(cur.bytes, angle, rangeIn.value.trim() || undefined);
+        const out = await rotatePdf(cur.bytes, angle, rangeIn.value.trim() || undefined);
         showResult(out, `${baseName(cur.name)}-rotated.pdf`, `${angle}° on ${rangeIn.value.trim() ? describePages(parsePageRanges(rangeIn.value, cur.info.pages)) : "all pages"}`);
       }));
       mount.append(loader.panel, ctx.panel("Rotation",
@@ -2178,7 +2481,7 @@
       }
       go.addEventListener("click", busy(go, isWm ? "Stamping…" : "Numbering…", async () => {
         const cur = loader.get();
-        const out = stampPdf(cur.bytes, getOpts());
+        const out = await stampPdf(cur.bytes, getOpts());
         showResult(out, `${baseName(cur.name)}-${isWm ? "watermarked" : "numbered"}.pdf`, `${cur.info.pages} pages`);
       }));
       mount.append(loader.panel, ctx.panel(isWm ? "Watermark" : "Page numbers", controls, el("div", { class: "sx-btns", style: { marginTop: "10px" } }, go), resultBox));
@@ -2346,7 +2649,7 @@
       };
       go.addEventListener("click", busy(go, "Creating…", async () => {
         const out = textToPdf(ta.value, { title: titleIn.value.trim() || undefined, pageSize: size, fontSize: Number(fsSel.value) });
-        const info = inspectPdf(out);
+        const info = await inspectPdf(out);
         showResult(out, `${titleIn.value.trim() ? baseName(titleIn.value.trim()) : fileBase}.pdf`, `${info.pages} page${info.pages === 1 ? "" : "s"}`);
       }));
       mount.append(ctx.panel("Text",
