@@ -70,11 +70,13 @@
       // ZIP64 extended sizes.
       for (let e = off + 46 + nameLen; e + 4 <= off + 46 + nameLen + extraLen;) {
         const id = dv.getUint16(e, true), sz = dv.getUint16(e + 2, true);
+        // A field size past the extra block (or the buffer) is clamped.
+        const fieldEnd = Math.min(e + 4 + sz, off + 46 + nameLen + extraLen);
         if (id === 0x0001) {
           let q = e + 4;
-          if (uncompSize === 0xffffffff && q + 8 <= e + 4 + sz) { uncompSize = Number(dv.getBigUint64(q, true)); q += 8; }
-          if (compSize === 0xffffffff && q + 8 <= e + 4 + sz) { compSize = Number(dv.getBigUint64(q, true)); q += 8; }
-          if (localOff === 0xffffffff && q + 8 <= e + 4 + sz) { localOff = Number(dv.getBigUint64(q, true)); }
+          if (uncompSize === 0xffffffff && q + 8 <= fieldEnd) { uncompSize = Number(dv.getBigUint64(q, true)); q += 8; }
+          if (compSize === 0xffffffff && q + 8 <= fieldEnd) { compSize = Number(dv.getBigUint64(q, true)); q += 8; }
+          if (localOff === 0xffffffff && q + 8 <= fieldEnd) { localOff = Number(dv.getBigUint64(q, true)); }
         }
         e += 4 + sz;
       }

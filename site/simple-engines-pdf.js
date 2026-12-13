@@ -48,7 +48,7 @@
     maxInflateTotal: 384 * 1024 * 1024,
     maxCmapEntries: 200000,
     maxImagePixels: 80 * 1000 * 1000,
-    maxXrefEntries: 10000000,
+    maxXrefEntries: 2000000,
     maxXrefSections: 1000,
     maxObjStms: 200000,
     maxObjStmObjects: 1000000,
