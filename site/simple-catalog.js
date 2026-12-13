@@ -113,8 +113,8 @@ window.OXI_CATS = [
   add("uuid-gen", "privacy", "UUID generator", "Random UUID v4 and time-ordered UUID v7, in bulk.", "guid id unique v4 v7", "crypto:uuid", null);
   add("secret-key", "privacy", "Secret key generator", "Random API keys and secrets as hex or Base64.", "api token key hex base64", "crypto:key", null);
   add("checksum", "privacy", "Checksum (SHA-256)", "SHA-1, SHA-256, SHA-384 and SHA-512 of text or files, with verify.", "hash sha256 verify integrity", "crypto:hash", "oxi crypto hash file.zip --algorithm sha256", P);
-  add("file-encrypt", "privacy", "Encrypt a file", "Lock any file with a password using AES-256-GCM.", "lock password aes secure", "crypto:encrypt", "oxi crypto encrypt secret.pdf -o secret.pdf.age", P);
-  add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file you encrypted here with its password.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
+  add("file-encrypt", "privacy", "Encrypt a file", "Lock any file with a password (AES-256-GCM, .oxenc). Only this page opens .oxenc; the CLI writes age files that age and rage also read.", "lock password aes secure", "crypto:encrypt", "oxi crypto encrypt secret.pdf -o secret.pdf.age", P);
+  add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file you encrypted on this page. For .age files from the CLI, use oxi crypto decrypt.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
   add("redact-text", "privacy", "Redact personal info", "Hide emails, phone numbers, card numbers and IP addresses in text.", "pii privacy mask hide gdpr", "crypto:redact", "oxi pdf redact in.pdf --text 'jane@example.com' -o redacted.pdf");
   add("strip-exif", "privacy", "Remove photo metadata", "Strip EXIF, GPS location and camera data from photos.", "exif gps location privacy", "image:strip", "oxi image strip photo.jpg -o clean.jpg");
   add("age-encrypt", "privacy", "age encryption", "Encrypt files with the open age standard (scrypt or X25519).", "age x25519 encrypt", "wasm:age", "oxi crypto encrypt in.txt -o out.age");
