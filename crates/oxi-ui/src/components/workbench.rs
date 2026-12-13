@@ -412,8 +412,10 @@ fn studio(
                     button {
                         class: "ob-btn ob-btn--danger",
                         onclick: move |_| {
-                            sfx(Sound::Error);
-                            cancel.read().cancel();
+                            if session.read().running {
+                                sfx(Sound::Error);
+                                cancel.read().cancel();
+                            }
                         },
                         "Cancel"
                     }
