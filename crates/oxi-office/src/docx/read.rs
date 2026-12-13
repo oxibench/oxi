@@ -334,12 +334,16 @@ struct Style {
     name: String,
     ppr: PProps,
     rpr: RProps,
+    /// Table styles: cell fill and character formatting of each conditional
+    /// region (`wholeTable`, `firstRow`, `band1Horz`, ...).
+    regions: Vec<(String, Option<Color>, RProps)>,
 }
 
 #[derive(Default)]
 struct Styles {
     styles: HashMap<String, Style>,
     default_para: Option<String>,
+    default_table: Option<String>,
     doc_ppr: PProps,
     doc_rpr: RProps,
 }
@@ -360,12 +364,36 @@ impl Styles {
                 continue;
             };
             let kind = st.attr("w:type").unwrap_or("paragraph");
-            if kind == "paragraph"
-                && st
-                    .attr("w:default")
-                    .is_some_and(|d| d == "1" || d == "true")
-            {
+            let is_default = st
+                .attr("w:default")
+                .is_some_and(|d| d == "1" || d == "true");
+            if kind == "paragraph" && is_default {
                 s.default_para = Some(id.to_string());
+            }
+            if kind == "table" && is_default {
+                s.default_table = Some(id.to_string());
+            }
+            let mut regions = Vec::new();
+            if kind == "table" {
+                let fill_of = |e: &Element| {
+                    e.child("w:tcPr")
+                        .and_then(|p| p.child("w:shd"))
+                        .filter(|s| s.attr("w:val") != Some("nil"))
+                        .and_then(|s| s.attr("w:fill"))
+                        .and_then(util::parse_hex_color)
+                };
+                regions.push(("wholeTable".to_string(), fill_of(st), RProps::default()));
+                for c in st.children_named("w:tblStylePr").take(16) {
+                    if let Some(t) = c.attr("w:type") {
+                        regions.push((
+                            t.to_string(),
+                            fill_of(c),
+                            c.child("w:rPr")
+                                .map(|r| parse_rpr(r, theme))
+                                .unwrap_or_default(),
+                        ));
+                    }
+                }
             }
             s.styles.insert(
                 id.to_string(),
@@ -384,6 +412,7 @@ impl Styles {
                         .child("w:rPr")
                         .map(|r| parse_rpr(r, theme))
                         .unwrap_or_default(),
+                    regions,
                 },
             );
         }
@@ -427,6 +456,28 @@ impl Styles {
         r
     }
 
+    /// Paragraph properties and conditional regions of table style `id`,
+    /// inherited along `w:basedOn` (a derived style's region wins).
+    fn table(&self, id: &str) -> TableStyle {
+        let mut t = TableStyle::default();
+        for st in self.chain(id) {
+            t.ppr.over(&st.ppr);
+            t.rpr.over(&st.rpr);
+            for (kind, fill, rpr) in &st.regions {
+                match t.regions.iter_mut().find(|(k, _, _)| k == kind) {
+                    Some(slot) => {
+                        if fill.is_some() {
+                            slot.1 = *fill;
+                        }
+                        slot.2.over(rpr);
+                    }
+                    None => t.regions.push((kind.clone(), *fill, rpr.clone())),
+                }
+            }
+        }
+        t
+    }
+
     fn name_of(&self, id: &str) -> String {
         self.styles
             .get(id)
@@ -434,12 +485,184 @@ impl Styles {
     }
 }
 
+/// A resolved table style.
+#[derive(Debug, Clone, Default)]
+struct TableStyle {
+    /// Paragraph properties of cell paragraphs, over the document defaults.
+    ppr: PProps,
+    /// Character properties of cell text.
+    rpr: RProps,
+    regions: Vec<(String, Option<Color>, RProps)>,
+}
+
+impl TableStyle {
+    /// Fill and character properties of the cell at (`row`, `col`), applying
+    /// the regions `look` enables in Word's order of precedence.
+    fn cell(
+        &self,
+        look: &TblLook,
+        row: usize,
+        rows: usize,
+        col: usize,
+        cols: usize,
+    ) -> (Option<Color>, RProps) {
+        let mut kinds: Vec<&str> = vec!["wholeTable"];
+        let first_body = usize::from(look.first_row);
+        let last_body = if look.last_row {
+            rows.saturating_sub(1)
+        } else {
+            rows
+        };
+        if look.h_band && row >= first_body && row < last_body {
+            kinds.push(if (row - first_body).is_multiple_of(2) {
+                "band1Horz"
+            } else {
+                "band2Horz"
+            });
+        }
+        if look.v_band {
+            let first = usize::from(look.first_col);
+            if col >= first {
+                kinds.push(if (col - first).is_multiple_of(2) {
+                    "band1Vert"
+                } else {
+                    "band2Vert"
+                });
+            }
+        }
+        if look.first_col && col == 0 {
+            kinds.push("firstCol");
+        }
+        if look.last_col && cols > 1 && col + 1 == cols {
+            kinds.push("lastCol");
+        }
+        if look.first_row && row == 0 {
+            kinds.push("firstRow");
+        }
+        if look.last_row && rows > 1 && row + 1 == rows {
+            kinds.push("lastRow");
+        }
+        let mut fill = None;
+        let mut rpr = self.rpr.clone();
+        for k in kinds {
+            if let Some((_, f, r)) = self.regions.iter().find(|(name, _, _)| name == k) {
+                if f.is_some() {
+                    fill = *f;
+                }
+                rpr.over(r);
+            }
+        }
+        (fill, rpr)
+    }
+}
+
+/// Which conditional regions of the table style apply (`w:tblLook`).
+#[derive(Debug, Clone, Copy)]
+struct TblLook {
+    first_row: bool,
+    last_row: bool,
+    first_col: bool,
+    last_col: bool,
+    h_band: bool,
+    v_band: bool,
+}
+
+impl TblLook {
+    fn parse(e: Option<&Element>) -> Self {
+        // Word's default look is 04A0: header row, first column, row bands.
+        let mut bits: u32 = 0x04A0;
+        if let Some(v) = e
+            .and_then(|e| e.attr("w:val"))
+            .and_then(|v| u32::from_str_radix(v.trim(), 16).ok())
+        {
+            bits = v;
+        }
+        let mut look = TblLook {
+            first_row: bits & 0x0020 != 0,
+            last_row: bits & 0x0040 != 0,
+            first_col: bits & 0x0080 != 0,
+            last_col: bits & 0x0100 != 0,
+            h_band: bits & 0x0200 == 0,
+            v_band: bits & 0x0400 == 0,
+        };
+        if let Some(e) = e {
+            let flag = |name: &str| e.attr(name).map(|v| matches!(v, "1" | "true" | "on"));
+            if let Some(v) = flag("w:firstRow") {
+                look.first_row = v;
+            }
+            if let Some(v) = flag("w:lastRow") {
+                look.last_row = v;
+            }
+            if let Some(v) = flag("w:firstColumn") {
+                look.first_col = v;
+            }
+            if let Some(v) = flag("w:lastColumn") {
+                look.last_col = v;
+            }
+            if let Some(v) = flag("w:noHBand") {
+                look.h_band = !v;
+            }
+            if let Some(v) = flag("w:noVBand") {
+                look.v_band = !v;
+            }
+        }
+        look
+    }
+}
+
+/// Apply table-style character properties to cell text that does not set them.
+fn apply_cell_rpr(blocks: &mut [Block], r: &RProps) {
+    if r.bold.is_none() && r.italic.is_none() && r.color.is_none() {
+        return;
+    }
+    util::walk_inlines_mut(blocks, &mut |inlines| {
+        apply_inline_rpr(inlines, r);
+    });
+}
+
+fn apply_inline_rpr(inlines: &mut [Inline], r: &RProps) {
+    for i in inlines {
+        match i {
+            Inline::Text { style, .. } => {
+                if r.bold == Some(true) {
+                    style.bold = true;
+                }
+                if r.italic == Some(true) {
+                    style.italic = true;
+                }
+                if style.color.is_none()
+                    && let Some(c) = r.color.flatten()
+                {
+                    style.color = Some(c);
+                }
+            }
+            Inline::Link { inlines, .. } => apply_inline_rpr(inlines, r),
+            _ => {}
+        }
+    }
+}
+
 // ---------------------------------------------------------------- numbering
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Level {
     ordered: bool,
     start: u32,
+    /// `w:numFmt`, such as `decimal`, `lowerRoman` or `bullet`.
+    fmt: String,
+    /// `w:lvlText`, such as `%1.%2.`.
+    text: String,
+}
+
+impl Level {
+    fn fallback() -> Self {
+        Level {
+            ordered: true,
+            start: 1,
+            fmt: "decimal".into(),
+            text: String::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -469,11 +692,20 @@ impl Numbering {
                     .and_then(|f| f.attr("w:val"))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(1);
+                let text = l
+                    .child("w:lvlText")
+                    .and_then(|f| f.attr("w:val"))
+                    .unwrap_or_default()
+                    .chars()
+                    .take(64)
+                    .collect();
                 levels.insert(
                     ilvl,
                     Level {
                         ordered: !matches!(fmt, "bullet" | "none"),
                         start,
+                        fmt: fmt.to_string(),
+                        text,
                     },
                 );
             }
@@ -507,15 +739,94 @@ impl Numbering {
         let mut lvl = self
             .abstracts
             .get(abs)
-            .and_then(|l| l.get(&ilvl).copied())
-            .unwrap_or(Level {
-                ordered: true,
-                start: 1,
-            });
+            .and_then(|l| l.get(&ilvl).cloned())
+            .unwrap_or_else(Level::fallback);
         if let Some(s) = overrides.get(&ilvl) {
             lvl.start = *s;
         }
         Some(lvl)
+    }
+}
+
+/// `n` in a Word number format (`w:numFmt`). Bullets and `none` give "".
+fn format_number(n: u32, fmt: &str) -> String {
+    fn letters(n: u32, upper: bool) -> String {
+        let n = n.max(1) - 1;
+        let base = if upper { b'A' } else { b'a' };
+        let ch = char::from(base + (n % 26) as u8);
+        // Word repeats the letter: 27 is `aa`, 53 is `aaa`.
+        let reps = (n / 26 + 1).min(16) as usize;
+        std::iter::repeat_n(ch, reps).collect()
+    }
+    fn roman(n: u32, upper: bool) -> String {
+        if n == 0 || n >= 4000 {
+            return n.to_string();
+        }
+        const TABLE: [(u32, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut n = n;
+        let mut out = String::new();
+        for (v, s) in TABLE {
+            while n >= v {
+                out.push_str(s);
+                n -= v;
+            }
+        }
+        if upper { out.to_uppercase() } else { out }
+    }
+    match fmt {
+        "bullet" | "none" => String::new(),
+        "lowerLetter" => letters(n, false),
+        "upperLetter" => letters(n, true),
+        "lowerRoman" => roman(n, false),
+        "upperRoman" => roman(n, true),
+        "decimalZero" if n < 10 => format!("0{n}"),
+        _ => n.to_string(),
+    }
+}
+
+impl Numbering {
+    /// The visible label of a numbered paragraph at `ilvl` whose counters for
+    /// levels 0..=ilvl are `counts`, from the level's `w:lvlText`.
+    fn label(&self, num: &str, ilvl: u32, counts: &[u32; 9]) -> String {
+        let Some(lvl) = self.level(num, ilvl) else {
+            return String::new();
+        };
+        if lvl.fmt == "bullet" || lvl.fmt == "none" {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut chars = lvl.text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '%'
+                && let Some(d) = chars.peek().and_then(|d| d.to_digit(10))
+                && (1..=9).contains(&d)
+            {
+                chars.next();
+                let l = d - 1;
+                let fmt = self
+                    .level(num, l)
+                    .map_or_else(|| "decimal".to_string(), |x| x.fmt);
+                let n = counts.get(l as usize).copied().unwrap_or(1);
+                out.push_str(&format_number(n, &fmt));
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 }
 
@@ -584,6 +895,11 @@ struct Walker<'a> {
     pending_section_break: bool,
     first_sect: Option<Element>,
     blocks_seen: u64,
+    /// Counters of numbered headings, per numbering instance and level.
+    heading_counts: HashMap<String, [u32; 9]>,
+    /// Paragraph and character properties of the table styles of the
+    /// enclosing tables, innermost last.
+    table_props: Vec<(PProps, RProps)>,
 }
 
 /// Decode DOCX bytes into a `Doc`.
@@ -640,6 +956,12 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
     if written_by_oxibench(ctx, &mut c)? {
         styles.doc_ppr = PProps::default();
         styles.doc_rpr = RProps::default();
+        // Its heading styles only make headings look like headings in Word.
+        for (id, st) in styles.styles.iter_mut() {
+            if matches!(semantic_para_style(id, &st.name), Semantic::Heading(_)) {
+                st.rpr = RProps::default();
+            }
+        }
     }
     let numbering = match find_part("numbering") {
         Some(p) => match c.read(ctx, &p)? {
@@ -694,6 +1016,8 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
         pending_section_break: false,
         first_sect: None,
         blocks_seen: 0,
+        heading_counts: HashMap::new(),
+        table_props: Vec::new(),
     };
     for r in &rels {
         if r.kind == "image"
@@ -1006,11 +1330,26 @@ impl Walker<'_> {
         let mut eff_p = PProps::default();
         let mut base_r = RProps::default();
         match semantic {
-            Semantic::Heading(_) => {}
-            Semantic::None => {
-                eff_p.over(&self.styles.doc_ppr);
-                eff_p.over(&style_p);
+            Semantic::Heading(_) => {
+                // The heading level is structure; the style's character
+                // formatting (theme font, colour, size) is kept on the runs
+                // so the heading looks as the document styled it.
                 base_r.over(&self.styles.doc_rpr);
+                base_r.over(&style_r);
+                // Numbering may come from the style.
+                eff_p.num_id = style_p.num_id.clone();
+                eff_p.ilvl = style_p.ilvl;
+            }
+            Semantic::None => {
+                // Word's order: document defaults, then the table style of
+                // an enclosing table, then the paragraph style.
+                eff_p.over(&self.styles.doc_ppr);
+                base_r.over(&self.styles.doc_rpr);
+                if let Some((tp, tr)) = self.table_props.last() {
+                    eff_p.over(tp);
+                    base_r.over(tr);
+                }
+                eff_p.over(&style_p);
                 base_r.over(&style_r);
             }
             _ => {
@@ -1063,6 +1402,24 @@ impl Walker<'_> {
             .num_id
             .clone()
             .filter(|n| n != "0" && self.numbering.nums.contains_key(n));
+        // A numbered heading shows its label ("2.1", "Article IV") as text:
+        // `Block::Heading` has no numbering of its own.
+        if heading.is_some()
+            && let Some(n) = &num
+        {
+            let ilvl = eff_p.ilvl.unwrap_or(0).min(8);
+            let label = self.heading_label(n, ilvl);
+            if !label.is_empty() {
+                let target = pb.segments.first_mut().unwrap_or(&mut pb.cur);
+                target.insert(
+                    0,
+                    Inline::Text {
+                        text: format!("{label} "),
+                        style: text_style(&base_r, false),
+                    },
+                );
+            }
+        }
         let has_breaks = !pb.segments.is_empty();
         let mut segments = std::mem::take(&mut pb.segments);
         segments.push(std::mem::take(&mut pb.cur));
@@ -1116,6 +1473,32 @@ impl Walker<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Advance the counters of numbering instance `num` at `ilvl` and return
+    /// the label of that paragraph.
+    fn heading_label(&mut self, num: &str, ilvl: u32) -> String {
+        let starts: Vec<u32> = (0..9)
+            .map(|l| self.numbering.level(num, l).map_or(1, |x| x.start))
+            .collect();
+        let counts = self
+            .heading_counts
+            .entry(num.to_string())
+            .or_insert([0u32; 9]);
+        let i = ilvl as usize;
+        for (l, c) in counts.iter_mut().enumerate() {
+            let start = starts.get(l).copied().unwrap_or(1);
+            if l == i {
+                *c = if *c == 0 { start } else { c.saturating_add(1) };
+            } else if l < i && *c == 0 {
+                // A level never reached shows its start value.
+                *c = start;
+            } else if l > i {
+                *c = 0;
+            }
+        }
+        let snapshot = *counts;
+        self.numbering.label(num, ilvl, &snapshot)
     }
 
     fn emit(&mut self, pb: &mut ParaBuilder, inline: Inline) {
@@ -1519,6 +1902,24 @@ impl Walker<'_> {
     }
 
     fn table(&mut self, t: &Element) -> Result<DocTable> {
+        let tbl_pr = t.child("w:tblPr");
+        let style = tbl_pr
+            .and_then(|p| p.child("w:tblStyle"))
+            .and_then(|s| s.attr("w:val"))
+            .map(str::to_string)
+            .or_else(|| self.styles.default_table.clone())
+            .map(|id| self.styles.table(&id))
+            .unwrap_or_default();
+        let look = TblLook::parse(tbl_pr.and_then(|p| p.child("w:tblLook")));
+        // Nesting is bounded by the XML depth limit.
+        self.table_props
+            .push((style.ppr.clone(), style.rpr.clone()));
+        let out = self.table_inner(t, &style, &look);
+        self.table_props.pop();
+        out
+    }
+
+    fn table_inner(&mut self, t: &Element, style: &TableStyle, look: &TblLook) -> Result<DocTable> {
         let widths: Vec<f32> = t
             .child("w:tblGrid")
             .map(|g| {
@@ -1543,6 +1944,7 @@ impl Walker<'_> {
         let mut counting_headers = true;
         let mut tr_list: Vec<&Element> = Vec::new();
         collect_named(t, "w:tr", &mut tr_list);
+        let row_count = tr_list.len();
         for tr in tr_list {
             self.ctx.check_cancelled()?;
             let is_header = tr
@@ -1588,6 +1990,10 @@ impl Walker<'_> {
                     self.block_children(tc, &mut items)?;
                 }
                 let mut blocks = self.fold(items);
+                let cols = widths.len().max(col.saturating_add(span as usize));
+                let (region_fill, region_rpr) = style.cell(look, rows.len(), row_count, col, cols);
+                apply_cell_rpr(&mut blocks, &region_rpr);
+                let fill = fill.or(region_fill);
                 // Word requires a paragraph at the end of every cell; drop the filler.
                 if matches!(blocks.last(), Some(Block::Para { style, inlines }) if inlines.is_empty() && *style == ParaStyle::default())
                     && (blocks.len() == 1
@@ -1721,10 +2127,10 @@ impl Walker<'_> {
                             }
                             Some(top) if top.level == level => break,
                             _ => {
-                                let lvl = self.numbering.level(&num, level).unwrap_or(Level {
-                                    ordered: true,
-                                    start: 1,
-                                });
+                                let lvl = self
+                                    .numbering
+                                    .level(&num, level)
+                                    .unwrap_or_else(Level::fallback);
                                 let start = counters
                                     .get(&(num.clone(), level))
                                     .map_or(lvl.start, |c| c.saturating_add(1));
@@ -1871,5 +2277,42 @@ fn text_style(r: &RProps, code: bool) -> TextStyle {
         size: r.size,
         color: r.color.flatten(),
         highlight: r.highlight.flatten(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_number_formats() {
+        assert_eq!(format_number(4, "lowerRoman"), "iv");
+        assert_eq!(format_number(1994, "upperRoman"), "MCMXCIV");
+        assert_eq!(format_number(0, "lowerRoman"), "0");
+        assert_eq!(format_number(5000, "upperRoman"), "5000");
+        assert_eq!(format_number(1, "lowerLetter"), "a");
+        assert_eq!(format_number(26, "upperLetter"), "Z");
+        assert_eq!(format_number(27, "lowerLetter"), "aa");
+        assert_eq!(format_number(u32::MAX, "lowerLetter").len(), 16);
+        assert_eq!(format_number(0, "lowerLetter"), "a");
+        assert_eq!(format_number(7, "decimalZero"), "07");
+        assert_eq!(format_number(12, "decimal"), "12");
+        assert_eq!(format_number(3, "bullet"), "");
+        assert_eq!(format_number(3, "chineseCounting"), "3");
+    }
+
+    #[test]
+    fn labels_follow_lvl_text() {
+        let xml = br#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="Article %1"/></w:lvl>
+<w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%2) %1%"/></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+        let ctx = Ctx::new(std::sync::Arc::new(oxi_core::Registry::new()));
+        let root = xml::parse(&ctx, &Bytes::from_static(xml), "numbering.xml").unwrap();
+        let n = Numbering::parse(&root);
+        assert_eq!(n.label("1", 0, &[3, 0, 0, 0, 0, 0, 0, 0, 0]), "Article III");
+        assert_eq!(n.label("1", 1, &[3, 2, 0, 0, 0, 0, 0, 0, 0]), "(b) III%");
+        assert_eq!(n.label("9", 0, &[1; 9]), "");
     }
 }

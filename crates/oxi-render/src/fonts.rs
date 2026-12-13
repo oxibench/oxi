@@ -436,18 +436,103 @@ pub fn substitute(requested: &str) -> Option<&'static str> {
         .map(|(_, family)| *family)
 }
 
+/// Words in a family name that mark a monospaced face.
+const MONO_HINTS: &[&str] = &[
+    "mono",
+    "courier",
+    "code",
+    "consol",
+    "typewriter",
+    "menlo",
+    "monaco",
+    "lucida console",
+    "lucida sans typewriter",
+    "fixedsys",
+    "terminal",
+    "ocr a",
+    "letter gothic",
+];
+
+/// Words in a family name that mark a serif face (common document fonts with
+/// no metric-compatible substitute).
+const SERIF_HINTS: &[&str] = &[
+    "roman",
+    "georgia",
+    "garamond",
+    "palatino",
+    "book antiqua",
+    "bookman",
+    "century",
+    "constantia",
+    "baskerville",
+    "didot",
+    "bodoni",
+    "minion",
+    "cochin",
+    "hoefler",
+    "charter",
+    "sitka",
+    "perpetua",
+    "goudy",
+    "caslon",
+    "plantagenet",
+    "sabon",
+    "utopia",
+    "cambria",
+    "mincho",
+    "songti",
+    "simsun",
+    "batang",
+    "big caslon",
+    "iowan",
+    "new york",
+    "lora",
+    "merriweather",
+    "playfair",
+    "noto serif",
+    "source serif",
+    "pt serif",
+    "libre baskerville",
+    "crimson",
+    "spectral",
+    "antiqua",
+    "clarendon",
+    "rockwell",
+    "elephant",
+    "bell mt",
+    "californian",
+    "calisto",
+    "footlight",
+    "high tower",
+    "modern no",
+];
+
 /// Best bundled family for a name with no metric-compatible substitute, guessed
-/// from words in the name (`Fira Mono` gives `Liberation Mono`).
+/// from words in the name (`Fira Mono` gives `Liberation Mono`, `Georgia`
+/// gives `Liberation Serif`).
 fn fallback_family(requested: &str) -> &'static str {
     let key = normalize(requested);
     let has = |w: &str| key.contains(w);
-    if has("mono") || has("courier") || has("code") || has("consol") || has("typewriter") {
+    if MONO_HINTS.iter().any(|w| has(w)) {
         "Liberation Mono"
-    } else if has("serif") && !has("sans") || has("roman") || has("georgia") || has("garamond") {
+    } else if !has("sans") && !has("gothic") && (has("serif") || SERIF_HINTS.iter().any(|w| has(w)))
+    {
         "Liberation Serif"
     } else {
         DEFAULT_FAMILY
     }
+}
+
+/// The bundled family closest to `requested`: the family itself when it is
+/// bundled, else its metric-compatible substitute, else a family of the same
+/// kind (serif, sans or monospace) guessed from its name. Layout engines that
+/// can only use bundled faces call this to keep a serif document serif.
+pub fn closest_family(requested: &str) -> &'static str {
+    let key = normalize(requested);
+    if let Some(f) = PACKED.iter().find(|f| normalize(f.family) == key) {
+        return f.family;
+    }
+    substitute(requested).unwrap_or_else(|| fallback_family(requested))
 }
 
 // ---------------------------------------------------------------- database
