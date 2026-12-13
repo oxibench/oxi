@@ -22,6 +22,7 @@ mod manifest;
 mod onnx_fixture;
 mod store;
 mod tools;
+mod whisper;
 
 pub mod preprocess;
 

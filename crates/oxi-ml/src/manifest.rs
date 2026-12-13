@@ -115,16 +115,57 @@ const MODELS: &[Model] = &[
     },
     Model {
         name: "whisper-tiny",
-        version: "tiny",
-        summary: "OpenAI Whisper tiny, multilingual speech recognition",
-        licence: "MIT",
-        runnable: false,
-        files: &[ModelFile {
-            name: "whisper/tiny.pt",
-            bytes: 75_572_083,
-            sha256: "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9",
-            url: "https://openaipublic.azureedge.net/main/whisper/models/65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9/tiny.pt",
-        }],
+        version: "onnx-community@ff41770",
+        summary: "OpenAI Whisper tiny (39M parameters), multilingual speech recognition: Optimum ONNX encoder, merged decoder and tokenizer",
+        licence: "Apache-2.0",
+        runnable: true,
+        files: &[
+            ModelFile {
+                name: "whisper/tiny/encoder_model.onnx",
+                bytes: 32_904_992,
+                sha256: "6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd",
+                url: "https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7/onnx/encoder_model.onnx",
+            },
+            ModelFile {
+                name: "whisper/tiny/decoder_model_merged.onnx",
+                bytes: 118_553_827,
+                sha256: "8d20f4157407006e871d63ca0a3c54dddd7db33dfc4ee076960f1f8b2763ce3e",
+                url: "https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7/onnx/decoder_model_merged.onnx",
+            },
+            ModelFile {
+                name: "whisper/tiny/tokenizer.json",
+                bytes: 2_480_466,
+                sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+                url: "https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7/tokenizer.json",
+            },
+        ],
+    },
+    Model {
+        name: "whisper-base",
+        version: "onnx-community@27a07b4",
+        summary: "OpenAI Whisper base (74M parameters), multilingual speech recognition: Optimum ONNX encoder, merged decoder and tokenizer",
+        licence: "Apache-2.0",
+        runnable: true,
+        files: &[
+            ModelFile {
+                name: "whisper/base/encoder_model.onnx",
+                bytes: 82_468_078,
+                sha256: "a9f3b752833b49e880dec91ee5b6d936112be7c3ea07c221024ba493439f46fe",
+                url: "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/onnx/encoder_model.onnx",
+            },
+            ModelFile {
+                name: "whisper/base/decoder_model_merged.onnx",
+                bytes: 208_521_528,
+                sha256: "514903744bb1b45803ec571af99b31110491c6f77b0a154825866995fb124b73",
+                url: "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/onnx/decoder_model_merged.onnx",
+            },
+            ModelFile {
+                name: "whisper/base/tokenizer.json",
+                bytes: 2_480_466,
+                sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+                url: "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/tokenizer.json",
+            },
+        ],
     },
     Model {
         name: "u2netp",
@@ -234,6 +275,9 @@ mod tests {
             .filter(|m| m.runnable)
             .map(|m| m.name)
             .collect();
-        assert_eq!(runnable, ["ocrs-en", "u2netp"]);
+        assert_eq!(
+            runnable,
+            ["ocrs-en", "whisper-tiny", "whisper-base", "u2netp"]
+        );
     }
 }

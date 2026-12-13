@@ -22,7 +22,8 @@ crypto = ["dep:oxi-crypto"]
 text = ["dep:oxi-text"]
 audio = ["dep:oxi-audio"]
 video = ["dep:oxi-video"]
-ml = ["dep:oxi-ml"]
+# Transcription needs audio decoding, so ml brings the audio family with it.
+ml = ["dep:oxi-ml", "audio"]
 # Native macOS Apple Vision (OCR, Lift Subject, barcodes) & ImageIO HEIC codecs.
 apple = ["dep:oxi-apple"]
 # Opt-in codecs kept out of the default build:

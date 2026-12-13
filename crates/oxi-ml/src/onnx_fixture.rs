@@ -39,6 +39,11 @@ pub(crate) enum Dim {
 }
 
 fn value_info(name: &str, dims: &[Dim]) -> Vec<u8> {
+    typed_value_info(name, 1, dims)
+}
+
+/// `elem` is the ONNX element type: 1 FLOAT, 7 INT64.
+fn typed_value_info(name: &str, elem: i64, dims: &[Dim]) -> Vec<u8> {
     let mut shape = Vec::new();
     for d in dims {
         let mut dim = Vec::new();
@@ -49,7 +54,7 @@ fn value_info(name: &str, dims: &[Dim]) -> Vec<u8> {
         bytes(&mut shape, 1, &dim);
     }
     let mut tensor = Vec::new();
-    int(&mut tensor, 1, 1); // FLOAT
+    int(&mut tensor, 1, elem);
     bytes(&mut tensor, 2, &shape);
     let mut ty = Vec::new();
     bytes(&mut ty, 1, &tensor);
@@ -160,6 +165,38 @@ pub(crate) fn model(
 
     let mut m = Vec::new();
     int(&mut m, 1, 8); // ir_version
+    string(&mut m, 2, "oxi-ml-test");
+    bytes(&mut m, 7, &graph);
+    bytes(&mut m, 8, &opset);
+    m
+}
+
+/// Encode an opset-13 model with several typed inputs and float outputs.
+pub(crate) fn model_io(
+    inputs: &[(&str, i64, &[Dim])],
+    outputs: &[(&str, &[Dim])],
+    nodes: &[Node],
+    inits: &[Init],
+) -> Vec<u8> {
+    let mut graph = Vec::new();
+    for n in nodes {
+        bytes(&mut graph, 1, &node(n));
+    }
+    string(&mut graph, 2, "test");
+    for i in inits {
+        bytes(&mut graph, 5, &initializer(i));
+    }
+    for (name, elem, dims) in inputs {
+        bytes(&mut graph, 11, &typed_value_info(name, *elem, dims));
+    }
+    for (name, dims) in outputs {
+        bytes(&mut graph, 12, &value_info(name, dims));
+    }
+    let mut opset = Vec::new();
+    string(&mut opset, 1, "");
+    int(&mut opset, 2, 13);
+    let mut m = Vec::new();
+    int(&mut m, 1, 8);
     string(&mut m, 2, "oxi-ml-test");
     bytes(&mut m, 7, &graph);
     bytes(&mut m, 8, &opset);

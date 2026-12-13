@@ -1108,18 +1108,18 @@ mod tests {
 
     #[test]
     fn all_skips_models_no_tool_runs_unless_named() {
-        let mut later = spec("whisper-tiny", "MIT", vec![abc_file("w.bin")]);
+        let mut later = spec("realesrgan-x2plus", "BSD-3-Clause", vec![abc_file("w.bin")]);
         later.runnable = false;
         let all = vec![spec("u2netp", "Apache-2.0", vec![abc_file("a.bin")]), later];
         let names = |v: Vec<&ModelSpec>| v.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(select(&all, &[], true).unwrap()), ["u2netp"]);
         assert_eq!(
-            names(select(&all, &["whisper-tiny".into()], true).unwrap()),
-            ["u2netp", "whisper-tiny"]
+            names(select(&all, &["realesrgan-x2plus".into()], true).unwrap()),
+            ["u2netp", "realesrgan-x2plus"]
         );
         assert_eq!(
-            names(select(&all, &["whisper-tiny".into()], false).unwrap()),
-            ["whisper-tiny"]
+            names(select(&all, &["realesrgan-x2plus".into()], false).unwrap()),
+            ["realesrgan-x2plus"]
         );
     }
 
@@ -1132,11 +1132,22 @@ mod tests {
             .filter(|m| !m.runnable)
             .map(|m| m.name.as_str())
             .collect();
-        for name in ["whisper-tiny", "realesrgan-x2plus", "realesrgan-x4plus"] {
+        for name in ["realesrgan-x2plus", "realesrgan-x4plus"] {
             assert!(skipped.contains(&name), "{name}: {skipped:?}");
         }
         let picked = select(&all, &[], true).unwrap();
         assert!(picked.iter().any(|m| m.name == "ocrs-en"));
+        assert!(picked.iter().any(|m| m.name == "whisper-tiny"));
+        let tiny = all.iter().find(|m| m.name == "whisper-tiny").unwrap();
+        let names: Vec<&str> = tiny.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "whisper/tiny/encoder_model.onnx",
+                "whisper/tiny/decoder_model_merged.onnx",
+                "whisper/tiny/tokenizer.json"
+            ]
+        );
         assert!(picked.iter().any(|m| m.name == "u2netp"));
         assert!(picked.iter().all(|m| m.runnable));
     }

@@ -1,12 +1,13 @@
-//! The `ml.*` tools. `ml.remove-background` and `ml.ocr` run ONNX / `.rten`
-//! models through `rten`; `ml.upscale` and `ml.transcribe` verify their
-//! PyTorch checkpoints and return `E-ML-NOT-IMPLEMENTED`.
+//! The `ml.*` tools. `ml.remove-background`, `ml.ocr` and `ml.transcribe`
+//! run ONNX / `.rten` models through `rten`; `ml.upscale` verifies its
+//! PyTorch checkpoint and returns `E-ML-NOT-IMPLEMENTED`.
 
 use crate::error::not_implemented;
 use crate::manifest::{manifest, model};
 use crate::store::{self, FileSpec};
+use crate::whisper::{Lang, Whisper};
 use crate::{infer, preprocess};
-use oxi_core::ir::{Audio, PixelFormat, Raster};
+use oxi_core::ir::{Audio, Data, PixelFormat, Raster};
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, Options, OxiError, Registry, Result, Role, Signature, Stability, Tool,
     ToolOptions, Value,
@@ -68,10 +69,16 @@ struct UpscaleOpts {
 struct TranscribeOpts {
     /// Directory of model files listed in MODELS.md.
     model_dir: Option<PathBuf>,
-    /// Language hint, or `auto`.
+    /// Whisper size: `tiny` (whisper-tiny) or `base` (whisper-base).
+    #[opt(default = "tiny", choices = ["tiny", "base"])]
+    model: String,
+    /// Spoken language code such as `en` or `de`, or `auto` to detect it from the first 30 s.
     #[opt(default = "auto")]
-    language: String,
-    /// Also write captions once a transcript exists: `none`, `srt` or `vtt`.
+    lang: String,
+    /// Longest audio accepted, in seconds. Longer input is `E-LIMIT-DURATION`.
+    #[opt(default = 10800, range = 1..=86400)]
+    max_seconds: u32,
+    /// Also return captions in the result's `subtitle` field: `none`, `srt` or `vtt`.
     #[opt(default = "none", choices = ["none", "srt", "vtt"])]
     subtitle: String,
 }
@@ -348,7 +355,7 @@ impl Tool for TranscribeTool {
         "ml.transcribe"
     }
     fn summary(&self) -> &'static str {
-        "Transcribe speech with Whisper tiny. This build verifies the checkpoint, then returns E-ML-NOT-IMPLEMENTED"
+        "Transcribe speech locally with Whisper (tiny or base): text, timed segments and the language"
     }
     fn signature(&self) -> Signature {
         Signature::new(
@@ -373,7 +380,7 @@ impl Tool for TranscribeTool {
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         ctx.check_cancelled()?;
         let opts = TranscribeOpts::from_options(opts)?;
-        require_language(&opts.language)?;
+        require_language(&opts.lang)?;
         if !matches!(opts.subtitle.as_str(), "none" | "srt" | "vtt") {
             return Err(OxiError::usage(
                 "E-ML-CAPTION",
@@ -383,16 +390,82 @@ impl Tool for TranscribeTool {
                 ),
             ));
         }
+        let name = match opts.model.as_str() {
+            "tiny" => "whisper-tiny",
+            "base" => "whisper-base",
+            other => {
+                return Err(OxiError::usage(
+                    "E-ML-MODEL",
+                    format!("Whisper model `{other}` is not tiny or base"),
+                ));
+            }
+        };
         let audio = audio_from(inputs)?;
+        check_duration(&audio, opts.max_seconds)?;
         validate_audio(ctx, &audio)?;
-        load_model(
-            ctx,
-            "ml.transcribe",
-            opts.model_dir.as_deref(),
-            "whisper-tiny",
-        )?;
-        Err(not_implemented("ml.transcribe"))
+        let entry =
+            model(name).ok_or_else(|| OxiError::internal(format!("manifest has no `{name}`")))?;
+        let files = read_all_files(ctx, "ml.transcribe", opts.model_dir.as_deref(), entry)?;
+        let [encoder, decoder, tokenizer] = <[Vec<u8>; 3]>::try_from(files)
+            .map_err(|_| OxiError::internal(format!("model `{name}` does not have 3 files")))?;
+        let whisper = Whisper::load(encoder, decoder, &tokenizer)?;
+        let lang = match opts.lang.to_ascii_lowercase().as_str() {
+            "auto" => Lang::Auto,
+            code => Lang::Code(code.to_string()),
+        };
+        let transcript = whisper.transcribe(ctx, &audio, &lang)?;
+        let mut data = preprocess::transcript_data(&transcript.segments, &transcript.language);
+        if opts.subtitle != "none" {
+            let text = match opts.subtitle.as_str() {
+                "srt" => preprocess::to_srt(&transcript.segments)?,
+                _ => preprocess::to_vtt(&transcript.segments)?,
+            };
+            if let Data::Object(fields) = &mut data {
+                fields.push(("subtitle".into(), Data::String(text)));
+            }
+        }
+        Ok(vec![Value::from(data)])
     }
+}
+
+/// `E-LIMIT-DURATION` when the audio is longer than `max_seconds`.
+fn check_duration(audio: &Audio, max_seconds: u32) -> Result<()> {
+    if audio.sample_rate == 0 || audio.channels == 0 {
+        return Ok(()); // validate_audio reports these
+    }
+    let frames = audio.frames() as u64;
+    let limit = u64::from(max_seconds).saturating_mul(u64::from(audio.sample_rate));
+    if frames > limit {
+        let secs = frames / u64::from(audio.sample_rate);
+        return Err(OxiError::limit(
+            "duration",
+            format!("the audio is {secs} s long; the limit is {max_seconds} s"),
+        )
+        .with_hint("raise max_seconds (up to 86400), or cut the audio first"));
+    }
+    Ok(())
+}
+
+/// Read and hash-check every file of a manifest model, in manifest order.
+fn read_all_files(
+    ctx: &Ctx,
+    tool: &str,
+    dir: Option<&Path>,
+    entry: &'static crate::manifest::Model,
+) -> Result<Vec<Vec<u8>>> {
+    let Some(dir) = dir else {
+        let file = entry
+            .files
+            .first()
+            .ok_or_else(|| OxiError::internal(format!("model `{}` has no files", entry.name)))?;
+        return Err(crate::error::missing_dir(
+            tool, entry.name, file.name, file.bytes, file.url,
+        ));
+    };
+    entry
+        .spec()
+        .map(|spec| store::read_verified(ctx, dir, &spec))
+        .collect()
 }
 
 fn load_model(ctx: &Ctx, tool: &str, dir: Option<&Path>, name: &str) -> Result<()> {
@@ -740,8 +813,8 @@ mod tests {
             .unwrap();
         assert_eq!(whisper["present"].as_bool(), Some(false));
         assert_eq!(whisper["valid"].as_bool(), Some(false));
-        assert_eq!(whisper["licence"].as_str(), Some("MIT"));
-        assert_eq!(whisper["size"].as_i64(), Some(75_572_083));
+        assert_eq!(whisper["licence"].as_str(), Some("Apache-2.0"));
+        assert_eq!(whisper["size"].as_i64(), Some(153_939_285));
         assert_eq!(whisper["files"][0]["reason"].as_str(), Some("missing"));
     }
 
@@ -906,18 +979,139 @@ mod tests {
             err.hint
                 .as_deref()
                 .unwrap_or("")
-                .contains("whisper/tiny.pt")
+                .contains("whisper/tiny/encoder_model.onnx")
         );
         assert_eq!(
             run(
                 "ml.transcribe",
                 vec![tone(vec![0.0])],
-                json!({"language": "!!!"})
+                json!({"lang": "!!!"})
             )
             .unwrap_err()
             .code,
             "E-ML-LANG"
         );
+        // An empty model_dir names the base files for model=base.
+        let tmp = Tmp::new();
+        let err = run(
+            "ml.transcribe",
+            vec![tone(vec![0.0; 16])],
+            json!({"model": "base", "model_dir": tmp.dir()}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        assert!(
+            err.message.contains("whisper/base/encoder_model.onnx"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn transcribe_refuses_ten_hours_before_reading_samples_or_models() {
+        // 10 h at 1 Hz: 36000 samples, checked against max_seconds first.
+        let long = Audio {
+            sample_rate: 1,
+            channels: 1,
+            samples: vec![0.0; 36_000],
+            tags: Vec::new(),
+            source_bits: None,
+        };
+        let err = run("ml.transcribe", vec![Value::from(long.clone())], json!({})).unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-DURATION", "{err}");
+        let err = run(
+            "ml.transcribe",
+            vec![Value::from(long)],
+            json!({"max_seconds": 86_400}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING", "{err}");
+        // max_seconds is range-checked by the schema.
+        let c = ctx();
+        let tool = c.registry.get("ml.transcribe").unwrap();
+        assert!(
+            tool.options()
+                .resolve(json!({"max_seconds": 0}).as_object().unwrap())
+                .is_err()
+        );
+    }
+
+    /// Word error rate of `got` against `want`, ignoring case and punctuation.
+    fn wer(want: &str, got: &str) -> f64 {
+        let words = |s: &str| -> Vec<String> {
+            s.split_whitespace()
+                .map(|w| {
+                    w.chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .collect::<String>()
+                        .to_lowercase()
+                })
+                .filter(|w| !w.is_empty())
+                .collect()
+        };
+        let (a, b) = (words(want), words(got));
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, wa) in a.iter().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, wb) in b.iter().enumerate() {
+                let cur = row[j + 1];
+                row[j + 1] = if wa == wb {
+                    prev
+                } else {
+                    1 + prev.min(row[j]).min(cur)
+                };
+                prev = cur;
+            }
+        }
+        row[b.len()] as f64 / a.len().max(1) as f64
+    }
+
+    #[test]
+    fn wer_counts_edits() {
+        assert_eq!(wer("the quick brown fox", "The quick, brown fox."), 0.0);
+        assert_eq!(wer("a b c d", "a x c"), 0.5);
+    }
+
+    /// Real speech from macOS `say`, transcribed by the installed
+    /// whisper-tiny. Skips when the weights or `say` are absent.
+    #[test]
+    fn real_whisper_tiny_transcribes_generated_speech() {
+        let dir = std::env::var_os("OXI_MODEL_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| {
+                    std::path::PathBuf::from(h).join("Library/Application Support/oxibench/models")
+                })
+            });
+        let Some(dir) = dir.filter(|d| d.join("whisper/tiny/encoder_model.onnx").is_file()) else {
+            return;
+        };
+        let tmp = Tmp::new();
+        let wav = tmp.path.join("speech.wav");
+        let sentence = "The quick brown fox jumps over the lazy dog.";
+        let made = std::process::Command::new("say")
+            .args(["--file-format=WAVE", "--data-format=LEI16@16000", "-o"])
+            .arg(&wav)
+            .arg(sentence)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return;
+        }
+        let audio = crate::whisper::tests::read_wav(&std::fs::read(&wav).unwrap());
+        let out = run(
+            "ml.transcribe",
+            vec![Value::from(audio)],
+            json!({"model_dir": dir, "subtitle": "vtt"}),
+        )
+        .unwrap();
+        let data = Json::from(out.into_iter().next().unwrap().into_data().unwrap());
+        let text = data["text"].as_str().unwrap();
+        assert_eq!(data["language"], "en", "{data}");
+        assert!(wer(sentence, text) <= 0.2, "{text}");
+        assert!(data["subtitle"].as_str().unwrap().starts_with("WEBVTT"));
+        let seg = &data["segments"][0];
+        assert!(seg["start"].as_f64().unwrap() < 1.0 && seg["end"].as_f64().unwrap() > 1.0);
     }
 
     #[test]
@@ -962,18 +1156,25 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-FORMAT", "{err}");
-        let cases = [
-            ("ml.upscale", image, json!({"model_dir": &dir, "scale": 2})),
-            (
-                "ml.transcribe",
-                tone(vec![0.0; 160]),
-                json!({"model_dir": &dir, "subtitle": "srt"}),
-            ),
-        ];
-        for (id, input, raw) in cases {
-            let err = run_on(&c, id, vec![input], raw).unwrap_err();
-            assert_eq!(err.code, "E-ML-NOT-IMPLEMENTED", "{id}: {err}");
-        }
+        let err = run_on(
+            &c,
+            "ml.upscale",
+            vec![image],
+            json!({"model_dir": &dir, "scale": 2}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-NOT-IMPLEMENTED", "{err}");
+        // A second of near-silence: Whisper runs and returns valid JSON.
+        let out = run_on(
+            &c,
+            "ml.transcribe",
+            vec![tone(vec![0.0; 16_000])],
+            json!({"model_dir": &dir, "subtitle": "srt", "lang": "en"}),
+        )
+        .unwrap();
+        let data = Json::from(out.into_iter().next().unwrap().into_data().unwrap());
+        assert_eq!(data["language"], "en");
+        assert!(data["subtitle"].is_string());
     }
 
     // ------------------------------------------------ real rten inference

@@ -20,12 +20,12 @@ const MAX_MODEL_SIDE: usize = 4_096;
 const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
 
-fn infer_err(message: impl Into<String>) -> OxiError {
+pub(crate) fn infer_err(message: impl Into<String>) -> OxiError {
     OxiError::corrupt("E-ML-INFER", message)
 }
 
 /// Run third-party code and turn an unwinding panic into `E-ML-INFER`.
-fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T> {
+pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| {
         infer_err(format!("the model runtime failed while {what}"))
             .with_hint("the model file is damaged or has an architecture this tool does not run")
