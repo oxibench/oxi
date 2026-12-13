@@ -176,13 +176,25 @@ impl OptionSpec {
                 Json::String(s)
             }
             OptType::List(inner) => {
-                let items: Vec<Json> = match value {
-                    Json::Array(a) => a.clone(),
-                    Json::String(s) if s.is_empty() => Vec::new(),
-                    Json::String(s) => s
-                        .split(';')
+                // `a;b` splits whether it arrives as one string or as one item
+                // of a repeated flag (`--sizes 16;32 --sizes 48`).
+                let split = |s: &str| -> Vec<Json> {
+                    if s.is_empty() {
+                        return Vec::new();
+                    }
+                    s.split(';')
                         .map(|p| Json::String(p.trim().to_string()))
+                        .collect()
+                };
+                let items: Vec<Json> = match value {
+                    Json::Array(a) => a
+                        .iter()
+                        .flat_map(|item| match item {
+                            Json::String(s) if s.contains(';') => split(s),
+                            other => vec![other.clone()],
+                        })
                         .collect(),
+                    Json::String(s) => split(s),
                     other => vec![other.clone()],
                 };
                 Json::Array(
@@ -507,6 +519,29 @@ mod tests {
         assert_eq!(
             schema.find("keep-metadata").unwrap().flag(),
             "keep-metadata"
+        );
+    }
+
+    #[test]
+    fn list_items_split_on_semicolons_from_repeated_flags_too() {
+        let schema = Demo::schema();
+        let pages = |v: Json| {
+            let o = schema
+                .resolve(&raw(serde_json::json!({ "pages": v })))
+                .unwrap();
+            Demo::from_options(&o).unwrap().pages
+        };
+        // `--pages 1;2 --pages 3` arrives as an array of strings.
+        assert_eq!(pages(serde_json::json!(["1;2", "3"])), vec![1, 2, 3]);
+        assert_eq!(pages(serde_json::json!(["4"])), vec![4]);
+        assert_eq!(pages(serde_json::json!([5, 6])), vec![5, 6]);
+        assert_eq!(pages(serde_json::json!("7; 8")), vec![7, 8]);
+        assert_eq!(
+            schema
+                .resolve(&raw(serde_json::json!({"pages": ["1;x"]})))
+                .unwrap_err()
+                .code,
+            "E-OPT-TYPE"
         );
     }
 
