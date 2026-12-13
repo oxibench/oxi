@@ -7,7 +7,7 @@ use serde_json::json;
 use sha1::Digest as _;
 
 /// Bytes hashed between cancellation checks and progress events.
-pub(crate) const CHUNK: usize = 1 << 20;
+pub(crate) const CHUNK: usize = 1 << 16;
 
 /// A supported digest algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +131,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// Hash `data` with every algorithm in `algs` in one pass, checking for
 /// cancellation and reporting progress once per chunk.
 pub(crate) fn digest_all(ctx: &Ctx, data: &[u8], algs: &[Algorithm]) -> Result<Vec<String>> {
+    ctx.check_cancelled()?;
     let mut hashers: Vec<Hasher> = algs.iter().map(|a| Hasher::new(*a)).collect();
     let total = data.len() as u64;
     let mut done = 0u64;
@@ -358,5 +359,19 @@ mod tests {
         assert_eq!(Algorithm::parse("SHA2-384"), Some(Algorithm::Sha384));
         assert_eq!(Algorithm::parse("BLAKE3"), Some(Algorithm::Blake3));
         assert_eq!(Algorithm::parse("crc"), None);
+    }
+
+    #[test]
+    fn pre_cancelled_hash_returns_cancelled() {
+        let c = ctx();
+        c.cancel.cancel();
+        let opts = Hash.options().resolve(&serde_json::Map::new()).unwrap();
+        let start = std::time::Instant::now();
+        let e = Hash
+            .run(&c, vec![Blob::unknown(vec![0u8; 300_000]).into()], &opts)
+            .unwrap_err();
+        assert_eq!(e.kind, oxi_core::ErrorKind::Cancelled);
+        assert_eq!(e.code, "E-CANCELLED");
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
     }
 }

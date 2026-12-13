@@ -63,7 +63,9 @@ fn seal(ctx: &Ctx, encryptor: age::Encryptor, data: &[u8], armor: bool) -> Resul
         .saturating_add(512);
     let sink = age::armor::ArmoredWriter::wrap_output(Vec::with_capacity(capacity), format)
         .map_err(io_internal)?;
+    ctx.check_cancelled()?;
     let mut writer = encryptor.wrap_output(sink).map_err(io_internal)?;
+    ctx.check_cancelled()?;
     let total = data.len() as u64;
     let mut done = 0u64;
     for chunk in data.chunks(CHUNK) {
@@ -93,6 +95,7 @@ impl Tool for Encrypt {
         EncryptOpts::schema()
     }
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
         let o = EncryptOpts::from_options(opts)?;
         if ctx.deterministic {
             ctx.warn(
@@ -118,6 +121,8 @@ impl Tool for Encrypt {
 
         let mut out = Vec::with_capacity(inputs.len());
         for input in inputs {
+            // Before the scrypt work factor is spent on the next file.
+            ctx.check_cancelled()?;
             let blob = input.into_blob()?;
             let encryptor = if recipients.is_empty() {
                 let pass = ctx
@@ -284,6 +289,7 @@ impl Tool for Decrypt {
         Signature::new(Kind::Any, Kind::Any, Role::Transform).many_in()
     }
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
         let mut inputs = inputs.into_iter();
         let cipher = inputs
             .next()
@@ -314,6 +320,9 @@ impl Tool for Decrypt {
         let decryptor = age::Decryptor::new_buffered(reader)
             .map_err(|e| decrypt_error(e, false, declared_v1))?;
         let passphrase_file = decryptor.is_scrypt();
+        // Unwrapping the file key runs scrypt (up to 2^22); do not start it
+        // for a run that is already cancelled or out of time.
+        ctx.check_cancelled()?;
 
         let stream = if !identities.is_empty() {
             decryptor
@@ -338,6 +347,7 @@ impl Tool for Decrypt {
             .with_hint("pass the identity file as the second input"));
         };
 
+        ctx.check_cancelled()?;
         let mut stream = stream;
         let total = cipher.data.len() as u64;
         let mut plain: Vec<u8> = Vec::with_capacity(cipher.data.len());
@@ -641,5 +651,54 @@ mod tests {
         assert_eq!(plain_name(None), "decrypted");
         assert!(looks_like_age(b"\n  age-encryption.org/v1\n"));
         assert!(!looks_like_age(b""));
+    }
+
+    struct Count(std::sync::atomic::AtomicUsize);
+    impl oxi_core::Reporter for Count {
+        fn emit(&self, event: oxi_core::Event) {
+            if matches!(event, oxi_core::Event::Progress { .. }) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn pre_cancelled_encrypt_and_decrypt_return_immediately() {
+        let live = ctx(Some("pw"));
+        let sealed = encrypt(&live, MESSAGE, json!({ "work_factor": 10 })).unwrap();
+        // Work factor 22 would take minutes if the KDF were reached.
+        let c = ctx(Some("pw"));
+        c.cancel.cancel();
+        let start = std::time::Instant::now();
+        let e = encrypt(&c, MESSAGE, json!({ "work_factor": 22 })).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Cancelled);
+        assert_eq!(e.code, "E-CANCELLED");
+        let e = decrypt(&c, sealed.data.to_vec(), None).unwrap_err();
+        assert_eq!(e.code, "E-CANCELLED");
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn expired_deadline_stops_decrypt_before_kdf() {
+        let live = ctx(Some("pw"));
+        let sealed = encrypt(&live, MESSAGE, json!({ "work_factor": 10 })).unwrap();
+        let mut c = ctx(Some("pw"));
+        c.deadline = Some(Arc::new(|| true));
+        let e = decrypt(&c, sealed.data.to_vec(), None).unwrap_err();
+        assert_eq!(e.code, "E-LIMIT-TIME");
+    }
+
+    #[test]
+    fn multi_chunk_round_trip_emits_progress() {
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let count = Arc::new(Count(Default::default()));
+        let mut c = ctx(Some("pw"));
+        c.reporter = count.clone();
+        let sealed = encrypt(&c, &data, json!({ "work_factor": 10 })).unwrap();
+        let after_encrypt = count.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_encrypt >= 4, "expected >= 4 progress events");
+        let plain = decrypt(&c, sealed.data.to_vec(), None).unwrap();
+        assert_eq!(&plain.data[..], &data[..]);
+        assert!(count.0.load(std::sync::atomic::Ordering::SeqCst) > after_encrypt);
     }
 }
