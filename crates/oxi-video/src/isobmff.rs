@@ -246,8 +246,9 @@ fn parse_trak(
                 format!("video track is {}x{}", track.width, track.height),
             ));
         }
-        ctx.limits
-            .check_pixels(track.width, track.height, track.sample_count.max(1))?;
+        // Demuxing allocates no frames: check one frame here. Decoders check
+        // the span they actually decode.
+        ctx.limits.check_pixels(track.width, track.height, 1)?;
     }
     if track.kind == TrackKind::Audio && (track.sample_rate == 0 || track.channels == 0) {
         return Err(corrupt(
@@ -419,8 +420,7 @@ fn parse_stbl(
         ));
     }
     if track.kind == TrackKind::Video {
-        ctx.limits
-            .check_pixels(track.width, track.height, tables.count.max(1))?;
+        ctx.limits.check_pixels(track.width, track.height, 1)?;
     }
     materialize(ctx, file, load, &tables, track)
 }
@@ -472,10 +472,18 @@ fn parse_stsd(ctx: &Ctx, file: &[u8], b: &BoxRef, depth: u32, track: &mut Track)
         )?;
     } else if track.kind == TrackKind::Audio {
         let version = be_u16(body, 8)?;
-        track.channels = be_u16(body, 16)?;
-        let rate = be_u32(body, 24)?;
-        track.sample_rate = rate >> 16;
-        let child = if version == 0 { 28 } else { 44 };
+        let child = if version == 2 {
+            // QuickTime sound description v2 (LPCM from iPhones and Macs):
+            // rate is an f64 at 32, channels a u32 at 40, children at 64.
+            track.sample_rate = f64_rate(be_u64(body, 32)?);
+            track.channels = u16::try_from(be_u32(body, 40)?).unwrap_or(0);
+            64
+        } else {
+            track.channels = be_u16(body, 16)?;
+            let rate = be_u32(body, 24)?;
+            track.sample_rate = rate >> 16;
+            if version == 0 { 28 } else { 44 }
+        };
         parse_codec_boxes(
             ctx,
             file,
@@ -486,6 +494,18 @@ fn parse_stsd(ctx: &Ctx, file: &[u8], b: &BoxRef, depth: u32, track: &mut Track)
         )?;
     }
     Ok(())
+}
+
+/// A QuickTime v2 sample rate (IEEE f64 bits) as whole Hz; 0 when absurd.
+fn f64_rate(bits: u64) -> u32 {
+    let rate = f64::from_bits(bits);
+    if !(1.0..=10_000_000.0).contains(&rate) {
+        return 0;
+    }
+    // In 1..=1e7 (NaN fails `contains`), so the cast is exact after rounding.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let hz = rate.round() as u32;
+    hz
 }
 
 fn parse_codec_boxes(

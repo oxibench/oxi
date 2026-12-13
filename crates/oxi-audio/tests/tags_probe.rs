@@ -332,3 +332,40 @@ fn probe_rejects_garbage() {
         );
     }
 }
+
+#[test]
+fn probe_reads_12_and_20_bit_pcm_wav() {
+    fn wav(tag: u16, align: u16, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut f = Vec::new();
+        for v in [tag, 1] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.extend_from_slice(&8000u32.to_le_bytes());
+        f.extend_from_slice(&(8000 * u32::from(align)).to_le_bytes());
+        f.extend_from_slice(&align.to_le_bytes());
+        f.extend_from_slice(&bits.to_le_bytes());
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(
+            &u32::try_from(28 + f.len() + data.len())
+                .unwrap()
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&f);
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    let ctx = ctx();
+    let d = probe(&ctx, wav(1, 2, 12, &[0; 16_000]), WAV).unwrap();
+    assert_eq!(d["codec"], "pcm_s12le");
+    assert_eq!(d["sample_rate"], 8000);
+    assert!((d["duration"].as_f64().unwrap() - 1.0).abs() < 0.01, "{d}");
+    // 20 bits in 24-bit containers, the other width seen in the wild.
+    let d = probe(&ctx, wav(1, 3, 20, &[0; 24_000]), WAV).unwrap();
+    assert_eq!(d["codec"], "pcm_s20le");
+    // Garbage after the RIFF tag is still an error, not a panic.
+    assert!(probe(&ctx, b"RIFF\x04\x00\x00\x00WAVEfmt \xff\xff".to_vec(), WAV).is_err());
+}

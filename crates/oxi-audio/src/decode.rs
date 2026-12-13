@@ -113,7 +113,73 @@ pub(crate) fn sym_err(e: SymError) -> OxiError {
     }
 }
 
+/// Rewrite two valid WAV header variants that symphonia rejects, or `None`
+/// when the file needs no change:
+///
+/// - integer PCM whose `wBitsPerSample` is not a whole byte (12 or 20 bits in
+///   a 16- or 24-bit container): the samples are left-justified, so reading
+///   them at the container width gives the same values;
+/// - A-law or mu-law with a 16-byte `fmt ` chunk (no `cbSize`), as Python's
+///   and many telephony writers produce, or one with trailing extra bytes:
+///   the chunk is rewritten as 18 bytes with `cbSize = 0`.
+pub(crate) fn wav_compat(data: &[u8]) -> Option<Vec<u8>> {
+    if data.get(..4)? != b"RIFF" || data.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    while let Some(head) = data.get(pos..pos.checked_add(8)?) {
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        if &head[..4] != b"fmt " {
+            let len = usize::try_from(len).ok()?;
+            pos = pos.checked_add(8)?.checked_add(len)?.checked_add(len & 1)?;
+            continue;
+        }
+        let fmt = pos + 8;
+        let field = |at: usize| -> Option<u16> {
+            let b = data.get(fmt + at..fmt + at + 2)?;
+            Some(u16::from_le_bytes([b[0], b[1]]))
+        };
+        let (tag, channels, align, bits) = (field(0)?, field(2)?, field(12)?, field(14)?);
+        if tag == 1 && len >= 16 && (1..32).contains(&bits) && bits % 8 != 0 {
+            let container = bits.div_ceil(8);
+            if channels == 0 || channels.checked_mul(container)? != align {
+                return None;
+            }
+            let mut out = data.to_vec();
+            out.get_mut(fmt + 14..fmt + 16)?
+                .copy_from_slice(&(container * 8).to_le_bytes());
+            return Some(out);
+        }
+        if matches!(tag, 6 | 7) && len != 18 && len >= 16 {
+            // Rebuild the chunk as exactly 18 bytes (`cbSize = 0`); extra
+            // bytes after the basic fields carry nothing for these codecs.
+            let old_len = usize::try_from(len).ok()?;
+            let after = fmt.checked_add(old_len)?.checked_add(old_len & 1)?;
+            let rest = data.get(after.min(data.len())..)?;
+            let riff = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+            let riff = i64::from(riff) + 18 - i64::try_from(old_len + (old_len & 1)).ok()?;
+            let mut out = Vec::with_capacity(data.len().checked_add(2)?);
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&u32::try_from(riff.max(4)).ok()?.to_le_bytes());
+            out.extend_from_slice(data.get(8..pos + 4)?);
+            out.extend_from_slice(&18u32.to_le_bytes());
+            out.extend_from_slice(data.get(fmt..fmt + 16)?);
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(rest);
+            return Some(out);
+        }
+        return None;
+    }
+    None
+}
+
 fn decode_symphonia(ctx: &Ctx, data: &Bytes, format: FormatId) -> Result<Audio> {
+    let fixed = if format == oxi_core::format::WAV {
+        wav_compat(data).map(Bytes::from)
+    } else {
+        None
+    };
+    let data = fixed.as_ref().unwrap_or(data);
     let mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(format.extension());

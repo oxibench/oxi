@@ -473,8 +473,8 @@ fn check_track(ctx: &Ctx, track: &Track) -> Result<()> {
                 format!("video track is {}x{}", track.width, track.height),
             ));
         }
-        let frames = track.sample_count.max(1);
-        ctx.limits.check_pixels(track.width, track.height, frames)?;
+        // Demuxing allocates no frames; decoders check the span they decode.
+        ctx.limits.check_pixels(track.width, track.height, 1)?;
     }
     if track.kind == TrackKind::Audio && (track.sample_rate == 0 || track.channels == 0) {
         return Err(corrupt(

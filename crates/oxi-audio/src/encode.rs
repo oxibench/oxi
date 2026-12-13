@@ -266,12 +266,17 @@ impl Tool for EncodeFlac {
             )
             .with_hint("reduce the channel count with audio.channels first"));
         }
-        if audio.sample_rate > 655_350 {
+        // FLAC itself allows up to 655350 Hz, but the encoder (flacenc) only
+        // writes the streamable subset and rejects anything above 96 kHz.
+        if audio.sample_rate > 96_000 {
             return Err(OxiError::unsupported(
                 "E-AUDIO-FLAC-RATE",
-                format!("FLAC cannot store a {} Hz sample rate", audio.sample_rate),
+                format!(
+                    "the FLAC encoder writes at most 96000 Hz, not {} Hz",
+                    audio.sample_rate
+                ),
             )
-            .with_hint("resample with audio.resample first"));
+            .with_hint("resample with audio.resample (rate=96000) first, or write WAV"));
         }
         let bits = match depth(o.bits.as_deref(), audio.source_bits) {
             32 => {

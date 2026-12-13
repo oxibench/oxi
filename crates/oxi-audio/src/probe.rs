@@ -73,7 +73,14 @@ impl Prober for AudioProber {
     fn probe(&self, ctx: &Ctx, blob: &Blob, report: &mut ProbeReport) -> Result<()> {
         ctx.limits.check_input(blob.data.len() as u64)?;
         let format = report.format_id().or(blob.format).unwrap_or(WAV);
-        let file = tags::tagged(&blob.data, true)?;
+        // The same header repairs the decoder applies (odd PCM widths, mu-law
+        // without cbSize), so a file that converts also probes.
+        let fixed = if format == WAV {
+            crate::decode::wav_compat(&blob.data)
+        } else {
+            None
+        };
+        let file = tags::tagged(fixed.as_deref().unwrap_or(&blob.data), true)?;
         let props = file.properties();
         let mut tag_map = Map::new();
         let mut cover = false;

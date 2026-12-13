@@ -200,9 +200,14 @@ fn is_container(name: &str) -> bool {
     )
 }
 
+/// ASCII case-insensitive search. Scans in place: lowercasing the haystack
+/// per call made documents with many `<script>`/`<style>` blocks quadratic.
 fn find_ci(hay: &str, needle: &str) -> Option<usize> {
-    let h = hay.to_ascii_lowercase();
-    h.find(&needle.to_ascii_lowercase())
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    if n.is_empty() {
+        return Some(0);
+    }
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
 }
 
 /// Parse one start tag at the beginning of `s`. Returns the element, bytes consumed
@@ -358,7 +363,7 @@ pub struct Converter<'a> {
     /// Footer blocks found (`footer.oxi-footer`).
     pub footer: Vec<Block>,
     /// Rules from `<style>` blocks, in source order.
-    sheet: Vec<CssRule>,
+    sheet: Sheet,
     /// Text style inherited from an ancestor (`li { color }`, `div { color }`).
     text_base: TextStyle,
     /// Alignment inherited from an ancestor (`div { text-align }`, `<center>`).
@@ -545,7 +550,7 @@ impl<'a> Converter<'a> {
             warned: BTreeSet::new(),
             header: Vec::new(),
             footer: Vec::new(),
-            sheet: Vec::new(),
+            sheet: Sheet::default(),
             text_base: TextStyle::default(),
             align_base: Align::Left,
             steps: 0,
@@ -1124,10 +1129,8 @@ impl<'a> Converter<'a> {
 
     /// Stylesheet rules that match `e`, then its inline `style`, later wins.
     fn merged_decls(&self, e: &Element) -> Vec<(String, String)> {
-        let mut rules: Vec<&CssRule> = self.sheet.iter().filter(|r| r.matches(e)).collect();
-        rules.sort_by_key(|r| r.spec);
         let mut decls = Vec::new();
-        for r in rules {
+        for r in self.sheet.matching(e) {
             decls.extend(declarations(&r.body));
         }
         if let Some(st) = e.attr("style") {
@@ -1377,14 +1380,72 @@ impl CssRule {
     }
 }
 
-fn load_sheet(root: &Element) -> Vec<CssRule> {
+/// Stylesheet rules with an index by tag, class and id, so each element is
+/// checked against only the rules that can match it. A linear scan of every
+/// rule for every element made large saved web pages take minutes.
+#[derive(Default)]
+struct Sheet {
+    rules: Vec<CssRule>,
+    by_tag: HashMap<String, Vec<usize>>,
+    by_class: HashMap<String, Vec<usize>>,
+    by_id: HashMap<String, Vec<usize>>,
+}
+
+impl Sheet {
+    fn new(rules: Vec<CssRule>) -> Self {
+        let mut sheet = Self::default();
+        for (i, r) in rules.iter().enumerate() {
+            let (map, key) = match &r.sel {
+                Sel::Tag(t) => (&mut sheet.by_tag, t),
+                Sel::Class(c) | Sel::TagClass(_, c) => (&mut sheet.by_class, c),
+                Sel::Id(id) => (&mut sheet.by_id, id),
+            };
+            map.entry(key.clone()).or_default().push(i);
+        }
+        sheet.rules = rules;
+        sheet
+    }
+
+    /// Rules matching `e`, by specificity, then source order.
+    fn matching(&self, e: &Element) -> Vec<&CssRule> {
+        if self.rules.is_empty() {
+            return Vec::new();
+        }
+        let mut idx: Vec<usize> = Vec::new();
+        let mut take = |map: &HashMap<String, Vec<usize>>, key: &str| {
+            if let Some(v) = map.get(key) {
+                idx.extend_from_slice(v);
+            }
+        };
+        take(&self.by_tag, &e.name.to_ascii_lowercase());
+        if let Some(classes) = e.attr("class") {
+            for c in classes.split_whitespace() {
+                take(&self.by_class, &c.to_ascii_lowercase());
+            }
+        }
+        if let Some(id) = e.attr("id") {
+            take(&self.by_id, &id.to_ascii_lowercase());
+        }
+        idx.sort_unstable();
+        idx.dedup();
+        let mut rules: Vec<&CssRule> = idx
+            .into_iter()
+            .filter_map(|i| self.rules.get(i))
+            .filter(|r| r.matches(e))
+            .collect();
+        rules.sort_by_key(|r| r.spec);
+        rules
+    }
+}
+
+fn load_sheet(root: &Element) -> Sheet {
     let mut rules = Vec::new();
     for st in root.descendants() {
         if st.name == "style" {
             rules.extend(parse_sheet(&st.text()));
         }
     }
-    rules
+    Sheet::new(rules)
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -2085,6 +2146,27 @@ mod tests {
     }
 
     #[test]
+    fn many_script_blocks_parse_in_linear_time() {
+        // Each <script> used to lowercase the rest of the document; 40k
+        // blocks in ~2 MB took minutes. Now it is one pass.
+        let mut html = String::from("<html><body>");
+        for i in 0..40_000 {
+            html.push_str("<SCRIPT>var x = 1;</Script><p>t</p>");
+            if i % 1000 == 0 {
+                html.push_str("<style>p { color: red }</STYLE>");
+            }
+        }
+        html.push_str("<p>end</p></body></html>");
+        let start = std::time::Instant::now();
+        let root = parse_html(&ctx(), &html).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(!root.children.is_empty());
+        assert_eq!(find_ci("abc</ScRiPt>", "</script"), Some(3));
+        assert_eq!(find_ci("é</STYLE", "</style"), Some(2));
+        assert_eq!(find_ci("abc", "</style"), None);
+    }
+
+    #[test]
     fn entities() {
         assert_eq!(
             decode_entities("a &amp; b &#x41;&#66; &nbsp;&bogus; &"),
@@ -2132,6 +2214,43 @@ mod tests {
         };
         assert!(style.space_after >= 9.0, "{}", style.space_after);
     }
+    #[test]
+    fn large_stylesheet_on_many_elements_is_indexed() {
+        // Saved web pages carry thousands of rules and tens of thousands of
+        // elements; checking every rule against every element took minutes.
+        let mut html = String::from("<html><head><style>");
+        for i in 0..4000 {
+            html.push_str(&format!(
+                ".c{i} {{ color: #00ff00 }} #i{i} {{ font-size: 9pt }}\n"
+            ));
+        }
+        html.push_str("P.Hit { font-weight: bold } p { font-style: italic }</style></head><body>");
+        for i in 0..15_000 {
+            html.push_str(&format!("<p class=\"x{i} c3\">t</p>"));
+        }
+        html.push_str("<p class=\"hit\" id=\"I7\">last</p></body></html>");
+        let start = std::time::Instant::now();
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        assert_eq!(d.blocks.len(), 15_001);
+        let style_of = |b: &Block| {
+            let Block::Para { inlines, .. } = b else {
+                panic!("{b:?}");
+            };
+            let Inline::Text { style, .. } = &inlines[0] else {
+                panic!("{inlines:?}");
+            };
+            style.clone()
+        };
+        let first = style_of(&d.blocks[0]);
+        assert_eq!(first.color, Some(Color::rgba8(0, 255, 0, 255)));
+        assert!(first.italic && !first.bold);
+        // Tag.class and id rules match case-insensitively, as before.
+        let last = style_of(&d.blocks[15_000]);
+        assert!(last.bold && last.italic);
+        assert_eq!(last.size, Some(9.0));
+    }
+
     fn fill_of(inlines: &[Inline]) -> Option<Color> {
         util::shared_highlight(inlines)
     }

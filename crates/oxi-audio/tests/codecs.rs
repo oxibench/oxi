@@ -146,6 +146,19 @@ fn flac_rejects_too_many_channels() {
     assert_eq!(err.code, "E-AUDIO-FLAC-CHANNELS");
 }
 
+#[test]
+fn flac_above_96khz_is_unsupported_not_internal() {
+    // flacenc rejects rates over 96 kHz; that used to surface as E-INTERNAL.
+    let ctx = ctx();
+    let a = sine(1000.0, 192_000, 0.05, 0.5, 2);
+    let err = encode(&ctx, &a, "flac", json!({})).unwrap_err();
+    assert_eq!(err.code, "E-AUDIO-FLAC-RATE");
+    assert_eq!(err.exit_code(), 3);
+    assert!(err.hint.is_some());
+    let ok = sine(1000.0, 96_000, 0.05, 0.5, 2);
+    assert!(encode(&ctx, &ok, "flac", json!({})).is_ok());
+}
+
 // ---------------------------------------------------------------- Vorbis
 
 #[test]
@@ -348,4 +361,83 @@ fn strip_metadata_drops_tags_on_encode_and_decode() {
         ctx.strip_metadata = true;
         assert!(back.tags.is_empty(), "{format}: {:?}", back.tags);
     }
+}
+
+// ---------------------------------------------------------------- WAV header variants
+
+/// A RIFF/WAVE file with a `fmt ` chunk body exactly as given.
+fn riff_wav(fmt: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    let total = 4 + 8 + fmt.len() + 8 + data.len();
+    out.extend_from_slice(&u32::try_from(total).unwrap().to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&u32::try_from(fmt.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(fmt);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+fn fmt16(tag: u16, channels: u16, rate: u32, align: u16, bits: u16) -> Vec<u8> {
+    let mut f = Vec::new();
+    f.extend_from_slice(&tag.to_le_bytes());
+    f.extend_from_slice(&channels.to_le_bytes());
+    f.extend_from_slice(&rate.to_le_bytes());
+    f.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
+    f.extend_from_slice(&align.to_le_bytes());
+    f.extend_from_slice(&bits.to_le_bytes());
+    f
+}
+
+#[test]
+fn wav_12_and_20_bit_pcm_decode_at_container_width() {
+    let ctx = ctx();
+    // 12-bit in 16-bit containers, left-justified: 0x7FF0 is the 12-bit maximum.
+    let samples: Vec<u8> = [0x7FF0i16, -0x8000, 0]
+        .iter()
+        .flat_map(|s| s.to_le_bytes())
+        .collect();
+    let wav = riff_wav(&fmt16(1, 1, 8000, 2, 12), &samples);
+    let a = decode_bytes(&ctx, wav, "wav").unwrap();
+    assert_eq!(a.sample_rate, 8000);
+    assert_eq!(a.samples.len(), 3);
+    assert!(a.samples[0] > 0.99 && a.samples[1] <= -0.99 && a.samples[2] == 0.0);
+    // 20-bit in 24-bit containers, two channels.
+    let wav = riff_wav(
+        &fmt16(1, 2, 8000, 6, 20),
+        &[0x00, 0x00, 0x40, 0x00, 0x00, 0xC0],
+    );
+    let a = decode_bytes(&ctx, wav, "wav").unwrap();
+    assert_eq!(a.channels, 2);
+    assert_eq!(a.samples, vec![0.5, -0.5]);
+}
+
+#[test]
+fn wav_mulaw_without_cbsize_decodes() {
+    let ctx = ctx();
+    // mu-law 0xFF and 0x7F are +0 and -0; 0x80 is the positive maximum.
+    let wav = riff_wav(&fmt16(7, 1, 8000, 1, 8), &[0xFF, 0x80, 0x00, 0xFF]);
+    let a = decode_bytes(&ctx, wav, "wav").unwrap();
+    assert_eq!(a.samples.len(), 4);
+    assert_eq!(a.samples[0], 0.0);
+    assert!(a.samples[1] > 0.9 && a.samples[2] < -0.9);
+    // A 20-byte fmt chunk (cbSize = 2 plus two padding bytes) is accepted too.
+    let mut fmt = fmt16(7, 1, 8000, 1, 8);
+    fmt.extend_from_slice(&[2, 0, 0, 0]);
+    let a = decode_bytes(&ctx, riff_wav(&fmt, &[0xFF, 0x80]), "wav").unwrap();
+    assert_eq!(a.samples.len(), 2);
+    assert!(a.samples[1] > 0.9);
+}
+
+#[test]
+fn wav_header_variants_that_do_not_fit_stay_errors() {
+    let ctx = ctx();
+    // 12 bits claimed, but a block align that matches no whole-byte container.
+    let wav = riff_wav(&fmt16(1, 1, 8000, 3, 12), &[0; 6]);
+    assert!(decode_bytes(&ctx, wav, "wav").is_err());
+    // A mu-law fmt chunk cut short before the data chunk.
+    let mut wav = riff_wav(&fmt16(7, 1, 8000, 1, 8), &[0xFF; 4]);
+    wav.truncate(30);
+    assert!(decode_bytes(&ctx, wav, "wav").is_err());
 }

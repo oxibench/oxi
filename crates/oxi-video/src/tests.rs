@@ -858,3 +858,104 @@ proptest::proptest! {
         assert!(ebml::parse(&c, &bytes, Container::Webm, Load::Samples).is_err());
     }
 }
+
+fn qt_box(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(body.len() + 8)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    out.extend_from_slice(typ);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A QuickTime file with one LPCM audio track whose sample description is
+/// version 2, as iPhones and Macs write it.
+fn mov_lpcm_v2() -> Vec<u8> {
+    let mut ftyp = b"qt  ".to_vec();
+    ftyp.extend_from_slice(&[0; 4]);
+    ftyp.extend_from_slice(b"qt  ");
+    let ftyp = qt_box(b"ftyp", &ftyp);
+    let mdat = qt_box(b"mdat", &[1, 2, 3, 4]);
+    let data_at = u32::try_from(ftyp.len() + 8).unwrap();
+
+    let mut entry = vec![0u8; 6];
+    entry.extend_from_slice(&1u16.to_be_bytes()); // data reference index
+    entry.extend_from_slice(&2u16.to_be_bytes()); // version 2
+    entry.extend_from_slice(&[0; 6]); // revision, vendor
+    for v in [3u16, 16, 0xFFFE, 0] {
+        entry.extend_from_slice(&v.to_be_bytes());
+    }
+    entry.extend_from_slice(&65_536u32.to_be_bytes());
+    entry.extend_from_slice(&72u32.to_be_bytes());
+    entry.extend_from_slice(&48_000f64.to_bits().to_be_bytes());
+    for v in [2u32, 0x7F00_0000, 16, 12, 4, 1] {
+        entry.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    stsd.extend_from_slice(&qt_box(b"lpcm", &entry));
+    let words = |w: &[u32]| w.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let stbl = [
+        qt_box(b"stsd", &stsd),
+        qt_box(b"stts", &words(&[0, 1, 1, 1])),
+        qt_box(b"stsc", &words(&[0, 1, 1, 1, 1])),
+        qt_box(b"stsz", &words(&[0, 4, 1])),
+        qt_box(b"stco", &words(&[0, 1, data_at])),
+    ]
+    .concat();
+    let minf = qt_box(b"minf", &qt_box(b"stbl", &stbl));
+    let mut hdlr = vec![0u8; 8];
+    hdlr.extend_from_slice(b"soun");
+    hdlr.extend_from_slice(&[0; 13]);
+    let mdia = [
+        qt_box(b"mdhd", &words(&[0, 0, 0, 48_000, 1, 0])),
+        qt_box(b"hdlr", &hdlr),
+        minf,
+    ]
+    .concat();
+    let mut tkhd = vec![0u8; 84];
+    tkhd[15] = 1;
+    let trak = [qt_box(b"tkhd", &tkhd), qt_box(b"mdia", &mdia)].concat();
+    let mvhd = words(&[0, 0, 0, 1000, 1]);
+    let mut mvhd = mvhd;
+    mvhd.resize(100, 0);
+    let moov = qt_box(
+        b"moov",
+        &[qt_box(b"mvhd", &mvhd), qt_box(b"trak", &trak)].concat(),
+    );
+    [ftyp, mdat, moov].concat()
+}
+
+#[test]
+fn quicktime_v2_sound_description_is_read() {
+    let c = ctx();
+    let movie = isobmff::parse(&c, &mov_lpcm_v2(), Container::Mov, Load::Header).unwrap();
+    let track = &movie.tracks[0];
+    assert_eq!(track.kind, TrackKind::Audio);
+    assert_eq!(track.sample_rate, 48_000);
+    assert_eq!(track.channels, 2);
+}
+
+#[test]
+fn quicktime_v2_sound_description_with_bad_rate_is_an_error() {
+    let c = ctx();
+    let mut file = mov_lpcm_v2();
+    let at = file
+        .windows(8)
+        .position(|w| w == 48_000f64.to_bits().to_be_bytes())
+        .unwrap();
+    file[at..at + 8].copy_from_slice(&f64::NAN.to_bits().to_be_bytes());
+    let err = isobmff::parse(&c, &file, Container::Mov, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-AUDIO");
+}
+
+#[test]
+fn long_video_probes_under_the_pixel_limit() {
+    // The limit bounds decoded buffers; demuxing a long clip allocates none.
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 4; // the clip has 12 frames of 16x16
+    let movie = isobmff::parse(&c, mp4_clip(), Container::Mp4, Load::Header).unwrap();
+    assert_eq!(movie.tracks[0].sample_count, 12);
+    let movie = ebml::parse(&c, webm_clip(), Container::Webm, Load::Header).unwrap();
+    assert_eq!(movie.tracks[0].sample_count, 8);
+}
