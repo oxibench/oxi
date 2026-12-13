@@ -4,7 +4,7 @@
 
 Catalog formats (12): ZIP (`.zip`), TAR (`.tar`), gzip (`.gz`), bzip2 (`.bz2`), XZ (`.xz`), Zstandard (`.zst`), 7-Zip (`.7z`), RAR (`.rar`), gzip-compressed TAR (`.tgz`), bzip2-compressed TAR (`.tbz2`, `.tbz`), XZ-compressed TAR (`.txz`), Zstandard-compressed TAR (`.tzst`).
 
-29 tools in this build (6 user tools, 23 codecs).
+28 tools in this build (6 user tools, 22 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -168,47 +168,6 @@ oxi.convert("in.gz", "out.zip")
 import { convert } from "@oxibench/oxi";
 
 await convert("in.gz", "out.zip");
-```
-
-### Limits
-
-Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
-
-## `archive.decode.rar`
-
-Read a RAR archive (RAR 1.3 to 7, extract only)
-
-| | |
-| --- | --- |
-| ID | `archive.decode.rar` |
-| Stability | stable |
-| Role | decode |
-| Input | `rar` (one) |
-| Output | `<archive>` (one) |
-| Lossy | Lossless at the default estimate. |
-
-### Options
-
-This tool takes no options.
-
-### Examples
-
-`archive.decode.rar` is a planner edge (decode: `rar` -> `<archive>`). It is not a CLI subcommand. A conversion that routes through this format:
-
-```sh
-oxi in.rar out.zip
-```
-
-```python
-import oxi
-
-oxi.convert("in.rar", "out.zip")
-```
-
-```js
-import { convert } from "@oxibench/oxi";
-
-await convert("in.rar", "out.zip");
 ```
 
 ### Limits

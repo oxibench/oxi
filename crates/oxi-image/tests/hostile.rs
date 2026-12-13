@@ -10,8 +10,19 @@ use oxi_core::Blob;
 use oxi_core::ir::PixelFormat;
 use serde_json::json;
 
-const DECODABLE: [&str; 11] = [
-    "png", "jpeg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif", "heic", "svg",
+const DECODABLE: &[&str] = &[
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+    "tiff",
+    "bmp",
+    "ico",
+    "qoi",
+    "avif",
+    #[cfg(feature = "heic")]
+    "heic",
+    "svg",
 ];
 
 fn valid(ctx: &oxi_core::Ctx, format: &str) -> Vec<u8> {
@@ -35,7 +46,7 @@ fn decode_bytes(ctx: &oxi_core::Ctx, format: &str, data: Vec<u8>) -> oxi_core::R
 #[test]
 fn valid_inputs_decode() {
     let ctx = ctx();
-    for f in DECODABLE {
+    for &f in DECODABLE {
         decode_bytes(&ctx, f, valid(&ctx, f)).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
 }
@@ -43,7 +54,7 @@ fn valid_inputs_decode() {
 #[test]
 fn truncated_inputs_error() {
     let ctx = ctx();
-    for f in DECODABLE {
+    for &f in DECODABLE {
         let full = valid(&ctx, f);
         for keep in [0, 1, 7, 16, full.len() / 3, full.len() / 2, full.len() - 3] {
             let cut = full[..keep.min(full.len())].to_vec();
@@ -60,7 +71,7 @@ fn truncated_inputs_error() {
 #[test]
 fn random_bytes_error() {
     let ctx = ctx();
-    let magics: [(&str, &[u8]); 11] = [
+    let magics: &[(&str, &[u8])] = &[
         ("png", b"\x89PNG\r\n\x1a\n"),
         ("jpeg", b"\xff\xd8\xff\xe0"),
         ("webp", b"RIFF\x00\x10\x00\x00WEBPVP8L"),
@@ -70,10 +81,11 @@ fn random_bytes_error() {
         ("ico", b"\0\0\x01\0\x01\0"),
         ("qoi", b"qoif"),
         ("avif", b"\0\0\0\x1cftypavif"),
+        #[cfg(feature = "heic")]
         ("heic", b"\0\0\0\x1cftypheic"),
         ("svg", b"<svg"),
     ];
-    for (f, magic) in magics {
+    for &(f, magic) in magics {
         for seed in 0..12u64 {
             let mut data = noise(64 + seed as usize * 97, seed);
             assert!(
@@ -193,7 +205,7 @@ fn huge(ctx: &oxi_core::Ctx, format: &str) -> Vec<u8> {
 #[test]
 fn enormous_dimensions_hit_the_pixel_limit() {
     let ctx = ctx();
-    for f in DECODABLE {
+    for &f in DECODABLE {
         let data = huge(&ctx, f);
         let err = decode_bytes(&ctx, f, data).expect_err(f);
         assert_eq!(err.code, "E-LIMIT-PIXELS", "{f}: {err}");

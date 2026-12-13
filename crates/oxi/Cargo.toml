@@ -23,6 +23,11 @@ text = ["dep:oxi-text"]
 audio = ["dep:oxi-audio"]
 video = ["dep:oxi-video"]
 ml = ["dep:oxi-ml"]
+# Opt-in codecs kept out of the default build:
+# - heic: patent-encumbered HEVC decoding
+# - rar: uses unsafe SIMD / libc via `rars`
+heic = ["image", "oxi-image/heic"]
+rar = ["archive", "oxi-archive/rar"]
 
 [dependencies]
 oxi-core.workspace = true

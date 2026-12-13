@@ -10,12 +10,12 @@ the planner inserts.
 
 | Family | Formats | Tools | User tools | Codecs |
 | --- | --- | --- | --- | --- |
-| [Archive](archive.md) | 12 | 29 | 6 | 23 |
+| [Archive](archive.md) | 12 | 28 | 6 | 22 |
 | [Audio](audio.md) | 7 | 0 | 0 | 0 |
 | [Crypto](crypto.md) | 1 | 6 | 6 | 0 |
 | [Data](data.md) | 5 | 19 | 7 | 12 |
 | [Font](font.md) | 4 | 14 | 6 | 8 |
-| [Image](image.md) | 11 | 34 | 14 | 20 |
+| [Image](image.md) | 11 | 33 | 14 | 19 |
 | [ML](ml.md) | 0 | 0 | 0 | 0 |
 | [Office](office.md) | 7 | 24 | 8 | 16 |
 | [PDF](pdf.md) | 1 | 32 | 29 | 3 |
@@ -25,6 +25,6 @@ the planner inserts.
 | [Text](text.md) | 1 | 7 | 7 | 0 |
 | [Video](video.md) | 4 | 0 | 0 | 0 |
 
-14 families, 197 tools.
+14 families, 195 tools.
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.

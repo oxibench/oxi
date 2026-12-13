@@ -1,9 +1,11 @@
 //! Route a format to its reader and writer.
 
 use crate::model::{Fmt, RawEntry};
+#[cfg(feature = "rar")]
+use crate::rar;
 use crate::streams::{self, GzMeta};
 use crate::util::{self, Budget, Mode};
-use crate::{rar, sevenz, tarf, zipf};
+use crate::{sevenz, tarf, zipf};
 use oxi_core::ir::{Archive, EntryKind};
 use oxi_core::{Blob, Ctx, OxiError, Result};
 
@@ -23,7 +25,14 @@ pub(crate) fn read_entries(
             tarf::read(&mut r, budget, mode, true)
         }
         Fmt::SevenZ => sevenz::read(data, budget, mode),
+        #[cfg(feature = "rar")]
         Fmt::Rar => rar::read(data, budget, mode),
+        #[cfg(not(feature = "rar"))]
+        Fmt::Rar => Err(OxiError::unsupported(
+            "E-ARCHIVE-RAR-DISABLED",
+            "RAR extraction is disabled in the default build",
+        )
+        .with_hint("rebuild with `--features rar` to enable RAR extraction")),
         Fmt::Tgz | Fmt::Tbz2 | Fmt::Txz | Fmt::Tzst => match fmt.codec() {
             Some(codec) => streams::read_tar(codec, data, budget, mode),
             None => Err(OxiError::internal("compressed TAR without a codec")),

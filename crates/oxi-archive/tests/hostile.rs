@@ -399,13 +399,16 @@ fn truncated_archives_of_every_format_fail_cleanly() {
     for fmt in ["gz", "bz2", "xz", "zstd"] {
         cases.push((fmt.into(), encode(&ctx, fmt, one.clone()).data.to_vec()));
     }
-    let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
-    b.add_bytes(b"f.bin".to_vec(), pseudo_random(40_000), None, None)
-        .unwrap();
-    let mut rar = Vec::new();
-    b.write_to(&mut rar, &rars::WriterResources::default(), None)
-        .unwrap();
-    cases.push(("rar".into(), rar));
+    #[cfg(feature = "rar")]
+    {
+        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
+        b.add_bytes(b"f.bin".to_vec(), pseudo_random(40_000), None, None)
+            .unwrap();
+        let mut rar = Vec::new();
+        b.write_to(&mut rar, &rars::WriterResources::default(), None)
+            .unwrap();
+        cases.push(("rar".into(), rar));
+    }
 
     for (fmt, data) in cases {
         for cut in [data.len() / 2, data.len() * 9 / 10, 30, 1] {
@@ -549,16 +552,17 @@ fn encrypted_and_wrong_password_errors_have_password_kind() {
 #[test]
 fn garbage_with_archive_magic_is_corrupt_not_a_panic() {
     let ctx = ctx();
-    let magics: [(&str, &[u8]); 7] = [
+    let magics: &[(&str, &[u8])] = &[
         ("zip", b"PK\x03\x04"),
         ("7z", b"7z\xbc\xaf\x27\x1c"),
+        #[cfg(feature = "rar")]
         ("rar", b"Rar!\x1a\x07\x01\x00"),
         ("gz", b"\x1f\x8b\x08\x00"),
         ("bz2", b"BZh9"),
         ("xz", b"\xfd7zXZ\x00"),
         ("zstd", b"\x28\xb5\x2f\xfd"),
     ];
-    for (fmt, magic) in magics {
+    for &(fmt, magic) in magics {
         let mut data = magic.to_vec();
         data.extend_from_slice(&pseudo_random(2000));
         let e = err(decode(&ctx, fmt, blob(data, fmt)));

@@ -56,6 +56,7 @@ mod codecs;
 mod dispatch;
 mod model;
 mod probe;
+#[cfg(feature = "rar")]
 mod rar;
 mod sevenz;
 mod streams;
@@ -70,6 +71,10 @@ use oxi_core::Registry;
 /// Register this crate's tools, probers and detectors.
 pub fn register(reg: &mut Registry) {
     for fmt in Fmt::ALL {
+        #[cfg(not(feature = "rar"))]
+        if fmt == Fmt::Rar {
+            continue;
+        }
         reg.add(codecs::Decode(fmt));
         if fmt != Fmt::Rar {
             reg.add(codecs::Encode(fmt));

@@ -58,6 +58,7 @@ impl<'c> Budget<'c> {
 
     /// Bytes that may still be produced before a limit trips: the smaller of the
     /// remaining total and the remaining ratio allowance.
+    #[cfg(feature = "rar")]
     pub fn remaining(&self) -> u64 {
         let limits = &self.ctx.limits;
         let produced = self.produced.get();

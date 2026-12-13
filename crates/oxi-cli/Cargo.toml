@@ -20,6 +20,9 @@ families = ["oxi/default"]
 mcp = ["families", "dep:oxi-mcp"]
 # Every family, including audio, video and ML.
 full = ["oxi/full"]
+# Opt-in codecs kept out of the default build (HEVC patent risk / unsafe RAR).
+heic = ["oxi/heic"]
+rar = ["oxi/rar"]
 # mimalloc is a C allocator: off by default so the default build stays pure Rust.
 mimalloc = ["dep:mimalloc"]
 

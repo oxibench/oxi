@@ -12,7 +12,7 @@ use oxi_core::{Blob, Ctx, ErrorKind, ProbeReport, Prober, Result};
 
 pub(crate) struct ArchiveProber;
 
-static FORMATS: [FormatId; 12] = [
+static FORMATS: &[FormatId] = &[
     oxi_core::format::ZIP,
     oxi_core::format::TAR,
     oxi_core::format::TGZ,
@@ -20,6 +20,7 @@ static FORMATS: [FormatId; 12] = [
     oxi_core::format::TXZ,
     oxi_core::format::TZST,
     oxi_core::format::SEVENZ,
+    #[cfg(feature = "rar")]
     oxi_core::format::RAR,
     oxi_core::format::GZ,
     oxi_core::format::BZ2,
@@ -45,7 +46,7 @@ fn escapes(e: &RawEntry) -> bool {
 
 impl Prober for ArchiveProber {
     fn formats(&self) -> &'static [FormatId] {
-        &FORMATS
+        FORMATS
     }
 
     fn probe(&self, ctx: &Ctx, blob: &Blob, report: &mut ProbeReport) -> Result<()> {

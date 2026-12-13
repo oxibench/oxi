@@ -317,6 +317,14 @@ fn heif_err(format: FormatId, e: heifer::Error) -> OxiError {
 }
 
 fn decode_heif(ctx: &Ctx, format: FormatId, data: &[u8]) -> Result<Raster> {
+    #[cfg(not(feature = "heic"))]
+    if format == HEIC {
+        return Err(OxiError::unsupported(
+            "E-IMAGE-HEIC-DISABLED",
+            "HEIC decoding is disabled in the default build (HEVC is patent-encumbered)",
+        )
+        .with_hint("rebuild with `--features heic` to enable HEIC decoding"));
+    }
     let opts = heifer::Options::new()
         .with_max_pixels(ctx.limits.max_pixels)
         .with_max_threads(1);
@@ -440,6 +448,7 @@ pub(crate) const DECODERS: &[DecodeTool] = &[
         format: AVIF,
         summary: "Decode AVIF to a raster (pure-Rust AV1)",
     },
+    #[cfg(feature = "heic")]
     DecodeTool {
         id: "image.decode.heic",
         format: HEIC,

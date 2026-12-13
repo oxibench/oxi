@@ -12,8 +12,20 @@ use proptest::prelude::*;
 use serde_json::json;
 use std::sync::OnceLock;
 
-const FORMATS: [&str; 12] = [
-    "zip", "tar", "tgz", "tbz2", "txz", "tzst", "7z", "rar", "gz", "bz2", "xz", "zstd",
+const FORMATS: &[&str] = &[
+    "zip",
+    "tar",
+    "tgz",
+    "tbz2",
+    "txz",
+    "tzst",
+    "7z",
+    #[cfg(feature = "rar")]
+    "rar",
+    "gz",
+    "bz2",
+    "xz",
+    "zstd",
 ];
 
 fn small_ctx() -> Ctx {
@@ -39,6 +51,7 @@ fn seeds() -> &'static Vec<(&'static str, Vec<u8>)> {
         let one = Archive {
             entries: vec![file("a.txt", &pseudo_random(2000), 0o644, 0)],
         };
+        #[allow(unused_mut)]
         let mut out: Vec<(&'static str, Vec<u8>)> = FORMATS
             .iter()
             .filter(|f| **f != "rar")
@@ -51,13 +64,16 @@ fn seeds() -> &'static Vec<(&'static str, Vec<u8>)> {
                 (*f, encode(&c, f, a).data.to_vec())
             })
             .collect();
-        let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
-        b.add_bytes(b"a.txt".to_vec(), pseudo_random(2000), None, None)
-            .unwrap();
-        let mut rar = Vec::new();
-        b.write_to(&mut rar, &rars::WriterResources::default(), None)
-            .unwrap();
-        out.push(("rar", rar));
+        #[cfg(feature = "rar")]
+        {
+            let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
+            b.add_bytes(b"a.txt".to_vec(), pseudo_random(2000), None, None)
+                .unwrap();
+            let mut rar = Vec::new();
+            b.write_to(&mut rar, &rars::WriterResources::default(), None)
+                .unwrap();
+            out.push(("rar", rar));
+        }
         out
     })
 }
@@ -110,7 +126,7 @@ proptest! {
 
     #[test]
     fn mutated_valid_archives(
-        which in 0usize..12,
+        which in 0usize..FORMATS.len(),
         flips in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
         cut in any::<prop::sample::Index>(),
         truncate in any::<bool>(),

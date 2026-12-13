@@ -53,7 +53,7 @@ The default CLI (`oxi` feature `families`, which is the facade's default) links:
 | crypto | `crypto.hash`, age encryption |
 | text | encoding, line endings, counts |
 
-`cargo build -p oxi-cli --features full` also links audio, video and ml. The format ids themselves are the table in `oxi_core::format`, whether or not a codec is linked.
+`cargo build -p oxi-cli --features full` also links audio, video and ml. Opt-in codecs kept out of the default build can be enabled with `--features heic` (patent-encumbered HEVC decoding) and `--features rar` (RAR extraction via `rars`, which uses `unsafe` SIMD and `libc`). The format ids themselves are the table in `oxi_core::format`, whether or not a codec is linked.
 
 Generated pages for every registered tool: `cargo run -p xtask -- docs`, then the book under `docs/`.
 

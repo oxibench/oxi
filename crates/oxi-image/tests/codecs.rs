@@ -219,6 +219,7 @@ fn avif_round_trip_is_close() {
     );
 }
 
+#[cfg(feature = "heic")]
 #[test]
 fn heic_decodes_with_the_pure_rust_decoder() {
     let ctx = ctx();
@@ -366,13 +367,22 @@ fn encoders_are_deterministic() {
 fn every_codec_is_registered_with_the_right_signature() {
     let reg = registry();
     for f in [
-        "png", "jpeg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif", "heic", "svg",
+        "png", "jpeg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif", "svg",
     ] {
         let d = reg.get(&format!("image.decode.{f}")).unwrap();
         assert_eq!(
             d.signature(),
             oxi_core::Signature::decode(fmt(f), oxi_core::IrKind::Raster)
         );
+    }
+    if cfg!(feature = "heic") {
+        let d = reg.get("image.decode.heic").unwrap();
+        assert_eq!(
+            d.signature(),
+            oxi_core::Signature::decode(fmt("heic"), oxi_core::IrKind::Raster)
+        );
+    } else {
+        assert!(reg.get("image.decode.heic").is_none());
     }
     for f in [
         "png", "jpeg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif",

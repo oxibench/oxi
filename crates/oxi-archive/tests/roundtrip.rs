@@ -519,6 +519,7 @@ fn extract_nested_archives_on_request() {
     assert_eq!(deep[0].1, b"inside");
 }
 
+#[cfg(feature = "rar")]
 fn rar_bytes(b: &rars::Builder) -> Vec<u8> {
     let mut out = Vec::new();
     b.write_to(&mut out, &rars::WriterResources::default(), None)
@@ -526,6 +527,7 @@ fn rar_bytes(b: &rars::Builder) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "rar")]
 #[test]
 fn rar_archives_are_extracted() {
     let ctx = ctx();
@@ -562,6 +564,7 @@ fn rar_archives_are_extracted() {
     assert_eq!(field(out[0].as_data().unwrap(), "ok"), &Data::Bool(true));
 }
 
+#[cfg(feature = "rar")]
 #[test]
 fn encrypted_rar_needs_the_right_password() {
     let mut ctx = ctx();
@@ -648,7 +651,11 @@ fn planner_routes_archives_through_the_ir() {
     .unwrap();
     assert_eq!(route.steps, ["archive.decode.zip", "archive.encode.tgz"]);
     assert!(!route.lossy);
-    assert!(ctx.registry.get("archive.decode.rar").is_some());
+    if cfg!(feature = "rar") {
+        assert!(ctx.registry.get("archive.decode.rar").is_some());
+    } else {
+        assert!(ctx.registry.get("archive.decode.rar").is_none());
+    }
     assert!(ctx.registry.get("archive.encode.rar").is_none());
     let _ = EntryKind::File;
 }

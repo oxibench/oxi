@@ -4,7 +4,7 @@
 
 Catalog formats (11): PNG (`.png`), JPEG (`.jpg`, `.jpeg`, `.jpe`), WebP (`.webp`), AVIF (`.avif`), HEIC (`.heic`, `.heif`), GIF (`.gif`), TIFF (`.tiff`, `.tif`), BMP (`.bmp`), ICO (`.ico`), QOI (`.qoi`), SVG (`.svg`).
 
-34 tools in this build (14 user tools, 20 codecs).
+33 tools in this build (14 user tools, 19 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -348,47 +348,6 @@ oxi.convert("in.gif", "out.png")
 import { convert } from "@oxibench/oxi";
 
 await convert("in.gif", "out.png");
-```
-
-### Limits
-
-Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
-
-## `image.decode.heic`
-
-Decode HEIC/HEIF to a raster (pure-Rust HEVC)
-
-| | |
-| --- | --- |
-| ID | `image.decode.heic` |
-| Stability | stable |
-| Role | decode |
-| Input | `heic` (one) |
-| Output | `<raster>` (one) |
-| Lossy | Lossless at the default estimate. |
-
-### Options
-
-This tool takes no options.
-
-### Examples
-
-`image.decode.heic` is a planner edge (decode: `heic` -> `<raster>`). It is not a CLI subcommand. A conversion that routes through this format:
-
-```sh
-oxi in.heic out.png
-```
-
-```python
-import oxi
-
-oxi.convert("in.heic", "out.png")
-```
-
-```js
-import { convert } from "@oxibench/oxi";
-
-await convert("in.heic", "out.png");
 ```
 
 ### Limits
