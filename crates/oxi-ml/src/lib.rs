@@ -5,14 +5,15 @@
 //! directory, refuses paths that climb out of it, and accepts a file only
 //! when its size and SHA-256 match [`manifest`] (the same rows as `MODELS.md`).
 //!
-//! `ml.remove-background` runs the hash-checked `matting/u2netp.onnx` (or a
-//! user-supplied ONNX / `.rten` matte model) through `rten`, a pure-Rust
-//! runtime, on every platform. `ml.ocr` runs user-supplied ONNX / `.rten`
-//! detection and recognition models (the `ocrs` architecture) through `ocrs`
-//! and `rten`. User-supplied files are jailed inside `model_dir` like manifest
-//! files, but have no manifest hash. `ml.upscale` and `ml.transcribe` verify
-//! their PyTorch checkpoints and return `E-ML-NOT-IMPLEMENTED`: this crate
-//! does not unpickle `.pth` / `.pt` files.
+//! Inference runs through `rten`, a pure-Rust ONNX and `.rten` runtime, on
+//! every platform. `ml.remove-background` runs the hash-checked
+//! `matting/u2netp.onnx` (or a user-supplied matte model). `ml.ocr` runs
+//! ONNX / `.rten` detection and recognition models (the `ocrs` architecture)
+//! through `ocrs`. `ml.upscale` runs Real-ESRGAN ONNX exports
+//! (`realesr-general-x4v3` or `realesrgan-x4plus`, or a user-supplied model)
+//! tile by tile. `ml.transcribe` runs Whisper ONNX exports. User-supplied
+//! files are jailed inside `model_dir` like manifest files, but have no
+//! manifest hash.
 //! [`preprocess`] is the resampling, spectrogram, CTC and box code.
 
 mod error;
@@ -22,6 +23,7 @@ mod manifest;
 mod onnx_fixture;
 mod store;
 mod tools;
+mod upscale;
 mod whisper;
 
 pub mod preprocess;

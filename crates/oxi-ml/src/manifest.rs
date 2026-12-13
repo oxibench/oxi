@@ -29,8 +29,8 @@ pub struct Model {
     /// Files, in the order a missing-file hint names them.
     pub files: &'static [ModelFile],
     /// Whether a tool in this build runs these weights. When false, the tool
-    /// that uses them only verifies the files, then returns
-    /// `E-ML-NOT-IMPLEMENTED`; `oxi models download --all` skips them.
+    /// that uses them only verifies the files, then refuses to run them;
+    /// `oxi models download --all` skips them.
     pub runnable: bool,
 }
 
@@ -181,29 +181,29 @@ const MODELS: &[Model] = &[
         }],
     },
     Model {
-        name: "realesrgan-x2plus",
-        version: "v0.2.1",
-        summary: "Real-ESRGAN x2plus, 2× super-resolution for photographs",
+        name: "realesr-general-x4v3",
+        version: "v0.2.5.0 onnx@c6a9717",
+        summary: "Real-ESRGAN general x4v3 (SRVGGNetCompact, 1.2M parameters), fast 4× super-resolution for photos and graphics: fp32 ONNX export of the official weights",
         licence: "BSD-3-Clause",
-        runnable: false,
+        runnable: true,
         files: &[ModelFile {
-            name: "upscale/RealESRGAN_x2plus.pth",
-            bytes: 67_061_725,
-            sha256: "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
-            url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+            name: "upscale/realesr-general-x4v3.onnx",
+            bytes: 4_866_417,
+            sha256: "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+            url: "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx",
         }],
     },
     Model {
         name: "realesrgan-x4plus",
-        version: "v0.1.0",
-        summary: "Real-ESRGAN x4plus, 4× super-resolution for photographs",
+        version: "v0.1.0 onnx-fp16@1ce5efd",
+        summary: "Real-ESRGAN x4plus (RRDBNet, 16.7M parameters), slower 4× super-resolution for photographs: ONNX export with float16-stored weights, computed in float32",
         licence: "BSD-3-Clause",
-        runnable: false,
+        runnable: true,
         files: &[ModelFile {
-            name: "upscale/RealESRGAN_x4plus.pth",
-            bytes: 67_040_989,
-            sha256: "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-            url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+            name: "upscale/RealESRGAN_x4plus.onnx",
+            bytes: 33_732_421,
+            sha256: "249541812cd304f157c230e5019e2710c3ae91204e7f5bb292cd792b4a44cd0d",
+            url: "https://huggingface.co/julienkay/Real-ESRGAN-onnx/resolve/1ce5efdac214aba21df96f678ccbb8f823c4ab56/onnx/RealESRGAN_x4plus.onnx",
         }],
     },
 ];
@@ -266,8 +266,8 @@ mod tests {
         assert_eq!(rows, expected, "MODELS.md drifted from oxi_ml::manifest()");
     }
 
-    /// Only the models a tool really runs are runnable; the others are the
-    /// ones whose tools return E-ML-NOT-IMPLEMENTED.
+    /// Only the models a tool really runs are runnable; `pp-ocr-en` is
+    /// verified by `ml.ocr` but cannot be executed.
     #[test]
     fn runnable_models_are_the_ones_tools_execute() {
         let runnable: Vec<&str> = manifest()
@@ -277,7 +277,14 @@ mod tests {
             .collect();
         assert_eq!(
             runnable,
-            ["ocrs-en", "whisper-tiny", "whisper-base", "u2netp"]
+            [
+                "ocrs-en",
+                "whisper-tiny",
+                "whisper-base",
+                "u2netp",
+                "realesr-general-x4v3",
+                "realesrgan-x4plus"
+            ]
         );
     }
 }

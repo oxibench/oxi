@@ -2,18 +2,6 @@
 
 use oxi_core::OxiError;
 
-pub(crate) fn not_implemented(tool: &str) -> OxiError {
-    OxiError::unsupported(
-        "E-ML-NOT-IMPLEMENTED",
-        format!(
-            "{tool} verified the input and the model files, but this build has no checked neural forward pass"
-        ),
-    )
-    .with_hint(
-        "refusing to invent text, a matte or upscaled pixels; see MODELS.md for the weights a future runtime must load",
-    )
-}
-
 pub(crate) fn missing_dir(tool: &str, model: &str, file: &str, bytes: u64, url: &str) -> OxiError {
     OxiError::usage(
         "E-ML-MODEL-MISSING",

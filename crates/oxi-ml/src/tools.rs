@@ -1,12 +1,10 @@
-//! The `ml.*` tools. `ml.remove-background`, `ml.ocr` and `ml.transcribe`
-//! run ONNX / `.rten` models through `rten`; `ml.upscale` verifies its
-//! PyTorch checkpoint and returns `E-ML-NOT-IMPLEMENTED`.
+//! The `ml.*` tools. `ml.remove-background`, `ml.ocr`, `ml.upscale` and
+//! `ml.transcribe` run ONNX / `.rten` models through `rten`.
 
-use crate::error::not_implemented;
 use crate::manifest::{manifest, model};
 use crate::store::{self, FileSpec};
 use crate::whisper::{Lang, Whisper};
-use crate::{infer, preprocess};
+use crate::{infer, preprocess, upscale};
 use oxi_core::ir::{Audio, Data, PixelFormat, Raster};
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, Options, OxiError, Registry, Result, Role, Signature, Stability, Tool,
@@ -60,9 +58,16 @@ struct BackgroundOpts {
 struct UpscaleOpts {
     /// Directory of model files listed in MODELS.md.
     model_dir: Option<PathBuf>,
-    /// Scale factor, 2 or 4.
+    /// Scale factor, 2 or 4. A 4× model's output is reduced with an area filter for 2.
     #[opt(default = 2, range = 2..=4)]
     scale: u32,
+    /// `general` (realesr-general-x4v3, fast), `x4plus` (RealESRGAN_x4plus, about 15× slower),
+    /// or your own ONNX / .rten model relative to model_dir.
+    #[opt(default = "general")]
+    model: String,
+    /// Tile side in input pixels. Each tile is run with 16 px of context on every side.
+    #[opt(default = 256, range = 32..=1024)]
+    tile: u32,
 }
 
 #[derive(ToolOptions, Debug)]
@@ -301,7 +306,7 @@ impl Tool for UpscaleTool {
         "ml.upscale"
     }
     fn summary(&self) -> &'static str {
-        "Scale a raster by 2 or 4. This build checks the output size and the weights, then returns E-ML-NOT-IMPLEMENTED"
+        "Upscale a raster 2× or 4× with Real-ESRGAN (ONNX) run locally in pure Rust by rten, tile by tile"
     }
     fn signature(&self) -> Signature {
         Signature::transform(Kind::Ir(IrKind::Raster))
@@ -322,31 +327,69 @@ impl Tool for UpscaleTool {
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         ctx.check_cancelled()?;
         let opts = UpscaleOpts::from_options(opts)?;
+        if !matches!(opts.scale, 2 | 4) {
+            return Err(OxiError::usage(
+                "E-ML-SCALE",
+                format!("scale {} is not supported", opts.scale),
+            )
+            .with_hint("use 2 or 4"));
+        }
         let raster = raster_from(inputs)?;
+        if raster.width == 0 || raster.height == 0 || raster.frames.is_empty() {
+            return Err(
+                OxiError::corrupt("E-ML-RASTER-EMPTY", "the image has no pixels")
+                    .with_hint("pass an image with a non-zero width and height"),
+            );
+        }
+        // The output size is checked before the input is scanned or a model read.
+        let too_big = || {
+            OxiError::limit("pixels", "the upscaled size overflows")
+                .with_hint("use a smaller image or scale")
+        };
+        let width = raster.width.checked_mul(opts.scale).ok_or_else(too_big)?;
+        let height = raster.height.checked_mul(opts.scale).ok_or_else(too_big)?;
+        ctx.limits.check_pixels(width, height, 1)?;
         validate_raster(ctx, &raster)?;
-        let name = match opts.scale {
-            2 => "realesrgan-x2plus",
-            4 => "realesrgan-x4plus",
-            other => {
-                return Err(OxiError::usage(
-                    "E-ML-SCALE",
-                    format!("scale {other} is not supported"),
-                )
-                .with_hint("use 2 or 4"));
+        let dir = opts.model_dir.as_deref();
+        let model = match opts.model.as_str() {
+            "general" | "realesr-general-x4v3" => {
+                let name = "realesr-general-x4v3";
+                let bytes = read_manifest_file(ctx, "ml.upscale", dir, name)?;
+                infer::load_model("upscale/realesr-general-x4v3.onnx", bytes)?
+            }
+            "x4plus" | "realesrgan-x4plus" => {
+                let name = "realesrgan-x4plus";
+                let bytes = read_manifest_file(ctx, "ml.upscale", dir, name)?;
+                infer::load_model("upscale/RealESRGAN_x4plus.onnx", bytes)?
+            }
+            path => {
+                let dir = dir.ok_or_else(|| byo_needs_dir("ml.upscale", "model"))?;
+                read_byo(ctx, dir, path).map_err(|err| {
+                    if err.code == "E-ML-MODEL-FORMAT" {
+                        err.with_hint(
+                            "use model=general or model=x4plus, or an .onnx / .rten file in model_dir",
+                        )
+                    } else {
+                        err
+                    }
+                })?
             }
         };
-        let frames = u32::try_from(raster.frames.len()).unwrap_or(u32::MAX);
-        let width = raster.width.checked_mul(opts.scale).ok_or_else(|| {
-            OxiError::limit("pixels", "the upscaled width overflows")
-                .with_hint("use a smaller image or scale")
-        })?;
-        let height = raster.height.checked_mul(opts.scale).ok_or_else(|| {
-            OxiError::limit("pixels", "the upscaled height overflows")
-                .with_hint("use a smaller image or scale")
-        })?;
-        ctx.limits.check_pixels(width, height, frames)?;
-        load_model(ctx, "ml.upscale", opts.model_dir.as_deref(), name)?;
-        Err(not_implemented("ml.upscale"))
+        ctx.check_cancelled()?;
+        let sr = upscale::check_model(&model)?;
+        if sr.factor() < opts.scale {
+            return Err(OxiError::usage(
+                "E-ML-SCALE",
+                format!(
+                    "the model upscales by {}; scale {} needs a model that upscales by at least that",
+                    sr.factor(),
+                    opts.scale
+                ),
+            )
+            .with_hint(format!("use scale {}", sr.factor())));
+        }
+        let out = upscale::upscale(ctx, &sr, &raster, opts.scale, opts.tile)?;
+        Ok(vec![Value::from(out)])
     }
 }
 
@@ -927,9 +970,18 @@ mod tests {
                 .code,
             "E-ML-SCALE"
         );
+        // The output limit is enforced before the input is scanned or a
+        // model is read: 4×4 at scale 2 is 64 pixels.
         let mut c = ctx();
         c.limits.max_pixels = 20;
         let err = run_on(&c, "ml.upscale", vec![solid(4, 4)], json!({"scale": 2})).unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-PIXELS");
+        c.limits.max_pixels = 63;
+        let err = run_on(&c, "ml.upscale", vec![solid(4, 4)], json!({"scale": 2})).unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-PIXELS");
+        // u32 overflow of the output side.
+        let huge = Raster::still(u32::MAX / 2 + 1, 1, PixelFormat::Rgb8, vec![]);
+        let err = run("ml.upscale", vec![Value::from(huge)], json!({"scale": 2})).unwrap_err();
         assert_eq!(err.code, "E-LIMIT-PIXELS");
         let err = run("ml.upscale", vec![solid(2, 2)], json!({"scale": 4})).unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-MISSING");
@@ -937,8 +989,29 @@ mod tests {
             err.hint
                 .as_deref()
                 .unwrap_or("")
-                .contains("RealESRGAN_x4plus.pth")
+                .contains("realesr-general-x4v3.onnx"),
+            "{err}"
         );
+        let err = run("ml.upscale", vec![solid(2, 2)], json!({"model": "x4plus"})).unwrap_err();
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("RealESRGAN_x4plus.onnx"),
+            "{err}"
+        );
+        // Own models need model_dir; the tile size is range-checked.
+        let err = run(
+            "ml.upscale",
+            vec![solid(2, 2)],
+            json!({"model": "mine.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        let tool = c.registry.get("ml.upscale").unwrap();
+        for bad in [json!({"tile": 8}), json!({"tile": 4096})] {
+            assert!(tool.options().resolve(bad.as_object().unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -1127,7 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn real_weights_are_accepted_then_matting_runs_and_pytorch_is_refused() {
+    fn real_weights_are_accepted_then_matting_and_upscaling_run() {
         let Ok(dir) = std::env::var("OXI_ML_MODEL_DIR") else {
             return;
         };
@@ -1156,14 +1229,15 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-FORMAT", "{err}");
-        let err = run_on(
+        let out = run_on(
             &c,
             "ml.upscale",
             vec![image],
             json!({"model_dir": &dir, "scale": 2}),
         )
-        .unwrap_err();
-        assert_eq!(err.code, "E-ML-NOT-IMPLEMENTED", "{err}");
+        .unwrap();
+        let big = out.into_iter().next().unwrap().into_raster().unwrap();
+        assert_eq!((big.width, big.height), (16, 16));
         // A second of near-silence: Whisper runs and returns valid JSON.
         let out = run_on(
             &c,
@@ -1661,6 +1735,581 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.code, "E-ML-INFER", "{name}: {err}");
             assert!(err.message.contains("text-recognition"), "{name}: {err}");
+        }
+    }
+
+    // ------------------------------------------------------------ upscale
+
+    /// Deterministic noisy RGB8 image, so every pixel differs from its
+    /// neighbours and a seam or an off-by-one shows up as a mismatch.
+    fn noise(w: u32, h: u32, ch: usize) -> Vec<u8> {
+        let mut x: u32 = 0x1234_5678;
+        (0..(w * h) as usize * ch)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// Nearest-neighbour reference: every source pixel repeated `s × s`.
+    fn nearest(data: &[u8], w: u32, h: u32, ch: usize, s: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in 0..h * s {
+            for x in 0..w * s {
+                let at = ((y / s) * w + x / s) as usize * ch;
+                out.extend_from_slice(&data[at..at + ch]);
+            }
+        }
+        out
+    }
+
+    fn upscale_with(model: &[u8], input: Value, opts: Json) -> Result<Raster> {
+        let tmp = Tmp::new();
+        tmp.put("sr.onnx", model);
+        let mut o = opts;
+        o["model_dir"] = json!(tmp.dir());
+        o["model"] = json!("sr.onnx");
+        run("ml.upscale", vec![input], o).map(raster_of)
+    }
+
+    #[test]
+    fn tiles_and_seams_reproduce_a_nearest_neighbour_model_exactly() {
+        let x4 = crate::onnx_fixture::nearest_upscaler(4, None, None);
+        // 70×45 with 32-pixel tiles: 3×2 tiles, ragged last row and column.
+        let (w, h) = (70, 45);
+        let data = noise(w, h, 3);
+        let out = upscale_with(
+            &x4,
+            rgb(w, h, data.clone()),
+            json!({"scale": 4, "tile": 32}),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.width, out.height, out.format),
+            (280, 180, PixelFormat::Rgb8)
+        );
+        assert!(
+            out.frames[0].data == nearest(&data, w, h, 3, 4),
+            "4× differs"
+        );
+        // scale=2 from a 4× model: the area filter of a 4× nearest result is
+        // the 2× nearest result.
+        let out = upscale_with(
+            &x4,
+            rgb(w, h, data.clone()),
+            json!({"scale": 2, "tile": 48}),
+        )
+        .unwrap();
+        assert_eq!((out.width, out.height), (140, 90));
+        assert!(
+            out.frames[0].data == nearest(&data, w, h, 3, 2),
+            "2× differs"
+        );
+        // Default tile (256) is a single tile here: same answer.
+        let out = upscale_with(&x4, rgb(w, h, data.clone()), json!({"scale": 4})).unwrap();
+        assert!(out.frames[0].data == nearest(&data, w, h, 3, 4));
+    }
+
+    #[test]
+    fn a_fixed_input_model_is_fed_fixed_windows() {
+        // [1, 3, 24, 24] → [1, 3, 48, 48]: core 12, context 6.
+        let x2 = crate::onnx_fixture::nearest_upscaler(2, Some(24), None);
+        let (w, h) = (50, 31);
+        let data = noise(w, h, 3);
+        let out = upscale_with(&x2, rgb(w, h, data.clone()), json!({"scale": 2})).unwrap();
+        assert_eq!((out.width, out.height), (100, 62));
+        assert!(out.frames[0].data == nearest(&data, w, h, 3, 2));
+        // A 2× model cannot make 4×.
+        let err = upscale_with(&x2, rgb(w, h, data), json!({"scale": 4})).unwrap_err();
+        assert_eq!(err.code, "E-ML-SCALE", "{err}");
+    }
+
+    #[test]
+    fn tiny_and_one_pixel_wide_images_upscale() {
+        let x4 = crate::onnx_fixture::nearest_upscaler(4, None, None);
+        for (w, h) in [(1, 1), (1, 9), (9, 1), (2, 300)] {
+            let data = noise(w, h, 3);
+            let out = upscale_with(
+                &x4,
+                rgb(w, h, data.clone()),
+                json!({"scale": 4, "tile": 32}),
+            )
+            .unwrap();
+            assert_eq!((out.width, out.height), (w * 4, h * 4));
+            assert!(out.frames[0].data == nearest(&data, w, h, 3, 4), "{w}×{h}");
+        }
+    }
+
+    #[test]
+    fn alpha_grey_sixteen_bit_and_float_keep_their_layout() {
+        let x4 = crate::onnx_fixture::nearest_upscaler(4, None, None);
+        // RGBA8: colour from the model, alpha bicubic (flat alpha stays flat).
+        let mut rgba = noise(5, 3, 4);
+        for px in rgba.chunks_mut(4) {
+            px[3] = 128;
+        }
+        let out = upscale_with(
+            &x4,
+            Value::from(Raster::still(5, 3, PixelFormat::Rgba8, rgba.clone())),
+            json!({"scale": 2}),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.width, out.height, out.format),
+            (10, 6, PixelFormat::Rgba8)
+        );
+        let want = nearest(&rgba, 5, 3, 4, 2);
+        for (got, want) in out.frames[0].data.chunks(4).zip(want.chunks(4)) {
+            assert_eq!(&got[..3], &want[..3]);
+            assert_eq!(got[3], 128);
+        }
+        // A hard alpha edge stays monotone and inside [0, 255].
+        let mut edge = vec![0u8; 4 * 4 * 2];
+        for (i, px) in edge.chunks_mut(4).enumerate() {
+            px[3] = if i % 4 < 2 { 255 } else { 0 };
+        }
+        let out = upscale_with(
+            &x4,
+            Value::from(Raster::still(4, 2, PixelFormat::Rgba8, edge)),
+            json!({"scale": 4}),
+        )
+        .unwrap();
+        let row: Vec<u8> = out.frames[0]
+            .data
+            .chunks(4)
+            .take(16)
+            .map(|p| p[3])
+            .collect();
+        assert_eq!(row[0], 255);
+        assert_eq!(row[15], 0);
+        assert!(row.windows(2).all(|p| p[0] >= p[1]), "{row:?}");
+        // L16: grey in, grey out, values exact.
+        let grey: Vec<u16> = (0..12u16).map(|i| i * 5_000).collect();
+        let bytes: Vec<u8> = grey.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let out = upscale_with(
+            &x4,
+            Value::from(Raster::still(4, 3, PixelFormat::L16, bytes.clone())),
+            json!({"scale": 4}),
+        )
+        .unwrap();
+        assert_eq!(out.format, PixelFormat::L16);
+        assert!(out.frames[0].data == nearest(&bytes, 4, 3, 2, 4));
+        // RgbF32 in [0, 1].
+        let floats: Vec<u8> = (0..6 * 3)
+            .flat_map(|i| (i as f32 / 17.0).to_ne_bytes())
+            .collect();
+        let out = upscale_with(
+            &x4,
+            Value::from(Raster::still(3, 2, PixelFormat::RgbF32, floats.clone())),
+            json!({"scale": 2}),
+        )
+        .unwrap();
+        assert_eq!(out.format, PixelFormat::RgbF32);
+        let want = nearest(&floats, 3, 2, 12, 2);
+        let f = |b: &[u8]| f32::from_ne_bytes(b.try_into().unwrap());
+        assert_eq!(out.frames[0].data.len(), want.len());
+        for (got, want) in out.frames[0].data.chunks(4).zip(want.chunks(4)) {
+            assert!((f(got) - f(want)).abs() < 1e-5, "{} vs {}", f(got), f(want));
+        }
+    }
+
+    #[test]
+    fn upscale_refuses_wrong_shaped_identity_and_non_finite_models() {
+        let image = rgb(6, 6, noise(6, 6, 3));
+        // [1, 1, H, W] matte: wrong channel count.
+        let err =
+            upscale_with(&crate::onnx_fixture::mean_matte(), image.clone(), json!({})).unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        // 1×: not an upscaler.
+        let err = upscale_with(
+            &crate::onnx_fixture::identity_image(),
+            image.clone(),
+            json!({}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        assert!(err.message.contains("scales by 1"), "{err}");
+        // Not an ONNX file at all.
+        let err = upscale_with(b"garbage", image.clone(), json!({})).unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        // Log of a black pixel is -inf: the probe passes (no black), the
+        // tile holding the black pixel fails.
+        let log = crate::onnx_fixture::nearest_upscaler(4, None, Some("Log"));
+        let mut data = vec![200u8; 40 * 40 * 3];
+        data[(30 * 40 + 35) * 3] = 0;
+        let err = upscale_with(&log, rgb(40, 40, data), json!({"tile": 32})).unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        assert!(err.message.contains("not finite"), "{err}");
+    }
+
+    struct CancelAfter {
+        token: oxi_core::CancelToken,
+        tiles: std::sync::atomic::AtomicU64,
+    }
+
+    impl oxi_core::Reporter for CancelAfter {
+        fn emit(&self, event: oxi_core::Event) {
+            if let oxi_core::Event::Progress { done, unit, .. } = event
+                && unit == "tile"
+            {
+                self.tiles.store(done, std::sync::atomic::Ordering::SeqCst);
+                if done >= 2 {
+                    self.token.cancel();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upscale_stops_between_tiles_when_cancelled() {
+        let tmp = Tmp::new();
+        tmp.put(
+            "sr.onnx",
+            &crate::onnx_fixture::nearest_upscaler(4, None, None),
+        );
+        let mut c = ctx();
+        let reporter = Arc::new(CancelAfter {
+            token: c.cancel.clone(),
+            tiles: Default::default(),
+        });
+        c.reporter = reporter.clone();
+        let err = run_on(
+            &c,
+            "ml.upscale",
+            vec![rgb(128, 128, noise(128, 128, 3))],
+            json!({"model_dir": tmp.dir(), "model": "sr.onnx", "tile": 32}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-CANCELLED");
+        // 16 tiles in all; it stopped right after the second.
+        assert_eq!(reporter.tiles.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A deadline that has passed is E-LIMIT-TIME.
+        let mut c = ctx();
+        c.deadline = Some(Arc::new(|| true));
+        let err = run_on(
+            &c,
+            "ml.upscale",
+            vec![rgb(8, 8, noise(8, 8, 3))],
+            json!({"model_dir": tmp.dir(), "model": "sr.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-TIME");
+    }
+
+    // ------------------------------------------- real weights, if present
+
+    fn installed_model_dir(file: &str) -> Option<std::path::PathBuf> {
+        std::env::var_os("OXI_MODEL_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| {
+                    std::path::PathBuf::from(h).join("Library/Application Support/oxibench/models")
+                })
+            })
+            .filter(|d| d.join(file).is_file())
+    }
+
+    /// Packed RGB8 of a 24- or 32-bit uncompressed BMP (what `sips` writes).
+    fn read_bmp(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let off = u32_at(10) as usize;
+        let w = u32_at(18);
+        let h_raw = i32::from_le_bytes(bytes[22..26].try_into().unwrap());
+        let bpp = u16::from_le_bytes(bytes[28..30].try_into().unwrap()) as usize / 8;
+        assert!(bpp == 3 || bpp == 4, "{bpp}");
+        let h = h_raw.unsigned_abs();
+        let stride = (w as usize * bpp).div_ceil(4) * 4;
+        let mut out = Vec::new();
+        for y in 0..h as usize {
+            let row = if h_raw > 0 { h as usize - 1 - y } else { y };
+            for x in 0..w as usize {
+                let p = off + row * stride + x * bpp;
+                out.extend_from_slice(&[bytes[p + 2], bytes[p + 1], bytes[p]]);
+            }
+        }
+        (w, h, out)
+    }
+
+    /// A detailed, anti-aliased picture (4×4 supersampled), like an SVG
+    /// render: a textured background, discs, a rotated grating and thin
+    /// glyph-like strokes.
+    fn synthetic(w: u32, h: u32) -> Vec<u8> {
+        let shade = |x: f32, y: f32| -> [f32; 3] {
+            let tex = 0.5
+                + 0.15 * (x * 0.21).sin() * (y * 0.17).cos()
+                + 0.1 * ((x + 2.0 * y) * 0.09).sin();
+            let mut c = [tex * 0.9, tex * 0.8, tex * 0.6];
+            let disc = |cx: f32, cy: f32, r: f32| (x - cx).hypot(y - cy) < r;
+            if disc(60.0, 50.0, 34.0) {
+                c = [0.85, 0.2, 0.15];
+            }
+            if disc(150.0, 100.0, 22.0) {
+                c = [0.1, 0.3, 0.8];
+            }
+            let (u, v) = (0.8 * x + 0.6 * y, -0.6 * x + 0.8 * y);
+            if (100.0..180.0).contains(&x) && y < 60.0 && (u / 5.0).floor() as i32 % 2 == 0 {
+                c = [0.95, 0.95, 0.9];
+            }
+            // "Text": strokes 1.5 px wide on a 12×16 grid in the lower left.
+            if x < 110.0 && y > 95.0 {
+                let (gx, gy) = (x % 12.0, (y - 95.0) % 16.0);
+                let k = ((x / 12.0) as i32 * 7 + ((y - 95.0) / 16.0) as i32 * 3) % 4;
+                let stroke = match k {
+                    0 => gx < 1.5 || gy < 1.5,
+                    1 => (gx - gy * 0.6).abs() < 1.0,
+                    2 => (gx - 6.0).abs() < 0.75 || (gy - 8.0).abs() < 0.75,
+                    _ => (gx - 6.0).hypot(gy - 8.0) < 4.5 && (gx - 6.0).hypot(gy - 8.0) > 3.0,
+                };
+                if stroke && gy < 13.0 && gx < 10.0 {
+                    c = [0.05, 0.05, 0.08];
+                }
+            }
+            let _ = v;
+            c
+        };
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0.0f32; 3];
+                for j in 0..4 {
+                    for i in 0..4 {
+                        let c = shade(
+                            x as f32 + (i as f32 + 0.5) / 4.0,
+                            y as f32 + (j as f32 + 0.5) / 4.0,
+                        );
+                        for k in 0..3 {
+                            acc[k] += c[k] / 16.0;
+                        }
+                    }
+                }
+                out.extend(
+                    acc.iter()
+                        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+                );
+            }
+        }
+        out
+    }
+
+    fn box_down(data: &[u8], w: u32, h: u32, f: u32) -> Vec<u8> {
+        let (dw, dh) = (w / f, h / f);
+        let mut out = Vec::new();
+        for y in 0..dh {
+            for x in 0..dw {
+                for c in 0..3 {
+                    let mut sum = 0u32;
+                    for j in 0..f {
+                        for i in 0..f {
+                            sum +=
+                                u32::from(data[(((y * f + j) * w + x * f + i) * 3 + c) as usize]);
+                        }
+                    }
+                    out.push(((sum as f32) / (f * f) as f32).round() as u8);
+                }
+            }
+        }
+        out
+    }
+
+    fn luma(data: &[u8]) -> Vec<f32> {
+        data.chunks(3)
+            .map(|p| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]))
+            .collect()
+    }
+
+    fn psnr(a: &[u8], b: &[u8]) -> f64 {
+        let mse = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (f64::from(*x) - f64::from(*y)).powi(2))
+            .sum::<f64>()
+            / a.len() as f64;
+        10.0 * (255.0f64 * 255.0 / mse.max(1e-12)).log10()
+    }
+
+    /// Mean SSIM of the luma over 8×8 blocks.
+    fn ssim(a: &[u8], b: &[u8], w: u32, h: u32) -> f64 {
+        let (la, lb) = (luma(a), luma(b));
+        let (c1, c2) = ((0.01f64 * 255.0).powi(2), (0.03f64 * 255.0).powi(2));
+        let mut total = 0.0;
+        let mut n = 0.0;
+        for by in 0..h / 8 {
+            for bx in 0..w / 8 {
+                let idx: Vec<usize> = (0..64)
+                    .map(|k| ((by * 8 + k / 8) * w + bx * 8 + k % 8) as usize)
+                    .collect();
+                let ma = idx.iter().map(|&i| f64::from(la[i])).sum::<f64>() / 64.0;
+                let mb = idx.iter().map(|&i| f64::from(lb[i])).sum::<f64>() / 64.0;
+                let (mut va, mut vb, mut cov) = (0.0, 0.0, 0.0);
+                for &i in &idx {
+                    let (da, db) = (f64::from(la[i]) - ma, f64::from(lb[i]) - mb);
+                    va += da * da;
+                    vb += db * db;
+                    cov += da * db;
+                }
+                let (va, vb, cov) = (va / 63.0, vb / 63.0, cov / 63.0);
+                total += ((2.0 * ma * mb + c1) * (2.0 * cov + c2))
+                    / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+                n += 1.0;
+            }
+        }
+        total / n
+    }
+
+    fn bicubic_rgb(data: &[u8], w: u32, h: u32, s: u32) -> Vec<u8> {
+        let c = ctx();
+        let planes: Vec<Vec<f32>> = (0..3)
+            .map(|ch| {
+                let p: Vec<f32> = data.chunks(3).map(|px| f32::from(px[ch]) / 255.0).collect();
+                crate::upscale::bicubic_plane(&c, &p, w, h, w * s, h * s).unwrap()
+            })
+            .collect();
+        (0..(w * s * h * s) as usize)
+            .flat_map(|i| planes.iter().map(move |p| (p[i] * 255.0).round() as u8))
+            .collect()
+    }
+
+    /// Downscale an original 4× (and 2×), upscale back with the installed
+    /// weights and with bicubic, and compare both against the original.
+    /// Set OXI_UPSCALE_PHOTO to a 24/32-bit BMP of a photo (for example from
+    /// `sips -s format bmp`); otherwise a synthetic picture is used. Skips
+    /// when the weights are absent.
+    #[test]
+    fn real_esrgan_weights_upscale_and_are_compared_with_bicubic() {
+        let Some(dir) = installed_model_dir("upscale/realesr-general-x4v3.onnx") else {
+            return;
+        };
+        let (w, h, orig) = match std::env::var_os("OXI_UPSCALE_PHOTO") {
+            Some(p) => read_bmp(&std::fs::read(p).unwrap()),
+            None => (192, 144, synthetic(192, 144)),
+        };
+        let (w, h) = (w / 4 * 4, h / 4 * 4);
+        let orig: Vec<u8> = orig
+            .chunks((orig.len() / 3 / h.max(1) as usize).max(1) * 3)
+            .take(h as usize)
+            .flat_map(|row| row[..w as usize * 3].to_vec())
+            .collect();
+        let mut models = vec!["general"];
+        if dir.join("upscale/RealESRGAN_x4plus.onnx").is_file() {
+            models.push("x4plus");
+        }
+        for s in [4u32, 2] {
+            let small = box_down(&orig, w, h, s);
+            let (sw, sh) = (w / s, h / s);
+            let bic = bicubic_rgb(&small, sw, sh, s);
+            eprintln!(
+                "{w}x{h} from {sw}x{sh} ({s}x): bicubic PSNR {:.2} dB SSIM {:.4}",
+                psnr(&orig, &bic),
+                ssim(&orig, &bic, w, h)
+            );
+            for m in &models {
+                let t = std::time::Instant::now();
+                let out = run(
+                    "ml.upscale",
+                    vec![rgb(sw, sh, small.clone())],
+                    json!({"model_dir": &dir, "model": m, "scale": s, "tile": 64}),
+                )
+                .map(raster_of)
+                .unwrap();
+                assert_eq!((out.width, out.height), (w, h));
+                let got = &out.frames[0].data;
+                if let Some(d) = std::env::var_os("OXI_UPSCALE_DUMP") {
+                    let d = std::path::PathBuf::from(d);
+                    let ppm = |name: &str, px: &[u8]| {
+                        let mut f = format!("P6 {w} {h} 255\n").into_bytes();
+                        f.extend_from_slice(px);
+                        std::fs::write(d.join(name), f).unwrap();
+                    };
+                    ppm("orig.ppm", &orig);
+                    ppm(&format!("bicubic-{s}x.ppm"), &bic);
+                    ppm(&format!("{m}-{s}x.ppm"), got);
+                }
+                let p = psnr(&orig, got);
+                eprintln!(
+                    "  {m}: PSNR {p:.2} dB SSIM {:.4} ({:?})",
+                    ssim(&orig, got, w, h),
+                    t.elapsed()
+                );
+                // Within a few dB of bicubic: a swapped channel or a wrong
+                // normalisation costs far more than that.
+                assert!(p > psnr(&orig, &bic) - 6.0, "{m} {s}x PSNR {p}");
+            }
+        }
+        // Tiling: 32-pixel tiles against one tile for the whole image.
+        let (sw, sh) = (w / 4, h / 4);
+        let small = box_down(&orig, w, h, 4);
+        let one = |tile: u32| {
+            run(
+                "ml.upscale",
+                vec![rgb(sw, sh, small.clone())],
+                json!({"model_dir": &dir, "scale": 4, "tile": tile}),
+            )
+            .map(raster_of)
+            .unwrap()
+            .frames[0]
+                .data
+                .clone()
+        };
+        let (tiled, whole) = (one(32), one(1024));
+        let max = tiled
+            .iter()
+            .zip(&whole)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        let mean = tiled
+            .iter()
+            .zip(&whole)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / tiled.len() as f64;
+        eprintln!(
+            "  tile 32 vs one tile: max |diff| {max}, mean {mean:.4}, PSNR {:.2} dB",
+            psnr(&tiled, &whole)
+        );
+        assert!(psnr(&tiled, &whole) > 40.0, "seams: max {max} mean {mean}");
+    }
+
+    /// Release-build timings with the installed weights. Run with
+    /// `OXI_UPSCALE_TIMING=1 cargo test --release -p oxi-ml timings -- --nocapture`.
+    #[test]
+    fn real_esrgan_timings() {
+        if std::env::var_os("OXI_UPSCALE_TIMING").is_none() {
+            return;
+        }
+        let Some(dir) = installed_model_dir("upscale/realesr-general-x4v3.onnx") else {
+            return;
+        };
+        let cases: [(&str, u32, u32, u32); 5] = [
+            ("general", 256, 256, 4),
+            ("general", 1000, 750, 4),
+            ("general", 1000, 750, 2),
+            ("x4plus", 256, 256, 4),
+            ("x4plus", 1000, 750, 2),
+        ];
+        let only = std::env::var("OXI_UPSCALE_TIMING").unwrap_or_default();
+        for (m, w, h, s) in cases {
+            if only == "quick" && (m == "x4plus" || w > 256) {
+                continue;
+            }
+            let image = rgb(w, h, synthetic(w, h));
+            let t = std::time::Instant::now();
+            let out = run(
+                "ml.upscale",
+                vec![image],
+                json!({"model_dir": &dir, "model": m, "scale": s}),
+            )
+            .map(raster_of)
+            .unwrap();
+            eprintln!(
+                "{m} {w}x{h} -> {}x{} : {:?}",
+                out.width,
+                out.height,
+                t.elapsed()
+            );
         }
     }
 }

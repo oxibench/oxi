@@ -318,3 +318,63 @@ pub(crate) fn dark_recogniser() -> Vec<u8> {
         ],
     )
 }
+
+/// Nearest-neighbour super-resolution stand-in: `[1, 3, H, W]` →
+/// `Resize(scales = [1, 1, f, f], mode = nearest)` → `[1, 3, fH, fW]`.
+/// `side` fixes H and W; `then` appends one unary op (such as `Log`).
+pub(crate) fn nearest_upscaler(f: i64, side: Option<i64>, then: Option<&'static str>) -> Vec<u8> {
+    let (h, w) = match side {
+        Some(n) => (Dim::Fixed(n), Dim::Fixed(n)),
+        None => (Dim::Sym("h"), Dim::Sym("w")),
+    };
+    let (oh, ow) = match side {
+        Some(n) => (Dim::Fixed(n * f), Dim::Fixed(n * f)),
+        None => (Dim::Sym("oh"), Dim::Sym("ow")),
+    };
+    let resize_out = if then.is_some() { "up" } else { "output" };
+    let mut nodes = vec![Node {
+        op: "Resize",
+        inputs: vec!["input", "", "scales"],
+        output: resize_out,
+        attrs: vec![],
+    }];
+    if let Some(op) = then {
+        nodes.push(Node {
+            op,
+            inputs: vec!["up"],
+            output: "output",
+            attrs: vec![],
+        });
+    }
+    model(
+        ("input", &[Dim::Fixed(1), Dim::Fixed(3), h, w]),
+        ("output", &[Dim::Fixed(1), Dim::Fixed(3), oh, ow]),
+        &nodes,
+        &[Init::F32(
+            "scales",
+            vec![4],
+            vec![1.0, 1.0, f as f32, f as f32],
+        )],
+    )
+}
+
+/// `[1, 3, H, W]` → `Identity` → `[1, 3, H, W]`: a 1× "upscaler".
+pub(crate) fn identity_image() -> Vec<u8> {
+    model(
+        (
+            "input",
+            &[Dim::Fixed(1), Dim::Fixed(3), Dim::Sym("h"), Dim::Sym("w")],
+        ),
+        (
+            "output",
+            &[Dim::Fixed(1), Dim::Fixed(3), Dim::Sym("h"), Dim::Sym("w")],
+        ),
+        &[Node {
+            op: "Identity",
+            inputs: vec!["input"],
+            output: "output",
+            attrs: vec![],
+        }],
+        &[],
+    )
+}

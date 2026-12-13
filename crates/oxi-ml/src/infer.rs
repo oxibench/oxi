@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// Square input U²-Net was trained on; used when the model leaves it open.
 const MATTE_SIDE: u32 = 320;
 /// Largest fixed input side accepted from a model's declared shape.
-const MAX_MODEL_SIDE: usize = 4_096;
+pub(crate) const MAX_MODEL_SIDE: usize = 4_096;
 const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
 
@@ -41,17 +41,17 @@ pub(crate) fn load_model(name: &str, bytes: Vec<u8>) -> Result<Model> {
 }
 
 /// Declared `[N, C, H, W]` input shape of the first input, if any.
-fn input_dims(model: &Model) -> Option<Vec<Dimension>> {
+pub(crate) fn input_dims(model: &Model) -> Option<Vec<Dimension>> {
     model.input_shape(0)
 }
 
 /// Declared shape of the first output, if the model states one.
-fn output_dims(model: &Model) -> Option<Vec<Dimension>> {
+pub(crate) fn output_dims(model: &Model) -> Option<Vec<Dimension>> {
     let id = model.output_ids().first().copied()?;
     model.node_info(id).and_then(|info| info.shape())
 }
 
-fn fixed(dim: Option<&Dimension>) -> Option<usize> {
+pub(crate) fn fixed(dim: Option<&Dimension>) -> Option<usize> {
     match dim {
         Some(Dimension::Fixed(n)) => Some(*n),
         _ => None,
@@ -61,9 +61,9 @@ fn fixed(dim: Option<&Dimension>) -> Option<usize> {
 // ------------------------------------------------------------ pixel access
 
 /// Packed RGB in `[0, 1]` and alpha in `[0, 1]` of the first frame.
-struct Planes {
-    rgb: Vec<f32>,
-    alpha: Vec<f32>,
+pub(crate) struct Planes {
+    pub(crate) rgb: Vec<f32>,
+    pub(crate) alpha: Vec<f32>,
 }
 
 fn sample(format: PixelFormat, data: &[u8], index: usize) -> Result<f32> {
@@ -105,7 +105,7 @@ fn pixel_count(raster: &Raster) -> Result<usize> {
     usize::try_from(n).map_err(|_| OxiError::corrupt("E-ML-RASTER-SHAPE", "image too large"))
 }
 
-fn reserve<T>(len: usize, what: &str) -> Result<Vec<T>> {
+pub(crate) fn reserve<T>(len: usize, what: &str) -> Result<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve(len).map_err(|_| {
         OxiError::limit("pixels", format!("{what} does not fit in memory"))
@@ -114,7 +114,7 @@ fn reserve<T>(len: usize, what: &str) -> Result<Vec<T>> {
     Ok(v)
 }
 
-fn planes(ctx: &Ctx, raster: &Raster) -> Result<Planes> {
+pub(crate) fn planes(ctx: &Ctx, raster: &Raster) -> Result<Planes> {
     let frame = raster
         .frames
         .first()
