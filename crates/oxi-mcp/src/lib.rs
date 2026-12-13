@@ -10,7 +10,9 @@
 //! plans), never raw file bytes. Every path is checked against
 //! [`McpConfig::allow_dirs`] before the engine reads or writes it.
 
-pub mod model_dir;
+/// The per-user model directory and `model_dir` injection, shared with the
+/// CLI and the desktop app (`oxi::io::model_dir`).
+pub use oxi::io::model_dir;
 mod protocol;
 mod sandbox;
 

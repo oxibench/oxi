@@ -301,6 +301,20 @@ pub struct Workbench {
     pub sound: Option<Sound>,
     /// Bumped with every [`Self::sound`] cue, so the view plays each one once.
     pub sound_seq: u64,
+    /// A tool needs local ML weights that are not installed: the view offers
+    /// to download them instead of showing a raw error.
+    pub model_offer: Option<ModelOffer>,
+}
+
+/// "This tool needs a model" offer on the workbench.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOffer {
+    /// Model name, such as `whisper-tiny`.
+    pub model: String,
+    /// The task that needs it, for the card text (`Transcribe audio`).
+    pub task: String,
+    /// Run Export again once the download finishes.
+    pub rerun: bool,
 }
 
 impl Default for Workbench {
@@ -340,6 +354,7 @@ impl Default for Workbench {
             batch_dir: String::new(),
             sound: None,
             sound_seq: 0,
+            model_offer: None,
         }
     }
 }
@@ -601,6 +616,21 @@ impl Workbench {
         }
     }
 
+    /// Offer to download `model` instead of failing: the run stops and a
+    /// warning card names the model. Nothing downloads until the user says so.
+    pub fn offer_model(&mut self, model: &str, task: &str, rerun: bool) {
+        self.running = false;
+        self.notice_level = NoticeLevel::Warning;
+        self.notice = Some(format!(
+            "{task} needs the {model} model, which is not installed."
+        ));
+        self.model_offer = Some(ModelOffer {
+            model: model.to_string(),
+            task: task.to_string(),
+            rerun,
+        });
+    }
+
     /// Raise a sound cue. The view plays it once, if sound is on.
     pub fn cue(&mut self, sound: Sound) {
         self.sound = Some(sound);
@@ -749,8 +779,15 @@ impl Workbench {
         self.focus = landing.focus;
         routes::apply_landing(&mut self.pipeline, landing);
         self.chain_mode = false;
+        self.model_offer = None;
         if let Some(id) = routes::resolve_tool(registry, landing) {
             self.select_tool(registry, id)?;
+            for (key, value) in landing.presets {
+                if self.form_values.contains_key(*key) {
+                    self.form_values
+                        .insert((*key).to_string(), (*value).to_string());
+                }
+            }
             self.armed = true;
         } else {
             self.selected_tool = None;
@@ -790,7 +827,9 @@ const READABLE_LIMIT: usize = 8 << 20;
 /// ([`OutputArtifact::from_inspect`]): a converted JSON document that happens
 /// to have a `text` key keeps its file preview. Anything else is `None`.
 pub fn readable_result(artifacts: &[OutputArtifact]) -> Option<ReadableResult> {
-    let [artifact] = artifacts else {
+    // Subtitle files made from a transcript ride along; the transcript speaks.
+    let main: Vec<&OutputArtifact> = artifacts.iter().filter(|a| !is_subtitle(a)).collect();
+    let [artifact] = main.as_slice() else {
         return None;
     };
     if artifact.bytes.is_empty() || artifact.bytes.len() > READABLE_LIMIT {
@@ -848,6 +887,42 @@ pub fn readable_result(artifacts: &[OutputArtifact]) -> Option<ReadableResult> {
             text.to_string()
         },
     })
+}
+
+fn is_subtitle(artifact: &OutputArtifact) -> bool {
+    matches!(artifact.format.as_str(), "srt" | "vtt")
+}
+
+/// SubRip or WebVTT files for every inspect report that carries a
+/// `subtitle` string (`ml.transcribe` with `subtitle=srt|vtt`), named after
+/// the report: `talk-transcribe.json` gives `talk.srt`.
+pub fn subtitle_artifacts(artifacts: &[OutputArtifact]) -> Vec<OutputArtifact> {
+    artifacts
+        .iter()
+        .filter(|a| a.from_inspect && a.bytes.len() <= READABLE_LIMIT)
+        .filter_map(|a| {
+            let value = serde_json::from_slice::<serde_json::Value>(&a.bytes).ok()?;
+            let text = value.get("subtitle")?.as_str()?;
+            if text.trim().is_empty() {
+                return None;
+            }
+            let format = if text.trim_start().starts_with("WEBVTT") {
+                "vtt"
+            } else {
+                "srt"
+            };
+            let base = a.name.strip_suffix(".json").unwrap_or(&a.name);
+            let stem = base.rsplit_once('-').map_or(base, |(stem, _)| stem);
+            let bytes = text.as_bytes().to_vec();
+            Some(OutputArtifact {
+                name: format!("{stem}.{format}"),
+                format: format.to_string(),
+                size: bytes.len() as u64,
+                bytes,
+                from_inspect: false,
+            })
+        })
+        .collect()
 }
 
 /// A keyboard shortcut on the workbench root.
@@ -1062,6 +1137,9 @@ where
         format: format
             .map(str::to_string)
             .or_else(|| pipeline.output.clone()),
+        // OCR, background removal and transcription run experimental `ml.*`
+        // tools; the window turns them on rather than relying on the default.
+        allow_experimental: true,
         ..Job::default()
     };
     let summary = engine.run(&job, reporter, cancel.clone())?;
@@ -1114,6 +1192,9 @@ where
             }
         }))
         .collect::<Vec<_>>();
+    let mut artifacts = artifacts;
+    let subtitles = subtitle_artifacts(&artifacts);
+    artifacts.extend(subtitles);
     progress(1, 1, "file");
     let bytes = artifacts
         .iter()
@@ -1245,6 +1326,7 @@ where
             output: Output::Path(dest),
             overwrite: true,
             format: pipeline.output.clone(),
+            allow_experimental: true,
             ..Job::default()
         };
         match engine.run(&job, reporter, cancel.clone()) {

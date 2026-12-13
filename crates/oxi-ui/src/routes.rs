@@ -34,6 +34,9 @@ pub struct Landing {
     pub target_format: Option<&'static str>,
     /// Which part of the workbench the page emphasises.
     pub focus: Focus,
+    /// Form values set when the page opens, such as `subtitle=srt` for
+    /// Transcribe. Each key is an option of the resolved tool.
+    pub presets: &'static [(&'static str, &'static str)],
 }
 
 const LANDINGS: &[Landing] = &[
@@ -44,6 +47,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: None,
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/compress-pdf",
@@ -52,6 +56,7 @@ const LANDINGS: &[Landing] = &[
         tool_id: Some("pdf.compress"),
         target_format: Some("pdf"),
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/merge-pdf",
@@ -60,6 +65,7 @@ const LANDINGS: &[Landing] = &[
         tool_id: Some("pdf.merge"),
         target_format: Some("pdf"),
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/docx-to-pdf",
@@ -68,6 +74,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: Some("pdf"),
         focus: Focus::Convert,
+        presets: &[],
     },
     Landing {
         path: "/convert-image",
@@ -76,6 +83,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: None,
         focus: Focus::Convert,
+        presets: &[],
     },
     Landing {
         path: "/resize-image",
@@ -84,6 +92,7 @@ const LANDINGS: &[Landing] = &[
         tool_id: Some("image.resize"),
         target_format: None,
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/vectorize",
@@ -92,6 +101,7 @@ const LANDINGS: &[Landing] = &[
         tool_id: Some("image.trace"),
         target_format: Some("svg"),
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/xlsx-to-csv",
@@ -100,6 +110,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: Some("csv"),
         focus: Focus::Convert,
+        presets: &[],
     },
     Landing {
         path: "/json-to-yaml",
@@ -108,6 +119,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: Some("yaml"),
         focus: Focus::Convert,
+        presets: &[],
     },
     Landing {
         path: "/ocr",
@@ -116,6 +128,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &["ml.ocr"],
         target_format: None,
         focus: Focus::Workbench,
+        presets: &[],
     },
     Landing {
         path: "/remove-bg",
@@ -124,6 +137,16 @@ const LANDINGS: &[Landing] = &[
         alternates: &["ml.remove-background"],
         target_format: None,
         focus: Focus::Workbench,
+        presets: &[],
+    },
+    Landing {
+        path: "/transcribe",
+        title: "Transcribe audio",
+        tool_id: Some("ml.transcribe"),
+        alternates: &[],
+        target_format: None,
+        focus: Focus::Workbench,
+        presets: &[("subtitle", "srt")],
     },
     Landing {
         path: "/probe",
@@ -132,6 +155,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: None,
         focus: Focus::Probe,
+        presets: &[],
     },
     Landing {
         path: "/batch",
@@ -140,6 +164,7 @@ const LANDINGS: &[Landing] = &[
         alternates: &[],
         target_format: None,
         focus: Focus::Batch,
+        presets: &[],
     },
 ];
 
@@ -168,12 +193,14 @@ pub fn resolve_tool(registry: &oxi::Registry, landing: &Landing) -> Option<&'sta
         .find(|id| registry.get(id).is_some())
 }
 
-/// On-device vision / ML pages (`/ocr`, `/remove-bg`) whose primary or alternate
-/// tool is registered in this build (macOS Apple Vision or cross-platform `ml.*`).
+/// On-device vision / ML pages (`/ocr`, `/remove-bg`, `/transcribe`) whose
+/// primary or alternate tool is registered in this build: macOS Apple Vision
+/// when present, otherwise the cross-platform `ml.*` tools (Windows, Linux,
+/// and macOS builds without `apple`).
 pub fn vision_landings(registry: &oxi::Registry) -> Vec<&'static Landing> {
     LANDINGS
         .iter()
-        .filter(|landing| matches!(landing.path, "/ocr" | "/remove-bg"))
+        .filter(|landing| matches!(landing.path, "/ocr" | "/remove-bg" | "/transcribe"))
         .filter(|landing| resolve_tool(registry, landing).is_some())
         .collect()
 }

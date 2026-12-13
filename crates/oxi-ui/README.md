@@ -25,6 +25,19 @@ cargo run -p oxi-ui --features desktop
 
 Watch folders live in `src/watch.rs`. `prime` records files already in the directory. `poll` runs the saved pipeline on files added since then, one directory level, skipping symlinks and the output directory. While Start watching is on, the desktop window polls every 2 seconds on a background thread. There is no FSEvents or inotify daemon. The watch tab is omitted on `wasm32`.
 
+## Local ML (`ml` feature)
+
+```
+cargo run -p oxi-ui --features desktop,ml
+```
+
+- `/ocr`, `/remove-bg` and `/transcribe` show on every platform when the `ml.*` tools are built in. On macOS, Apple Vision still wins for OCR and background removal when the `apple` tools are registered.
+- Transcribe presets `subtitle=srt`. The run adds a `.srt` or `.vtt` file next to the transcript JSON, and Save As writes both.
+- The **Models** tab lists every manifest model with its size, licence and state (Installed, Not installed, Incomplete, Damaged). It has Download (progress bar and Cancel), Delete and Check again. Weights under a licence outside the permissive list (the CC-BY-SA `ocrs-en` OCR weights) show the licence and sources first. Nothing downloads until you press Accept.
+- When Export needs a model that is not installed, the run does not start. A card offers the download, and Export runs again once the model is in place. A run that fails with `E-ML-MODEL-MISSING`, `-HASH`, `-SIZE` or `-FORMAT` gets the same card.
+- The window turns experimental tools on for its runs (`allow_experimental`) and gives every ML step the per-user model folder (`OXI_MODEL_DIR` or the platform data dir).
+- Download, verify and delete are `oxi::io::models`, the code `oxi models` runs: system `curl` with fixed arguments, then a size and SHA-256 check and an atomic rename.
+
 ## Web and the PWA
 
 ```

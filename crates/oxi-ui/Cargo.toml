@@ -18,11 +18,14 @@ desktop = ["dioxus/desktop", "rfd"]
 web = ["dioxus/web"]
 # Native save / open dialogs. Enabled by `desktop`.
 rfd = ["dep:rfd"]
-# Cross-platform pure-Rust local ML (OCR, background removal, model checks).
-ml = ["oxi/ml"]
+# Cross-platform pure-Rust local ML: OCR, background removal, transcription
+# and the Models screen (download, verify, delete weights).
+ml = ["oxi/ml", "dep:oxi-ml"]
 
 [dependencies]
 serde_json.workspace = true
+# The model manifest for the Models screen (with `ml`).
+oxi-ml = { workspace = true, optional = true }
 dioxus = { version = "0.7.10", optional = true, default-features = false, features = [
     "macro",
     "html",
@@ -43,6 +46,10 @@ oxi = { workspace = true, features = ["default", "apple"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 oxi = { workspace = true, features = ["default"] }
+
+[dev-dependencies]
+# The ToolOptions derive in the tests expands to `oxi_core::` paths.
+oxi-core.workspace = true
 
 [[bin]]
 name = "oxi-ui"

@@ -7,10 +7,16 @@
 //! - [`expand`]: input arguments: globs, `@list.txt` files and `-` for stdin.
 //! - [`output`]: output paths, directories and templates such as `out/{stem}-p{page:03}.png`.
 //! - [`temp`]: a scoped temporary directory removed on drop.
+//! - [`model_dir`]: the per-user ML model directory and how `ml.*` tools get it.
+//! - `models` (not on wasm32): list, verify, download (system curl) and delete
+//!   the local ML weights.
 //!
 //! Format crates never use this crate; only the facade and shells do.
 
 pub mod expand;
+pub mod model_dir;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod models;
 pub mod output;
 pub mod read;
 pub mod temp;

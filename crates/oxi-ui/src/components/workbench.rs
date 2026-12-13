@@ -25,12 +25,14 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 const CSS: &str = include_str!("workbench.css");
 const NATIVE: bool = cfg!(all(feature = "desktop", not(target_arch = "wasm32")));
 const SHOW_WATCH: bool = cfg!(not(target_arch = "wasm32"));
+/// The Models screen: local ML weights (download, verify, delete).
+const SHOW_MODELS: bool = cfg!(all(feature = "ml", not(target_arch = "wasm32")));
 
 /// Sound on or off. Mirrors the topbar toggle so any handler can play a cue.
 static SOUND_ON: AtomicBool = AtomicBool::new(true);
 
-type Session = Signal<Workbench, SyncStorage>;
-type CancelSlot = Signal<CancelToken, SyncStorage>;
+pub(crate) type Session = Signal<Workbench, SyncStorage>;
+pub(crate) type CancelSlot = Signal<CancelToken, SyncStorage>;
 type WatchSig = Signal<WatchSession, SyncStorage>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,7 @@ enum Mode {
     Studio,
     Batch,
     Watch,
+    Models,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,6 +65,15 @@ pub fn app() -> Element {
     let batch_dir = use_signal(String::new);
     let mut sound_on = use_signal(|| true);
     let mut heard = use_signal(|| 0u64);
+    #[cfg(not(target_arch = "wasm32"))]
+    let models_panel = use_signal_sync(crate::models::ModelsPanel::for_this_build);
+    #[cfg(not(target_arch = "wasm32"))]
+    use_hook(move || {
+        super::models_view::install_panel(models_panel);
+        if SHOW_MODELS {
+            super::models_view::refresh(models_panel);
+        }
+    });
 
     // Restore the stored sound preference once, and open any files passed on the command line.
     use_hook(move || {
@@ -159,6 +171,16 @@ pub fn app() -> Element {
                             "Watch"
                         }
                     }
+                    if SHOW_MODELS {
+                        button {
+                            aria_pressed: pressed(mode_now == Mode::Models),
+                            onclick: move |_| {
+                                sfx(Sound::Click);
+                                mode.set(Mode::Models);
+                            },
+                            "Models"
+                        }
+                    }
                 }
                 span { class: "spacer" }
                 span { class: "ob-status ob-status--clean", "Local only" }
@@ -201,6 +223,8 @@ pub fn app() -> Element {
                     {batch_view(session, cancel, batch_paths, batch_dir, &snap)}
                 } else if mode_now == Mode::Watch && SHOW_WATCH {
                     {watch_view(session, watch, engine, &snap)}
+                } else if mode_now == Mode::Models && SHOW_MODELS {
+                    {models_screen_or_empty()}
                 } else if snap.files.is_empty() {
                     {empty_state(session, engine, over, dragging)}
                 } else {
@@ -350,7 +374,9 @@ fn empty_state(
                     } else {
                         "Local ML · on-device"
                     };
-                    let (title, hint) = if path == "/ocr" {
+                    let (title, hint) = if path == "/transcribe" {
+                        ("Transcribe audio", "Local Whisper · text, SRT or VTT subtitles")
+                    } else if path == "/ocr" {
                         if is_apple {
                             ("Scan OCR", "Vision OCR · searchable PDF, Word, text")
                         } else {
@@ -495,7 +521,9 @@ fn canvas(
                     span { style: "{bar}" }
                 }
             }
-            if !snap.outputs.is_empty() {
+            if let Some(offer) = snap.model_offer.clone() {
+                {offer_card_or_empty(session, _cancel, &offer)}
+            } else if !snap.outputs.is_empty() {
                 {result_banner(session, snap)}
             }
             div { class: "ob-pipeline",
@@ -1542,19 +1570,38 @@ fn refresh_preview(mut session: Session, cancel: Option<CancelToken>) {
     }
 }
 
-fn start_export(mut session: Session, mut cancel: CancelSlot) {
+pub(crate) fn start_export(mut session: Session, mut cancel: CancelSlot) {
     let Ok(engine) = shared_engine() else {
         return;
     };
     let (inputs, pipeline, format, before, id, token) = {
         let mut current = session.write();
-        let pipeline = match current.armed_pipeline(engine.registry()) {
+        #[allow(unused_mut)]
+        let mut pipeline = match current.armed_pipeline(engine.registry()) {
             Ok(pipeline) => pipeline,
             Err(err) => {
                 current.fail(&err);
                 return;
             }
         };
+        // ML steps get the model folder; a model that is not installed is
+        // offered for download instead of starting a run that would fail.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(panel) = super::models_view::panel() {
+            let (specs, dir) = {
+                let state = panel.read();
+                let specs: Vec<_> = state.rows.iter().map(|r| r.spec.clone()).collect();
+                (specs, state.dir.clone())
+            };
+            if let Some(missing) =
+                crate::models::prepare_run(engine.registry(), &mut pipeline, &specs, dir.as_deref())
+            {
+                let task = crate::models::task_for(engine.registry(), &pipeline);
+                current.offer_model(&missing, task, true);
+                return;
+            }
+        }
+        current.model_offer = None;
         let inputs = current.conversion_inputs(engine.registry(), &pipeline);
         if inputs.is_empty() {
             current.notice_level = NoticeLevel::Error;
@@ -1608,9 +1655,50 @@ fn start_export(mut session: Session, mut cancel: CancelSlot) {
                 current.store_run(run, before);
                 current.attach_output_preview(engine);
             }
-            Err(err) => current.fail(&err),
+            Err(err) => fail_or_offer(&mut current, engine, &pipeline, &err),
         }
     });
+}
+
+/// A run failed. A missing or broken model becomes a download offer.
+fn fail_or_offer(
+    current: &mut Workbench,
+    engine: &'static Engine,
+    pipeline: &oxi::Pipeline,
+    err: &oxi::OxiError,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(model) = crate::models::offer_from_error(err, engine.registry(), pipeline) {
+        let task = crate::models::task_for(engine.registry(), pipeline);
+        current.offer_model(&model, task, true);
+        return;
+    }
+    let _ = (engine, pipeline);
+    current.fail(err);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn models_screen_or_empty() -> Element {
+    match super::models_view::panel() {
+        Some(panel) => super::models_view::models_screen(panel),
+        None => rsx! {},
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn models_screen_or_empty() -> Element {
+    rsx! {}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn offer_card_or_empty(session: Session, cancel: CancelSlot, offer: &model::ModelOffer) -> Element {
+    super::models_view::offer_card(session, cancel, offer)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn offer_card_or_empty(session: Session, cancel: CancelSlot, offer: &model::ModelOffer) -> Element {
+    let _ = (session, cancel, offer);
+    rsx! {}
 }
 
 fn save_outputs(mut session: Session) {

@@ -1,9 +1,7 @@
 //! The per-user model directory and how `ml.*` tools receive it.
 //!
-//! One source for both shells: `oxi-mcp` compiles it as `oxi_mcp::model_dir`
-//! and `oxi-cli` includes this same file with `#[path]`, so the CLI keeps it
-//! in builds without the `mcp` feature. It depends only on `oxi` and
-//! `serde_json`, which both crates already use.
+//! One source for every shell: the CLI, the MCP server (re-exported as
+//! `oxi_mcp::model_dir`) and the desktop app use this module.
 //!
 //! The directory is `OXI_MODEL_DIR` when set, otherwise
 //! `~/Library/Application Support/oxibench/models` on macOS,
@@ -11,7 +9,7 @@
 //! `$XDG_DATA_HOME/oxibench/models` (or `~/.local/share/oxibench/models`)
 //! elsewhere.
 
-use oxi::{Pipeline, Registry, Tool};
+use oxi_core::{Pipeline, Registry, Tool};
 use serde_json::{Map, Value as Json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -166,7 +164,7 @@ pub fn add_model_dir_to_pipeline(reg: &Registry, pipeline: &mut Pipeline, dir: &
 /// `E-TOOL-EXPERIMENTAL` for a stable tool that would run an experimental
 /// `ml.*` tool as its engine (`pdf.ocr --engine ml`). The engine gates only
 /// the tools a pipeline names, so the shells check this before they run it.
-pub fn check_experimental_engines(reg: &Registry, pipeline: &Pipeline) -> oxi::Result<()> {
+pub fn check_experimental_engines(reg: &Registry, pipeline: &Pipeline) -> oxi_core::Result<()> {
     for step in &pipeline.steps {
         let Some(tool) = reg.get(&step.tool) else {
             continue;
@@ -180,9 +178,9 @@ pub fn check_experimental_engines(reg: &Registry, pipeline: &Pipeline) -> oxi::R
         let engine_id = format!("ml.{verb}");
         let experimental = reg
             .get(&engine_id)
-            .is_some_and(|e| e.stability() == oxi::Stability::Experimental);
+            .is_some_and(|e| e.stability() == oxi_core::Stability::Experimental);
         if experimental {
-            return Err(oxi::OxiError::usage(
+            return Err(oxi_core::OxiError::usage(
                 "E-TOOL-EXPERIMENTAL",
                 format!(
                     "`{}` would run the experimental `{engine_id}` as its engine",

@@ -618,7 +618,11 @@ fn truncated_png_does_not_panic() {
 
 #[test]
 fn routes_preselect_tools_and_targets() {
-    assert_eq!(routes::landings().len(), 13);
+    assert_eq!(routes::landings().len(), 14);
+    assert_eq!(
+        parse_route("/transcribe").unwrap().tool_id,
+        Some("ml.transcribe")
+    );
     assert_eq!(parse_route("/").unwrap().path, "/");
     assert_eq!(parse_route("/probe/").unwrap().focus, Focus::Probe);
     assert_eq!(parse_route("/batch?x=1").unwrap().focus, Focus::Batch);
@@ -1230,7 +1234,11 @@ fn apple_actions_scope_to_images_and_pdfs_on_macos() {
         .iter()
         .map(|landing| landing.path)
         .collect();
-    assert_eq!(paths, ["/ocr", "/remove-bg"]);
+    if registry.get("ml.transcribe").is_some() {
+        assert_eq!(paths, ["/ocr", "/remove-bg", "/transcribe"]);
+    } else {
+        assert_eq!(paths, ["/ocr", "/remove-bg"]);
+    }
 }
 
 fn artifact(name: &str, format: &str, bytes: &[u8]) -> OutputArtifact {

@@ -12,6 +12,8 @@
 pub mod cli_gen;
 pub mod forms;
 pub mod model;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod models;
 pub mod present;
 pub mod preview;
 pub mod routes;
@@ -27,10 +29,10 @@ pub mod components;
 pub use cli_gen::{PipelineBuilder, cli_command, recipe_yaml};
 pub use forms::{Field, FieldKind, form_from_schema, validate_values};
 pub use model::{
-    MemoryRun, OpenFile, OutputArtifact, ReadableResult, RunUpdate, Shortcut, Workbench,
-    actions_for, field_owns_key, inspect_bytes, inspect_path, pipeline_uses_every_file,
+    MemoryRun, ModelOffer, OpenFile, OutputArtifact, ReadableResult, RunUpdate, Shortcut,
+    Workbench, actions_for, field_owns_key, inspect_bytes, inspect_path, pipeline_uses_every_file,
     progress_ignore, readable_result, run_batch, run_batch_live, run_memory, run_memory_live,
-    shortcut_for, spawn_memory_run, view_of,
+    shortcut_for, spawn_memory_run, subtitle_artifacts, view_of,
 };
 pub use present::{
     NoticeLevel, badge_class, badge_code, default_batch_dir, document_facts, format_bytes,
@@ -48,3 +50,7 @@ pub use watch::{POLL_EVERY, WatchFolder, WatchSession};
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod models_tests;

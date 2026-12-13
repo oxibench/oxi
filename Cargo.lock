@@ -6292,7 +6292,6 @@ dependencies = [
  "oxi-ml",
  "rpassword",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -6388,6 +6387,8 @@ dependencies = [
  "memmap2",
  "oxi-core",
  "proptest",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -6544,6 +6545,8 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "oxi",
+ "oxi-core",
+ "oxi-ml",
  "rfd 0.15.4",
  "serde_json",
 ]

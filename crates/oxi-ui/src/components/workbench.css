@@ -800,3 +800,38 @@ html, body { height: 100%; }
   .ob-progress--active > span::after { animation: none; }
   .ob-tile:hover, .ob-tile:active, .ob-pill:active, .ob-seg button:active, .ob-btn:active { transform: none; }
 }
+
+/* Models screen and the missing-model card */
+.ob-models {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-4);
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  max-width: 1040px;
+}
+.ob-models-head { display: grid; gap: var(--space-2); }
+.ob-model-list { display: grid; gap: var(--space-2); }
+.ob-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.ob-model-main { display: grid; gap: 2px; min-width: 0; }
+.ob-model-main .ob-meta { overflow: hidden; text-overflow: ellipsis; }
+.ob-model .ob-licence { grid-column: 1 / -1; }
+.ob-licence { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--warning); border-radius: var(--radius-md); background: var(--warning-surface); }
+.ob-licence-text { width: 100%; white-space: pre-wrap; padding: var(--space-3); }
+.ob-model-progress { display: grid; grid-template-columns: minmax(120px, 1fr) auto auto; align-items: center; gap: var(--space-3); }
+.ob-offer { border-color: var(--warning); }
+@media (max-width: 760px) {
+  .ob-model { grid-template-columns: 1fr 1fr; }
+  .ob-model-main { grid-column: 1 / -1; }
+  .ob-model-progress { grid-template-columns: 1fr; }
+}
