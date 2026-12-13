@@ -1,8 +1,9 @@
 //! Oxibench: Spreadsheet family.
 //!
 //! Codecs between XLSX, ODS, CSV, TSV and (with the `parquet` feature) Parquet
-//! and the `Table` IR, a `Table` to `Doc` bridge so workbooks lay out to PDF,
-//! user tools over tables, and the spreadsheet prober.
+//! and the `Table` IR, a `Table` to `Doc` bridge so tables lay out to PDF, an
+//! XLSX to `Doc` print layout that follows Excel's number formats, styles and
+//! page setup, user tools over tables, and the spreadsheet prober.
 //!
 //! Every reader treats its input as hostile: ZIP entries are read through a
 //! decompression budget, XML depth is bounded, DTDs and custom entities are
@@ -15,9 +16,11 @@ mod csvio;
 mod doc;
 mod filter;
 mod infer;
+mod numfmt;
 mod ods;
 #[cfg(feature = "parquet")]
 mod parquet_io;
+mod print;
 mod probe;
 mod strip;
 mod table;
@@ -44,6 +47,7 @@ pub fn register(reg: &mut Registry) {
         reg.add(parquet_io::EncodeParquet);
     }
     reg.add(doc::TableToDoc);
+    reg.add(print::XlsxToDoc);
     reg.add(tools::Merge);
     reg.add(tools::Split);
     reg.add(tools::Dedupe);

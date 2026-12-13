@@ -21,11 +21,11 @@ the planner inserts.
 | [Office](office.md) | 7 | 25 | 9 | 16 |
 | [PDF](pdf.md) | 1 | 35 | 30 | 5 |
 | [Render](render.md) | 0 | 6 | 1 | 5 |
-| [Sheet](sheet.md) | 5 | 20 | 11 | 9 |
+| [Sheet](sheet.md) | 5 | 21 | 11 | 10 |
 | [Slides](slides.md) | 2 | 9 | 7 | 2 |
 | [Text](text.md) | 1 | 7 | 7 | 0 |
 | [Video](video.md) | 4 | 0 | 0 | 0 |
 
-15 families, 211 tools.
+15 families, 212 tools.
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.

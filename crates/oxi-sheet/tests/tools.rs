@@ -705,10 +705,7 @@ fn table_to_doc_handles_empty_and_is_a_convert_edge() {
         Kind::Ir(oxi_core::IrKind::Doc),
     )
     .unwrap();
-    assert_eq!(
-        route.steps,
-        vec!["sheet.decode.xlsx", "sheet.convert.table-doc"]
-    );
+    assert_eq!(route.steps, vec!["sheet.convert.xlsx-doc"]);
     let e = ctx
         .registry
         .get("sheet.convert.table-doc")

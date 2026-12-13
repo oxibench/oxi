@@ -1,0 +1,2717 @@
+//! `sheet.convert.xlsx-doc`: lay an XLSX workbook out as Excel prints it.
+//!
+//! The `Table` IR keeps values only, so printing reads the package again for
+//! what a printout shows: number formats, fonts, fills, borders, alignment,
+//! merged cells, column widths, hidden rows and columns, and each sheet's
+//! print settings (print area, print titles, orientation, paper size,
+//! scaling and fit to page, margins, centring, gridlines, page breaks, page
+//! order, headers and footers). Hidden sheets are not printed.
+//!
+//! What the document model cannot express is approximated and reported:
+//! row heights and vertical alignment follow the text, rotated text prints
+//! horizontally (stacked text prints one character per line), and one
+//! header and footer serves the whole workbook.
+
+use crate::numfmt::{self, Shown, rgb};
+use crate::table::{ms_to_serial, parse_datetime};
+use crate::xlsx::{MAX_COLS, MAX_ROWS, ooxml_unescape, parse_ref, read_workbook, resolve_target};
+use crate::xml::{X, XmlReader, attr, local};
+use crate::zipio::Package;
+use crate::{cell_cap, check_cells, one_blob};
+use oxi_core::format::XLSX;
+use oxi_core::ir::{
+    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, PageSetup,
+    ParaStyle, TableBorders, TextStyle,
+};
+use oxi_core::{
+    Cost, Ctx, IrKind, Kind, OxiError, ProbeReport, Result, Role, Signature, Tool, Value,
+};
+use std::collections::{BTreeMap, HashMap};
+
+const PT_PER_INCH: f32 = 72.0;
+/// Excel's default font size.
+const DEFAULT_SIZE: f32 = 11.0;
+/// Points per indent level.
+const INDENT_PT: f32 = 9.0;
+/// Printed gridline.
+const GRID: Border = Border {
+    width: 0.25,
+    color: None,
+};
+/// Height of a single-line row in the layout: cap height plus cell insets.
+fn row_height_pt(size: f32) -> f32 {
+    size * 0.75 + 8.0
+}
+
+// ---------------------------------------------------------------- styles
+
+#[derive(Debug, Clone, PartialEq)]
+struct Font {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    size: f32,
+    color: Option<Color>,
+    name: Option<String>,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            size: DEFAULT_SIZE,
+            color: None,
+            name: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum HAlign {
+    #[default]
+    General,
+    Left,
+    Center,
+    Right,
+    Fill,
+    Justify,
+    CenterContinuous,
+    Distributed,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Xf {
+    num_fmt: u32,
+    font: usize,
+    fill: usize,
+    border: usize,
+    h: HAlign,
+    wrap: bool,
+    indent: u32,
+    rotation: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Sides {
+    left: Option<Border>,
+    right: Option<Border>,
+    top: Option<Border>,
+    bottom: Option<Border>,
+}
+
+#[derive(Debug, Default)]
+struct Styles {
+    num_fmts: HashMap<u32, String>,
+    fonts: Vec<Font>,
+    fills: Vec<Option<Color>>,
+    borders: Vec<Sides>,
+    xfs: Vec<Xf>,
+}
+
+impl Styles {
+    fn xf(&self, i: usize) -> Xf {
+        self.xfs
+            .get(i)
+            .or_else(|| self.xfs.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn font(&self, i: usize) -> Font {
+        self.fonts
+            .get(i)
+            .or_else(|| self.fonts.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn code(&self, id: u32) -> &str {
+        self.num_fmts
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| numfmt::builtin(id))
+            .unwrap_or("General")
+    }
+    fn fill(&self, i: usize) -> Option<Color> {
+        self.fills.get(i).copied().flatten()
+    }
+    fn sides(&self, i: usize) -> Sides {
+        self.borders.get(i).copied().unwrap_or_default()
+    }
+    /// Whether a style shows anything on an empty cell.
+    fn visible_empty(&self, i: usize) -> bool {
+        let xf = self.xf(i);
+        self.fill(xf.fill).is_some() || self.sides(xf.border) != Sides::default()
+    }
+}
+
+/// Theme colours in Excel's index order: lt1, dk1, lt2, dk2, accent1-6, hlink, folHlink.
+#[derive(Clone)]
+struct Theme([u32; 12]);
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self([
+            0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000,
+            0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,
+        ])
+    }
+}
+
+fn parse_theme(ctx: &Ctx, text: &str, what: &str) -> Result<Theme> {
+    let mut theme = Theme::default();
+    let names = [
+        "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ];
+    let mut x = XmlReader::new(ctx, text, what);
+    let mut cur: Option<usize> = None;
+    let mut in_scheme = false;
+    loop {
+        match x.next()? {
+            X::Start(e) | X::Empty(e) => {
+                let name = local(&e);
+                if name == b"clrScheme" {
+                    in_scheme = true;
+                } else if in_scheme
+                    && let Some(i) = names.iter().position(|n| n.as_bytes() == name.as_slice())
+                {
+                    cur = Some(i);
+                } else if let Some(i) = cur {
+                    let val = match name.as_slice() {
+                        b"srgbClr" => attr(&e, "val", what)?,
+                        b"sysClr" => attr(&e, "lastClr", what)?,
+                        _ => None,
+                    };
+                    if let Some(v) = val.and_then(|v| u32::from_str_radix(v.trim(), 16).ok())
+                        && let Some(slot) = theme.0.get_mut(i)
+                    {
+                        *slot = v & 0xFF_FFFF;
+                    }
+                    cur = None;
+                }
+            }
+            X::End => {}
+            X::Eof => break,
+            X::Text(_) => {}
+        }
+    }
+    Ok(theme)
+}
+
+/// Apply an Excel tint (-1..1) to a colour through HSL lightness.
+fn tint(c: u32, t: f64) -> u32 {
+    if !t.is_finite() || t == 0.0 {
+        return c;
+    }
+    let t = t.clamp(-1.0, 1.0);
+    let (r, g, b) = (
+        f64::from((c >> 16) & 0xFF) / 255.0,
+        f64::from((c >> 8) & 0xFF) / 255.0,
+        f64::from(c & 0xFF) / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let mut l = (max + min) / 2.0;
+    let d = max - min;
+    let (h, s) = if d == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let s = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+        let h = if max == r {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (h / 6.0, s)
+    };
+    l = if t < 0.0 {
+        l * (1.0 + t)
+    } else {
+        l * (1.0 - t) + t
+    };
+    let hue = |p: f64, q: f64, mut t: f64| {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    let (r, g, b) = if s == 0.0 {
+        (l, l, l)
+    } else {
+        let q = if l < 0.5 {
+            l * (1.0 + s)
+        } else {
+            l + s - l * s
+        };
+        let p = 2.0 * l - q;
+        (
+            hue(p, q, h + 1.0 / 3.0),
+            hue(p, q, h),
+            hue(p, q, h - 1.0 / 3.0),
+        )
+    };
+    let ch = |v: f64| ((v.clamp(0.0, 1.0) * 255.0).round() as u32) & 0xFF;
+    (ch(r) << 16) | (ch(g) << 8) | ch(b)
+}
+
+struct Palette {
+    theme: Theme,
+    indexed: Vec<u32>,
+}
+
+impl Palette {
+    /// A colour from a `<color>`-like element. `None` is automatic.
+    fn color(&self, e: &quick_xml::events::BytesStart<'_>, what: &str) -> Result<Option<Color>> {
+        if attr(e, "auto", what)?.is_some_and(|v| v == "1" || v == "true") {
+            return Ok(None);
+        }
+        let t: f64 = attr(e, "tint", what)?
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0.0);
+        if let Some(v) = attr(e, "rgb", what)? {
+            let v = v.trim();
+            let hex = if v.len() == 8 {
+                v.get(2..).unwrap_or(v)
+            } else {
+                v
+            };
+            if let Ok(n) = u32::from_str_radix(hex, 16) {
+                return Ok(Some(rgb(tint(n & 0xFF_FFFF, t))));
+            }
+            return Ok(None);
+        }
+        if let Some(i) = attr(e, "theme", what)?.and_then(|v| v.trim().parse::<usize>().ok()) {
+            return Ok(self.theme.0.get(i).map(|c| rgb(tint(*c, t))));
+        }
+        if let Some(i) = attr(e, "indexed", what)?.and_then(|v| v.trim().parse::<usize>().ok()) {
+            let c = match i {
+                64 => return Ok(None),
+                65 => 0xFFFFFF,
+                0..=7 => self.indexed.get(i).copied().unwrap_or(0),
+                _ => match self.indexed.get(i) {
+                    Some(c) => *c,
+                    None => return Ok(None),
+                },
+            };
+            return Ok(Some(rgb(tint(c, t))));
+        }
+        Ok(None)
+    }
+}
+
+fn default_indexed() -> Vec<u32> {
+    let mut v: Vec<u32> = numfmt::PALETTE.iter().take(8).copied().collect();
+    v.extend_from_slice(&numfmt::PALETTE);
+    v
+}
+
+fn border_width(style: &str) -> f32 {
+    match style {
+        "hair" => 0.25,
+        "medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" | "slantDashDot" => 1.0,
+        "thick" | "double" => 1.5,
+        "none" | "" => 0.0,
+        _ => 0.5,
+    }
+}
+
+fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Styles> {
+    // Custom indexed palette first: colours elsewhere refer to it.
+    let mut indexed = default_indexed();
+    {
+        let mut x = XmlReader::new(ctx, text, what);
+        let mut custom = Vec::new();
+        let mut in_indexed = false;
+        loop {
+            match x.next()? {
+                X::Start(e) | X::Empty(e) => match local(&e).as_slice() {
+                    b"indexedColors" => in_indexed = true,
+                    b"rgbColor" if in_indexed => {
+                        let v = attr(&e, "rgb", what)?.unwrap_or_default();
+                        let hex = if v.len() == 8 {
+                            v.get(2..).unwrap_or(&v)
+                        } else {
+                            &v
+                        };
+                        custom.push(u32::from_str_radix(hex, 16).unwrap_or(0) & 0xFF_FFFF);
+                        if custom.len() > 256 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+                X::End => {
+                    if in_indexed && x.depth() < 2 {
+                        in_indexed = false;
+                    }
+                }
+                X::Eof => break,
+                X::Text(_) => {}
+            }
+        }
+        if !custom.is_empty() {
+            indexed = custom;
+        }
+    }
+    let pal = Palette { theme, indexed };
+    let mut st = Styles::default();
+    let mut x = XmlReader::new(ctx, text, what);
+    #[derive(PartialEq, Clone, Copy)]
+    enum Sec {
+        None,
+        Fonts,
+        Fills,
+        Borders,
+        CellXfs,
+        Other,
+    }
+    let mut sec = Sec::None;
+    let mut sec_depth = 0u32;
+    let mut font: Option<Font> = None;
+    let mut fill: Option<(String, Option<Color>, Option<Color>)> = None;
+    let mut fill_child = "";
+    let mut gradient: Option<Option<Color>> = None;
+    let mut border: Option<Sides> = None;
+    let mut side: Option<(&'static str, f32)> = None;
+    let mut xf: Option<Xf> = None;
+    let mut count = 0u64;
+    loop {
+        let ev = x.next()?;
+        let (e, empty) = match ev {
+            X::Start(e) => (e, false),
+            X::Empty(e) => (e, true),
+            X::End => {
+                let d = x.depth();
+                if sec != Sec::None && d < sec_depth {
+                    sec = Sec::None;
+                }
+                match sec {
+                    Sec::Fonts if d == sec_depth => {
+                        if let Some(f) = font.take() {
+                            st.fonts.push(f);
+                        }
+                    }
+                    Sec::Fills if d == sec_depth => {
+                        let c = match (fill.take(), gradient.take()) {
+                            (_, Some(g)) => g,
+                            (Some((pattern, fg, bg)), None) => match pattern.as_str() {
+                                "" | "none" => None,
+                                "solid" => fg.or(bg).or(Some(Color::BLACK)),
+                                _ => {
+                                    // Patterned fills print as a mix of the two colours.
+                                    let f = fg.unwrap_or(Color::BLACK);
+                                    let b = bg.unwrap_or(Color::WHITE);
+                                    Some(Color {
+                                        r: (f.r + b.r * 3.0) / 4.0,
+                                        g: (f.g + b.g * 3.0) / 4.0,
+                                        b: (f.b + b.b * 3.0) / 4.0,
+                                        a: 1.0,
+                                    })
+                                }
+                            },
+                            (None, None) => None,
+                        };
+                        st.fills.push(c);
+                    }
+                    Sec::Fills => {
+                        fill_child = "";
+                    }
+                    Sec::Borders if d == sec_depth => {
+                        if let Some(b) = border.take() {
+                            st.borders.push(b);
+                        }
+                    }
+                    Sec::Borders => {
+                        side = None;
+                    }
+                    Sec::CellXfs if d == sec_depth => {
+                        if let Some(v) = xf.take() {
+                            st.xfs.push(v);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            X::Eof => break,
+            X::Text(_) => continue,
+        };
+        let name = local(&e);
+        let d = x.depth();
+        if sec == Sec::None {
+            sec = match name.as_slice() {
+                b"fonts" => Sec::Fonts,
+                b"fills" => Sec::Fills,
+                b"borders" => Sec::Borders,
+                b"cellXfs" => Sec::CellXfs,
+                b"numFmt" => {
+                    if let (Some(id), Some(code)) =
+                        (attr(&e, "numFmtId", what)?, attr(&e, "formatCode", what)?)
+                        && let Ok(id) = id.trim().parse::<u32>()
+                    {
+                        st.num_fmts.insert(id, code);
+                        count += 1;
+                        check_cells(ctx, count)?;
+                    }
+                    Sec::None
+                }
+                b"dxfs" | b"cellStyleXfs" | b"extLst" | b"tableStyles" | b"colors" => {
+                    if empty {
+                        Sec::None
+                    } else {
+                        Sec::Other
+                    }
+                }
+                _ => Sec::None,
+            };
+            if sec != Sec::None {
+                if empty {
+                    sec = Sec::None;
+                } else {
+                    // A child's end returns to the section's own depth.
+                    sec_depth = d;
+                }
+            }
+            continue;
+        }
+        count += 1;
+        if count.is_multiple_of(4096) {
+            check_cells(ctx, count)?;
+            ctx.check_cancelled()?;
+        }
+        match sec {
+            Sec::Fonts => match name.as_slice() {
+                b"font" => {
+                    font = Some(Font::default());
+                    if empty {
+                        st.fonts.push(Font::default());
+                        font = None;
+                    }
+                }
+                other => {
+                    if let Some(f) = font.as_mut() {
+                        apply_font_prop(f, other, &e, &pal, what)?;
+                    }
+                }
+            },
+            Sec::Fills => match name.as_slice() {
+                b"fill" => {
+                    fill = Some((String::new(), None, None));
+                    if empty {
+                        st.fills.push(None);
+                        fill = None;
+                    }
+                }
+                b"patternFill" => {
+                    if let Some(f) = fill.as_mut() {
+                        f.0 = attr(&e, "patternType", what)?.unwrap_or_default();
+                    }
+                }
+                b"fgColor" => {
+                    if let Some(f) = fill.as_mut() {
+                        f.1 = pal.color(&e, what)?;
+                    }
+                }
+                b"bgColor" => {
+                    if let Some(f) = fill.as_mut() {
+                        f.2 = pal.color(&e, what)?;
+                    }
+                }
+                b"gradientFill" => gradient = Some(None),
+                b"stop" => fill_child = "stop",
+                b"color" if fill_child == "stop" => {
+                    if let Some(g) = gradient.as_mut()
+                        && g.is_none()
+                    {
+                        *g = pal.color(&e, what)?;
+                    }
+                }
+                _ => {}
+            },
+            Sec::Borders => match name.as_slice() {
+                b"border" => {
+                    border = Some(Sides::default());
+                    if empty {
+                        st.borders.push(Sides::default());
+                        border = None;
+                    }
+                }
+                b"left" | b"start" | b"right" | b"end" | b"top" | b"bottom" => {
+                    let which: &'static str = match name.as_slice() {
+                        b"left" | b"start" => "left",
+                        b"right" | b"end" => "right",
+                        b"top" => "top",
+                        _ => "bottom",
+                    };
+                    let w = border_width(&attr(&e, "style", what)?.unwrap_or_default());
+                    if w > 0.0 {
+                        set_side(
+                            border.as_mut(),
+                            which,
+                            Border {
+                                width: w,
+                                color: None,
+                            },
+                        );
+                        if !empty {
+                            side = Some((which, w));
+                        }
+                    }
+                }
+                b"color" => {
+                    if let Some((which, w)) = side {
+                        let color = pal.color(&e, what)?;
+                        set_side(border.as_mut(), which, Border { width: w, color });
+                    }
+                }
+                _ => {}
+            },
+            Sec::CellXfs => match name.as_slice() {
+                b"xf" => {
+                    let num = |n: Option<String>| n.and_then(|v| v.trim().parse::<u64>().ok());
+                    let v = Xf {
+                        num_fmt: num(attr(&e, "numFmtId", what)?)
+                            .unwrap_or(0)
+                            .min(u64::from(u32::MAX)) as u32,
+                        font: num(attr(&e, "fontId", what)?).unwrap_or(0) as usize,
+                        fill: num(attr(&e, "fillId", what)?).unwrap_or(0) as usize,
+                        border: num(attr(&e, "borderId", what)?).unwrap_or(0) as usize,
+                        ..Xf::default()
+                    };
+                    if empty {
+                        st.xfs.push(v);
+                    } else {
+                        xf = Some(v);
+                    }
+                }
+                b"alignment" => {
+                    if let Some(v) = xf.as_mut() {
+                        v.h = match attr(&e, "horizontal", what)?.as_deref() {
+                            Some("left") => HAlign::Left,
+                            Some("center") => HAlign::Center,
+                            Some("right") => HAlign::Right,
+                            Some("fill") => HAlign::Fill,
+                            Some("justify") => HAlign::Justify,
+                            Some("centerContinuous") => HAlign::CenterContinuous,
+                            Some("distributed") => HAlign::Distributed,
+                            _ => HAlign::General,
+                        };
+                        v.wrap =
+                            attr(&e, "wrapText", what)?.is_some_and(|w| w == "1" || w == "true");
+                        v.indent = attr(&e, "indent", what)?
+                            .and_then(|w| w.trim().parse().ok())
+                            .unwrap_or(0u32)
+                            .min(250);
+                        v.rotation = attr(&e, "textRotation", what)?
+                            .and_then(|w| w.trim().parse().ok())
+                            .unwrap_or(0u32);
+                    }
+                }
+                _ => {}
+            },
+            Sec::Other | Sec::None => {}
+        }
+    }
+    Ok(st)
+}
+
+fn set_side(b: Option<&mut Sides>, which: &str, v: Border) {
+    if let Some(b) = b {
+        match which {
+            "left" => b.left = Some(v),
+            "right" => b.right = Some(v),
+            "top" => b.top = Some(v),
+            _ => b.bottom = Some(v),
+        }
+    }
+}
+
+fn on(e: &quick_xml::events::BytesStart<'_>, what: &str) -> Result<bool> {
+    Ok(attr(e, "val", what)?.is_none_or(|v| v != "0" && v != "false" && v != "none"))
+}
+
+fn apply_font_prop(
+    f: &mut Font,
+    name: &[u8],
+    e: &quick_xml::events::BytesStart<'_>,
+    pal: &Palette,
+    what: &str,
+) -> Result<()> {
+    match name {
+        b"b" => f.bold = on(e, what)?,
+        b"i" => f.italic = on(e, what)?,
+        b"u" => f.underline = on(e, what)?,
+        b"strike" => f.strike = on(e, what)?,
+        b"sz" => {
+            if let Some(v) = attr(e, "val", what)?.and_then(|v| v.trim().parse::<f32>().ok())
+                && v.is_finite()
+            {
+                f.size = v.clamp(1.0, 409.0);
+            }
+        }
+        b"color" => f.color = pal.color(e, what)?,
+        b"name" | b"rFont" => {
+            f.name = attr(e, "val", what)?.filter(|v| !v.is_empty() && v.len() < 64);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- shared strings
+
+/// A shared string: plain text, plus runs when it carries rich formatting.
+#[derive(Debug, Clone, Default)]
+struct SharedStr {
+    text: String,
+    runs: Vec<(String, Option<Font>)>,
+}
+
+fn parse_shared(ctx: &Ctx, text: &str, what: &str, pal: &Palette) -> Result<Vec<SharedStr>> {
+    let mut x = XmlReader::new(ctx, text, what);
+    let mut out: Vec<SharedStr> = Vec::new();
+    let mut cur: Option<(SharedStr, u32)> = None;
+    let mut run: Option<(String, Option<Font>)> = None;
+    let mut in_rpr = false;
+    let mut in_t = false;
+    let mut total = 0u64;
+    loop {
+        match x.next()? {
+            X::Start(e) => match local(&e).as_slice() {
+                b"si" => cur = Some((SharedStr::default(), x.depth())),
+                b"rPh" | b"phoneticPr" => x.skip()?,
+                b"r" if cur.is_some() => run = Some((String::new(), None)),
+                b"rPr" if run.is_some() => {
+                    in_rpr = true;
+                    if let Some(r) = run.as_mut() {
+                        r.1 = Some(Font::default());
+                    }
+                }
+                b"t" if cur.is_some() => in_t = true,
+                other if in_rpr => {
+                    if let Some(Some(f)) = run.as_mut().map(|r| &mut r.1) {
+                        apply_font_prop(f, other, &e, pal, what)?;
+                    }
+                }
+                _ => {}
+            },
+            X::Empty(e) => {
+                let name = local(&e);
+                if name == b"si" {
+                    out.push(SharedStr::default());
+                    check_cells(ctx, out.len() as u64)?;
+                } else if in_rpr && let Some(Some(f)) = run.as_mut().map(|r| &mut r.1) {
+                    apply_font_prop(f, &name, &e, pal, what)?;
+                }
+            }
+            X::Text(t) => {
+                if in_t && let Some((s, _)) = cur.as_mut() {
+                    total = total.saturating_add(t.len() as u64);
+                    s.text.push_str(&t);
+                    if let Some(r) = run.as_mut() {
+                        r.0.push_str(&t);
+                    }
+                }
+            }
+            X::End => {
+                if in_t {
+                    in_t = false;
+                } else if in_rpr {
+                    // Closing a property element or rPr itself.
+                    if run.is_some() && x.depth() < cur.as_ref().map_or(0, |c| c.1) + 2 {
+                        in_rpr = false;
+                    }
+                } else if let Some((s, d)) = cur.as_mut() {
+                    let depth = x.depth();
+                    if depth < *d {
+                        let mut s = std::mem::take(s);
+                        s.text = ooxml_unescape(&s.text);
+                        // Only keep runs that carry formatting.
+                        if !s.runs.iter().any(|r| r.1.is_some()) {
+                            s.runs.clear();
+                        }
+                        for r in &mut s.runs {
+                            r.0 = ooxml_unescape(&r.0);
+                        }
+                        out.push(s);
+                        cur = None;
+                        check_cells(ctx, out.len() as u64)?;
+                        if out.len().is_multiple_of(65_536) {
+                            ctx.check_cancelled()?;
+                        }
+                    } else if depth == *d
+                        && let Some(r) = run.take()
+                    {
+                        s.runs.push(r);
+                    }
+                }
+            }
+            X::Eof => break,
+        }
+        let _ = total;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- worksheet
+
+#[derive(Debug, Clone)]
+enum CellV {
+    Empty,
+    Num(f64),
+    Str(usize),
+    Text(String),
+    Bool(bool),
+    Err(String),
+}
+
+#[derive(Debug, Clone)]
+struct CellData {
+    v: CellV,
+    style: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ColDef {
+    min: u32,
+    max: u32,
+    width: Option<f64>,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct RowDef {
+    hidden: bool,
+    height: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+struct PageX {
+    landscape: bool,
+    paper: u32,
+    scale: u32,
+    fit_w: u32,
+    fit_h: u32,
+    over_then_down: bool,
+}
+
+impl Default for PageX {
+    fn default() -> Self {
+        Self {
+            landscape: false,
+            paper: 1,
+            scale: 100,
+            fit_w: 1,
+            fit_h: 1,
+            over_then_down: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Margins {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl Default for Margins {
+    fn default() -> Self {
+        Self {
+            left: 0.7,
+            right: 0.7,
+            top: 0.75,
+            bottom: 0.75,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Ws {
+    cells: Vec<(u32, u32, CellData)>,
+    cols: Vec<ColDef>,
+    rows: BTreeMap<u32, RowDef>,
+    default_width_px: Option<f32>,
+    default_row_hidden: bool,
+    merges: Vec<Rect>,
+    page: PageX,
+    fit_to_page: bool,
+    margins: Margins,
+    grid: bool,
+    headings: bool,
+    h_center: bool,
+    header: String,
+    footer: String,
+    first_header: Option<String>,
+    first_footer: Option<String>,
+    row_breaks: Vec<u32>,
+    col_breaks: Vec<u32>,
+    has_drawing: bool,
+}
+
+/// A 0-based inclusive cell rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rect {
+    r0: u32,
+    c0: u32,
+    r1: u32,
+    c1: u32,
+}
+
+fn parse_range(s: &str) -> Option<Rect> {
+    let s = s.trim().replace('$', "");
+    let (a, b) = s.split_once(':').unwrap_or((&s, &s));
+    let full_col = |t: &str| -> Option<u32> {
+        if !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphabetic()) {
+            parse_ref(&format!("{t}1")).map(|(_, c)| c)
+        } else {
+            None
+        }
+    };
+    let full_row = |t: &str| -> Option<u32> {
+        t.parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_ROWS).contains(n))
+            .map(|n| n - 1)
+    };
+    if let (Some(c0), Some(c1)) = (full_col(a), full_col(b)) {
+        return Some(Rect {
+            r0: 0,
+            c0: c0.min(c1),
+            r1: MAX_ROWS - 1,
+            c1: c0.max(c1),
+        });
+    }
+    if let (Some(r0), Some(r1)) = (full_row(a), full_row(b)) {
+        return Some(Rect {
+            r0: r0.min(r1),
+            c0: 0,
+            r1: r0.max(r1),
+            c1: MAX_COLS - 1,
+        });
+    }
+    let (r0, c0) = parse_ref(a)?;
+    let (r1, c1) = parse_ref(b)?;
+    Some(Rect {
+        r0: r0.min(r1),
+        c0: c0.min(c1),
+        r1: r0.max(r1),
+        c1: c0.max(c1),
+    })
+}
+
+/// Split a defined-name formula into its comma-separated areas, dropping
+/// sheet prefixes. `None` when any area is not a plain range.
+fn parse_areas(formula: &str) -> Option<Vec<Rect>> {
+    let mut out = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (i, c) in formula.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            ',' if !quoted => {
+                parts.push(formula.get(start..i).unwrap_or_default());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(formula.get(start..).unwrap_or_default());
+    for p in parts.into_iter().take(64) {
+        let range = p.rsplit_once('!').map_or(p, |(_, r)| r);
+        out.push(parse_range(range)?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn flag(v: Option<String>) -> bool {
+    v.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
+    let mut ws = Ws::default();
+    let mut x = XmlReader::new(ctx, text, what);
+    let mut row: u32 = 0;
+    let mut next_col: u32 = 0;
+    struct Cur {
+        r: u32,
+        c: u32,
+        t: String,
+        style: usize,
+        v: String,
+        inline: String,
+        depth: u32,
+    }
+    let mut cur: Option<Cur> = None;
+    #[derive(PartialEq)]
+    enum Mode {
+        None,
+        V,
+        T,
+        Header,
+        Footer,
+        FirstHeader,
+        FirstFooter,
+    }
+    let mut mode = Mode::None;
+    let mut breaks_rows = None::<bool>;
+    let mut hf_text = String::new();
+    let bad = |r: &str| {
+        OxiError::corrupt(
+            "E-SHEET-CELL-REF",
+            format!("{what} has a cell or row reference `{r}` outside the 1,048,576 x 16,384 grid"),
+        )
+    };
+    loop {
+        let ev = x.next()?;
+        let (e, empty) = match ev {
+            X::Start(e) => (e, false),
+            X::Empty(e) => (e, true),
+            X::Text(t) => {
+                match mode {
+                    Mode::V => {
+                        if let Some(c) = cur.as_mut() {
+                            c.v.push_str(&t);
+                        }
+                    }
+                    Mode::T => {
+                        if let Some(c) = cur.as_mut() {
+                            c.inline.push_str(&t);
+                        }
+                    }
+                    Mode::Header | Mode::Footer | Mode::FirstHeader | Mode::FirstFooter => {
+                        if hf_text.len() < 4096 {
+                            hf_text.push_str(&t);
+                        }
+                    }
+                    Mode::None => {}
+                }
+                continue;
+            }
+            X::End => {
+                match mode {
+                    Mode::V | Mode::T => mode = Mode::None,
+                    Mode::Header => {
+                        ws.header = std::mem::take(&mut hf_text);
+                        mode = Mode::None;
+                    }
+                    Mode::Footer => {
+                        ws.footer = std::mem::take(&mut hf_text);
+                        mode = Mode::None;
+                    }
+                    Mode::FirstHeader => {
+                        ws.first_header = Some(std::mem::take(&mut hf_text));
+                        mode = Mode::None;
+                    }
+                    Mode::FirstFooter => {
+                        ws.first_footer = Some(std::mem::take(&mut hf_text));
+                        mode = Mode::None;
+                    }
+                    Mode::None => {
+                        if cur.as_ref().is_some_and(|c| x.depth() < c.depth)
+                            && let Some(c) = cur.take()
+                        {
+                            finish(&mut ws, c.r, c.c, &c.t, c.style, &c.v, &c.inline, ctx)?;
+                        }
+                    }
+                }
+                continue;
+            }
+            X::Eof => break,
+        };
+        match local(&e).as_slice() {
+            b"row" => {
+                row = match attr(&e, "r", what)? {
+                    Some(r) => r
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=MAX_ROWS).contains(n))
+                        .ok_or_else(|| bad(&r))?,
+                    None => row.saturating_add(1),
+                };
+                if row > MAX_ROWS {
+                    return Err(bad(&row.to_string()));
+                }
+                next_col = 0;
+                let hidden = flag(attr(&e, "hidden", what)?);
+                let height = attr(&e, "ht", what)?
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.min(409.0));
+                let custom = flag(attr(&e, "customHeight", what)?);
+                if hidden || custom || height == Some(0.0) {
+                    ws.rows.insert(
+                        row - 1,
+                        RowDef {
+                            hidden: hidden || height == Some(0.0),
+                            height: if custom { height } else { None },
+                        },
+                    );
+                } else if ws.default_row_hidden {
+                    ws.rows.insert(row - 1, RowDef::default());
+                }
+                if ws.rows.len().is_multiple_of(65_536) {
+                    check_cells(ctx, ws.rows.len() as u64)?;
+                }
+            }
+            b"c" => {
+                let (r, c) = match attr(&e, "r", what)? {
+                    Some(rf) => parse_ref(rf.trim()).ok_or_else(|| bad(&rf))?,
+                    None => {
+                        if row == 0 || next_col >= MAX_COLS {
+                            return Err(bad("(implicit)"));
+                        }
+                        (row - 1, next_col)
+                    }
+                };
+                next_col = c.saturating_add(1);
+                let t = attr(&e, "t", what)?.unwrap_or_default();
+                let style = attr(&e, "s", what)?
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0);
+                if empty {
+                    finish(&mut ws, r, c, &t, style, "", "", ctx)?;
+                } else {
+                    cur = Some(Cur {
+                        r,
+                        c,
+                        t,
+                        style,
+                        v: String::new(),
+                        inline: String::new(),
+                        depth: x.depth(),
+                    });
+                }
+            }
+            b"v" if !empty && cur.is_some() => mode = Mode::V,
+            b"t" if !empty && cur.is_some() => mode = Mode::T,
+            b"f" | b"rPh" if !empty => x.skip()?,
+            b"sheetFormatPr" => {
+                if let Some(w) = attr(&e, "defaultColWidth", what)?
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
+                    ws.default_width_px = Some(width_px(w.min(255.0)));
+                } else if let Some(b) = attr(&e, "baseColWidth", what)?
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
+                    // Base width in digits plus padding, rounded up to 8 pixels.
+                    let px = b.min(255.0) * 7.0 + 5.0;
+                    ws.default_width_px = Some((px / 8.0).ceil() * 8.0);
+                }
+                ws.default_row_hidden = flag(attr(&e, "zeroHeight", what)?);
+            }
+            b"col" => {
+                let num = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
+                let min = num(attr(&e, "min", what)?).unwrap_or(1).clamp(1, MAX_COLS);
+                let max = num(attr(&e, "max", what)?)
+                    .unwrap_or(min)
+                    .clamp(min, MAX_COLS);
+                ws.cols.push(ColDef {
+                    min: min - 1,
+                    max: max - 1,
+                    width: attr(&e, "width", what)?
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|v| v.min(255.0)),
+                    hidden: flag(attr(&e, "hidden", what)?),
+                });
+                check_cells(ctx, ws.cols.len() as u64)?;
+            }
+            b"mergeCell" => {
+                if let Some(r) = attr(&e, "ref", what)?.and_then(|r| parse_range(&r)) {
+                    ws.merges.push(r);
+                    check_cells(ctx, ws.merges.len() as u64)?;
+                }
+            }
+            b"pageSetUpPr" => ws.fit_to_page = flag(attr(&e, "fitToPage", what)?),
+            b"printOptions" => {
+                ws.grid = flag(attr(&e, "gridLines", what)?);
+                ws.headings = flag(attr(&e, "headings", what)?);
+                ws.h_center = flag(attr(&e, "horizontalCentered", what)?);
+            }
+            b"pageMargins" => {
+                let m = |v: Option<String>, d: f32| {
+                    v.and_then(|v| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map_or(d, |v| v.min(10.0))
+                };
+                let def = Margins::default();
+                ws.margins = Margins {
+                    left: m(attr(&e, "left", what)?, def.left),
+                    right: m(attr(&e, "right", what)?, def.right),
+                    top: m(attr(&e, "top", what)?, def.top),
+                    bottom: m(attr(&e, "bottom", what)?, def.bottom),
+                };
+            }
+            b"pageSetup" => {
+                let num = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
+                let d = PageX::default();
+                ws.page = PageX {
+                    landscape: attr(&e, "orientation", what)?.as_deref() == Some("landscape"),
+                    paper: num(attr(&e, "paperSize", what)?).unwrap_or(d.paper),
+                    scale: num(attr(&e, "scale", what)?).unwrap_or(100).clamp(10, 400),
+                    fit_w: num(attr(&e, "fitToWidth", what)?).unwrap_or(1).min(10_000),
+                    fit_h: num(attr(&e, "fitToHeight", what)?).unwrap_or(1).min(10_000),
+                    over_then_down: attr(&e, "pageOrder", what)?.as_deref() == Some("overThenDown"),
+                };
+            }
+            b"oddHeader" if !empty => mode = Mode::Header,
+            b"oddFooter" if !empty => mode = Mode::Footer,
+            b"firstHeader" if !empty => mode = Mode::FirstHeader,
+            b"firstFooter" if !empty => mode = Mode::FirstFooter,
+            b"rowBreaks" => breaks_rows = Some(true),
+            b"colBreaks" => breaks_rows = Some(false),
+            b"brk" => {
+                if let Some(id) = attr(&e, "id", what)?.and_then(|v| v.trim().parse::<u32>().ok()) {
+                    match breaks_rows {
+                        Some(true) => ws.row_breaks.push(id.min(MAX_ROWS)),
+                        Some(false) => ws.col_breaks.push(id.min(MAX_COLS)),
+                        None => {}
+                    }
+                    check_cells(ctx, (ws.row_breaks.len() + ws.col_breaks.len()) as u64)?;
+                }
+            }
+            b"drawing" | b"legacyDrawing" | b"picture" => ws.has_drawing = true,
+            _ => {}
+        }
+    }
+    Ok(ws)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    ws: &mut Ws,
+    r: u32,
+    c: u32,
+    t: &str,
+    style: usize,
+    v: &str,
+    inline: &str,
+    ctx: &Ctx,
+) -> Result<()> {
+    let raw = v.trim();
+    let val = match t {
+        "s" => match raw.parse::<usize>() {
+            Ok(i) => CellV::Str(i),
+            Err(_) => CellV::Empty,
+        },
+        "str" => CellV::Text(ooxml_unescape(v)),
+        "inlineStr" => CellV::Text(ooxml_unescape(inline)),
+        "b" => match raw {
+            "1" | "true" => CellV::Bool(true),
+            "0" | "false" => CellV::Bool(false),
+            _ => CellV::Empty,
+        },
+        "e" => CellV::Err(raw.chars().take(16).collect()),
+        "d" => parse_datetime(raw).map_or_else(
+            || {
+                if raw.is_empty() {
+                    CellV::Empty
+                } else {
+                    CellV::Text(raw.to_string())
+                }
+            },
+            |ms| CellV::Num(ms_to_serial(ms)),
+        ),
+        _ if raw.is_empty() => CellV::Empty,
+        _ => match raw.parse::<f64>() {
+            Ok(n) if n.is_finite() => CellV::Num(n),
+            _ => CellV::Text(raw.to_string()),
+        },
+    };
+    if matches!(val, CellV::Empty) && style == 0 {
+        return Ok(());
+    }
+    ws.cells.push((r, c, CellData { v: val, style }));
+    check_cells(ctx, ws.cells.len() as u64)?;
+    if ws.cells.len().is_multiple_of(65_536) {
+        ctx.check_cancelled()?;
+    }
+    Ok(())
+}
+
+/// Column width in characters to pixels, for Calibri 11's 7-pixel digit.
+fn width_px(chars: f64) -> f32 {
+    let mdw: f64 = 7.0;
+    (((256.0 * chars + (128.0 / mdw).trunc()) / 256.0) * mdw).trunc() as f32
+}
+
+impl Ws {
+    fn col_def(&self, c: u32) -> Option<&ColDef> {
+        // Later definitions win, as in Excel.
+        self.cols.iter().rev().find(|d| d.min <= c && c <= d.max)
+    }
+    fn col_hidden(&self, c: u32) -> bool {
+        self.col_def(c)
+            .is_some_and(|d| d.hidden || d.width.is_some_and(|w| w == 0.0))
+    }
+    /// Column width in points.
+    fn col_pt(&self, c: u32) -> f32 {
+        let px = match self.col_def(c).and_then(|d| d.width) {
+            Some(w) => width_px(w),
+            None => self.default_width_px.unwrap_or(64.0),
+        };
+        px * 0.75
+    }
+    fn row_hidden(&self, r: u32) -> bool {
+        match self.rows.get(&r) {
+            Some(d) => d.hidden,
+            None => self.default_row_hidden,
+        }
+    }
+    fn hidden_cols_in(&self, c0: u32, c1: u32) -> u64 {
+        // Columns are few in definitions; count by walking the range of each.
+        let mut n = 0u64;
+        let mut c = c0;
+        while c <= c1 {
+            match self.cols.iter().rev().find(|d| d.min <= c && c <= d.max) {
+                Some(d) => {
+                    let end = d.max.min(c1);
+                    if self.col_hidden(c) {
+                        n += u64::from(end - c + 1);
+                    }
+                    c = end + 1;
+                }
+                None => {
+                    // Skip to the next definition start.
+                    let next = self
+                        .cols
+                        .iter()
+                        .filter(|d| d.min > c)
+                        .map(|d| d.min)
+                        .min()
+                        .unwrap_or(c1.saturating_add(1));
+                    c = next.max(c + 1);
+                }
+            }
+            if c == 0 {
+                break;
+            }
+        }
+        n
+    }
+    fn hidden_rows_in(&self, r0: u32, r1: u32) -> u64 {
+        if self.default_row_hidden {
+            let shown = self.rows.range(r0..=r1).filter(|(_, d)| !d.hidden).count() as u64;
+            return u64::from(r1 - r0 + 1) - shown;
+        }
+        self.rows.range(r0..=r1).filter(|(_, d)| d.hidden).count() as u64
+    }
+}
+
+// ---------------------------------------------------------------- header and footer
+
+/// Parse an Excel header/footer string into left, centre and right inlines.
+fn header_footer(src: &str, sheet: &str, file: &str, ctx: &Ctx, size: f32) -> [Vec<Inline>; 3] {
+    let mut parts: [Vec<Inline>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut which = 1usize;
+    let mut style = TextStyle {
+        size: Some(size),
+        ..TextStyle::default()
+    };
+    let mut buf = String::new();
+    let flush =
+        |buf: &mut String, parts: &mut [Vec<Inline>; 3], which: usize, style: &TextStyle| {
+            if !buf.is_empty()
+                && let Some(p) = parts.get_mut(which)
+            {
+                p.push(Inline::Text {
+                    text: std::mem::take(buf),
+                    style: style.clone(),
+                });
+            }
+        };
+    let (date, time) = {
+        let days = ctx.now_epoch.div_euclid(86_400);
+        let secs = ctx.now_epoch.rem_euclid(86_400);
+        let (y, m, d) = crate::table::civil_from_days(days);
+        let h = secs / 3600;
+        let mi = secs / 60 % 60;
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        (
+            format!("{m}/{d}/{y}"),
+            format!("{h12}:{mi:02} {}", if h >= 12 { "PM" } else { "AM" }),
+        )
+    };
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            if c == '\n' || c == '\r' {
+                flush(&mut buf, &mut parts, which, &style);
+                if let Some(p) = parts.get_mut(which) {
+                    p.push(Inline::LineBreak);
+                }
+            } else {
+                buf.push(c);
+            }
+            continue;
+        }
+        let Some(code) = chars.next() else { break };
+        match code {
+            '&' => buf.push('&'),
+            'L' | 'C' | 'R' => {
+                flush(&mut buf, &mut parts, which, &style);
+                which = match code {
+                    'L' => 0,
+                    'C' => 1,
+                    _ => 2,
+                };
+            }
+            'P' | 'N' => {
+                flush(&mut buf, &mut parts, which, &style);
+                if let Some(p) = parts.get_mut(which) {
+                    p.push(Inline::Field(if code == 'P' {
+                        Field::PageNumber
+                    } else {
+                        Field::PageCount
+                    }));
+                }
+                // `&P+1` offsets are not supported; skip them.
+                if matches!(chars.peek(), Some('+' | '-')) {
+                    chars.next();
+                    while chars.peek().is_some_and(char::is_ascii_digit) {
+                        chars.next();
+                    }
+                }
+            }
+            'D' => buf.push_str(&date),
+            'T' => buf.push_str(&time),
+            'F' => buf.push_str(file),
+            'A' => buf.push_str(sheet),
+            'Z' | 'G' => {}
+            'B' | 'I' | 'U' | 'S' | 'E' | 'X' | 'Y' => {
+                flush(&mut buf, &mut parts, which, &style);
+                match code {
+                    'B' => style.bold = !style.bold,
+                    'I' => style.italic = !style.italic,
+                    'U' | 'E' => style.underline = !style.underline,
+                    'S' => style.strike = !style.strike,
+                    'X' => style.superscript = !style.superscript,
+                    _ => style.subscript = !style.subscript,
+                }
+            }
+            '"' => {
+                flush(&mut buf, &mut parts, which, &style);
+                let mut spec = String::new();
+                for d in chars.by_ref() {
+                    if d == '"' {
+                        break;
+                    }
+                    spec.push(d);
+                }
+                let (font, kind) = spec.split_once(',').unwrap_or((&spec, ""));
+                let kind = kind.to_ascii_lowercase();
+                style.bold = kind.contains("bold");
+                style.italic = kind.contains("italic") || kind.contains("oblique");
+                let font = font.trim();
+                style.font =
+                    (!font.is_empty() && font != "-" && font.len() < 64).then(|| font.to_string());
+            }
+            'K' => {
+                flush(&mut buf, &mut parts, which, &style);
+                let hex: String = chars.by_ref().take(6).collect();
+                style.color = u32::from_str_radix(&hex, 16).ok().map(rgb);
+            }
+            d if d.is_ascii_digit() => {
+                flush(&mut buf, &mut parts, which, &style);
+                let mut n = d.to_string();
+                while let Some(x) = chars.peek().copied().filter(char::is_ascii_digit) {
+                    n.push(x);
+                    chars.next();
+                }
+                style.size = n
+                    .parse::<f32>()
+                    .ok()
+                    .map(|v| v.clamp(1.0, 200.0) * size / DEFAULT_SIZE);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut buf, &mut parts, which, &style);
+    parts
+}
+
+fn furniture(parts: [Vec<Inline>; 3]) -> Vec<Block> {
+    if parts.iter().all(Vec::is_empty) {
+        return Vec::new();
+    }
+    let cell = |inlines: Vec<Inline>, align: Align| Cell {
+        blocks: if inlines.is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Para {
+                style: ParaStyle {
+                    align,
+                    ..ParaStyle::default()
+                },
+                inlines,
+            }]
+        },
+        align,
+        ..Cell::default()
+    };
+    let [l, c, r] = parts;
+    vec![Block::Table(DocTable {
+        widths: Vec::new(),
+        header_rows: 0,
+        rows: vec![vec![
+            cell(l, Align::Left),
+            cell(c, Align::Center),
+            cell(r, Align::Right),
+        ]],
+        borders: Some(TableBorders::default()),
+    })]
+}
+
+// ---------------------------------------------------------------- layout
+
+fn paper(code: u32) -> (f32, f32) {
+    let mm = |w: f32, h: f32| (w / 25.4 * PT_PER_INCH, h / 25.4 * PT_PER_INCH);
+    match code {
+        3 => (792.0, 1224.0),
+        4 => (1224.0, 792.0),
+        5 => (612.0, 1008.0),
+        7 => (522.0, 756.0),
+        8 => mm(297.0, 420.0),
+        9 | 10 => mm(210.0, 297.0),
+        11 => mm(148.0, 210.0),
+        12 => mm(250.0, 353.0),
+        13 => mm(182.0, 257.0),
+        _ => (612.0, 792.0),
+    }
+}
+
+/// Estimated width in points of text at `size`, for Calibri-like metrics.
+fn text_width(s: &str, size: f32, bold: bool) -> f32 {
+    let em: f32 = s
+        .chars()
+        .map(|c| match c {
+            ' ' => 0.23,
+            'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.25,
+            'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.33,
+            '0'..='9' => 0.51,
+            'm' | 'w' => 0.8,
+            'M' | 'W' => 0.9,
+            c if c.is_ascii_uppercase() => 0.6,
+            c if c.is_ascii_lowercase() => 0.48,
+            c if c as u32 >= 0x2E80 => 1.0,
+            _ => 0.55,
+        })
+        .sum();
+    em * size * if bold { 1.05 } else { 1.0 }
+}
+
+/// One printed sheet, prepared.
+struct Prep<'a> {
+    ws: &'a Ws,
+    styles: &'a Styles,
+    shared: &'a [SharedStr],
+    date1904: bool,
+    index: HashMap<(u32, u32), usize>,
+    scale: f32,
+    gridlines: bool,
+}
+
+/// A laid-out cell before spans and borders are resolved.
+struct Pre {
+    cell: Cell,
+    /// Text that may spill into empty neighbours to the right.
+    spill: Option<f32>,
+    empty: bool,
+    sides: Sides,
+}
+
+impl Prep<'_> {
+    fn cell_at(&self, r: u32, c: u32) -> Option<&CellData> {
+        self.index
+            .get(&(r, c))
+            .and_then(|i| self.ws.cells.get(*i))
+            .map(|(_, _, d)| d)
+    }
+
+    fn text_style(&self, f: &Font) -> TextStyle {
+        TextStyle {
+            bold: f.bold,
+            italic: f.italic,
+            underline: f.underline,
+            strike: f.strike,
+            size: Some(f.size * self.scale),
+            color: f.color.filter(|c| *c != Color::BLACK),
+            font: f
+                .name
+                .clone()
+                .filter(|n| !n.eq_ignore_ascii_case("calibri")),
+            ..TextStyle::default()
+        }
+    }
+
+    fn pre(&self, r: u32, c: u32, width: f32, warned_rot: &mut bool) -> Pre {
+        let data = self.cell_at(r, c);
+        let style = data.map_or_else(|| self.row_col_style(), |d| d.style);
+        let xf = self.styles.xf(style);
+        let font = self.styles.font(xf.font);
+        let fill = self.styles.fill(xf.fill);
+        let sides = self.styles.sides(xf.border);
+        let mut base = self.text_style(&font);
+        let (inlines, natural, plain): (Vec<Inline>, Align, String) = match data.map(|d| &d.v) {
+            None | Some(CellV::Empty) => (Vec::new(), Align::Left, String::new()),
+            Some(CellV::Num(n)) => {
+                let shown = numfmt::format_number(self.styles.code(xf.num_fmt), *n, self.date1904);
+                let text = shown.text.clone();
+                (self.run(shown, &base), Align::Right, text)
+            }
+            Some(CellV::Bool(b)) => {
+                let t = if *b { "TRUE" } else { "FALSE" };
+                (
+                    vec![Inline::Text {
+                        text: t.into(),
+                        style: base.clone(),
+                    }],
+                    Align::Center,
+                    t.into(),
+                )
+            }
+            Some(CellV::Err(e)) => (
+                vec![Inline::Text {
+                    text: e.clone(),
+                    style: base.clone(),
+                }],
+                Align::Center,
+                e.clone(),
+            ),
+            Some(CellV::Text(t)) => {
+                let shown = numfmt::format_text(self.styles.code(xf.num_fmt), t);
+                let text = shown.text.clone();
+                (self.run(shown, &base), Align::Left, text)
+            }
+            Some(CellV::Str(i)) => match self.shared.get(*i) {
+                None => (Vec::new(), Align::Left, String::new()),
+                Some(s) if s.runs.is_empty() => {
+                    let shown = numfmt::format_text(self.styles.code(xf.num_fmt), &s.text);
+                    let text = shown.text.clone();
+                    (self.run(shown, &base), Align::Left, text)
+                }
+                Some(s) => {
+                    let mut out = Vec::new();
+                    for (text, f) in &s.runs {
+                        let st = match f {
+                            Some(f) => {
+                                let mut st = self.text_style(f);
+                                if f.name.is_none() {
+                                    st.font.clone_from(&base.font);
+                                }
+                                st
+                            }
+                            None => base.clone(),
+                        };
+                        out.push(Inline::Text {
+                            text: text.clone(),
+                            style: st,
+                        });
+                    }
+                    (out, Align::Left, s.text.clone())
+                }
+            },
+        };
+        let empty = inlines.is_empty();
+        let align = match xf.h {
+            HAlign::General => natural,
+            HAlign::Left | HAlign::Fill => Align::Left,
+            HAlign::Center | HAlign::CenterContinuous => Align::Center,
+            HAlign::Right => Align::Right,
+            HAlign::Justify | HAlign::Distributed => Align::Justify,
+        };
+        // Text with line breaks only breaks lines when the cell wraps.
+        let mut inlines = split_lines(inlines, xf.wrap);
+        if xf.rotation == 255 {
+            inlines = stack(inlines);
+        } else if xf.rotation != 0 && !empty && !*warned_rot {
+            *warned_rot = true;
+        }
+        base.size = base.size.map(|s| s.max(1.0));
+        let indent = xf.indent as f32 * INDENT_PT * self.scale;
+        let para = ParaStyle {
+            align,
+            indent_left: if align == Align::Left { indent } else { 0.0 },
+            indent_right: if align == Align::Right { indent } else { 0.0 },
+            ..ParaStyle::default()
+        };
+        // Excel never wraps a cell without "wrap text": numbers stay on one
+        // line, and so does text that fits its column.
+        let numeric = matches!(
+            data.map(|d| &d.v),
+            Some(CellV::Num(_) | CellV::Bool(_) | CellV::Err(_))
+        );
+        let natural_w = text_width(&plain, font.size * self.scale, font.bold) + indent;
+        if !xf.wrap && xf.rotation != 255 && (numeric || natural_w <= width) {
+            no_break(&mut inlines);
+        }
+        let spill = (!empty
+            && !xf.wrap
+            && xf.rotation == 0
+            && align == Align::Left
+            && matches!(data.map(|d| &d.v), Some(CellV::Str(_) | CellV::Text(_))))
+        .then(|| text_width(&plain, font.size * self.scale, font.bold) + indent)
+        .filter(|w| *w > width - 6.0);
+        Pre {
+            cell: Cell {
+                blocks: if empty {
+                    Vec::new()
+                } else {
+                    vec![Block::Para {
+                        style: para,
+                        inlines,
+                    }]
+                },
+                fill,
+                align,
+                ..Cell::default()
+            },
+            spill,
+            empty,
+            sides: Sides {
+                left: sides.left.map(|b| self.scaled(b)),
+                right: sides.right.map(|b| self.scaled(b)),
+                top: sides.top.map(|b| self.scaled(b)),
+                bottom: sides.bottom.map(|b| self.scaled(b)),
+            },
+        }
+    }
+
+    fn scaled(&self, b: Border) -> Border {
+        Border {
+            width: (b.width * self.scale).max(0.25),
+            color: b.color,
+        }
+    }
+
+    /// Style of an empty cell: none (row and column styles are not tracked).
+    fn row_col_style(&self) -> usize {
+        0
+    }
+
+    fn run(&self, shown: Shown, base: &TextStyle) -> Vec<Inline> {
+        if shown.text.is_empty() {
+            return Vec::new();
+        }
+        let mut style = base.clone();
+        if let Some(c) = shown.color {
+            style.color = Some(c).filter(|c| *c != Color::BLACK);
+        }
+        vec![Inline::Text {
+            text: shown.text,
+            style,
+        }]
+    }
+}
+
+/// Turn newlines into line breaks (wrapping cells) or spaces.
+fn split_lines(inlines: Vec<Inline>, wrap: bool) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for i in inlines {
+        match i {
+            Inline::Text { text, style } if text.contains(['\n', '\r']) => {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                if wrap {
+                    for (k, line) in text.split('\n').enumerate() {
+                        if k > 0 {
+                            out.push(Inline::LineBreak);
+                        }
+                        if !line.is_empty() {
+                            out.push(Inline::Text {
+                                text: line.to_string(),
+                                style: style.clone(),
+                            });
+                        }
+                    }
+                } else {
+                    out.push(Inline::Text {
+                        text: text.replace('\n', " "),
+                        style,
+                    });
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Keep text on one line: spaces become no-break spaces.
+fn no_break(inlines: &mut [Inline]) {
+    for i in inlines {
+        if let Inline::Text { text, .. } = i
+            && text.contains(' ')
+        {
+            *text = text.replace(' ', "\u{a0}");
+        }
+    }
+}
+
+fn cell_no_break(cell: &mut Cell) {
+    for b in &mut cell.blocks {
+        if let Block::Para { inlines, .. } = b {
+            no_break(inlines);
+        }
+    }
+}
+
+/// Stacked text (rotation 255): one character per line.
+fn stack(inlines: Vec<Inline>) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for i in inlines {
+        match i {
+            Inline::Text { text, style } => {
+                for ch in text.chars().take(1000) {
+                    if !out.is_empty() {
+                        out.push(Inline::LineBreak);
+                    }
+                    out.push(Inline::Text {
+                        text: ch.to_string(),
+                        style: style.clone(),
+                    });
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Pick the visible border of an edge shared by two cells: the heavier line.
+fn edge(a: Option<Border>, b: Option<Border>, grid: bool) -> Border {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if y.width > x.width {
+                y
+            } else {
+                x
+            }
+        }
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => {
+            if grid {
+                GRID
+            } else {
+                Border::NONE
+            }
+        }
+    }
+}
+
+/// One table on one or more pages: title rows plus a run of body rows, over a band of columns.
+fn build_table(
+    prep: &Prep<'_>,
+    title_rows: &[u32],
+    body_rows: &[u32],
+    cols: &[u32],
+    widths: &[f32],
+    warned_rot: &mut bool,
+    ctx: &Ctx,
+) -> Result<DocTable> {
+    let rows: Vec<u32> = title_rows.iter().chain(body_rows).copied().collect();
+    let nr = rows.len();
+    let nc = cols.len();
+    check_cells(ctx, (nr as u64).saturating_mul(nc as u64))?;
+    // Lay out every grid cell.
+    let mut grid: Vec<Option<Pre>> = Vec::with_capacity(nr * nc);
+    for (ri, r) in rows.iter().enumerate() {
+        for (ci, c) in cols.iter().enumerate() {
+            let w = widths.get(ci).copied().unwrap_or(48.0);
+            grid.push(Some(prep.pre(*r, *c, w, warned_rot)));
+        }
+        if ri.is_multiple_of(256) {
+            ctx.check_cancelled()?;
+        }
+    }
+    let at = |ri: usize, ci: usize| ri * nc + ci;
+    // Spans: (row span, col span) at the anchor; covered cells are None.
+    let mut spans: Vec<(u32, u32)> = vec![(1, 1); nr * nc];
+    let mut covered = vec![false; nr * nc];
+    // Merged cells. Title rows and body rows are separate runs for spans.
+    for m in &prep.ws.merges {
+        // Visible grid positions inside the merge.
+        let rr: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| (m.r0..=m.r1).contains(*r))
+            .map(|(i, _)| i)
+            .collect();
+        let cc: Vec<usize> = cols
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| (m.c0..=m.c1).contains(*c))
+            .map(|(i, _)| i)
+            .collect();
+        let (Some(&r_first), Some(&c_first)) = (rr.first(), cc.first()) else {
+            continue;
+        };
+        // Keep the span within one contiguous run of rows (titles vs body).
+        let rr: Vec<usize> = rr
+            .iter()
+            .copied()
+            .take_while(|i| (*i < title_rows.len()) == (r_first < title_rows.len()))
+            .collect();
+        if covered.get(at(r_first, c_first)).copied().unwrap_or(true) {
+            continue;
+        }
+        // Contiguous positions only.
+        let rs = rr
+            .iter()
+            .enumerate()
+            .take_while(|(k, i)| **i == r_first + k)
+            .count();
+        let cs = cc
+            .iter()
+            .enumerate()
+            .take_while(|(k, i)| **i == c_first + k)
+            .count();
+        if rs * cs <= 1 {
+            continue;
+        }
+        // The merged area shows the value of its top-left cell; when that
+        // cell is hidden or off this band, the anchor shows it anyway.
+        if let Some(Some(anchor)) = grid.get(at(r_first, c_first))
+            && anchor.empty
+            && let (Some(src_r), Some(src_c)) = (Some(m.r0), Some(m.c0))
+            && (rows.get(r_first) != Some(&src_r) || cols.get(c_first) != Some(&src_c))
+        {
+            let w: f32 = widths.iter().skip(c_first).take(cs).sum();
+            let mut moved = prep.pre(src_r, src_c, w, warned_rot);
+            if let Some(Some(a)) = grid.get(at(r_first, c_first)) {
+                moved.cell.fill = a.cell.fill.or(moved.cell.fill);
+            }
+            if let Some(slot) = grid.get_mut(at(r_first, c_first)) {
+                *slot = Some(moved);
+            }
+        }
+        // Outer borders come from the edge cells of the merge.
+        let mut sides = grid
+            .get(at(r_first, c_first))
+            .and_then(Option::as_ref)
+            .map(|p| p.sides)
+            .unwrap_or_default();
+        if let Some(Some(p)) = grid.get(at(r_first, c_first + cs - 1)) {
+            sides.right = p.sides.right.or(sides.right);
+        }
+        if let Some(Some(p)) = grid.get(at(r_first + rs - 1, c_first)) {
+            sides.bottom = p.sides.bottom.or(sides.bottom);
+        }
+        for ri in r_first..r_first + rs {
+            for ci in c_first..c_first + cs {
+                if (ri, ci) != (r_first, c_first)
+                    && let Some(cv) = covered.get_mut(at(ri, ci))
+                {
+                    *cv = true;
+                }
+            }
+        }
+        if let Some(Some(p)) = grid.get_mut(at(r_first, c_first)) {
+            p.sides = sides;
+            p.spill = None;
+        }
+        if let Some(s) = spans.get_mut(at(r_first, c_first)) {
+            *s = (rs as u32, cs as u32);
+        }
+    }
+    // Text spilling into empty neighbours on the right, as Excel shows it.
+    for ri in 0..nr {
+        let mut ci = 0;
+        while ci < nc {
+            let i = at(ri, ci);
+            let need = grid
+                .get(i)
+                .and_then(Option::as_ref)
+                .filter(|_| !covered.get(i).copied().unwrap_or(true))
+                .filter(|_| spans.get(i) == Some(&(1, 1)))
+                .and_then(|p| p.spill.map(|w| (w, p.cell.fill)));
+            let Some((need, fill)) = need else {
+                ci += 1;
+                continue;
+            };
+            let mut have = widths.get(ci).copied().unwrap_or(0.0);
+            let mut span = 1usize;
+            while have < need + 6.0 && ci + span < nc {
+                let j = at(ri, ci + span);
+                let ok = !covered.get(j).copied().unwrap_or(true)
+                    && spans.get(j) == Some(&(1, 1))
+                    && grid
+                        .get(j)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|p| p.empty && p.cell.fill == fill);
+                if !ok {
+                    break;
+                }
+                have += widths.get(ci + span).copied().unwrap_or(0.0);
+                span += 1;
+            }
+            if span > 1 {
+                let last_right = grid
+                    .get(at(ri, ci + span - 1))
+                    .and_then(Option::as_ref)
+                    .and_then(|p| p.sides.right);
+                for k in 1..span {
+                    if let Some(cv) = covered.get_mut(at(ri, ci + k)) {
+                        *cv = true;
+                    }
+                }
+                if let Some(Some(p)) = grid.get_mut(i) {
+                    p.sides.right = last_right;
+                    if have >= need {
+                        cell_no_break(&mut p.cell);
+                    }
+                }
+                if let Some(s) = spans.get_mut(i) {
+                    *s = (1, span as u32);
+                }
+            }
+            ci += span;
+        }
+    }
+    // Resolve every edge so neighbouring cells agree.
+    let all_sides: Vec<Option<Sides>> = grid.iter().map(|p| p.as_ref().map(|p| p.sides)).collect();
+    let side_of = |ri: usize, ci: usize| -> Option<Sides> {
+        if ci >= nc {
+            return None;
+        }
+        all_sides.get(at(ri, ci)).copied().flatten()
+    };
+    let mut out_rows: Vec<Vec<Cell>> = Vec::with_capacity(nr);
+    for ri in 0..nr {
+        let mut row = Vec::new();
+        for ci in 0..nc {
+            let i = at(ri, ci);
+            if covered.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let (rs, cs) = spans.get(i).copied().unwrap_or((1, 1));
+            let Some(Some(p)) = grid.get_mut(i).map(Option::take) else {
+                row.push(Cell::default());
+                continue;
+            };
+            let (rs_u, cs_u) = (rs as usize, cs as usize);
+            let me = p.sides;
+            let above = ri
+                .checked_sub(1)
+                .and_then(|r| side_of(r, ci))
+                .and_then(|s| s.bottom);
+            let left = ci
+                .checked_sub(1)
+                .and_then(|c| side_of(ri, c))
+                .and_then(|s| s.right);
+            let below = side_of(ri + rs_u, ci).and_then(|s| s.top);
+            let right = side_of(ri, ci + cs_u).and_then(|s| s.left);
+            let g = prep.gridlines;
+            let mut cell = p.cell;
+            cell.col_span = cs;
+            cell.row_span = rs;
+            cell.borders = CellBorders {
+                top: Some(edge(me.top, above, g)),
+                left: Some(edge(me.left, left, g)),
+                bottom: Some(edge(me.bottom, below, g)),
+                right: Some(edge(me.right, right, g)),
+            };
+            row.push(cell);
+        }
+        out_rows.push(row);
+    }
+    Ok(DocTable {
+        widths: widths.to_vec(),
+        header_rows: title_rows.len(),
+        rows: out_rows,
+        borders: Some(TableBorders::default()),
+    })
+}
+
+/// Visible indexes in `lo..=hi` skipping hidden ones, capped at `cap` items.
+fn visible(lo: u32, hi: u32, hidden: impl Fn(u32) -> bool, cap: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut i = lo;
+    while i <= hi && out.len() < cap {
+        if !hidden(i) {
+            out.push(i);
+        }
+        if i == u32::MAX {
+            break;
+        }
+        i += 1;
+    }
+    out
+}
+
+struct SheetOut {
+    page: PageSetup,
+    blocks: Vec<Block>,
+    header: String,
+    footer: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_sheet(
+    ctx: &Ctx,
+    name: &str,
+    ws: &Ws,
+    styles: &Styles,
+    shared: &[SharedStr],
+    date1904: bool,
+    areas: Option<Vec<Rect>>,
+    titles: Option<Vec<Rect>>,
+    warned: &mut Warned,
+) -> Result<Option<SheetOut>> {
+    let mut index: HashMap<(u32, u32), usize> = HashMap::with_capacity(ws.cells.len());
+    let mut used: Option<Rect> = None;
+    for (i, (r, c, d)) in ws.cells.iter().enumerate() {
+        index.insert((*r, *c), i);
+        let shows = !matches!(d.v, CellV::Empty) || styles.visible_empty(d.style);
+        if shows {
+            used = Some(match used {
+                None => Rect {
+                    r0: *r,
+                    c0: *c,
+                    r1: *r,
+                    c1: *c,
+                },
+                Some(u) => Rect {
+                    r0: u.r0.min(*r),
+                    c0: u.c0.min(*c),
+                    r1: u.r1.max(*r),
+                    c1: u.c1.max(*c),
+                },
+            });
+        }
+    }
+    // Merges with content extend the used range.
+    if let Some(u) = used.as_mut() {
+        for m in &ws.merges {
+            if index.contains_key(&(m.r0, m.c0)) {
+                u.r1 = u.r1.max(m.r1.min(u.r1.saturating_add(1000)));
+                u.c1 = u.c1.max(m.c1.min(u.c1.saturating_add(100)));
+            }
+        }
+    }
+    let areas: Vec<Rect> = match areas {
+        Some(a) => {
+            // Clip whole rows and columns to the used range.
+            a.into_iter()
+                .filter_map(|r| {
+                    let u = used?;
+                    let full_rows = r.r0 == 0 && r.r1 == MAX_ROWS - 1;
+                    let full_cols = r.c0 == 0 && r.c1 == MAX_COLS - 1;
+                    Some(Rect {
+                        r0: r.r0,
+                        c0: r.c0,
+                        r1: if full_rows { u.r1 } else { r.r1 },
+                        c1: if full_cols { u.c1 } else { r.c1 },
+                    })
+                })
+                .collect()
+        }
+        None => used.into_iter().collect(),
+    };
+    if areas.is_empty() {
+        return Ok(None);
+    }
+    let (mut title_rows_r, mut title_cols_r) = (None, None);
+    for t in titles.unwrap_or_default() {
+        if t.c0 == 0 && t.c1 == MAX_COLS - 1 {
+            title_rows_r = Some((t.r0, t.r1.min(t.r0.saturating_add(100))));
+        } else if t.r0 == 0 && t.r1 == MAX_ROWS - 1 {
+            title_cols_r = Some((t.c0, t.c1.min(t.c0.saturating_add(50))));
+        }
+    }
+    let (pw, ph) = paper(ws.page.paper);
+    let (pw, ph) = if ws.page.landscape {
+        (ph, pw)
+    } else {
+        (pw, ph)
+    };
+    let m = &ws.margins;
+    let usable_w = (pw - (m.left + m.right) * PT_PER_INCH).max(72.0);
+    let usable_h = (ph - (m.top + m.bottom) * PT_PER_INCH).max(72.0);
+    let cap = cell_cap(ctx).min(usize::MAX as u64) as usize;
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut page = PageSetup {
+        width: pw,
+        height: ph,
+        margin_top: m.top * PT_PER_INCH,
+        margin_right: m.right * PT_PER_INCH,
+        margin_bottom: m.bottom * PT_PER_INCH,
+        margin_left: m.left * PT_PER_INCH,
+        columns: 1,
+    };
+    let mut first_area = true;
+    for area in areas {
+        let rows_total = u64::from(area.r1 - area.r0 + 1) - ws.hidden_rows_in(area.r0, area.r1);
+        let cols_total = u64::from(area.c1 - area.c0 + 1) - ws.hidden_cols_in(area.c0, area.c1);
+        let sparse = rows_total.saturating_mul(cols_total)
+            > (ws.cells.len() as u64).saturating_mul(64).max(1_000_000);
+        let (rows, cols): (Vec<u32>, Vec<u32>) = if sparse {
+            if !warned.sparse {
+                warned.sparse = true;
+                ctx.warn(
+                    "W-SHEET-PRINT-SPARSE",
+                    format!(
+                        "sheet `{name}` prints a {rows_total} x {cols_total} range holding few cells; empty rows and columns were left out"
+                    ),
+                );
+            }
+            let mut rs: Vec<u32> = Vec::new();
+            let mut cs: Vec<u32> = Vec::new();
+            for (r, c, d) in &ws.cells {
+                let shows = !matches!(d.v, CellV::Empty) || styles.visible_empty(d.style);
+                if shows
+                    && (area.r0..=area.r1).contains(r)
+                    && (area.c0..=area.c1).contains(c)
+                    && !ws.row_hidden(*r)
+                    && !ws.col_hidden(*c)
+                {
+                    rs.push(*r);
+                    cs.push(*c);
+                }
+            }
+            rs.sort_unstable();
+            rs.dedup();
+            cs.sort_unstable();
+            cs.dedup();
+            (rs, cs)
+        } else {
+            check_cells(ctx, rows_total.saturating_mul(cols_total))?;
+            (
+                visible(area.r0, area.r1, |r| ws.row_hidden(r), cap),
+                visible(area.c0, area.c1, |c| ws.col_hidden(c), cap),
+            )
+        };
+        if rows.is_empty() || cols.is_empty() {
+            continue;
+        }
+        let title_rows: Vec<u32> = title_rows_r
+            .map(|(a, b)| visible(a, b, |r| ws.row_hidden(r), 200))
+            .unwrap_or_default();
+        let title_cols: Vec<u32> = title_cols_r
+            .map(|(a, b)| visible(a, b, |c| ws.col_hidden(c), 100))
+            .unwrap_or_default();
+        let body_rows: Vec<u32> = rows
+            .iter()
+            .copied()
+            .filter(|r| !title_rows.contains(r))
+            .collect();
+        let body_cols: Vec<u32> = cols
+            .iter()
+            .copied()
+            .filter(|c| !title_cols.contains(c))
+            .collect();
+        // Scale: fit to page, or the explicit percentage.
+        let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum();
+        let row_pt = |r: u32| -> f32 {
+            ws.rows
+                .get(&r)
+                .and_then(|d| d.height)
+                .unwrap_or(15.0)
+                .max(row_height_pt(DEFAULT_SIZE))
+        };
+        let natural_h: f32 = rows.iter().map(|r| row_pt(*r)).sum();
+        let scale = if ws.fit_to_page {
+            let sw = if ws.page.fit_w > 0 {
+                usable_w * ws.page.fit_w as f32 / natural_w.max(1.0)
+            } else {
+                1.0
+            };
+            let sh = if ws.page.fit_h > 0 {
+                usable_h * ws.page.fit_h as f32 / natural_h.max(1.0)
+            } else {
+                1.0
+            };
+            sw.min(sh).clamp(0.1, 1.0)
+        } else {
+            ws.page.scale as f32 / 100.0
+        };
+        let width_of = |c: u32| ws.col_pt(c) * scale;
+        // Column bands that fit the page width, honouring manual breaks.
+        let title_w: f32 = title_cols.iter().map(|c| width_of(*c)).sum();
+        let mut bands: Vec<Vec<u32>> = Vec::new();
+        let mut band: Vec<u32> = Vec::new();
+        let mut w = title_w;
+        for c in &body_cols {
+            let cw = width_of(*c);
+            let forced = ws.col_breaks.contains(c) && !band.is_empty();
+            if (!band.is_empty() && w + cw > usable_w + 0.5) || forced {
+                bands.push(std::mem::take(&mut band));
+                w = title_w;
+            }
+            band.push(*c);
+            w += cw;
+        }
+        if !band.is_empty() || bands.is_empty() {
+            bands.push(band);
+        }
+        // Row segments: manual breaks, then, for over-then-down order, pages.
+        let mut segments: Vec<Vec<u32>> = Vec::new();
+        let mut seg: Vec<u32> = Vec::new();
+        for r in &body_rows {
+            if ws.row_breaks.iter().any(|b| *b == *r && *b > 0) && !seg.is_empty() {
+                segments.push(std::mem::take(&mut seg));
+            }
+            seg.push(*r);
+        }
+        if !seg.is_empty() || segments.is_empty() {
+            segments.push(seg);
+        }
+        if ws.page.over_then_down && bands.len() > 1 {
+            let title_h: f32 = title_rows.iter().map(|r| row_pt(*r) * scale).sum();
+            let avail = (usable_h - title_h).max(row_height_pt(DEFAULT_SIZE));
+            let mut paged = Vec::new();
+            for s in segments {
+                let mut cur = Vec::new();
+                let mut h = 0.0;
+                for r in s {
+                    let rh = row_pt(r) * scale;
+                    if h + rh > avail && !cur.is_empty() {
+                        paged.push(std::mem::take(&mut cur));
+                        h = 0.0;
+                    }
+                    cur.push(r);
+                    h += rh;
+                }
+                if !cur.is_empty() {
+                    paged.push(cur);
+                }
+            }
+            segments = paged;
+        }
+        // Page budget, from an estimate of rows per page.
+        let est_pages = {
+            let per_page = (usable_h / (row_height_pt(DEFAULT_SIZE) * scale).max(1.0)).max(1.0);
+            let rows_pages = (body_rows.len() as f32 / per_page).ceil().max(1.0) as u64;
+            rows_pages
+                .saturating_add(segments.len() as u64)
+                .saturating_mul(bands.len() as u64)
+        };
+        ctx.limits.check_pages(est_pages)?;
+        // Centre horizontally by widening the margins.
+        if ws.h_center && first_area {
+            let widest = bands
+                .iter()
+                .map(|b| title_w + b.iter().map(|c| width_of(*c)).sum::<f32>())
+                .fold(0.0f32, f32::max);
+            let extra = ((usable_w - widest) / 2.0).max(0.0);
+            page.margin_left += extra;
+            page.margin_right += extra;
+        }
+        let emit = |blocks: &mut Vec<Block>, t: DocTable| {
+            if !blocks.is_empty() {
+                blocks.push(Block::PageBreak);
+            }
+            blocks.push(Block::Table(t));
+        };
+        let prep = Prep {
+            ws,
+            styles,
+            shared,
+            date1904,
+            index: std::mem::take(&mut index),
+            scale,
+            gridlines: ws.grid,
+        };
+        let order: Vec<(usize, usize)> = if ws.page.over_then_down {
+            (0..segments.len())
+                .flat_map(|s| (0..bands.len()).map(move |b| (s, b)))
+                .collect()
+        } else {
+            (0..bands.len())
+                .flat_map(|b| (0..segments.len()).map(move |s| (s, b)))
+                .collect()
+        };
+        for (n, (s, b)) in order.into_iter().enumerate() {
+            ctx.check_cancelled()?;
+            let (Some(seg), Some(band)) = (segments.get(s), bands.get(b)) else {
+                continue;
+            };
+            let cols: Vec<u32> = title_cols.iter().chain(band.iter()).copied().collect();
+            let widths: Vec<f32> = cols.iter().map(|c| width_of(*c)).collect();
+            let mut t = build_table(
+                &prep,
+                &title_rows,
+                seg,
+                &cols,
+                &widths,
+                &mut warned.rotation,
+                ctx,
+            )?;
+            if ws.headings {
+                add_headings(&mut t, &title_rows, seg, &cols, scale);
+            }
+            emit(&mut blocks, t);
+            if n.is_multiple_of(16) {
+                ctx.progress(n as u64, 0, "page");
+            }
+        }
+        index = prep.index;
+        first_area = false;
+    }
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(SheetOut {
+        page,
+        blocks,
+        header: ws.header.clone(),
+        footer: ws.footer.clone(),
+    }))
+}
+
+/// Row numbers and column letters, as `printOptions headings` prints them.
+fn add_headings(t: &mut DocTable, title_rows: &[u32], body: &[u32], cols: &[u32], scale: f32) {
+    let gray = Some(Color::rgba8(0xF2, 0xF2, 0xF2, 255));
+    let line = Some(Border {
+        width: 0.25,
+        color: None,
+    });
+    let style = TextStyle {
+        size: Some(DEFAULT_SIZE * scale * 0.9),
+        ..TextStyle::default()
+    };
+    let label = |text: String| Cell {
+        blocks: vec![Block::Para {
+            style: ParaStyle {
+                align: Align::Center,
+                ..ParaStyle::default()
+            },
+            inlines: vec![Inline::Text {
+                text,
+                style: style.clone(),
+            }],
+        }],
+        fill: gray,
+        align: Align::Center,
+        borders: CellBorders {
+            top: line,
+            right: line,
+            bottom: line,
+            left: line,
+        },
+        ..Cell::default()
+    };
+    let rows: Vec<u32> = title_rows.iter().chain(body).copied().collect();
+    for (row, r) in t.rows.iter_mut().zip(rows) {
+        row.insert(0, label((r + 1).to_string()));
+    }
+    let mut head = vec![label(String::new())];
+    head.extend(
+        cols.iter()
+            .map(|c| label(crate::table::column_letters(*c as usize))),
+    );
+    t.rows.insert(0, head);
+    t.header_rows += 1;
+    t.widths.insert(0, 28.0 * scale.max(0.5));
+}
+
+#[derive(Default)]
+struct Warned {
+    sparse: bool,
+    rotation: bool,
+}
+
+// ---------------------------------------------------------------- workbook
+
+/// Read an XLSX package and lay out every visible sheet as Excel prints it.
+pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
+    let mut pkg = Package::open(ctx, &blob.data)?;
+    let wb = read_workbook(ctx, &mut pkg)?;
+    let wb_text = pkg.read_text(ctx, &wb.path)?.unwrap_or_default();
+    let (states, names) = workbook_extras(ctx, &wb_text, &wb.path)?;
+    let mut theme = Theme::default();
+    for rel in &wb.rels {
+        if !rel.external && rel.kind.ends_with("/theme") {
+            let path = resolve_target(&wb.path, &rel.target);
+            if let Some(t) = pkg.read_text(ctx, &path)? {
+                theme = parse_theme(ctx, &t, &path)?;
+            }
+        }
+    }
+    let mut styles = Styles::default();
+    let mut styles_text = None;
+    let mut shared_text = None;
+    for rel in &wb.rels {
+        if rel.external {
+            continue;
+        }
+        let path = resolve_target(&wb.path, &rel.target);
+        if rel.kind.ends_with("/styles") {
+            styles_text = pkg.read_text(ctx, &path)?.map(|t| (t, path));
+        } else if rel.kind.ends_with("/sharedStrings") {
+            shared_text = pkg.read_text(ctx, &path)?.map(|t| (t, path));
+        }
+    }
+    if let Some((t, path)) = &styles_text {
+        styles = parse_styles(ctx, t, path, theme.clone())?;
+    }
+    let pal = Palette {
+        theme,
+        indexed: default_indexed(),
+    };
+    let shared = match &shared_text {
+        Some((t, path)) => parse_shared(ctx, t, path, &pal)?,
+        None => Vec::new(),
+    };
+    drop(shared_text);
+    let file = blob.name.clone().unwrap_or_else(|| "Book1.xlsx".into());
+    let base_size = styles.fonts.first().map_or(DEFAULT_SIZE, |f| f.size);
+    let mut warned = Warned::default();
+    let mut outs: Vec<(String, SheetOut)> = Vec::new();
+    let total = wb.sheets.len() as u64;
+    for (i, (name, path, is_ws)) in wb.sheets.iter().enumerate() {
+        ctx.check_cancelled()?;
+        ctx.progress(i as u64, total, "sheet");
+        if states.get(i).is_some_and(|hidden| *hidden) {
+            continue;
+        }
+        let Some(path) = path.as_ref().filter(|_| *is_ws) else {
+            ctx.warn(
+                "W-SHEET-SKIPPED",
+                format!("sheet `{name}` is not a worksheet (a chart sheet or a broken link) and was not printed"),
+            );
+            continue;
+        };
+        let text = pkg.read_text(ctx, path)?.ok_or_else(|| {
+            OxiError::corrupt(
+                "E-SHEET-XLSX",
+                format!("worksheet part `{path}` for sheet `{name}` is missing"),
+            )
+        })?;
+        let ws = parse_ws(ctx, &text, path).map_err(|e| e.at_page(i as u64 + 1))?;
+        drop(text);
+        if ws.has_drawing {
+            ctx.warn(
+                "W-SHEET-PRINT-DRAWING",
+                format!("sheet `{name}` has charts, pictures or shapes, which are not printed"),
+            );
+        }
+        let local = |kind: &str| -> Option<String> {
+            names
+                .iter()
+                .find(|(n, sheet, _)| n.eq_ignore_ascii_case(kind) && *sheet == Some(i))
+                .map(|(_, _, f)| f.clone())
+        };
+        let areas = match local("_xlnm.Print_Area") {
+            Some(f) => match parse_areas(&f) {
+                Some(a) => Some(a),
+                None => {
+                    ctx.warn(
+                        "W-SHEET-PRINT-AREA",
+                        format!("sheet `{name}` has a print area `{}` that is not a valid range; the used range was printed", f.chars().take(64).collect::<String>()),
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        let titles = local("_xlnm.Print_Titles").and_then(|f| {
+            let t = parse_areas(&f);
+            if t.is_none() {
+                ctx.warn(
+                    "W-SHEET-PRINT-TITLES",
+                    format!("sheet `{name}` has print titles that are not a valid range; they were ignored"),
+                );
+            }
+            t
+        });
+        if let Some(out) = layout_sheet(
+            ctx,
+            name,
+            &ws,
+            &styles,
+            &shared,
+            wb.date1904,
+            areas,
+            titles,
+            &mut warned,
+        )
+        .map_err(|e| e.at_page(i as u64 + 1))?
+        {
+            outs.push((name.clone(), out));
+        }
+    }
+    if warned.rotation {
+        ctx.warn(
+            "W-SHEET-PRINT-ROTATION",
+            "rotated cell text was printed horizontally",
+        );
+    }
+    let mut doc = Doc::default();
+    let Some((first_name, first)) = outs.first() else {
+        doc.blocks.push(Block::Para {
+            style: ParaStyle::default(),
+            inlines: Vec::new(),
+        });
+        return Ok(doc);
+    };
+    doc.page = first.page;
+    // One header and footer for the whole document: the first sheet's.
+    let size = base_size.min(DEFAULT_SIZE) * 0.9;
+    let hf_differs = outs
+        .iter()
+        .any(|(_, o)| o.header != first.header || o.footer != first.footer);
+    let uses_sheet_name = first.header.contains("&A") || first.footer.contains("&A");
+    if hf_differs || (uses_sheet_name && outs.len() > 1) {
+        ctx.warn(
+            "W-SHEET-PRINT-HEADER",
+            "sheets have different headers or footers; the first printed sheet's are used on every page",
+        );
+    }
+    doc.header = furniture(header_footer(&first.header, first_name, &file, ctx, size));
+    doc.footer = furniture(header_footer(&first.footer, first_name, &file, ctx, size));
+    for (k, (_, out)) in outs.into_iter().enumerate() {
+        if k > 0 {
+            doc.blocks.push(Block::Para {
+                style: ParaStyle {
+                    section_start: Some(out.page),
+                    ..ParaStyle::default()
+                },
+                inlines: Vec::new(),
+            });
+        }
+        doc.blocks.extend(out.blocks);
+    }
+    Ok(doc)
+}
+
+/// Sheet visibility (true when hidden) and defined names
+/// `(name, local sheet index, formula)` from the workbook part.
+type Names = Vec<(String, Option<usize>, String)>;
+fn workbook_extras(ctx: &Ctx, text: &str, what: &str) -> Result<(Vec<bool>, Names)> {
+    let mut x = XmlReader::new(ctx, text, what);
+    let mut hidden = Vec::new();
+    let mut names: Names = Vec::new();
+    let mut cur: Option<(String, Option<usize>, String)> = None;
+    loop {
+        match x.next()? {
+            X::Start(e) | X::Empty(e) => match local(&e).as_slice() {
+                b"sheet" => {
+                    let state = attr(&e, "state", what)?.unwrap_or_default();
+                    hidden.push(state == "hidden" || state == "veryHidden");
+                }
+                b"definedName" => {
+                    let name = attr(&e, "name", what)?.unwrap_or_default();
+                    let sheet = attr(&e, "localSheetId", what)?
+                        .and_then(|v| v.trim().parse::<usize>().ok());
+                    cur = Some((name, sheet, String::new()));
+                }
+                _ => {}
+            },
+            X::Text(t) => {
+                if let Some(c) = cur.as_mut()
+                    && c.2.len() < 8192
+                {
+                    c.2.push_str(&t);
+                }
+            }
+            X::End => {
+                if let Some(c) = cur.take() {
+                    names.push(c);
+                    check_cells(ctx, names.len() as u64)?;
+                }
+            }
+            X::Eof => break,
+        }
+    }
+    Ok((hidden, names))
+}
+
+/// `sheet.convert.xlsx-doc`
+pub(crate) struct XlsxToDoc;
+impl Tool for XlsxToDoc {
+    fn id(&self) -> &'static str {
+        "sheet.convert.xlsx-doc"
+    }
+    fn summary(&self) -> &'static str {
+        "Lay an XLSX workbook out as Excel prints it: formats, styles and print settings"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Format(XLSX), Kind::Ir(IrKind::Doc), Role::Convert)
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        // Cell values become formatted text; formulas, charts and pictures are dropped.
+        Cost::LOSSY
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+        let blob = one_blob(inputs)?;
+        Ok(vec![xlsx_to_doc(ctx, &blob)?.into()])
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_and_areas() {
+        assert_eq!(
+            parse_range("$A$1:$F$20"),
+            Some(Rect {
+                r0: 0,
+                c0: 0,
+                r1: 19,
+                c1: 5
+            })
+        );
+        assert_eq!(
+            parse_range("$1:$3").map(|r| (r.r0, r.r1, r.c1)),
+            Some((0, 2, MAX_COLS - 1))
+        );
+        assert_eq!(
+            parse_range("$B:$C").map(|r| (r.c0, r.c1, r.r1)),
+            Some((1, 2, MAX_ROWS - 1))
+        );
+        assert_eq!(
+            parse_areas("'My, Sheet'!$A$1:$B$2,'My, Sheet'!$D$4").map(|a| a.len()),
+            Some(2)
+        );
+        assert!(parse_areas("#REF!").is_none());
+        assert!(parse_areas("Sheet1!$A$1:$XFE$1").is_none());
+    }
+
+    #[test]
+    fn tints_follow_excel() {
+        assert_eq!(tint(0x4472C4, 0.0), 0x4472C4);
+        // White darkened by 15% is Excel's D9D9D9.
+        assert_eq!(tint(0xFFFFFF, -0.1499984740745262), 0xD9D9D9);
+        // Accent 1 lightened by 60%: B4C6E7.
+        assert_eq!(tint(0x4472C4, 0.5999938962981048), 0xB4C7E7);
+    }
+
+    #[test]
+    fn widths_follow_excel() {
+        // Stored widths include the cell padding: 9.140625 is the default 64 px.
+        assert_eq!(width_px(9.140625), 64.0);
+        assert_eq!(width_px(12.7109375), 89.0);
+    }
+}

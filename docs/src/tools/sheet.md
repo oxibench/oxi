@@ -4,7 +4,7 @@
 
 Catalog formats (5): Excel workbook (`.xlsx`), OpenDocument spreadsheet (`.ods`), CSV (`.csv`), TSV (`.tsv`, `.tab`), Apache Parquet (`.parquet`).
 
-20 tools in this build (11 user tools, 9 codecs).
+21 tools in this build (11 user tools, 10 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -75,6 +75,47 @@ This tool takes no options.
 ### Examples
 
 `sheet.convert.table-doc` is a planner edge (convert: `<table>` -> `<doc>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.xlsx out.ods
+```
+
+```python
+import oxi
+
+oxi.convert("in.xlsx", "out.ods")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.xlsx", "out.ods");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `sheet.convert.xlsx-doc`
+
+Lay an XLSX workbook out as Excel prints it: formats, styles and print settings
+
+| | |
+| --- | --- |
+| ID | `sheet.convert.xlsx-doc` |
+| Stability | stable |
+| Role | convert |
+| Input | `xlsx` (one) |
+| Output | `<doc>` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`sheet.convert.xlsx-doc` is a planner edge (convert: `xlsx` -> `<doc>`). It is not a CLI subcommand. A conversion that routes through this format:
 
 ```sh
 oxi in.xlsx out.ods

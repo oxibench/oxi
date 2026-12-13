@@ -1,0 +1,421 @@
+//! XLSX printing: the workbook laid out as Excel prints it.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+mod print_book;
+
+/// Write the generated workbook to `$OXI_PRINT_BOOK` for manual comparison.
+#[test]
+fn write_book_when_asked() {
+    if let Ok(path) = std::env::var("OXI_PRINT_BOOK") {
+        std::fs::write(path, print_book::book()).unwrap();
+    }
+}
+
+use common::*;
+use oxi_core::format::XLSX;
+use oxi_core::ir::{Block, Doc, DocTable, Inline};
+use oxi_core::{Blob, ErrorKind, Kind, Value};
+use print_book::{book, one_sheet, worksheet};
+use serde_json::json;
+
+fn to_doc(bytes: Vec<u8>) -> Result<Doc, oxi_core::OxiError> {
+    let ctx = ctx();
+    to_doc_with(&ctx, bytes)
+}
+
+fn to_doc_with(ctx: &oxi_core::Ctx, bytes: Vec<u8>) -> Result<Doc, oxi_core::OxiError> {
+    let blob = Blob::new(bytes, XLSX).named("book.xlsx");
+    run1(ctx, "sheet.convert.xlsx-doc", Value::from(blob), json!({}))?.into_doc()
+}
+
+/// Document text with no-break and figure spaces as plain spaces.
+fn text(doc: &Doc) -> String {
+    doc.plain_text().replace(['\u{a0}', '\u{2007}'], " ")
+}
+
+fn tables(doc: &Doc) -> Vec<&DocTable> {
+    doc.blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+fn cell_text(t: &DocTable, r: usize, c: usize) -> String {
+    let doc = Doc {
+        blocks: t.rows[r][c].blocks.clone(),
+        ..Doc::default()
+    };
+    text(&doc).trim().to_string()
+}
+
+#[test]
+fn planner_prints_xlsx_through_the_print_layout() {
+    let ctx = ctx();
+    let route = oxi_core::planner::plan(
+        &ctx.registry,
+        Kind::Format(XLSX),
+        Kind::Ir(oxi_core::IrKind::Doc),
+    )
+    .unwrap();
+    assert_eq!(route.steps, vec!["sheet.convert.xlsx-doc"]);
+}
+
+#[test]
+fn values_print_with_their_number_formats() {
+    let doc = to_doc(book()).unwrap();
+    let t = text(&doc);
+    for shown in [
+        "$12,345.68",
+        "-$987.50",
+        "12.3%",
+        "-5.0%",
+        "1,234,567",
+        "2024-01-01",
+        "6:00 PM",
+        "1:00 AM",
+        "00123",
+        "€ 1,234.50",
+        "-€ 50.25",
+        "$1,013,863.85",
+        "(1,234.50)",
+        "1.23E+08",
+        "1 1/4",
+        "36:00",
+        "1/1/2024 18:00",
+        "$ 1,234.50",
+        "TRUE",
+        "#DIV/0!",
+        "2.68",
+        "1234567.891",
+        "1.23457E+11",
+        "5.35",
+        "inline text",
+        "Bold and plain",
+        "Quarterly Sales Report",
+    ] {
+        assert!(t.contains(shown), "missing {shown:?}");
+    }
+    // Raw serials and ISO timestamps never leak.
+    for raw in ["45292", "1899-12-30", "0.75", "12345.678", "column_"] {
+        assert!(!t.contains(raw), "raw value {raw:?} printed");
+    }
+}
+
+#[test]
+fn hidden_rows_columns_sheets_and_cells_outside_the_print_area_do_not_print() {
+    let t = text(&to_doc(book()).unwrap());
+    for gone in [
+        "HIDDEN-COL",
+        "HIDDEN-ROW",
+        "HIDDEN-SHEET",
+        "BEYOND-PRINT-AREA",
+        "Sprockets",
+    ] {
+        assert!(!t.contains(gone), "{gone} printed");
+    }
+    assert!(t.contains("INV-0120"));
+    assert!(!t.contains("INV-0121"));
+}
+
+#[test]
+fn styles_carry_over() {
+    let doc = to_doc(book()).unwrap();
+    let first = tables(&doc)[0];
+    // A1:F1 is merged, filled and bold white.
+    let title = &first.rows[0][0];
+    assert_eq!(title.col_span, 6);
+    assert!(title.fill.is_some());
+    let Block::Para { inlines, style } = &title.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(style.align, oxi_core::ir::Align::Center);
+    let Inline::Text { style: ts, .. } = &inlines[0] else {
+        panic!()
+    };
+    assert!(ts.bold);
+    assert_eq!(ts.size, Some(16.0));
+    // Red negatives keep their colour.
+    let red = first
+        .rows
+        .iter()
+        .flatten()
+        .flat_map(|c| c.blocks.iter())
+        .any(|b| match b {
+            Block::Para { inlines, .. } => inlines.iter().any(|i| {
+                matches!(i, Inline::Text { text, style } if text.contains("(1,234.50)")
+                    && style.color.is_some_and(|c| c.r > 0.9 && c.g < 0.1))
+            }),
+            _ => false,
+        });
+    assert!(red, "the [Red] section lost its colour");
+    // Gridlines are on for the summary sheet: every edge is drawn.
+    let edges = first.rows[5][1].borders;
+    assert!(edges.top.unwrap().is_visible());
+}
+
+#[test]
+fn page_setup_follows_each_sheet() {
+    let doc = to_doc(book()).unwrap();
+    // Summary: US Letter landscape, centred horizontally.
+    assert_eq!((doc.page.width, doc.page.height), (792.0, 612.0));
+    assert!(doc.page.margin_left > 0.7 * 72.0);
+    let sections: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Para { style, .. } => style.section_start,
+            _ => None,
+        })
+        .collect();
+    // Ledger (A4 portrait), Wide (Letter portrait), Wide Fit (Letter landscape).
+    assert_eq!(sections.len(), 3);
+    assert!((sections[0].width - 595.27).abs() < 0.1);
+    assert!((sections[0].height - 841.89).abs() < 0.1);
+    assert_eq!((sections[1].width, sections[1].height), (612.0, 792.0));
+    assert_eq!((sections[2].width, sections[2].height), (792.0, 612.0));
+    // Header and footer fields.
+    assert!(!doc.header.is_empty() && !doc.footer.is_empty());
+    let footer = format!("{:?}", doc.footer);
+    assert!(footer.contains("PageNumber") && footer.contains("PageCount"));
+    assert!(format!("{:?}", doc.header).contains("book.xlsx"));
+}
+
+#[test]
+fn long_sheets_repeat_titles_and_honour_manual_breaks() {
+    let doc = to_doc(book()).unwrap();
+    let ts = tables(&doc);
+    // Summary is one table; the ledger splits at its manual break.
+    let ledger: Vec<_> = ts
+        .iter()
+        .filter(|t| cell_text(t, 0, 1) == "Invoice")
+        .collect();
+    assert_eq!(ledger.len(), 2);
+    for t in &ledger {
+        assert_eq!(t.header_rows, 1);
+    }
+    assert_eq!(cell_text(ledger[0], 1, 1), "INV-0001");
+    assert_eq!(cell_text(ledger[1], 1, 1), "INV-0060");
+    assert_eq!(ledger[1].rows.len(), 1 + 61);
+}
+
+#[test]
+fn wide_sheets_split_down_then_over_or_fit_the_width() {
+    let doc = to_doc(book()).unwrap();
+    let ts = tables(&doc);
+    let wide: Vec<_> = ts
+        .iter()
+        .filter(|t| cell_text(t, 0, 0) == "Region")
+        .collect();
+    // Four bands for Wide, one fitted table for Wide Fit.
+    assert_eq!(wide.len(), 5);
+    let usable_portrait = 612.0 - 1.4 * 72.0;
+    for t in &wide[..4] {
+        // The title column repeats on every band.
+        assert_eq!(cell_text(t, 1, 0), "Region 1");
+        assert!(t.widths.iter().sum::<f32>() <= usable_portrait + 0.5);
+        assert_eq!(t.rows.len(), 60);
+    }
+    assert_eq!(cell_text(wide[0], 0, 1), "Month 1");
+    assert_eq!(cell_text(wide[1], 0, 1), "Month 8");
+    let fit = wide[4];
+    assert_eq!(fit.widths.len(), 26);
+    assert!(fit.widths.iter().sum::<f32>() <= 792.0 - 1.4 * 72.0 + 0.5);
+}
+
+#[test]
+fn the_1904_date_system_shifts_dates() {
+    let ws = worksheet(
+        "",
+        r#"<sheetData><row r="1"><c r="A1" s="6"><v>43830</v></c></row></sheetData>"#,
+        "",
+    );
+    let t = text(&to_doc(one_sheet(&ws, "", &[], true)).unwrap());
+    assert!(t.contains("2024-01-01"), "{t}");
+    let t = text(&to_doc(one_sheet(&ws, "", &[], false)).unwrap());
+    assert!(t.contains("2019-12-31"), "{t}");
+}
+
+#[test]
+fn conversion_is_deterministic() {
+    let a = to_doc(book()).unwrap();
+    let b = to_doc(book()).unwrap();
+    assert_eq!(a, b);
+}
+
+// ---------------------------------------------------------------- hostile
+
+#[test]
+fn huge_declared_dimensions_with_few_cells_stay_small() {
+    let ws = worksheet(
+        r#"<dimension ref="A1:XFD1048576"/>"#,
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row></sheetData>"#,
+        r#"<mergeCells count="1"><mergeCell ref="B2:XFD1048575"/></mergeCells><rowBreaks count="1"><brk id="1048576"/></rowBreaks>"#,
+    );
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(&ctx, one_sheet(&ws, "", &[], false)).unwrap();
+    let cells: usize = tables(&doc)
+        .iter()
+        .map(|t| t.rows.iter().map(Vec::len).sum::<usize>())
+        .sum();
+    assert!(cells <= 4, "{cells} cells printed");
+    assert!(warnings(&events).contains(&"W-SHEET-PRINT-SPARSE".to_string()));
+}
+
+#[test]
+fn a_whole_sheet_print_area_is_clipped_to_the_used_range() {
+    let ws = worksheet(
+        r#"<dimension ref="A1:XFD1048576"/>"#,
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row></sheetData>"#,
+        "",
+    );
+    let names = r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Only!$A:$XFD</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">Only!$1:$1048576</definedName></definedNames>"#;
+    let doc = to_doc(one_sheet(&ws, names, &[], false)).unwrap();
+    let ts = tables(&doc);
+    assert_eq!(ts.len(), 1);
+    assert_eq!(ts[0].widths.len(), 2);
+}
+
+#[test]
+fn an_invalid_print_area_falls_back_to_the_used_range() {
+    let ws = worksheet(
+        "",
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#,
+        "",
+    );
+    for area in [
+        "#REF!",
+        "Only!$A$1:$ZZZZ$99999999",
+        "",
+        "Only!A1:B",
+        "'Only'!$A$0:$B$2",
+    ] {
+        let names = format!(
+            r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">{area}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">nonsense</definedName></definedNames>"#
+        );
+        let (ctx, events) = ctx_with_events();
+        let doc = to_doc_with(&ctx, one_sheet(&ws, &names, &["kept"], false)).unwrap();
+        assert!(text(&doc).contains("kept"), "{area}");
+        let w = warnings(&events);
+        assert!(
+            w.contains(&"W-SHEET-PRINT-AREA".to_string()),
+            "{area}: {w:?}"
+        );
+    }
+    // A print area outside the used cells prints nothing rather than failing.
+    let names = r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Only!$Z$100:$Z$100</definedName></definedNames>"#;
+    assert!(to_doc(one_sheet(&ws, names, &["kept"], false)).is_ok());
+}
+
+#[test]
+fn a_ten_megabyte_shared_string_table_stays_within_limits() {
+    let mut sst = String::from(
+        r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    );
+    // Varied text, so the package does not look like a decompression bomb.
+    let mut seed = 7u64;
+    let mut first = String::new();
+    while sst.len() < 10 << 20 {
+        let s: String = (0..1000)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                char::from(b'a' + ((seed >> 33) % 26) as u8)
+            })
+            .collect();
+        if first.is_empty() {
+            first.clone_from(&s);
+        }
+        sst.push_str(&format!("<si><t>{s}</t></si>"));
+    }
+    sst.push_str("</sst>");
+    let ws = worksheet(
+        "",
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>99999999</v></c></row></sheetData>"#,
+        "",
+    );
+    let mut bytes = one_sheet(&ws, "", &[], false);
+    // Swap in the big table.
+    bytes = replace_part(bytes, "xl/sharedStrings.xml", sst.as_bytes());
+    let doc = to_doc(bytes.clone()).unwrap();
+    assert!(text(&doc).contains(&first));
+    // With a tight budget the same file is refused, not allocated.
+    let mut ctx = ctx();
+    ctx.limits.max_decompressed_bytes = 1 << 20;
+    let e = to_doc_with(&ctx, bytes).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Limit);
+}
+
+#[test]
+fn deeply_nested_styles_are_refused() {
+    let mut styles = String::from(
+        r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf>"#,
+    );
+    for _ in 0..100_000 {
+        styles.push_str("<alignment>");
+    }
+    let ws = worksheet(
+        "",
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#,
+        "",
+    );
+    let bytes = replace_part(
+        one_sheet(&ws, "", &[], false),
+        "xl/styles.xml",
+        styles.as_bytes(),
+    );
+    let e = to_doc(bytes).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Limit, "{e}");
+}
+
+#[test]
+fn malformed_styles_and_cells_never_panic() {
+    let styles = r##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts><numFmt numFmtId="999999999999" formatCode="0"/><numFmt numFmtId="170" formatCode="[[[;;;;&quot;"/></numFmts>
+<fonts><font><sz val="NaN"/><color rgb="zz"/><color theme="99"/><color indexed="9999"/></font><font/></fonts>
+<fills><fill><patternFill patternType="solid"><fgColor theme="-1" tint="NaN"/></patternFill></fill><fill/></fills>
+<borders><border><left style="weird"><color rgb="FF"/></left></border></borders>
+<cellXfs><xf numFmtId="170" fontId="99" fillId="99" borderId="99"><alignment textRotation="9999" indent="-5" horizontal="??"/></xf><xf numFmtId="-1"/></cellXfs>
+</styleSheet>"##;
+    let ws = worksheet(
+        r#"<cols><col min="0" max="99999" width="-5"/><col min="3" max="2" width="NaN" hidden="1"/></cols><sheetFormatPr defaultColWidth="1e308" zeroHeight="1"/>"#,
+        r#"<sheetData><row r="1" ht="-1" customHeight="1"><c r="A1" s="0"><v>1e400</v></c><c r="B1" s="99"><v>abc</v></c><c r="C1" t="d"><v>not a date</v></c><c r="D1" t="s"><v>-1</v></c><c r="E1" t="e"><v>#N/A</v></c></row></sheetData>"#,
+        r#"<pageSetup paperSize="99999" scale="0" fitToWidth="99999999999"/><pageMargins left="-1" right="NaN" top="1e9" bottom="0"/><headerFooter><oddHeader>&amp;"&amp;K&amp;99999&amp;P+&amp;</oddHeader></headerFooter>"#,
+    );
+    let bytes = replace_part(
+        one_sheet(&ws, "", &[], false),
+        "xl/styles.xml",
+        styles.as_bytes(),
+    );
+    // Either a document or a clean error: never a panic.
+    let _ = to_doc(bytes);
+}
+
+#[test]
+fn non_xlsx_input_is_an_error() {
+    let e = to_doc(b"not a zip".to_vec()).unwrap_err();
+    assert_ne!(e.kind, ErrorKind::Internal);
+}
+
+/// Replace one part of a ZIP package.
+fn replace_part(zip_bytes: Vec<u8>, name: &str, data: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..ar.len() {
+        let mut f = ar.by_index(i).unwrap();
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).unwrap();
+        let n = f.name().unwrap().to_string();
+        parts.push((n.clone(), if n == name { data.to_vec() } else { buf }));
+    }
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    print_book::zip(&refs)
+}
