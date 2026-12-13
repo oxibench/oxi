@@ -298,21 +298,33 @@ mod native {
             _ => None,
         };
         let lang_ptr = c_langs.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
-        let _guard = lock_vision();
-        let res = OwnedResult(unsafe {
-            oxi_apple_ocr_rgba(
-                rgba.as_ptr(),
-                width,
-                height,
-                accurate,
-                language_correction,
-                lang_ptr,
-            )
-        });
-        drop(_guard);
-        if res.0.status != OXI_APPLE_OK {
-            return Err(res.err("E-APPLE-OCR"));
-        }
+        // Vision fails now and then with `CRImageReaderError` when the Neural
+        // Engine or GPU is busy (other work in the same process); the native
+        // side already retries once on the CPU. Back off and try again.
+        let mut attempt = 0u64;
+        let res = loop {
+            let guard = lock_vision();
+            let res = OwnedResult(unsafe {
+                oxi_apple_ocr_rgba(
+                    rgba.as_ptr(),
+                    width,
+                    height,
+                    accurate,
+                    language_correction,
+                    lang_ptr,
+                )
+            });
+            drop(guard);
+            if res.0.status == OXI_APPLE_OK {
+                break res;
+            }
+            let err = res.err("E-APPLE-OCR");
+            attempt += 1;
+            if attempt >= 4 || !err.message.contains("CRImageReaderError") {
+                return Err(err);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150 * attempt));
+        };
         serde_json::from_slice(&res.bytes()).map_err(|e| {
             OxiError::new(
                 ErrorKind::Internal,
