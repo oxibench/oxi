@@ -1,11 +1,40 @@
 [package]
 name = "oxi-node"
-description = "Oxibench shell: oxi-node"
+description = "Node.js bindings for the Oxibench engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-oxi.workspace = true
+# Same families the Python shell found compiling in this checkout. The facade
+# always links detect, io and render. `default` pulls in crates other agents
+# are still editing.
+oxi = { workspace = true, features = ["data", "text", "crypto"] }
+napi = { version = "3", default-features = false, features = ["napi8"] }
+napi-derive = "3"
+serde = { version = "1", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[build-dependencies]
+# 2.x is the published crate; there is no napi-build 3 (napi-rs 3 still uses it).
+napi-build = "2"
+
+# napi-rs macros expand to unsafe. This shell is not a format crate, so the
+# workspace forbid does not apply; every hand-written unsafe block still
+# needs a SAFETY comment (there are none).
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"

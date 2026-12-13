@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "oxibench"
+version = "0.1.0"
+description = "Python bindings for the Oxibench file engine"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT OR Apache-2.0"
+keywords = ["convert", "files", "oxibench"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+]
+
+[project.urls]
+Homepage = "https://github.com/oxibench/oxi"
+Repository = "https://github.com/oxibench/oxi"
+
+[tool.maturin]
+bindings = "pyo3"
+module-name = "oxi._oxi"
+python-source = "python"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

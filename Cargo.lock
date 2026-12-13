@@ -3954,6 +3954,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "oxi",
+ "serde",
  "serde_json",
 ]
 

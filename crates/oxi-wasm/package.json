@@ -1,0 +1,44 @@
+{
+  "name": "@oxibench/wasm",
+  "version": "0.1.0",
+  "description": "Oxibench in the browser: one memory-safe engine for every common file format, in a Web Worker",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./dist/js/index.js",
+  "types": "./dist/js/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/js/index.d.ts",
+      "default": "./dist/js/index.js"
+    },
+    "./worker": {
+      "types": "./dist/js/worker.d.ts",
+      "default": "./dist/js/worker.js"
+    },
+    "./manifest.json": "./dist/manifest.json",
+    "./modules/*": "./dist/modules/*"
+  },
+  "files": [
+    "dist/js",
+    "dist/modules",
+    "dist/manifest.json",
+    "README.md"
+  ],
+  "sideEffects": [
+    "./dist/js/worker.js"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:js": "node scripts/build.mjs --js-only",
+    "typecheck": "tsc -p js/tsconfig.json --noEmit",
+    "test": "node --test tests/node/*.test.mjs",
+    "test:browser": "node tests/browser/chrome-cdp.mjs",
+    "demo": "node scripts/serve.mjs"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

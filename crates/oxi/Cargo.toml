@@ -43,6 +43,17 @@ oxi-text = { workspace = true, optional = true }
 oxi-audio = { workspace = true, optional = true }
 oxi-video = { workspace = true, optional = true }
 oxi-ml = { workspace = true, optional = true }
+# The engine: one rayon pool, JSON jobs, BLAKE3 in probe reports.
+# `pure` keeps BLAKE3 in Rust: no C or assembly SIMD kernels.
+blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+bytes.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# wasm32 has no `std::time` clock; the engine reads JavaScript's `Date.now()`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [lints]
 workspace = true

@@ -9,6 +9,11 @@ pub use oxi_io as io;
 
 use std::sync::Arc;
 
+pub mod engine;
+pub use engine::{
+    Config, Engine, Failure, Input, InspectRecord, Job, Output, OutputRecord, Planned, RunSummary,
+};
+
 /// Build a registry holding every tool, prober and detector compiled into this build.
 pub fn registry() -> Arc<Registry> {
     let mut reg = Registry::new();

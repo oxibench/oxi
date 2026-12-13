@@ -1,11 +1,33 @@
 [package]
 name = "oxi-py"
-description = "Oxibench shell: oxi-py"
+description = "Python bindings for the Oxibench engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "_oxi"
+crate-type = ["cdylib"]
+
 [dependencies]
-oxi.workspace = true
+# `oxi` is default-features = false in the workspace. Enable only families
+# that compile in this checkout: data, text and crypto. The facade always
+# links detect, io and render.
+oxi = { workspace = true, features = ["data", "text", "crypto"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# Copied from the workspace, with unsafe_code allowed: PyO3's macros expand
+# to unsafe, and a package cannot override a workspace forbid.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"

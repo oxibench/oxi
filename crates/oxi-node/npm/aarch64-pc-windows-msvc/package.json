@@ -1,0 +1,11 @@
+{
+  "name": "@oxibench/oxi-win32-arm64-msvc",
+  "version": "0.1.0",
+  "os": ["win32"],
+  "cpu": ["arm64"],
+  "main": "oxi.win32-arm64-msvc.node",
+  "files": ["oxi.win32-arm64-msvc.node"],
+  "license": "MIT OR Apache-2.0",
+  "engines": { "node": ">= 18" },
+  "description": "Prebuilt Oxibench native addon for aarch64-pc-windows-msvc"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@oxibench/oxi-darwin-x64",
+  "version": "0.1.0",
+  "os": ["darwin"],
+  "cpu": ["x64"],
+  "main": "oxi.darwin-x64.node",
+  "files": ["oxi.darwin-x64.node"],
+  "license": "MIT OR Apache-2.0",
+  "engines": { "node": ">= 18" },
+  "description": "Prebuilt Oxibench native addon for x86_64-apple-darwin"
+}

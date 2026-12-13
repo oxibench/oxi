@@ -1,0 +1,12 @@
+{
+  "name": "@oxibench/oxi-linux-x64-musl",
+  "version": "0.1.0",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["musl"],
+  "main": "oxi.linux-x64-musl.node",
+  "files": ["oxi.linux-x64-musl.node"],
+  "license": "MIT OR Apache-2.0",
+  "engines": { "node": ">= 18" },
+  "description": "Prebuilt Oxibench native addon for x86_64-unknown-linux-musl"
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxibench in the browser</title>
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<main>
+  <h1>Oxibench</h1>
+  <p>Drop a file. It is probed and converted in this tab, in a Web Worker; nothing is uploaded.</p>
+  <label id="drop" for="file">Drop a file here, or choose one<input id="file" type="file"></label>
+  <section id="probe-section" hidden>
+    <h2>Probe</h2>
+    <pre id="probe"></pre>
+    <form id="convert">
+      <label>Convert to <select id="target"></select></label>
+      <button type="submit" id="go">Convert</button>
+      <button type="button" id="cancel" disabled>Cancel</button>
+    </form>
+    <pre id="plan"></pre>
+  </section>
+  <section id="result-section" hidden>
+    <h2>Result</h2>
+    <ul id="outputs"></ul>
+    <pre id="log"></pre>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

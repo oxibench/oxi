@@ -1,0 +1,11 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafaf8; }
+main { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+#drop { display: block; border: 2px dashed #8a8a85; border-radius: 6px; padding: 2.5rem 1rem; text-align: center; cursor: pointer; }
+#drop.over { border-color: #1d1d1f; background: #efefea; }
+#drop input { display: block; margin: 0.75rem auto 0; }
+pre { background: #f0f0ec; padding: 0.75rem; overflow: auto; font-size: 0.85rem; max-height: 20rem; }
+form { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+button, select { font: inherit; padding: 0.3rem 0.7rem; }
+#status { color: #5a5a55; }
+.error { color: #a1260d; }

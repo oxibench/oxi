@@ -1,0 +1,63 @@
+{
+  "name": "@oxibench/oxi",
+  "version": "0.1.0",
+  "description": "Node.js bindings for the Oxibench engine",
+  "license": "MIT OR Apache-2.0",
+  "main": "./lib/index.js",
+  "module": "./lib/index.mjs",
+  "types": "./index.d.ts",
+  "files": [
+    "lib/",
+    "load.js",
+    "platforms.js",
+    "index.d.ts",
+    "README.md",
+    "npm/"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./lib/index.mjs",
+      "require": "./lib/index.js"
+    }
+  },
+  "scripts": {
+    "build": "napi build --platform --js generated.js --dts generated.d.ts && node scripts/stage.js",
+    "test": "node --test test/api.test.mjs test/cjs.test.cjs"
+  },
+  "napi": {
+    "binaryName": "oxi",
+    "packageName": "@oxibench/oxi",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc"
+    ]
+  },
+  "optionalDependencies": {
+    "@oxibench/oxi-linux-x64-gnu": "0.1.0",
+    "@oxibench/oxi-linux-arm64-gnu": "0.1.0",
+    "@oxibench/oxi-linux-x64-musl": "0.1.0",
+    "@oxibench/oxi-linux-arm64-musl": "0.1.0",
+    "@oxibench/oxi-darwin-x64": "0.1.0",
+    "@oxibench/oxi-darwin-arm64": "0.1.0",
+    "@oxibench/oxi-win32-x64-msvc": "0.1.0",
+    "@oxibench/oxi-win32-arm64-msvc": "0.1.0"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3"
+  },
+  "engines": {
+    "node": ">= 18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oxibench/oxi",
+    "directory": "crates/oxi-node"
+  }
+}

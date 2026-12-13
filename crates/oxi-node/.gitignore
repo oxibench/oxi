@@ -1,0 +1,4 @@
+*.node
+generated.js
+generated.d.ts
+node_modules/

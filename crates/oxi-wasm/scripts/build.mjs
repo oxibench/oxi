@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+// Build @oxibench/wasm: one .wasm per family module, the TypeScript client and
+// worker, the manifest and the demo site, all into crates/oxi-wasm/dist/.
+//
+//   node scripts/build.mjs                    every module
+//   node scripts/build.mjs --modules core,pdf only these
+//   node scripts/build.mjs --js-only          TypeScript and demo only
+//
+// Needs: cargo with the wasm32-unknown-unknown target, wasm-bindgen (same
+// version as the crate's wasm-bindgen), and optionally wasm-opt (binaryen).
+// Each module is `cargo build --profile wasm --no-default-features --features <name>`,
+// then wasm-bindgen --target web, then wasm-opt -Oz, then measured gzipped.
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
+
+const crateDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(crateDir, '../..');
+const dist = path.join(crateDir, 'dist');
+const modulesDir = path.join(dist, 'modules');
+
+const MB = 1_000_000;
+const BUDGET = { core: 2 * MB }; // every other module: 3 MB gzipped (architecture.md, "Budgets")
+const ALL_MODULES = ['core', 'image', 'pdf', 'office', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
+const WASM_FEATURES = [
+  '--enable-simd', // some dependencies use simd128 (UTF-8 validation, Adler-32)
+  '--enable-bulk-memory',
+  '--enable-nontrapping-float-to-int',
+  '--enable-sign-ext',
+  '--enable-mutable-globals',
+  '--enable-reference-types',
+  '--enable-multivalue',
+];
+
+const args = process.argv.slice(2);
+const opt = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const jsOnly = args.includes('--js-only');
+const wanted = (opt('--modules') ?? ALL_MODULES.join(',')).split(',').filter(Boolean);
+for (const m of wanted) {
+  if (!ALL_MODULES.includes(m)) {
+    console.error(`unknown module ${m}; known: ${ALL_MODULES.join(', ')}`);
+    process.exit(2);
+  }
+}
+
+const env = { ...process.env, PATH: `${process.env.HOME}/.cargo/bin:${process.env.PATH}` };
+const has = (cmd) => spawnSync(cmd, ['--version'], { env, stdio: 'ignore' }).status === 0;
+
+function freeBytes() {
+  const s = fs.statfsSync(root);
+  return s.bavail * s.bsize;
+}
+
+function buildJs() {
+  const tsc = path.join(crateDir, 'node_modules', '.bin', 'tsc');
+  if (!fs.existsSync(tsc)) {
+    console.error('TypeScript is missing: run `npm install` in crates/oxi-wasm (local devDependency).');
+    process.exit(1);
+  }
+  execFileSync(tsc, ['-p', path.join(crateDir, 'js', 'tsconfig.json')], { stdio: 'inherit', env });
+  for (const f of ["index.html", "app.js", "demo.css", "_headers"]) {
+    fs.copyFileSync(path.join(crateDir, 'demo', f), path.join(dist, f));
+  }
+  console.log('js: dist/js, demo: dist/index.html');
+}
+
+function buildModule(name) {
+  const cargo = spawnSync(
+    'cargo',
+    [
+      'build', '-p', 'oxi-wasm', '--target', 'wasm32-unknown-unknown', '--profile', 'wasm',
+      // Keep the `target_features` section for wasm-bindgen; wasm-opt strips the rest.
+      '--config', 'profile.wasm.strip=false',
+      '--no-default-features', '--features', name,
+    ],
+    { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * MB },
+  );
+  if (cargo.status !== 0) {
+    const errors = cargo.stderr.split('\n').filter((l) => /^error|^\s+-->|could not compile/.test(l));
+    return { error: errors.slice(0, 12).join('\n') || cargo.stderr.slice(-2000) };
+  }
+  const raw = path.join(root, 'target', 'wasm32-unknown-unknown', 'wasm', 'oxi_wasm.wasm');
+  const out = `oxi_${name}`;
+  execFileSync('wasm-bindgen', [raw, '--out-dir', modulesDir, '--target', 'web', '--out-name', out], { env, stdio: 'inherit' });
+  const wasm = path.join(modulesDir, `${out}_bg.wasm`);
+  const before = fs.statSync(wasm).size;
+  let optimized = false;
+  if (has('wasm-opt')) {
+    execFileSync('wasm-opt', ['-Oz', '--strip-debug', '--strip-producers', ...WASM_FEATURES, wasm, '-o', wasm], { env, stdio: 'inherit' });
+    optimized = true;
+  }
+  const bytes = fs.readFileSync(wasm);
+  const gzip = zlib.gzipSync(bytes, { level: 9 }).length;
+  return { js: `modules/${out}.js`, wasm: `modules/${out}_bg.wasm`, bytes: bytes.length, before, gzip, optimized };
+}
+
+async function inspect(name, built) {
+  const glue = await import(pathToFileURL(path.join(dist, built.js)).href + `?t=${Date.now()}`);
+  glue.initSync({ module: fs.readFileSync(path.join(dist, built.wasm)) });
+  const engine = new glue.Engine();
+  const info = engine.info();
+  engine.free();
+  if (info.module !== name) throw new Error(`module ${name} reports itself as ${info.module}`);
+  return info;
+}
+
+const fmt = (n) => (n / MB).toFixed(2).padStart(6) + ' MB';
+
+async function main() {
+  fs.mkdirSync(modulesDir, { recursive: true });
+  buildJs();
+  if (jsOnly) return;
+  if (!has('wasm-bindgen')) {
+    console.error('wasm-bindgen is missing: cargo install wasm-bindgen-cli --version 0.2.130');
+    process.exit(1);
+  }
+  const manifestPath = path.join(dist, 'manifest.json');
+  const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : { modules: [] };
+  const modules = new Map(previous.modules.map((m) => [m.name, m]));
+  const failed = new Map(Object.entries(previous.failed ?? {}));
+  let formats = previous.formats ?? {};
+  let version = previous.version ?? '0.0.0';
+
+  for (const name of wanted) {
+    const free = freeBytes();
+    if (free < 3_000_000_000) {
+      console.error(`stopping: only ${(free / 1e9).toFixed(1)} GB free (need 3 GB)`);
+      break;
+    }
+    console.log(`\n== ${name}`);
+    const t0 = Date.now();
+    const built = buildModule(name);
+    if (built.error && /failed to load manifest|failed to select a version|failed to parse manifest/.test(built.error)) {
+      // Not this module's fault: the workspace itself does not resolve.
+      console.error(`stopping: the workspace does not resolve right now:\n${built.error}`);
+      break;
+    }
+    if (built.error) {
+      console.log(`FAILED\n${built.error}`);
+      failed.set(name, built.error);
+      modules.delete(name);
+      continue;
+    }
+    const info = await inspect(name, built);
+    failed.delete(name);
+    formats = info.formats;
+    version = info.version;
+    modules.set(name, {
+      name,
+      js: built.js,
+      wasm: built.wasm,
+      bytes: built.bytes,
+      gzip_bytes: built.gzip,
+      budget_gzip_bytes: BUDGET[name] ?? 3 * MB,
+      optimized: built.optimized,
+      families: info.families,
+      tools: info.tools,
+      reads: info.reads,
+      writes: info.writes,
+    });
+    console.log(`${name}: ${fmt(built.before)} -> ${fmt(built.bytes)} -> ${fmt(built.gzip)} gzipped (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  }
+
+  const ordered = ALL_MODULES.filter((m) => modules.has(m)).map((m) => modules.get(m));
+  const manifest = { protocol_version: 1, version, formats, modules: ordered };
+  if (failed.size) manifest.failed = Object.fromEntries(failed);
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+  console.log('\nmodule    families                                      wasm-opt     gzip   budget  verdict');
+  for (const m of ordered) {
+    const fam = m.families.filter((f) => f !== 'detect').join(',');
+    const ok = m.gzip_bytes <= m.budget_gzip_bytes;
+    console.log(
+      `${m.name.padEnd(9)} ${fam.padEnd(45)} ${fmt(m.bytes)} ${fmt(m.gzip_bytes)} ${fmt(m.budget_gzip_bytes)}  ${ok ? 'within' : 'OVER'}`,
+    );
+  }
+  for (const [name, err] of failed) console.log(`${name.padEnd(9)} build failed: ${err.split('\n')[0]}`);
+  console.log(`\nmanifest: ${path.relative(process.cwd(), manifestPath)}`);
+}
+
+await main();

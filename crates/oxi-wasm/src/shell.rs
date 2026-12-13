@@ -1,0 +1,399 @@
+//! The target-independent half of the WASM shell: job preparation, JSON
+//! renderings of tools, errors and module metadata. Everything here builds and
+//! is unit-tested natively; `bindings` only moves values across the JS boundary.
+
+use oxi::{Arity, Engine, Input, Job, Kind, OxiError, Registry, Result, Role, Stability, Tool};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Version of the worker message protocol and of the module manifest. The JS
+/// side (`js/protocol.ts`) carries the same number in every message.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Name of this module, from the cargo feature set it was built with. The build
+/// script builds one `.wasm` per name.
+pub fn module_name() -> &'static str {
+    if cfg!(feature = "all") {
+        "all"
+    } else if cfg!(feature = "image") {
+        "image"
+    } else if cfg!(feature = "pdf") {
+        "pdf"
+    } else if cfg!(feature = "office") {
+        "office"
+    } else if cfg!(feature = "slides") {
+        "slides"
+    } else if cfg!(feature = "sheet") {
+        "sheet"
+    } else if cfg!(feature = "archive") {
+        "archive"
+    } else if cfg!(feature = "font") {
+        "font"
+    } else if cfg!(feature = "audio") {
+        "audio"
+    } else if cfg!(feature = "video") {
+        "video"
+    } else if cfg!(feature = "core") {
+        "core"
+    } else {
+        "bare"
+    }
+}
+
+/// The registry of this module: detection plus the enabled families. Same
+/// order as `oxi::registry()`.
+pub fn registry() -> Arc<Registry> {
+    let mut reg = Registry::new();
+    oxi_detect::register(&mut reg);
+    #[cfg(feature = "render")]
+    oxi_render::register(&mut reg);
+    #[cfg(feature = "pdf")]
+    oxi_pdf::register(&mut reg);
+    #[cfg(feature = "image")]
+    oxi_image::register(&mut reg);
+    #[cfg(feature = "office")]
+    {
+        oxi_office::register(&mut reg);
+        oxi_typst_bridge::register(&mut reg);
+    }
+    #[cfg(feature = "slides")]
+    oxi_slides::register(&mut reg);
+    #[cfg(feature = "sheet")]
+    oxi_sheet::register(&mut reg);
+    #[cfg(feature = "archive")]
+    oxi_archive::register(&mut reg);
+    #[cfg(feature = "core")]
+    {
+        oxi_data::register(&mut reg);
+        oxi_text::register(&mut reg);
+        oxi_crypto::register(&mut reg);
+    }
+    #[cfg(feature = "font")]
+    oxi_font::register(&mut reg);
+    #[cfg(feature = "audio")]
+    oxi_audio::register(&mut reg);
+    #[cfg(feature = "video")]
+    oxi_video::register(&mut reg);
+    Arc::new(reg)
+}
+
+/// An engine over [`registry`].
+pub fn engine(config: oxi::Config) -> Result<Engine> {
+    Engine::with_registry(config, registry())
+}
+
+/// Families whose tools are compiled into this module (`detect` is always present).
+pub fn families() -> Vec<&'static str> {
+    let mut f = vec!["detect"];
+    for (on, name) in [
+        (cfg!(feature = "render"), "render"),
+        (cfg!(feature = "core"), "data"),
+        (cfg!(feature = "core"), "text"),
+        (cfg!(feature = "core"), "crypto"),
+        (cfg!(feature = "image"), "image"),
+        (cfg!(feature = "pdf"), "pdf"),
+        (cfg!(feature = "office"), "office"),
+        (cfg!(feature = "slides"), "slides"),
+        (cfg!(feature = "sheet"), "sheet"),
+        (cfg!(feature = "archive"), "archive"),
+        (cfg!(feature = "font"), "font"),
+        (cfg!(feature = "audio"), "audio"),
+        (cfg!(feature = "video"), "video"),
+    ] {
+        if on {
+            f.push(name);
+        }
+    }
+    f
+}
+
+fn role_name(r: Role) -> &'static str {
+    match r {
+        Role::Decode => "decode",
+        Role::Encode => "encode",
+        Role::Convert => "convert",
+        Role::Transform => "transform",
+        Role::Inspect => "inspect",
+    }
+}
+
+fn arity_name(a: Arity) -> &'static str {
+    if a == Arity::Many { "many" } else { "one" }
+}
+
+/// One tool as JSON, in the shape `oxi tools --json` prints.
+pub fn tool_json(tool: &dyn Tool) -> Json {
+    let sig = tool.signature();
+    json!({
+        "id": tool.id(),
+        "family": oxi::tool::family_of(tool.id()),
+        "summary": tool.summary(),
+        "role": role_name(sig.role),
+        "stability": match tool.stability() {
+            Stability::Stable => "stable",
+            Stability::Experimental => "experimental",
+        },
+        "input": sig.input.to_string(),
+        "output": sig.output.to_string(),
+        "input_arity": arity_name(sig.input_arity),
+        "output_arity": arity_name(sig.output_arity),
+        "options": tool.options().json_schema(),
+    })
+}
+
+/// Every tool in the registry (codecs included), sorted by id.
+pub fn tools_json(reg: &Registry) -> Json {
+    let mut tools: Vec<&dyn Tool> = reg.tools().collect();
+    tools.sort_by_key(|t| t.id());
+    Json::Array(tools.into_iter().map(tool_json).collect())
+}
+
+/// What this module can do, for the manifest: its name, families, tool ids and
+/// the formats its tools read and write.
+pub fn module_info(reg: &Registry) -> Json {
+    let mut tools = BTreeSet::new();
+    let mut reads = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for t in reg.tools() {
+        tools.insert(t.id().to_string());
+        let sig = t.signature();
+        if let Kind::Format(f) = sig.input {
+            reads.insert(f.as_str());
+        }
+        if let Kind::Format(f) = sig.output {
+            writes.insert(f.as_str());
+        }
+    }
+    let formats: serde_json::Map<String, Json> = oxi::format::FORMATS
+        .iter()
+        .map(|f| (f.id.as_str().to_string(), json!(f.extensions)))
+        .collect();
+    json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "schema_version": oxi::SCHEMA_VERSION,
+        "module": module_name(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "families": families(),
+        "threads": false,
+        "tools": tools,
+        "reads": reads,
+        "writes": writes,
+        "formats": formats,
+    })
+}
+
+/// An error as the object JavaScript receives: `code`, `message`, `hint`,
+/// `exit_code`, `kind` and `location`.
+pub fn error_json(e: &OxiError) -> Json {
+    json!({
+        "code": e.code,
+        "message": e.message,
+        "hint": e.hint,
+        "exit_code": e.exit_code(),
+        "kind": format!("{:?}", e.kind).to_ascii_lowercase(),
+        "location": e.location,
+    })
+}
+
+/// A file handed over from JavaScript.
+#[derive(Debug, Clone)]
+pub struct InputFile {
+    /// The bytes.
+    pub data: Vec<u8>,
+    /// File-name hint (detection tie-breaker, output naming).
+    pub name: Option<String>,
+}
+
+/// Parse a job and attach the files passed alongside it. The JSON may omit
+/// `inputs` (the usual case) or carry base64 `bytes` inputs, which come first.
+/// There is no file system: path and stdin inputs are `E-WASM-INPUT`, any
+/// output other than memory is `E-WASM-OUTPUT` (both exit 2).
+pub fn build_job(job_json: &str, files: Vec<InputFile>) -> Result<Job> {
+    let mut job = if job_json.trim().is_empty() {
+        Job::default()
+    } else {
+        Job::from_json(job_json)?
+    };
+    if job.inputs.iter().any(|i| !matches!(i, Input::Bytes { .. })) {
+        return Err(OxiError::usage(
+            "E-WASM-INPUT",
+            "the WebAssembly build has no file system: inputs must be bytes",
+        )
+        .with_hint("pass the file's bytes to run(); do not name paths or stdin in the job"));
+    }
+    if !matches!(job.output, oxi::Output::Memory) || job.in_place {
+        return Err(OxiError::usage(
+            "E-WASM-OUTPUT",
+            "the WebAssembly build has no file system: outputs are returned in memory",
+        )
+        .with_hint("leave `output` out of the job (or set it to {\"type\": \"memory\"})"));
+    }
+    job.inputs.extend(
+        files
+            .into_iter()
+            .map(|f| Input::bytes(f.data, f.name.as_deref())),
+    );
+    Ok(job)
+}
+
+/// Probe bytes and return the report as JSON (`docs/engine-api.md`, section 6).
+pub fn probe_json(engine: &Engine, data: Vec<u8>, name: Option<&str>) -> Result<String> {
+    let report = engine.probe_bytes(data, name)?;
+    serde_json::to_string(&report)
+        .map_err(|e| OxiError::internal(format!("probe report serialization failed: {e}")))
+}
+
+/// Explain a job: the lines `Engine::explain` produces.
+pub fn explain(engine: &Engine, job_json: &str, files: Vec<InputFile>) -> Result<Vec<String>> {
+    let job = build_job(job_json, files)?;
+    engine.explain(&job)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use oxi::{CancelToken, Config, Event};
+    use std::sync::{Arc, Mutex};
+
+    fn engine() -> Engine {
+        super::engine(Config::default()).unwrap()
+    }
+
+    fn file(data: &[u8], name: &str) -> InputFile {
+        InputFile {
+            data: data.to_vec(),
+            name: Some(name.into()),
+        }
+    }
+
+    #[test]
+    fn module_is_core_by_default() {
+        assert_eq!(module_name(), "core");
+        let f = families();
+        for want in ["detect", "data", "text", "crypto"] {
+            assert!(f.contains(&want), "{want} missing from {f:?}");
+        }
+        assert!(!f.contains(&"render"), "core must not carry render's fonts");
+        assert!(registry().tools().all(|t| !t.id().starts_with("render.")));
+    }
+
+    #[test]
+    fn tools_have_ids_signatures_and_schemas() {
+        let e = engine();
+        let tools = tools_json(e.registry());
+        let arr = tools.as_array().unwrap();
+        assert!(!arr.is_empty());
+        for t in arr {
+            assert!(t["id"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(t["input"].is_string() && t["output"].is_string());
+            assert!(t["options"].is_object());
+        }
+        let ids: Vec<&str> = arr.iter().filter_map(|t| t["id"].as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(ids, sorted);
+    }
+
+    #[test]
+    fn module_info_lists_tools_and_formats() {
+        let e = engine();
+        let info = module_info(e.registry());
+        assert_eq!(info["module"], "core");
+        assert_eq!(info["protocol_version"], PROTOCOL_VERSION);
+        assert!(!info["tools"].as_array().unwrap().is_empty());
+        assert!(info["reads"].is_array() && info["writes"].is_array());
+        assert_eq!(info["formats"]["jpeg"][0], "jpg");
+    }
+
+    #[test]
+    fn build_job_attaches_files() {
+        let job = build_job(r#"{"format":"json"}"#, vec![file(b"a,b\n1,2\n", "t.csv")]).unwrap();
+        assert_eq!(job.inputs.len(), 1);
+        assert_eq!(job.format.as_deref(), Some("json"));
+        let job = build_job("", vec![file(b"x", "a.txt")]).unwrap();
+        assert_eq!(job.inputs.len(), 1);
+    }
+
+    #[test]
+    fn build_job_rejects_paths_and_file_outputs() {
+        let e = build_job(r#"{"inputs":["a.pdf"]}"#, vec![]).unwrap_err();
+        assert_eq!(e.code, "E-WASM-INPUT");
+        assert_eq!(e.exit_code(), 2);
+        let e = build_job(r#"{"inputs":["-"]}"#, vec![]).unwrap_err();
+        assert_eq!(e.code, "E-WASM-INPUT");
+        let e = build_job(r#"{"output":"out.pdf"}"#, vec![file(b"x", "a.txt")]).unwrap_err();
+        assert_eq!(e.code, "E-WASM-OUTPUT");
+        let e = build_job(r#"{"in_place":true}"#, vec![]).unwrap_err();
+        assert_eq!(e.code, "E-WASM-OUTPUT");
+        let e = build_job(r#"{"bogus":1}"#, vec![]).unwrap_err();
+        assert_eq!(e.code, "E-JOB-PARSE");
+    }
+
+    #[test]
+    fn error_json_has_the_contract_fields() {
+        let e = OxiError::usage("E-X", "bad").with_hint("do y");
+        let j = error_json(&e);
+        assert_eq!(j["code"], "E-X");
+        assert_eq!(j["message"], "bad");
+        assert_eq!(j["hint"], "do y");
+        assert_eq!(j["exit_code"], 2);
+    }
+
+    #[test]
+    fn probe_reports_format_and_hash() {
+        let e = engine();
+        let j: Json = serde_json::from_str(
+            &probe_json(&e, b"{\"a\": [1, 2, 3]}".to_vec(), Some("a.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(j["format"], "json");
+        assert_eq!(j["blake3"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn probe_rejects_garbage() {
+        let e = engine();
+        let err = probe_json(&e, vec![0xff, 0x00, 0x13, 0x37, 0x00, 0x01], None).unwrap_err();
+        assert_eq!(err.exit_code(), 3);
+    }
+
+    #[test]
+    fn run_converts_in_memory_and_streams_events() {
+        let e = engine();
+        let job = build_job(
+            r#"{"format":"yaml"}"#,
+            vec![file(
+                br#"{"people": [{"name": "ada"}, {"name": "bob"}]}"#,
+                "people.json",
+            )],
+        )
+        .unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let reporter = Arc::new(move |ev: Event| sink.lock().unwrap().push(ev.to_ndjson()));
+        let summary = e.run(&job, reporter, CancelToken::new()).unwrap();
+        assert!(summary.ok(), "{}", summary.to_json());
+        let out = &summary.outputs[0];
+        assert_eq!(out.format.as_deref(), Some("yaml"));
+        assert_eq!(out.path, "people.yaml");
+        let text = String::from_utf8(out.data.as_ref().unwrap().to_vec()).unwrap();
+        assert!(text.contains("name: ada"), "{text}");
+        let events = events.lock().unwrap();
+        assert!(events.first().unwrap().contains("\"started\""));
+        assert!(events.last().unwrap().contains("\"finished\""));
+    }
+
+    #[test]
+    fn explain_shows_a_route() {
+        let e = engine();
+        let lines = explain(
+            &e,
+            r#"{"format":"yaml"}"#,
+            vec![file(b"{\"a\": 1}", "t.json")],
+        )
+        .unwrap();
+        assert!(lines.iter().any(|l| l.contains("yaml")), "{lines:?}");
+    }
+}

@@ -399,10 +399,14 @@ fn probe_json_and_human() {
     let o = d.oxi(&["probe", "a.csv"]);
     assert!(stdout(&o).contains("format:     csv"));
     // Content beats the extension, and the mismatch is flagged.
-    d.write(
-        "fake.pdf",
-        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0",
-    );
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    d.write("fake.pdf", TINY_PNG);
     let o = d.oxi(&["probe", "--json", "fake.pdf"]);
     let j: Json = serde_json::from_str(stdout(&o).lines().next().unwrap()).unwrap();
     assert_eq!(j["format"], "png");
@@ -481,8 +485,11 @@ fn real_conversion_when_available() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_exits_130() {
+    use std::io::Write;
     let d = Dir::new();
-    // Reading stdin that never closes keeps the run busy.
+    // Reading stdin that never closes keeps the run busy. Writing more than a
+    // pipe buffer guarantees `oxi` has finished startup, installed its Ctrl-C
+    // handler and entered `read_stdin` before we send SIGINT.
     let mut child = Command::new(OXI)
         .args(["--format", "txt", "-", "out.txt"])
         .current_dir(d.path())
@@ -491,7 +498,8 @@ fn ctrl_c_exits_130() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&vec![b'a'; 256 * 1024]).unwrap();
     for _ in 0..2 {
         Command::new("kill")
             .args(["-INT", &child.id().to_string()])
@@ -500,6 +508,7 @@ fn ctrl_c_exits_130() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(130));
+    drop(stdin);
+    assert_eq!(status.code(), Some(130), "status={status:?}");
     assert!(!d.exists("out.txt"));
 }

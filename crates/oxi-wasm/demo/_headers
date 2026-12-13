@@ -1,0 +1,14 @@
+# Static-host headers (Netlify, Cloudflare Pages). Cross-origin isolation
+# (COOP + COEP) enables SharedArrayBuffer, which the client uses to cancel a
+# run without restarting the worker. The CSP keeps files on this machine:
+# the page can only talk to its own origin.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Resource-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
+/*.wasm
+  Content-Type: application/wasm
