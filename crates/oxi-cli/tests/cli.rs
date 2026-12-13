@@ -840,7 +840,7 @@ mod models_ml {
     fn fake_curl(bin: &Path, body: &str) {
         std::fs::create_dir_all(bin).unwrap();
         let script = format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf '{body}' > \"$out\"\n"
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf '{body}'\n"
         );
         let p = bin.join("curl");
         std::fs::write(&p, script).unwrap();

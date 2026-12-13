@@ -1153,6 +1153,15 @@ impl Engine {
             let out_format = match (p.via.or(p.target), last.map(|s| s.output)) {
                 (Some(Kind::Format(f)), _) => f,
                 (_, Some(Kind::Format(f))) => f,
+                // Same rule as the run: a raster left from a non-image input
+                // is written as PNG.
+                (_, Some(Kind::Ir(oxi_core::IrKind::Raster)))
+                    if !format
+                        .and_then(FormatId::info)
+                        .is_some_and(|i| i.family == oxi_core::Family::Image) =>
+                {
+                    FormatId("png")
+                }
                 _ => format.unwrap_or(oxi_core::format::TXT),
             };
             let ext = out_format.extension().to_string();
