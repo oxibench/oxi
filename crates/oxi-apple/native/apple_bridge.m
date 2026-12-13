@@ -325,6 +325,7 @@ static OxiAppleResult oxi_apple_ocr_rgba_impl(
             : VNRequestTextRecognitionLevelFast;
         req.usesLanguageCorrection = language_correction ? YES : NO;
 
+        BOOL used_explicit_langs = NO;
         if (languages_csv && languages_csv[0] != '\0') {
             NSString *raw = [NSString stringWithUTF8String:languages_csv];
             NSMutableArray<NSString *> *langs = [NSMutableArray array];
@@ -336,8 +337,10 @@ static OxiAppleResult oxi_apple_ocr_rgba_impl(
             }
             if (langs.count > 0) {
                 req.recognitionLanguages = langs;
+                used_explicit_langs = YES;
             }
-        } else {
+        }
+        if (!used_explicit_langs) {
             if (@available(macOS 13.0, *)) {
                 req.automaticallyDetectsLanguage = YES;
             }
@@ -352,7 +355,7 @@ static OxiAppleResult oxi_apple_ocr_rgba_impl(
             VNRecognizeTextRequest *cpu_req = [[VNRecognizeTextRequest alloc] init];
             cpu_req.recognitionLevel = req.recognitionLevel;
             cpu_req.usesLanguageCorrection = req.usesLanguageCorrection;
-            if (req.recognitionLanguages.count > 0) {
+            if (used_explicit_langs) {
                 cpu_req.recognitionLanguages = req.recognitionLanguages;
             } else if (@available(macOS 13.0, *)) {
                 cpu_req.automaticallyDetectsLanguage = YES;
@@ -368,7 +371,7 @@ static OxiAppleResult oxi_apple_ocr_rgba_impl(
                 req = cpu_req;
                 ok = YES;
                 err = nil;
-            } else if (cpu_err) {
+            } else if (!err && cpu_err) {
                 err = cpu_err;
             }
         }

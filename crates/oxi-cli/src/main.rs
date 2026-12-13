@@ -34,6 +34,17 @@ fn main() {
     std::process::exit(real_main());
 }
 
+/// Write text to stdout, treating `BrokenPipe` (e.g. `oxi tools | head`) as a
+/// clean exit while surfacing real write errors (such as a full disk).
+fn write_stdout(text: &str) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(OxiError::internal(format!("failed writing stdout: {e}"))),
+    }
+}
+
 fn real_main() -> i32 {
     let raw: Vec<String> = std::env::args_os()
         .skip(1)
@@ -42,11 +53,10 @@ fn real_main() -> i32 {
     let mode = args::prescan(&raw);
     match mode {
         Mode::Version => {
-            let _ = writeln!(
-                std::io::stdout().lock(),
-                "oxi {}",
-                env!("CARGO_PKG_VERSION")
-            );
+            if let Err(e) = write_stdout(&format!("oxi {}\n", env!("CARGO_PKG_VERSION"))) {
+                report::report_error(&e, false);
+                return e.exit_code();
+            }
             return 0;
         }
         Mode::Help => {
@@ -55,7 +65,10 @@ fn real_main() -> i32 {
                 let _ = writeln!(std::io::stderr().lock(), "{help}");
                 return 2;
             }
-            let _ = writeln!(std::io::stdout().lock(), "{help}");
+            if let Err(e) = write_stdout(&format!("{help}\n")) {
+                report::report_error(&e, false);
+                return e.exit_code();
+            }
             return 0;
         }
         _ => {}
@@ -435,10 +448,12 @@ fn execute(engine: &Engine, job: Job, s: &Settings) -> Result<i32> {
             body.insert("lines".into(), lines.into());
             report::extra_line("explain", body);
         } else if job.dry_run {
-            let mut out = std::io::stdout().lock();
+            let mut buf = String::new();
             for l in &lines {
-                let _ = writeln!(out, "{l}");
+                buf.push_str(l);
+                buf.push('\n');
             }
+            write_stdout(&buf)?;
         } else {
             let mut err = std::io::stderr().lock();
             for l in &lines {
@@ -726,7 +741,7 @@ fn cmd_probe(m: &ArgMatches) -> Result<i32> {
                 if s.style.json {
                     report::ndjson_line(&serde_json::to_string(&report).unwrap_or_default());
                 } else {
-                    let _ = write!(std::io::stdout().lock(), "{}", print_probe(&report, &name));
+                    write_stdout(&print_probe(&report, &name))?;
                 }
             }
             Err(e) => {
@@ -760,13 +775,11 @@ fn cmd_tools(m: &ArgMatches) -> Result<i32> {
     );
     if s.style.json {
         let list: Vec<Json> = selected.iter().map(|t| tools::tool_json(*t)).collect();
-        let _ = writeln!(
-            std::io::stdout().lock(),
-            "{}",
-            serde_json::to_string_pretty(&Json::Array(list)).unwrap_or_default()
-        );
+        let mut body = serde_json::to_string_pretty(&Json::Array(list)).unwrap_or_default();
+        body.push('\n');
+        write_stdout(&body)?;
     } else {
-        let _ = write!(std::io::stdout().lock(), "{}", tools::tools_text(&selected));
+        write_stdout(&tools::tools_text(&selected))?;
     }
     Ok(0)
 }
@@ -778,22 +791,21 @@ fn cmd_help(m: &ArgMatches) -> Result<i32> {
         .map(|v| v.cloned().collect())
         .unwrap_or_default();
     let reg = oxi::registry();
-    let mut out = std::io::stdout().lock();
     match words.as_slice() {
         [] => {
-            let _ = writeln!(out, "{}", tools::full_command(&reg).render_long_help());
+            write_stdout(&format!(
+                "{}\n",
+                tools::full_command(&reg).render_long_help()
+            ))?;
         }
         [family] if args::FAMILIES.contains(&family.as_str()) && reg.get(family).is_none() => {
             let mut cmd = tools::family_command(&reg, family);
-            let _ = writeln!(out, "{}", cmd.render_long_help());
-            let _ = write!(
-                out,
-                "{}",
-                tools::tools_text(&tools::family_tools(&reg, family))
-            );
+            let mut body = format!("{}\n", cmd.render_long_help());
+            body.push_str(&tools::tools_text(&tools::family_tools(&reg, family)));
+            write_stdout(&body)?;
         }
         _ => {
-            let _ = write!(out, "{}", tools::tool_help(tools::find_tool(&reg, &words)?));
+            write_stdout(&tools::tool_help(tools::find_tool(&reg, &words)?))?;
         }
     }
     Ok(0)

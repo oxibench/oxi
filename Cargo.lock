@@ -6251,7 +6251,7 @@ name = "oxi-font"
 version = "0.1.0"
 dependencies = [
  "brotli",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "oxi-core",
  "serde_json",
  "ttf-parser",
@@ -6359,9 +6359,10 @@ name = "oxi-render"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "brotli",
+ "brotli-decompressor",
  "krilla",
  "lopdf",
- "miniz_oxide 0.9.1",
  "oxi-core",
  "png 0.18.1",
  "rustybuzz",

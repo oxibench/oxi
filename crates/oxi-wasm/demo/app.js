@@ -27,20 +27,23 @@ function playCue(kind) {
   try {
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) return;
-    if (!audioCtx) audioCtx = new Ctor();
+    if (!audioCtx || audioCtx.state === 'closed') audioCtx = new Ctor();
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    const now = audioCtx.currentTime;
+    const now = audioCtx.currentTime + 0.004;
     const tone = (f0, f1, dur, gainVal, type = 'sine', offset = 0) => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(f0, now + offset);
-      osc.frequency.exponentialRampToValueAtTime(f1, now + offset + dur);
+      if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(f1, now + offset + dur);
       gain.gain.setValueAtTime(0.0001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(gainVal, now + offset + 0.006);
+      gain.gain.exponentialRampToValueAtTime(gainVal, now + offset + Math.min(0.006, dur / 3));
       gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
+      osc.onended = () => {
+        try { osc.disconnect(); gain.disconnect(); } catch {}
+      };
       osc.start(now + offset);
       osc.stop(now + offset + dur + 0.01);
     };

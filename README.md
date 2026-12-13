@@ -13,9 +13,9 @@
   <p>
     <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-e8622b?style=flat-square"></a>
     <img alt="Pure Rust" src="https://img.shields.io/badge/rust-forbid(unsafe__code)-1c1f24?style=flat-square&logo=rust">
-    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-31.4%20MiB-1c1f24?style=flat-square">
+    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-30.1%20MiB-1c1f24?style=flat-square">
     <img alt="Cold Start" src="https://img.shields.io/badge/cold%20start-4.6%20ms-198754?style=flat-square">
-    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-212%20(macOS)%20%7C%20204-1c1f24?style=flat-square">
+    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-212%20total%20(111%20user--facing)-1c1f24?style=flat-square">
     <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1c1f24?style=flat-square"></a>
   </p>
 
@@ -38,7 +38,7 @@ Most file workflows glue together Ghostscript, ImageMagick, Pandoc, LibreOffice,
 
 **Oxibench replaces the whole stack with one memory-safe Rust engine** compiled into every shell you need:
 
-- **One 31.4 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
+- **One 30.1 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
 - **Native Desktop App (`oxi-ui` / `Oxibench.app`)** — Graphite & Oxide Copper workbench with Studio, Batch, and Watch modes, Dark & Light themes, GPU micro-animations, subtle Web Audio tactile sounds, and a live `</> CLI` recipe drawer.
 - **Zero-Upload Web Workbench (`site/`)** — normie-friendly **Simple mode (default)** with a universal "Drop anything" box, `⌘K` search, and 120+ instant browser + WebAssembly tools, plus a one-click **Advanced mode** toggle for CLI pipelines, `--explain` route planning, SDKs, and MCP.
 - **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `163 KB` full catalog — **97.1% smaller** context footprint).
@@ -65,7 +65,7 @@ Built in Rust with Dioxus (`crates/oxi-ui`) in our signature **Graphite & Oxide 
 # Run the native desktop workbench directly
 cargo run -p oxi-ui --features desktop
 
-# Package a signed macOS .app bundle with Retina .icns icon and Open With associations
+# Package an ad-hoc-signed macOS .app bundle with Retina .icns icon
 ./packaging/macos/bundle.sh
 open dist/Oxibench.app
 ```
@@ -85,23 +85,23 @@ Run locally with any static file server (for example `python3 -m http.server -d 
 
 ## Benchmarks
 
-Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](bench/compare.py) with the stripped `--profile cli` binary (`target/cli/oxi`, **31.4 MiB**, 3-run median):
+Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](bench/compare.py) with the stripped `--profile cli` binary (`target/cli/oxi`, **30.1 MiB**, 3-run median):
 
 | Operation | Oxibench (`oxi`) | Peak RSS | Reference Tool | Result |
 | :--- | ---: | ---: | :--- | :--- |
 | **Cold start (`--version`)** | **4.6 ms** | — | — | Instant shell startup |
-| **PDF merge (2 files)** | **15.9 ms** | **16.1 MiB** | Ghostscript (`158.4 ms`, `32.1 MiB`) | **90% faster · 2.0× less RAM** |
-| **Markdown → HTML** | **13.8 ms** | **14.2 MiB** | Pandoc (`32.4 ms`, `43.6 MiB`) | **57% faster · 3.1× less RAM** |
-| **BLAKE3 file hash** | **7.6 ms** | **14.5 MiB** | `shasum` SHA-256 (`12.1 ms`) | Hardware-friendly pure Rust |
+| **PDF merge (2 files)** | **16.9 ms** | **16.1 MiB** | Ghostscript (`157.7 ms`, `32.1 MiB`) | **89% faster · 2.0× less RAM** |
+| **Markdown → HTML** | **14.6 ms** | **14.2 MiB** | Pandoc (`30.1 ms`, `43.6 MiB`) | **51% faster · 3.1× less RAM** |
+| **BLAKE3 file hash** | **7.8 ms** | **14.5 MiB** | `shasum` SHA-256 (`12.2 ms`) | Hardware-friendly pure Rust |
 | **JSON → YAML** | **13.9 ms** | **14.2 MiB** | — | Full structured round-trip |
-| **CSV → JSON** | **13.8 ms** | **14.5 MiB** | — | Type-inferred table IR |
-| **PDF extract text** | **14.7 ms** | **16.3 MiB** | — | Native `lopdf` / `hayro` |
-| **ZIP create / extract** | **13.2 / 13.9 ms** | **14.8 MiB** | — | Zip-slip & ratio jailed |
-| **DOCX → PDF (Typst)** | **52.0 ms** | **32.6 MiB** | LibreOffice (`~1,400 ms`) | Built-in Typst + compressed fonts |
+| **CSV → JSON** | **13.9 ms** | **14.5 MiB** | — | Type-inferred table IR |
+| **PDF extract text** | **13.9 ms** | **16.4 MiB** | — | Native `lopdf` / `hayro` |
+| **ZIP create / extract** | **13.9 / 13.8 ms** | **15.0 MiB** | — | Zip-slip & ratio jailed |
+| **DOCX → PDF (Typst)** | **46.8 ms** | **34.2 MiB** | LibreOffice (`~1,400 ms`) | Built-in Typst + Brotli-11 fonts |
 
 ### Binary & WebAssembly Footprint
 
-Build-time DEFLATE compression of bundled fonts (`-3.72 MiB`), `brotli` crate deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI nearly in half — from **61.5 MiB → 31.4 MiB (-49%)** — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
+Solid Brotli-11 packing of all 20 bundled fonts (`7.43 MB → 2.21 MiB`, -68.7%), `brotli` / `miniz_oxide` deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI in half — from **61.5 MiB → 30.1 MiB (-51%)** — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
 
 Split `@oxibench/wasm` browser modules load on demand per family: `core` (**1.63 MB** gzipped), `sheet` (**1.82 MB** gz), `archive` (**1.95 MB** gz), `font` (**2.25 MB** gz), `video` (**2.54 MB** gz), `audio` (**2.63 MB** gz).
 
@@ -112,7 +112,7 @@ Split `@oxibench/wasm` browser modules load on demand per family: `core` (**1.63
 ### Install / Build the CLI
 
 ```sh
-# Build the slimmed 31.4 MiB CLI from source (Rust toolchain pinned in rust-toolchain.toml)
+# Build the slimmed 30.1 MiB CLI from source (Rust toolchain pinned in rust-toolchain.toml)
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --profile cli -p oxi-cli
 # Output: target/cli/oxi
@@ -179,11 +179,11 @@ On non-macOS targets, `oxi-apple` compiles cleanly as a stub returning `E-APPLE-
 
 ## Compact MCP Server for AI Agents
 
-Expose all 200+ Oxibench tools to Claude, Cursor, Windsurf, or any MCP client without bloating the model's context window:
+Expose Oxibench's full toolset (`111` user-facing tools + built-ins, `117` tools in full MCP mode) to Claude, Cursor, Windsurf, or any MCP client without bloating the model's context window:
 
 ```sh
 oxi mcp --allow-dir ./workspace               # compact default: 5 tools (4,718 B — 97.1% smaller!)
-oxi mcp --allow-dir ./workspace --mode full   # full catalog (117 tools, 163,152 B)
+oxi mcp --allow-dir ./workspace --mode full   # full catalog (117 tools, 163,007 B)
 oxi mcp --allow-dir ./workspace --mode full --families pdf,image
 ```
 
@@ -256,7 +256,7 @@ if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 - **Hard limits enabled by default:** 2 GiB max input, 268M max pixels, 10,000 max pages, 100:1 decompression ratio cap, 4 GiB decompressed cap, nesting depth 64, 100,000 archive entries, 2 GiB in-flight memory budget.
 - **No silent execution:** Oxibench never executes PDF JavaScript, Office macros, or remote external references. `oxi probe` flags `macros`, `javascript`, `external-refs`, `path-traversal`, `zip-bomb-ratio`, and `ext-mismatch` before processing.
 - **Zero unsafe in core & family crates:** `#![forbid(unsafe_code)]` enforced across pure-Rust family crates; 14 libFuzzer targets (`fuzz/fuzz_targets/`) + stable smoke fuzz corpus (`corpus/smoke/hostile/`).
-- **Architectural guardrails in CI:** `xtask check-deps` verifies 0 cross-family imports, 0 async/HTTP/UI leakage into the engine, and 100% permissive licenses across 656 packages; `xtask docs --check` guarantees tool docs never drift.
+- **Architectural guardrails in CI:** `xtask check-deps` verifies 0 cross-family imports, 0 async/HTTP/UI leakage into the engine, and 100% permissive licenses across every reachable workspace dependency; `xtask docs --check` guarantees tool docs never drift.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -265,6 +265,25 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p xtask -- check-deps
 cargo run -p xtask -- docs --check
 ```
+
+---
+
+## The Road Ahead: OxiSuite
+
+Oxibench stays small and instant. The creative and engineering tools that grow out of it are **separate native apps on one shared pure-Rust core**, not one 400 MB monolith: a 120 fps GPU compositor, a lock-free audio thread and multi-GB local AI models have nothing in common with a 4.6 ms file converter, so they do not share a binary. They do share the same engine (55+ formats and lossless PDF/SVG export for free), the same Graphite & Oxide Copper design system, one local model cache, and an open `.oxiproj` project container for one-click handoff between apps.
+
+| App | What it is | Status |
+| :--- | :--- | :--- |
+| **Oxibench** | Universal local file workbench: CLI, desktop, WASM, bindings, MCP | Shipped (v0.1.0) |
+| **OxiPixel** | Raster and photo studio: 16/32-bit GPU canvas, ICC, layers, RAW, local AI | Planned |
+| **OxiVector** | Vector and typography studio: exact booleans, OpenType, print layout | Planned |
+| **OxiCut** | Video editor: multi-track timeline, GPU compositor, hardware codecs | Planned |
+| **OxiWave** | DAW: lock-free audio engine, MIDI, DSP suite, CLAP/VST3/AU | Planned |
+| **OxiVoice** | Offline speech studio: Whisper-class STT and Kokoro/Piper-class TTS | Planned |
+| **OxiCAD** | Parametric 3D CAD and dimensioned vector drawings | Planned |
+| **OxiSlice** | 3D-print slicer with tuned G-code and LAN send | Planned |
+
+Only Oxibench exists today. The full architecture, per-app constraints and phased milestones are in the **[OxiSuite roadmap](docs/oxisuite-roadmap.md)**.
 
 ---
 

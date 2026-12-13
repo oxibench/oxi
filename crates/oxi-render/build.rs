@@ -1,11 +1,34 @@
-//! Compresses the bundled fonts into `$OUT_DIR/<name>.ttf.z` (zlib) so the
-//! binary embeds about half the bytes. `src/fonts.rs` inflates them on first use.
-//! The `.ttf` files stay unmodified in `assets/fonts/`.
+//! Packs all bundled TTF fonts into a single solid Brotli-11 stream
+//! (`$OUT_DIR/fonts.pack.br`) with a simple length-prefixed header so all
+//! weights of a family share dictionary context. `src/fonts.rs` inflates the
+//! bundle lazily on first use. The `.ttf` files stay unmodified in `assets/fonts/`.
 
+use std::io::Write;
 use std::path::PathBuf;
 
-/// miniz_oxide's strongest level (`UBER_COMPRESSION`).
-const LEVEL: u8 = 10;
+/// Exact order matching `FACES` in `src/fonts.rs`.
+const FILES: &[&str] = &[
+    "LiberationSans-Regular.ttf",
+    "LiberationSans-Bold.ttf",
+    "LiberationSans-Italic.ttf",
+    "LiberationSans-BoldItalic.ttf",
+    "LiberationSerif-Regular.ttf",
+    "LiberationSerif-Bold.ttf",
+    "LiberationSerif-Italic.ttf",
+    "LiberationSerif-BoldItalic.ttf",
+    "LiberationMono-Regular.ttf",
+    "LiberationMono-Bold.ttf",
+    "LiberationMono-Italic.ttf",
+    "LiberationMono-BoldItalic.ttf",
+    "Carlito-Regular.ttf",
+    "Carlito-Bold.ttf",
+    "Carlito-Italic.ttf",
+    "Carlito-BoldItalic.ttf",
+    "Caladea-Regular.ttf",
+    "Caladea-Bold.ttf",
+    "Caladea-Italic.ttf",
+    "Caladea-BoldItalic.ttf",
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let src = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("assets/fonts");
@@ -13,18 +36,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/fonts");
 
-    let mut names: Vec<_> = std::fs::read_dir(&src)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name())
-        .filter(|n| n.to_string_lossy().ends_with(".ttf"))
-        .collect();
-    names.sort();
-    for name in names {
-        let raw = std::fs::read(src.join(&name))?;
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, LEVEL);
-        let mut dest = name.clone();
-        dest.push(".z");
-        std::fs::write(out.join(dest), packed)?;
+    let mut raws = Vec::with_capacity(FILES.len());
+    let mut total = 4 + FILES.len() * 4;
+    for name in FILES {
+        let bytes = std::fs::read(src.join(name))?;
+        total += bytes.len();
+        raws.push(bytes);
     }
+
+    let mut plain = Vec::with_capacity(total);
+    plain.extend_from_slice(&(FILES.len() as u32).to_le_bytes());
+    for bytes in &raws {
+        plain.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    }
+    for bytes in &raws {
+        plain.extend_from_slice(bytes);
+    }
+
+    let mut compressed = Vec::new();
+    {
+        // Release/CLI/WASM builds use quality 11 (2.21 MiB solid pack across all 20 faces).
+        // Unoptimized debug builds use quality 5 so `cargo test` stays instant.
+        let opt_level = std::env::var("OPT_LEVEL").unwrap_or_default();
+        let quality = if opt_level == "0" { 5 } else { 11 };
+        let mut writer = brotli::CompressorWriter::new(&mut compressed, 64 * 1024, quality, 22);
+        writer.write_all(&plain)?;
+        writer.flush()?;
+    }
+    std::fs::write(out.join("fonts.pack.br"), &compressed)?;
     Ok(())
 }

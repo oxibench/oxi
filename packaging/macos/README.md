@@ -1,9 +1,8 @@
 # Oxibench.app (macOS)
 
 Builds a double-clickable, ad-hoc-signed `Oxibench.app` with a native `.icns`
-icon and Finder "Open With" associations (PDF, PNG, JPEG, HEIC, DOCX, PPTX,
-XLSX, SVG, ZIP). Needs macOS 14+, Xcode command-line tools (`sips`,
-`iconutil`, `codesign`) and the Rust toolchain.
+icon. Needs macOS 14+, Xcode command-line tools (`sips`, `iconutil`,
+`codesign`) and the Rust toolchain.
 
 ```sh
 cargo build -p oxi-cli                # once: provides target/debug/oxi, used to render the icon

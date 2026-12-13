@@ -1,7 +1,8 @@
 # Bundled fonts
 
-These fonts are compiled into `oxi-render`: `build.rs` zlib-compresses each
-file into `OUT_DIR` and `src/fonts.rs` inflates them on first use. They are
+These fonts are compiled into `oxi-render`: `build.rs` packs them into a single
+Brotli-compressed bundle (`fonts.pack.br`) in `OUT_DIR` and `src/fonts.rs`
+inflates them lazily on first use. They are
 metric-compatible stand-ins for common proprietary fonts (see "Fonts decide
 fidelity" in `docs/architecture.md`). The files are unmodified copies of the
 upstream TTFs. Total size: 7,426,636 bytes (about 7.1 MiB) for 20 faces.

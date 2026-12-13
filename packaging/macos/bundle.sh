@@ -25,9 +25,20 @@ for t in sips iconutil codesign plutil; do
   command -v "$t" >/dev/null || { echo "error: missing tool: $t" >&2; exit 1; }
 done
 
+# 0. Guard --out so rm -rf can never wipe a non-.app directory
+case "$OUT" in
+  *.app) ;;
+  *) echo "error: --out must end with .app (got: $OUT)" >&2; exit 2 ;;
+esac
+case "$(basename "$OUT")" in
+  .app|""|.|..) echo "error: invalid bundle name: $OUT" >&2; exit 2 ;;
+esac
+
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+
 # 1. Binary
 if [ -z "$BIN" ]; then
-  BIN="$ROOT/target/release/oxi-ui"
+  BIN="$TARGET_DIR/release/oxi-ui"
   if [ "$SKIP_BUILD" -eq 0 ]; then
     (cd "$ROOT" && cargo build --release -p oxi-ui --features desktop)
   fi
@@ -35,8 +46,8 @@ fi
 [ -f "$BIN" ] || { echo "error: binary not found: $BIN (build it or pass --bin)" >&2; exit 1; }
 
 # 2. Renderer for the icon
-OXI="$ROOT/target/cli/oxi"
-[ -x "$OXI" ] || OXI="$ROOT/target/debug/oxi"
+OXI="$TARGET_DIR/cli/oxi"
+[ -x "$OXI" ] || OXI="$TARGET_DIR/debug/oxi"
 [ -x "$OXI" ] || { echo "error: no oxi CLI at target/cli/oxi or target/debug/oxi (cargo build -p oxi-cli)" >&2; exit 1; }
 SVG="$ROOT/assets/brand/svg/icon-bevel-macos.svg"
 [ -f "$SVG" ] || { echo "error: missing $SVG" >&2; exit 1; }

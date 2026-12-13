@@ -26,85 +26,212 @@ pub struct FontFile {
     pub data: &'static [u8],
 }
 
-/// One bundled face as compiled in: zlib-compressed by `build.rs`.
-struct Packed {
+/// Metadata for one bundled face (same order as `build.rs::FILES`).
+struct FaceMeta {
     family: &'static str,
     bold: bool,
     italic: bool,
-    zlib: &'static [u8],
 }
 
-macro_rules! bundle {
-    ($( $family:literal, $file:literal, $bold:literal, $italic:literal; )*) => {
-        static PACKED: &[Packed] = &[
-            $( Packed {
-                family: $family,
-                bold: $bold,
-                italic: $italic,
-                zlib: include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".z")),
-            }, )*
-        ];
-    };
+static PACKED: &[FaceMeta] = &[
+    FaceMeta {
+        family: "Liberation Sans",
+        bold: false,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Sans",
+        bold: true,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Sans",
+        bold: false,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Liberation Sans",
+        bold: true,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Liberation Serif",
+        bold: false,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Serif",
+        bold: true,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Serif",
+        bold: false,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Liberation Serif",
+        bold: true,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Liberation Mono",
+        bold: false,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Mono",
+        bold: true,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Liberation Mono",
+        bold: false,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Liberation Mono",
+        bold: true,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Carlito",
+        bold: false,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Carlito",
+        bold: true,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Carlito",
+        bold: false,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Carlito",
+        bold: true,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Caladea",
+        bold: false,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Caladea",
+        bold: true,
+        italic: false,
+    },
+    FaceMeta {
+        family: "Caladea",
+        bold: false,
+        italic: true,
+    },
+    FaceMeta {
+        family: "Caladea",
+        bold: true,
+        italic: true,
+    },
+];
+
+/// Solid Brotli-11 archive of all 20 bundled TTF faces built by `build.rs`.
+static PACKED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts.pack.br"));
+
+/// Maximum inflated size for the entire bundled font pack (real total is ~7.4 MiB).
+const MAX_BUNDLED_PACK: usize = 32 << 20;
+
+/// Inflated pack buffer plus `(offset, len)` slices in `PACKED` order. Built on
+/// first use so commands that never touch fonts pay zero decompression cost.
+struct InflatedPack {
+    buf: Vec<u8>,
+    ranges: Vec<(usize, usize)>,
 }
 
-bundle! {
-    "Liberation Sans", "LiberationSans-Regular.ttf", false, false;
-    "Liberation Sans", "LiberationSans-Bold.ttf", true, false;
-    "Liberation Sans", "LiberationSans-Italic.ttf", false, true;
-    "Liberation Sans", "LiberationSans-BoldItalic.ttf", true, true;
-    "Liberation Serif", "LiberationSerif-Regular.ttf", false, false;
-    "Liberation Serif", "LiberationSerif-Bold.ttf", true, false;
-    "Liberation Serif", "LiberationSerif-Italic.ttf", false, true;
-    "Liberation Serif", "LiberationSerif-BoldItalic.ttf", true, true;
-    "Liberation Mono", "LiberationMono-Regular.ttf", false, false;
-    "Liberation Mono", "LiberationMono-Bold.ttf", true, false;
-    "Liberation Mono", "LiberationMono-Italic.ttf", false, true;
-    "Liberation Mono", "LiberationMono-BoldItalic.ttf", true, true;
-    "Carlito", "Carlito-Regular.ttf", false, false;
-    "Carlito", "Carlito-Bold.ttf", true, false;
-    "Carlito", "Carlito-Italic.ttf", false, true;
-    "Carlito", "Carlito-BoldItalic.ttf", true, true;
-    "Caladea", "Caladea-Regular.ttf", false, false;
-    "Caladea", "Caladea-Bold.ttf", true, false;
-    "Caladea", "Caladea-Italic.ttf", false, true;
-    "Caladea", "Caladea-BoldItalic.ttf", true, true;
-}
-
-/// Largest inflated bundled font; the biggest real one is under 1 MiB.
-const MAX_BUNDLED_FONT: usize = 16 << 20;
-
-/// Inflated bytes of every bundled face, in `PACKED` order. Built on first use,
-/// so commands that never touch fonts never pay for decompression.
-fn inflated() -> &'static [Vec<u8>] {
-    static DATA: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+fn inflated() -> &'static InflatedPack {
+    static DATA: OnceLock<InflatedPack> = OnceLock::new();
     DATA.get_or_init(|| {
-        PACKED
-            .iter()
-            .map(|p| {
-                // Compressed at build time from our own files, so this cannot
-                // fail short of a broken build; a failed face is left empty
-                // and skipped by `bundled()`.
-                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(p.zlib, MAX_BUNDLED_FONT)
-                    .unwrap_or_default()
-            })
-            .collect()
+        use std::io::Read;
+        let mut reader = brotli_decompressor::Decompressor::new(PACKED_BLOB, 64 * 1024);
+        let mut buf = Vec::with_capacity(8 << 20);
+        let mut chunk = [0u8; 32 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if buf.len().saturating_add(n) > MAX_BUNDLED_PACK {
+                        return InflatedPack {
+                            buf: Vec::new(),
+                            ranges: Vec::new(),
+                        };
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => {
+                    return InflatedPack {
+                        buf: Vec::new(),
+                        ranges: Vec::new(),
+                    };
+                }
+            }
+        }
+        if buf.len() < 4 {
+            return InflatedPack {
+                buf: Vec::new(),
+                ranges: Vec::new(),
+            };
+        }
+        let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        let header_end = 4usize.saturating_add(count.saturating_mul(4));
+        if count != PACKED.len() || header_end > buf.len() {
+            return InflatedPack {
+                buf: Vec::new(),
+                ranges: Vec::new(),
+            };
+        }
+        let mut ranges = Vec::with_capacity(count);
+        let mut cursor = header_end;
+        for i in 0..count {
+            let off = 4 + i * 4;
+            let len =
+                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+            let Some(end) = cursor.checked_add(len) else {
+                return InflatedPack {
+                    buf: Vec::new(),
+                    ranges: Vec::new(),
+                };
+            };
+            if end > buf.len() {
+                return InflatedPack {
+                    buf: Vec::new(),
+                    ranges: Vec::new(),
+                };
+            }
+            ranges.push((cursor, end));
+            cursor = end;
+        }
+        InflatedPack { buf, ranges }
     })
 }
 
-/// Every bundled face. The first call inflates the compressed fonts (about
-/// 7 MiB); later calls are free.
+/// Every bundled face. The first call inflates the solid Brotli font pack
+/// (~7.4 MiB); later calls are free.
 pub fn bundled() -> &'static [FontFile] {
     static FILES: OnceLock<Vec<FontFile>> = OnceLock::new();
     FILES.get_or_init(|| {
+        let pack = inflated();
         PACKED
             .iter()
-            .zip(inflated())
-            .filter(|(_, data)| !data.is_empty())
-            .map(|(p, data)| FontFile {
-                family: p.family,
-                bold: p.bold,
-                italic: p.italic,
-                data: data.as_slice(),
+            .zip(pack.ranges.iter().copied())
+            .filter_map(|(p, (start, end))| {
+                let data = pack.buf.get(start..end)?;
+                (!data.is_empty()).then_some(FontFile {
+                    family: p.family,
+                    bold: p.bold,
+                    italic: p.italic,
+                    data,
+                })
             })
             .collect()
     })
