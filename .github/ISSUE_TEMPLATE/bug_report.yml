@@ -1,0 +1,46 @@
+name: Bug report
+description: A crash, a wrong result, or a file oxi should handle
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe one file and one command. Do not attach a file you are not allowed to share.
+        For a security issue, stop and follow SECURITY.md.
+  - type: textarea
+    id: version
+    attributes:
+      label: oxi --version
+      description: Paste the output of `oxi --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The full command you ran, including flags.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: oxi probe --json
+      description: Paste the output of `oxi probe --json` on the file. Remove anything secret first.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      placeholder: Ubuntu 26.04 x86_64, glibc
+    validations:
+      required: true

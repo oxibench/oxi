@@ -8,7 +8,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 oxi-core.workspace = true
+bytes.workspace = true
+serde_json.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false }
+quick-xml = "0.42.0"
+regex = "1.13.2"
+similar = { version = "3.3.0", default-features = false, features = ["text"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,35 @@
+{
+  "_comment": "REPO=oxibench/oxi SITE=https://oxibench.com BUCKET=oxibench/scoop-bucket. Hash values are placeholders, not real checksums.",
+  "version": "@@VERSION@@",
+  "description": "Read, transform and write every common file format",
+  "homepage": "https://oxibench.com",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/oxibench/oxi/releases/download/v@@VERSION@@/oxi-@@VERSION@@-x86_64-pc-windows-msvc.zip",
+      "hash": "PLACEHOLDER_SHA256_X86_64_PC_WINDOWS_MSVC"
+    },
+    "arm64": {
+      "url": "https://github.com/oxibench/oxi/releases/download/v@@VERSION@@/oxi-@@VERSION@@-aarch64-pc-windows-msvc.zip",
+      "hash": "PLACEHOLDER_SHA256_AARCH64_PC_WINDOWS_MSVC"
+    }
+  },
+  "bin": "oxi.exe",
+  "checkver": {
+    "url": "https://github.com/oxibench/oxi/releases/latest",
+    "regex": "/releases/tag/v([\\d.]+)"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/oxibench/oxi/releases/download/v$version/oxi-$version-x86_64-pc-windows-msvc.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/oxibench/oxi/releases/download/v$version/oxi-$version-aarch64-pc-windows-msvc.zip"
+      }
+    },
+    "hash": {
+      "url": "https://github.com/oxibench/oxi/releases/download/v$version/SHA256SUMS"
+    }
+  }
+}

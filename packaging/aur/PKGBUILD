@@ -1,0 +1,23 @@
+# External names. Change them here.
+REPO='oxibench/oxi'
+SITE='https://oxibench.com'
+# sha256sums below are placeholders. Replace them before publishing to the AUR.
+
+pkgname=oxi-bin
+pkgver=@@VERSION@@
+pkgrel=1
+pkgdesc='Read, transform and write every common file format'
+arch=('x86_64' 'aarch64')
+url="${SITE}"
+license=('MIT' 'Apache-2.0')
+provides=('oxi')
+conflicts=('oxi')
+options=('!strip')
+source_x86_64=("https://github.com/${REPO}/releases/download/v${pkgver}/oxi-${pkgver}-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("https://github.com/${REPO}/releases/download/v${pkgver}/oxi-${pkgver}-aarch64-unknown-linux-musl.tar.gz")
+sha256sums_x86_64=('PLACEHOLDER_SHA256_X86_64_UNKNOWN_LINUX_MUSL')
+sha256sums_aarch64=('PLACEHOLDER_SHA256_AARCH64_UNKNOWN_LINUX_MUSL')
+
+package() {
+  install -Dm755 oxi "${pkgdir}/usr/bin/oxi"
+}

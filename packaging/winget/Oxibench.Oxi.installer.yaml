@@ -1,0 +1,21 @@
+# External names. Change them here.
+# Repository: oxibench/oxi
+# Site: https://oxibench.com
+# InstallerSha256 values are placeholders, not real checksums.
+PackageIdentifier: Oxibench.Oxi
+PackageVersion: "@@VERSION@@"
+MinimumOSVersion: 10.0.0.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: oxi.exe
+    PortableCommandAlias: oxi
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/oxibench/oxi/releases/download/v@@VERSION@@/oxi-@@VERSION@@-x86_64-pc-windows-msvc.zip
+    InstallerSha256: PLACEHOLDER_SHA256_X86_64_PC_WINDOWS_MSVC
+  - Architecture: arm64
+    InstallerUrl: https://github.com/oxibench/oxi/releases/download/v@@VERSION@@/oxi-@@VERSION@@-aarch64-pc-windows-msvc.zip
+    InstallerSha256: PLACEHOLDER_SHA256_AARCH64_PC_WINDOWS_MSVC
+ManifestType: installer
+ManifestVersion: "1.9.0"

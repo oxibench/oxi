@@ -1,0 +1,15 @@
+# Text files use LF in the repository. Windows scripts keep CRLF.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Corpus binaries live in Git LFS. License notes stay in ordinary git.
+corpus/** filter=lfs diff=lfs merge=lfs -text
+corpus/**/*.md -filter -diff -merge text eol=lf
+corpus/**/*.txt -filter -diff -merge text eol=lf
+corpus/**/LICENSES.md -filter -diff -merge text eol=lf
+
+# Generated tool reference. linguist should not treat it as hand-written code.
+docs/generated/** linguist-generated
+docs/src/generated/** linguist-generated

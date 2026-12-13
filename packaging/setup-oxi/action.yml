@@ -1,0 +1,37 @@
+name: Setup oxi
+description: Download an oxi release, verify its SHA-256, and add it to PATH.
+
+inputs:
+  version:
+    description: Release version without a leading v, "latest", or "nightly".
+    required: false
+    default: latest
+  prefix:
+    description: Install prefix. Defaults to a directory under RUNNER_TEMP.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install on Unix
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        OXI_VERSION: ${{ inputs.version }}
+        OXI_PREFIX: ${{ inputs.prefix }}
+      run: |
+        prefix=${OXI_PREFIX:-$RUNNER_TEMP/oxi}
+        sh "${{ github.action_path }}/install.sh" --prefix "$prefix" --version "$OXI_VERSION"
+        echo "${prefix}/bin" >> "$GITHUB_PATH"
+
+    - name: Install on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        OXI_VERSION: ${{ inputs.version }}
+        OXI_PREFIX: ${{ inputs.prefix }}
+      run: |
+        if ($env:OXI_PREFIX) { $prefix = $env:OXI_PREFIX } else { $prefix = Join-Path $env:RUNNER_TEMP 'oxi' }
+        & "${{ github.action_path }}/install.ps1" -Prefix $prefix -Version $env:OXI_VERSION
+        Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $prefix 'bin')

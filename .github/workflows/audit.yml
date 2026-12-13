@@ -1,0 +1,72 @@
+name: Audit
+
+# External names. Change them here.
+# Repository: oxibench/oxi
+# Site: https://oxibench.com
+#
+# Weekly advisory check and the cargo-geiger unsafe count.
+# The count is reported. It does not fail the job: unsafe in dependencies
+# is allowed, and the count is what a release publishes.
+
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BINSTALL_DISABLE_TELEMETRY: "true"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  advisories:
+    name: cargo-deny advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: audit-deny
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Advisories
+        run: cargo deny check advisories
+
+  geiger:
+    name: cargo-geiger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: audit-geiger
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-binstall@1.29.0
+      - name: Install cargo-geiger
+        run: cargo binstall --no-confirm cargo-geiger@0.14.0
+      - name: Count unsafe
+        run: |
+          cargo geiger --workspace | tee geiger.txt
+          {
+            echo "## cargo-geiger"
+            echo
+            echo '```'
+            cat geiger.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-geiger
+          path: geiger.txt
+          retention-days: 30
+          if-no-files-found: error

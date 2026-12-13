@@ -1,0 +1,229 @@
+//! Fonts for layout: the bundled faces from `oxi-render`, faces found in
+//! `ctx.font_dirs`, and Typst's own embedded faces when nothing is bundled.
+//!
+//! Reading `ctx.font_dirs` is the one file-system access in this crate; the
+//! brief requires it. Only regular files with font extensions are read, the
+//! walk is depth- and count-limited, and nothing outside the given directories
+//! is touched.
+
+use oxi_core::Ctx;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::OnceLock;
+use typst::foundations::Bytes;
+use typst::text::{Font, FontBook};
+
+/// Most font files read from `ctx.font_dirs`.
+const MAX_FONT_FILES: usize = 2000;
+/// Largest font file read from `ctx.font_dirs`.
+const MAX_FONT_BYTES: u64 = 64 << 20;
+/// Deepest directory level searched below each font directory.
+const MAX_DIR_DEPTH: u32 = 4;
+
+/// Preferred body families, in order.
+const BODY: &[&str] = &["Carlito", "Liberation Sans", "Libertinus Serif"];
+/// Preferred monospace families, in order.
+const MONO: &[&str] = &["Liberation Mono", "DejaVu Sans Mono"];
+
+/// The bundled faces, parsed once.
+fn bundled_fonts() -> &'static [Font] {
+    static FONTS: OnceLock<Vec<Font>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut fonts: Vec<Font> = oxi_render::fonts::bundled()
+            .iter()
+            .flat_map(|f| Font::iter(Bytes::new(f.data)))
+            .collect();
+        if fonts.is_empty() {
+            fonts.extend(typst_assets::fonts().flat_map(|data| Font::iter(Bytes::new(data))));
+        }
+        fonts
+    })
+}
+
+/// Fonts available to one compilation.
+pub struct FontSet {
+    /// Every face, indexed like the book.
+    pub fonts: Vec<Font>,
+    /// The book built from `fonts`.
+    pub book: FontBook,
+    /// Lowercase family name to the family's display name.
+    families: BTreeMap<String, String>,
+    /// Body family.
+    pub body: String,
+    /// Monospace family.
+    pub mono: String,
+}
+
+impl FontSet {
+    /// Bundled faces plus those in `ctx.font_dirs`.
+    pub fn load(ctx: &Ctx) -> Self {
+        let mut fonts: Vec<Font> = bundled_fonts().to_vec();
+        let mut read = 0usize;
+        for dir in &ctx.font_dirs {
+            scan_dir(dir, 0, &mut read, &mut fonts);
+        }
+        Self::from_fonts(fonts)
+    }
+
+    fn from_fonts(fonts: Vec<Font>) -> Self {
+        let book = FontBook::from_fonts(fonts.iter());
+        let mut families = BTreeMap::new();
+        for f in &fonts {
+            let name = f.info().family.clone();
+            families.entry(name.to_lowercase()).or_insert(name);
+        }
+        let pick = |prefs: &[&str]| {
+            prefs
+                .iter()
+                .find(|p| families.contains_key(&p.to_lowercase()))
+                .map(|p| (*p).to_string())
+                .or_else(|| families.values().next().cloned())
+                .unwrap_or_default()
+        };
+        let body = pick(BODY);
+        let mono = pick(MONO);
+        Self {
+            fonts,
+            book,
+            families,
+            body,
+            mono,
+        }
+    }
+
+    /// Whether a family is available, ignoring case.
+    pub fn has(&self, family: &str) -> bool {
+        self.families.contains_key(&family.trim().to_lowercase())
+    }
+}
+
+/// Resolves requested families and reports each substitution once.
+pub struct Resolver<'a> {
+    set: &'a FontSet,
+    reported: BTreeSet<String>,
+    /// Substitutions made, `(requested, used)`, in order.
+    pub substituted: Vec<(String, String)>,
+}
+
+impl<'a> Resolver<'a> {
+    /// A resolver over `set`.
+    pub fn new(set: &'a FontSet) -> Self {
+        Self {
+            set,
+            reported: BTreeSet::new(),
+            substituted: Vec::new(),
+        }
+    }
+
+    /// The monospace family.
+    pub fn mono(&self) -> String {
+        self.set.mono.clone()
+    }
+
+    /// The family to use for `requested`. Emits `W-FONT-SUBSTITUTED` the first
+    /// time a family is replaced.
+    pub fn resolve(&mut self, ctx: &Ctx, requested: &str) -> String {
+        let requested = requested.trim();
+        if requested.is_empty() {
+            return self.set.body.clone();
+        }
+        if self.set.has(requested) {
+            return requested.to_string();
+        }
+        let used = oxi_render::fonts::substitute(requested)
+            .filter(|s| self.set.has(s))
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let l = requested.to_lowercase();
+                if l.contains("mono")
+                    || l.contains("courier")
+                    || l.contains("consol")
+                    || l.contains("code")
+                {
+                    self.set.mono.clone()
+                } else {
+                    self.set.body.clone()
+                }
+            });
+        if self.reported.insert(requested.to_lowercase()) {
+            ctx.warn(
+                "W-FONT-SUBSTITUTED",
+                format!("font `{requested}` is not available; `{used}` was used instead"),
+            );
+            self.substituted.push((requested.to_string(), used.clone()));
+        }
+        used
+    }
+}
+
+fn is_font_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "ttf" | "otf" | "ttc" | "otc"
+        )
+    })
+}
+
+/// Read font files below `dir`. Errors (missing directory, unreadable file) skip the entry.
+fn scan_dir(dir: &Path, depth: u32, read: &mut usize, fonts: &mut Vec<Font>) {
+    if depth > MAX_DIR_DEPTH || *read >= MAX_FONT_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if *read >= MAX_FONT_FILES {
+            return;
+        }
+        // Do not follow symbolic links out of the directory.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            scan_dir(&path, depth + 1, read, fonts);
+        } else if meta.is_file()
+            && is_font_file(&path)
+            && meta.len() <= MAX_FONT_BYTES
+            && let Ok(data) = std::fs::read(&path)
+        {
+            *read += 1;
+            fonts.extend(Font::iter(Bytes::new(data)));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use oxi_core::Registry;
+    use std::sync::Arc;
+
+    #[test]
+    fn bundled_fonts_load_and_substitute() {
+        let ctx = Ctx::new(Arc::new(Registry::new()));
+        let set = FontSet::load(&ctx);
+        assert!(!set.fonts.is_empty());
+        assert!(!set.body.is_empty() && !set.mono.is_empty());
+        let mut r = Resolver::new(&set);
+        let body = set.body.clone();
+        assert_eq!(r.resolve(&ctx, &body), body);
+        let used = r.resolve(&ctx, "Calibri");
+        assert!(set.has(&used));
+        r.resolve(&ctx, "calibri");
+        r.resolve(&ctx, "No Such Font 123");
+        assert_eq!(r.substituted.len(), 2, "{:?}", r.substituted);
+    }
+
+    #[test]
+    fn missing_font_dir_is_ignored() {
+        let mut ctx = Ctx::new(Arc::new(Registry::new()));
+        ctx.font_dirs = vec!["/nonexistent/oxibench/fonts".into()];
+        let set = FontSet::load(&ctx);
+        assert_eq!(set.fonts.len(), bundled_fonts().len());
+    }
+}

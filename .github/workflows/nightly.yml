@@ -1,0 +1,180 @@
+name: Nightly
+
+# External names. Change them here.
+# Repository: oxibench/oxi
+# Site: https://oxibench.com
+#
+# Nightly builds from main, the full corpus, and a longer fuzz run.
+# The corpus author gates the full set on OXI_CORPUS=full and/or #[ignore].
+# The fuzz author owns fuzz/Cargo.toml and fuzz/fuzz_targets/<name>.rs.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  OXI_REPO: oxibench/oxi
+  OXI_NIGHTLY_TAG: nightly
+  FUZZ_SECONDS: "600"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: nightly (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install a musl linker
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: nightly-${{ matrix.target }}
+      - name: Build the CLI
+        run: cargo build --locked --profile cli -p oxi-cli --target ${{ matrix.target }}
+      - name: Stage the binary
+        run: |
+          mkdir -p stage
+          if [ -f "target/${{ matrix.target }}/cli/oxi.exe" ]; then
+            cp "target/${{ matrix.target }}/cli/oxi.exe" stage/oxi.exe
+          else
+            cp "target/${{ matrix.target }}/cli/oxi" stage/oxi
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.target }}
+          path: stage/*
+          retention-days: 3
+          if-no-files-found: error
+
+  release:
+    name: nightly release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bins
+      - name: Package
+        run: |
+          .github/scripts/package-binaries.sh nightly bins dist
+          .github/scripts/write-checksums.sh dist
+      - name: Update the nightly pre-release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          tag_name: nightly
+          name: oxi nightly
+          body: Nightly build from main. Not a stable release.
+          files: dist/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          prerelease: true
+          make_latest: "false"
+          target_commitish: ${{ github.sha }}
+
+  corpus:
+    name: full corpus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: nightly-corpus
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152
+      # Corpus author: files live in corpus/ (git-lfs). Full-corpus tests are
+      # #[ignore] or they read OXI_CORPUS=full. Smoke tests stay on the CI workflow.
+      - name: Run the full corpus
+        env:
+          OXI_CORPUS: full
+        run: cargo nextest run --locked --run-ignored all
+
+  list-fuzz:
+    name: list fuzz targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: list
+        run: |
+          if [ ! -d fuzz/fuzz_targets ]; then
+            echo "targets=[]" >> "$GITHUB_OUTPUT"
+            echo "::warning::fuzz/fuzz_targets is not present"
+            exit 0
+          fi
+          json=$(find fuzz/fuzz_targets -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | python3 -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()]))')
+          echo "targets=${json}" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    needs: list-fuzz
+    if: needs.list-fuzz.outputs.targets != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.list-fuzz.outputs.targets) }}
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+      CARGO_BINSTALL_DISABLE_TELEMETRY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10 (no version tags)
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-binstall@1.29.0
+      - name: Install cargo-fuzz
+        run: cargo binstall --no-confirm cargo-fuzz@0.13.2
+      - name: Fuzz for ${{ env.FUZZ_SECONDS }} seconds
+        run: .github/scripts/fuzz-run.sh "${{ matrix.target }}" "${{ env.FUZZ_SECONDS }}"

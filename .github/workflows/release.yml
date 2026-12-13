@@ -1,0 +1,712 @@
+name: Release
+
+# External names. Change them here.
+# Every publish job uses a GitHub environment of the same name. Turn on
+# required reviewers for each environment in the repository settings. This
+# file cannot do that. No secret values belong in this file.
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  OXI_REPO: oxibench/oxi
+  OXI_SITE: https://oxibench.com
+  OXI_GHCR_IMAGE: ghcr.io/oxibench/oxi
+  OXI_DOCKERHUB_IMAGE: docker.io/oxibench/oxi
+  OXI_HOMEBREW_TAP: oxibench/homebrew-tap
+  OXI_SCOOP_BUCKET: oxibench/scoop-bucket
+  OXI_WINGET_ID: Oxibench.Oxi
+  OXI_PYPI_PACKAGE: oxibench
+  OXI_NPM_NODE: "@oxibench/oxi"
+  OXI_NPM_WASM: "@oxibench/wasm"
+  # wingetcreate v1.28.1.0 asset wingetcreate.exe, digest from the GitHub release API.
+  OXI_WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: stable version tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Accept only vMAJOR.MINOR.PATCH
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          case $version in
+            .* | *. | *..* | *.*.*.*)
+              echo "refusing ${GITHUB_REF_NAME}" >&2
+              exit 1
+              ;;
+            *.*.*) ;;
+            *)
+              echo "refusing ${GITHUB_REF_NAME}" >&2
+              exit 1
+              ;;
+          esac
+          case $version in
+            *[!0-9.]*)
+              echo "refusing ${GITHUB_REF_NAME}" >&2
+              exit 1
+              ;;
+          esac
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: guard
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install a musl linker
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: release-${{ matrix.target }}
+      - name: Build the CLI
+        run: cargo build --locked --profile cli -p oxi-cli --target ${{ matrix.target }}
+      - name: Stage the binary
+        run: |
+          mkdir -p stage
+          if [ -f "target/${{ matrix.target }}/cli/oxi.exe" ]; then
+            cp "target/${{ matrix.target }}/cli/oxi.exe" stage/oxi.exe
+          else
+            cp "target/${{ matrix.target }}/cli/oxi" stage/oxi
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.target }}
+          path: stage/*
+          retention-days: 5
+          if-no-files-found: error
+
+  package:
+    name: package, SBOM, sign, provenance
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: sbom
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bins
+      - name: Pack archives
+        run: .github/scripts/package-binaries.sh "${GITHUB_REF_NAME}" bins dist
+      - name: CycloneDX SBOM for the CLI
+        run: |
+          cargo cyclonedx --format json --describe binaries --spec-version 1.5 \
+            --manifest-path crates/oxi-cli/Cargo.toml \
+            --override-filename oxi
+          found=$(find crates/oxi-cli -maxdepth 1 -type f -name 'oxi*.json' | head -n 1)
+          if [ -z "$found" ]; then
+            echo "cargo-cyclonedx did not write an SBOM next to crates/oxi-cli" >&2
+            exit 1
+          fi
+          cp "$found" dist/oxi.cdx.json
+      - name: Checksums
+        run: .github/scripts/write-checksums.sh dist
+      - name: SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Keyless signatures
+        run: |
+          for file in dist/*; do
+            [ -f "$file" ] || continue
+            case $file in
+              *.bundle) continue ;;
+            esac
+            cosign sign-blob --yes --bundle "${file}.bundle" "$file"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/*
+          retention-days: 5
+          if-no-files-found: error
+
+  github-release:
+    name: GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: git-cliff@2.14.2
+      - name: Changelog, breaking changes first
+        run: |
+          if ! git-cliff --config cliff.toml --latest --strip header -o RELEASE_NOTES.md; then
+            git-cliff --config cliff.toml --unreleased --strip header -o RELEASE_NOTES.md
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Publish the release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          name: oxi ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          make_latest: "true"
+          draft: false
+          prerelease: false
+
+  image:
+    name: image (${{ matrix.arch }})
+    needs: guard
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+            platform: linux/amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          tags: oxi:${{ matrix.arch }}
+          outputs: type=docker,dest=image.tar
+          provenance: false
+          sbom: false
+      - name: Enforce the 30 MB image budget
+        run: |
+          docker load -i image.tar
+          .github/scripts/image-size.sh "oxi:${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: image.tar
+          retention-days: 5
+          if-no-files-found: error
+
+  wheels:
+    name: wheel (${{ matrix.target }})
+    needs: guard
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+          - os: macos-26
+            target: aarch64-apple-darwin
+            manylinux: "off"
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            manylinux: "off"
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            manylinux: "off"
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            manylinux: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require the maturin project
+        run: |
+          if [ ! -f crates/oxi-py/pyproject.toml ]; then
+            echo "::error::crates/oxi-py/pyproject.toml is missing. The oxi-py author must add a maturin project named oxibench, import name oxi, with an abi3 wheel (PyO3 abi3)."
+            exit 1
+          fi
+      # abi3 comes from the pyo3 dependency in crates/oxi-py (abi3-py39), not a flag here.
+      - name: Build an abi3 wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: crates/oxi-py
+          rust-toolchain: "1.99.1"
+          args: --release --strip --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.target }}
+          path: crates/oxi-py/dist/*
+          retention-days: 5
+          if-no-files-found: error
+
+  node-packages:
+    name: npm (${{ matrix.target }})
+    needs: guard
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build the napi platform package
+        working-directory: crates/oxi-node
+        run: |
+          if [ ! -f package.json ]; then
+            echo "::error::crates/oxi-node/package.json is missing. The oxi-node author must add @oxibench/oxi and napi-rs platform packages for this target."
+            exit 1
+          fi
+          npm ci
+          npx --no-install napi build --platform --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-${{ matrix.target }}
+          path: |
+            crates/oxi-node/package.json
+            crates/oxi-node/*.node
+            crates/oxi-node/npm
+          retention-days: 5
+          if-no-files-found: error
+
+  wasm-package:
+    name: wasm package
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-wasm
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build @oxibench/wasm with the wasm profile
+        working-directory: crates/oxi-wasm
+        run: |
+          if [ ! -f package.json ]; then
+            echo "::error::crates/oxi-wasm/package.json is missing. The oxi-wasm author must publish @oxibench/wasm. The build script must pass --profile wasm."
+            exit 1
+          fi
+          npm ci
+          npm run build
+          cargo build --locked --profile wasm --target wasm32-unknown-unknown -p oxi-wasm
+          rm -rf node_modules
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-package
+          path: crates/oxi-wasm
+          retention-days: 5
+          if-no-files-found: error
+
+  publish-crates:
+    name: crates.io
+    needs: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: publish-crates
+      # oxi-cli is the binary. The library crate is also named oxi, so
+      # `cargo install oxi` does not install the CLI. Publish oxi-cli.
+      # Skipped: oxi-py, oxi-node, oxi-wasm, oxi-ui, xtask.
+      - name: Publish in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          crates="
+            oxi-schema
+            oxi-core
+            oxi-io
+            oxi-detect
+            oxi-render
+            oxi-pdf
+            oxi-image
+            oxi-office
+            oxi-slides
+            oxi-sheet
+            oxi-archive
+            oxi-data
+            oxi-font
+            oxi-crypto
+            oxi-text
+            oxi-audio
+            oxi-video
+            oxi-ml
+            oxi-typst-bridge
+            oxi
+            oxi-cli
+            oxi-capi
+            oxi-mcp
+          "
+          for crate in $crates; do
+            cargo publish --locked -p "$crate"
+          done
+
+  publish-pypi:
+    name: PyPI
+    needs: [github-release, wheels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: pypi
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: wheels
+      - name: Upload wheels
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          python -m pip install --disable-pip-version-check 'twine==7.0.0'
+          mapfile -t wheels < <(find wheels -type f -name '*.whl' | sort)
+          if [ "${#wheels[@]}" -eq 0 ]; then
+            echo "no wheels to upload" >&2
+            exit 1
+          fi
+          python -m twine upload "${wheels[@]}"
+
+  publish-npm:
+    name: npm
+    needs: [github-release, node-packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: npm
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-*
+          path: node-pkgs
+      - name: Publish platform packages, then the root package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          find node-pkgs -path '*/npm/*/package.json' > platform.txt
+          if [ ! -s platform.txt ]; then
+            echo "no napi platform packages to publish" >&2
+            exit 1
+          fi
+          while IFS= read -r manifest; do
+            npm publish --access public "$(dirname "$manifest")"
+          done < platform.txt
+          root=$(find node-pkgs -name package.json -not -path '*/npm/*' | head -n 1)
+          if [ -z "$root" ]; then
+            echo "no root package.json to publish" >&2
+            exit 1
+          fi
+          npm publish --access public "$(dirname "$root")"
+
+  publish-wasm:
+    name: npm wasm
+    needs: [github-release, wasm-package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: npm
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-package
+          path: wasm-pkg
+      - name: Publish @oxibench/wasm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public wasm-pkg
+
+  publish-ghcr:
+    name: GHCR
+    needs: [github-release, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ghcr
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-amd64
+          path: images/amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-arm64
+          path: images/arm64
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Push and sign
+        id: push
+        run: |
+          digest=$(.github/scripts/push-image.sh "$OXI_GHCR_IMAGE" "$GITHUB_REF_NAME" images/amd64/image.tar images/arm64/image.tar)
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          cosign sign --yes "${OXI_GHCR_IMAGE}@${digest}"
+      - name: Attest the image index
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OXI_GHCR_IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: "true"
+
+  publish-dockerhub:
+    name: Docker Hub
+    needs: [github-release, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: dockerhub
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-amd64
+          path: images/amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-arm64
+          path: images/arm64
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Push and sign
+        run: |
+          digest=$(.github/scripts/push-image.sh "$OXI_DOCKERHUB_IMAGE" "$GITHUB_REF_NAME" images/amd64/image.tar images/arm64/image.tar)
+          cosign sign --yes "${OXI_DOCKERHUB_IMAGE}@${digest}"
+
+  publish-homebrew:
+    name: Homebrew tap
+    needs: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: homebrew
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.OXI_HOMEBREW_TAP }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Download checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "${GITHUB_REF_NAME}" --repo "${OXI_REPO}" --pattern SHA256SUMS --dir dist
+      - name: Fill the formula
+        run: |
+          mkdir -p tap/Formula
+          python3 src/.github/scripts/fill-release-templates.py \
+            --version "${GITHUB_REF_NAME}" \
+            --checksums dist/SHA256SUMS \
+            --input src/packaging/homebrew/oxi.rb \
+            --output tap/Formula/oxi.rb
+          cat > dist/pr.md << EOF
+          Automated formula bump for ${GITHUB_REF_NAME}.
+          Checksums come from the GitHub Release SHA256SUMS.
+          EOF
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          src/.github/scripts/git-bump-pr.sh tap "$OXI_HOMEBREW_TAP" "oxi-${version}" "oxi ${version}" dist/pr.md
+
+  publish-scoop:
+    name: Scoop bucket
+    needs: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: scoop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.OXI_SCOOP_BUCKET }}
+          token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          path: bucket-repo
+      - name: Download checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "${GITHUB_REF_NAME}" --repo "${OXI_REPO}" --pattern SHA256SUMS --dir dist
+      - name: Fill the manifest
+        run: |
+          mkdir -p bucket-repo/bucket
+          python3 src/.github/scripts/fill-release-templates.py \
+            --version "${GITHUB_REF_NAME}" \
+            --checksums dist/SHA256SUMS \
+            --input src/packaging/scoop/oxi.json \
+            --output bucket-repo/bucket/oxi.json
+          cat > dist/pr.md << EOF
+          Automated bucket bump for ${GITHUB_REF_NAME}.
+          EOF
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          src/.github/scripts/git-bump-pr.sh bucket-repo "$OXI_SCOOP_BUCKET" "oxi-${version}" "oxi ${version}" dist/pr.md
+
+  publish-winget:
+    name: winget
+    needs: github-release
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: winget
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "${GITHUB_REF_NAME}" --repo "${OXI_REPO}" --pattern SHA256SUMS --dir dist
+      - name: Fill manifests
+        run: |
+          mkdir -p winget-out
+          if command -v python3 >/dev/null 2>&1; then
+            pybin=python3
+          elif command -v python >/dev/null 2>&1; then
+            pybin=python
+          else
+            echo "python is not installed" >&2
+            exit 1
+          fi
+          for manifest in packaging/winget/*.yaml; do
+            "$pybin" .github/scripts/fill-release-templates.py \
+              --version "${GITHUB_REF_NAME}" \
+              --checksums dist/SHA256SUMS \
+              --input "$manifest" \
+              --output "winget-out/$(basename "$manifest")"
+          done
+      - name: Install wingetcreate
+        shell: pwsh
+        run: |
+          $url = "https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe"
+          Invoke-WebRequest -Uri $url -OutFile wingetcreate.exe -UseBasicParsing
+          $actual = (Get-FileHash -Algorithm SHA256 wingetcreate.exe).Hash.ToLowerInvariant()
+          if ($actual -ne "${{ env.OXI_WINGETCREATE_SHA256 }}") {
+            throw "wingetcreate.exe hash mismatch"
+          }
+      - name: Submit the manifest
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          ./wingetcreate.exe submit (Resolve-Path .\winget-out) --token $env:WINGET_TOKEN

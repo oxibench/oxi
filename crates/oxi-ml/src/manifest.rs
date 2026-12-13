@@ -1,0 +1,195 @@
+//! Weights compiled into the crate. `MODELS.md` is the same table.
+
+use crate::store::FileSpec;
+
+/// One file the shell places under `model_dir`.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelFile {
+    /// Path relative to `model_dir`, with `/` separators.
+    pub name: &'static str,
+    /// Size in bytes.
+    pub bytes: u64,
+    /// Lowercase hex SHA-256 of those bytes.
+    pub sha256: &'static str,
+    /// URL the shell downloads. This crate does not fetch it.
+    pub url: &'static str,
+}
+
+/// One model: a name, a version, a licence and its files.
+#[derive(Debug, Clone, Copy)]
+pub struct Model {
+    /// Stable id, such as `whisper-tiny`.
+    pub name: &'static str,
+    /// Upstream release or the checkpoint name.
+    pub version: &'static str,
+    /// What the weights are for.
+    pub summary: &'static str,
+    /// Licence of the weights.
+    pub licence: &'static str,
+    /// Files, in the order a missing-file hint names them.
+    pub files: &'static [ModelFile],
+}
+
+impl Model {
+    /// Sum of [`ModelFile::bytes`].
+    pub fn bytes(self) -> u64 {
+        self.files
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.bytes))
+    }
+
+    pub(crate) fn spec(self) -> impl Iterator<Item = FileSpec<'static>> {
+        self.files.iter().map(|f| FileSpec {
+            name: f.name,
+            bytes: f.bytes,
+            sha256: f.sha256,
+            url: f.url,
+        })
+    }
+}
+
+/// Look up a model by [`Model::name`].
+pub fn model(name: &str) -> Option<&'static Model> {
+    manifest().iter().find(|m| m.name == name)
+}
+
+/// Every model this crate knows. The shell is what downloads them.
+pub fn manifest() -> &'static [Model] {
+    MODELS
+}
+
+const MODELS: &[Model] = &[
+    Model {
+        name: "pp-ocr-en",
+        version: "PP-OCRv4",
+        summary: "English detection (PP-OCRv3 det, the detector PP-OCRv4 English uses) and PP-OCRv4 recognition",
+        licence: "Apache-2.0",
+        files: &[
+            ModelFile {
+                name: "ocr/en_PP-OCRv3_det_infer.tar",
+                bytes: 4_003_840,
+                sha256: "e740eb522521827cc83da3ba33e1c70ccfd9b3cf7d9a24a420ce4ca5ebb8794f",
+                url: "https://paddleocr.bj.bcebos.com/PP-OCRv3/english/en_PP-OCRv3_det_infer.tar",
+            },
+            ModelFile {
+                name: "ocr/en_PP-OCRv4_rec_infer.tar",
+                bytes: 10_240_000,
+                sha256: "d5ae153a6fbdacd5776543d3194c4258154ed6f83467d55de1cc345f7dd20322",
+                url: "https://paddleocr.bj.bcebos.com/PP-OCRv4/english/en_PP-OCRv4_rec_infer.tar",
+            },
+            ModelFile {
+                name: "ocr/en_dict.txt",
+                bytes: 190,
+                sha256: "5662df9d2d03f0e8ca0d3b0649d6acbab904b6a14b3d3521463c71c37c668ce3",
+                url: "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/release/2.10/ppocr/utils/en_dict.txt",
+            },
+        ],
+    },
+    Model {
+        name: "whisper-tiny",
+        version: "tiny",
+        summary: "OpenAI Whisper tiny, multilingual speech recognition",
+        licence: "MIT",
+        files: &[ModelFile {
+            name: "whisper/tiny.pt",
+            bytes: 75_572_083,
+            sha256: "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9",
+            url: "https://openaipublic.azureedge.net/main/whisper/models/65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9/tiny.pt",
+        }],
+    },
+    Model {
+        name: "u2netp",
+        version: "1",
+        summary: "U²-Net small (u2netp) salient-object matte, ONNX export of the official checkpoint",
+        licence: "Apache-2.0",
+        files: &[ModelFile {
+            name: "matting/u2netp.onnx",
+            bytes: 4_574_861,
+            sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+            url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+        }],
+    },
+    Model {
+        name: "realesrgan-x2plus",
+        version: "v0.2.1",
+        summary: "Real-ESRGAN x2plus, 2× super-resolution for photographs",
+        licence: "BSD-3-Clause",
+        files: &[ModelFile {
+            name: "upscale/RealESRGAN_x2plus.pth",
+            bytes: 67_061_725,
+            sha256: "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
+            url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+        }],
+    },
+    Model {
+        name: "realesrgan-x4plus",
+        version: "v0.1.0",
+        summary: "Real-ESRGAN x4plus, 4× super-resolution for photographs",
+        licence: "BSD-3-Clause",
+        files: &[ModelFile {
+            name: "upscale/RealESRGAN_x4plus.pth",
+            bytes: 67_040_989,
+            sha256: "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+            url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+        }],
+    },
+];
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn table_rows(markdown: &str) -> Vec<Vec<String>> {
+        let mut rows = Vec::new();
+        for line in markdown.lines() {
+            let line = line.trim();
+            if !line.starts_with('|') {
+                continue;
+            }
+            let inner = line.trim_start_matches('|').trim_end_matches('|');
+            let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
+            if cells
+                .first()
+                .is_some_and(|c| c == "Model" || c.chars().all(|ch| ch == '-'))
+            {
+                continue;
+            }
+            rows.push(cells);
+        }
+        rows
+    }
+
+    #[test]
+    fn models_md_matches_the_compiled_manifest() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../MODELS.md");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let rows = table_rows(&text);
+        let mut expected = Vec::new();
+        for model in manifest() {
+            assert!(!model.files.is_empty(), "{}", model.name);
+            for file in model.files {
+                assert_eq!(file.sha256.len(), 64, "{}", file.name);
+                assert!(
+                    file.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{}",
+                    file.name
+                );
+                assert!(file.bytes > 0, "{}", file.name);
+                assert!(!file.name.contains(".."), "{}", file.name);
+                expected.push(vec![
+                    model.name.to_string(),
+                    model.version.to_string(),
+                    file.name.to_string(),
+                    file.bytes.to_string(),
+                    file.sha256.to_string(),
+                    model.licence.to_string(),
+                    file.url.to_string(),
+                ]);
+            }
+        }
+        assert_eq!(rows, expected, "MODELS.md drifted from oxi_ml::manifest()");
+    }
+}

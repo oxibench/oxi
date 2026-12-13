@@ -8,7 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 oxi-core.workspace = true
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

@@ -1,0 +1,7 @@
+# Placeholder. Uncomment when the @oxibench/maintainers team exists.
+# A missing team would mark every pull request as waiting on code owners.
+#
+# * @oxibench/maintainers
+# /crates/oxi-core/ @oxibench/maintainers
+# /crates/oxi-capi/ @oxibench/maintainers
+# /.github/ @oxibench/maintainers

@@ -8,7 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+brotli = "9"
+miniz_oxide = "0.8"
 oxi-core.workspace = true
+serde_json = "1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "variable-fonts"] }
 
 [lints]
 workspace = true

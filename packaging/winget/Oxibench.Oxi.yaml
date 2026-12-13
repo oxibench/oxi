@@ -1,0 +1,9 @@
+# External names. Change them here.
+# Repository: oxibench/oxi
+# Site: https://oxibench.com
+# Package identifier: Oxibench.Oxi
+PackageIdentifier: Oxibench.Oxi
+PackageVersion: "@@VERSION@@"
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: "1.9.0"

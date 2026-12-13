@@ -1,0 +1,11 @@
+.git
+.github
+target
+corpus
+fuzz
+bench
+docs
+packaging
+**/*.md
+*.log
+.DS_Store

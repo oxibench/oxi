@@ -1,11 +1,40 @@
 [package]
 name = "oxi-cli"
-description = "Oxibench shell: oxi-cli"
+description = "Oxibench shell: the `oxi` command-line tool"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "oxi"
+path = "src/main.rs"
+
+[features]
+default = ["families"]
+# The default family set of the `oxi` facade. Without it the binary has only
+# detection, probe and same-format copies (useful while family crates are broken).
+families = ["oxi/default"]
+# Every family, including audio, video and ML.
+full = ["oxi/full"]
+# mimalloc is a C allocator: off by default so the default build stays pure Rust.
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "wrap_help", "color", "string"] }
+clap_complete = "4"
+clap_mangen = "0.3"
+ctrlc = "3"
+miette = { version = "7", default-features = false }
+mimalloc = { version = "0.1", optional = true }
 oxi.workspace = true
+rpassword = "7"
+serde_json = "1"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The ToolOptions derive in unit tests expands to `oxi_core::` paths.
+oxi-core.workspace = true

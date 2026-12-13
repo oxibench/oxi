@@ -8,7 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 oxi-core.workspace = true
+oxi-render.workspace = true
+quick-xml = { version = "0.42", default-features = false }
+serde_json.workspace = true
 
 [lints]
 workspace = true

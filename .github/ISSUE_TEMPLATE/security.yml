@@ -1,0 +1,28 @@
+name: Security
+description: Do not report vulnerabilities on this form
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not submit a vulnerability here.
+
+        Read SECURITY.md. Report privately through GitHub's advisory form:
+
+        https://github.com/oxibench/oxi/security/advisories/new
+
+        Include the triggering file if you can, the command, the output of `oxi --version`, and your platform.
+        A public issue for a suspected vulnerability will be closed.
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I have read SECURITY.md and this is not a vulnerability.
+          required: true
+  - type: textarea
+    id: note
+    attributes:
+      label: If this is not a vulnerability, what is it?
+      description: Prefer the bug report or format request forms. This form exists so a security report is not filed in public by mistake.
+    validations:
+      required: true

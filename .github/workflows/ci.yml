@@ -1,0 +1,222 @@
+name: CI
+
+# External names. Change them here.
+# Repository: oxibench/oxi
+# Site: https://oxibench.com
+#
+# Merge gate from docs/architecture.md. Tests run on the default workspace
+# members. Headless browser tests of wasm32 are not in this workflow: the
+# task asks for a wasm32-unknown-unknown build, and there is no browser harness yet.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: fmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: clippy
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install a musl linker
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: test-${{ matrix.target }}
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Test default members
+        # No --workspace: a virtual workspace tests default-members only.
+        run: cargo nextest run --locked --target ${{ matrix.target }} --failure-output final
+
+  wasm:
+    name: wasm32
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: wasm
+      - name: Build oxi-wasm
+        run: cargo build --locked --profile wasm --target wasm32-unknown-unknown -p oxi-wasm
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: deny
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Licenses, advisories, bans and sources
+        run: cargo deny check
+
+  check-deps:
+    name: xtask check-deps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: xtask
+      # xtask author: implement `cargo run -p xtask -- check-deps`.
+      # The current stub ignores its arguments and exits 0.
+      - name: Check dependency rules
+        run: cargo run --locked -p xtask -- check-deps
+
+  fuzz:
+    name: fuzz touched parsers
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # rust-toolchain.toml forces 1.99.1. This overrides it for libFuzzer.
+      RUSTUP_TOOLCHAIN: nightly
+      FUZZ_SECONDS: "60"
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      CARGO_BINSTALL_DISABLE_TELEMETRY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10 (no version tags)
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-binstall@1.29.0
+      - name: Install cargo-fuzz
+        run: cargo binstall --no-confirm cargo-fuzz@0.13.2
+      - name: Fuzz targets touched by this pull request
+        run: .github/scripts/fuzz-touched.sh
+
+  bench:
+    name: benchmark regression
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      REGRESSION_LIMIT: "0.05"
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: bench
+      - name: Fail when a Criterion benchmark regresses more than 5%
+        run: .github/scripts/bench-compare.sh
+
+  binary-size:
+    name: binary size and cold start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install a musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-unknown-linux-musl
+          cache-key: cli-musl
+      - name: Stripped CLI under 25 MB, and oxi --version
+        run: .github/scripts/binary-budget.sh
+
+  docs:
+    name: docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: docs
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: mdbook@0.5.4
+      # xtask author: implement `cargo run -p xtask -- docs`.
+      - name: Generate the tool reference
+        run: cargo run --locked -p xtask -- docs
+      - name: Build the book
+        run: |
+          if [ -f docs/book.toml ]; then
+            mdbook build docs
+          else
+            echo "::warning::docs/book.toml is not present yet. xtask docs is the generator until the book exists."
+          fi

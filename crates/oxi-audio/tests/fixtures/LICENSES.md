@@ -1,0 +1,13 @@
+# Test fixtures
+
+All fixtures are synthetic: 0.5 s of a 1 kHz sine, stereo 44.1 kHz (left at -6 dBFS,
+right at -12 dBFS), generated with Python's `wave` module and then encoded locally on
+2026-12-13. They contain no third-party audio. Dedicated to the public domain (CC0-1.0).
+
+Oxibench cannot encode MP3 or AAC (patent-encumbered encoders stay out of the default
+build), so these files are the only way to test those decoders.
+
+- `sine.mp3`: `lame -b 64` with ID3v2 tags (title "Fixture Tone", artist "Oxibench",
+  album "Fixtures", year 2024, track 3, genre "Test").
+- `sine.m4a`: `ffmpeg -c:a aac -b:a 64k` (AAC-LC in MP4) with the same tags.
+- `sine.aac`: `ffmpeg -c:a aac -b:a 64k -f adts` (raw AAC-LC in ADTS frames), no tags.

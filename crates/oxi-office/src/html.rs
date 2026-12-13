@@ -1,0 +1,1685 @@
+//! HTML codec. Also reads and writes EPUB content documents.
+//!
+//! Reading uses a small tolerant tokenizer (tag soup is fine), checks nesting
+//! depth against `ctx.limits`, skips scripts and styles, and never fetches a
+//! remote resource: only inline `data:` images are decoded (and, for EPUB,
+//! images inside the book). Writing produces one standalone page with images
+//! embedded as `data:` URIs, page setup in `@page` CSS, and header, footer,
+//! footnotes and fields marked with classes so the page reads back losslessly.
+
+use crate::util::{self, num};
+use crate::xml::{Element, Node, html_entity};
+use oxi_core::ir::{
+    Align, Block, Cell, Color, Doc, DocTable, Field, Inline, Meta, ParaStyle, Resource, TextStyle,
+};
+use oxi_core::{Bytes, Ctx, OxiError, Result};
+use std::collections::{BTreeSet, HashMap};
+
+// ---------------------------------------------------------------- tokenizer
+
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+const RAW_SKIP: &[&str] = &["script", "style", "template", "noscript"];
+const CLOSES_P: &[&str] = &[
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "table",
+    "pre",
+    "blockquote",
+    "hr",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "aside",
+    "nav",
+    "figure",
+    "dl",
+    "address",
+    "form",
+    "fieldset",
+    "main",
+    "details",
+];
+
+/// Parse HTML into a tree rooted at a synthetic `#document` element.
+/// `script` and `style` contents are kept as text children only for `style`
+/// (page CSS) and dropped for the others.
+pub fn parse_html(ctx: &Ctx, text: &str) -> Result<Element> {
+    let mut stack: Vec<Element> = vec![Element {
+        name: "#document".into(),
+        ..Element::default()
+    }];
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut steps = 0u64;
+    let close_to = |stack: &mut Vec<Element>, depth: usize| {
+        while stack.len() > depth.max(1) {
+            if let Some(el) = stack.pop()
+                && let Some(parent) = stack.last_mut()
+            {
+                parent.children.push(Node::Elem(el));
+            }
+        }
+    };
+    while i < bytes.len() {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            ctx.check_cancelled()?;
+        }
+        let rest = text.get(i..).unwrap_or("");
+        if rest.starts_with("<!--") {
+            i += rest.find("-->").map_or(rest.len(), |e| e + 3);
+            continue;
+        }
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            i += rest.find('>').map_or(rest.len(), |e| e + 1);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("</") {
+            let end = after.find('>').unwrap_or(after.len());
+            let name = after.get(..end).unwrap_or("").trim().to_ascii_lowercase();
+            let name = name.rsplit(':').next().unwrap_or("").to_string();
+            if let Some(pos) = stack.iter().rposition(|e| e.name == name) {
+                // Pops the element at `pos` and everything opened inside it.
+                close_to(&mut stack, pos);
+            }
+            i += 2 + end + 1;
+            continue;
+        }
+        if rest.starts_with('<')
+            && rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            let (el, consumed, self_closing) = parse_tag(rest);
+            i += consumed;
+            let name = el.name.clone();
+            if RAW_SKIP.contains(&name.as_str()) && !self_closing {
+                // Skip to the matching end tag; keep CSS text for page setup.
+                let lower_rest = text.get(i..).unwrap_or("");
+                let close = format!("</{name}");
+                let end = find_ci(lower_rest, &close).unwrap_or(lower_rest.len());
+                if name == "style"
+                    && let Some(parent) = stack.last_mut()
+                {
+                    let mut st = el;
+                    st.children
+                        .push(Node::Text(lower_rest.get(..end).unwrap_or("").to_string()));
+                    parent.children.push(Node::Elem(st));
+                } else if name == "script"
+                    && let Some(parent) = stack.last_mut()
+                {
+                    // Recorded (for probe) but its code is never kept.
+                    parent.children.push(Node::Elem(el));
+                }
+                let tail = lower_rest.get(end..).unwrap_or("");
+                i += end + tail.find('>').map_or(tail.len(), |e| e + 1);
+                continue;
+            }
+            // Implied end tags.
+            if CLOSES_P.contains(&name.as_str())
+                && let Some(pos) = stack.iter().rposition(|e| e.name == "p")
+                && !stack.iter().skip(pos).any(|e| is_container(&e.name))
+            {
+                close_to(&mut stack, pos);
+            }
+            let implied: Option<(&[&str], &[&str])> = match name.as_str() {
+                "li" => Some((&["li"], &["ul", "ol"])),
+                "td" | "th" => Some((&["td", "th"], &["tr", "table"])),
+                "tr" => Some((&["tr"], &["table", "thead", "tbody", "tfoot"])),
+                "thead" | "tbody" | "tfoot" => Some((&["thead", "tbody", "tfoot"], &["table"])),
+                "dt" | "dd" => Some((&["dt", "dd"], &["dl"])),
+                "option" => Some((&["option"], &["select"])),
+                _ => None,
+            };
+            if let Some((same, scope)) = implied {
+                let mut found = None;
+                for (idx, e) in stack.iter().enumerate().rev() {
+                    if scope.contains(&e.name.as_str()) {
+                        break;
+                    }
+                    if same.contains(&e.name.as_str()) {
+                        found = Some(idx);
+                        break;
+                    }
+                }
+                if let Some(pos) = found {
+                    close_to(&mut stack, pos);
+                }
+            }
+            if self_closing || VOID.contains(&name.as_str()) {
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(Node::Elem(el));
+                }
+            } else {
+                ctx.limits
+                    .check_depth(u32::try_from(stack.len()).unwrap_or(u32::MAX))?;
+                stack.push(el);
+            }
+            continue;
+        }
+        // Text up to the next tag.
+        let end = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| *c == '<')
+            .map_or(rest.len(), |(p, _)| p);
+        let raw = rest.get(..end).unwrap_or("");
+        let decoded = decode_entities(raw);
+        if let Some(parent) = stack.last_mut() {
+            if let Some(Node::Text(prev)) = parent.children.last_mut() {
+                prev.push_str(&decoded);
+            } else {
+                parent.children.push(Node::Text(decoded));
+            }
+        }
+        i += end.max(1);
+    }
+    close_to(&mut stack, 1);
+    stack
+        .pop()
+        .ok_or_else(|| OxiError::internal("html tree underflow"))
+}
+
+fn is_container(name: &str) -> bool {
+    matches!(
+        name,
+        "td" | "th" | "li" | "blockquote" | "div" | "section" | "body" | "table"
+    )
+}
+
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    let h = hay.to_ascii_lowercase();
+    h.find(&needle.to_ascii_lowercase())
+}
+
+/// Parse one start tag at the beginning of `s`. Returns the element, bytes consumed
+/// and whether it was written `<x/>`.
+fn parse_tag(s: &str) -> (Element, usize, bool) {
+    let b = s.as_bytes();
+    let mut i = 1usize;
+    while b
+        .get(i)
+        .is_some_and(|c| !c.is_ascii_whitespace() && *c != b'>' && *c != b'/')
+    {
+        i += 1;
+    }
+    let raw_name = s.get(1..i).unwrap_or("").to_ascii_lowercase();
+    let name = raw_name.rsplit(':').next().unwrap_or("").to_string();
+    let mut attrs = Vec::new();
+    let mut self_closing = false;
+    loop {
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        match b.get(i) {
+            None => break,
+            Some(b'>') => {
+                i += 1;
+                break;
+            }
+            Some(b'/') => {
+                self_closing = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let start = i;
+        while b
+            .get(i)
+            .is_some_and(|c| !c.is_ascii_whitespace() && *c != b'=' && *c != b'>' && *c != b'/')
+        {
+            i += 1;
+        }
+        let key = s.get(start..i).unwrap_or("").to_ascii_lowercase();
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        let mut value = String::new();
+        if b.get(i) == Some(&b'=') {
+            i += 1;
+            while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+                i += 1;
+            }
+            match b.get(i) {
+                Some(&q) if q == b'"' || q == b'\'' => {
+                    let vs = i + 1;
+                    let mut j = vs;
+                    while b.get(j).is_some_and(|c| *c != q) {
+                        j += 1;
+                    }
+                    value = decode_entities(s.get(vs..j).unwrap_or(""));
+                    i = (j + 1).min(b.len());
+                }
+                _ => {
+                    let vs = i;
+                    while b
+                        .get(i)
+                        .is_some_and(|c| !c.is_ascii_whitespace() && *c != b'>')
+                    {
+                        i += 1;
+                    }
+                    value = decode_entities(s.get(vs..i).unwrap_or(""));
+                }
+            }
+        }
+        if key.is_empty() {
+            i += 1;
+            continue;
+        }
+        self_closing = false;
+        attrs.push((key, value));
+    }
+    (
+        Element {
+            name,
+            attrs,
+            children: Vec::new(),
+        },
+        i.min(s.len()).max(1),
+        self_closing,
+    )
+}
+
+/// Decode HTML character references.
+pub fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(rest.get(..pos).unwrap_or(""));
+        let after = rest.get(pos + 1..).unwrap_or("");
+        let end = after
+            .find(|c: char| c == ';' || c.is_whitespace() || c == '&' || c == '<')
+            .filter(|e| *e <= 32);
+        let decoded = end.and_then(|e| {
+            let name = after.get(..e)?;
+            let ch = if let Some(num) = name.strip_prefix('#') {
+                let v = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                    u32::from_str_radix(hex, 16).ok()?
+                } else {
+                    num.parse::<u32>().ok()?
+                };
+                char::from_u32(v).unwrap_or('\u{FFFD}')
+            } else {
+                html_entity(name)?
+            };
+            let used = if after.get(e..e + 1) == Some(";") {
+                e + 1
+            } else {
+                e
+            };
+            Some((ch, used))
+        });
+        match decoded {
+            Some((ch, used)) => {
+                out.push(ch);
+                rest = after.get(used..).unwrap_or("");
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+// ---------------------------------------------------------------- reader
+
+/// Resolves an `img` source to a resource index.
+pub type ImageResolver<'a> = dyn FnMut(&str, &str) -> Result<Option<usize>> + 'a;
+
+/// Converts an HTML tree into blocks.
+pub struct Converter<'a> {
+    ctx: &'a Ctx,
+    resolve: &'a mut ImageResolver<'a>,
+    notes: HashMap<String, Element>,
+    note_depth: u32,
+    warned: BTreeSet<&'static str>,
+    /// Header blocks found (`header.oxi-header`).
+    pub header: Vec<Block>,
+    /// Footer blocks found (`footer.oxi-footer`).
+    pub footer: Vec<Block>,
+    steps: u64,
+}
+
+/// HTML to `Doc`.
+pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
+    let text = crate::txt::decode_bytes(ctx, data);
+    let root = parse_html(ctx, &text)?;
+    let mut resources: Vec<Resource> = Vec::new();
+    let mut warned_remote = false;
+    let mut resolve = |src: &str, name: &str| -> Result<Option<usize>> {
+        if let Some((mime, data)) = util::decode_data_uri(src) {
+            if !mime.starts_with("image/") {
+                return Ok(None);
+            }
+            let index = resources.len();
+            let name = if name.is_empty() {
+                format!("image{}.{}", index + 1, util::ext_for(&mime))
+            } else {
+                name.to_string()
+            };
+            resources.push(Resource {
+                name,
+                mime,
+                data: Bytes::from(data),
+            });
+            return Ok(Some(index));
+        }
+        if !warned_remote {
+            warned_remote = true;
+            ctx.warn(
+                "W-OFFICE-REMOTE-RESOURCE",
+                "the page references images by URL; they were not fetched",
+            );
+        }
+        Ok(None)
+    };
+    let mut conv = Converter::new(ctx, &mut resolve);
+    let mut doc = conv.document(&root)?;
+    drop(conv);
+    doc.resources = resources;
+    util::normalize_doc(&mut doc);
+    Ok(doc)
+}
+
+/// Metadata and page setup from the `head`.
+pub fn read_head(root: &Element, doc: &mut Doc) {
+    let all = root.descendants();
+    let mut meta = Meta::default();
+    if let Some(t) = all.iter().find(|e| e.name == "title") {
+        let t = t.text().trim().to_string();
+        if !t.is_empty() {
+            meta.title = Some(t);
+        }
+    }
+    for m in all.iter().filter(|e| e.name == "meta") {
+        let name = m.attr("name").unwrap_or_default().to_ascii_lowercase();
+        let Some(content) = m.attr("content").map(str::to_string) else {
+            continue;
+        };
+        match name.as_str() {
+            "author" | "dc.creator" => meta.author = Some(content),
+            "description" | "dc.subject" => meta.subject = Some(content),
+            "keywords" => {
+                meta.keywords = content
+                    .split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect();
+            }
+            "dcterms.created" => meta.created = Some(content),
+            "dcterms.modified" => meta.modified = Some(content),
+            _ => {}
+        }
+    }
+    if let Some(lang) = all
+        .iter()
+        .find(|e| e.name == "html")
+        .and_then(|h| h.attr("lang"))
+    {
+        meta.language = Some(lang.to_string());
+    }
+    doc.meta = meta;
+    for st in all.iter().filter(|e| e.name == "style") {
+        let css = st.text();
+        if let Some(rule) = css_rule(&css, "@page") {
+            for (k, v) in declarations(&rule) {
+                match k.as_str() {
+                    "size" => {
+                        let parts: Vec<f32> = v
+                            .split_whitespace()
+                            .filter_map(util::parse_length_pt)
+                            .collect();
+                        if let [w, h] = parts[..] {
+                            doc.page.width = w;
+                            doc.page.height = h;
+                        }
+                    }
+                    "margin" => {
+                        let parts: Vec<f32> = v
+                            .split_whitespace()
+                            .filter_map(util::parse_length_pt)
+                            .collect();
+                        let (t, r, b, l) = match parts[..] {
+                            [a] => (a, a, a, a),
+                            [a, b] => (a, b, a, b),
+                            [a, b, c] => (a, b, c, b),
+                            [a, b, c, d] => (a, b, c, d),
+                            _ => continue,
+                        };
+                        doc.page.margin_top = t;
+                        doc.page.margin_right = r;
+                        doc.page.margin_bottom = b;
+                        doc.page.margin_left = l;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(rule) = css_rule(&css, "body") {
+            for (k, v) in declarations(&rule) {
+                if k == "column-count"
+                    && let Ok(n) = v.trim().parse::<u8>()
+                {
+                    doc.page.columns = n.clamp(1, 16);
+                }
+            }
+        }
+    }
+}
+
+fn css_rule(css: &str, selector: &str) -> Option<String> {
+    let mut rest = css;
+    while let Some(pos) = rest.find(selector) {
+        let before_ok = pos == 0
+            || rest
+                .get(..pos)
+                .and_then(|b| b.chars().last())
+                .is_some_and(|c| c.is_whitespace() || c == '}' || c == ';');
+        let after = rest.get(pos + selector.len()..).unwrap_or("");
+        let trimmed = after.trim_start();
+        if before_ok && trimmed.starts_with('{') {
+            let body = trimmed.get(1..).unwrap_or("");
+            let end = body.find('}').unwrap_or(body.len());
+            return Some(body.get(..end).unwrap_or("").to_string());
+        }
+        rest = after;
+    }
+    None
+}
+
+/// `key: value` pairs of a CSS declaration list, keys lowercased.
+pub fn declarations(style: &str) -> Vec<(String, String)> {
+    style
+        .split(';')
+        .filter_map(|d| {
+            let (k, v) = d.split_once(':')?;
+            Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+fn has_class(e: &Element, class: &str) -> bool {
+    e.attr("class")
+        .is_some_and(|c| c.split_whitespace().any(|x| x == class))
+}
+
+impl<'a> Converter<'a> {
+    /// A converter using `resolve` for images.
+    pub fn new(ctx: &'a Ctx, resolve: &'a mut ImageResolver<'a>) -> Self {
+        Self {
+            ctx,
+            resolve,
+            notes: HashMap::new(),
+            note_depth: 0,
+            warned: BTreeSet::new(),
+            header: Vec::new(),
+            footer: Vec::new(),
+            steps: 0,
+        }
+    }
+
+    fn warn_once(&mut self, code: &'static str, msg: &str) {
+        if self.warned.insert(code) {
+            self.ctx.warn(code, msg);
+        }
+    }
+
+    /// Convert a whole parsed page: head metadata, body, footnotes, header and footer.
+    pub fn document(&mut self, root: &Element) -> Result<Doc> {
+        let mut doc = Doc::default();
+        read_head(root, &mut doc);
+        self.collect_notes(root);
+        let body = root
+            .descendants()
+            .into_iter()
+            .find(|e| e.name == "body")
+            .cloned()
+            .unwrap_or_else(|| root.clone());
+        let mut blocks = Vec::new();
+        self.blocks(&body, &mut blocks)?;
+        doc.blocks = blocks;
+        doc.header = std::mem::take(&mut self.header);
+        doc.footer = std::mem::take(&mut self.footer);
+        Ok(doc)
+    }
+
+    /// Convert the content of `body` (used for EPUB chapters).
+    pub fn body_blocks(&mut self, root: &Element) -> Result<Vec<Block>> {
+        self.collect_notes(root);
+        let body = root
+            .descendants()
+            .into_iter()
+            .find(|e| e.name == "body")
+            .cloned()
+            .unwrap_or_else(|| root.clone());
+        let mut blocks = Vec::new();
+        self.blocks(&body, &mut blocks)?;
+        Ok(blocks)
+    }
+
+    fn collect_notes(&mut self, root: &Element) {
+        for e in root.descendants() {
+            let is_note_list = (e.name == "section" || e.name == "div" || e.name == "aside")
+                && (has_class(e, "footnotes")
+                    || e.attr("epub:type").is_some_and(|t| t.contains("footnotes")));
+            if is_note_list {
+                for li in e.descendants() {
+                    if (li.name == "li" || li.name == "aside")
+                        && let Some(id) = li.attr("id")
+                    {
+                        self.notes.insert(id.to_string(), li.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_skipped(&self, e: &Element) -> bool {
+        matches!(
+            e.name.as_str(),
+            "head"
+                | "script"
+                | "style"
+                | "template"
+                | "noscript"
+                | "title"
+                | "meta"
+                | "link"
+                | "button"
+                | "input"
+                | "select"
+                | "textarea"
+                | "iframe"
+                | "object"
+                | "embed"
+                | "svg"
+                | "math"
+                | "canvas"
+                | "video"
+                | "audio"
+        ) || has_class(e, "footnotes")
+            || e.attr("epub:type").is_some_and(|t| t.contains("footnotes"))
+            || e.attr("hidden").is_some()
+    }
+
+    /// Convert children of a block container into blocks.
+    pub fn blocks(&mut self, parent: &Element, out: &mut Vec<Block>) -> Result<()> {
+        let mut pending: Vec<Inline> = Vec::new();
+        for child in &parent.children {
+            self.steps += 1;
+            if self.steps.is_multiple_of(256) {
+                self.ctx.check_cancelled()?;
+            }
+            match child {
+                Node::Text(t) => {
+                    push_text(&mut pending, t, &TextStyle::default(), false);
+                }
+                Node::Elem(e) => {
+                    if self.is_skipped(e) {
+                        if e.name == "object" || e.name == "iframe" || e.name == "embed" {
+                            self.warn_once(
+                                "W-OFFICE-EMBED",
+                                "embedded objects and frames were skipped",
+                            );
+                        }
+                        continue;
+                    }
+                    if is_block(&e.name) {
+                        flush_para(&mut pending, out, ParaStyle::default());
+                        self.block(e, out)?;
+                    } else {
+                        self.inline(e, &TextStyle::default(), &mut pending)?;
+                    }
+                }
+            }
+        }
+        flush_para(&mut pending, out, ParaStyle::default());
+        Ok(())
+    }
+
+    fn block(&mut self, e: &Element, out: &mut Vec<Block>) -> Result<()> {
+        match e.name.as_str() {
+            "p" | "dt" | "dd" | "address" | "figcaption" | "summary" | "caption" => {
+                let style = para_style(e);
+                let mut inl = Vec::new();
+                for c in &e.children {
+                    match c {
+                        Node::Text(t) => push_text(&mut inl, t, &TextStyle::default(), false),
+                        Node::Elem(x) if self.is_skipped(x) => {}
+                        Node::Elem(x) if is_block(&x.name) => {
+                            flush_para(&mut inl, out, style.clone());
+                            self.block(x, out)?;
+                        }
+                        Node::Elem(x) => self.inline(x, &TextStyle::default(), &mut inl)?,
+                    }
+                }
+                trim_inlines(&mut inl);
+                if e.name == "p" || !inl.is_empty() {
+                    out.push(Block::Para {
+                        style,
+                        inlines: inl,
+                    });
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                let level = e
+                    .name
+                    .get(1..)
+                    .and_then(|l| l.parse::<u8>().ok())
+                    .unwrap_or(1);
+                let mut inl = Vec::new();
+                self.inline_children(e, &TextStyle::default(), &mut inl)?;
+                trim_inlines(&mut inl);
+                out.push(Block::Heading {
+                    level,
+                    inlines: inl,
+                });
+            }
+            "ul" | "ol" => {
+                let ordered = e.name == "ol";
+                let start = e
+                    .attr("start")
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(1);
+                let mut items = Vec::new();
+                for li in e.elems() {
+                    if li.name != "li" {
+                        continue;
+                    }
+                    let mut blocks = Vec::new();
+                    self.blocks(li, &mut blocks)?;
+                    items.push(blocks);
+                }
+                out.push(Block::List {
+                    ordered,
+                    start,
+                    items,
+                });
+            }
+            "dl" => self.blocks(e, out)?,
+            "table" => {
+                let t = self.table(e)?;
+                out.push(Block::Table(t));
+            }
+            "pre" => {
+                let code = e.child("code");
+                let lang = code
+                    .and_then(|c| c.attr("class"))
+                    .and_then(|c| {
+                        c.split_whitespace().find_map(|x| {
+                            x.strip_prefix("language-")
+                                .or_else(|| x.strip_prefix("lang-"))
+                        })
+                    })
+                    .map(str::to_string);
+                let mut text = e.text();
+                if let Some(stripped) = text.strip_prefix('\n') {
+                    text = stripped.to_string();
+                }
+                out.push(Block::Code { lang, text });
+            }
+            "blockquote" => {
+                let mut inner = Vec::new();
+                self.blocks(e, &mut inner)?;
+                out.push(Block::Quote(inner));
+            }
+            "hr" => out.push(Block::Rule),
+            "header" if has_class(e, "oxi-header") => {
+                let mut inner = Vec::new();
+                self.blocks(e, &mut inner)?;
+                self.header = inner;
+            }
+            "footer" if has_class(e, "oxi-footer") => {
+                let mut inner = Vec::new();
+                self.blocks(e, &mut inner)?;
+                self.footer = inner;
+            }
+            _ => {
+                let style_attr = e.attr("style").unwrap_or_default().to_ascii_lowercase();
+                let breaks = has_class(e, "page-break")
+                    || style_attr.contains("page-break-after:always")
+                    || style_attr.contains("page-break-after: always")
+                    || style_attr.contains("break-after: page")
+                    || style_attr.contains("break-after:page");
+                if breaks && e.text().trim().is_empty() {
+                    out.push(Block::PageBreak);
+                } else {
+                    self.blocks(e, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn table(&mut self, t: &Element) -> Result<DocTable> {
+        let mut widths = Vec::new();
+        for cg in t.elems().filter(|e| e.name == "colgroup") {
+            for col in cg.elems().filter(|e| e.name == "col") {
+                let w = col
+                    .attr("style")
+                    .and_then(|s| {
+                        declarations(s)
+                            .into_iter()
+                            .find(|(k, _)| k == "width")
+                            .and_then(|(_, v)| util::parse_length_pt(&v))
+                    })
+                    .or_else(|| {
+                        col.attr("width")
+                            .and_then(|w| util::parse_length_pt(&format!("{w}px")))
+                    });
+                let span = col
+                    .attr("span")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .min(1000);
+                if let Some(w) = w {
+                    for _ in 0..span {
+                        widths.push(w);
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut header_rows = 0usize;
+        let mut header_open = true;
+        let mut handle_rows = |this: &mut Self,
+                               sect: &Element,
+                               is_head: bool,
+                               rows: &mut Vec<Vec<Cell>>|
+         -> Result<()> {
+            for tr in sect.elems().filter(|e| e.name == "tr") {
+                let mut row = Vec::new();
+                for td in tr.elems().filter(|e| e.name == "td" || e.name == "th") {
+                    let mut blocks = Vec::new();
+                    this.blocks(td, &mut blocks)?;
+                    let decls = td.attr("style").map(declarations).unwrap_or_default();
+                    let get = |k: &str| decls.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                    let fill = get("background-color")
+                        .or_else(|| get("background"))
+                        .or_else(|| td.attr("bgcolor").map(str::to_string))
+                        .and_then(|c| util::parse_css_color(&c));
+                    let align = get("text-align")
+                        .or_else(|| td.attr("align").map(str::to_string))
+                        .map(|a| parse_align(&a))
+                        .unwrap_or_default();
+                    let span = |n: &str| {
+                        td.attr(n)
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 1000)
+                    };
+                    row.push(Cell {
+                        blocks,
+                        col_span: span("colspan"),
+                        row_span: span("rowspan"),
+                        fill,
+                        align,
+                    });
+                }
+                rows.push(row);
+                if is_head && header_open {
+                    header_rows += 1;
+                } else {
+                    header_open = false;
+                }
+            }
+            Ok(())
+        };
+        for sect in t.elems() {
+            match sect.name.as_str() {
+                "thead" => handle_rows(self, sect, true, &mut rows)?,
+                "tbody" | "tfoot" => handle_rows(self, sect, false, &mut rows)?,
+                "tr" => {
+                    let wrapper = Element {
+                        name: "tbody".into(),
+                        attrs: Vec::new(),
+                        children: vec![Node::Elem(sect.clone())],
+                    };
+                    handle_rows(self, &wrapper, false, &mut rows)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(DocTable {
+            widths,
+            header_rows,
+            rows,
+        })
+    }
+
+    fn inline_children(
+        &mut self,
+        e: &Element,
+        style: &TextStyle,
+        out: &mut Vec<Inline>,
+    ) -> Result<()> {
+        for c in &e.children {
+            match c {
+                Node::Text(t) => push_text(out, t, style, false),
+                Node::Elem(x) if self.is_skipped(x) => {}
+                Node::Elem(x) => self.inline(x, style, out)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn inline(&mut self, e: &Element, style: &TextStyle, out: &mut Vec<Inline>) -> Result<()> {
+        let mut s = style.clone();
+        match e.name.as_str() {
+            "br" => {
+                trim_trailing(out);
+                out.push(Inline::LineBreak);
+                return Ok(());
+            }
+            "img" => {
+                let src = e.attr("src").unwrap_or_default().to_string();
+                let name = e.attr("data-name").unwrap_or_default().to_string();
+                if let Some(index) = (self.resolve)(&src, &name)? {
+                    let decls = e.attr("style").map(declarations).unwrap_or_default();
+                    let dim = |k: &str| {
+                        decls
+                            .iter()
+                            .find(|(n, _)| n == k)
+                            .and_then(|(_, v)| util::parse_length_pt(v))
+                            .or_else(|| {
+                                e.attr(k).and_then(|v| {
+                                    let v = v.trim();
+                                    if v.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                                        util::parse_length_pt(&format!("{v}px"))
+                                    } else {
+                                        util::parse_length_pt(v)
+                                    }
+                                })
+                            })
+                    };
+                    out.push(Inline::Image {
+                        resource: index,
+                        alt: e.attr("alt").unwrap_or_default().to_string(),
+                        width: dim("width"),
+                        height: dim("height"),
+                    });
+                }
+                return Ok(());
+            }
+            "a" => {
+                if let Some(href) = e.attr("href") {
+                    let target = href.strip_prefix('#').unwrap_or("");
+                    let is_ref = has_class(e, "footnote-ref")
+                        || e.attr("epub:type").is_some_and(|t| t.contains("noteref"))
+                        || (!target.is_empty() && self.notes.contains_key(target));
+                    if is_ref && let Some(note) = self.notes.get(target).cloned() {
+                        if self.note_depth < 4 {
+                            self.note_depth += 1;
+                            let mut blocks = Vec::new();
+                            let r = self.blocks(&note, &mut blocks);
+                            self.note_depth -= 1;
+                            r?;
+                            out.push(Inline::Footnote(blocks));
+                        }
+                        return Ok(());
+                    }
+                    if has_class(e, "footnote-back") {
+                        return Ok(());
+                    }
+                    let mut inner = Vec::new();
+                    self.inline_children(e, style, &mut inner)?;
+                    out.push(Inline::Link {
+                        url: href.to_string(),
+                        inlines: inner,
+                    });
+                    return Ok(());
+                }
+            }
+            "sup" => {
+                // A footnote reference wrapper is transparent.
+                if has_class(e, "footnote-ref")
+                    || e.elems()
+                        .any(|a| a.name == "a" && has_class(a, "footnote-ref"))
+                {
+                    return self.inline_children(e, style, out);
+                }
+                s.superscript = true;
+            }
+            "span" if has_class(e, "oxi-field") => {
+                match e.attr("data-field") {
+                    Some("page-count") => out.push(Inline::Field(Field::PageCount)),
+                    _ => out.push(Inline::Field(Field::PageNumber)),
+                }
+                return Ok(());
+            }
+            "b" | "strong" => s.bold = true,
+            "i" | "em" | "cite" | "var" | "dfn" => s.italic = true,
+            "u" | "ins" => s.underline = true,
+            "s" | "strike" | "del" => s.strike = true,
+            "sub" => s.subscript = true,
+            "code" | "kbd" | "samp" | "tt" => s.code = true,
+            "mark" => s.highlight = Some(Color::rgba8(255, 255, 0, 255)),
+            "font" => {
+                if let Some(f) = e.attr("face") {
+                    s.font = f.split(',').next().map(|f| f.trim().to_string());
+                }
+                if let Some(c) = e.attr("color").and_then(util::parse_css_color) {
+                    s.color = Some(c);
+                }
+            }
+            _ => {}
+        }
+        if let Some(st) = e.attr("style") {
+            apply_css_text(&mut s, st);
+        }
+        self.inline_children(e, &s, out)
+    }
+}
+
+fn is_block(name: &str) -> bool {
+    matches!(
+        name,
+        "p" | "div"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "ul"
+            | "ol"
+            | "li"
+            | "table"
+            | "pre"
+            | "blockquote"
+            | "hr"
+            | "section"
+            | "article"
+            | "header"
+            | "footer"
+            | "aside"
+            | "nav"
+            | "main"
+            | "figure"
+            | "figcaption"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "address"
+            | "center"
+            | "form"
+            | "fieldset"
+            | "details"
+            | "summary"
+            | "body"
+            | "html"
+            | "caption"
+    )
+}
+
+fn parse_align(a: &str) -> Align {
+    match a.trim().to_ascii_lowercase().as_str() {
+        "center" => Align::Center,
+        "right" | "end" => Align::Right,
+        "justify" => Align::Justify,
+        _ => Align::Left,
+    }
+}
+
+fn para_style(e: &Element) -> ParaStyle {
+    let mut p = ParaStyle::default();
+    if let Some(a) = e.attr("align") {
+        p.align = parse_align(a);
+    }
+    if let Some(st) = e.attr("style") {
+        for (k, v) in declarations(st) {
+            let len = || util::parse_length_pt(&v).unwrap_or(0.0);
+            match k.as_str() {
+                "text-align" => p.align = parse_align(&v),
+                "margin-left" => p.indent_left = len(),
+                "margin-right" => p.indent_right = len(),
+                "text-indent" => p.indent_first = len(),
+                "margin-top" => p.space_before = len(),
+                "margin-bottom" => p.space_after = len(),
+                "line-height" => {
+                    let v = v.trim();
+                    p.line_height = if let Some(pc) = v.strip_suffix('%') {
+                        pc.trim().parse::<f32>().ok().map(|x| x / 100.0)
+                    } else if let Ok(x) = v.parse::<f32>() {
+                        Some(x)
+                    } else {
+                        util::parse_length_pt(v).map(|pt| pt / (12.0 * 1.2))
+                    };
+                }
+                "page-break-before" | "break-before" => {
+                    p.page_break_before = matches!(v.as_str(), "always" | "page");
+                }
+                "page-break-after" | "break-after" => {
+                    p.keep_with_next = v == "avoid";
+                }
+                _ => {}
+            }
+        }
+    }
+    p
+}
+
+fn apply_css_text(s: &mut TextStyle, style: &str) {
+    for (k, v) in declarations(style) {
+        let lv = v.to_ascii_lowercase();
+        match k.as_str() {
+            "font-weight" => {
+                s.bold =
+                    lv == "bold" || lv == "bolder" || lv.parse::<u32>().is_ok_and(|w| w >= 600);
+            }
+            "font-style" => s.italic = lv == "italic" || lv == "oblique",
+            "text-decoration" | "text-decoration-line" => {
+                if lv.contains("underline") {
+                    s.underline = true;
+                }
+                if lv.contains("line-through") {
+                    s.strike = true;
+                }
+            }
+            "vertical-align" => match lv.as_str() {
+                "super" => s.superscript = true,
+                "sub" => s.subscript = true,
+                _ => {}
+            },
+            "font-variant" | "font-variant-caps" => s.small_caps = lv.contains("small-caps"),
+            "font-family" => {
+                s.font = v
+                    .split(',')
+                    .next()
+                    .map(|f| f.trim().trim_matches(['"', '\'']).to_string())
+                    .filter(|f| !f.is_empty());
+            }
+            "font-size" => {
+                if let Some(pt) = util::parse_length_pt(&v) {
+                    s.size = Some(pt);
+                }
+            }
+            "color" => {
+                if let Some(c) = util::parse_css_color(&v) {
+                    s.color = Some(c);
+                }
+            }
+            "background-color" | "background" => {
+                if let Some(c) = util::parse_css_color(&v) {
+                    s.highlight = Some(c);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Append text with HTML whitespace collapsing.
+fn push_text(out: &mut Vec<Inline>, t: &str, style: &TextStyle, pre: bool) {
+    let mut text = String::with_capacity(t.len());
+    if pre {
+        text.push_str(t);
+    } else {
+        let mut prev_space = match out.last() {
+            Some(Inline::Text { text, .. }) => text.ends_with(' '),
+            Some(Inline::LineBreak) | None => true,
+            _ => false,
+        };
+        for ch in t.chars() {
+            if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                if !prev_space {
+                    text.push(' ');
+                }
+                prev_space = true;
+            } else {
+                text.push(ch);
+                prev_space = false;
+            }
+        }
+    }
+    if text.is_empty() {
+        return;
+    }
+    out.push(Inline::Text {
+        text,
+        style: style.clone(),
+    });
+}
+
+fn trim_trailing(out: &mut [Inline]) {
+    if let Some(Inline::Text { text, .. }) = out.last_mut() {
+        let t = text.trim_end_matches(' ').to_string();
+        *text = t;
+    }
+}
+
+fn trim_inlines(list: &mut Vec<Inline>) {
+    if let Some(Inline::Text { text, .. }) = list.first_mut() {
+        let t = text.trim_start_matches(' ').to_string();
+        *text = t;
+    }
+    trim_trailing(list);
+    util::normalize_inlines(list);
+}
+
+fn flush_para(pending: &mut Vec<Inline>, out: &mut Vec<Block>, style: ParaStyle) {
+    trim_inlines(pending);
+    let blank = pending
+        .iter()
+        .all(|i| matches!(i, Inline::Text { text, .. } if text.trim().is_empty()));
+    if !blank {
+        out.push(Block::Para {
+            style,
+            inlines: std::mem::take(pending),
+        });
+    }
+    pending.clear();
+}
+
+// ---------------------------------------------------------------- writer
+
+/// How the writer treats images and page furniture.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOpts<'a> {
+    /// Embed images as `data:` URIs; otherwise reference `prefix + name`.
+    pub inline_images: bool,
+    /// Path prefix for image references when not inlined.
+    pub image_prefix: &'a str,
+    /// Write `@page` CSS, header and footer.
+    pub page_furniture: bool,
+    /// XHTML serialization (EPUB).
+    pub xhtml: bool,
+}
+
+/// `Doc` to a standalone HTML page.
+pub fn encode(_ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
+    let names = crate::docx::write::unique_names(&doc.resources);
+    let opts = WriteOpts {
+        inline_images: true,
+        image_prefix: "",
+        page_furniture: true,
+        xhtml: false,
+    };
+    Ok(page(doc, &doc.blocks, &names, &opts, doc.meta.title.as_deref()).into_bytes())
+}
+
+/// Serialize one page holding `blocks` (all of `doc.blocks`, or one EPUB chapter).
+pub fn page(
+    doc: &Doc,
+    blocks: &[Block],
+    names: &[String],
+    opts: &WriteOpts<'_>,
+    title: Option<&str>,
+) -> String {
+    let mut w = HtmlOut {
+        doc,
+        names,
+        opts: *opts,
+        notes: Vec::new(),
+        out: String::new(),
+    };
+    let m = &doc.meta;
+    if opts.xhtml {
+        w.out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"");
+    } else {
+        w.out.push_str("<!DOCTYPE html>\n<html");
+    }
+    if let Some(l) = &m.language {
+        w.out.push_str(&format!(" lang=\"{}\"", esc(l)));
+    }
+    w.out.push_str(">\n<head>\n<meta charset=\"utf-8\"");
+    w.out.push_str(if opts.xhtml { "/>\n" } else { ">\n" });
+    w.out
+        .push_str(&format!("<title>{}</title>\n", esc(title.unwrap_or(""))));
+    let meta_tag = |w: &mut HtmlOut<'_>, name: &str, v: &str| {
+        let close = if w.opts.xhtml { "/>" } else { ">" };
+        w.out.push_str(&format!(
+            "<meta name=\"{name}\" content=\"{}\"{close}\n",
+            esc(v)
+        ));
+    };
+    if let Some(a) = &m.author {
+        meta_tag(&mut w, "author", a);
+    }
+    if let Some(s) = &m.subject {
+        meta_tag(&mut w, "description", s);
+    }
+    if !m.keywords.is_empty() {
+        meta_tag(&mut w, "keywords", &m.keywords.join(", "));
+    }
+    if let Some(c) = &m.created {
+        meta_tag(&mut w, "dcterms.created", c);
+    }
+    if let Some(c) = &m.modified {
+        meta_tag(&mut w, "dcterms.modified", c);
+    }
+    w.out.push_str("<style>\n");
+    if opts.page_furniture {
+        let p = &doc.page;
+        w.out.push_str(&format!(
+            "@page {{ size: {}pt {}pt; margin: {}pt {}pt {}pt {}pt; }}\n",
+            num(p.width),
+            num(p.height),
+            num(p.margin_top),
+            num(p.margin_right),
+            num(p.margin_bottom),
+            num(p.margin_left)
+        ));
+        if p.columns > 1 {
+            w.out
+                .push_str(&format!("body {{ column-count: {}; }}\n", p.columns));
+        }
+    }
+    w.out.push_str("p, li p { margin: 0; }\ntable { border-collapse: collapse; }\ntd, th { border: 1px solid #999; padding: 2pt 4pt; vertical-align: top; }\npre { background: #f4f4f4; padding: 4pt; }\n</style>\n</head>\n<body>\n");
+    if opts.page_furniture && !doc.header.is_empty() {
+        w.out.push_str("<header class=\"oxi-header\">\n");
+        w.blocks(&doc.header);
+        w.out.push_str("</header>\n");
+    }
+    w.blocks(blocks);
+    // Footnotes, including notes inside notes, numbered in order of appearance.
+    if !w.notes.is_empty() {
+        let attr = if opts.xhtml {
+            " epub:type=\"footnotes\""
+        } else {
+            ""
+        };
+        w.out
+            .push_str(&format!("<section class=\"footnotes\"{attr}>\n<ol>\n"));
+        let mut i = 0;
+        while i < w.notes.len() {
+            let note = w.notes.get(i).cloned().unwrap_or_default();
+            w.out.push_str(&format!("<li id=\"fn{}\">", i + 1));
+            w.blocks(&note);
+            w.out.push_str("</li>\n");
+            i += 1;
+        }
+        w.out.push_str("</ol>\n</section>\n");
+    }
+    if opts.page_furniture && !doc.footer.is_empty() {
+        w.out.push_str("<footer class=\"oxi-footer\">\n");
+        w.blocks(&doc.footer);
+        w.out.push_str("</footer>\n");
+    }
+    w.out.push_str("</body>\n</html>\n");
+    w.out
+}
+
+fn esc(s: &str) -> String {
+    util::xml_escape(s)
+}
+
+struct HtmlOut<'a> {
+    doc: &'a Doc,
+    names: &'a [String],
+    opts: WriteOpts<'a>,
+    notes: Vec<Vec<Block>>,
+    out: String,
+}
+
+impl HtmlOut<'_> {
+    fn void(&self, tag: &str) -> String {
+        if self.opts.xhtml {
+            format!("<{tag}/>")
+        } else {
+            format!("<{tag}>")
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            self.block(b);
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        match b {
+            Block::Para { style, inlines } => {
+                let css = para_css(style);
+                if css.is_empty() {
+                    self.out.push_str("<p>");
+                } else {
+                    self.out.push_str(&format!("<p style=\"{}\">", esc(&css)));
+                }
+                self.inlines(inlines);
+                self.out.push_str("</p>\n");
+            }
+            Block::Heading { level, inlines } => {
+                let l = level.clamp(&1, &6);
+                self.out.push_str(&format!("<h{l}>"));
+                self.inlines(inlines);
+                self.out.push_str(&format!("</h{l}>\n"));
+            }
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
+                if *ordered {
+                    if *start != 1 {
+                        self.out.push_str(&format!("<ol start=\"{start}\">\n"));
+                    } else {
+                        self.out.push_str("<ol>\n");
+                    }
+                } else {
+                    self.out.push_str("<ul>\n");
+                }
+                for item in items {
+                    self.out.push_str("<li>");
+                    self.blocks(item);
+                    self.out.push_str("</li>\n");
+                }
+                self.out
+                    .push_str(if *ordered { "</ol>\n" } else { "</ul>\n" });
+            }
+            Block::Table(t) => self.table(t),
+            Block::Code { lang, text } => {
+                match lang {
+                    Some(l) => self
+                        .out
+                        .push_str(&format!("<pre><code class=\"language-{}\">", esc(l))),
+                    None => self.out.push_str("<pre><code>"),
+                }
+                // A leading newline after <pre> is dropped by HTML parsers; keep it.
+                if text.starts_with('\n') {
+                    self.out.push('\n');
+                }
+                self.out.push_str(&esc(text));
+                self.out.push_str("</code></pre>\n");
+            }
+            Block::Quote(inner) => {
+                self.out.push_str("<blockquote>\n");
+                self.blocks(inner);
+                self.out.push_str("</blockquote>\n");
+            }
+            Block::Rule => {
+                let hr = self.void("hr");
+                self.out.push_str(&hr);
+                self.out.push('\n');
+            }
+            Block::PageBreak => self.out.push_str(
+                "<div class=\"page-break\" style=\"break-after: page; page-break-after: always\"></div>\n",
+            ),
+        }
+    }
+
+    fn table(&mut self, t: &DocTable) {
+        self.out.push_str("<table>\n");
+        if !t.widths.is_empty() {
+            self.out.push_str("<colgroup>");
+            for w in &t.widths {
+                self.out
+                    .push_str(&format!("<col style=\"width: {}pt\"", num(*w)));
+                self.out.push_str(if self.opts.xhtml { "/>" } else { ">" });
+            }
+            self.out.push_str("</colgroup>\n");
+        }
+        let (head, body) = t.rows.split_at(t.header_rows.min(t.rows.len()));
+        for (rows, tag, cell_tag) in [(head, "thead", "th"), (body, "tbody", "td")] {
+            if rows.is_empty() {
+                continue;
+            }
+            self.out.push_str(&format!("<{tag}>\n"));
+            for row in rows {
+                self.out.push_str("<tr>");
+                for c in row {
+                    let mut attrs = String::new();
+                    if c.col_span > 1 {
+                        attrs.push_str(&format!(" colspan=\"{}\"", c.col_span));
+                    }
+                    if c.row_span > 1 {
+                        attrs.push_str(&format!(" rowspan=\"{}\"", c.row_span));
+                    }
+                    let mut css = String::new();
+                    if let Some(f) = &c.fill {
+                        css.push_str(&format!("background-color: #{}; ", util::color_hex(f)));
+                    }
+                    if c.align != Align::Left {
+                        css.push_str(&format!("text-align: {}; ", align_css(c.align)));
+                    }
+                    if !css.is_empty() {
+                        attrs.push_str(&format!(" style=\"{}\"", css.trim_end()));
+                    }
+                    self.out.push_str(&format!("<{cell_tag}{attrs}>"));
+                    self.blocks(&c.blocks);
+                    self.out.push_str(&format!("</{cell_tag}>"));
+                }
+                self.out.push_str("</tr>\n");
+            }
+            self.out.push_str(&format!("</{tag}>\n"));
+        }
+        self.out.push_str("</table>\n");
+    }
+
+    fn inlines(&mut self, list: &[Inline]) {
+        for i in list {
+            self.inline(i);
+        }
+    }
+
+    fn inline(&mut self, i: &Inline) {
+        match i {
+            Inline::Text { text, style } => {
+                let (open, close) = style_tags(style);
+                self.out.push_str(&open);
+                self.out.push_str(&esc(text));
+                self.out.push_str(&close);
+            }
+            Inline::Link { url, inlines } => {
+                self.out.push_str(&format!("<a href=\"{}\">", esc(url)));
+                self.inlines(inlines);
+                self.out.push_str("</a>");
+            }
+            Inline::Image {
+                resource,
+                alt,
+                width,
+                height,
+            } => {
+                let Some(res) = self.doc.resources.get(*resource) else {
+                    return;
+                };
+                let name = self.names.get(*resource).cloned().unwrap_or_default();
+                let src = if self.opts.inline_images {
+                    format!(
+                        "data:{};base64,{}",
+                        res.mime,
+                        util::base64_encode(&res.data)
+                    )
+                } else {
+                    format!("{}{}", self.opts.image_prefix, name)
+                };
+                let mut css = String::new();
+                if let Some(w) = width {
+                    css.push_str(&format!("width: {}pt; ", num(*w)));
+                }
+                if let Some(h) = height {
+                    css.push_str(&format!("height: {}pt; ", num(*h)));
+                }
+                self.out.push_str(&format!(
+                    "<img src=\"{}\" alt=\"{}\" data-name=\"{}\"",
+                    esc(&src),
+                    esc(alt),
+                    esc(&res.name)
+                ));
+                if !css.is_empty() {
+                    self.out.push_str(&format!(" style=\"{}\"", css.trim_end()));
+                }
+                self.out.push_str(if self.opts.xhtml { "/>" } else { ">" });
+            }
+            Inline::Footnote(blocks) => {
+                self.notes.push(blocks.clone());
+                let n = self.notes.len();
+                let epub = if self.opts.xhtml {
+                    " epub:type=\"noteref\""
+                } else {
+                    ""
+                };
+                self.out.push_str(&format!(
+                    "<sup><a class=\"footnote-ref\" href=\"#fn{n}\" id=\"fnref{n}\"{epub}>{n}</a></sup>"
+                ));
+            }
+            Inline::LineBreak => {
+                let br = self.void("br");
+                self.out.push_str(&br);
+            }
+            Inline::Field(f) => {
+                let (kind, shown) = match f {
+                    Field::PageNumber => ("page-number", "#"),
+                    Field::PageCount => ("page-count", "#"),
+                };
+                self.out.push_str(&format!(
+                    "<span class=\"oxi-field\" data-field=\"{kind}\">{shown}</span>"
+                ));
+            }
+        }
+    }
+}
+
+fn align_css(a: Align) -> &'static str {
+    match a {
+        Align::Left => "left",
+        Align::Center => "center",
+        Align::Right => "right",
+        Align::Justify => "justify",
+    }
+}
+
+fn para_css(p: &ParaStyle) -> String {
+    let mut css = Vec::new();
+    if p.align != Align::Left {
+        css.push(format!("text-align: {}", align_css(p.align)));
+    }
+    let len = |css: &mut Vec<String>, k: &str, v: f32| {
+        if v != 0.0 {
+            css.push(format!("{k}: {}pt", num(v)));
+        }
+    };
+    len(&mut css, "margin-left", p.indent_left);
+    len(&mut css, "margin-right", p.indent_right);
+    len(&mut css, "text-indent", p.indent_first);
+    len(&mut css, "margin-top", p.space_before);
+    len(&mut css, "margin-bottom", p.space_after);
+    if let Some(l) = p.line_height {
+        css.push(format!("line-height: {}", num(l)));
+    }
+    if p.page_break_before {
+        css.push("break-before: page".into());
+    }
+    if p.keep_with_next {
+        css.push("break-after: avoid".into());
+    }
+    css.join("; ")
+}
+
+fn style_tags(s: &TextStyle) -> (String, String) {
+    let mut open = String::new();
+    let mut close = Vec::new();
+    let mut css = Vec::new();
+    if let Some(f) = &s.font {
+        css.push(format!(
+            "font-family: '{}'",
+            f.replace(['\'', '"', ';'], "")
+        ));
+    }
+    if let Some(sz) = s.size {
+        css.push(format!("font-size: {}pt", num(sz)));
+    }
+    if let Some(c) = &s.color {
+        css.push(format!("color: #{}", util::color_hex(c)));
+    }
+    if let Some(c) = &s.highlight {
+        css.push(format!("background-color: #{}", util::color_hex(c)));
+    }
+    if s.small_caps {
+        css.push("font-variant: small-caps".into());
+    }
+    if !css.is_empty() {
+        open.push_str(&format!("<span style=\"{}\">", esc(&css.join("; "))));
+        close.push("</span>");
+    }
+    for (on, tag) in [
+        (s.bold, "strong"),
+        (s.italic, "em"),
+        (s.underline, "u"),
+        (s.strike, "s"),
+        (s.superscript, "sup"),
+        (s.subscript && !s.superscript, "sub"),
+        (s.code, "code"),
+    ] {
+        if on {
+            open.push_str(&format!("<{tag}>"));
+            close.push(match tag {
+                "strong" => "</strong>",
+                "em" => "</em>",
+                "u" => "</u>",
+                "s" => "</s>",
+                "sup" => "</sup>",
+                "sub" => "</sub>",
+                _ => "</code>",
+            });
+        }
+    }
+    close.reverse();
+    (open, close.concat())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use oxi_core::Registry;
+    use std::sync::Arc;
+
+    fn ctx() -> Ctx {
+        Ctx::new(Arc::new(Registry::new()))
+    }
+
+    #[test]
+    fn tag_soup() {
+        let html = "<p>One <b>two<p>three<ul><li>a<li>b</ul><table><tr><td>x<td>y</table>";
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert_eq!(d.plain_text(), "One two\nthree\na\nb\nx\ny\n");
+    }
+
+    #[test]
+    fn remote_images_are_not_fetched() {
+        let html =
+            r#"<p><img src="http://example.com/x.png" alt="x">hi<script>alert(1)</script></p>"#;
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert!(d.resources.is_empty());
+        assert_eq!(d.plain_text(), "hi\n");
+    }
+
+    #[test]
+    fn deep_nesting_is_rejected() {
+        let html = "<div>".repeat(10_000);
+        assert_eq!(
+            decode(&ctx(), &Bytes::from(html)).unwrap_err().code,
+            "E-LIMIT-DEPTH"
+        );
+    }
+
+    #[test]
+    fn entities() {
+        assert_eq!(
+            decode_entities("a &amp; b &#x41;&#66; &nbsp;&bogus; &"),
+            "a & b AB \u{a0}&bogus; &"
+        );
+    }
+}

@@ -1,0 +1,39 @@
+name: Format request
+description: Ask for a file format oxi does not handle yet
+labels:
+  - format
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Format
+      description: Name and usual extensions.
+      placeholder: CBZ (.cbz)
+    validations:
+      required: true
+  - type: dropdown
+    id: direction
+    attributes:
+      label: What should oxi do with it
+      multiple: true
+      options:
+        - Read
+        - Write
+        - Convert to another format
+        - Convert from another format
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why this format
+      description: The job it would replace, and which existing tool you use today.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file
+      description: A link to a file you may share, and its license. Do not attach private documents.
+    validations:
+      required: false

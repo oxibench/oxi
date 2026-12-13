@@ -1,0 +1,1580 @@
+//! Behaviour of every tool on fixtures built in code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use lopdf::Object;
+use oxi_core::ir::Data;
+use oxi_core::{ErrorKind, Value};
+use serde_json::json;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------- structure
+
+#[test]
+fn merge_concatenates_pages_in_order() {
+    let c = ctx();
+    let a = simple(&[&["First doc"]]);
+    let b = three_pages();
+    let out = run(&c, "pdf.merge", vec![pdf(a), pdf(b)], json!({})).unwrap();
+    let merged = bytes(out.into_iter().next().unwrap());
+    assert_eq!(page_count(&merged), 4);
+    let t = text(&c, &merged);
+    let (i, j) = (t.find("First doc").unwrap(), t.find("Charlie").unwrap());
+    assert!(i < j);
+}
+
+#[test]
+fn merge_of_a_single_file_keeps_it() {
+    let c = ctx();
+    let out = run(&c, "pdf.merge", vec![pdf(three_pages())], json!({})).unwrap();
+    assert_eq!(page_count(&bytes(out.into_iter().next().unwrap())), 3);
+}
+
+#[test]
+fn merge_rejects_garbage_member() {
+    let c = ctx();
+    let err = run(
+        &c,
+        "pdf.merge",
+        vec![pdf(three_pages()), pdf(b"not a pdf".to_vec())],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Corrupt);
+}
+
+#[test]
+fn split_names_one_file_per_page() {
+    let c = ctx();
+    let out = run(&c, "pdf.split", vec![pdf(three_pages())], json!({})).unwrap();
+    assert_eq!(out.len(), 3);
+    let names: Vec<String> = out
+        .iter()
+        .map(|v| match v {
+            Value::Bytes(b) => b.name.clone().unwrap(),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(names, ["page-001.pdf", "page-002.pdf", "page-003.pdf"]);
+    let second = bytes(out.into_iter().nth(1).unwrap());
+    assert_eq!(page_count(&second), 1);
+    assert!(text(&c, &second).contains("Bravo"));
+}
+
+#[test]
+fn split_by_ranges_and_every() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.split",
+        vec![pdf(three_pages())],
+        json!({"ranges": "1-2;3"}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 2);
+    let out = run(
+        &c,
+        "pdf.split",
+        vec![pdf(three_pages())],
+        json!({"every": 2}),
+    )
+    .unwrap();
+    let counts: Vec<usize> = out.into_iter().map(|v| page_count(&bytes(v))).collect();
+    assert_eq!(counts, [2, 1]);
+}
+
+#[test]
+fn split_rejects_out_of_range() {
+    let c = ctx();
+    let err = run(
+        &c,
+        "pdf.split",
+        vec![pdf(three_pages())],
+        json!({"ranges": "7"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+}
+
+#[test]
+fn reorder_reverses() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.reorder", three_pages(), json!({"order": "3,2,1"}));
+    let t = text(&c, &out);
+    assert!(t.find("Charlie").unwrap() < t.find("Alpha").unwrap());
+    let out = run_pdf(
+        &c,
+        "pdf.reorder",
+        three_pages(),
+        json!({"order": "reverse"}),
+    );
+    assert!(text(&c, &out).starts_with("Charlie"));
+}
+
+#[test]
+fn reorder_appends_unlisted_pages_with_warning() {
+    let (c, rep) = ctx_collect();
+    let out = run_pdf(&c, "pdf.reorder", three_pages(), json!({"order": "2"}));
+    assert_eq!(page_count(&out), 3);
+    assert!(!warnings(&rep.take()).is_empty());
+}
+
+#[test]
+fn reorder_rejects_bad_spec() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.reorder",
+            vec![pdf(three_pages())],
+            json!({"order": "x"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn rotate_sets_rotate_and_round_trips() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.rotate",
+        three_pages(),
+        json!({"angle": 90, "pages": "2"}),
+    );
+    let doc = parse(&out);
+    let pages: Vec<_> = doc.get_pages().into_values().collect();
+    let rot = |id| {
+        doc.get_dictionary(id)
+            .unwrap()
+            .get(b"Rotate")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0)
+    };
+    assert_eq!(rot(pages[0]), 0);
+    assert_eq!(rot(pages[1]), 90);
+    let back = run_pdf(&c, "pdf.rotate", out, json!({"angle": -90, "pages": "2"}));
+    let doc = parse(&back);
+    let p = *doc.get_pages().get(&2).unwrap();
+    assert_eq!(rot_of(&doc, p), 0);
+    assert!(text(&c, &back).contains("Bravo"));
+}
+
+fn rot_of(doc: &lopdf::Document, id: lopdf::ObjectId) -> i64 {
+    doc.get_dictionary(id)
+        .unwrap()
+        .get(b"Rotate")
+        .ok()
+        .and_then(|o| o.as_i64().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn rotate_rejects_odd_angles() {
+    let c = ctx();
+    let err = run(
+        &c,
+        "pdf.rotate",
+        vec![pdf(three_pages())],
+        json!({"angle": 45}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+    let err = run(
+        &c,
+        "pdf.rotate",
+        vec![pdf(three_pages())],
+        json!({"angle": 999}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+}
+
+#[test]
+fn crop_sets_cropbox() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.crop",
+        three_pages(),
+        json!({"rect": "10,20,300,400"}),
+    );
+    let doc = parse(&out);
+    let p = *doc.get_pages().get(&1).unwrap();
+    let cb = doc
+        .get_dictionary(p)
+        .unwrap()
+        .get(b"CropBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    let v: Vec<f32> = cb
+        .iter()
+        .map(|o| o.as_float().unwrap_or_else(|_| o.as_i64().unwrap() as f32))
+        .collect();
+    assert_eq!(v, [10.0, 20.0, 310.0, 420.0]);
+}
+
+#[test]
+fn crop_by_margin() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.crop", three_pages(), json!({"margin": "36"}));
+    assert_eq!(page_count(&out), 3);
+}
+
+#[test]
+fn crop_rejects_bad_rect() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.crop",
+            vec![pdf(three_pages())],
+            json!({"rect": "1,2"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn extract_pages_keeps_selection() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.extract-pages",
+        three_pages(),
+        json!({"pages": "3,1"}),
+    );
+    assert_eq!(page_count(&out), 2);
+    let t = text(&c, &out);
+    assert!(t.find("Charlie").unwrap() < t.find("Alpha").unwrap());
+    assert!(!t.contains("Bravo"));
+}
+
+#[test]
+fn extract_pages_last_keyword() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.extract-pages",
+        three_pages(),
+        json!({"pages": "last"}),
+    );
+    assert!(text(&c, &out).contains("Charlie"));
+}
+
+#[test]
+fn extract_pages_rejects_empty_or_bad() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.extract-pages",
+            vec![pdf(three_pages())],
+            json!({"pages": "0"})
+        )
+        .is_err()
+    );
+    assert!(run(&c, "pdf.extract-pages", vec![pdf(three_pages())], json!({})).is_err());
+}
+
+#[test]
+fn linearize_writes_linearized_file() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.linearize", three_pages(), json!({}));
+    assert!(has(&out[..out.len().min(1024)], "/Linearized"));
+    assert_eq!(page_count(&out), 3);
+    assert!(text(&c, &out).contains("Bravo"));
+}
+
+#[test]
+fn linearize_single_page() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.linearize", simple(&[&["only"]]), json!({}));
+    assert_eq!(page_count(&out), 1);
+}
+
+#[test]
+fn linearize_rejects_truncated() {
+    let c = ctx();
+    let t = three_pages();
+    assert!(
+        run(
+            &c,
+            "pdf.linearize",
+            vec![pdf(t[..t.len() / 3].to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn compress_keeps_pages_and_text() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.compress", three_pages(), json!({"quality": 60}));
+    assert_eq!(page_count(&out), 3);
+    assert!(text(&c, &out).contains("Charlie"));
+}
+
+#[test]
+fn compress_accepts_q_alias_and_rejects_out_of_range() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.compress",
+        three_pages(),
+        json!({"q": 50, "max_dpi": 100}),
+    );
+    assert_eq!(page_count(&out), 3);
+    let err = run(
+        &c,
+        "pdf.compress",
+        vec![pdf(three_pages())],
+        json!({"quality": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+}
+
+#[test]
+fn compress_shrinks_uncompressed_streams() {
+    let c = ctx();
+    let lines: Vec<String> = (0..200)
+        .map(|i| format!("Repeated line number {i} with padding text"))
+        .collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let input = simple(&[&refs]);
+    let out = run_pdf(&c, "pdf.compress", input.clone(), json!({}));
+    assert!(out.len() < input.len());
+}
+
+// ---------------------------------------------------------------- content
+
+#[test]
+fn watermark_text_is_drawn() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.watermark",
+        three_pages(),
+        json!({"text": "DRAFT COPY", "angle": 0}),
+    );
+    let t = text(&c, &out);
+    assert!(t.contains("DRAFT COPY"));
+    assert!(t.contains("Alpha"));
+}
+
+#[test]
+fn watermark_with_pdf_stamp_and_selected_pages() {
+    let c = ctx();
+    let stamp = simple(&[&["STAMPED"]]);
+    let out = run(
+        &c,
+        "pdf.watermark",
+        vec![pdf(three_pages()), pdf(stamp)],
+        json!({"pages": "1", "behind": true, "angle": 0}),
+    )
+    .unwrap();
+    let out = bytes(out.into_iter().next().unwrap());
+    let one = run_pdf(&c, "pdf.extract-pages", out.clone(), json!({"pages": "1"}));
+    let two = run_pdf(&c, "pdf.extract-pages", out, json!({"pages": "2"}));
+    assert!(text(&c, &one).contains("STAMPED"));
+    assert!(!text(&c, &two).contains("STAMPED"));
+}
+
+#[test]
+fn watermark_rejects_bad_opacity_and_color() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.watermark",
+            vec![pdf(three_pages())],
+            json!({"opacity": 2.0})
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            &c,
+            "pdf.watermark",
+            vec![pdf(three_pages())],
+            json!({"color": "notacolour"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn page_numbers_are_added() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.page-numbers",
+        three_pages(),
+        json!({"format": "Page {n} of {total}"}),
+    );
+    let t = text(&c, &out);
+    assert!(t.contains("Page 1 of 3"));
+    assert!(t.contains("Page 3 of 3"));
+}
+
+#[test]
+fn page_numbers_respect_start_and_position() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.page-numbers",
+        three_pages(),
+        json!({"start": 10, "position": "top-right"}),
+    );
+    let t = text(&c, &out);
+    assert!(t.contains("10") && t.contains("12"));
+}
+
+#[test]
+fn page_numbers_reject_bad_position() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.page-numbers",
+            vec![pdf(three_pages())],
+            json!({"position": "middle"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn redact_text_removes_it_from_content_and_text() {
+    let c = ctx();
+    let input = secret_doc();
+    assert!(text(&c, &input).contains("HUNTER2"));
+    let out = run_pdf(&c, "pdf.redact", input, json!({"text": "HUNTER2"}));
+    assert!(
+        !has(&out, "HUNTER2"),
+        "raw output bytes still hold the secret"
+    );
+    assert!(
+        !has(&all_stream_text(&out), "HUNTER2"),
+        "decoded streams still hold the secret"
+    );
+    let t = text(&c, &out);
+    assert!(!t.contains("HUNTER2"));
+    assert!(t.contains("Public heading"));
+    assert!(t.contains("keep it safe"));
+    // A black box was drawn.
+    assert!(has(&all_stream_text(&out), " re f"));
+}
+
+#[test]
+fn redact_area_removes_text_inside_it() {
+    let c = ctx();
+    // The second line sits at y = 704; cover y 700..712 across the page.
+    let out = run_pdf(
+        &c,
+        "pdf.redact",
+        secret_doc(),
+        json!({"rect": "0,699,612,13"}),
+    );
+    let t = text(&c, &out);
+    assert!(!t.contains("HUNTER2"));
+    assert!(!t.contains("password"));
+    assert!(t.contains("Public heading"));
+    assert!(!has(&all_stream_text(&out), "HUNTER2"));
+}
+
+#[test]
+fn redact_case_insensitive_in_tj_arrays() {
+    let c = ctx();
+    let content = encode(vec![
+        op("BT", vec![]),
+        op("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+        op("Td", vec![72.into(), 700.into()]),
+        op(
+            "TJ",
+            vec![Object::Array(vec![
+                Object::string_literal("Top "),
+                Object::Integer(-120),
+                Object::string_literal("SeCrEt"),
+                Object::string_literal(" value"),
+            ])],
+        ),
+        op("ET", vec![]),
+    ]);
+    let mut b = Builder::new();
+    b.page_raw(content);
+    let out = run_pdf(
+        &c,
+        "pdf.redact",
+        b.finish(),
+        json!({"text": "secret", "ignore_case": true}),
+    );
+    assert!(!has(&all_stream_text(&out), "SeCrEt"));
+    let t = text(&c, &out);
+    assert!(t.contains("Top") && t.contains("value"));
+}
+
+#[test]
+fn redact_needs_a_target() {
+    let c = ctx();
+    let err = run(&c, "pdf.redact", vec![pdf(secret_doc())], json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+}
+
+#[test]
+fn annotate_adds_annotation() {
+    let c = ctx();
+    for kind in [
+        "note",
+        "freetext",
+        "highlight",
+        "underline",
+        "strikeout",
+        "square",
+    ] {
+        let out = run_pdf(
+            &c,
+            "pdf.annotate",
+            three_pages(),
+            json!({"kind": kind, "rect": "72,700,100,20", "text": "Look"}),
+        );
+        let doc = parse(&out);
+        let p = *doc.get_pages().get(&1).unwrap();
+        let annots = doc
+            .get_dictionary(p)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(annots, 1, "{kind}");
+    }
+}
+
+#[test]
+fn annotate_rejects_missing_page() {
+    let c = ctx();
+    let err = run(
+        &c,
+        "pdf.annotate",
+        vec![pdf(three_pages())],
+        json!({"page": 9, "rect": "0,0,1,1"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+}
+
+#[test]
+fn annotate_requires_rect() {
+    let c = ctx();
+    assert!(run(&c, "pdf.annotate", vec![pdf(three_pages())], json!({})).is_err());
+}
+
+#[test]
+fn sign_visual_stamps_and_warns() {
+    let (c, rep) = ctx_collect();
+    let out = run_pdf(
+        &c,
+        "pdf.sign-visual",
+        three_pages(),
+        json!({"name": "Alice Example", "reason": "Approval"}),
+    );
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-NOT-CRYPTOGRAPHIC")
+    );
+    let last = run_pdf(&c, "pdf.extract-pages", out, json!({"pages": "last"}));
+    let t = text(&c, &last);
+    assert!(t.contains("Signed by Alice Example"));
+    assert!(t.contains("Reason: Approval"));
+}
+
+#[test]
+fn sign_visual_on_chosen_page_with_image_stamp() {
+    let c = ctx();
+    let stamp = simple(&[&["SIG"]]);
+    let out = run(
+        &c,
+        "pdf.sign-visual",
+        vec![pdf(three_pages()), pdf(stamp)],
+        json!({"name": "Bob", "page": 1}),
+    )
+    .unwrap();
+    let out = bytes(out.into_iter().next().unwrap());
+    let first = run_pdf(&c, "pdf.extract-pages", out, json!({"pages": "1"}));
+    assert!(text(&c, &first).contains("Signed by Bob"));
+}
+
+#[test]
+fn sign_visual_requires_name_and_valid_page() {
+    let c = ctx();
+    assert!(run(&c, "pdf.sign-visual", vec![pdf(three_pages())], json!({})).is_err());
+    assert!(
+        run(
+            &c,
+            "pdf.sign-visual",
+            vec![pdf(three_pages())],
+            json!({"name": "A", "page": 8})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn fill_form_sets_values_from_json() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.fill-form",
+        form_doc(),
+        json!({"values": r#"{"name": "Jane Doe", "agree": true}"#}),
+    );
+    let doc = parse(&out);
+    let mut found_name = false;
+    let mut checked = false;
+    for obj in doc.objects.values() {
+        if let Ok(d) = obj.as_dict() {
+            if d.get(b"T").ok().and_then(|t| t.as_str().ok()) == Some(b"name".as_slice()) {
+                found_name = d.get(b"V").unwrap().as_str().unwrap() == b"Jane Doe";
+            }
+            if d.get(b"T").ok().and_then(|t| t.as_str().ok()) == Some(b"agree".as_slice()) {
+                checked = d.get(b"AS").unwrap().as_name().unwrap() == b"Yes";
+            }
+        }
+    }
+    assert!(found_name && checked);
+}
+
+#[test]
+fn fill_form_key_value_and_flatten() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.fill-form",
+        form_doc(),
+        json!({"values": "name=John Smith; agree=no", "flatten": true}),
+    );
+    let doc = parse(&out);
+    assert!(doc.catalog().unwrap().get(b"AcroForm").is_err());
+    assert!(text(&c, &out).contains("John Smith"));
+}
+
+#[test]
+fn fill_form_errors_and_warnings() {
+    let (c, rep) = ctx_collect();
+    let err = run(
+        &c,
+        "pdf.fill-form",
+        vec![pdf(three_pages())],
+        json!({"values": "a=1"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Usage);
+    assert!(
+        run(
+            &c,
+            "pdf.fill-form",
+            vec![pdf(form_doc())],
+            json!({"values": "{bad json"})
+        )
+        .is_err()
+    );
+    run_pdf(
+        &c,
+        "pdf.fill-form",
+        form_doc(),
+        json!({"values": "nosuch=1"}),
+    );
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-FIELD-UNKNOWN")
+    );
+}
+
+#[test]
+fn flatten_removes_form_and_keeps_appearance() {
+    let c = ctx();
+    let filled = run_pdf(
+        &c,
+        "pdf.fill-form",
+        form_doc(),
+        json!({"values": "name=Flat Value"}),
+    );
+    let out = run_pdf(&c, "pdf.flatten", filled, json!({}));
+    let doc = parse(&out);
+    assert!(doc.catalog().unwrap().get(b"AcroForm").is_err());
+    let p = *doc.get_pages().get(&1).unwrap();
+    assert!(doc.get_dictionary(p).unwrap().get(b"Annots").is_err());
+    assert!(text(&c, &out).contains("Flat Value"));
+}
+
+#[test]
+fn flatten_annotations_option() {
+    let c = ctx();
+    let annotated = run_pdf(
+        &c,
+        "pdf.annotate",
+        three_pages(),
+        json!({"kind": "square", "rect": "10,10,50,50"}),
+    );
+    let kept = run_pdf(&c, "pdf.flatten", annotated.clone(), json!({}));
+    let p = *parse(&kept).get_pages().get(&1).unwrap();
+    assert!(
+        parse(&kept)
+            .get_dictionary(p)
+            .unwrap()
+            .get(b"Annots")
+            .is_ok()
+    );
+    let flat = run_pdf(&c, "pdf.flatten", annotated, json!({"annotations": true}));
+    let d = parse(&flat);
+    let p = *d.get_pages().get(&1).unwrap();
+    assert!(d.get_dictionary(p).unwrap().get(b"Annots").is_err());
+}
+
+#[test]
+fn flatten_without_form_warns() {
+    let (c, rep) = ctx_collect();
+    run_pdf(&c, "pdf.flatten", three_pages(), json!({}));
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-NOTHING-TO-FLATTEN")
+    );
+}
+
+// ---------------------------------------------------------------- security
+
+fn with_password(pw: Option<&str>) -> oxi_core::Ctx {
+    let mut c = ctx();
+    c.password = pw.map(String::from);
+    c
+}
+
+#[test]
+fn protect_then_unlock_round_trip() {
+    let c = ctx();
+    let locked = run_pdf(
+        &c,
+        "pdf.protect",
+        three_pages(),
+        json!({"user_password": "s3cret"}),
+    );
+    assert!(has(&locked, "/Encrypt"));
+    assert!(!has(&locked, "Charlie"));
+    let c2 = with_password(Some("s3cret"));
+    let open = run_pdf(&c2, "pdf.unlock", locked.clone(), json!({}));
+    assert!(!has(&open, "/Encrypt"));
+    assert!(text(&ctx(), &open).contains("Charlie"));
+    // Other tools open it with the password too.
+    assert!(text(&c2, &locked).contains("Alpha"));
+}
+
+#[test]
+fn encrypted_input_without_or_with_wrong_password() {
+    let c = ctx();
+    let locked = run_pdf(
+        &c,
+        "pdf.protect",
+        three_pages(),
+        json!({"user_password": "right"}),
+    );
+    let err = run(&ctx(), "pdf.unlock", vec![pdf(locked.clone())], json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Password);
+    assert_eq!(err.code, "E-PDF-ENCRYPTED");
+    let err = run(
+        &with_password(Some("wrong")),
+        "pdf.unlock",
+        vec![pdf(locked.clone())],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Password);
+    assert_eq!(err.code, "E-PDF-PASSWORD-WRONG");
+    let err = run(&ctx(), "pdf.rotate", vec![pdf(locked)], json!({})).unwrap_err();
+    assert_eq!(err.code, "E-PDF-ENCRYPTED");
+}
+
+#[test]
+fn protect_needs_a_password() {
+    let c = ctx();
+    assert!(run(&c, "pdf.protect", vec![pdf(three_pages())], json!({})).is_err());
+}
+
+#[test]
+fn protect_owner_password_and_permissions() {
+    let c = ctx();
+    let locked = run_pdf(
+        &c,
+        "pdf.protect",
+        three_pages(),
+        json!({"user_password": "u", "owner_password": "o", "no_print": true}),
+    );
+    assert!(text(&with_password(Some("u")), &locked).contains("Bravo"));
+    assert!(text(&with_password(Some("o")), &locked).contains("Bravo"));
+}
+
+#[test]
+fn unlock_on_plain_file_warns() {
+    let (c, rep) = ctx_collect();
+    run_pdf(&c, "pdf.unlock", three_pages(), json!({}));
+    assert!(!warnings(&rep.take()).is_empty());
+}
+
+#[test]
+fn unlock_rejects_garbage() {
+    assert!(
+        run(
+            &ctx(),
+            "pdf.unlock",
+            vec![pdf(b"%PDF-1.4 garbage".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn metadata_round_trip() {
+    let c = ctx();
+    let out = run_pdf(
+        &c,
+        "pdf.set-metadata",
+        three_pages(),
+        json!({"title": "My Title", "author": "Me"}),
+    );
+    let md = run(&c, "pdf.metadata", vec![pdf(out)], json!({})).unwrap();
+    let d = data(&md[0]);
+    assert_eq!(field(d, "title"), &Data::String("My Title".into()));
+    assert_eq!(field(d, "author"), &Data::String("Me".into()));
+    assert_eq!(field(d, "pages"), &Data::Int(3));
+}
+
+#[test]
+fn set_metadata_clear_and_metadata_of_plain() {
+    let c = ctx();
+    let out = run_pdf(&c, "pdf.set-metadata", three_pages(), json!({"title": "T"}));
+    let cleared = run_pdf(&c, "pdf.set-metadata", out, json!({"clear": true}));
+    let md = run(&c, "pdf.metadata", vec![pdf(cleared)], json!({})).unwrap();
+    assert_eq!(field(data(&md[0]), "title"), &Data::Null);
+}
+
+#[test]
+fn metadata_rejects_garbage() {
+    assert!(
+        run(
+            &ctx(),
+            "pdf.metadata",
+            vec![pdf(b"garbage".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn strip_removes_info_and_active_content() {
+    let c = ctx();
+    let titled = run_pdf(
+        &c,
+        "pdf.set-metadata",
+        active_doc(),
+        json!({"title": "Secret Title"}),
+    );
+    let out = run_pdf(&c, "pdf.strip", titled, json!({}));
+    assert!(!has(&out, "Secret Title"));
+    assert!(!has(&out, "app.alert"));
+    let doc = parse(&out);
+    assert!(doc.trailer.get(b"Info").is_err());
+}
+
+#[test]
+fn strip_keep_metadata() {
+    let c = ctx();
+    let titled = run_pdf(
+        &c,
+        "pdf.set-metadata",
+        three_pages(),
+        json!({"title": "Kept"}),
+    );
+    let out = run_pdf(&c, "pdf.strip", titled, json!({"keep_metadata": true}));
+    assert!(has(&out, "Kept"));
+}
+
+#[test]
+fn strip_rejects_garbage() {
+    assert!(run(&ctx(), "pdf.strip", vec![pdf(Vec::new())], json!({})).is_err());
+}
+
+// ---------------------------------------------------------------- extraction
+
+#[test]
+fn extract_text_in_page_order() {
+    let c = ctx();
+    let t = text(&c, &three_pages());
+    let (a, b, ch) = (
+        t.find("Alpha").unwrap(),
+        t.find("Bravo").unwrap(),
+        t.find("Charlie").unwrap(),
+    );
+    assert!(a < b && b < ch);
+}
+
+#[test]
+fn extract_text_pages_option_and_hex_strings() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.extract-text",
+        vec![pdf(three_pages())],
+        json!({"pages": "2"}),
+    )
+    .unwrap();
+    let t = String::from_utf8(bytes(out.into_iter().next().unwrap())).unwrap();
+    assert!(t.contains("Bravo") && !t.contains("Alpha"));
+    let content = encode(vec![
+        op("BT", vec![]),
+        op("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+        op("Td", vec![72.into(), 700.into()]),
+        op("Tj", vec![hex(b"Hex text")]),
+        op("ET", vec![]),
+    ]);
+    let mut b = Builder::new();
+    b.page_raw(content);
+    assert!(text(&c, &b.finish()).contains("Hex text"));
+}
+
+#[test]
+fn extract_text_two_columns_reads_left_then_right() {
+    let c = ctx();
+    let mut s = String::from("BT /F1 10 Tf\n");
+    for i in 0..8 {
+        s.push_str(&format!(
+            "1 0 0 1 72 {} Tm (Left column line {i} of running prose text) Tj\n",
+            700 - i * 14
+        ));
+        s.push_str(&format!(
+            "1 0 0 1 320 {} Tm (Right column line {i} of running prose text) Tj\n",
+            700 - i * 14
+        ));
+    }
+    s.push_str("ET\n");
+    let mut b = Builder::new();
+    b.page_raw(s.into_bytes());
+    let t = text(&c, &b.finish());
+    assert!(t.find("Left column line 7").unwrap() < t.find("Right column line 0").unwrap());
+}
+
+#[test]
+fn extract_text_empty_page_warns() {
+    let (c, rep) = ctx_collect();
+    let mut b = Builder::new();
+    b.page_raw(Vec::new());
+    run(&c, "pdf.extract-text", vec![pdf(b.finish())], json!({})).unwrap();
+    assert!(warnings(&rep.take()).iter().any(|w| w == "W-PDF-NO-TEXT"));
+}
+
+fn image_doc(r: &oxi_core::ir::Raster) -> Vec<u8> {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.from-images",
+        vec![Value::Raster(Arc::new(r.clone()))],
+        json!({}),
+    )
+    .unwrap();
+    bytes(out.into_iter().next().unwrap())
+}
+
+#[test]
+fn from_images_then_extract_images_is_lossless() {
+    let c = ctx();
+    let r = raster(7, 5);
+    let doc = image_doc(&r);
+    assert_eq!(page_count(&doc), 1);
+    let out = run(&c, "pdf.extract-images", vec![pdf(doc)], json!({})).unwrap();
+    assert_eq!(out.len(), 1);
+    match &out[0] {
+        Value::Raster(got) => {
+            assert_eq!((got.width, got.height), (7, 5));
+            assert_eq!(got.frames[0].data, r.frames[0].data);
+        }
+        Value::Bytes(b) => assert!(b.name.as_deref().unwrap_or("").starts_with("page-001-img-")),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn from_images_many_inputs_and_page_size() {
+    let c = ctx();
+    let inputs = vec![
+        Value::Raster(Arc::new(raster(4, 4))),
+        Value::Raster(Arc::new(raster(8, 2))),
+    ];
+    let out = run(
+        &c,
+        "pdf.from-images",
+        inputs,
+        json!({"page_size": "a4", "margin": 36}),
+    )
+    .unwrap();
+    let doc = bytes(out.into_iter().next().unwrap());
+    assert_eq!(page_count(&doc), 2);
+    assert!(
+        run(
+            &c,
+            "pdf.from-images",
+            vec![Value::Raster(Arc::new(raster(2, 2)))],
+            json!({"page_size": "tabloid"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn extract_images_none_and_garbage() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.extract-images",
+        vec![pdf(three_pages())],
+        json!({}),
+    )
+    .unwrap();
+    assert!(out.is_empty());
+    assert!(
+        run(
+            &c,
+            "pdf.extract-images",
+            vec![pdf(b"%PDF-1.7\n".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn encode_raster_edge() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.encode.raster",
+        vec![Value::Raster(Arc::new(raster(3, 3)))],
+        json!({"dpi": 72}),
+    )
+    .unwrap();
+    let doc = bytes(out.into_iter().next().unwrap());
+    assert_eq!(page_count(&doc), 1);
+    let t = c.registry.get("pdf.encode.raster").unwrap().signature();
+    assert!(t.is_edge());
+}
+
+#[test]
+fn encode_raster_rejects_bad_input() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.encode.raster",
+            vec![Value::Raster(Arc::new(raster(2, 2)))],
+            json!({"dpi": -1})
+        )
+        .is_err()
+    );
+    assert!(run(&c, "pdf.encode.raster", vec![pdf(three_pages())], json!({})).is_err());
+}
+
+#[test]
+fn encode_raster_respects_dpi() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.encode.raster",
+        vec![Value::Raster(Arc::new(raster(144, 72)))],
+        json!({"dpi": 144}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    let p = *doc.get_pages().get(&1).unwrap();
+    let mb = doc
+        .get_dictionary(p)
+        .unwrap()
+        .get(b"MediaBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    let w = mb[2]
+        .as_float()
+        .unwrap_or_else(|_| mb[2].as_i64().unwrap() as f32);
+    assert!((w - 72.0).abs() < 0.5, "{w}");
+}
+
+#[test]
+fn convert_pdf_raster_warns_on_multi_page() {
+    let (c, rep) = ctx_collect();
+    run(
+        &c,
+        "pdf.convert.pdf-raster",
+        vec![pdf(three_pages())],
+        json!({"dpi": 10}),
+    )
+    .unwrap();
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-FIRST-PAGE-ONLY")
+    );
+    assert!(
+        c.registry
+            .get("pdf.convert.pdf-raster")
+            .unwrap()
+            .signature()
+            .is_edge()
+    );
+}
+
+#[test]
+fn extract_tables_finds_grid() {
+    let c = ctx();
+    let out = run(&c, "pdf.extract-tables", vec![pdf(table_doc())], json!({})).unwrap();
+    assert_eq!(out.len(), 1);
+    let Value::Table(t) = &out[0] else {
+        panic!("expected a table")
+    };
+    let sheet = &t.sheets[0];
+    assert_eq!(sheet.columns.len(), 3);
+    assert_eq!(sheet.columns[0].0, "Name");
+}
+
+#[test]
+fn extract_tables_none_and_garbage() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.extract-tables",
+        vec![pdf(three_pages())],
+        json!({}),
+    );
+    match out {
+        Ok(v) => match v.first() {
+            Some(Value::Table(t)) => assert!(t.sheets.is_empty()),
+            None => {}
+            Some(other) => panic!("unexpected {other:?}"),
+        },
+        Err(e) => assert_ne!(e.kind, ErrorKind::Internal),
+    }
+    assert!(
+        run(
+            &c,
+            "pdf.extract-tables",
+            vec![pdf(b"junk".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn extract_tables_without_header() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.extract-tables",
+        vec![pdf(table_doc())],
+        json!({"header": false}),
+    )
+    .unwrap();
+    let Value::Table(t) = &out[0] else { panic!() };
+    assert_eq!(t.sheets[0].columns.len(), 3);
+}
+
+#[test]
+fn extract_attachments_returns_files() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.extract-attachments",
+        vec![pdf(active_doc())],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 1);
+    let Value::Bytes(b) = &out[0] else { panic!() };
+    assert_eq!(b.name.as_deref(), Some("note.txt"));
+    assert_eq!(&b.data[..], b"hello attachment");
+}
+
+#[test]
+fn extract_attachments_none() {
+    let out = run(
+        &ctx(),
+        "pdf.extract-attachments",
+        vec![pdf(three_pages())],
+        json!({}),
+    )
+    .unwrap();
+    assert!(out.is_empty());
+}
+
+#[test]
+fn extract_attachments_garbage() {
+    assert!(
+        run(
+            &ctx(),
+            "pdf.extract-attachments",
+            vec![pdf(b"\x00\x01".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+// ---------------------------------------------------------------- render
+
+#[test]
+fn render_page_size_follows_dpi() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.render",
+        vec![pdf(three_pages())],
+        json!({"dpi": 36, "pages": "1-2"}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 2);
+    let Value::Raster(r) = &out[0] else { panic!() };
+    assert_eq!((r.width, r.height), (306, 396));
+    // Text makes some pixels dark.
+    assert!(r.frames[0].data.iter().any(|&v| v < 128));
+}
+
+#[test]
+fn render_rejects_bad_dpi_and_garbage() {
+    let c = ctx();
+    assert!(
+        run(
+            &c,
+            "pdf.render",
+            vec![pdf(three_pages())],
+            json!({"dpi": 0})
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            &c,
+            "pdf.render",
+            vec![pdf(b"%PDF-1.4\n%%EOF".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn convert_pdf_raster_first_page() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.convert.pdf-raster",
+        vec![pdf(three_pages())],
+        json!({"dpi": 18}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 1);
+    let Value::Raster(r) = &out[0] else { panic!() };
+    assert_eq!((r.width, r.height), (153, 198));
+}
+
+#[test]
+fn decode_doc_headings_and_paragraphs() {
+    let c = ctx();
+    let content = b"BT /F1 24 Tf 72 720 Td (Big Title) Tj ET\nBT /F1 11 Tf 72 680 Td (Body text one.) Tj 0 -14 Td (Body text two.) Tj ET\nBT /F1 11 Tf 72 600 Td (More body text here.) Tj ET\n".to_vec();
+    let mut b = Builder::new();
+    b.page_raw(content);
+    b.page(&["Second page"]);
+    let out = run(&c, "pdf.decode.doc", vec![pdf(b.finish())], json!({})).unwrap();
+    let Value::Doc(d) = &out[0] else { panic!() };
+    assert!(matches!(
+        &d.blocks[0],
+        oxi_core::ir::Block::Heading { level: 1, .. }
+    ));
+    assert!(
+        d.blocks
+            .iter()
+            .any(|b| matches!(b, oxi_core::ir::Block::PageBreak))
+    );
+    assert!(d.plain_text().contains("Body text one. Body text two."));
+    assert!((d.page.width - 612.0).abs() < 0.5);
+}
+
+#[test]
+fn decode_doc_tables_and_garbage() {
+    let c = ctx();
+    let out = run(&c, "pdf.decode.doc", vec![pdf(table_doc())], json!({})).unwrap();
+    let Value::Doc(d) = &out[0] else { panic!() };
+    assert!(
+        d.blocks
+            .iter()
+            .any(|b| matches!(b, oxi_core::ir::Block::Table(_)))
+    );
+    assert!(run(&c, "pdf.decode.doc", vec![pdf(b"nope".to_vec())], json!({})).is_err());
+}
+
+// ---------------------------------------------------------------- standards
+
+#[test]
+fn validate_good_and_truncated() {
+    let c = ctx();
+    let out = run(&c, "pdf.validate", vec![pdf(three_pages())], json!({})).unwrap();
+    assert_eq!(field(data(&out[0]), "valid"), &Data::Bool(true));
+    let t = three_pages();
+    let out = run(
+        &c,
+        "pdf.validate",
+        vec![pdf(t[..t.len() - 40].to_vec())],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(field(data(&out[0]), "valid"), &Data::Bool(false));
+}
+
+#[test]
+fn validate_reports_wrong_count() {
+    let mut b = Builder::new();
+    b.page(&["x"]);
+    let mut doc = b.finish_doc();
+    let pages_id = doc
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    doc.get_dictionary_mut(pages_id).unwrap().set("Count", 5);
+    let out = run(&ctx(), "pdf.validate", vec![pdf(save(&mut doc))], json!({})).unwrap();
+    assert_eq!(field(data(&out[0]), "valid"), &Data::Bool(false));
+}
+
+#[test]
+fn validate_rejects_non_pdf_gracefully() {
+    let out = run(
+        &ctx(),
+        "pdf.validate",
+        vec![pdf(b"hello".to_vec())],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(field(data(&out[0]), "valid"), &Data::Bool(false));
+}
+
+#[test]
+fn to_pdfa_adds_intent_xmp_and_id() {
+    let (c, rep) = ctx_collect();
+    let out = run_pdf(&c, "pdf.to-pdfa", active_doc(), json!({}));
+    let doc = parse(&out);
+    let cat = doc.catalog().unwrap();
+    assert!(cat.get(b"OutputIntents").is_ok());
+    assert!(cat.get(b"Metadata").is_ok());
+    assert!(doc.trailer.get(b"ID").is_ok());
+    assert!(has(&out, "pdfaid:part"));
+    assert!(!has(&out, "app.alert"));
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-PDFA-UNVERIFIED")
+    );
+    let v = run(&ctx(), "pdf.validate", vec![pdf(out)], json!({})).unwrap();
+    assert!(matches!(field(data(&v[0]), "pdfa_claim"), Data::String(s) if s == "PDF/A-2b"));
+}
+
+#[test]
+fn to_pdfa_strict_fails_when_fonts_cannot_be_embedded() {
+    // Bundled fonts may be absent in this build; strict mode must then fail
+    // cleanly rather than claim conformance.
+    let c = ctx();
+    match run(
+        &c,
+        "pdf.to-pdfa",
+        vec![pdf(three_pages())],
+        json!({"strict": true}),
+    ) {
+        Ok(out) => assert!(has(&bytes(out.into_iter().next().unwrap()), "FontFile2")),
+        Err(e) => assert_eq!(e.code, "E-PDF-PDFA"),
+    }
+}
+
+#[test]
+fn to_pdfa_rejects_garbage() {
+    assert!(run(&ctx(), "pdf.to-pdfa", vec![pdf(b"x".to_vec())], json!({})).is_err());
+}
+
+// ---------------------------------------------------------------- probe
+
+#[test]
+fn probe_reports_structure_and_flags() {
+    let c = ctx();
+    let blob = oxi_core::Blob::new(active_doc(), oxi_core::format::PDF);
+    let report = probe(&c, &blob);
+    let d = &report.details["pdf"];
+    assert_eq!(d["pages"], 1);
+    assert_eq!(d["javascript"], true);
+    assert_eq!(d["attachments"], 1);
+    for f in ["javascript", "embedded-files", "external-refs"] {
+        assert!(report.flags.iter().any(|x| x == f), "{f}");
+    }
+}
+
+#[test]
+fn probe_encrypted_file() {
+    let c = ctx();
+    let locked = run_pdf(
+        &c,
+        "pdf.protect",
+        three_pages(),
+        json!({"user_password": "p"}),
+    );
+    let report = probe(
+        &c,
+        &oxi_core::Blob::new(locked.clone(), oxi_core::format::PDF),
+    );
+    assert!(report.flags.iter().any(|x| x == "encrypted"));
+    assert_eq!(report.details["pdf"]["encrypted"], true);
+    assert_eq!(report.details["pdf"]["encryption"], "AES-256");
+    // With the password the structure is readable and still reported as encrypted.
+    let report = probe(
+        &with_password(Some("p")),
+        &oxi_core::Blob::new(locked, oxi_core::format::PDF),
+    );
+    assert!(report.flags.iter().any(|x| x == "encrypted"));
+    assert_eq!(report.details["pdf"]["pages"], 3);
+}
+
+#[test]
+fn probe_rejects_garbage() {
+    let c = ctx();
+    let p = oxi_pdf::PdfProber;
+    let mut report = oxi_core::ProbeReport::new(detection(), 3);
+    assert!(
+        oxi_core::Prober::probe(
+            &p,
+            &c,
+            &oxi_core::Blob::new(b"abc".to_vec(), oxi_core::format::PDF),
+            &mut report
+        )
+        .is_err()
+    );
+}
+
+fn detection() -> oxi_core::probe::Detection {
+    oxi_core::probe::Detection {
+        format: oxi_core::format::PDF,
+        confidence: 1.0,
+        ext_mismatch: false,
+    }
+}
+
+fn probe(c: &oxi_core::Ctx, blob: &oxi_core::Blob) -> oxi_core::ProbeReport {
+    let p = oxi_pdf::PdfProber;
+    let mut report = oxi_core::ProbeReport::new(detection(), blob.data.len() as u64);
+    oxi_core::Prober::probe(&p, c, blob, &mut report).unwrap();
+    report
+}
+
+// ---------------------------------------------------------------- ocr
+
+struct FakeOcr;
+
+impl oxi_core::Tool for FakeOcr {
+    fn id(&self) -> &'static str {
+        "ml.ocr"
+    }
+    fn summary(&self) -> &'static str {
+        "fake"
+    }
+    fn signature(&self) -> oxi_core::Signature {
+        oxi_core::Signature::new(
+            oxi_core::Kind::Ir(oxi_core::IrKind::Raster),
+            oxi_core::Kind::Ir(oxi_core::IrKind::Data),
+            oxi_core::Role::Inspect,
+        )
+    }
+    fn run(
+        &self,
+        _: &oxi_core::Ctx,
+        inputs: Vec<Value>,
+        _: &oxi_core::Options,
+    ) -> oxi_core::Result<Vec<Value>> {
+        assert!(matches!(inputs.first(), Some(Value::Raster(_))));
+        let d = Data::from(json!({"words": [
+            {"text": "Scanned", "x": 100, "y": 100, "w": 200, "h": 40},
+            {"text": "words", "x": 320, "y": 100, "w": 150, "h": 40}
+        ]}));
+        Ok(vec![Value::Data(Arc::new(d))])
+    }
+}
+
+fn ocr_ctx() -> oxi_core::Ctx {
+    let mut reg = registry();
+    reg.add(FakeOcr);
+    oxi_core::Ctx::new(Arc::new(reg))
+}
+
+fn blank_page() -> Vec<u8> {
+    let mut b = Builder::new();
+    b.page_raw(b"0.9 g 0 0 612 792 re f".to_vec());
+    b.finish()
+}
+
+#[test]
+fn ocr_adds_invisible_searchable_text() {
+    let c = ocr_ctx();
+    let out = run_pdf(&c, "pdf.ocr", blank_page(), json!({"dpi": 72}));
+    let t = text(&c, &out);
+    assert!(t.contains("Scanned") && t.contains("words"), "{t}");
+    assert!(has(&all_stream_text(&out), "3 Tr"));
+}
+
+#[test]
+fn ocr_without_engine_is_unsupported() {
+    let err = run(&ctx(), "pdf.ocr", vec![pdf(blank_page())], json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert_eq!(err.code, "E-PDF-OCR-UNAVAILABLE");
+    assert!(err.hint.as_deref().unwrap_or("").contains("ml"));
+}
+
+#[test]
+fn ocr_skips_pages_with_text_unless_forced() {
+    let (mut c, rep) = ctx_collect();
+    c.registry = ocr_ctx().registry;
+    run_pdf(
+        &c,
+        "pdf.ocr",
+        three_pages(),
+        json!({"dpi": 72, "pages": "1"}),
+    );
+    assert!(
+        warnings(&rep.take())
+            .iter()
+            .any(|w| w == "W-PDF-OCR-HAS-TEXT")
+    );
+    let out = run_pdf(
+        &c,
+        "pdf.ocr",
+        three_pages(),
+        json!({"dpi": 72, "pages": "1", "force": true}),
+    );
+    assert!(text(&c, &out).contains("Scanned"));
+    assert!(run(&c, "pdf.ocr", vec![pdf(b"bad".to_vec())], json!({})).is_err());
+}

@@ -1,0 +1,860 @@
+//! Tool, mux and hostile-input tests. Fixtures are encoded in process.
+
+use super::register;
+use crate::encode::{Av1Job, encode_av1};
+use crate::model::{Codec, Container, Load, Movie, Sample, Track, TrackKind};
+use crate::movie::{self, facts};
+use crate::{ebml, isobmff};
+use oxi_core::format::{GIF, M4A, MP4, OPUS};
+use oxi_core::ir::{ColorSpace, Data, Frame, PixelFormat, Raster};
+use oxi_core::{Blob, Ctx, IrKind, OxiError, Registry, Result, Signature, Tool, Value};
+use serde_json::json;
+use std::sync::{Arc, OnceLock};
+
+fn ctx() -> Ctx {
+    let mut reg = Registry::new();
+    register(&mut reg);
+    reg.add(GifDec);
+    reg.add(GifEnc);
+    let mut ctx = Ctx::new(Arc::new(reg));
+    ctx.deterministic = true;
+    ctx.now_epoch = 0;
+    ctx
+}
+
+fn run(id: &str, inputs: Vec<Value>, raw: serde_json::Value) -> Result<Vec<Value>> {
+    let c = ctx();
+    let tool = c.registry.get(id).unwrap();
+    let map = raw.as_object().cloned().unwrap_or_default();
+    let opts = tool.options().resolve(&map)?;
+    tool.run(&c, inputs, &opts)
+}
+
+fn solid(w: u32, h: u32, rgb: [u8; 3], delay: u32) -> Frame {
+    let mut data = Vec::new();
+    for _ in 0..w * h {
+        data.extend_from_slice(&rgb);
+    }
+    Frame {
+        data,
+        delay_ms: delay,
+    }
+}
+
+fn encode_clip(frames: usize, key: u32, container: Container) -> Vec<u8> {
+    let c = ctx();
+    let pics: Vec<Frame> = (0..frames)
+        .map(|i| {
+            let v = 40 + (i as u8) * 10;
+            solid(16, 16, [v, 20, 220 - v], 100)
+        })
+        .collect();
+    let durations = vec![100u32; frames];
+    let encoded = encode_av1(
+        &c,
+        Av1Job {
+            frames: &pics,
+            width: 16,
+            height: 16,
+            format: PixelFormat::Rgb8,
+            timescale: 1000,
+            durations: &durations,
+            key_interval: key,
+        },
+    )
+    .unwrap();
+    let movie = Movie {
+        container,
+        timescale: 1000,
+        duration: (frames as u64) * 100,
+        tracks: vec![encoded.track],
+        tags: vec![("title".into(), "clip".into())],
+        gps: false,
+        chapters: Vec::new(),
+        cover: None,
+    };
+    movie::mux(&c, &movie).unwrap()
+}
+
+fn mp4_clip() -> &'static [u8] {
+    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
+    CLIP.get_or_init(|| encode_clip(12, 4, Container::Mp4))
+}
+
+fn webm_clip() -> &'static [u8] {
+    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
+    CLIP.get_or_init(|| encode_clip(8, 4, Container::Webm))
+}
+
+fn blob(data: impl AsRef<[u8]>, format: oxi_core::FormatId) -> Value {
+    Value::Bytes(Blob::new(data.as_ref().to_vec(), format).named("clip.mp4"))
+}
+
+fn code(err: &OxiError) -> &str {
+    &err.code
+}
+
+fn probe_movie(data: &[u8], format: oxi_core::FormatId) -> Movie {
+    movie::open(&ctx(), data, Some(format), Load::Header).unwrap()
+}
+
+#[test]
+fn trim_snaps_to_keyframes_and_reports_duration() {
+    let input = blob(mp4_clip(), MP4);
+    let out = run(
+        "video.trim",
+        vec![input],
+        json!({"start": "0.45", "end": "0.75"}),
+    )
+    .unwrap();
+    let movie = probe_movie(&out[0].as_blob().unwrap().data, MP4);
+    let video = movie.video().unwrap();
+    assert_eq!(video.sample_count, 4, "keyframes at 0.4s and 0.8s");
+    assert!(
+        (movie.duration_secs() - 0.4).abs() < 0.05,
+        "{}",
+        movie.duration_secs()
+    );
+    assert!(video.codec == Codec::Av1);
+    assert_eq!((video.width, video.height), (16, 16));
+}
+
+#[test]
+fn trim_duration_option_and_missing_option() {
+    let input = blob(mp4_clip(), MP4);
+    let out = run(
+        "video.trim",
+        vec![input.clone()],
+        json!({"start": 0.4, "duration": 0.4}),
+    )
+    .unwrap();
+    let movie = probe_movie(&out[0].as_blob().unwrap().data, MP4);
+    assert_eq!(movie.video().unwrap().sample_count, 4);
+    let err = run("video.trim", vec![input], json!({})).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-TRIM-NONE");
+}
+
+#[test]
+fn trim_rejects_garbage() {
+    let err = run("video.trim", vec![blob(b"nope", MP4)], json!({"start": 0})).unwrap_err();
+    assert!(err.kind == oxi_core::ErrorKind::Corrupt || err.kind == oxi_core::ErrorKind::Usage);
+}
+
+#[test]
+fn concat_adds_durations_and_rejects_mismatch() {
+    let a = blob(mp4_clip(), MP4);
+    let b = blob(mp4_clip(), MP4);
+    let out = run("video.concat", vec![a, b], json!({})).unwrap();
+    let movie = probe_movie(&out[0].as_blob().unwrap().data, MP4);
+    assert_eq!(movie.video().unwrap().sample_count, 24);
+    assert!((movie.duration_secs() - 2.4).abs() < 0.05);
+    let mut other = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    other.tracks[0].width = 32;
+    let bad = movie::mux(&ctx(), &other).unwrap();
+    let err = run(
+        "video.concat",
+        vec![blob(mp4_clip(), MP4), blob(bad, MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-CONCAT-PARAMS");
+}
+
+#[test]
+fn concat_rejects_garbage() {
+    let err = run(
+        "video.concat",
+        vec![blob(mp4_clip(), MP4), blob(b"nope", MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn remux_mp4_mov_round_trip_keeps_samples() {
+    let original = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let mov = run(
+        "video.remux",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"format": "mov"}),
+    )
+    .unwrap();
+    assert_eq!(
+        mov[0].as_blob().unwrap().format,
+        Some(oxi_core::format::MOV)
+    );
+    let back = run(
+        "video.remux",
+        vec![Value::Bytes(mov[0].as_blob().unwrap().clone())],
+        json!({"format": "mp4"}),
+    )
+    .unwrap();
+    let again = movie::open(
+        &ctx(),
+        &back[0].as_blob().unwrap().data,
+        Some(MP4),
+        Load::Samples,
+    )
+    .unwrap();
+    assert_eq!(
+        original
+            .video()
+            .unwrap()
+            .samples
+            .iter()
+            .map(|s| s.data.clone())
+            .collect::<Vec<_>>(),
+        again
+            .video()
+            .unwrap()
+            .samples
+            .iter()
+            .map(|s| s.data.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn remux_webm_mkv_round_trip_and_illegal_pair() {
+    let original = movie::open(
+        &ctx(),
+        webm_clip(),
+        Some(oxi_core::format::WEBM),
+        Load::Samples,
+    )
+    .unwrap();
+    let mkv = run(
+        "video.remux",
+        vec![blob(webm_clip(), oxi_core::format::WEBM)],
+        json!({"format": "mkv"}),
+    )
+    .unwrap();
+    assert_eq!(
+        mkv[0].as_blob().unwrap().format,
+        Some(oxi_core::format::MKV)
+    );
+    let back = run(
+        "video.remux",
+        vec![Value::Bytes(mkv[0].as_blob().unwrap().clone())],
+        json!({"format": "webm"}),
+    )
+    .unwrap();
+    let again = movie::open(
+        &ctx(),
+        &back[0].as_blob().unwrap().data,
+        Some(oxi_core::format::WEBM),
+        Load::Samples,
+    )
+    .unwrap();
+    assert_eq!(
+        original.video().unwrap().samples.len(),
+        again.video().unwrap().samples.len()
+    );
+    assert_eq!(
+        original.video().unwrap().samples[0].data,
+        again.video().unwrap().samples[0].data
+    );
+    let err = run(
+        "video.remux",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"format": "webm"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-REMUX-PAIR");
+}
+
+#[test]
+fn remux_rejects_h264_in_webm() {
+    let mut movie = movie::open(
+        &ctx(),
+        webm_clip(),
+        Some(oxi_core::format::WEBM),
+        Load::Samples,
+    )
+    .unwrap();
+    movie.container = Container::Mkv;
+    movie.tracks[0].codec = Codec::H264;
+    let mkv = movie::mux(&ctx(), &movie).unwrap();
+    let err = run(
+        "video.remux",
+        vec![blob(mkv, oxi_core::format::MKV)],
+        json!({"format": "webm"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-CODEC-ILLEGAL");
+}
+
+#[test]
+fn strip_removes_gps_tags_chapters_and_cover() {
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    movie.gps = true;
+    movie
+        .tags
+        .push(("location".into(), "+12.0000-034.0000/".into()));
+    movie.chapters.push("intro".into());
+    movie.cover = Some(b"COVERART!!".to_vec());
+    let bytes = movie::mux(&ctx(), &movie).unwrap();
+    let probed = probe_movie(&bytes, MP4);
+    assert!(probed.gps);
+    assert!(
+        probed
+            .tags
+            .iter()
+            .any(|(k, _)| k == "location" || k == "title")
+    );
+    let stripped = run("video.strip", vec![blob(bytes, MP4)], json!({})).unwrap();
+    let body = &stripped[0].as_blob().unwrap().data;
+    assert!(!body.windows(10).any(|w| w == b"COVERART!!"));
+    let again = probe_movie(body, MP4);
+    assert!(!again.gps);
+    assert!(again.tags.is_empty());
+    assert!(again.chapters.is_empty());
+    assert!(again.cover.is_none());
+}
+
+#[test]
+fn strip_rejects_garbage() {
+    let err = run("video.strip", vec![blob(b"nope", MP4)], json!({})).unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn metadata_matches_probe_fields() {
+    let input = blob(mp4_clip(), MP4);
+    let out = run("video.metadata", vec![input], json!({})).unwrap();
+    let data = out[0].as_data().unwrap();
+    let Data::Object(fields) = data else {
+        panic!("metadata was not an object");
+    };
+    let get = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    assert_eq!(get("video_codec"), Some(&Data::String("av1".into())));
+    assert_eq!(get("width"), Some(&oxi_core::ir::Data::Int(16)));
+    assert_eq!(get("height"), Some(&oxi_core::ir::Data::Int(16)));
+    assert_eq!(get("frame_count"), Some(&oxi_core::ir::Data::Int(12)));
+    let movie = probe_movie(mp4_clip(), MP4);
+    let report_facts = facts(&movie);
+    assert_eq!(report_facts, data.clone());
+}
+
+#[test]
+fn metadata_rejects_garbage() {
+    let err = run("video.metadata", vec![blob(b"xxxx", MP4)], json!({})).unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn extract_frames_and_thumbnail_round_trip_av1() {
+    let input = blob(mp4_clip(), MP4);
+    let frames = run(
+        "video.extract-frames",
+        vec![input.clone()],
+        json!({"step": 4}),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 3);
+    let raster = frames[0].as_raster().unwrap();
+    assert_eq!((raster.width, raster.height), (16, 16));
+    assert_eq!(raster.format, PixelFormat::Rgb8);
+    assert_eq!(raster.frames[0].data.len(), 16 * 16 * 3);
+    assert!(raster.frames[0].data.iter().any(|b| *b != 0));
+    let thumb = run("video.thumbnail", vec![input], json!({"time": 0.5})).unwrap();
+    assert_eq!(thumb.len(), 1);
+    assert_eq!(thumb[0].as_raster().unwrap().width, 16);
+}
+
+#[test]
+fn extract_frames_by_timestamp_and_unsupported_codec() {
+    let frames = run(
+        "video.extract-frames",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"timestamps": [0.0, 0.5]}),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 2);
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    movie.tracks[0].codec = Codec::Hevc;
+    let bytes = movie::mux(&ctx(), &movie).unwrap();
+    let err = run(
+        "video.extract-frames",
+        vec![blob(bytes, MP4)],
+        json!({"step": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-CODEC-UNSUPPORTED");
+    assert!(err.message.contains("hevc"));
+    assert!(err.hint.as_ref().unwrap().contains("platform-codec"));
+}
+
+#[test]
+fn thumbnail_rejects_garbage() {
+    let err = run(
+        "video.thumbnail",
+        vec![blob(b"nope", MP4)],
+        json!({"time": 0}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn extract_audio_aac_m4a_and_opus_ogg() {
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    movie.tracks.push(Track {
+        id: 2,
+        kind: TrackKind::Audio,
+        codec: Codec::Aac,
+        config: vec![0, 0, 0, 0, 0x03, 0x80],
+        width: 0,
+        height: 0,
+        sample_rate: 44100,
+        channels: 2,
+        timescale: 44100,
+        samples: vec![Sample {
+            data: b"aac-frame".to_vec(),
+            duration: 1024,
+            pts: 0,
+            keyframe: true,
+        }],
+        sample_count: 1,
+        default_duration: 1024,
+        duration_ticks: 1024,
+    });
+    let bytes = movie::mux(&ctx(), &movie).unwrap();
+    let out = run("video.extract-audio", vec![blob(bytes, MP4)], json!({})).unwrap();
+    let audio = out[0].as_blob().unwrap();
+    assert_eq!(audio.format, Some(M4A));
+    assert!(audio.data.windows(4).any(|w| w == b"M4A " || w == b"ftyp"));
+    assert!(audio.data.windows(9).any(|w| w == b"aac-frame"));
+
+    movie.tracks.pop();
+    movie.container = Container::Webm;
+    movie.tracks.push(Track {
+        id: 2,
+        kind: TrackKind::Audio,
+        codec: Codec::Opus,
+        config: opus_head(),
+        width: 0,
+        height: 0,
+        sample_rate: 48000,
+        channels: 1,
+        timescale: 48000,
+        samples: vec![Sample {
+            data: vec![0x00],
+            duration: 960,
+            pts: 0,
+            keyframe: true,
+        }],
+        sample_count: 1,
+        default_duration: 960,
+        duration_ticks: 960,
+    });
+    let webm = movie::mux(&ctx(), &movie).unwrap();
+    let out = run(
+        "video.extract-audio",
+        vec![blob(webm, oxi_core::format::WEBM)],
+        json!({}),
+    )
+    .unwrap();
+    let opus = out[0].as_blob().unwrap();
+    assert_eq!(opus.format, Some(OPUS));
+    assert!(opus.data.starts_with(b"OggS"));
+    assert!(opus.data.windows(8).any(|w| w == b"OpusHead"));
+}
+
+fn opus_head() -> Vec<u8> {
+    let mut head = b"OpusHead".to_vec();
+    head.push(1);
+    head.push(1);
+    head.extend_from_slice(&0u16.to_le_bytes());
+    head.extend_from_slice(&48000u32.to_le_bytes());
+    head.extend_from_slice(&0i16.to_le_bytes());
+    head.push(0);
+    head
+}
+
+#[test]
+fn extract_audio_errors() {
+    let err = run(
+        "video.extract-audio",
+        vec![blob(mp4_clip(), MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-NO-AUDIO");
+    let err = run("video.extract-audio", vec![blob(b"nope", MP4)], json!({})).unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn from_frames_and_gif_conversion() {
+    let frame = Raster {
+        width: 16,
+        height: 16,
+        format: PixelFormat::Rgb8,
+        color: ColorSpace::Srgb,
+        icc: None,
+        exif: None,
+        xmp: None,
+        dpi: None,
+        frames: vec![
+            solid(16, 16, [10, 20, 30], 0),
+            solid(16, 16, [200, 10, 10], 0),
+        ],
+        loop_count: 0,
+    };
+    let out = run(
+        "video.from-frames",
+        vec![Value::from(frame)],
+        json!({"fps": 10, "format": "webm"}),
+    )
+    .unwrap();
+    assert_eq!(
+        out[0].as_blob().unwrap().format,
+        Some(oxi_core::format::WEBM)
+    );
+    let movie = probe_movie(&out[0].as_blob().unwrap().data, oxi_core::format::WEBM);
+    assert_eq!(movie.video().unwrap().sample_count, 2);
+    assert_eq!(movie.video().unwrap().codec, Codec::Av1);
+
+    let gif = test_gif(16, 16, 2);
+    let mp4 = run(
+        "video.from-gif",
+        vec![blob(gif.clone(), GIF)],
+        json!({"format": "mp4"}),
+    )
+    .unwrap();
+    assert_eq!(mp4[0].as_blob().unwrap().format, Some(MP4));
+    let webm = run("video.convert.gif-webm", vec![blob(gif, GIF)], json!({})).unwrap();
+    assert_eq!(
+        webm[0].as_blob().unwrap().format,
+        Some(oxi_core::format::WEBM)
+    );
+    let err = run("video.from-gif", vec![blob(b"notgif", GIF)], json!({})).unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
+fn to_gif_uses_the_image_encoder() {
+    let out = run("video.to-gif", vec![blob(mp4_clip(), MP4)], json!({})).unwrap();
+    let blob = out[0].as_blob().unwrap();
+    assert_eq!(blob.format, Some(GIF));
+    assert!(blob.data.starts_with(b"OXIGIF"));
+    assert_eq!(u16::from_be_bytes([blob.data[10], blob.data[11]]), 12);
+}
+
+#[test]
+fn muxer_is_deterministic() {
+    let c = ctx();
+    let movie = movie::open(&c, mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let a = movie::mux(&c, &movie).unwrap();
+    let b = movie::mux(&c, &movie).unwrap();
+    assert_eq!(a, b);
+    let webm = movie::open(&c, webm_clip(), Some(oxi_core::format::WEBM), Load::Samples).unwrap();
+    assert_eq!(
+        movie::mux(&c, &webm).unwrap(),
+        movie::mux(&c, &webm).unwrap()
+    );
+}
+
+#[test]
+fn trim_summary_mentions_keyframes() {
+    let c = ctx();
+    let tool = c.registry.get("video.trim").unwrap();
+    assert!(tool.summary().contains("keyframe"));
+}
+
+#[test]
+fn hostile_mp4_inputs_are_errors() {
+    let c = ctx();
+    let truncated = b"\x00\x00\x00\x20ftyp";
+    assert!(isobmff::parse(&c, truncated, Container::Mp4, Load::Samples).is_err());
+    let mut huge = vec![0x00, 0x00, 0x10, 0x00];
+    huge.extend_from_slice(b"ftyp");
+    huge.extend_from_slice(&[0; 4]);
+    let err = isobmff::parse(&c, &huge, Container::Mp4, Load::Samples).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-BOX-SIZE");
+    let nested = nest_boxes(10_000);
+    let err = isobmff::parse(&c, &nested, Container::Mp4, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-LIMIT-DEPTH");
+    let mut outside = mp4_clip().to_vec();
+    patch_stco(&mut outside);
+    let err = isobmff::parse(&c, &outside, Container::Mp4, Load::Samples).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-SAMPLE-RANGE");
+    let mut zero = mp4_clip().to_vec();
+    patch_dim(&mut zero, 0, 0);
+    let err = isobmff::parse(&c, &zero, Container::Mp4, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-DIMENSIONS");
+    let mut big = mp4_clip().to_vec();
+    patch_dim(&mut big, u16::MAX, u16::MAX);
+    let err = isobmff::parse(&c, &big, Container::Mp4, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-LIMIT-PIXELS");
+}
+
+#[test]
+fn hostile_ebml_inputs_are_errors() {
+    let c = ctx();
+    assert!(ebml::parse(&c, &[0x1A, 0x45], Container::Webm, Load::Samples).is_err());
+    let huge = [0x1A, 0x45, 0xDF, 0xA3, 0x7F, 0xFE];
+    let err = ebml::parse(&c, &huge, Container::Webm, Load::Samples).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-ELEMENT-SIZE");
+    let nested = nest_segments(10_000);
+    let err = ebml::parse(&c, &nested, Container::Mkv, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-LIMIT-DEPTH");
+    let cue = cue_outside();
+    let err = ebml::parse(&c, &cue, Container::Mkv, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-SAMPLE-RANGE");
+    let zero = dim_webm(0, 0);
+    let err = ebml::parse(&c, &zero, Container::Webm, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-DIMENSIONS");
+    let big = dim_webm(65535, 65535);
+    let err = ebml::parse(&c, &big, Container::Webm, Load::Header).unwrap_err();
+    assert_eq!(code(&err), "E-LIMIT-PIXELS");
+}
+
+fn nest_boxes(depth: usize) -> Vec<u8> {
+    let mut body = bbox(b"moov", &[]);
+    for _ in 1..depth {
+        body = bbox(b"moov", &body);
+    }
+    body
+}
+
+fn bbox(typ: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+    v.extend_from_slice(typ);
+    v.extend_from_slice(payload);
+    v
+}
+
+fn patch_stco(data: &mut [u8]) {
+    let pos = find(data, b"stco").unwrap();
+    let at = pos + 12;
+    data[at..at + 4].copy_from_slice(&0x0FFF_FFF0u32.to_be_bytes());
+}
+
+fn patch_dim(data: &mut [u8], w: u16, h: u16) {
+    let av01 = data
+        .windows(4)
+        .rposition(|window| window == b"av01")
+        .unwrap();
+    data[av01 + 28..av01 + 30].copy_from_slice(&w.to_be_bytes());
+    data[av01 + 30..av01 + 32].copy_from_slice(&h.to_be_bytes());
+    let tkhd = find(data, b"tkhd").unwrap();
+    let at = tkhd + 80;
+    data[at..at + 4].copy_from_slice(&(u32::from(w) << 16).to_be_bytes());
+    data[at + 4..at + 8].copy_from_slice(&(u32::from(h) << 16).to_be_bytes());
+}
+
+fn find(data: &[u8], needle: &[u8]) -> Option<usize> {
+    data.windows(needle.len()).position(|w| w == needle)
+}
+
+fn nest_segments(depth: usize) -> Vec<u8> {
+    let mut body = vec![0x18, 0x53, 0x80, 0x67, 0x80];
+    for _ in 1..depth {
+        body = wrap_id(0x18538067, &body);
+    }
+    body
+}
+
+fn wrap_id(id: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut tmp = id;
+    let mut raw = [0u8; 8];
+    let mut n = 0usize;
+    while tmp > 0 {
+        raw[n] = (tmp & 0xFF) as u8;
+        tmp >>= 8;
+        n += 1;
+    }
+    for i in (0..n).rev() {
+        out.push(raw[i]);
+    }
+    write_vint(&mut out, payload.len() as u64);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn write_vint(out: &mut Vec<u8>, value: u64) {
+    let width = if value < 0x7F {
+        1
+    } else if value < 0x3FFF {
+        2
+    } else {
+        3
+    };
+    let marker = 1u64 << (width * 7);
+    let raw = value | marker;
+    for i in (0..width).rev() {
+        out.push((raw >> (i * 8)) as u8);
+    }
+}
+
+fn cue_outside() -> Vec<u8> {
+    // Segment containing a cue cluster position of 0x00FFFFFF.
+    let cue_pos = {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x00FF_FFFFu32.to_be_bytes());
+        wrap_id(0xF1, &body)
+    };
+    let cue_track = wrap_id(0xB7, &cue_pos);
+    let point = wrap_id(0xBB, &cue_track);
+    let cues = wrap_id(0x1C53BB6B, &point);
+    // A minimal video track so the file is otherwise a segment. The cue is checked
+    // before we require a successful decode, but a track is required to pass NO-TRACK.
+    let track = minimal_track(16, 16);
+    let tracks = wrap_id(0x1654AE6B, &track);
+    let info = {
+        let scale = wrap_id(0x2AD7B1, &[0x0F, 0x42, 0x40]);
+        wrap_id(0x1549A966, &scale)
+    };
+    let mut segment = Vec::new();
+    segment.extend(info);
+    segment.extend(tracks);
+    segment.extend(cues);
+    let mut file = Vec::new();
+    file.extend(ebml_header());
+    file.extend(wrap_id(0x18538067, &segment));
+    file
+}
+
+fn dim_webm(w: u32, h: u32) -> Vec<u8> {
+    let track = minimal_track(w, h);
+    let tracks = wrap_id(0x1654AE6B, &track);
+    let info = wrap_id(0x1549A966, &wrap_id(0x2AD7B1, &[0x0F, 0x42, 0x40]));
+    let mut segment = Vec::new();
+    segment.extend(info);
+    segment.extend(tracks);
+    let mut file = Vec::new();
+    file.extend(ebml_header());
+    file.extend(wrap_id(0x18538067, &segment));
+    file
+}
+
+fn minimal_track(w: u32, h: u32) -> Vec<u8> {
+    let mut entry = Vec::new();
+    entry.extend(wrap_id(0xD7, &[1]));
+    entry.extend(wrap_id(0x83, &[1]));
+    entry.extend(wrap_id(0x86, b"V_VP8"));
+    let mut video = Vec::new();
+    video.extend(wrap_id(0xB0, &w.to_be_bytes()));
+    video.extend(wrap_id(0xBA, &h.to_be_bytes()));
+    entry.extend(wrap_id(0xE0, &video));
+    wrap_id(0xAE, &entry)
+}
+
+fn ebml_header() -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend(wrap_id(0x4282, b"webm"));
+    wrap_id(0x1A45DFA3, &body)
+}
+
+fn test_gif(w: u16, h: u16, n: u16) -> Vec<u8> {
+    let mut v = b"OXIGIF".to_vec();
+    v.extend_from_slice(&w.to_be_bytes());
+    v.extend_from_slice(&h.to_be_bytes());
+    v.extend_from_slice(&n.to_be_bytes());
+    for i in 0..n {
+        v.extend_from_slice(&100u16.to_be_bytes());
+        let px = [i as u8, 30, 200];
+        for _ in 0..usize::from(w) * usize::from(h) {
+            v.extend_from_slice(&px);
+        }
+    }
+    v
+}
+
+struct GifDec;
+impl Tool for GifDec {
+    fn id(&self) -> &'static str {
+        "image.decode.gif"
+    }
+    fn summary(&self) -> &'static str {
+        "test gif decoder"
+    }
+    fn signature(&self) -> Signature {
+        Signature::decode(GIF, IrKind::Raster)
+    }
+    fn run(&self, _: &Ctx, inputs: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+        let data = inputs.into_iter().next().unwrap().into_blob()?.data;
+        if !data.starts_with(b"OXIGIF") || data.len() < 12 {
+            return Err(OxiError::corrupt("E-VIDEO-GIF", "not a test gif"));
+        }
+        let w = u16::from_be_bytes([data[6], data[7]]) as u32;
+        let h = u16::from_be_bytes([data[8], data[9]]) as u32;
+        let n = u16::from_be_bytes([data[10], data[11]]) as usize;
+        let mut at = 12usize;
+        let mut frames = Vec::new();
+        for _ in 0..n {
+            let delay = u16::from_be_bytes([data[at], data[at + 1]]);
+            at += 2;
+            let len = (w * h * 3) as usize;
+            let pixels = data
+                .get(at..at + len)
+                .ok_or_else(|| OxiError::corrupt("E-VIDEO-GIF", "truncated test gif"))?;
+            frames.push(Frame {
+                data: pixels.to_vec(),
+                delay_ms: u32::from(delay),
+            });
+            at += len;
+        }
+        Ok(vec![
+            Raster {
+                width: w,
+                height: h,
+                format: PixelFormat::Rgb8,
+                color: ColorSpace::Srgb,
+                icc: None,
+                exif: None,
+                xmp: None,
+                dpi: None,
+                frames,
+                loop_count: 0,
+            }
+            .into(),
+        ])
+    }
+}
+
+struct GifEnc;
+impl Tool for GifEnc {
+    fn id(&self) -> &'static str {
+        "image.encode.gif"
+    }
+    fn summary(&self) -> &'static str {
+        "test gif encoder"
+    }
+    fn signature(&self) -> Signature {
+        Signature::encode(IrKind::Raster, GIF)
+    }
+    fn run(&self, _: &Ctx, inputs: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+        let raster = inputs.into_iter().next().unwrap().into_raster()?;
+        let mut v = b"OXIGIF".to_vec();
+        v.extend_from_slice(&(raster.width as u16).to_be_bytes());
+        v.extend_from_slice(&(raster.height as u16).to_be_bytes());
+        v.extend_from_slice(&(raster.frames.len() as u16).to_be_bytes());
+        for frame in &raster.frames {
+            v.extend_from_slice(&(frame.delay_ms as u16).to_be_bytes());
+            v.extend_from_slice(&frame.data);
+        }
+        Ok(vec![Blob::new(v, GIF).into()])
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    #[test]
+    fn random_bytes_do_not_panic_mp4(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128)) {
+        let c = ctx();
+        assert!(isobmff::parse(&c, &bytes, Container::Mp4, Load::Samples).is_err());
+    }
+
+    #[test]
+    fn random_bytes_do_not_panic_ebml(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128)) {
+        let c = ctx();
+        assert!(ebml::parse(&c, &bytes, Container::Webm, Load::Samples).is_err());
+    }
+}
