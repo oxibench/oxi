@@ -129,7 +129,11 @@ impl Cost {
     };
     /// Scalar weight used by the planner.
     pub fn weight(&self) -> u64 {
-        u64::from(self.time) + if self.lossy { 1000 } else { 0 } + self.memory / (64 << 20)
+        // The lossy penalty dwarfs any realistic sum of time and memory terms,
+        // so a lossless route always beats a lossy one.
+        u64::from(self.time.min(1000))
+            + (self.memory / (64 << 20)).min(1000)
+            + if self.lossy { 1_000_000 } else { 0 }
     }
 }
 

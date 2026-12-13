@@ -1,0 +1,45 @@
+# cargo-deny policy. Run: cargo deny check
+# One copyleft dependency in the default build would break the MIT OR Apache-2.0 promise.
+
+[graph]
+all-features = false
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "BSL-1.0",
+    # File-level copyleft: allowed when used unmodified.
+    "MPL-2.0",
+    # Fonts only.
+    "OFL-1.1",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Engine crates contain no network, async-runtime or UI code. Shells may: see xtask check-deps.
+deny = [
+    { crate = "openssl-sys", reason = "pure Rust by default" },
+    { crate = "libz-sys", reason = "pure Rust by default" },
+    { crate = "zstd-sys", reason = "pure Rust by default" },
+    { crate = "bzip2-sys", reason = "pure Rust by default" },
+    { crate = "lzma-sys", reason = "pure Rust by default" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

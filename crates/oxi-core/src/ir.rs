@@ -119,11 +119,15 @@ impl Raster {
     }
     /// Expected byte length of one frame.
     pub fn frame_len(&self) -> usize {
-        self.width as usize * self.height as usize * self.format.bytes_per_pixel()
+        (self.width as usize)
+            .saturating_mul(self.height as usize)
+            .saturating_mul(self.format.bytes_per_pixel())
     }
     /// Total pixels across all frames.
     pub fn pixel_count(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height) * self.frames.len() as u64
+        u64::from(self.width)
+            .saturating_mul(u64::from(self.height))
+            .saturating_mul(self.frames.len() as u64)
     }
     /// Whether the image has more than one frame.
     pub fn is_animated(&self) -> bool {
@@ -778,6 +782,39 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether a symlink entry's target stays inside the extraction root. Always
+    /// true for files and directories. Extractors must also refuse to write through
+    /// any path whose parent was created as a link.
+    pub fn is_safe_link_target(&self) -> bool {
+        let EntryKind::Symlink(target) = &self.kind else {
+            return true;
+        };
+        let target = target.replace('\\', "/");
+        if target.starts_with('/')
+            || target.as_bytes().get(1) == Some(&b':')
+            || target.contains('\0')
+        {
+            return false;
+        }
+        let mut depth: i64 = self
+            .path
+            .replace('\\', "/")
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .count() as i64
+            - 1;
+        for part in target.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => depth -= 1,
+                _ => depth += 1,
+            }
+            if depth < 0 {
+                return false;
+            }
+        }
+        true
+    }
     /// Whether the path is relative and free of `..` components (no zip-slip).
     pub fn is_safe_path(&self) -> bool {
         let p = self.path.replace('\\', "/");
@@ -868,5 +905,13 @@ mod tests {
         assert!(!e("/etc/passwd").is_safe_path());
         assert!(!e("C:\\x").is_safe_path());
         assert!(!e("a/../../b").is_safe_path());
+        let link = |p: &str, t: &str| Entry {
+            kind: EntryKind::Symlink(t.into()),
+            ..e(p)
+        };
+        assert!(link("a/b", "c").is_safe_link_target());
+        assert!(link("a/b", "../c").is_safe_link_target());
+        assert!(!link("a/b", "../../c").is_safe_link_target());
+        assert!(!link("a", "/etc").is_safe_link_target());
     }
 }

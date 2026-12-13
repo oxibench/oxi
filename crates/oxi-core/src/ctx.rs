@@ -182,6 +182,12 @@ pub struct Ctx {
     pub font_dirs: Vec<PathBuf>,
     /// Remove EXIF, author and document metadata from outputs.
     pub strip_metadata: bool,
+    /// Nesting depth of `convert` calls (an archive inside an archive, a document
+    /// embedded in a document). Checked against `limits.max_depth`.
+    pub depth: u32,
+    /// Bytes decompressed so far in this run, shared by every clone of the context.
+    /// See [`Ctx::account_decompressed`].
+    pub decompressed: Arc<std::sync::atomic::AtomicU64>,
     /// Returns true when the per-file deadline has passed. Set by the shell.
     pub deadline: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
@@ -211,7 +217,22 @@ impl Ctx {
             font_dirs: Vec::new(),
             strip_metadata: false,
             deadline: None,
+            depth: 0,
+            decompressed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    /// Count `produced` newly decompressed bytes against the run-wide budget and fail
+    /// with `E-LIMIT-DECOMPRESSED` or `E-LIMIT-RATIO` when it is exceeded. `compressed`
+    /// is the size of the whole input file. Unlike `Limits::check_decompressed`, the
+    /// total spans every entry and every nested conversion of the run, so many small
+    /// entries cannot add up past the limit.
+    pub fn account_decompressed(&self, produced: u64, compressed: u64) -> Result<()> {
+        let total = self
+            .decompressed
+            .fetch_add(produced, Ordering::Relaxed)
+            .saturating_add(produced);
+        self.limits.check_decompressed(total, compressed)
     }
 
     /// Fail with `E-CANCELLED` or `E-LIMIT-TIME` if the run should stop.
@@ -301,6 +322,11 @@ impl Ctx {
         if from == to {
             return Ok(value);
         }
+        self.limits.check_depth(self.depth.saturating_add(1))?;
+        let inner = Ctx {
+            depth: self.depth + 1,
+            ..self.clone()
+        };
         let route = crate::planner::plan(&self.registry, from, to)?;
         for id in &route.steps {
             self.check_cancelled()?;
@@ -308,7 +334,7 @@ impl Ctx {
                 OxiError::internal(format!("planned tool `{id}` is not registered"))
             })?;
             let resolved = tool.options().resolve_lenient(opts)?;
-            let mut out = tool.run(self, vec![value], &resolved)?;
+            let mut out = tool.run(&inner, vec![value], &resolved)?;
             value = out.pop().filter(|_| out.is_empty()).ok_or_else(|| {
                 OxiError::internal(format!("codec `{id}` must return exactly one value"))
             })?;

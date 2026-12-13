@@ -334,7 +334,8 @@ pub fn resolve_tool<'r>(
                     500
                 }
             }
-            (Some(_), Kind::Any) => 500,
+            // A tool that takes a file cannot take an in-memory value.
+            (Some(_), Kind::Any) => continue,
             (Some(from), to) => match route_cost(registry, from, to) {
                 Some(c) => c,
                 None => continue,
@@ -414,8 +415,17 @@ pub fn execute(
         };
         current.push(Item { value, stem });
     }
+    // Keep only what a later step actually refers to, so a large input is not
+    // held alive for the whole pipeline.
+    let referenced: std::collections::HashSet<&str> = pipeline
+        .steps
+        .iter()
+        .flat_map(|s| s.inputs.iter().map(String::as_str))
+        .collect();
     let mut named: HashMap<String, Vec<Item>> = HashMap::new();
-    named.insert("input".to_string(), current.clone());
+    if referenced.contains("input") {
+        named.insert("input".to_string(), current.clone());
+    }
 
     for step in &pipeline.steps {
         ctx.check_cancelled()?;
@@ -423,7 +433,14 @@ pub fn execute(
             std::mem::take(&mut current)
         } else {
             let mut all = Vec::new();
-            for id in &step.inputs {
+            for (i, id) in step.inputs.iter().enumerate() {
+                // A repeated id would let a short recipe double its work at every step.
+                if step.inputs[..i].contains(id) {
+                    return Err(OxiError::usage(
+                        "E-RECIPE-INPUT",
+                        format!("step `{}` lists input `{id}` more than once", step.tool),
+                    ));
+                }
                 let items = named.get(id).ok_or_else(|| {
                     OxiError::usage(
                         "E-RECIPE-INPUT",
@@ -440,6 +457,7 @@ pub fn execute(
                 format!("step `{}` has no input", step.tool),
             ));
         }
+        ctx.limits.check_entries(ins.len() as u64)?;
         let first_kind = ctx.kind_of(&ins[0].value)?;
         let tool = resolve_tool(&ctx.registry, &step.tool, Some(first_kind))?;
         let sig = tool.signature();
@@ -447,6 +465,19 @@ pub fn execute(
 
         let mut raw = step.opts.clone();
         if let Some(value) = raw.remove(POSITIONAL_KEY) {
+            if let Some(spec) = schema.positional()
+                && raw
+                    .keys()
+                    .any(|k| schema.find(k).is_some_and(|s| s.name == spec.name))
+            {
+                return Err(OxiError::usage(
+                    "E-OPT-DUPLICATE",
+                    format!(
+                        "option `{}` is given both as a bare value and by name",
+                        spec.name
+                    ),
+                ));
+            }
             let spec = schema.positional().ok_or_else(|| {
                 OxiError::usage(
                     "E-OPT-POSITIONAL",
@@ -514,7 +545,10 @@ pub fn execute(
                 tool.id()
             )));
         }
-        if let Some(id) = &step.id {
+        ctx.limits.check_entries(outs.len() as u64)?;
+        if let Some(id) = &step.id
+            && referenced.contains(id.as_str())
+        {
             named.insert(id.clone(), outs.clone());
         }
         current = outs;
@@ -540,27 +574,27 @@ pub fn execute(
             None => item.value,
         };
         if let Value::Bytes(blob) = &mut value {
-            let ext = blob.format.map(crate::FormatId::extension);
-            let has_ext = match (&blob.name, ext) {
-                (Some(n), Some(e)) => {
-                    blob.format.and_then(|f| f.info()).is_some_and(|i| {
-                        i.extensions
-                            .iter()
-                            .any(|x| n.to_ascii_lowercase().ends_with(&format!(".{x}")))
-                    }) || e.is_empty()
+            match blob.format {
+                // Unknown format: keep whatever name the tool gave (extracted or decrypted files).
+                None => {
+                    if blob.name.is_none() {
+                        blob.name = Some(item.stem.unwrap_or_else(|| "output".to_string()));
+                    }
                 }
-                _ => false,
-            };
-            if !has_ext {
-                let stem = blob
-                    .stem()
-                    .map(str::to_string)
-                    .or(item.stem)
-                    .unwrap_or_else(|| "output".to_string());
-                blob.name = Some(match ext {
-                    Some(e) => format!("{stem}.{e}"),
-                    None => stem,
-                });
+                Some(format) => {
+                    let named_right = blob
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| crate::FormatId::from_file_name(n) == Some(format));
+                    if !named_right {
+                        let stem = blob
+                            .stem()
+                            .map(str::to_string)
+                            .or(item.stem)
+                            .unwrap_or_else(|| "output".to_string());
+                        blob.name = Some(format!("{stem}.{}", format.extension()));
+                    }
+                }
             }
         }
         results.push(value);

@@ -136,9 +136,11 @@ impl OptionSpec {
             },
             OptType::Int => {
                 let n = match value {
-                    Json::Number(n) => n
-                        .as_i64()
-                        .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+                    Json::Number(n) => n.as_i64().or_else(|| {
+                        n.as_f64()
+                            .filter(|f| f.fract() == 0.0 && f.abs() < 9.0e18)
+                            .map(|f| f as i64)
+                    }),
                     Json::String(s) => s.trim().parse::<i64>().ok(),
                     _ => None,
                 }
@@ -222,7 +224,7 @@ impl OptionSchema {
         let key = key.replace('-', "_");
         self.options
             .iter()
-            .find(|o| o.name == key || o.alias == Some(key.as_str()))
+            .find(|o| o.name == key || o.alias.is_some_and(|a| a.replace('-', "_") == key))
     }
 
     /// The option a bare filter-string value fills.
@@ -248,8 +250,15 @@ impl OptionSchema {
         for (key, value) in raw {
             match self.find(key) {
                 Some(spec) => {
-                    if !value.is_null() {
-                        values.insert(spec.name.to_string(), spec.coerce(&spec.ty, value)?);
+                    if !value.is_null()
+                        && values
+                            .insert(spec.name.to_string(), spec.coerce(&spec.ty, value)?)
+                            .is_some()
+                    {
+                        return Err(OxiError::usage(
+                            "E-OPT-DUPLICATE",
+                            format!("option `{}` is given more than once", spec.name),
+                        ));
                     }
                 }
                 None if strict => {
@@ -311,7 +320,7 @@ impl OptionSchema {
                 if let Some(max) = o.max {
                     obj.insert("maximum".into(), Json::from(max));
                 }
-                if !o.choices.is_empty() {
+                if !o.choices.is_empty() && matches!(o.ty, OptType::String) {
                     obj.insert("enum".into(), Json::from(o.choices.to_vec()));
                 }
                 if let Some(d) = o.default
@@ -390,7 +399,15 @@ impl OptField for f64 {
 impl OptField for f32 {
     const TYPE: OptType = OptType::Float;
     fn from_opt(value: Option<&Json>, name: &str) -> Result<Self> {
-        f64::from_opt(value, name).map(|f| f as f32)
+        let f = f64::from_opt(value, name)? as f32;
+        if f.is_finite() {
+            Ok(f)
+        } else {
+            Err(OxiError::usage(
+                "E-OPT-RANGE",
+                format!("option `{name}` is out of range"),
+            ))
+        }
     }
 }
 impl OptField for bool {
@@ -501,6 +518,11 @@ mod tests {
         assert_eq!(code(serde_json::json!({"quality": "abc"})), "E-OPT-TYPE");
         assert_eq!(code(serde_json::json!({"filter": "cubic"})), "E-OPT-CHOICE");
         assert_eq!(code(serde_json::json!({"nope": 1})), "E-OPT-UNKNOWN");
+        assert_eq!(
+            code(serde_json::json!({"quality": 70, "q": 90})),
+            "E-OPT-DUPLICATE"
+        );
+        assert_eq!(code(serde_json::json!({"scale": 1e39})), "E-OPT-RANGE");
         assert!(
             schema
                 .resolve_lenient(&raw(serde_json::json!({"nope": 1})))

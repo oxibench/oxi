@@ -78,7 +78,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             continue;
         };
         let ty = &field.ty;
-        let opt_name = ident.to_string();
+        let opt_name = syn::ext::IdentExt::unraw(ident).to_string();
 
         let mut doc = String::new();
         let mut default: Option<String> = None;
