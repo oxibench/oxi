@@ -1,0 +1,85 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+# Shells that need extra toolchains (maturin, napi, wasm, dioxus) are built explicitly.
+default-members = [
+    "crates/oxi-core", "crates/oxi-io", "crates/oxi-schema", "crates/oxi-detect",
+    "crates/oxi-render", "crates/oxi-pdf", "crates/oxi-image", "crates/oxi-office", "crates/oxi-slides",
+    "crates/oxi-sheet", "crates/oxi-archive", "crates/oxi-data", "crates/oxi-font",
+    "crates/oxi-crypto", "crates/oxi-text", "crates/oxi-typst-bridge",
+    "crates/oxi", "crates/oxi-cli", "crates/oxi-mcp", "crates/oxi-capi", "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/oxibench/oxi"
+
+[workspace.dependencies]
+oxi-core = { path = "crates/oxi-core", version = "0.1.0" }
+oxi-io = { path = "crates/oxi-io", version = "0.1.0" }
+oxi-schema = { path = "crates/oxi-schema", version = "0.1.0" }
+oxi-detect = { path = "crates/oxi-detect", version = "0.1.0" }
+oxi-render = { path = "crates/oxi-render", version = "0.1.0" }
+oxi-pdf = { path = "crates/oxi-pdf", version = "0.1.0" }
+oxi-image = { path = "crates/oxi-image", version = "0.1.0" }
+oxi-office = { path = "crates/oxi-office", version = "0.1.0" }
+oxi-slides = { path = "crates/oxi-slides", version = "0.1.0" }
+oxi-sheet = { path = "crates/oxi-sheet", version = "0.1.0" }
+oxi-audio = { path = "crates/oxi-audio", version = "0.1.0" }
+oxi-video = { path = "crates/oxi-video", version = "0.1.0" }
+oxi-archive = { path = "crates/oxi-archive", version = "0.1.0" }
+oxi-data = { path = "crates/oxi-data", version = "0.1.0" }
+oxi-font = { path = "crates/oxi-font", version = "0.1.0" }
+oxi-crypto = { path = "crates/oxi-crypto", version = "0.1.0" }
+oxi-text = { path = "crates/oxi-text", version = "0.1.0" }
+oxi-ml = { path = "crates/oxi-ml", version = "0.1.0" }
+oxi-typst-bridge = { path = "crates/oxi-typst-bridge", version = "0.1.0" }
+oxi = { path = "crates/oxi", version = "0.1.0", default-features = false }
+
+bytes = "1.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+thiserror = "2"
+memmap2 = "0.9"
+rayon = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"
+
+# Disk is tight on dev machines: no debug info, no incremental artifacts.
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.test]
+debug = false
+incremental = false
+
+# Library release: keeps unwinding so the C ABI can catch panics.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true
+
+# CLI release: `cargo build --profile cli -p oxi-cli`.
+[profile.cli]
+inherits = "release"
+panic = "abort"
+
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+panic = "abort"

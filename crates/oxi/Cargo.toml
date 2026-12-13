@@ -1,0 +1,48 @@
+[package]
+name = "oxi"
+description = "Oxibench: one memory-safe engine that reads, transforms and writes every common file format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["pdf", "image", "office", "slides", "sheet", "archive", "data", "font", "crypto", "text"]
+full = ["default", "audio", "video", "ml"]
+pdf = ["dep:oxi-pdf"]
+image = ["dep:oxi-image"]
+office = ["dep:oxi-office", "dep:oxi-typst-bridge"]
+slides = ["dep:oxi-slides"]
+sheet = ["dep:oxi-sheet"]
+archive = ["dep:oxi-archive"]
+data = ["dep:oxi-data"]
+font = ["dep:oxi-font"]
+crypto = ["dep:oxi-crypto"]
+text = ["dep:oxi-text"]
+audio = ["dep:oxi-audio"]
+video = ["dep:oxi-video"]
+ml = ["dep:oxi-ml"]
+
+[dependencies]
+oxi-core.workspace = true
+oxi-io.workspace = true
+oxi-detect.workspace = true
+oxi-render.workspace = true
+oxi-pdf = { workspace = true, optional = true }
+oxi-image = { workspace = true, optional = true }
+oxi-office = { workspace = true, optional = true }
+oxi-typst-bridge = { workspace = true, optional = true }
+oxi-slides = { workspace = true, optional = true }
+oxi-sheet = { workspace = true, optional = true }
+oxi-archive = { workspace = true, optional = true }
+oxi-data = { workspace = true, optional = true }
+oxi-font = { workspace = true, optional = true }
+oxi-crypto = { workspace = true, optional = true }
+oxi-text = { workspace = true, optional = true }
+oxi-audio = { workspace = true, optional = true }
+oxi-video = { workspace = true, optional = true }
+oxi-ml = { workspace = true, optional = true }
+
+[lints]
+workspace = true

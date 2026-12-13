@@ -1,0 +1,14 @@
+[package]
+name = "oxi-render"
+description = "Oxibench: Shared rasterizer, text shaping, bundled fonts and font substitution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxi-core.workspace = true
+
+[lints]
+workspace = true

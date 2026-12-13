@@ -1,0 +1,11 @@
+[package]
+name = "oxi-capi"
+description = "Oxibench shell: oxi-capi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxi.workspace = true
