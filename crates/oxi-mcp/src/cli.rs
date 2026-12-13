@@ -12,7 +12,7 @@ pub(crate) enum Cli {
     /// Print the version and exit.
     Version,
     /// Serve MCP on stdio.
-    Serve(McpConfig),
+    Serve(Box<McpConfig>),
 }
 
 /// Parse `args` (without the program name).
@@ -31,6 +31,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
     let mut timeout_ms = None;
     let mut deterministic = false;
     let mut experimental = false;
+    let mut model_dir = None;
     let mut it = args.iter().map(String::as_str);
     while let Some(arg) = it.next() {
         if let Some(value) = arg.strip_prefix("--allow-dir=") {
@@ -43,6 +44,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
             jobs = Some(parse_jobs(value)?);
         } else if let Some(value) = arg.strip_prefix("--mem-limit=") {
             mem_limit = Some(parse_size(value)?);
+        } else if let Some(value) = arg.strip_prefix("--model-dir=") {
+            model_dir = Some(dir_value("--model-dir", value)?);
         } else if let Some(value) = arg.strip_prefix("--timeout=") {
             timeout_ms = Some(parse_duration_ms(value)?);
         } else {
@@ -55,6 +58,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
                 "--jobs" => jobs = Some(parse_jobs(next_value(&mut it, arg)?)?),
                 "--mem-limit" => mem_limit = Some(parse_size(next_value(&mut it, arg)?)?),
                 "--timeout" => timeout_ms = Some(parse_duration_ms(next_value(&mut it, arg)?)?),
+                "--model-dir" => {
+                    model_dir = Some(dir_value("--model-dir", next_value(&mut it, arg)?)?)
+                }
                 "--deterministic" => deterministic = true,
                 "--experimental" | "-X" => experimental = true,
                 other if other.starts_with('-') => {
@@ -84,13 +90,14 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
         engine_config.limits.timeout_ms = ms;
     }
     engine_config.deterministic = deterministic;
-    Ok(Cli::Serve(McpConfig {
+    Ok(Cli::Serve(Box::new(McpConfig {
         allow_dirs,
         engine_config,
         allow_experimental: experimental,
         mode,
         families,
-    }))
+        model_dir: model_dir.or_else(|| oxi_mcp::model_dir::model_dir().map(|(dir, _)| dir)),
+    })))
 }
 
 fn parse_mode(value: &str) -> Result<McpMode> {
@@ -126,6 +133,8 @@ Options:
       --jobs <N>          Worker threads (0 = one per CPU)
       --mem-limit <SIZE>  Memory budget for inputs in flight, such as 64M or 2G
       --timeout <DUR>     Wall time per file, such as 500ms, 60s or 2m (0 = none)
+      --model-dir <DIR>   Model weights for ml.* and pdf.ocr (default: OXI_MODEL_DIR,
+                          else the per-user directory `oxi models path` prints)
       --deterministic     Byte-identical output for identical input
   -X, --experimental      Enable experimental tools
   -h, --help              Show this help

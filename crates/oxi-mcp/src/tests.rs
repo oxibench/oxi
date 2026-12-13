@@ -43,6 +43,7 @@ fn session(allow: &[PathBuf], lines: &[String]) -> Vec<Json> {
         allow_experimental: false,
         mode: crate::McpMode::Full,
         families: Vec::new(),
+        model_dir: None,
     };
     let mut input = lines.join("\n");
     input.push('\n');
@@ -206,6 +207,7 @@ fn missing_allow_dir_fails_before_the_engine() {
             allow_experimental: false,
             mode: crate::McpMode::Compact,
             families: Vec::new(),
+            model_dir: None,
         },
         &b""[..],
         &mut Vec::new(),
@@ -582,6 +584,7 @@ fn compact_tools_list_is_five_tools_and_much_smaller_than_full() {
             allow_experimental: false,
             mode,
             families: Vec::new(),
+            model_dir: None,
         };
         let mut input = req(1, "tools/list", json!({}));
         input.push('\n');
@@ -671,4 +674,94 @@ fn macos_apple_tools_are_searchable_and_png_converts_to_heic() {
         ["heic", "heix", "mif1", "msf1", "hevc"].contains(&brand),
         "unexpected brand {brand}"
     );
+}
+
+/// A 2×2 24-bit BMP, white.
+#[cfg(feature = "ml")]
+fn white_bmp() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&(54u32 + 16).to_le_bytes());
+    b.extend_from_slice(&[0, 0, 0, 0]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&2i32.to_le_bytes());
+    b.extend_from_slice(&2i32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&[0u8; 24]);
+    // Two rows of 2 pixels (6 bytes) padded to 8.
+    for _ in 0..2 {
+        b.extend_from_slice(&[255, 255, 255, 255, 255, 255, 0, 0]);
+    }
+    b
+}
+
+/// The server gives `ml.*` tools its own default model directory, as the
+/// CLI does, without that directory having to be inside --allow-dir. A
+/// `model_dir` the client passes is still sandboxed.
+#[cfg(feature = "ml")]
+#[test]
+fn ml_tools_get_the_server_model_dir() {
+    let work = tmp("ml-work");
+    let models = tmp("ml-models");
+    let allow = std::fs::canonicalize(&work.0).unwrap();
+    let image = allow.join("page.bmp");
+    std::fs::write(&image, white_bmp()).unwrap();
+    let models_dir = std::fs::canonicalize(&models.0).unwrap();
+    let run = |model_dir: Option<PathBuf>, args: Json| {
+        let config = McpConfig {
+            allow_dirs: vec![allow.clone()],
+            engine_config: oxi::Config {
+                jobs: 1,
+                ..oxi::Config::default()
+            },
+            allow_experimental: true,
+            mode: crate::McpMode::Full,
+            families: Vec::new(),
+            model_dir,
+        };
+        let mut input = call(1, "oxi_run_tool", args);
+        input.push('\n');
+        let mut output = Vec::new();
+        serve(config, input.as_bytes(), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let response: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        response
+    };
+    let args = json!({"tool": "ml.ocr", "inputs": [image.to_string_lossy()]});
+
+    // With the server's directory: the missing weights are looked for there.
+    let response = run(Some(models_dir.clone()), args.clone());
+    assert_eq!(
+        failure_code(&response),
+        "E-ML-MODEL-MISSING",
+        "{response:#}"
+    );
+    let shown = response.to_string();
+    assert!(
+        shown.contains(&models_dir.display().to_string()),
+        "{response:#}"
+    );
+
+    // Without one: ml.ocr says model_dir is unset, and names no directory.
+    let response = run(None, args);
+    assert_ne!(failure_code(&response), "E-MCP-PATH-DENIED", "{response:#}");
+    assert!(
+        !response
+            .to_string()
+            .contains(&models_dir.display().to_string()),
+        "{response:#}"
+    );
+
+    // A client-chosen model_dir outside --allow-dir is refused.
+    let response = run(
+        Some(models_dir.clone()),
+        json!({
+            "tool": "ml.ocr",
+            "inputs": [image.to_string_lossy()],
+            "options": {"model_dir": models_dir.to_string_lossy()},
+        }),
+    );
+    assert_eq!(failure_code(&response), "E-MCP-PATH-DENIED", "{response:#}");
 }

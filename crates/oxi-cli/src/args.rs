@@ -397,7 +397,8 @@ fn models_command() -> Command {
         .long_about(
             "List, download and verify local ML model weights.\n\n\
 Models live in OXI_MODEL_DIR, or the per-user data directory (`oxi models path`). \
-Every ml.* tool and pdf.ocr use it when --model-dir is not given. \
+Every ml.* tool uses it when --model-dir is not given, and so does pdf.ocr when it runs ml.ocr \
+(--engine ml, or auto without Apple Vision); that path is experimental like ml.ocr and needs -X. \
 Downloads use the system curl over HTTPS and are checked against the SHA-256 in MODELS.md.",
         )
         .subcommand_required(true)
@@ -411,7 +412,7 @@ Downloads use the system curl over HTTPS and are checked against the SHA-256 in 
                     Arg::new("all")
                         .long("all")
                         .action(ArgAction::SetTrue)
-                        .help("Download every model in the manifest"),
+                        .help("Download every model a tool runs (not the ones marked `not run yet`; name those)"),
                 )
                 .arg(
                     Arg::new("accept-licence")

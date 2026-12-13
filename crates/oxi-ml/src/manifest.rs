@@ -28,6 +28,10 @@ pub struct Model {
     pub licence: &'static str,
     /// Files, in the order a missing-file hint names them.
     pub files: &'static [ModelFile],
+    /// Whether a tool in this build runs these weights. When false, the tool
+    /// that uses them only verifies the files, then returns
+    /// `E-ML-NOT-IMPLEMENTED`; `oxi models download --all` skips them.
+    pub runnable: bool,
 }
 
 impl Model {
@@ -66,6 +70,7 @@ const MODELS: &[Model] = &[
         version: "PP-OCRv4",
         summary: "English detection (PP-OCRv3 det, the detector PP-OCRv4 English uses) and PP-OCRv4 recognition",
         licence: "Apache-2.0",
+        runnable: false,
         files: &[
             ModelFile {
                 name: "ocr/en_PP-OCRv3_det_infer.tar",
@@ -92,6 +97,7 @@ const MODELS: &[Model] = &[
         version: "2026-09-13",
         summary: "ocrs English text detection and recognition (ONNX), the weights `ml.ocr` runs",
         licence: "CC-BY-SA-4.0",
+        runnable: true,
         files: &[
             ModelFile {
                 name: "ocr/text-detection.onnx",
@@ -112,6 +118,7 @@ const MODELS: &[Model] = &[
         version: "tiny",
         summary: "OpenAI Whisper tiny, multilingual speech recognition",
         licence: "MIT",
+        runnable: false,
         files: &[ModelFile {
             name: "whisper/tiny.pt",
             bytes: 75_572_083,
@@ -124,6 +131,7 @@ const MODELS: &[Model] = &[
         version: "1",
         summary: "U²-Net small (u2netp) salient-object matte, ONNX export of the official checkpoint",
         licence: "Apache-2.0",
+        runnable: true,
         files: &[ModelFile {
             name: "matting/u2netp.onnx",
             bytes: 4_574_861,
@@ -136,6 +144,7 @@ const MODELS: &[Model] = &[
         version: "v0.2.1",
         summary: "Real-ESRGAN x2plus, 2× super-resolution for photographs",
         licence: "BSD-3-Clause",
+        runnable: false,
         files: &[ModelFile {
             name: "upscale/RealESRGAN_x2plus.pth",
             bytes: 67_061_725,
@@ -148,6 +157,7 @@ const MODELS: &[Model] = &[
         version: "v0.1.0",
         summary: "Real-ESRGAN x4plus, 4× super-resolution for photographs",
         licence: "BSD-3-Clause",
+        runnable: false,
         files: &[ModelFile {
             name: "upscale/RealESRGAN_x4plus.pth",
             bytes: 67_040_989,
@@ -213,5 +223,17 @@ mod tests {
             }
         }
         assert_eq!(rows, expected, "MODELS.md drifted from oxi_ml::manifest()");
+    }
+
+    /// Only the models a tool really runs are runnable; the others are the
+    /// ones whose tools return E-ML-NOT-IMPLEMENTED.
+    #[test]
+    fn runnable_models_are_the_ones_tools_execute() {
+        let runnable: Vec<&str> = manifest()
+            .iter()
+            .filter(|m| m.runnable)
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(runnable, ["ocrs-en", "u2netp"]);
     }
 }

@@ -1346,4 +1346,120 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "E-ML-INFER", "{err}");
     }
+
+    /// Reviewer repro: a detector that declares `[1, 1, 64, 200]` in but
+    /// returns `[1, 1, 1, 1]` used to panic inside rten-tensor (process abort
+    /// in the `panic = "abort"` profiles). Both the honest declaration and a
+    /// lying one must give `E-ML-INFER`.
+    #[test]
+    fn ocr_refuses_a_detector_whose_output_is_not_its_input_size() {
+        use crate::onnx_fixture::{Attr, Dim, Node, model};
+        let input: &[Dim] = &[
+            Dim::Fixed(1),
+            Dim::Fixed(1),
+            Dim::Fixed(64),
+            Dim::Fixed(200),
+        ];
+        let reduce = || Node {
+            op: "ReduceMean",
+            inputs: vec!["image"],
+            output: "prob",
+            attrs: vec![("axes", Attr::Ints(vec![2, 3])), ("keepdims", Attr::Int(1))],
+        };
+        let honest = model(
+            ("image", input),
+            (
+                "prob",
+                &[Dim::Fixed(1), Dim::Fixed(1), Dim::Fixed(1), Dim::Fixed(1)],
+            ),
+            &[reduce()],
+            &[],
+        );
+        let lying = model(("image", input), ("prob", input), &[reduce()], &[]);
+        let open = model(
+            ("image", input),
+            (
+                "prob",
+                &[Dim::Sym("n"), Dim::Sym("c"), Dim::Sym("h"), Dim::Sym("w")],
+            ),
+            &[reduce()],
+            &[],
+        );
+        for (name, det) in [("honest", honest), ("lying", lying), ("open", open)] {
+            let tmp = Tmp::new();
+            tmp.put("ocr/det.onnx", &det);
+            tmp.put("ocr/rec.onnx", &crate::onnx_fixture::dark_recogniser());
+            let err = run(
+                "ml.ocr",
+                vec![two_blocks()],
+                json!({
+                    "model_dir": tmp.dir(),
+                    "det_model": "ocr/det.onnx",
+                    "rec_model": "ocr/rec.onnx",
+                    "alphabet": " X",
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "E-ML-INFER", "{name}: {err}");
+            assert!(err.message.contains("text-detection"), "{name}: {err}");
+        }
+    }
+
+    /// A recogniser that collapses the batch, or returns a 4-D tensor, is
+    /// refused before ocrs indexes into its output.
+    #[test]
+    fn ocr_refuses_a_recogniser_with_the_wrong_output_shape() {
+        use crate::onnx_fixture::{Attr, Dim, Node, model};
+        let input: &[Dim] = &[
+            Dim::Sym("batch"),
+            Dim::Fixed(1),
+            Dim::Fixed(64),
+            Dim::Sym("width"),
+        ];
+        // [N, 1, 64, W] -> [1, 1, 64, W]: the batch is averaged away.
+        let collapsed = model(
+            ("line", input),
+            (
+                "scores",
+                &[Dim::Sym("a"), Dim::Sym("b"), Dim::Sym("c"), Dim::Sym("d")],
+            ),
+            &[Node {
+                op: "ReduceMean",
+                inputs: vec!["line"],
+                output: "scores",
+                attrs: vec![("axes", Attr::Ints(vec![0])), ("keepdims", Attr::Int(1))],
+            }],
+            &[],
+        );
+        // Declares 3-D output, returns the 4-D input.
+        let lying = model(
+            ("line", input),
+            ("scores", &[Dim::Sym("s"), Dim::Sym("n"), Dim::Fixed(3)]),
+            &[Node {
+                op: "Relu",
+                inputs: vec!["line"],
+                output: "scores",
+                attrs: vec![],
+            }],
+            &[],
+        );
+        for (name, rec) in [("collapsed", collapsed), ("lying", lying)] {
+            let tmp = Tmp::new();
+            tmp.put("ocr/det.onnx", &crate::onnx_fixture::dark_detector(200, 64));
+            tmp.put("ocr/rec.onnx", &rec);
+            let err = run(
+                "ml.ocr",
+                vec![two_blocks()],
+                json!({
+                    "model_dir": tmp.dir(),
+                    "det_model": "ocr/det.onnx",
+                    "rec_model": "ocr/rec.onnx",
+                    "alphabet": " X",
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "E-ML-INFER", "{name}: {err}");
+            assert!(err.message.contains("text-recognition"), "{name}: {err}");
+        }
+    }
 }

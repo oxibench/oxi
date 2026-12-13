@@ -13,7 +13,7 @@ fn main() -> std::process::ExitCode {
             println!("oxi-mcp {}", env!("CARGO_PKG_VERSION"));
             std::process::ExitCode::SUCCESS
         }
-        Ok(cli::Cli::Serve(config)) => match oxi_mcp::serve_stdio(config) {
+        Ok(cli::Cli::Serve(config)) => match oxi_mcp::serve_stdio(*config) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => fail(&err),
         },
@@ -58,6 +58,12 @@ mod cli_tests {
         assert_eq!(config.engine_config.limits.timeout_ms, 30_000);
         assert!(config.engine_config.deterministic);
         assert!(config.allow_experimental);
+        assert!(config.model_dir.is_some() || std::env::var_os("HOME").is_none());
+        let Cli::Serve(config) = parse(&args(&["--model-dir", "/tmp/m"])).unwrap() else {
+            panic!("expected serve");
+        };
+        assert_eq!(config.model_dir, Some(std::path::PathBuf::from("/tmp/m")));
+        assert!(super::cli::help_text().contains("--model-dir"));
     }
 
     #[test]

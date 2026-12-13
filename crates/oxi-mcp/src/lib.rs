@@ -10,6 +10,7 @@
 //! plans), never raw file bytes. Every path is checked against
 //! [`McpConfig::allow_dirs`] before the engine reads or writes it.
 
+pub mod model_dir;
 mod protocol;
 mod sandbox;
 
@@ -44,6 +45,11 @@ pub struct McpConfig {
     pub mode: McpMode,
     /// In [`McpMode::Full`], only tools from these families. Empty means all.
     pub families: Vec<String>,
+    /// Directory every tool with a `model_dir` option (the `ml.*` tools,
+    /// `pdf.ocr`) gets when the call names none: the same default as the CLI,
+    /// [`model_dir::model_dir`]. It is the server's own setting, so it is not
+    /// held to `allow_dirs`; a `model_dir` the client passes still is.
+    pub model_dir: Option<PathBuf>,
 }
 
 /// Read newline-delimited JSON-RPC from `reader` and write responses to `writer`.

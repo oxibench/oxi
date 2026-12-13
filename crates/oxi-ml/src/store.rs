@@ -62,13 +62,11 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
     })?;
 
     let missing = || missing_file(dir, file.model, file.name, file.bytes, file.url);
-    let (canon_file, len) = resolve_jailed(dir, file.name, &missing)?;
+    let (mut handle, canon_file, len) = open_jailed(dir, file.name, &missing)?;
     if len != file.bytes {
         return Err(size_mismatch(file.name, len, file.bytes));
     }
 
-    let mut handle = File::open(&canon_file)
-        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
     let cap = usize::try_from(file.bytes).map_err(|_| {
         OxiError::limit("input", "model file does not fit in memory")
             .with_hint("raise --limit-input, or use a smaller model")
@@ -132,7 +130,7 @@ pub(crate) fn read_jailed(ctx: &Ctx, dir: &Path, name: &str) -> Result<Vec<u8>> 
             dir.display()
         ))
     };
-    let (canon_file, len) = resolve_jailed(dir, name, &missing)?;
+    let (mut handle, canon_file, len) = open_jailed(dir, name, &missing)?;
     if len == 0 {
         return Err(OxiError::corrupt(
             "E-ML-MODEL-SIZE",
@@ -144,8 +142,6 @@ pub(crate) fn read_jailed(ctx: &Ctx, dir: &Path, name: &str) -> Result<Vec<u8>> 
         OxiError::limit("input", "model file does not fit in memory")
             .with_hint("raise --limit-input, or use a smaller model")
     })?;
-    let mut handle = File::open(&canon_file)
-        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
     let mut got = Vec::new();
     got.try_reserve(cap).map_err(|_| {
         OxiError::limit("input", "model file does not fit in memory")
@@ -191,16 +187,64 @@ pub(crate) fn exists_jailed(dir: &Path, name: &str) -> bool {
         return false;
     }
     let missing = || OxiError::usage("E-ML-MODEL-MISSING", "absent");
-    resolve_jailed(dir, name, &missing).is_ok()
+    open_jailed(dir, name, &missing).is_ok()
 }
 
-/// Canonicalise `dir/name`, refuse it when it leaves `dir` or is not a
-/// regular file, and return the canonical path and its length.
-fn resolve_jailed(
+/// Open flags for model files. `O_NOFOLLOW` refuses a symlink swapped in
+/// after the jail check; `O_NONBLOCK` keeps a FIFO swapped in from blocking
+/// the open. The handle's own metadata then has to say "regular file".
+#[cfg(unix)]
+fn open_options() -> fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    opts
+}
+
+#[cfg(not(unix))]
+fn open_options() -> fs::OpenOptions {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    opts
+}
+
+/// Jail-check `dir/name`, open it, then check the opened handle (not the
+/// path) is a regular file. Returns the handle, its canonical path and length.
+fn open_jailed(
     dir: &Path,
     name: &str,
     missing: &dyn Fn() -> OxiError,
-) -> Result<(PathBuf, u64)> {
+) -> Result<(File, PathBuf, u64)> {
+    let canon_file = resolve_jailed(dir, name, missing)?;
+    let handle = open_options().open(&canon_file).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            missing()
+        } else {
+            // ELOOP from O_NOFOLLOW lands here: the file became a symlink.
+            OxiError::io(format!("model file {}", canon_file.display()), err)
+        }
+    })?;
+    let meta = handle
+        .metadata()
+        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
+    if !meta.is_file() {
+        return Err(not_regular(name));
+    }
+    Ok((handle, canon_file, meta.len()))
+}
+
+fn not_regular(name: &str) -> OxiError {
+    OxiError::usage(
+        "E-ML-MODEL-PATH",
+        format!("model file `{name}` is not a regular file"),
+    )
+    .with_hint("model files are regular files inside model_dir")
+}
+
+/// Canonicalise `dir/name` and refuse it when it leaves `dir`. Whether it is
+/// a regular file is checked on the opened handle by [`open_jailed`].
+fn resolve_jailed(dir: &Path, name: &str, missing: &dyn Fn() -> OxiError) -> Result<PathBuf> {
     match fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
@@ -244,12 +288,7 @@ fn resolve_jailed(
     if !canon_file.starts_with(&canon_dir) {
         return Err(escaped(name));
     }
-    let meta = fs::metadata(&canon_file)
-        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
-    if !meta.is_file() {
-        return Err(escaped(name));
-    }
-    Ok((canon_file, meta.len()))
+    Ok(canon_file)
 }
 
 fn check_relative(name: &str) -> Result<()> {
@@ -477,6 +516,52 @@ mod tests {
         symlink(&outside, dir.join("link.bin")).unwrap();
         let err = read_verified(&ctx(), &dir, &spec("link.bin", 3, ABC_SHA)).unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-PATH");
+    }
+
+    /// A FIFO must be refused without blocking: the open is non-blocking and
+    /// the type check runs on the opened handle.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let tmp = Tmp::new();
+        let fifo = tmp.path.join("pipe.onnx");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !made {
+            eprintln!("skipped: mkfifo is not available");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = tmp.path.clone();
+        std::thread::spawn(move || {
+            let jailed = read_jailed(&ctx(), &dir, "pipe.onnx").map(|_| ());
+            let verified = read_verified(&ctx(), &dir, &spec("pipe.onnx", 3, ABC_SHA)).map(|_| ());
+            let _ = tx.send((jailed, verified, exists_jailed(&dir, "pipe.onnx")));
+        });
+        let (jailed, verified, exists) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a FIFO blocked");
+        assert_eq!(jailed.unwrap_err().code, "E-ML-MODEL-PATH");
+        assert_eq!(verified.unwrap_err().code, "E-ML-MODEL-PATH");
+        assert!(!exists);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_never_follows_a_final_symlink() {
+        use std::os::unix::fs::symlink;
+        let tmp = Tmp::new();
+        fs::write(tmp.path.join("real.bin"), b"abc").unwrap();
+        symlink(tmp.path.join("real.bin"), tmp.path.join("link.bin")).unwrap();
+        // The jail resolves the link to a canonical path, which is not a link.
+        let got = read_jailed(&ctx(), &tmp.path, "link.bin").unwrap();
+        assert_eq!(got, b"abc");
+        // The open itself refuses a symlink in the final component.
+        let err = open_options().open(tmp.path.join("link.bin")).unwrap_err();
+        assert!(err.raw_os_error().is_some(), "{err}");
     }
 
     #[test]

@@ -423,7 +423,9 @@ fn cancel_token() -> CancelToken {
             let handler = token.clone();
             let _ = ctrlc::set_handler(move || {
                 if handler.is_cancelled() {
-                    // Second Ctrl-C: stop now.
+                    // Second Ctrl-C: stop now, but delete half-written model
+                    // downloads first (exit skips their drop guards).
+                    models::remove_partial_downloads();
                     std::process::exit(130);
                 }
                 handler.cancel();
@@ -440,6 +442,9 @@ fn execute(engine: &Engine, job: Job, s: &Settings) -> Result<i32> {
             "--json writes events to stdout, so the output cannot also go there",
         )
         .with_hint("write the output to a file, or drop --json"));
+    }
+    if !job.allow_experimental {
+        models::check_experimental_engines(engine.registry().as_ref(), &job.pipeline)?;
     }
     // `--explain -n` already prints the plan from the dry run. Printing the
     // explain lines as well repeats it. JSON keeps both events.
@@ -577,7 +582,7 @@ fn cmd_tool(m: &ArgMatches, reg: Arc<Registry>) -> Result<i32> {
     let mut opts = tools::collect_options(tool, tm);
     expand_at_options(tool, &mut opts, &s.config.limits)?;
     if let Some((dir, _)) = models::model_dir() {
-        models::add_model_dir(tool, &mut opts, &dir);
+        models::add_model_dir(&reg, tool, &mut opts, &dir);
     }
     let pipeline = Pipeline::single(tool.id(), opts);
     let inputs: Vec<String> = tm
@@ -885,6 +890,7 @@ fn cmd_mcp(m: &ArgMatches) -> Result<i32> {
         allow_experimental: s.job.allow_experimental,
         mode,
         families,
+        model_dir: models::model_dir().map(|(dir, _)| dir),
     })?;
     Ok(0)
 }

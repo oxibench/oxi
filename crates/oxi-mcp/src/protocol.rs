@@ -27,6 +27,7 @@ pub(crate) struct Server {
     allow_experimental: bool,
     families: Vec<String>,
     catalog: Vec<Listed>,
+    model_dir: Option<std::path::PathBuf>,
 }
 
 struct Listed {
@@ -75,6 +76,7 @@ impl Server {
         let allow_experimental = config.allow_experimental;
         let mode = config.mode;
         let families = config.families;
+        let model_dir = config.model_dir;
         let engine = Engine::new(config.engine_config)?;
         let catalog = build_catalog(engine.registry().as_ref(), mode, &families);
         Ok(Self {
@@ -83,6 +85,7 @@ impl Server {
             allow_experimental,
             families,
             catalog,
+            model_dir,
         })
     }
 
@@ -460,6 +463,21 @@ impl Server {
             job.dry_run = true;
         }
         sandbox_job(&job, self.engine.registry().as_ref(), &self.allow)?;
+        if !job.allow_experimental {
+            crate::model_dir::check_experimental_engines(
+                self.engine.registry().as_ref(),
+                &job.pipeline,
+            )?;
+        }
+        // After the sandbox check: the client's own model_dir is held to
+        // --allow-dir; the server's default directory is not.
+        if let Some(dir) = &self.model_dir {
+            crate::model_dir::add_model_dir_to_pipeline(
+                self.engine.registry().as_ref(),
+                &mut job.pipeline,
+                dir,
+            );
+        }
         let explained = if job.dry_run {
             Some(self.engine.explain(&job)?)
         } else {

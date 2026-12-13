@@ -6,7 +6,7 @@
 //! arguments (no shell), into a temporary file next to the target, checks the
 //! size and SHA-256 from the compiled manifest, then renames it into place.
 
-use oxi::{CancelToken, OxiError, Pipeline, Registry, Result, Tool};
+use oxi::{CancelToken, OxiError, Pipeline, Registry, Result};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 // ------------------------------------------------------------ manifest view
@@ -35,6 +36,8 @@ pub struct ModelSpec {
     pub summary: String,
     pub licence: String,
     pub files: Vec<FileSpec>,
+    /// A tool in this build runs these weights (not `E-ML-NOT-IMPLEMENTED`).
+    pub runnable: bool,
 }
 
 impl ModelSpec {
@@ -55,6 +58,7 @@ fn manifest() -> Result<Vec<ModelSpec>> {
             version: m.version.to_string(),
             summary: m.summary.to_string(),
             licence: m.licence.to_string(),
+            runnable: m.runnable,
             files: m
                 .files
                 .iter()
@@ -104,62 +108,11 @@ pub fn licence_allowed(licence: &str) -> bool {
 
 // ------------------------------------------------------------ model directory
 
-/// The platform rules for the default directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Os {
-    Mac,
-    Windows,
-    Other,
-}
-
-fn current_os() -> Os {
-    if cfg!(target_os = "macos") {
-        Os::Mac
-    } else if cfg!(windows) {
-        Os::Windows
-    } else {
-        Os::Other
-    }
-}
-
-/// The model directory and where it came from (`OXI_MODEL_DIR` or `default`).
-/// `get` reads an environment variable; empty values count as unset.
-pub fn model_dir_with(
-    os: Os,
-    get: &dyn Fn(&str) -> Option<OsString>,
-) -> Option<(PathBuf, &'static str)> {
-    let var = |name: &str| get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(dir) = var("OXI_MODEL_DIR") {
-        return Some((dir, "OXI_MODEL_DIR"));
-    }
-    let tail = |base: PathBuf| Some((base.join("oxibench").join("models"), "default"));
-    match os {
-        Os::Mac => tail(
-            var("HOME")
-                .filter(|h| h.is_absolute())?
-                .join("Library")
-                .join("Application Support"),
-        ),
-        Os::Windows => tail(var("LOCALAPPDATA").filter(|p| p.is_absolute())?),
-        Os::Other => {
-            // XDG: a relative XDG_DATA_HOME is invalid and is ignored.
-            if let Some(xdg) = var("XDG_DATA_HOME").filter(|p| p.is_absolute()) {
-                return tail(xdg);
-            }
-            tail(
-                var("HOME")
-                    .filter(|h| h.is_absolute())?
-                    .join(".local")
-                    .join("share"),
-            )
-        }
-    }
-}
-
-/// The model directory for this process.
-pub fn model_dir() -> Option<(PathBuf, &'static str)> {
-    model_dir_with(current_os(), &|name| std::env::var_os(name))
-}
+// The path rules and the `model_dir` injection are shared with the MCP
+// server: one source file, `crates/oxi-mcp/src/model_dir.rs`.
+#[path = "../../oxi-mcp/src/model_dir.rs"]
+mod shared;
+pub use shared::{add_model_dir, check_experimental_engines, model_dir};
 
 fn require_model_dir() -> Result<(PathBuf, &'static str)> {
     model_dir().ok_or_else(|| {
@@ -173,59 +126,13 @@ fn require_model_dir() -> Result<(PathBuf, &'static str)> {
 
 // ------------------------------------------------------------ model_dir injection
 
-fn has_model_dir(tool: &dyn Tool) -> bool {
-    tool.options().find("model_dir").is_some()
-}
-
-/// Whether `opts` already names the tool's `model_dir` (any spelling).
-fn names_model_dir(tool: &dyn Tool, opts: &Map<String, Json>) -> bool {
-    opts.keys().any(|k| {
-        tool.options()
-            .find(k)
-            .is_some_and(|spec| spec.name == "model_dir")
-    })
-}
-
-/// Give `opts` the default `model_dir` when the tool takes one and none is set.
-pub fn add_model_dir(tool: &dyn Tool, opts: &mut Map<String, Json>, dir: &Path) {
-    if has_model_dir(tool) && !names_model_dir(tool, opts) {
-        opts.insert(
-            "model_dir".into(),
-            Json::String(dir.to_string_lossy().into_owned()),
-        );
-    }
-}
-
 /// Every step of `pipeline` whose tool takes `model_dir` and has none gets the
-/// default directory. A bare verb (`ocr`) counts only when every tool with
-/// that verb takes `model_dir`, so no step gains an option its tool rejects.
+/// default directory. See [`shared::add_model_dir_to_pipeline`].
 pub fn add_model_dir_to_pipeline(reg: &Registry, pipeline: &mut Pipeline) {
     let Some((dir, _)) = model_dir() else {
         return;
     };
-    add_model_dir_with(reg, pipeline, &dir);
-}
-
-fn add_model_dir_with(reg: &Registry, pipeline: &mut Pipeline, dir: &Path) {
-    for step in &mut pipeline.steps {
-        let candidates: Vec<&dyn Tool> = match reg.get(&step.tool) {
-            Some(tool) => vec![tool],
-            None => reg
-                .user_tools()
-                .filter(|t| t.id().rsplit_once('.').is_some_and(|(_, v)| v == step.tool))
-                .collect(),
-        };
-        if candidates.is_empty() || !candidates.iter().all(|t| has_model_dir(*t)) {
-            continue;
-        }
-        if candidates.iter().any(|t| names_model_dir(*t, &step.opts)) {
-            continue;
-        }
-        step.opts.insert(
-            "model_dir".into(),
-            Json::String(dir.to_string_lossy().into_owned()),
-        );
-    }
+    shared::add_model_dir_to_pipeline(reg, pipeline, &dir);
 }
 
 // ------------------------------------------------------------ file checks
@@ -383,13 +290,100 @@ pub enum Installed {
     Downloaded,
 }
 
+/// Temporary downloads in flight, so a second Ctrl-C (which exits at once,
+/// without unwinding to [`TempGuard`]) can still delete them.
+static IN_FLIGHT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn in_flight() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Delete every temporary download still in flight. The Ctrl-C handler calls
+/// this before it exits the process.
+pub fn remove_partial_downloads() {
+    remove_partial_downloads_where(|_| true);
+}
+
+fn remove_partial_downloads_where(pick: impl Fn(&Path) -> bool) {
+    in_flight().retain(|p| {
+        if pick(p) {
+            let _ = fs::remove_file(p);
+            false
+        } else {
+            true
+        }
+    });
+}
+
 /// Deletes the temporary download unless it was renamed into place.
 struct TempGuard(Option<PathBuf>);
+
+impl TempGuard {
+    fn new(path: PathBuf) -> Self {
+        in_flight().push(path.clone());
+        Self(Some(path))
+    }
+
+    /// The download was renamed into place: nothing to delete.
+    fn keep(&mut self) {
+        if let Some(p) = self.0.take() {
+            in_flight().retain(|q| *q != p);
+        }
+    }
+}
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
-            let _ = fs::remove_file(p);
+            let _ = fs::remove_file(&p);
+            in_flight().retain(|q| *q != p);
+        }
+    }
+}
+
+/// A `.part` file that has not been written to for this long belongs to a
+/// download that was killed (curl touches the file as it writes).
+const STALE_PART: Duration = Duration::from_secs(10 * 60);
+
+/// Delete `.<leaf>.<pid>.part` files in `dir` left by killed downloads: ones
+/// from this process, and others not modified for [`STALE_PART`].
+fn remove_stale_parts(dir: &Path, leaf: &OsStr) {
+    let Some(leaf) = leaf.to_str() else {
+        return;
+    };
+    let prefix = format!(".{leaf}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let own = format!("{prefix}{}.part", std::process::id());
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(pid) = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".part"))
+        else {
+            continue;
+        };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        // Never follow a link or touch a directory: plain files only.
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age >= STALE_PART);
+        if name == own || stale {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -541,8 +535,8 @@ pub fn install_file(f: &Fetcher<'_>, dir: &Path, file: &FileSpec) -> Result<Inst
     tmp_name.push(leaf);
     tmp_name.push(format!(".{}.part", std::process::id()));
     let tmp = canon_parent.join(tmp_name);
-    let _ = fs::remove_file(&tmp);
-    let mut guard = TempGuard(Some(tmp.clone()));
+    remove_stale_parts(&canon_parent, leaf);
+    let mut guard = TempGuard::new(tmp.clone());
 
     run_curl(f, &file.url, &tmp, file.bytes)?;
     match hash_state(&tmp, file.bytes, &file.sha256, f.cancel)? {
@@ -598,7 +592,7 @@ pub fn install_file(f: &Fetcher<'_>, dir: &Path, file: &FileSpec) -> Result<Inst
             e,
         )
     })?;
-    guard.0 = None;
+    guard.keep();
     Ok(Installed::Downloaded)
 }
 
@@ -680,22 +674,25 @@ fn ask_tty(notice: &str) -> Result<bool> {
 // ------------------------------------------------------------ selection
 
 /// Pick models by name. Unknown names (including anything with a path in it)
-/// are a usage error that lists the known names.
+/// are a usage error that lists the known names. `every` picks the runnable
+/// models; the others (tools that return `E-ML-NOT-IMPLEMENTED`) need a name.
 pub fn select<'m>(
     all: &'m [ModelSpec],
     names: &[String],
     every: bool,
 ) -> Result<Vec<&'m ModelSpec>> {
-    if every {
-        return Ok(all.iter().collect());
-    }
-    if names.is_empty() {
+    if names.is_empty() && !every {
         return Err(
             OxiError::usage("E-USAGE", "name at least one model, or pass --all")
                 .with_hint("run `oxi models list` to see the models"),
         );
     }
-    let mut out: Vec<&ModelSpec> = Vec::new();
+    // Weights no tool runs yet come with --all only when also named.
+    let mut out: Vec<&ModelSpec> = if every {
+        all.iter().filter(|m| m.runnable).collect()
+    } else {
+        Vec::new()
+    };
     for name in names {
         let m = all.iter().find(|m| m.name == *name).ok_or_else(|| {
             OxiError::usage("E-MODELS-UNKNOWN", format!("no model named `{name}`")).with_hint(
@@ -751,6 +748,7 @@ fn model_json(m: &ModelSpec, dir: &Path, states: &[FileState], status: &str) -> 
     body.insert("licence_allowed".into(), licence_allowed(&m.licence).into());
     body.insert("size".into(), m.bytes().into());
     body.insert("status".into(), status.into());
+    body.insert("runnable".into(), m.runnable.into());
     body.insert("files".into(), Json::Array(files));
     body
 }
@@ -800,12 +798,12 @@ pub fn list(out: Out, cancel: &CancelToken) -> Result<i32> {
             } else {
                 " *"
             };
+            let note = if m.runnable { "" } else { "  (not run yet)" };
             text.push_str(&format!(
-                "{:<20} {:>9}  {:<14} {}\n",
+                "{:<20} {:>9}  {:<14} {status}{note}\n",
                 m.name,
                 human_size(m.bytes()),
                 format!("{}{mark}", m.licence),
-                status
             ));
         }
     }
@@ -813,6 +811,12 @@ pub fn list(out: Out, cancel: &CancelToken) -> Result<i32> {
         if all.iter().any(|m| !licence_allowed(&m.licence)) {
             text.push_str(
                 "\n* not a permissive licence: download needs --accept-licence (see MODELS.md)\n",
+            );
+        }
+        if all.iter().any(|m| !m.runnable) {
+            text.push_str(
+                "(not run yet): the tool only checks these weights, then returns E-ML-NOT-IMPLEMENTED; \
+`download --all` skips them, so name one to download it\n",
             );
         }
         out_text(&text)?;
@@ -846,6 +850,20 @@ pub fn download(
     let all = manifest()?;
     let picked = select(&all, names, every)?;
     let (dir, _) = require_model_dir()?;
+    if every && !out.quiet && !out.json {
+        let skipped: Vec<&str> = all
+            .iter()
+            .filter(|m| !m.runnable && !names.contains(&m.name))
+            .map(|m| m.name.as_str())
+            .collect();
+        if !skipped.is_empty() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "skipping {} (no tool runs them yet); name a model to download it anyway",
+                skipped.join(", ")
+            );
+        }
+    }
     let interactive =
         !out.json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let consent = Consent {
@@ -976,15 +994,6 @@ mod tests {
 
     const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
-        move |name| {
-            pairs
-                .iter()
-                .find(|(k, _)| *k == name)
-                .map(|(_, v)| OsString::from(v))
-        }
-    }
-
     fn spec(name: &str, licence: &str, files: Vec<FileSpec>) -> ModelSpec {
         ModelSpec {
             name: name.into(),
@@ -992,6 +1001,7 @@ mod tests {
             summary: "test".into(),
             licence: licence.into(),
             files,
+            runnable: true,
         }
     }
 
@@ -1002,62 +1012,6 @@ mod tests {
             sha256: ABC_SHA.into(),
             url: "https://example.invalid/abc.bin".into(),
         }
-    }
-
-    #[test]
-    fn oxi_model_dir_wins_on_every_platform() {
-        for os in [Os::Mac, Os::Windows, Os::Other] {
-            let get = env(&[("OXI_MODEL_DIR", "/m"), ("HOME", "/h")]);
-            assert_eq!(
-                model_dir_with(os, &get),
-                Some((PathBuf::from("/m"), "OXI_MODEL_DIR"))
-            );
-        }
-    }
-
-    #[test]
-    fn platform_defaults() {
-        let get = env(&[("HOME", "/Users/a")]);
-        assert_eq!(
-            model_dir_with(Os::Mac, &get).unwrap().0,
-            Path::new("/Users/a/Library/Application Support/oxibench/models")
-        );
-        let get = env(&[("HOME", "/home/a")]);
-        assert_eq!(
-            model_dir_with(Os::Other, &get).unwrap().0,
-            Path::new("/home/a/.local/share/oxibench/models")
-        );
-        let get = env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")]);
-        assert_eq!(
-            model_dir_with(Os::Other, &get).unwrap().0,
-            Path::new("/data/oxibench/models")
-        );
-        // A relative XDG_DATA_HOME is ignored, as the XDG spec says.
-        let get = env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "rel")]);
-        assert_eq!(
-            model_dir_with(Os::Other, &get).unwrap().0,
-            Path::new("/home/a/.local/share/oxibench/models")
-        );
-        // Empty values are unset.
-        let get = env(&[("OXI_MODEL_DIR", ""), ("HOME", "/home/a")]);
-        assert_eq!(model_dir_with(Os::Other, &get).unwrap().1, "default");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_uses_localappdata() {
-        let get = env(&[("LOCALAPPDATA", r"C:\Users\a\AppData\Local")]);
-        assert_eq!(
-            model_dir_with(Os::Windows, &get).unwrap().0,
-            Path::new(r"C:\Users\a\AppData\Local\oxibench\models")
-        );
-    }
-
-    #[test]
-    fn no_home_means_no_default() {
-        assert_eq!(model_dir_with(Os::Mac, &env(&[])), None);
-        assert_eq!(model_dir_with(Os::Other, &env(&[("HOME", "rel")])), None);
-        assert_eq!(model_dir_with(Os::Windows, &env(&[("HOME", "/h")])), None);
     }
 
     #[test]
@@ -1153,6 +1107,41 @@ mod tests {
     }
 
     #[test]
+    fn all_skips_models_no_tool_runs_unless_named() {
+        let mut later = spec("whisper-tiny", "MIT", vec![abc_file("w.bin")]);
+        later.runnable = false;
+        let all = vec![spec("u2netp", "Apache-2.0", vec![abc_file("a.bin")]), later];
+        let names = |v: Vec<&ModelSpec>| v.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(select(&all, &[], true).unwrap()), ["u2netp"]);
+        assert_eq!(
+            names(select(&all, &["whisper-tiny".into()], true).unwrap()),
+            ["u2netp", "whisper-tiny"]
+        );
+        assert_eq!(
+            names(select(&all, &["whisper-tiny".into()], false).unwrap()),
+            ["whisper-tiny"]
+        );
+    }
+
+    #[cfg(any(feature = "ml", feature = "full"))]
+    #[test]
+    fn the_compiled_manifest_marks_unimplemented_models() {
+        let all = manifest().unwrap();
+        let skipped: Vec<&str> = all
+            .iter()
+            .filter(|m| !m.runnable)
+            .map(|m| m.name.as_str())
+            .collect();
+        for name in ["whisper-tiny", "realesrgan-x2plus", "realesrgan-x4plus"] {
+            assert!(skipped.contains(&name), "{name}: {skipped:?}");
+        }
+        let picked = select(&all, &[], true).unwrap();
+        assert!(picked.iter().any(|m| m.name == "ocrs-en"));
+        assert!(picked.iter().any(|m| m.name == "u2netp"));
+        assert!(picked.iter().all(|m| m.runnable));
+    }
+
+    #[test]
     fn manifest_names_that_climb_out_are_refused_before_curl_runs() {
         let tmp = TempDir::new(None).unwrap();
         let cancel = CancelToken::new();
@@ -1240,6 +1229,90 @@ mod tests {
         walk(dir, dir, &mut out);
         out.sort();
         out
+    }
+
+    /// The second Ctrl-C exits without unwinding; the handler's cleanup must
+    /// still find and delete the half-written file while curl is running.
+    #[cfg(unix)]
+    #[test]
+    fn second_ctrl_c_cleanup_deletes_the_file_in_flight() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = TempDir::new(None).unwrap();
+        let models = TempDir::new(None).unwrap();
+        let curl = bin.path().join("curl");
+        fs::write(
+            &curl,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'ab' > \"$out\"\nexec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        let cancel = CancelToken::new();
+        let dir = fs::canonicalize(models.path()).unwrap();
+        let worker = {
+            let cancel = cancel.clone();
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let f = Fetcher {
+                    program: curl.as_os_str(),
+                    progress: false,
+                    cancel: &cancel,
+                };
+                install_file(&f, &dir, &abc_file("abc.bin"))
+            })
+        };
+        let started = std::time::Instant::now();
+        while listing(&dir).is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no .part file appeared"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // What the Ctrl-C handler runs (limited to this test's directory).
+        remove_partial_downloads_where(|p| p.starts_with(&dir));
+        assert!(listing(&dir).is_empty(), "{:?}", listing(&dir));
+        cancel.cancel();
+        assert_eq!(worker.join().unwrap().unwrap_err().code, "E-CANCELLED");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_part_files_from_killed_downloads_are_removed() {
+        let bin = TempDir::new(None).unwrap();
+        let models = TempDir::new(None).unwrap();
+        let dir = fs::canonicalize(models.path()).unwrap();
+        let old = dir.join(".abc.bin.4242.part");
+        let fresh = dir.join(".abc.bin.4343.part");
+        let other = dir.join(".other.bin.4242.part");
+        for p in [&old, &fresh, &other] {
+            fs::write(p, b"ab").unwrap();
+        }
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for p in [&old, &other] {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        let curl = fake_curl(bin.path(), "abc", 0);
+        let cancel = CancelToken::new();
+        let f = Fetcher {
+            program: curl.as_os_str(),
+            progress: false,
+            cancel: &cancel,
+        };
+        assert_eq!(
+            install_file(&f, &dir, &abc_file("abc.bin")).unwrap(),
+            Installed::Downloaded
+        );
+        assert!(!old.exists(), "a stale part of the same file is removed");
+        assert!(
+            fresh.exists(),
+            "a part another download may be writing stays"
+        );
+        assert!(other.exists(), "parts of other files are left alone");
     }
 
     /// A fake `curl`: a shell script that writes `body` to the `--output` path
@@ -1418,11 +1491,21 @@ mod tests {
 
     // ------------------------------------------------ model_dir injection
 
-    use oxi::{Cost, Ctx, Options, Signature, ToolOptions, Value};
+    use oxi::{Cost, Ctx, Options, Signature, Tool, ToolOptions, Value};
 
     #[allow(dead_code)]
     #[derive(ToolOptions)]
     struct WithDir {
+        /// Model directory
+        model_dir: Option<PathBuf>,
+    }
+
+    #[allow(dead_code)]
+    #[derive(ToolOptions)]
+    struct WithEngine {
+        /// Engine
+        #[opt(default = "auto", choices = ["auto", "apple", "ml"])]
+        engine: String,
         /// Model directory
         model_dir: Option<PathBuf>,
     }
@@ -1436,10 +1519,16 @@ mod tests {
 
     macro_rules! tool {
         ($ty:ident, $id:literal, $opts:ty) => {
+            tool!($ty, $id, $opts, oxi::Stability::Stable);
+        };
+        ($ty:ident, $id:literal, $opts:ty, $stability:expr) => {
             struct $ty;
             impl Tool for $ty {
                 fn id(&self) -> &'static str {
                     $id
+                }
+                fn stability(&self) -> oxi::Stability {
+                    $stability
                 }
                 fn summary(&self) -> &'static str {
                     "test"
@@ -1459,7 +1548,8 @@ mod tests {
             }
         };
     }
-    tool!(MlOcr, "ml.ocr", WithDir);
+    tool!(MlOcr, "ml.ocr", WithDir, oxi::Stability::Experimental);
+    tool!(PdfOcr, "pdf.ocr", WithEngine);
     tool!(AppleOcr, "apple.ocr", NoDir);
     tool!(MlCut, "ml.cut", WithDir);
 
@@ -1468,7 +1558,63 @@ mod tests {
         r.add(MlOcr);
         r.add(AppleOcr);
         r.add(MlCut);
+        r.add(PdfOcr);
         r
+    }
+
+    /// `pdf.ocr` gets the default directory only when it will run `ml.ocr`:
+    /// with `engine=auto` a model_dir would turn Apple Vision off.
+    #[test]
+    fn an_engine_tool_gets_the_dir_only_when_it_runs_ml() {
+        let dir = Path::new("/models");
+        let d = Json::String("/models".into());
+        let with_apple = reg();
+        let mut p = Pipeline::from_filter(
+            "pdf.ocr | pdf.ocr:engine=ml | pdf.ocr:engine=apple | pdf.ocr:engine=auto",
+        )
+        .unwrap();
+        shared::add_model_dir_to_pipeline(&with_apple, &mut p, dir);
+        let got: Vec<Option<&Json>> = p.steps.iter().map(|s| s.opts.get("model_dir")).collect();
+        assert_eq!(got, vec![None, Some(&d), None, None]);
+
+        // No Apple Vision in this build: auto means ml.ocr, so it gets the dir.
+        let mut no_apple = Registry::new();
+        no_apple.add(MlOcr);
+        no_apple.add(PdfOcr);
+        let mut p = Pipeline::from_filter("pdf.ocr | pdf.ocr:engine=apple").unwrap();
+        shared::add_model_dir_to_pipeline(&no_apple, &mut p, dir);
+        let got: Vec<Option<&Json>> = p.steps.iter().map(|s| s.opts.get("model_dir")).collect();
+        assert_eq!(got, vec![Some(&d), None]);
+
+        let mut opts = Map::new();
+        add_model_dir(&with_apple, &PdfOcr, &mut opts, dir);
+        assert!(opts.is_empty());
+        opts.insert("engine".into(), Json::String("ml".into()));
+        add_model_dir(&with_apple, &PdfOcr, &mut opts, dir);
+        assert_eq!(opts.get("model_dir"), Some(&d));
+    }
+
+    /// A stable tool that would run the experimental ml.ocr needs -X too.
+    #[test]
+    fn running_ml_ocr_through_pdf_ocr_is_experimental() {
+        let with_apple = reg();
+        let gate = |r: &Registry, filter: &str| {
+            check_experimental_engines(r, &Pipeline::from_filter(filter).unwrap())
+        };
+        let err = gate(&with_apple, "pdf.ocr:engine=ml").unwrap_err();
+        assert_eq!(err.code, "E-TOOL-EXPERIMENTAL");
+        assert!(err.message.contains("ml.ocr"), "{err}");
+        assert!(gate(&with_apple, "pdf.ocr").is_ok());
+        assert!(gate(&with_apple, "pdf.ocr:engine=apple").is_ok());
+        // ml.ocr itself is gated by the engine, not here.
+        assert!(gate(&with_apple, "ml.ocr").is_ok());
+        let mut no_apple = Registry::new();
+        no_apple.add(MlOcr);
+        no_apple.add(PdfOcr);
+        assert_eq!(
+            gate(&no_apple, "pdf.ocr").unwrap_err().code,
+            "E-TOOL-EXPERIMENTAL"
+        );
     }
 
     #[test]
@@ -1476,7 +1622,7 @@ mod tests {
         let r = reg();
         let dir = Path::new("/models");
         let mut p = Pipeline::from_filter("ml.ocr | apple.ocr | cut | ocr").unwrap();
-        add_model_dir_with(&r, &mut p, dir);
+        shared::add_model_dir_to_pipeline(&r, &mut p, dir);
         let got: Vec<Option<&Json>> = p.steps.iter().map(|s| s.opts.get("model_dir")).collect();
         let d = Json::String("/models".into());
         // ml.ocr and the unambiguous verb `cut` gain it; apple.ocr never;
@@ -1489,7 +1635,7 @@ mod tests {
         let r = reg();
         let mut p =
             Pipeline::from_filter("ml.ocr:model-dir=/mine | ml.cut:model_dir=/also").unwrap();
-        add_model_dir_with(&r, &mut p, Path::new("/models"));
+        shared::add_model_dir_to_pipeline(&r, &mut p, Path::new("/models"));
         let first = p.steps.first().unwrap();
         assert_eq!(first.opts.len(), 1);
         assert_eq!(
@@ -1498,10 +1644,10 @@ mod tests {
         );
         let mut opts = Map::new();
         opts.insert("model_dir".into(), Json::String("/x".into()));
-        add_model_dir(&MlOcr, &mut opts, Path::new("/models"));
+        add_model_dir(&r, &MlOcr, &mut opts, Path::new("/models"));
         assert_eq!(opts.get("model_dir"), Some(&Json::String("/x".into())));
         let mut opts = Map::new();
-        add_model_dir(&AppleOcr, &mut opts, Path::new("/models"));
+        add_model_dir(&r, &AppleOcr, &mut opts, Path::new("/models"));
         assert!(opts.is_empty());
     }
 }
