@@ -16,6 +16,7 @@ enum {
     OXI_APPLE_ERR_LIMIT = 2,
     OXI_APPLE_ERR_UNSUPPORTED = 3,
     OXI_APPLE_ERR_RUNTIME = 4,
+    OXI_APPLE_ERR_PASSWORD = 5,
 };
 
 typedef struct {

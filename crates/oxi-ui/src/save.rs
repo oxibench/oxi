@@ -29,11 +29,14 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> oxi::Result<()> {
 }
 
 /// Write each `(name, bytes)` under `dir`. Names are the file name only.
+/// Duplicate names within a single save batch receive `-2`, `-3`, ... suffixes
+/// so later artifacts do not overwrite earlier ones.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_named_files(dir: &Path, files: &[(&str, &[u8])]) -> oxi::Result<Vec<PathBuf>> {
     if let Err(err) = std::fs::create_dir_all(dir) {
         return Err(OxiError::io(dir.display(), err));
     }
+    let mut used = std::collections::BTreeSet::new();
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
         let safe = Path::new(name)
@@ -41,7 +44,27 @@ pub fn write_named_files(dir: &Path, files: &[(&str, &[u8])]) -> oxi::Result<Vec
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "output.bin".to_string());
-        let path = dir.join(safe);
+        let unique = if used.insert(safe.clone()) {
+            safe
+        } else {
+            let (stem, ext) = safe
+                .rsplit_once('.')
+                .filter(|(s, e)| !s.is_empty() && !e.is_empty())
+                .map_or((safe.as_str(), ""), |(s, e)| (s, e));
+            let mut n = 2usize;
+            loop {
+                let candidate = if ext.is_empty() {
+                    format!("{stem}-{n}")
+                } else {
+                    format!("{stem}-{n}.{ext}")
+                };
+                if used.insert(candidate.clone()) {
+                    break candidate;
+                }
+                n = n.saturating_add(1);
+            }
+        };
+        let path = dir.join(unique);
         write_bytes_atomic(&path, bytes)?;
         written.push(path);
     }

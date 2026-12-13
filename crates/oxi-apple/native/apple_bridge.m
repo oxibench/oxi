@@ -146,21 +146,25 @@ void oxi_apple_free(void *ptr) {
 
 OxiAppleResult oxi_apple_pdf_page_count(const uint8_t *pdf_bytes, size_t pdf_len) {
     @autoreleasepool {
-        CGPDFDocumentRef doc = open_pdf_from_bytes(pdf_bytes, pdf_len);
-        if (!doc) {
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not parse PDF document");
-        }
-        if (CGPDFDocumentIsEncrypted(doc) && !CGPDFDocumentIsUnlocked(doc)) {
+        @try {
+            CGPDFDocumentRef doc = open_pdf_from_bytes(pdf_bytes, pdf_len);
+            if (!doc) {
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not parse PDF document");
+            }
+            if (CGPDFDocumentIsEncrypted(doc) && !CGPDFDocumentIsUnlocked(doc)) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_PASSWORD, @"PDF document is encrypted and locked");
+            }
+            size_t count = CGPDFDocumentGetNumberOfPages(doc);
             CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF document is encrypted and locked");
+            OxiAppleResult r;
+            memset(&r, 0, sizeof(r));
+            r.status = OXI_APPLE_OK;
+            r.page_count = (uint32_t)count;
+            return r;
+        } @catch (NSException *ex) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
         }
-        size_t count = CGPDFDocumentGetNumberOfPages(doc);
-        CGPDFDocumentRelease(doc);
-        OxiAppleResult r;
-        memset(&r, 0, sizeof(r));
-        r.status = OXI_APPLE_OK;
-        r.page_count = (uint32_t)count;
-        return r;
     }
 }
 
@@ -172,106 +176,132 @@ OxiAppleResult oxi_apple_render_pdf_page(
     uint64_t max_pixels
 ) {
     @autoreleasepool {
-        if (page_one_based == 0) {
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page index must be >= 1");
-        }
-        CGPDFDocumentRef doc = open_pdf_from_bytes(pdf_bytes, pdf_len);
-        if (!doc) {
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not parse PDF document");
-        }
-        if (CGPDFDocumentIsEncrypted(doc) && !CGPDFDocumentIsUnlocked(doc)) {
-            CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF document is encrypted and locked");
-        }
-        size_t page_count = CGPDFDocumentGetNumberOfPages(doc);
-        if (page_one_based > page_count) {
-            CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page index out of range");
-        }
-        CGPDFPageRef page = CGPDFDocumentGetPage(doc, page_one_based);
-        if (!page) {
-            CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not load PDF page");
-        }
+        @try {
+            if (page_one_based == 0) {
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page index must be >= 1");
+            }
+            if (!isfinite(dpi) || dpi <= 0.0f) {
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF render DPI must be finite and positive");
+            }
+            CGPDFDocumentRef doc = open_pdf_from_bytes(pdf_bytes, pdf_len);
+            if (!doc) {
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not parse PDF document");
+            }
+            if (CGPDFDocumentIsEncrypted(doc) && !CGPDFDocumentIsUnlocked(doc)) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_PASSWORD, @"PDF document is encrypted and locked");
+            }
+            size_t page_count = CGPDFDocumentGetNumberOfPages(doc);
+            if (page_one_based > page_count) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page index out of range");
+            }
+            CGPDFPageRef page = CGPDFDocumentGetPage(doc, page_one_based);
+            if (!page) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"CoreGraphics could not load PDF page");
+            }
 
-        CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-        int rot = CGPDFPageGetRotationAngle(page) % 360;
-        if (rot < 0) rot += 360;
-        CGFloat w_pt = (rot == 90 || rot == 270) ? box.size.height : box.size.width;
-        CGFloat h_pt = (rot == 90 || rot == 270) ? box.size.width : box.size.height;
-        if (w_pt <= 0.0 || h_pt <= 0.0) {
-            CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page has zero dimensions");
-        }
+            CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+            int rot = CGPDFPageGetRotationAngle(page) % 360;
+            if (rot < 0) rot += 360;
+            double w_pt = (rot == 90 || rot == 270) ? (double)box.size.height : (double)box.size.width;
+            double h_pt = (rot == 90 || rot == 270) ? (double)box.size.width : (double)box.size.height;
+            if (!isfinite(w_pt) || !isfinite(h_pt) || w_pt <= 0.0 || h_pt <= 0.0) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"PDF page has invalid dimensions");
+            }
 
-        double scale = (double)dpi / 72.0;
-        uint32_t width = (uint32_t)fmax(1.0, round((double)w_pt * scale));
-        uint32_t height = (uint32_t)fmax(1.0, round((double)h_pt * scale));
-        uint64_t pixels = (uint64_t)width * (uint64_t)height;
-        if (max_pixels > 0 && pixels > max_pixels) {
-            CGPDFDocumentRelease(doc);
-            return make_error(
-                OXI_APPLE_ERR_LIMIT,
-                [NSString stringWithFormat:@"rendered PDF page (%ux%u = %llu pixels) exceeds limit %llu",
-                    width, height, (unsigned long long)pixels, (unsigned long long)max_pixels]
+            double scale = (double)dpi / 72.0;
+            double dw = fmax(1.0, round(w_pt * scale));
+            double dh = fmax(1.0, round(h_pt * scale));
+            if (!isfinite(dw) || !isfinite(dh) || dw > 65535.0 || dh > 65535.0) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_LIMIT, @"rendered PDF page dimensions exceed 65535 px");
+            }
+            uint32_t width = (uint32_t)dw;
+            uint32_t height = (uint32_t)dh;
+            uint64_t pixels = (uint64_t)width * (uint64_t)height;
+            if (max_pixels == 0 || pixels > max_pixels) {
+                CGPDFDocumentRelease(doc);
+                return make_error(
+                    OXI_APPLE_ERR_LIMIT,
+                    [NSString stringWithFormat:@"rendered PDF page (%ux%u = %llu pixels) exceeds limit %llu",
+                        width, height, (unsigned long long)pixels, (unsigned long long)max_pixels]
+                );
+            }
+
+            size_t px_sz = 0;
+            size_t total = 0;
+            if (__builtin_mul_overflow((size_t)width, (size_t)height, &px_sz) ||
+                __builtin_mul_overflow(px_sz, (size_t)4u, &total)) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_LIMIT, @"rendered PDF raster byte size overflows");
+            }
+            uint8_t *buf = (uint8_t *)calloc(1, total);
+            if (!buf) {
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory allocating PDF raster");
+            }
+
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (!cs) {
+                cs = CGColorSpaceCreateDeviceRGB();
+            }
+            CGContextRef ctx = CGBitmapContextCreate(
+                buf,
+                width,
+                height,
+                8,
+                (size_t)width * 4u,
+                cs,
+                (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
             );
-        }
+            CGColorSpaceRelease(cs);
+            if (!ctx) {
+                free(buf);
+                CGPDFDocumentRelease(doc);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"failed to create CoreGraphics bitmap context");
+            }
 
-        size_t total = (size_t)width * (size_t)height * 4u;
-        uint8_t *buf = (uint8_t *)calloc(1, total);
-        if (!buf) {
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
+            /* Build the CTM explicitly: CGPDFPageGetDrawingTransform never scales
+             * up above 1.0 (72 DPI), which shrinks high-DPI renders inside white margins. */
+            CGContextScaleCTM(ctx, (CGFloat)scale, (CGFloat)scale);
+            if (rot == 90) {
+                CGContextTranslateCTM(ctx, 0.0, (CGFloat)h_pt);
+                CGContextRotateCTM(ctx, (CGFloat)(-M_PI_2));
+            } else if (rot == 180) {
+                CGContextTranslateCTM(ctx, (CGFloat)w_pt, (CGFloat)h_pt);
+                CGContextRotateCTM(ctx, (CGFloat)M_PI);
+            } else if (rot == 270) {
+                CGContextTranslateCTM(ctx, (CGFloat)w_pt, 0.0);
+                CGContextRotateCTM(ctx, (CGFloat)M_PI_2);
+            }
+            CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
+            CGContextClipToRect(ctx, box);
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawPDFPage(ctx, page);
+            CGContextRelease(ctx);
             CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory allocating PDF raster");
+
+            unpremultiply_rgba(buf, px_sz);
+
+            OxiAppleResult r;
+            memset(&r, 0, sizeof(r));
+            r.status = OXI_APPLE_OK;
+            r.data = buf;
+            r.len = total;
+            r.width = width;
+            r.height = height;
+            r.width_pt = (float)w_pt;
+            r.height_pt = (float)h_pt;
+            r.page_count = (uint32_t)page_count;
+            return r;
+        } @catch (NSException *ex) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
         }
-
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        if (!cs) {
-            cs = CGColorSpaceCreateDeviceRGB();
-        }
-        CGContextRef ctx = CGBitmapContextCreate(
-            buf,
-            width,
-            height,
-            8,
-            (size_t)width * 4u,
-            cs,
-            (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
-        );
-        CGColorSpaceRelease(cs);
-        if (!ctx) {
-            free(buf);
-            CGPDFDocumentRelease(doc);
-            return make_error(OXI_APPLE_ERR_RUNTIME, @"failed to create CoreGraphics bitmap context");
-        }
-
-        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-        CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
-        CGAffineTransform xform = CGPDFPageGetDrawingTransform(
-            page,
-            kCGPDFMediaBox,
-            CGRectMake(0, 0, width, height),
-            0,
-            true
-        );
-        CGContextConcatCTM(ctx, xform);
-        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-        CGContextDrawPDFPage(ctx, page);
-        CGContextRelease(ctx);
-        CGPDFDocumentRelease(doc);
-
-        unpremultiply_rgba(buf, (size_t)width * (size_t)height);
-
-        OxiAppleResult r;
-        memset(&r, 0, sizeof(r));
-        r.status = OXI_APPLE_OK;
-        r.data = buf;
-        r.len = total;
-        r.width = width;
-        r.height = height;
-        r.width_pt = (float)w_pt;
-        r.height_pt = (float)h_pt;
-        r.page_count = (uint32_t)page_count;
-        return r;
     }
 }
 
@@ -406,6 +436,7 @@ OxiAppleResult oxi_apple_foreground_mask_rgba(
                                                            fromRequestHandler:handler
                                                                         error:&err];
             if (!pb || err) {
+                if (pb) CVPixelBufferRelease(pb);
                 free(mask_out);
                 return make_error(
                     OXI_APPLE_ERR_RUNTIME,
@@ -426,6 +457,16 @@ OxiAppleResult oxi_apple_foreground_mask_rgba(
                 free(mask_out);
                 return make_error(OXI_APPLE_ERR_RUNTIME, @"foreground mask pixel buffer was empty");
             }
+            if (pixfmt != kCVPixelFormatType_OneComponent32Float &&
+                pixfmt != kCVPixelFormatType_OneComponent8) {
+                CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+                CVPixelBufferRelease(pb);
+                free(mask_out);
+                return make_error(
+                    OXI_APPLE_ERR_UNSUPPORTED,
+                    @"unsupported Vision foreground mask pixel format"
+                );
+            }
 
             for (uint32_t y = 0; y < height; y++) {
                 size_t sy = (size_t)((uint64_t)y * (uint64_t)mh / (uint64_t)height);
@@ -442,11 +483,6 @@ OxiAppleResult oxi_apple_foreground_mask_rgba(
                         if (f < 0.0f) f = 0.0f;
                         if (f > 1.0f) f = 1.0f;
                         val = (uint8_t)lroundf(f * 255.0f);
-                    } else if (pixfmt == kCVPixelFormatType_OneComponent8) {
-                        val = row[sx];
-                    } else if (pixfmt == kCVPixelFormatType_OneComponent16Half) {
-                        /* Fallback via CoreImage if an exotic half-float format appears. */
-                        val = 255;
                     } else {
                         val = row[sx];
                     }
@@ -665,12 +701,18 @@ OxiAppleResult oxi_apple_heic_decode(
         uint32_t width = (uint32_t)iw_sz;
         uint32_t height = (uint32_t)ih_sz;
         uint64_t pixels = (uint64_t)width * (uint64_t)height;
-        if (max_pixels > 0 && pixels > max_pixels) {
+        if (max_pixels == 0 || pixels > max_pixels) {
             CGImageRelease(img);
             return make_error(OXI_APPLE_ERR_LIMIT, @"decoded HEIC exceeds pixel limit");
         }
 
-        size_t total = (size_t)width * (size_t)height * 4u;
+        size_t px_sz = 0;
+        size_t total = 0;
+        if (__builtin_mul_overflow((size_t)width, (size_t)height, &px_sz) ||
+            __builtin_mul_overflow(px_sz, (size_t)4u, &total)) {
+            CGImageRelease(img);
+            return make_error(OXI_APPLE_ERR_LIMIT, @"decoded HEIC byte size overflows");
+        }
         uint8_t *buf = (uint8_t *)calloc(1, total);
         if (!buf) {
             CGImageRelease(img);
@@ -872,12 +914,14 @@ OxiAppleResult oxi_apple_deskew_rgba(
 
             VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
             VNDetectDocumentSegmentationRequest *seg = [[VNDetectDocumentSegmentationRequest alloc] init];
-            NSError *err = nil;
-            BOOL ok = [handler performRequests:@[seg] error:&err];
+            NSError *seg_err = nil;
+            BOOL seg_ok = [handler performRequests:@[seg] error:&seg_err];
             VNRectangleObservation *best = nil;
-            if (ok && !err) {
+            if (seg_ok && !seg_err) {
                 best = largest_quad(seg.results, 0.3f, 0.05);
             }
+            NSError *rect_err = nil;
+            BOOL rect_ok = YES;
             if (!best) {
                 /* Fall back to the classic rectangle detector: it finds high-contrast
                  * pages that the segmentation model occasionally misses. */
@@ -888,10 +932,18 @@ OxiAppleResult oxi_apple_deskew_rgba(
                 rect.minimumAspectRatio = 0.2f;
                 rect.maximumAspectRatio = 1.0f;
                 rect.quadratureTolerance = 30.0f;
-                err = nil;
-                if ([handler performRequests:@[rect] error:&err] && !err) {
+                rect_ok = [handler performRequests:@[rect] error:&rect_err];
+                if (rect_ok && !rect_err) {
                     best = largest_quad(rect.results, 0.5f, 0.05);
                 }
+            }
+            if (!best && !seg_ok && !rect_ok) {
+                CGImageRelease(image);
+                NSError *reported = rect_err ?: seg_err;
+                return make_error(
+                    OXI_APPLE_ERR_RUNTIME,
+                    reported ? reported.localizedDescription : @"Vision document detection failed"
+                );
             }
             if (!best) {
                 CGImageRelease(image);

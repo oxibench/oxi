@@ -12,6 +12,14 @@ use dioxus::prelude::*;
 use oxi::{CancelToken, Engine};
 use std::path::PathBuf;
 
+const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(target_os = "windows") {
+    "Show in Explorer"
+} else {
+    "Show in Folder"
+};
+
 const CSS: &str = include_str!("workbench.css");
 const NATIVE: bool = cfg!(all(feature = "desktop", not(target_arch = "wasm32")));
 const SHOW_WATCH: bool = cfg!(not(target_arch = "wasm32"));
@@ -636,7 +644,7 @@ fn result_banner(session: Session, snap: &Workbench) -> Element {
                         button {
                             class: "ob-btn",
                             onclick: move |_| reveal_saved(session),
-                            "Reveal in Finder"
+                            "{REVEAL_LABEL}"
                         }
                     }
                 }
@@ -659,7 +667,7 @@ fn result_banner(session: Session, snap: &Workbench) -> Element {
                     button {
                         class: "ob-btn",
                         onclick: move |_| reveal_saved(session),
-                        "Reveal in Finder"
+                        "{REVEAL_LABEL}"
                     }
                 }
             }

@@ -699,7 +699,8 @@ impl<'a> Converter<'a> {
     /// vertical margin and padding as spacing around its first and last child.
     fn container(&mut self, e: &Element, out: &mut Vec<Block>, fill: bool) -> Result<()> {
         let decls = self.merged_decls(e);
-        let bg = background_from(&decls).filter(|c| fill && is_visible_fill(c));
+        let declared_bg = background_from(&decls);
+        let bg = declared_bg.filter(|c| fill && is_visible_fill(c));
         let text_decls: Vec<(String, String)> = decls
             .iter()
             .filter(|(k, _)| !matches!(k.as_str(), "background-color" | "background"))
@@ -709,6 +710,14 @@ impl<'a> Converter<'a> {
         apply_css_decls(&mut base, &text_decls);
         if let Some(c) = bg {
             base.highlight = Some(c);
+        } else if declared_bg.is_some()
+            || decls
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "background-color" | "background"))
+        {
+            // An explicit white or transparent background clears an outer dark fill
+            // so dark text inside a nested light card is not painted dark-on-dark.
+            base.highlight = None;
         }
         let mut align = self.align_base;
         if e.name == "center" {
@@ -772,9 +781,11 @@ impl<'a> Converter<'a> {
                     .get(1..)
                     .and_then(|l| l.parse::<u8>().ok())
                     .unwrap_or(1);
-                // Headings inherit the container's colour, font and fill.
+                // Headings inherit the container's colour, font and fill, but
+                // keep their heading-level size unless explicitly overridden.
                 let decls = self.merged_decls(e);
                 let mut text = self.text_base.clone();
+                text.size = None;
                 apply_css_decls(&mut text, &decls);
                 let mut inl = Vec::new();
                 self.inline_children(e, &text, &mut inl)?;

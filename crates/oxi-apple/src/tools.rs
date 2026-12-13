@@ -74,13 +74,6 @@ struct HeicEncodeOpts {
 
 // ---------------------------------------------------------------- Helpers
 
-struct PageRaster {
-    page_num: u32,
-    raster: Raster,
-    width_pt: f32,
-    height_pt: f32,
-}
-
 fn check_raster_limits(ctx: &Ctx, raster: &Raster) -> Result<()> {
     if raster.width == 0 || raster.height == 0 || raster.frames.is_empty() {
         return Err(OxiError::corrupt("E-APPLE-EMPTY", "image has no pixels"));
@@ -102,7 +95,13 @@ fn check_raster_limits(ctx: &Ctx, raster: &Raster) -> Result<()> {
 fn raster_to_rgba8(raster: &Raster) -> Result<Vec<u8>> {
     let n = (raster.width as usize)
         .checked_mul(raster.height as usize)
-        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
+        .ok_or_else(|| {
+            OxiError::new(
+                oxi_core::ErrorKind::Limit,
+                "E-APPLE-SIZE",
+                "image dimensions overflow",
+            )
+        })?;
     let src = raster
         .frames
         .first()
@@ -110,9 +109,13 @@ fn raster_to_rgba8(raster: &Raster) -> Result<Vec<u8>> {
         .data
         .as_slice();
     let bpp = raster.format.bytes_per_pixel();
-    let need = n
-        .checked_mul(bpp)
-        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image byte count overflows"))?;
+    let need = n.checked_mul(bpp).ok_or_else(|| {
+        OxiError::new(
+            oxi_core::ErrorKind::Limit,
+            "E-APPLE-SIZE",
+            "image byte count overflows",
+        )
+    })?;
     if src.len() < need {
         return Err(OxiError::corrupt(
             "E-APPLE-RASTER",
@@ -263,8 +266,27 @@ fn parse_hex_rgb(s: &str) -> Result<Option<[u8; 3]>> {
     Ok(Some([r, g, b]))
 }
 
-/// Extract one or more RGBA8 page rasters from either a PDF blob or any image value.
-fn input_to_pages(ctx: &Ctx, input: Value, dpi: u32, pages_spec: &str) -> Result<Vec<PageRaster>> {
+struct OcrPageResult {
+    page_num: u32,
+    width: u32,
+    height: u32,
+    width_pt: f32,
+    height_pt: f32,
+    /// Kept only when building a searchable PDF (`apple.ocr-pdf`); dropped
+    /// immediately after OCR for `apple.ocr` and `apple.ocr-doc` so multi-page
+    /// PDFs stream one raster at a time instead of holding gigabytes in RAM.
+    raster: Option<Raster>,
+    blocks: Vec<VisionTextBlock>,
+}
+
+fn run_ocr_pages(
+    ctx: &Ctx,
+    input: Value,
+    opts: &OcrOpts,
+    keep_rasters: bool,
+) -> Result<Vec<OcrPageResult>> {
+    let accurate = opts.level == "accurate";
+    let langs = (!opts.languages.trim().is_empty()).then_some(opts.languages.as_str());
     let is_pdf = match &input {
         Value::Bytes(blob) => blob.format == Some(PDF) || blob.data.starts_with(b"%PDF-"),
         _ => false,
@@ -279,34 +301,50 @@ fn input_to_pages(ctx: &Ctx, input: Value, dpi: u32, pages_spec: &str) -> Result
         if count == 0 {
             return Err(OxiError::corrupt("E-APPLE-PDF", "PDF has 0 pages"));
         }
-        let selected = parse_pages(pages_spec, count)?;
+        let selected = parse_pages(&opts.pages, count)?;
         ctx.limits.check_pages(selected.len() as u64)?;
 
-        let mut pages = Vec::with_capacity(selected.len());
         let total = selected.len() as u64;
+        let mut results = Vec::with_capacity(selected.len());
         for (idx, &page_num) in selected.iter().enumerate() {
             ctx.check_cancelled()?;
             let rendered =
-                ffi::render_pdf_page(&blob.data, page_num, dpi as f32, ctx.limits.max_pixels)?;
-            let mut raster = Raster::still(
+                ffi::render_pdf_page(&blob.data, page_num, opts.dpi as f32, ctx.limits.max_pixels)?;
+            let blocks = ffi::ocr_rgba(
+                &rendered.rgba,
                 rendered.width,
                 rendered.height,
-                PixelFormat::Rgba8,
-                rendered.rgba,
-            );
-            raster.dpi = Some((dpi as f32, dpi as f32));
-            pages.push(PageRaster {
+                accurate,
+                opts.correction,
+                langs,
+            )?;
+            let raster = if keep_rasters {
+                let mut r = Raster::still(
+                    rendered.width,
+                    rendered.height,
+                    PixelFormat::Rgba8,
+                    rendered.rgba,
+                );
+                r.dpi = Some((opts.dpi as f32, opts.dpi as f32));
+                Some(r)
+            } else {
+                None
+            };
+            results.push(OcrPageResult {
                 page_num,
-                raster,
+                width: rendered.width,
+                height: rendered.height,
                 width_pt: rendered.width_pt,
                 height_pt: rendered.height_pt,
+                raster,
+                blocks,
             });
             ctx.progress((idx + 1) as u64, total, "pages");
         }
-        return Ok(pages);
+        return Ok(results);
     }
 
-    // Any image format or already-decoded Raster.
+    // Single raster image input.
     let raster_val = match input {
         Value::Raster(_) => input,
         other => ctx.to_ir(other, IrKind::Raster)?,
@@ -324,41 +362,26 @@ fn input_to_pages(ctx: &Ctx, input: Value, dpi: u32, pages_spec: &str) -> Result
     let dy = if dy > 1.0 { dy } else { 144.0 };
     let width_pt = (raster.width as f32) * 72.0 / dx;
     let height_pt = (raster.height as f32) * 72.0 / dy;
-    let rgba_raster = Raster::still(raster.width, raster.height, PixelFormat::Rgba8, rgba);
-    Ok(vec![PageRaster {
+    let blocks = ffi::ocr_rgba(
+        &rgba,
+        raster.width,
+        raster.height,
+        accurate,
+        opts.correction,
+        langs,
+    )?;
+    let kept =
+        keep_rasters.then(|| Raster::still(raster.width, raster.height, PixelFormat::Rgba8, rgba));
+    ctx.progress(1, 1, "pages");
+    Ok(vec![OcrPageResult {
         page_num: 1,
-        raster: rgba_raster,
+        width: raster.width,
+        height: raster.height,
         width_pt,
         height_pt,
+        raster: kept,
+        blocks,
     }])
-}
-
-struct OcrPageResult {
-    page: PageRaster,
-    blocks: Vec<VisionTextBlock>,
-}
-
-fn run_ocr_pages(ctx: &Ctx, input: Value, opts: &OcrOpts) -> Result<Vec<OcrPageResult>> {
-    let pages = input_to_pages(ctx, input, opts.dpi, &opts.pages)?;
-    let accurate = opts.level == "accurate";
-    let langs = (!opts.languages.trim().is_empty()).then_some(opts.languages.as_str());
-    let total = pages.len() as u64;
-    let mut results = Vec::with_capacity(pages.len());
-
-    for (idx, page) in pages.into_iter().enumerate() {
-        ctx.check_cancelled()?;
-        let blocks = ffi::ocr_rgba(
-            &page.raster.frames[0].data,
-            page.raster.width,
-            page.raster.height,
-            accurate,
-            opts.correction,
-            langs,
-        )?;
-        results.push(OcrPageResult { page, blocks });
-        ctx.progress((idx + 1) as u64, total, "pages");
-    }
-    Ok(results)
 }
 
 fn join_blocks_text(blocks: &[VisionTextBlock]) -> String {
@@ -477,7 +500,7 @@ impl Tool for OcrInspectTool {
             .into_iter()
             .next()
             .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr requires one input"))?;
-        let results = run_ocr_pages(ctx, input, &opts)?;
+        let results = run_ocr_pages(ctx, input, &opts, false)?;
 
         let full_text = results
             .iter()
@@ -501,9 +524,9 @@ impl Tool for OcrInspectTool {
                     })
                     .collect();
                 json!({
-                    "page": r.page.page_num,
-                    "width": r.page.raster.width,
-                    "height": r.page.raster.height,
+                    "page": r.page_num,
+                    "width": r.width,
+                    "height": r.height,
                     "text": join_blocks_text(&r.blocks),
                     "blocks": blocks,
                 })
@@ -553,7 +576,7 @@ impl Tool for OcrPdfTool {
             .into_iter()
             .next()
             .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr-pdf requires one input"))?;
-        let results = run_ocr_pages(ctx, input, &opts)?;
+        let results = run_ocr_pages(ctx, input, &opts, true)?;
 
         let mut pages = Pages {
             pages: Vec::with_capacity(results.len()),
@@ -567,11 +590,14 @@ impl Tool for OcrPdfTool {
         });
 
         for r in results {
-            let w_pt = r.page.width_pt.max(1.0);
-            let h_pt = r.page.height_pt.max(1.0);
+            let w_pt = r.width_pt.max(1.0);
+            let h_pt = r.height_pt.max(1.0);
+            let raster = r
+                .raster
+                .ok_or_else(|| OxiError::internal("missing rendered page raster"))?;
             let mut items = Vec::with_capacity(1 + r.blocks.len());
             items.push(VecItem::Image {
-                raster: Arc::new(r.page.raster),
+                raster: Arc::new(raster),
                 x: 0.0,
                 y: 0.0,
                 w: w_pt,
@@ -644,7 +670,7 @@ impl Tool for OcrDocTool {
             .into_iter()
             .next()
             .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr-doc requires one input"))?;
-        let results = run_ocr_pages(ctx, input, &opts)?;
+        let results = run_ocr_pages(ctx, input, &opts, false)?;
 
         let mut blocks = Vec::new();
         for (i, r) in results.iter().enumerate() {
@@ -1018,6 +1044,7 @@ impl Tool for EncodeHeicTool {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use oxi_core::ErrorKind;
 
     #[test]
@@ -1671,5 +1698,50 @@ mod tests {
             panic!("expected Raster");
         };
         assert_ne!(out.dpi, Some((300.0, 300.0)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_pdf_render_scales_above_72_dpi_edge_to_edge() {
+        // Minimal valid 1-page 100x100pt PDF filled solid blue (0 0 1 rg 0 0 100 100 re f).
+        let stream = b"0 0 1 rg 0 0 100 100 re f\n";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        push_obj(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        push_obj(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n");
+        let mut obj4 = format!("4 0 obj\n<< /Length {} >>\nstream\n", stream.len()).into_bytes();
+        obj4.extend_from_slice(stream);
+        obj4.extend_from_slice(b"endstream\nendobj\n");
+        push_obj(&obj4);
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for off in offsets.iter().skip(1) {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+
+        let page = ffi::render_pdf_page(&pdf, 1, 144.0, 1_000_000).unwrap();
+        assert_eq!((page.width, page.height), (200, 200));
+        // If CTM failed to scale above 72 dpi, corner (2, 2) would be white margin (255, 255, 255).
+        let corner = (2 * 200 + 2) * 4;
+        assert!(
+            page.rgba[corner] < 30 && page.rgba[corner + 1] < 30 && page.rgba[corner + 2] > 220,
+            "corner pixel was not blue (page did not scale to 144 dpi): {:?}",
+            &page.rgba[corner..corner + 4]
+        );
     }
 }

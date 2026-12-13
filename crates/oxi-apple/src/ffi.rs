@@ -6,7 +6,7 @@
 
 #![allow(unsafe_code)]
 
-use oxi_core::{ErrorKind, OxiError, Result};
+use oxi_core::{OxiError, Result};
 use serde::Deserialize;
 
 /// One text observation returned by Apple Vision (`VNRecognizeTextRequest`).
@@ -54,6 +54,7 @@ pub(crate) struct DecodedRgba {
 
 /// Outcome of document detection and perspective correction.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum Deskewed {
     /// A document quad was found and rectified into this RGBA8 bitmap.
     Rectified(DecodedRgba),
@@ -67,7 +68,13 @@ fn check_rgba(rgba: &[u8], width: u32, height: u32) -> Result<()> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
+        .ok_or_else(|| {
+            OxiError::new(
+                oxi_core::ErrorKind::Limit,
+                "E-APPLE-SIZE",
+                "image dimensions overflow",
+            )
+        })?;
     if rgba.len() < expected || width == 0 || height == 0 {
         return Err(OxiError::corrupt(
             "E-APPLE-RASTER",
@@ -80,12 +87,14 @@ fn check_rgba(rgba: &[u8], width: u32, height: u32) -> Result<()> {
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
+    use oxi_core::ErrorKind;
     use std::ffi::{CStr, CString, c_char, c_void};
 
     const OXI_APPLE_OK: i32 = 0;
     const OXI_APPLE_ERR_CORRUPT: i32 = 1;
     const OXI_APPLE_ERR_LIMIT: i32 = 2;
     const OXI_APPLE_ERR_UNSUPPORTED: i32 = 3;
+    const OXI_APPLE_ERR_PASSWORD: i32 = 5;
 
     #[repr(C)]
     struct OxiAppleResult {
@@ -131,6 +140,9 @@ mod native {
                 }
                 OXI_APPLE_ERR_UNSUPPORTED => {
                     OxiError::unsupported(format!("{code_prefix}-UNSUPPORTED"), msg)
+                }
+                OXI_APPLE_ERR_PASSWORD => {
+                    OxiError::new(ErrorKind::Password, format!("{code_prefix}-PASSWORD"), msg)
                 }
                 _ => OxiError::new(ErrorKind::Internal, format!("{code_prefix}-FAILED"), msg),
             }

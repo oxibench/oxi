@@ -108,7 +108,7 @@ jobs:
       # oxi-apple is not a default member. On Linux it must still compile as a stub.
       - name: Check oxi-apple and the apple feature compile off macOS
         run: |
-          cargo check --locked -p oxi-apple
+          cargo clippy --locked -p oxi-apple --all-targets -- -D warnings
           cargo check --locked -p oxi --features apple
 
   apple-macos:
@@ -261,10 +261,8 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: mdbook@0.5.4
-      # xtask author: implement `cargo run -p xtask -- docs`.
-      - name: Generate the tool reference
-        run: cargo run --locked -p xtask -- docs
-      - name: Check the generated docs are committed
+      # Verify committed generated docs match the live registry without rewriting them first.
+      - name: Check the generated docs are up to date
         run: cargo run --locked -p xtask -- docs --check
       - name: Build the book
         run: |

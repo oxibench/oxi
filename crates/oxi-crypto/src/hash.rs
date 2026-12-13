@@ -6,8 +6,11 @@ use oxi_core::{IrKind, ToolOptions};
 use serde_json::json;
 use sha1::Digest as _;
 
-/// Bytes hashed between cancellation checks and progress events.
+/// Bytes hashed between cancellation checks (64 KiB).
 pub(crate) const CHUNK: usize = 1 << 16;
+
+/// Bytes hashed between progress events (1 MiB) to avoid flooding callbacks.
+const PROGRESS_STEP: u64 = 1 << 20;
 
 /// A supported digest algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,19 +132,23 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// Hash `data` with every algorithm in `algs` in one pass, checking for
-/// cancellation and reporting progress once per chunk.
+/// cancellation every 64 KiB and reporting progress once per MiB (and at EOF).
 pub(crate) fn digest_all(ctx: &Ctx, data: &[u8], algs: &[Algorithm]) -> Result<Vec<String>> {
     ctx.check_cancelled()?;
     let mut hashers: Vec<Hasher> = algs.iter().map(|a| Hasher::new(*a)).collect();
     let total = data.len() as u64;
     let mut done = 0u64;
+    let mut last_reported = 0u64;
     for chunk in data.chunks(CHUNK) {
         ctx.check_cancelled()?;
         for h in &mut hashers {
             h.update(chunk);
         }
         done += chunk.len() as u64;
-        ctx.progress(done, total, "byte");
+        if done == total || done.saturating_sub(last_reported) >= PROGRESS_STEP {
+            ctx.progress(done, total, "byte");
+            last_reported = done;
+        }
     }
     Ok(hashers.into_iter().map(Hasher::finish).collect())
 }

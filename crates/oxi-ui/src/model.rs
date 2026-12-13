@@ -1058,10 +1058,14 @@ where
             // Inspect tools (OCR, barcode scan, hash) report JSON, not files.
             // Keep it as a named artifact so the result card and Save As see it.
             let bytes = serde_json::to_vec_pretty(&record.result).unwrap_or_default();
-            let input = inputs
-                .first()
-                .map(|(_, name)| name.as_str())
-                .unwrap_or(record.input.as_str());
+            let input = if !record.input.is_empty() && record.input != "memory" {
+                record.input.as_str()
+            } else {
+                inputs
+                    .first()
+                    .map(|(_, name)| name.as_str())
+                    .unwrap_or("output")
+            };
             let stem = input.rsplit(['/', '\\']).next().unwrap_or(input);
             let stem = stem.rsplit_once('.').map(|(s, _)| s).unwrap_or(stem);
             let verb = oxi::tool::verb_of(&record.tool);
