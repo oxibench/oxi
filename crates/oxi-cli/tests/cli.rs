@@ -968,3 +968,18 @@ fn any_file_tools_accept_undetectable_bytes() {
     assert_eq!(code(&o), 3);
     assert!(!d.exists("blob.png"));
 }
+
+#[test]
+fn rendering_html_misnamed_as_pdf_into_a_directory_writes_png() {
+    let d = Dir::new();
+    // HTML saved with a `.pdf` name: the engine converts it to PDF first, and
+    // the rendered page has no route back to HTML, so it is written as PNG.
+    d.write(
+        "page.pdf",
+        b"<html><body><h1>Hi</h1><p>text</p></body></html>",
+    );
+    let o = d.oxi(&["pdf", "render", "page.pdf", "-o", "out/"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+    assert!(d.exists("out/page.png"), "{}", stdout(&o));
+    assert!(!d.exists("out/page.html"));
+}

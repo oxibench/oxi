@@ -890,9 +890,20 @@ impl Engine {
                     let format = input_format.ok_or_else(|| {
                         OxiError::internal("no input format to encode this value")
                     })?;
-                    let mut blob = ctx.to_format(other, format)?;
+                    // A raster left over from a document whose real format
+                    // differs from its name (HTML saved as `.pdf`) has no
+                    // route back to that format: write it as PNG instead.
+                    let raster = matches!(other, Value::Raster(_)).then(|| other.clone());
+                    let mut blob = match ctx.to_format(other, format) {
+                        Err(e) if e.code == "E-NO-ROUTE" => match raster {
+                            Some(r) => ctx.to_format(r, FormatId("png"))?,
+                            None => return Err(e),
+                        },
+                        res => res?,
+                    };
                     if blob.name.is_none() {
-                        blob.name = Some(format!("{stem}.{}", format.extension()));
+                        let ext = blob.format.unwrap_or(format).extension();
+                        blob.name = Some(format!("{stem}.{ext}"));
                     }
                     blobs.push(blob);
                 }
