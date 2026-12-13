@@ -64,6 +64,21 @@ fn edges(registry: &Registry) -> impl Iterator<Item = &dyn Tool> {
 type Reach = (u64, Option<(&'static str, Node)>);
 type Best = BTreeMap<Node, Reach>;
 
+/// The family of a format whose family has no tools in this registry, i.e.
+/// a family compiled out of this build.
+fn missing_family(registry: &Registry, kind: Kind) -> Option<&'static str> {
+    let Kind::Format(format) = kind else {
+        return None;
+    };
+    let family = format.info()?.family.as_str();
+    let prefix_len = family.len();
+    let present = registry.tools().any(|tool| {
+        let id = tool.id();
+        id.get(..prefix_len) == Some(family) && id.as_bytes().get(prefix_len) == Some(&b'.')
+    });
+    (!present).then_some(family)
+}
+
 fn search(registry: &Registry, from: Kind) -> Best {
     let start = Node {
         kind: from,
@@ -166,6 +181,18 @@ pub fn plan(registry: &Registry, from: Kind, to: Kind) -> Result<Route> {
         reachable.dedup();
         let hint = if image_source(from) && document_target(to) {
             "images cannot be converted directly to editable text documents without OCR".to_string()
+        } else if let Some(family) = missing_family(registry, from).or_else(|| {
+            // A missing target family only explains the failure when
+            // nothing else is reachable; otherwise list the alternatives.
+            reachable
+                .is_empty()
+                .then(|| missing_family(registry, to))
+                .flatten()
+        }) {
+            format!(
+                "this build of oxi does not include the `{family}` family; install a build \
+                 with it (e.g. `cargo install oxi-cli --features full`)"
+            )
         } else if reachable.is_empty() {
             format!("no converter for {from} is available in this build")
         } else {
@@ -239,7 +266,7 @@ pub fn route_cost(registry: &Registry, from: Kind, to: Kind) -> Option<u64> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::format::{CSV, DOCX, JPEG, PDF, PNG, SVG};
+    use crate::format::{CSV, DOCX, JPEG, MP3, PDF, PNG, SVG, WAV};
     use crate::tool::{Role, Signature};
     use crate::{Options, Value};
 
@@ -380,6 +407,19 @@ mod tests {
         let pdf_to_svg = plan(&reg, Kind::Format(PDF), Kind::Format(SVG)).unwrap();
         assert_eq!(pdf_to_svg.steps, vec!["pdf.convert.pdf-svg"]);
         assert!(!pdf_to_svg.lossy);
+    }
+
+    #[test]
+    fn missing_family_is_named_in_the_no_route_hint() {
+        let reg = registry();
+        let err = plan(&reg, Kind::Format(WAV), Kind::Format(MP3)).unwrap_err();
+        assert_eq!(err.code, "E-NO-ROUTE");
+        let hint = err.hint.clone().unwrap_or_default();
+        assert!(hint.contains("`audio` family"), "{hint}");
+        assert!(hint.contains("--features full"), "{hint}");
+        // A family that is present keeps the generic "can be converted to" hint.
+        let err = plan(&reg, Kind::Format(PNG), Kind::Format(DOCX)).unwrap_err();
+        assert!(!err.hint.clone().unwrap_or_default().contains("family"));
     }
 
     #[test]
