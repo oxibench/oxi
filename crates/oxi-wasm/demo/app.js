@@ -10,6 +10,52 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 
+// ------------------------------------------------------------ subtle Web Audio cues
+
+const SOUND_KEY = 'oxibench.sound';
+let soundEnabled = (() => {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+})();
+let audioCtx = null;
+
+function playCue(kind) {
+  if (!soundEnabled) return;
+  try {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return;
+    if (!audioCtx) audioCtx = new Ctor();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    const tone = (f0, f1, dur, gainVal, type = 'sine', offset = 0) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(f1, now + offset + dur);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(gainVal, now + offset + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    };
+    if (kind === 'click') tone(880, 620, 0.022, 0.025, 'triangle');
+    else if (kind === 'drop') tone(220, 118, 0.055, 0.045, 'sine');
+    else if (kind === 'success') {
+      tone(523.25, 523.25, 0.09, 0.035, 'sine', 0);
+      tone(783.99, 783.99, 0.14, 0.04, 'sine', 0.065);
+    } else if (kind === 'save') tone(660, 990, 0.07, 0.035, 'sine');
+    else if (kind === 'error') tone(190, 135, 0.095, 0.04, 'triangle');
+  } catch {
+    /* ignore audio errors in restricted / headless browsers */
+  }
+}
+
 // ------------------------------------------------------------ formats
 
 /** Format id → brand family class (oxi-core's Family; data and text use docs). */
@@ -225,9 +271,11 @@ async function take(f) {
       /* keep the unfiltered list if a module's tool catalog cannot be read */
     }
     renderTargets(choices, filtered);
+    playCue('drop');
     status(`Probed with the ${r.module} module.`);
   } catch (e) {
     $('file-section').hidden = true;
+    playCue('error');
     errorBanner(e);
     status('Probe failed.');
   }
@@ -251,6 +299,7 @@ function cliLine(fmt) {
 
 async function choose(fmt) {
   if (!file || running) return;
+  playCue('click');
   target = fmt;
   for (const b of $('targets').children) b.setAttribute('aria-pressed', String(b.dataset.format === fmt));
   $('go').disabled = false;
@@ -287,6 +336,7 @@ function outputRow(o) {
   const url = URL.createObjectURL(blob);
   objectUrls.push(url);
   const link = el('a', { className: 'ob-btn', href: url, download: o.name, textContent: 'Download' });
+  link.addEventListener('click', () => playCue('save'));
   return el(
     'li',
     { className: 'out' },
@@ -350,9 +400,11 @@ async function convert() {
     $('result-meta').textContent = `${r.outputs.length} file${r.outputs.length === 1 ? '' : 's'} · ${bytes(file.size)} → ${bytes(total)} · ${r.summary.elapsed_ms} ms · ${r.module} module`;
     $('result-section').hidden = r.outputs.length === 0;
     $('progress-text').textContent = ok ? 'Done' : `Failed (exit ${r.exit_code})`;
+    playCue(ok ? 'success' : 'error');
     status(ok ? `Converted in ${r.summary.elapsed_ms} ms. Nothing was uploaded.` : 'Conversion failed.');
   } catch (err) {
     setProgress('failed');
+    playCue('error');
     $('progress-text').textContent = err?.code === 'E-CANCELLED' ? 'Cancelled' : 'Failed';
     if (err?.code === 'E-CANCELLED') banner('info', err.code, 'The run was cancelled.');
     else errorBanner(err);
@@ -388,6 +440,24 @@ drop.addEventListener('drop', (e) => {
 });
 $('go').addEventListener('click', convert);
 $('cancel').addEventListener('click', () => running?.cancel());
+const soundBtn = $('sound-toggle');
+if (soundBtn) {
+  const syncSound = () => {
+    soundBtn.setAttribute('aria-pressed', String(soundEnabled));
+    soundBtn.textContent = soundEnabled ? 'Sound' : 'Muted';
+  };
+  syncSound();
+  soundBtn.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    try {
+      localStorage.setItem(SOUND_KEY, soundEnabled ? 'on' : 'off');
+    } catch {
+      /* ignore storage errors */
+    }
+    syncSound();
+    if (soundEnabled) playCue('click');
+  });
+}
 
 try {
   const res = await fetch('./manifest.json');

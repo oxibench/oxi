@@ -122,6 +122,7 @@ OxiAppleResult oxi_apple_heic_encode(
     float dpi_y
 );
 
+#ifdef OXI_APPLE_TESTSUPPORT
 /* ---- Test support (used only by the crate's unit tests) ---- */
 
 /* Render `payload` as a QR code (CIQRCodeGenerator, correction level M), scaled by
@@ -143,6 +144,7 @@ OxiAppleResult oxi_apple_testsupport_heic_oriented(
     uint32_t height,
     uint32_t orientation
 );
+#endif /* OXI_APPLE_TESTSUPPORT */
 
 #ifdef __cplusplus
 }

@@ -42,16 +42,20 @@ fn real_main() -> i32 {
     let mode = args::prescan(&raw);
     match mode {
         Mode::Version => {
-            println!("oxi {}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "oxi {}",
+                env!("CARGO_PKG_VERSION")
+            );
             return 0;
         }
         Mode::Help => {
             let help = args::root().render_long_help();
             if raw.is_empty() {
-                eprintln!("{help}");
+                let _ = writeln!(std::io::stderr().lock(), "{help}");
                 return 2;
             }
-            println!("{help}");
+            let _ = writeln!(std::io::stdout().lock(), "{help}");
             return 0;
         }
         _ => {}
@@ -431,12 +435,14 @@ fn execute(engine: &Engine, job: Job, s: &Settings) -> Result<i32> {
             body.insert("lines".into(), lines.into());
             report::extra_line("explain", body);
         } else if job.dry_run {
+            let mut out = std::io::stdout().lock();
             for l in &lines {
-                println!("{l}");
+                let _ = writeln!(out, "{l}");
             }
         } else {
+            let mut err = std::io::stderr().lock();
             for l in &lines {
-                eprintln!("{l}");
+                let _ = writeln!(err, "{l}");
             }
         }
     }
@@ -720,7 +726,7 @@ fn cmd_probe(m: &ArgMatches) -> Result<i32> {
                 if s.style.json {
                     report::ndjson_line(&serde_json::to_string(&report).unwrap_or_default());
                 } else {
-                    print!("{}", print_probe(&report, &name));
+                    let _ = write!(std::io::stdout().lock(), "{}", print_probe(&report, &name));
                 }
             }
             Err(e) => {
@@ -754,12 +760,13 @@ fn cmd_tools(m: &ArgMatches) -> Result<i32> {
     );
     if s.style.json {
         let list: Vec<Json> = selected.iter().map(|t| tools::tool_json(*t)).collect();
-        println!(
+        let _ = writeln!(
+            std::io::stdout().lock(),
             "{}",
             serde_json::to_string_pretty(&Json::Array(list)).unwrap_or_default()
         );
     } else {
-        print!("{}", tools::tools_text(&selected));
+        let _ = write!(std::io::stdout().lock(), "{}", tools::tools_text(&selected));
     }
     Ok(0)
 }
@@ -771,16 +778,23 @@ fn cmd_help(m: &ArgMatches) -> Result<i32> {
         .map(|v| v.cloned().collect())
         .unwrap_or_default();
     let reg = oxi::registry();
+    let mut out = std::io::stdout().lock();
     match words.as_slice() {
         [] => {
-            println!("{}", tools::full_command(&reg).render_long_help());
+            let _ = writeln!(out, "{}", tools::full_command(&reg).render_long_help());
         }
         [family] if args::FAMILIES.contains(&family.as_str()) && reg.get(family).is_none() => {
             let mut cmd = tools::family_command(&reg, family);
-            println!("{}", cmd.render_long_help());
-            print!("{}", tools::tools_text(&tools::family_tools(&reg, family)));
+            let _ = writeln!(out, "{}", cmd.render_long_help());
+            let _ = write!(
+                out,
+                "{}",
+                tools::tools_text(&tools::family_tools(&reg, family))
+            );
         }
-        _ => print!("{}", tools::tool_help(tools::find_tool(&reg, &words)?)),
+        _ => {
+            let _ = write!(out, "{}", tools::tool_help(tools::find_tool(&reg, &words)?));
+        }
     }
     Ok(0)
 }

@@ -6,11 +6,13 @@ use crate::model::{self, BatchStatus, Workbench, shared_engine};
 use crate::present::{self, NoticeLevel};
 use crate::preview::{self, Preview};
 use crate::save;
+use crate::sound::{self, Sound};
 use crate::watch::WatchSession;
 use dioxus::prelude::dioxus_elements::HasFileData;
 use dioxus::prelude::*;
 use oxi::{CancelToken, Engine};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
     "Reveal in Finder"
@@ -23,6 +25,9 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 const CSS: &str = include_str!("workbench.css");
 const NATIVE: bool = cfg!(all(feature = "desktop", not(target_arch = "wasm32")));
 const SHOW_WATCH: bool = cfg!(not(target_arch = "wasm32"));
+
+/// Sound on or off. Mirrors the topbar toggle so any handler can play a cue.
+static SOUND_ON: AtomicBool = AtomicBool::new(true);
 
 type Session = Signal<Workbench, SyncStorage>;
 type CancelSlot = Signal<CancelToken, SyncStorage>;
@@ -55,6 +60,34 @@ pub fn app() -> Element {
     let over = use_signal(|| false);
     let batch_paths = use_signal(Vec::<PathBuf>::new);
     let batch_dir = use_signal(String::new);
+    let mut sound_on = use_signal(|| true);
+    let mut heard = use_signal(|| 0u64);
+
+    // Restore the stored sound preference once.
+    use_hook(move || {
+        spawn(async move {
+            let stored = dioxus::document::eval(&sound::load_pref_js())
+                .join::<serde_json::Value>()
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            let on = sound::parse_pref(&stored);
+            SOUND_ON.store(on, Ordering::Relaxed);
+            sound_on.set(on);
+        });
+    });
+    // Play each cue the session raises (export done, error, save) exactly once.
+    use_effect(move || {
+        let (seq, cue) = {
+            let current = session.read();
+            (current.sound_seq, current.sound)
+        };
+        if seq != *heard.peek() {
+            heard.set(seq);
+            if let Some(cue) = cue {
+                sfx(cue);
+            }
+        }
+    });
 
     let engine = match shared_engine() {
         Ok(engine) => engine,
@@ -72,6 +105,7 @@ pub fn app() -> Element {
     let cli_is_open = *cli_open.read();
     let tab_now = *tab.read();
     let dragging = *over.read();
+    let sound_now = *sound_on.read();
     let (cli, yaml) = pipeline_text(engine, &snap);
 
     rsx! {
@@ -90,18 +124,27 @@ pub fn app() -> Element {
                 div { class: "ob-seg", role: "tablist", aria_label: "Mode",
                     button {
                         aria_pressed: pressed(mode_now == Mode::Studio),
-                        onclick: move |_| mode.set(Mode::Studio),
+                        onclick: move |_| {
+                            sfx(Sound::Click);
+                            mode.set(Mode::Studio);
+                        },
                         "Studio"
                     }
                     button {
                         aria_pressed: pressed(mode_now == Mode::Batch),
-                        onclick: move |_| mode.set(Mode::Batch),
+                        onclick: move |_| {
+                            sfx(Sound::Click);
+                            mode.set(Mode::Batch);
+                        },
                         "Batch"
                     }
                     if SHOW_WATCH {
                         button {
                             aria_pressed: pressed(mode_now == Mode::Watch),
-                            onclick: move |_| mode.set(Mode::Watch),
+                            onclick: move |_| {
+                                sfx(Sound::Click);
+                                mode.set(Mode::Watch);
+                            },
                             "Watch"
                         }
                     }
@@ -111,15 +154,31 @@ pub fn app() -> Element {
                 button {
                     class: "ob-btn ob-btn--ghost",
                     onclick: move |_| {
+                        sfx(Sound::Click);
                         let next = if theme.read().as_str() == "dark" { "light" } else { "dark" };
                         theme.set(next.to_string());
                     },
                     if theme_name == "dark" { "Light" } else { "Dark" }
                 }
                 button {
+                    class: "ob-btn ob-btn--ghost ob-sound",
+                    aria_pressed: pressed(sound_now),
+                    aria_label: if sound_now { "Sound on" } else { "Sound off" },
+                    title: if sound_now { "Sound on: click to mute" } else { "Sound off: click to unmute" },
+                    onclick: move |_| {
+                        let next = !*sound_on.peek();
+                        SOUND_ON.store(next, Ordering::Relaxed);
+                        sound_on.set(next);
+                        let _ = dioxus::document::eval(&sound::store_pref_js(next));
+                        sfx(Sound::Click);
+                    },
+                    {speaker_icon(sound_now)}
+                }
+                button {
                     class: "ob-btn ob-btn--ghost",
                     aria_pressed: pressed(cli_is_open),
                     onclick: move |_| {
+                        sfx(Sound::Click);
                         let open = !*cli_open.read();
                         cli_open.set(open);
                     },
@@ -176,6 +235,31 @@ fn brand_mark() -> Element {
     }
 }
 
+/// Inline speaker glyph: waves when sound is on, a cross when muted.
+fn speaker_icon(on: bool) -> Element {
+    rsx! {
+        svg {
+            class: "ob-icon",
+            view_box: "0 0 16 16",
+            width: "16",
+            height: "16",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.5",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            path { d: "M2.5 6H5L8.5 3V13L5 10H2.5Z", fill: "currentColor" }
+            if on {
+                path { d: "M10.75 5.75A3.2 3.2 0 0 1 10.75 10.25" }
+                path { d: "M12.6 3.9A5.8 5.8 0 0 1 12.6 12.1" }
+            } else {
+                path { d: "M11 6L14 9M14 6L11 9" }
+            }
+        }
+    }
+}
+
 fn empty_state(
     session: Session,
     engine: &'static Engine,
@@ -197,7 +281,11 @@ fn empty_state(
                 ondrop: move |evt| {
                     evt.prevent_default();
                     over.set(false);
-                    ingest_files(session, evt.files(), true);
+                    let files = evt.files();
+                    if !files.is_empty() {
+                        sfx(Sound::Drop);
+                    }
+                    ingest_files(session, files, true);
                 },
                 h2 { class: "ob-h3", "Drop any file or folder here" }
                 p { class: "ob-meta", "Nothing is uploaded. Conversion stays on this device." }
@@ -208,25 +296,28 @@ fn empty_state(
             div { class: "ob-tiles",
                 button {
                     class: "ob-tile",
-                    onclick: move |_| arm_pdf_export(session),
+                    onclick: move |_| {
+                        sfx(Sound::Click);
+                        arm_pdf_export(session);
+                    },
                     strong { "PDF → SVG / Word" }
                     span { "Drop a PDF, then pick a format" }
                 }
                 button {
                     class: "ob-tile",
-                    onclick: move |_| apply_path(session, "/compress-pdf"),
+                    onclick: move |_| click_path(session, "/compress-pdf"),
                     strong { "Compress PDF" }
                     span { "Smaller file, same pages" }
                 }
                 button {
                     class: "ob-tile",
-                    onclick: move |_| apply_path(session, "/convert-image"),
+                    onclick: move |_| click_path(session, "/convert-image"),
                     strong { "Image Studio" }
                     span { "Convert, resize, export" }
                 }
                 button {
                     class: "ob-tile",
-                    onclick: move |_| apply_path(session, "/merge-pdf"),
+                    onclick: move |_| click_path(session, "/merge-pdf"),
                     strong { "Merge PDFs" }
                     span { "Combine files, in order" }
                 }
@@ -244,7 +335,7 @@ fn empty_state(
                             button {
                                 key: "{path}",
                                 class: "ob-tile ob-tile--vision",
-                                onclick: move |_| apply_path(session, path),
+                                onclick: move |_| click_path(session, path),
                                 span { class: "ob-eyebrow", "Apple Vision · on-device" }
                                 strong { "{title}" }
                                 span { "{hint}" }
@@ -320,7 +411,10 @@ fn studio(
                 if snap.running {
                     button {
                         class: "ob-btn ob-btn--danger",
-                        onclick: move |_| cancel.read().cancel(),
+                        onclick: move |_| {
+                            sfx(Sound::Error);
+                            cancel.read().cancel();
+                        },
                         "Cancel"
                     }
                 }
@@ -366,7 +460,7 @@ fn canvas(
             }
             {page_nav(session, snap)}
             if snap.running {
-                div { class: "ob-progress",
+                div { class: "ob-progress ob-progress--active",
                     span { style: "{bar}" }
                 }
             }
@@ -714,7 +808,10 @@ fn inspector(
                     button {
                         key: "{label}",
                         aria_pressed: pressed(item == active),
-                        onclick: move |_| tab.set(item),
+                        onclick: move |_| {
+                            sfx(Sound::Click);
+                            tab.set(item);
+                        },
                         "{label}"
                     }
                 }
@@ -745,7 +842,10 @@ fn convert_tab(mut session: Session, snap: &Workbench) -> Element {
                         key: "{format}",
                         class: "ob-pill",
                         aria_pressed: pressed(pressed_now),
-                        onclick: move |_| session.write().arm_target(&format),
+                        onclick: move |_| {
+                            sfx(Sound::Click);
+                            session.write().arm_target(&format);
+                        },
                         "{code}"
                     }
                 }
@@ -831,6 +931,7 @@ fn field_control(mut session: Session, field: &crate::forms::Field, current: Str
                     r#type: "checkbox",
                     checked: checked,
                     aria_label: "{name}",
+                    onkeydown: keep_arrows,
                     onchange: move |evt| {
                         let value = if evt.checked() { "true" } else { "false" };
                         session.write().form_values.insert(name.clone(), value.to_string());
@@ -852,6 +953,7 @@ fn field_control(mut session: Session, field: &crate::forms::Field, current: Str
                                 key: "{value}",
                                 aria_pressed: pressed(on),
                                 onclick: move |_| {
+                                    sfx(Sound::Click);
                                     session.write().form_values.insert(key_name.clone(), value.clone());
                                 },
                                 "{choice}"
@@ -1008,13 +1110,18 @@ fn batch_view(
                         BatchStatus::Running => "ob-status ob-status--warn",
                         BatchStatus::Pending => "ob-meta",
                     };
+                    let bar_class = if row.status == BatchStatus::Running {
+                        "ob-progress ob-progress--active"
+                    } else {
+                        "ob-progress"
+                    };
                     let detail = row.error.clone().unwrap_or_else(|| row.outputs.join(", "));
                     rsx! {
                         div { key: "{row.path}", class: "ob-row",
                             span { class: "ob-badge fmt-docs", "FILE" }
                             span { class: "name", "{name}" }
                             span { class: "ob-num ob-meta", "{row.done}/{row.total}" }
-                            div { class: "ob-progress", span { style: "{bar}" } }
+                            div { class: "{bar_class}", span { style: "{bar}" } }
                             span { class: "{class}", "{status}" }
                             if !detail.is_empty() {
                                 span { class: "ob-meta", "{detail}" }
@@ -1092,7 +1199,14 @@ fn choose_button(session: Session, replace: bool) -> Element {
                     r#type: "file",
                     multiple: true,
                     aria_label: "Choose files",
-                    onchange: move |evt| ingest_files(session, evt.files(), replace),
+                    onkeydown: keep_arrows,
+                    onchange: move |evt| {
+                        let files = evt.files();
+                        if !files.is_empty() {
+                            sfx(Sound::Drop);
+                        }
+                        ingest_files(session, files, replace);
+                    },
                 }
             }
         }
@@ -1119,9 +1233,12 @@ fn available_tabs(groups: &crate::model::ActionGroups) -> Vec<Tab> {
     tabs
 }
 
-/// Arrow keys in a text field or slider move the caret or value, not the page.
+/// Arrow keys in a text field, slider or toggle move the caret or value, not the page.
+///
+/// Every `input` in this view sets `onkeydown: keep_arrows` (a test checks it),
+/// so a key the field owns never reaches [`on_shortcut`] on the root.
 fn keep_arrows(evt: KeyboardEvent) {
-    if matches!(evt.key(), Key::ArrowLeft | Key::ArrowRight) {
+    if model::field_owns_key(&evt.key().to_string()) {
         evt.stop_propagation();
     }
 }
@@ -1130,7 +1247,10 @@ fn on_shortcut(mut session: Session, cancel: CancelSlot, evt: KeyboardEvent) {
     let key = evt.key().to_string();
     let mods = evt.modifiers();
     let command = mods.meta() || mods.ctrl();
-    let Some(shortcut) = model::shortcut_for(&key, command, false, &session.read()) else {
+    // Fields stop the keys they own (see `keep_arrows`), so a key that reaches
+    // the root did not come from inside a field.
+    let in_field = false;
+    let Some(shortcut) = model::shortcut_for(&key, command, in_field, &session.read()) else {
         return;
     };
     evt.prevent_default();
@@ -1142,7 +1262,17 @@ fn on_shortcut(mut session: Session, cancel: CancelSlot, evt: KeyboardEvent) {
             session.write().step_page(1);
         }
         model::Shortcut::Export => start_export(session, cancel),
-        model::Shortcut::Cancel => cancel.read().cancel(),
+        model::Shortcut::Cancel => {
+            sfx(Sound::Error);
+            cancel.read().cancel();
+        }
+    }
+}
+
+/// Play `cue` when sound is on. Never fails: the snippet swallows every error.
+fn sfx(cue: Sound) {
+    if let Some(js) = sound::sound_js(cue, SOUND_ON.load(Ordering::Relaxed)) {
+        let _ = dioxus::document::eval(&js);
     }
 }
 
@@ -1225,6 +1355,11 @@ fn apply_path(mut session: Session, path: &'static str) {
     }
 }
 
+fn click_path(session: Session, path: &'static str) {
+    sfx(Sound::Click);
+    apply_path(session, path);
+}
+
 fn arm_pdf_export(mut session: Session) {
     let mut current = session.write();
     current.pipeline.steps.clear();
@@ -1239,8 +1374,9 @@ fn arm(mut session: Session, id: &str) {
         return;
     };
     let mut current = session.write();
-    if let Err(err) = current.arm_tool(engine.registry(), id) {
-        current.fail(&err);
+    match current.arm_tool(engine.registry(), id) {
+        Ok(_) => sfx(Sound::Click),
+        Err(err) => current.fail(&err),
     }
 }
 
@@ -1297,6 +1433,7 @@ fn ingest_files(mut session: Session, files: Vec<dioxus_elements::FileData>, rep
                     let mut current = session.write();
                     current.notice_level = NoticeLevel::Error;
                     current.notice = Some(err.to_string());
+                    current.cue(Sound::Error);
                 }
             }
         }
@@ -1328,6 +1465,7 @@ fn install_bytes(
         if opened.is_empty() {
             current.notice_level = NoticeLevel::Error;
             current.notice = warning.or_else(|| Some("No file could be opened.".to_string()));
+            current.cue(Sound::Error);
             return;
         }
         if let Err(err) = current.attach_opened(engine, opened, replace) {
@@ -1390,6 +1528,7 @@ fn start_export(mut session: Session, mut cancel: CancelSlot) {
         if inputs.is_empty() {
             current.notice_level = NoticeLevel::Error;
             current.notice = Some("E-UI-INPUT: open a file first".to_string());
+            current.cue(Sound::Error);
             return;
         }
         let before = inputs.iter().fold(0u64, |sum, (bytes, _)| {
@@ -1469,6 +1608,7 @@ fn save_outputs(mut session: Session) {
                     current.saved_paths = vec![path];
                     current.notice_level = NoticeLevel::Success;
                     current.notice = Some("Saved.".to_string());
+                    current.cue(Sound::Save);
                 }
                 Err(err) => session.write().fail(&err),
             }
@@ -1487,6 +1627,7 @@ fn save_outputs(mut session: Session) {
                 current.saved_paths = paths;
                 current.notice_level = NoticeLevel::Success;
                 current.notice = Some("Saved.".to_string());
+                current.cue(Sound::Save);
             }
             Err(err) => session.write().fail(&err),
         }
@@ -1499,6 +1640,7 @@ fn save_outputs(mut session: Session) {
         let mut current = session.write();
         current.notice_level = NoticeLevel::Success;
         current.notice = Some("Download started.".to_string());
+        current.cue(Sound::Save);
     }
 }
 
@@ -1536,6 +1678,9 @@ fn pick_native(session: Session, replace: bool) {
     else {
         return;
     };
+    if !paths.is_empty() {
+        sfx(Sound::Drop);
+    }
     on_background(move || open_paths(session, paths, replace));
 }
 
@@ -1622,8 +1767,10 @@ fn start_batch(
     };
     let paths = batch_paths.read().clone();
     if paths.is_empty() {
-        session.write().notice_level = NoticeLevel::Error;
-        session.write().notice = Some("E-UI-BATCH: choose files first".to_string());
+        let mut current = session.write();
+        current.notice_level = NoticeLevel::Error;
+        current.notice = Some("E-UI-BATCH: choose files first".to_string());
+        current.cue(Sound::Error);
         return;
     }
     let dir = if batch_dir.read().is_empty() {
@@ -1692,6 +1839,7 @@ fn start_batch(
                 current.saved_paths = vec![dir];
                 current.notice_level = NoticeLevel::Success;
                 current.notice = Some("Batch finished.".to_string());
+                current.cue(Sound::Success);
             }
             Err(err) => current.fail(&err),
         }
@@ -1812,7 +1960,10 @@ fn on_background(work: impl FnOnce() + Send + 'static) {
 
 fn copy_text(text: &str) {
     let escaped = js_string(text);
-    dioxus::document::eval(&format!("navigator.clipboard.writeText(\"{escaped}\")"));
+    dioxus::document::eval(&format!(
+        "try{{navigator.clipboard.writeText(\"{escaped}\").catch(function(){{}});}}catch(e){{}}"
+    ));
+    sfx(Sound::Save);
 }
 
 #[cfg(not(feature = "desktop"))]

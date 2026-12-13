@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 base64 = "0.22.1"
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 oxi-core.workspace = true
 png = "0.18.1"
 rustybuzz = "0.20.1"
@@ -22,3 +23,6 @@ workspace = true
 [dev-dependencies]
 lopdf = { version = "0.48.0", default-features = false }
 serde_json = "1"
+
+[build-dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

@@ -305,7 +305,7 @@ OxiAppleResult oxi_apple_render_pdf_page(
     }
 }
 
-OxiAppleResult oxi_apple_ocr_rgba(
+static OxiAppleResult oxi_apple_ocr_rgba_impl(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height,
@@ -391,7 +391,22 @@ OxiAppleResult oxi_apple_ocr_rgba(
     }
 }
 
-OxiAppleResult oxi_apple_foreground_mask_rgba(
+OxiAppleResult oxi_apple_ocr_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    bool accurate,
+    bool language_correction,
+    const char *languages_csv
+) {
+    @try {
+        return oxi_apple_ocr_rgba_impl(rgba, width, height, accurate, language_correction, languages_csv);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
+    }
+}
+
+static OxiAppleResult oxi_apple_foreground_mask_rgba_impl(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height
@@ -510,7 +525,19 @@ OxiAppleResult oxi_apple_foreground_mask_rgba(
     }
 }
 
-OxiAppleResult oxi_apple_detect_barcodes_rgba(
+OxiAppleResult oxi_apple_foreground_mask_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height
+) {
+    @try {
+        return oxi_apple_foreground_mask_rgba_impl(rgba, width, height);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
+    }
+}
+
+static OxiAppleResult oxi_apple_detect_barcodes_rgba_impl(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height
@@ -551,6 +578,18 @@ OxiAppleResult oxi_apple_detect_barcodes_rgba(
         }
 
         return make_ok_json(items);
+    }
+}
+
+OxiAppleResult oxi_apple_detect_barcodes_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height
+) {
+    @try {
+        return oxi_apple_detect_barcodes_rgba_impl(rgba, width, height);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
     }
 }
 
@@ -604,7 +643,7 @@ static void apply_exif_orientation(
     }
 }
 
-OxiAppleResult oxi_apple_heic_decode(
+static OxiAppleResult oxi_apple_heic_decode_impl(
     const uint8_t *bytes,
     size_t len,
     uint64_t max_pixels
@@ -776,7 +815,19 @@ OxiAppleResult oxi_apple_heic_decode(
     }
 }
 
-OxiAppleResult oxi_apple_heic_encode(
+OxiAppleResult oxi_apple_heic_decode(
+    const uint8_t *bytes,
+    size_t len,
+    uint64_t max_pixels
+) {
+    @try {
+        return oxi_apple_heic_decode_impl(bytes, len, max_pixels);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
+    }
+}
+
+static OxiAppleResult oxi_apple_heic_encode_impl(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height,
@@ -822,6 +873,22 @@ OxiAppleResult oxi_apple_heic_encode(
             return make_error(OXI_APPLE_ERR_RUNTIME, @"ImageIO failed to finalize HEIC output");
         }
         return make_ok_bytes(outData.bytes, outData.length);
+    }
+}
+
+OxiAppleResult oxi_apple_heic_encode(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    float quality,
+    bool strip_metadata,
+    float dpi_x,
+    float dpi_y
+) {
+    @try {
+        return oxi_apple_heic_encode_impl(rgba, width, height, quality, strip_metadata, dpi_x, dpi_y);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
     }
 }
 
@@ -898,7 +965,7 @@ static CIVector *pixel_vector(CGPoint normalized, uint32_t width, uint32_t heigh
     return [CIVector vectorWithX:x Y:y];
 }
 
-OxiAppleResult oxi_apple_deskew_rgba(
+static OxiAppleResult oxi_apple_deskew_rgba_impl(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height,
@@ -1030,6 +1097,21 @@ OxiAppleResult oxi_apple_deskew_rgba(
     }
 }
 
+OxiAppleResult oxi_apple_deskew_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    bool enhance,
+    uint64_t max_pixels
+) {
+    @try {
+        return oxi_apple_deskew_rgba_impl(rgba, width, height, enhance, max_pixels);
+    } @catch (NSException *ex) {
+        return make_error(OXI_APPLE_ERR_RUNTIME, ex.reason ?: ex.name);
+    }
+}
+
+#ifdef OXI_APPLE_TESTSUPPORT
 /* ------------------------------------------------------------------ test support */
 
 OxiAppleResult oxi_apple_testsupport_qr_rgba(const char *payload, uint32_t scale) {
@@ -1195,3 +1277,5 @@ OxiAppleResult oxi_apple_testsupport_heic_oriented(
         return make_ok_bytes(outData.bytes, outData.length);
     }
 }
+
+#endif /* OXI_APPLE_TESTSUPPORT */

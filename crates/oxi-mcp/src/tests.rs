@@ -622,3 +622,53 @@ fn compact_tools_list_is_five_tools_and_much_smaller_than_full() {
     );
     eprintln!("mcp tools/list compact={compact_bytes} bytes full={full_bytes} bytes");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_apple_tools_are_searchable_and_png_converts_to_heic() {
+    let dir = tmp("apple");
+    let allow = std::fs::canonicalize(&dir.0).unwrap();
+    let png_path = allow.join("dot.png");
+    std::fs::write(&png_path, PNG).unwrap();
+    let heic_path = allow.join("dot.heic");
+
+    let responses = session(
+        std::slice::from_ref(&allow),
+        &[
+            call(1, "oxi_search_tools", json!({"query": "ocr"})),
+            call(
+                2,
+                "oxi_convert",
+                json!({
+                    "input": png_path.display().to_string(),
+                    "output": heic_path.display().to_string(),
+                    "format": "heic"
+                }),
+            ),
+        ],
+    );
+
+    let found = ok_body(by_id(&responses, 1));
+    let ids: Vec<&str> = found["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"apple.ocr"), "apple.ocr missing: {ids:?}");
+    assert!(
+        ids.contains(&"apple.ocr-pdf"),
+        "apple.ocr-pdf missing: {ids:?}"
+    );
+
+    let converted = ok_body(by_id(&responses, 2));
+    assert!(converted["outputs"][0]["size"].as_u64().unwrap() > 0);
+    let bytes = std::fs::read(&heic_path).unwrap();
+    // ISO-BMFF `ftyp` box with a HEIF brand.
+    assert_eq!(&bytes[4..8], b"ftyp", "not an ISO-BMFF file");
+    let brand = std::str::from_utf8(&bytes[8..12]).unwrap();
+    assert!(
+        ["heic", "heix", "mif1", "msf1", "hevc"].contains(&brand),
+        "unexpected brand {brand}"
+    );
+}

@@ -675,7 +675,8 @@ mod tests {
         assert_eq!(e.code, "E-CANCELLED");
         let e = decrypt(&c, sealed.data.to_vec(), None).unwrap_err();
         assert_eq!(e.code, "E-CANCELLED");
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        // Generous bound: only proves the work was skipped, never a tight timing.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

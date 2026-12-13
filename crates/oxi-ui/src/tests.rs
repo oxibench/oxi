@@ -1236,33 +1236,40 @@ fn artifact(name: &str, format: &str, bytes: &[u8]) -> OutputArtifact {
         format: format.into(),
         bytes: bytes.to_vec(),
         size: bytes.len() as u64,
+        from_inspect: false,
+    }
+}
+
+/// The JSON report of an inspect tool (OCR, barcode scan), as `run_memory` builds it.
+fn inspect_artifact(name: &str, bytes: &[u8]) -> OutputArtifact {
+    OutputArtifact {
+        from_inspect: true,
+        ..artifact(name, "json", bytes)
     }
 }
 
 #[test]
 fn ocr_and_barcode_results_read_as_text() {
-    let ocr = artifact(
+    let ocr = inspect_artifact(
         "scan.json",
-        "json",
         br#"{"engine":"apple-vision","page_count":1,"text":"  Hello\nWorld  ","pages":[]}"#,
     );
     let found = readable_result(std::slice::from_ref(&ocr)).unwrap();
     assert_eq!(found.title, "Extracted text");
     assert_eq!(found.text, "Hello\nWorld");
 
-    let blank = artifact("scan.json", "json", br#"{"text":"   ","pages":[]}"#);
+    let blank = inspect_artifact("scan.json", br#"{"text":"   ","pages":[]}"#);
     assert_eq!(readable_result(&[blank]).unwrap().text, "No text found.");
 
-    let codes = artifact(
+    let codes = inspect_artifact(
         "codes.json",
-        "json",
         br#"{"count":2,"barcodes":[{"symbology":"qr","payload":"https://example.com"},{"symbology":"ean13","payload":"4006381333931"}]}"#,
     );
     let found = readable_result(&[codes]).unwrap();
     assert_eq!(found.title, "Scanned codes");
     assert_eq!(found.text, "QR: https://example.com\nEAN13: 4006381333931");
 
-    let none = artifact("codes.json", "json", br#"{"count":0,"barcodes":[]}"#);
+    let none = inspect_artifact("codes.json", br#"{"count":0,"barcodes":[]}"#);
     assert_eq!(
         readable_result(&[none]).unwrap().text,
         "No QR codes or barcodes found."
@@ -1270,6 +1277,38 @@ fn ocr_and_barcode_results_read_as_text() {
 
     let txt = artifact("page.txt", "txt", b"plain words\n");
     assert_eq!(readable_result(&[txt]).unwrap().text, "plain words");
+    let md = artifact("notes.md", "md", b"# Title\n\nBody\n");
+    let found = readable_result(&[md]).unwrap();
+    assert_eq!(found.title, "Markdown");
+    assert_eq!(found.text, "# Title\n\nBody");
+}
+
+#[test]
+fn json_conversion_with_text_key_is_not_an_ocr_card() {
+    // A converted JSON document that happens to carry `text` or `barcodes`.
+    let converted = artifact("doc.json", "json", br#"{"text":"hello"}"#);
+    assert!(!converted.from_inspect);
+    assert!(readable_result(std::slice::from_ref(&converted)).is_none());
+    let codes = artifact("doc.json", "json", br#"{"barcodes":[{"payload":"x"}]}"#);
+    assert!(readable_result(&[codes]).is_none());
+
+    // The same bytes from an inspect tool are OCR text.
+    let scanned = inspect_artifact("scan.json", br#"{"text":"hello"}"#);
+    let found = readable_result(&[scanned]).unwrap();
+    assert_eq!(found.title, "Extracted text");
+    assert_eq!(found.text, "hello");
+
+    // store_run keeps the file preview for the conversion.
+    let mut session = Workbench::default();
+    session.store_run(
+        MemoryRun {
+            bytes: vec![converted.bytes.clone()],
+            warnings: Vec::new(),
+            artifacts: vec![converted],
+        },
+        1,
+    );
+    assert!(session.output_text.is_none());
 }
 
 #[test]
@@ -1282,6 +1321,8 @@ fn ordinary_and_hostile_outputs_are_not_readable_results() {
     let b = artifact("b.json", "json", br#"{"text":"b"}"#);
     assert!(readable_result(&[a, b]).is_none());
     // Truncated JSON, invalid UTF-8, a wrong-typed field and binary bytes never panic.
+    let plain = inspect_artifact("out.json", br#"{"hello":"world"}"#);
+    assert!(readable_result(&[plain]).is_none());
     for bytes in [
         &br#"{"text":"unterminated"#[..],
         &[0xFF, 0xFE, b'{', 0x00][..],
@@ -1290,7 +1331,7 @@ fn ordinary_and_hostile_outputs_are_not_readable_results() {
         DOT_PNG,
         &b""[..],
     ] {
-        let item = artifact("x.json", "json", bytes);
+        let item = inspect_artifact("x.json", bytes);
         assert!(readable_result(&[item]).is_none(), "{bytes:?}");
     }
     assert!(readable_result(&[]).is_none());
@@ -1301,7 +1342,7 @@ fn store_run_keeps_readable_text_and_reopen_clears_it() {
     let run = MemoryRun {
         bytes: vec![br#"{"text":"Invoice 42"}"#.to_vec()],
         warnings: Vec::new(),
-        artifacts: vec![artifact("scan.json", "json", br#"{"text":"Invoice 42"}"#)],
+        artifacts: vec![inspect_artifact("scan.json", br#"{"text":"Invoice 42"}"#)],
     };
     let mut session = Workbench::default();
     session
@@ -1410,8 +1451,155 @@ fn inspect_results_become_a_named_json_artifact() {
     assert_eq!(artifact.name, "in-hash.json");
     assert_eq!(artifact.format, "json");
     assert_eq!(artifact.size, artifact.bytes.len() as u64);
+    assert!(artifact.from_inspect, "inspect reports are flagged");
     let parsed: Json = serde_json::from_slice(&artifact.bytes).unwrap();
     assert!(parsed.is_object(), "{parsed}");
     // A hash report is JSON to save, not OCR text.
     assert!(readable_result(&run.artifacts).is_none());
+}
+
+#[test]
+fn sound_snippets_are_guarded_js_and_respect_mute() {
+    for cue in Sound::ALL {
+        assert!(
+            sound_js(cue, false).is_none(),
+            "{} plays while muted",
+            cue.name()
+        );
+        let js = sound_js(cue, true).unwrap();
+        // Wrapped so a webview without audio never throws.
+        assert!(js.starts_with("try{"), "{js}");
+        assert!(js.ends_with("}catch(e){}"), "{js}");
+        assert!(js.contains("AudioContext"), "{js}");
+        assert!(js.contains("if(!A)return;"), "{js}");
+        // Balanced brackets and no Rust formatting leftovers.
+        for (open, close) in [('(', ')'), ('{', '}'), ('[', ']')] {
+            assert_eq!(
+                js.matches(open).count(),
+                js.matches(close).count(),
+                "{open}{close} in {js}"
+            );
+        }
+        assert!(!js.contains("NaN") && !js.contains("inf"), "{js}");
+        // One parameter tuple per note.
+        let notes = cue.notes();
+        assert!(!notes.is_empty());
+        assert_eq!(
+            js.matches("\"sine\"").count() + js.matches("\"triangle\"").count(),
+            notes.len()
+        );
+        for note in notes {
+            assert!(
+                note.gain > 0.0 && note.gain <= 0.05,
+                "{} is too loud",
+                cue.name()
+            );
+            assert!(note.length_ms > 0 && note.length_ms <= 160);
+        }
+        assert!(
+            cue.length_ms() <= 160,
+            "{} lasts {}ms",
+            cue.name(),
+            cue.length_ms()
+        );
+    }
+    // The spec'd pitches.
+    let click = sound_js(Sound::Click, true).unwrap();
+    assert!(
+        click.contains("[880.00,620.00,0.000,0.018,0.0300,"),
+        "{click}"
+    );
+    let success = sound_js(Sound::Success, true).unwrap();
+    assert!(
+        success.contains("[523.25,") && success.contains("[783.99,"),
+        "{success}"
+    );
+    assert_eq!(Sound::Success.length_ms(), 160);
+    let error = sound_js(Sound::Error, true).unwrap();
+    assert!(
+        error.contains("[190.00,140.00,0.000,0.090,0.0450,"),
+        "{error}"
+    );
+}
+
+#[test]
+fn sound_preference_round_trips_and_defaults_on() {
+    assert!(sound::store_pref_js(false).contains(r#"setItem("oxibench.sound","off")"#));
+    assert!(sound::store_pref_js(true).contains(r#"setItem("oxibench.sound","on")"#));
+    assert!(sound::load_pref_js().starts_with("try{return localStorage.getItem("));
+    assert!(sound::parse_pref(&Json::Null));
+    assert!(sound::parse_pref(&Json::String("on".into())));
+    assert!(!sound::parse_pref(&Json::String("off".into())));
+    assert!(!sound::parse_pref(&Json::String(" false ".into())));
+    // Garbage in storage never mutes the app.
+    assert!(sound::parse_pref(&Json::from(42)));
+    assert!(sound::parse_pref(&Json::String("\u{0}<script>".into())));
+}
+
+#[test]
+fn session_cues_success_error_once_each() {
+    let mut session = Workbench::default();
+    assert_eq!((session.sound, session.sound_seq), (None, 0));
+    session.store_run(
+        MemoryRun {
+            bytes: Vec::new(),
+            warnings: Vec::new(),
+            artifacts: vec![artifact("a.png", "png", DOT_PNG)],
+        },
+        1,
+    );
+    assert_eq!(
+        (session.sound, session.sound_seq),
+        (Some(Sound::Success), 1)
+    );
+    session.fail(&oxi::OxiError::corrupt("E-UI-TEST", "bad"));
+    assert_eq!((session.sound, session.sound_seq), (Some(Sound::Error), 2));
+    // A cancel already played its own cue from the button.
+    session.fail(&oxi::OxiError::cancelled());
+    assert_eq!(session.sound_seq, 2);
+}
+
+#[test]
+fn every_input_keeps_its_arrow_keys() {
+    // Fields own the arrow keys: the root shortcut handler never sees them.
+    for key in ["ArrowLeft", "ArrowRight"] {
+        assert!(field_owns_key(key));
+    }
+    assert!(!field_owns_key("Enter") && !field_owns_key("Escape"));
+    let session = paged(3, 1);
+    for key in ["ArrowLeft", "ArrowRight"] {
+        assert!(shortcut_for(key, false, false, &session).is_some());
+        assert_eq!(shortcut_for(key, false, true, &session), None, "{key}");
+    }
+
+    // Every input, textarea and select in the view stops the keys it owns.
+    let view = include_str!("components/workbench.rs");
+    let mut seen = 0;
+    for tag in ["input {", "textarea {", "select {"] {
+        for (at, _) in view.match_indices(tag) {
+            // The element's own block: from its `{` to the matching `}`.
+            let body = &view[at..];
+            let mut depth = 0usize;
+            let mut end = body.len();
+            for (i, ch) in body.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                body[..end].contains("onkeydown: keep_arrows"),
+                "{tag} at byte {at} lets arrows turn the page"
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen >= 4, "found {seen} fields");
 }

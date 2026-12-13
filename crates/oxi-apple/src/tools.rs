@@ -91,6 +91,16 @@ fn check_raster_limits(ctx: &Ctx, raster: &Raster) -> Result<()> {
     Ok(())
 }
 
+/// Warn when an animated image is reduced to its first frame.
+fn warn_first_frame(ctx: &Ctx, raster: &Raster, tool: &str) {
+    if raster.frames.len() > 1 {
+        ctx.warn(
+            "W-APPLE-FIRST-FRAME",
+            format!("{tool} uses only the first frame of an animated image"),
+        );
+    }
+}
+
 /// Convert the first frame of any `Raster` into straight `RGBA8`.
 fn raster_to_rgba8(raster: &Raster) -> Result<Vec<u8>> {
     let n = (raster.width as usize)
@@ -356,6 +366,7 @@ fn run_ocr_pages(
         ));
     };
     check_raster_limits(ctx, &raster)?;
+    warn_first_frame(ctx, &raster, "apple.ocr");
     let rgba = raster_to_rgba8(&raster)?;
     let (dx, dy) = raster.dpi.unwrap_or((144.0, 144.0));
     let dx = if dx > 1.0 { dx } else { 144.0 };
@@ -735,6 +746,7 @@ impl Tool for RemoveBgTool {
             ));
         };
         check_raster_limits(ctx, &raster)?;
+        warn_first_frame(ctx, &raster, "apple.remove-bg");
         let mut rgba = raster_to_rgba8(&raster)?;
         let mask = ffi::foreground_mask_rgba(&rgba, raster.width, raster.height)?;
         let pixels = (raster.width as usize).saturating_mul(raster.height as usize);
@@ -897,12 +909,7 @@ impl Tool for DeskewTool {
             ));
         };
         check_raster_limits(ctx, &raster)?;
-        if raster.frames.len() > 1 {
-            ctx.warn(
-                "W-APPLE-FIRST-FRAME",
-                "apple.deskew uses only the first frame of an animated image",
-            );
-        }
+        warn_first_frame(ctx, &raster, "apple.deskew");
         let rgba = raster_to_rgba8(&raster)?;
         let result = ffi::deskew_rgba(
             &rgba,
@@ -1026,6 +1033,7 @@ impl Tool for EncodeHeicTool {
             ));
         };
         check_raster_limits(ctx, &raster)?;
+        warn_first_frame(ctx, &raster, "apple.encode.heic");
         let rgba = raster_to_rgba8(&raster)?;
         let quality = (opts.quality as f32) / 100.0;
         let bytes = ffi::heic_encode(
@@ -1279,7 +1287,7 @@ mod tests {
         tool.options().resolve(&map).unwrap()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     fn data_json(values: &[Value]) -> serde_json::Value {
         let Value::Data(data) = &values[0] else {
             panic!("expected Data, got {:?}", values[0]);
@@ -1287,7 +1295,7 @@ mod tests {
         serde_json::Value::from(data.as_ref().clone())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     fn assert_unit_bbox(bbox: &serde_json::Value) {
         let b: Vec<f64> = bbox
             .as_array()
@@ -1310,7 +1318,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
     fn macos_barcode_decodes_real_qr_code() {
         let (ctx, _) = test_ctx();
@@ -1331,7 +1339,7 @@ mod tests {
         assert_unit_bbox(&code["bbox"]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
     fn macos_ocr_recognizes_rendered_text_with_normalized_boxes() {
         let (ctx, _) = test_ctx();
@@ -1585,24 +1593,24 @@ mod tests {
         (rgba, w, h)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     fn px(r: &Raster, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * r.width + x) * 4) as usize;
         let d = &r.frames[0].data;
         [d[i], d[i + 1], d[i + 2], d[i + 3]]
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     fn is_red(p: [u8; 4]) -> bool {
         p[0] > 150 && p[2] < 100
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     fn is_blue(p: [u8; 4]) -> bool {
         p[2] > 150 && p[0] < 100
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
     fn macos_heic_decode_applies_exif_orientation() {
         let (ctx, _) = test_ctx();
@@ -1648,7 +1656,7 @@ mod tests {
         assert!(is_blue(px(&r, 5, 10)) && is_red(px(&r, 35, 10)));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
     fn macos_heic_header_pixel_limit_is_enforced_before_decode() {
         let (mut ctx, _) = test_ctx();

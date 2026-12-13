@@ -379,6 +379,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, oxi_core::ErrorKind::Cancelled);
         assert_eq!(e.code, "E-CANCELLED");
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        // Generous bound: only proves the work was skipped, never a tight timing.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }

@@ -276,6 +276,48 @@ pre { background: var(--bg-sunken); border: 1px solid var(--border-subtle); bord
 .delta--down { color: var(--success); }
 .delta--up { color: var(--text-secondary); }
 
+/* ---------- Micro-animations & tactile polish ---------- */
+@keyframes ob-reveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ob-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.panel:not([hidden]),
+.banner,
+.out {
+  animation: ob-reveal 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.ob-dropzone {
+  transition: border-color 160ms ease, background 160ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms ease;
+}
+.ob-dropzone[data-over="true"] {
+  transform: scale(1.008);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 22%, transparent);
+}
+.ob-btn,
+.ob-pill {
+  transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.ob-btn:active:not(:disabled),
+.ob-pill:active:not(:disabled) {
+  transform: scale(0.975);
+}
+.ob-progress--busy > span {
+  width: 100% !important;
+  background: linear-gradient(
+    90deg,
+    var(--accent-primary) 0%,
+    color-mix(in srgb, var(--accent-primary) 62%, white) 50%,
+    var(--accent-primary) 100%
+  );
+  background-size: 200% 100%;
+  animation: ob-shimmer 1.15s linear infinite;
+}
+.sound-btn[aria-pressed="false"] { opacity: 0.6; }
+
 @media (max-width: 560px) {
   .bar { gap: var(--space-2); }
   .wordmark { display: none; }

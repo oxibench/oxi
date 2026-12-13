@@ -190,6 +190,37 @@ fn twenty_faces_are_bundled_and_parse() {
 }
 
 #[test]
+fn bundled_fonts_inflate_to_the_exact_ttf_files() {
+    // build.rs compresses assets/fonts/*.ttf; the inflated bytes must match the
+    // files byte for byte, and repeated calls must hand out the same memory.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ttf"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 20);
+    let mut raw_total = 0;
+    for path in &files {
+        let raw = std::fs::read(path).unwrap();
+        raw_total += raw.len();
+        assert!(
+            fonts::bundled().iter().any(|f| f.data == raw.as_slice()),
+            "{} does not round-trip",
+            path.display()
+        );
+    }
+    let total: usize = fonts::bundled().iter().map(|f| f.data.len()).sum();
+    assert_eq!(total, raw_total);
+    assert!(std::ptr::eq(fonts::bundled(), fonts::bundled()));
+    assert!(std::ptr::eq(
+        fonts::bundled()[0].data,
+        fonts::bundled()[0].data
+    ));
+}
+
+#[test]
 fn substitution_table() {
     let s = fonts::substitute;
     assert_eq!(s("Calibri"), Some("Carlito"));

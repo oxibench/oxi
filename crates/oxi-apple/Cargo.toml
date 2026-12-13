@@ -13,7 +13,7 @@ oxi-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
+[build-dependencies]
 cc = "1.14"
 
 # Same lints as the workspace, except `unsafe_code` is `deny` so the audited

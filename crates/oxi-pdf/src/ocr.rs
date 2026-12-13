@@ -1,4 +1,5 @@
-//! `pdf.ocr`: add an invisible, searchable text layer from the `ml.ocr` tool.
+//! `pdf.ocr`: add an invisible, searchable text layer from `apple.ocr` (macOS)
+//! or `ml.ocr`, found through the registry.
 
 use crate::content::{cm, display_matrix};
 use crate::fonts;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 /// Options for `pdf.ocr`.
 #[derive(ToolOptions, Debug)]
 pub struct OcrOpts {
-    /// Language passed to the OCR engine
+    /// Language passed to the OCR engine (`eng` lets Apple Vision detect the language)
     #[opt(default = "eng")]
     lang: String,
     /// Resolution pages are rendered at for recognition
@@ -29,7 +30,7 @@ pdf_tool! {
     /// `pdf.ocr`: searchable text over scanned pages.
     Ocr {
         id: "pdf.ocr",
-        summary: "Recognise text on scanned pages and add it as an invisible, searchable layer (needs `ml.ocr`)",
+        summary: "Recognise text on scanned pages and add it as an invisible, searchable layer (uses `apple.ocr` on macOS, otherwise `ml.ocr`)",
         signature: Signature::transform(Kind::Format(PDF)),
         options: OcrOpts,
         run: ocr,
@@ -60,40 +61,98 @@ fn number(d: Option<&Data>) -> Option<f32> {
     }
 }
 
-/// Words from the `ml.ocr` result `{"words":[{"text","x","y","w","h"}]}`.
-pub(crate) fn parse_words(data: &Data) -> Result<Vec<Word>> {
+/// A positive-sized, finite word box; trims the text and drops empty ones.
+fn make_word(text: &str, x: f32, y: f32, w: f32, h: f32) -> Option<Word> {
+    let text = text.trim().to_string();
+    (!text.is_empty() && [x, y, w, h].iter().all(|v| v.is_finite()) && w > 0.0 && h > 0.0)
+        .then_some(Word { text, x, y, w, h })
+}
+
+/// Words from an `ml.ocr` result `{"words":[{"text","x","y","w","h"}]}` (pixels)
+/// or an `apple.ocr` result `{"pages":[{"blocks":[{"text","bbox":[x,y,w,h]}]}]}`
+/// whose boxes are `[0,1]` fractions of the image with a top-left origin.
+/// `width` and `height` are the pixel size of the recognised raster.
+pub(crate) fn parse_words(data: &Data, width: u32, height: u32) -> Result<Vec<Word>> {
     let bad = || {
-        OxiError::internal("E-PDF-OCR-RESULT: the OCR tool returned data without a `words` list")
+        OxiError::internal(
+            "E-PDF-OCR-RESULT: the OCR tool returned data without a `words` or `pages` list",
+        )
     };
     let Data::Object(top) = data else {
         return Err(bad());
     };
-    let Some(Data::Array(words)) = field(top, "words") else {
+    if let Some(Data::Array(words)) = field(top, "words") {
+        return Ok(words
+            .iter()
+            .filter_map(|w| {
+                let Data::Object(f) = w else { return None };
+                let Data::String(text) = field(f, "text")? else {
+                    return None;
+                };
+                make_word(
+                    text,
+                    number(field(f, "x"))?,
+                    number(field(f, "y"))?,
+                    number(field(f, "w"))?,
+                    number(field(f, "h"))?,
+                )
+            })
+            .collect());
+    }
+    let Some(Data::Array(pages)) = field(top, "pages") else {
         return Err(bad());
     };
-    Ok(words
-        .iter()
-        .filter_map(|w| {
-            let Data::Object(f) = w else { return None };
-            let text = match field(f, "text")? {
-                Data::String(s) => s.trim().to_string(),
-                _ => return None,
+    let (pw, ph) = (width as f32, height as f32);
+    let mut out = Vec::new();
+    for page in pages {
+        let Data::Object(p) = page else { continue };
+        let Some(Data::Array(blocks)) = field(p, "blocks") else {
+            continue;
+        };
+        for block in blocks {
+            let Data::Object(f) = block else { continue };
+            let Some(Data::String(text)) = field(f, "text") else {
+                continue;
             };
-            let word = Word {
-                text,
-                x: number(field(f, "x"))?,
-                y: number(field(f, "y"))?,
-                w: number(field(f, "w"))?,
-                h: number(field(f, "h"))?,
+            let Some(Data::Array(bbox)) = field(f, "bbox") else {
+                continue;
             };
-            (!word.text.is_empty()
-                && word.w > 0.0
-                && word.h > 0.0
-                && word.x.is_finite()
-                && word.y.is_finite())
-            .then_some(word)
-        })
-        .collect())
+            let [nx, ny, nw, nh] = bbox.as_slice() else {
+                continue;
+            };
+            let (Some(nx), Some(ny), Some(nw), Some(nh)) = (
+                number(Some(nx)),
+                number(Some(ny)),
+                number(Some(nw)),
+                number(Some(nh)),
+            ) else {
+                continue;
+            };
+            if let Some(word) = make_word(text, nx * pw, ny * ph, nw * pw, nh * ph) {
+                out.push(word);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The language to hand to `apple.ocr`: an empty string asks Vision to detect
+/// it, and common Tesseract-style codes map to BCP-47 tags.
+fn apple_languages(lang: &str) -> String {
+    match lang.trim() {
+        "" | "eng" => String::new(),
+        "fra" => "fr-FR".into(),
+        "deu" => "de-DE".into(),
+        "spa" => "es-ES".into(),
+        "ita" => "it-IT".into(),
+        "por" => "pt-BR".into(),
+        "rus" => "ru-RU".into(),
+        "jpn" => "ja-JP".into(),
+        "kor" => "ko-KR".into(),
+        "chi_sim" => "zh-Hans".into(),
+        "chi_tra" => "zh-Hant".into(),
+        other => other.to_string(),
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -107,18 +166,33 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
-    let Some(engine) = ctx.registry.get("ml.ocr") else {
-        return Err(OxiError::unsupported(
-            "E-PDF-OCR-UNAVAILABLE",
-            "OCR needs the `ml.ocr` tool, which this build does not include",
-        )
-        .with_hint("use a build of oxi with the `ml` feature enabled"));
+    let (engine, is_apple) = match ctx.registry.get("apple.ocr") {
+        Some(engine) => (engine, true),
+        None => match ctx.registry.get("ml.ocr") {
+            Some(engine) => (engine, false),
+            None => {
+                return Err(OxiError::unsupported(
+                    "E-PDF-OCR-UNAVAILABLE",
+                    "OCR needs the `apple.ocr` (macOS) or `ml.ocr` tool, and this build has neither",
+                )
+                .with_hint(
+                    "use a macOS build of oxi with the `apple` feature, or a build with the `ml` feature",
+                ));
+            }
+        },
     };
     let (mut doc, name) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
     let picks = parse_pages(o.pages.as_deref(), all.len())?;
     let mut raw = serde_json::Map::new();
-    raw.insert("lang".into(), serde_json::Value::String(o.lang.clone()));
+    if is_apple {
+        raw.insert(
+            "languages".into(),
+            serde_json::Value::String(apple_languages(&o.lang)),
+        );
+    } else {
+        raw.insert("lang".into(), serde_json::Value::String(o.lang.clone()));
+    }
     let engine_opts = engine.options().resolve_lenient(&raw)?;
     let font = fonts::glyphless_font(&mut doc);
     let scale = 72.0 / o.dpi as f32;
@@ -144,7 +218,8 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
         let Some((_, raster)) = rendered.pop() else {
             continue;
         };
-        let ph = raster.height as f32;
+        let (rw, rh) = (raster.width, raster.height);
+        let ph = rh as f32;
         let result = engine
             .run(ctx, vec![Value::Raster(Arc::new(raster))], &engine_opts)
             .map_err(|e| e.at_page(i as u64 + 1))?;
@@ -156,7 +231,7 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
                 ));
             }
         };
-        let words = parse_words(&data)?;
+        let words = parse_words(&data, rw, rh)?;
         if words.is_empty() {
             continue;
         }
@@ -201,15 +276,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_words_and_skips_bad_entries() {
+    fn parses_ml_words_and_skips_bad_entries() {
         let d = Data::from(serde_json::json!({"words": [
             {"text": "Hello", "x": 10, "y": 20, "w": 50, "h": 12},
             {"text": "", "x": 0, "y": 0, "w": 1, "h": 1},
+            {"text": "zero", "x": 0, "y": 0, "w": 0, "h": 1},
             {"text": "bad"}
         ]}));
-        let w = parse_words(&d).unwrap();
+        let w = parse_words(&d, 1000, 1000).unwrap();
+        assert_eq!(
+            w,
+            vec![Word {
+                text: "Hello".into(),
+                x: 10.0,
+                y: 20.0,
+                w: 50.0,
+                h: 12.0
+            }]
+        );
+        assert!(parse_words(&Data::Null, 1, 1).is_err());
+    }
+
+    #[test]
+    fn parses_apple_blocks_scaled_to_pixels() {
+        let d = Data::from(serde_json::json!({"pages": [{"page": 1, "blocks": [
+            {"text": " Hello world ", "confidence": 0.9, "bbox": [0.1, 0.2, 0.5, 0.05]},
+            {"text": "second", "bbox": [0.0, 0.5, 1.0, 0.1]}
+        ]}]}));
+        let w = parse_words(&d, 2000, 1000).unwrap();
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0].text, "Hello world");
+        assert!((w[0].x - 200.0).abs() < 1e-3);
+        assert!((w[0].y - 200.0).abs() < 1e-3);
+        assert!((w[0].w - 1000.0).abs() < 1e-3);
+        assert!((w[0].h - 50.0).abs() < 1e-3);
+        assert!((w[1].w - 2000.0).abs() < 1e-3);
+        assert!((w[1].y - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn apple_malformed_blocks_are_skipped_not_fatal() {
+        let d = Data::from(serde_json::json!({"pages": [
+            "not a page",
+            {"no_blocks": true},
+            {"blocks": [
+                {"text": "short", "bbox": [0.1, 0.1, 0.2]},
+                {"text": "nonnum", "bbox": ["a", 0.1, 0.2, 0.2]},
+                {"bbox": [0.1, 0.1, 0.2, 0.2]},
+                {"text": "", "bbox": [0.1, 0.1, 0.2, 0.2]},
+                {"text": "flat", "bbox": [0.1, 0.1, 0.2, 0.0]},
+                {"text": "inf", "bbox": [0.1, 0.1, 1e300, 0.2]},
+                {"text": "ok", "bbox": [0.1, 0.1, 0.2, 0.2]}
+            ]}
+        ]}));
+        let w = parse_words(&d, 100, 100).unwrap();
         assert_eq!(w.len(), 1);
-        assert_eq!(w[0].text, "Hello");
-        assert!(parse_words(&Data::Null).is_err());
+        assert_eq!(w[0].text, "ok");
+        // Zero-sized rasters yield no boxes rather than dividing or panicking.
+        assert!(parse_words(&d, 0, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_result_shapes_are_errors() {
+        for v in [
+            serde_json::json!({}),
+            serde_json::json!({"words": 3}),
+            serde_json::json!({"pages": "x"}),
+            serde_json::json!([1, 2]),
+        ] {
+            assert!(parse_words(&Data::from(v), 10, 10).is_err());
+        }
+    }
+
+    #[test]
+    fn apple_language_mapping() {
+        assert_eq!(apple_languages("eng"), "");
+        assert_eq!(apple_languages("deu"), "de-DE");
+        assert_eq!(apple_languages("fr-CA"), "fr-CA");
     }
 }

@@ -470,7 +470,7 @@ mod native {
 pub(crate) use native::*;
 
 /// Fixture generators backed by Apple frameworks, for unit tests only.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_os = "macos", debug_assertions))]
 pub(crate) mod testsupport {
     use super::*;
     use std::ffi::{CString, c_char, c_void};

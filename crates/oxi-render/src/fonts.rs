@@ -26,14 +26,22 @@ pub struct FontFile {
     pub data: &'static [u8],
 }
 
+/// One bundled face as compiled in: zlib-compressed by `build.rs`.
+struct Packed {
+    family: &'static str,
+    bold: bool,
+    italic: bool,
+    zlib: &'static [u8],
+}
+
 macro_rules! bundle {
     ($( $family:literal, $file:literal, $bold:literal, $italic:literal; )*) => {
-        static BUNDLED: &[FontFile] = &[
-            $( FontFile {
+        static PACKED: &[Packed] = &[
+            $( Packed {
                 family: $family,
                 bold: $bold,
                 italic: $italic,
-                data: include_bytes!(concat!("../assets/fonts/", $file)),
+                zlib: include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".z")),
             }, )*
         ];
     };
@@ -62,9 +70,44 @@ bundle! {
     "Caladea", "Caladea-BoldItalic.ttf", true, true;
 }
 
-/// Every bundled face.
+/// Largest inflated bundled font; the biggest real one is under 1 MiB.
+const MAX_BUNDLED_FONT: usize = 16 << 20;
+
+/// Inflated bytes of every bundled face, in `PACKED` order. Built on first use,
+/// so commands that never touch fonts never pay for decompression.
+fn inflated() -> &'static [Vec<u8>] {
+    static DATA: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        PACKED
+            .iter()
+            .map(|p| {
+                // Compressed at build time from our own files, so this cannot
+                // fail short of a broken build; a failed face is left empty
+                // and skipped by `bundled()`.
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(p.zlib, MAX_BUNDLED_FONT)
+                    .unwrap_or_default()
+            })
+            .collect()
+    })
+}
+
+/// Every bundled face. The first call inflates the compressed fonts (about
+/// 7 MiB); later calls are free.
 pub fn bundled() -> &'static [FontFile] {
-    BUNDLED
+    static FILES: OnceLock<Vec<FontFile>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        PACKED
+            .iter()
+            .zip(inflated())
+            .filter(|(_, data)| !data.is_empty())
+            .map(|(p, data)| FontFile {
+                family: p.family,
+                bold: p.bold,
+                italic: p.italic,
+                data: data.as_slice(),
+            })
+            .collect()
+    })
 }
 
 /// Family used when nothing better is known.
@@ -120,7 +163,7 @@ fn normalize(name: &str) -> String {
 /// Matching ignores case, surrounding quotes and repeated spaces.
 pub fn substitute(requested: &str) -> Option<&'static str> {
     let key = normalize(requested);
-    if BUNDLED.iter().any(|f| normalize(f.family) == key) {
+    if PACKED.iter().any(|f| normalize(f.family) == key) {
         return None;
     }
     SUBSTITUTES
@@ -395,7 +438,7 @@ impl FontDb {
     pub fn bundled() -> &'static FontDb {
         static DB: OnceLock<FontDb> = OnceLock::new();
         DB.get_or_init(|| {
-            let faces = BUNDLED
+            let faces = bundled()
                 .iter()
                 .filter_map(|f| {
                     let mut face = Face::parse(FontBytes::Static(f.data), 0, true, Some(f.family))?;

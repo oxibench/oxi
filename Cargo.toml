@@ -76,9 +76,15 @@ opt-level = 3
 strip = true
 
 # CLI release: `cargo build --profile cli -p oxi-cli`.
+# Size first: `opt-level = "z"` roughly halves `__text`; LTO, one codegen unit
+# and strip come from `release`.
 [profile.cli]
 inherits = "release"
+opt-level = "z"
 panic = "abort"
+lto = "fat"
+codegen-units = 1
+strip = true
 
 [profile.wasm]
 inherits = "release"

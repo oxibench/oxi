@@ -822,7 +822,7 @@ Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 26800000
 
 ## `pdf.ocr`
 
-Recognise text on scanned pages and add it as an invisible, searchable layer (needs `ml.ocr`)
+Recognise text on scanned pages and add it as an invisible, searchable layer (uses `apple.ocr` on macOS, otherwise `ml.ocr`)
 
 | | |
 | --- | --- |
@@ -837,7 +837,7 @@ Recognise text on scanned pages and add it as an invisible, searchable layer (ne
 
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
-| `--lang` | `lang` | string | `eng` |  | Language passed to the OCR engine |
+| `--lang` | `lang` | string | `eng` |  | Language passed to the OCR engine (`eng` lets Apple Vision detect the language) |
 | `--dpi` | `dpi` | integer | `300` | 50..=1200 | Resolution pages are rendered at for recognition |
 | `--pages` | `pages` | string | none |  | Pages to recognise, such as `1-3` (default all) |
 | `--force` | `force` | bool | none |  | Also recognise pages that already have text |

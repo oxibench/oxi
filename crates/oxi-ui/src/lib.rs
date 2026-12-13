@@ -16,6 +16,7 @@ pub mod present;
 pub mod preview;
 pub mod routes;
 pub mod save;
+pub mod sound;
 pub mod watch;
 
 #[cfg(any(feature = "desktop", feature = "web"))]
@@ -27,9 +28,9 @@ pub use cli_gen::{PipelineBuilder, cli_command, recipe_yaml};
 pub use forms::{Field, FieldKind, form_from_schema, validate_values};
 pub use model::{
     MemoryRun, OpenFile, OutputArtifact, ReadableResult, RunUpdate, Shortcut, Workbench,
-    actions_for, inspect_bytes, inspect_path, pipeline_uses_every_file, progress_ignore,
-    readable_result, run_batch, run_batch_live, run_memory, run_memory_live, shortcut_for,
-    spawn_memory_run, view_of,
+    actions_for, field_owns_key, inspect_bytes, inspect_path, pipeline_uses_every_file,
+    progress_ignore, readable_result, run_batch, run_batch_live, run_memory, run_memory_live,
+    shortcut_for, spawn_memory_run, view_of,
 };
 pub use present::{
     NoticeLevel, badge_class, badge_code, default_batch_dir, document_facts, format_bytes,
@@ -41,6 +42,7 @@ pub use routes::{Focus, Landing, apply_landing, parse_route, resolve_tool, visio
 pub use save::reveal_args;
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::write_bytes_atomic;
+pub use sound::{Sound, sound_js};
 pub use watch::{POLL_EVERY, WatchFolder, WatchSession};
 
 #[cfg(test)]

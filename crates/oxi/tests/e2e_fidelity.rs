@@ -650,6 +650,32 @@ mod apple {
     }
 
     #[test]
+    fn pdf_ocr_dispatches_to_apple_vision_on_macos() {
+        let _guard = vision();
+        let engine = engine();
+        let png = text_png(&engine);
+        let image_pdf = one_output(
+            &run(&engine, &filtered(&png, "label.png", "pdf.from-images")),
+            "pdf.from-images",
+        );
+        assert!(image_pdf.starts_with(b"%PDF-"));
+
+        let searchable = one_output(
+            &run(&engine, &filtered(&image_pdf, "scan.pdf", "pdf.ocr")),
+            "pdf.ocr",
+        );
+        assert!(searchable.starts_with(b"%PDF-"));
+        let text = run(
+            &engine,
+            &filtered(&searchable, "searchable.pdf", "pdf.extract-text"),
+        );
+        ok(&text, "extract-text after pdf.ocr");
+        let t = payload(&text).to_uppercase();
+        assert!(t.contains("OXIBENCH"), "pdf.ocr text: {t}");
+        assert!(t.contains("2026"), "pdf.ocr text: {t}");
+    }
+
+    #[test]
     fn ocr_pdf_on_garbage_fails_cleanly() {
         let _guard = vision();
         let engine = engine();

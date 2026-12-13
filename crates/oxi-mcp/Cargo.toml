@@ -12,8 +12,15 @@ name = "oxi-mcp"
 path = "src/main.rs"
 
 [dependencies]
-oxi = { workspace = true, features = ["default"] }
 serde_json.workspace = true
+
+# `oxi` is default-features = false in the workspace. On macOS this shell also
+# links `apple` (Vision OCR, barcodes, native HEIC codecs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
 
 [dev-dependencies]
 serde_json.workspace = true

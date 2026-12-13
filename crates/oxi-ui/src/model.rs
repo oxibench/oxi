@@ -12,6 +12,7 @@ use crate::forms::{form_from_schema, initial_text};
 use crate::present::{self, NoticeLevel};
 use crate::preview::{self, Preview};
 use crate::routes::{self, Focus};
+use crate::sound::Sound;
 use oxi::{
     CancelToken, Engine, Event, FormatId, Input, Job, Kind, Output, OxiError, Pipeline,
     ProbeReport, Reporter, Role,
@@ -187,7 +188,7 @@ pub struct OpenFile {
 }
 
 /// One output the user can save. The bytes stay in memory until Save As.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutputArtifact {
     /// File name (`report.pdf`, `page-001.png`).
     pub name: String,
@@ -197,6 +198,9 @@ pub struct OutputArtifact {
     pub bytes: Vec<u8>,
     /// [`Self::bytes`] length.
     pub size: u64,
+    /// The report of an inspect tool (OCR, barcode scan, hash), not a converted file.
+    /// Only these are read for OCR text or scanned codes by [`readable_result`].
+    pub from_inspect: bool,
 }
 
 /// A progress or completion message from a background run.
@@ -293,6 +297,10 @@ pub struct Workbench {
     pub chain_mode: bool,
     /// Directory the batch queue writes into.
     pub batch_dir: String,
+    /// Last sound cue raised by the session (export done, error, save).
+    pub sound: Option<Sound>,
+    /// Bumped with every [`Self::sound`] cue, so the view plays each one once.
+    pub sound_seq: u64,
 }
 
 impl Default for Workbench {
@@ -330,6 +338,8 @@ impl Default for Workbench {
             armed: false,
             chain_mode: false,
             batch_dir: String::new(),
+            sound: None,
+            sound_seq: 0,
         }
     }
 }
@@ -570,6 +580,7 @@ impl Workbench {
             self.notice_level = NoticeLevel::Warning;
             self.notice = Some(format!("{} — {change}", run.warnings.join(", ")));
         }
+        self.cue(Sound::Success);
     }
 
     /// Draw a preview of the first output. A failure leaves the success notice alone.
@@ -584,6 +595,16 @@ impl Workbench {
         self.notice_level = NoticeLevel::Error;
         self.notice = Some(format!("{}: {}", err.code, err.message));
         self.running = false;
+        // The Cancel button already played its own cue.
+        if err.code != "E-CANCELLED" {
+            self.cue(Sound::Error);
+        }
+    }
+
+    /// Raise a sound cue. The view plays it once, if sound is on.
+    pub fn cue(&mut self, sound: Sound) {
+        self.sound = Some(sound);
+        self.sound_seq = self.sound_seq.wrapping_add(1);
     }
 
     fn install(
@@ -765,8 +786,9 @@ const READABLE_LIMIT: usize = 8 << 20;
 ///
 /// Recognises OCR results (a JSON object with a `text` string), barcode scans
 /// (a `barcodes` array of `symbology` / `payload` objects) and a single plain
-/// text output. Anything else, including ordinary JSON conversions, is `None`
-/// so the card keeps its file preview.
+/// text or Markdown output. JSON is only read when it is an inspect report
+/// ([`OutputArtifact::from_inspect`]): a converted JSON document that happens
+/// to have a `text` key keeps its file preview. Anything else is `None`.
 pub fn readable_result(artifacts: &[OutputArtifact]) -> Option<ReadableResult> {
     let [artifact] = artifacts else {
         return None;
@@ -783,7 +805,14 @@ pub fn readable_result(artifacts: &[OutputArtifact]) -> Option<ReadableResult> {
             text: text.to_string(),
         });
     }
-    if !body.trim_start().starts_with('{') {
+    if format == "md" || format == "markdown" {
+        let text = body.trim();
+        return (!text.is_empty()).then(|| ReadableResult {
+            title: "Markdown".to_string(),
+            text: text.to_string(),
+        });
+    }
+    if !artifact.from_inspect || !body.trim_start().starts_with('{') {
         return None;
     }
     let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
@@ -834,6 +863,12 @@ pub enum Shortcut {
     Cancel,
 }
 
+/// Keys a focused field (text input, slider, toggle) keeps for itself: they
+/// move the caret or the value and must never turn the page.
+pub fn field_owns_key(key: &str) -> bool {
+    matches!(key, "ArrowLeft" | "ArrowRight")
+}
+
 /// Map a key press to a shortcut the session can act on right now.
 ///
 /// `key` is the DOM key name (`ArrowLeft`, `Enter`, `Escape`). `command` is
@@ -850,7 +885,7 @@ pub fn shortcut_for(
         "Enter" if command && !session.running && !session.files.is_empty() => {
             Some(Shortcut::Export)
         }
-        "ArrowLeft" | "ArrowRight" if !command && !in_field => {
+        "ArrowLeft" | "ArrowRight" if !command && !(in_field && field_owns_key(key)) => {
             let Some(Preview::Pages { pages, index }) = session.preview.as_ref() else {
                 return None;
             };
@@ -1052,6 +1087,7 @@ where
                 bytes,
                 size,
                 name,
+                from_inspect: false,
             }
         })
         .chain(summary.inspect.into_iter().map(|record| {
@@ -1074,6 +1110,7 @@ where
                 format: "json".to_string(),
                 size: bytes.len() as u64,
                 bytes,
+                from_inspect: true,
             }
         }))
         .collect::<Vec<_>>();
