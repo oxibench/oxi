@@ -176,8 +176,11 @@ impl OptionSpec {
                 Json::String(s)
             }
             OptType::List(inner) => {
-                // `a;b` splits whether it arrives as one string or as one item
-                // of a repeated flag (`--sizes 16;32 --sizes 48`).
+                // `a;b` splits when the list arrives as one string. Items of an
+                // array (a repeated flag or a JSON list) split only for lists
+                // of numbers (`--sizes 16;32 --sizes 48`): text items keep any
+                // `;` they carry (`--set "Copyright=A; all rights reserved"`).
+                let split_items = !matches!(inner, OptType::String | OptType::Path);
                 let split = |s: &str| -> Vec<Json> {
                     if s.is_empty() {
                         return Vec::new();
@@ -190,7 +193,7 @@ impl OptionSpec {
                     Json::Array(a) => a
                         .iter()
                         .flat_map(|item| match item {
-                            Json::String(s) if s.contains(';') => split(s),
+                            Json::String(s) if split_items && s.contains(';') => split(s),
                             other => vec![other.clone()],
                         })
                         .collect(),
@@ -543,6 +546,29 @@ mod tests {
                 .code,
             "E-OPT-TYPE"
         );
+    }
+
+    #[derive(Derive, Debug, PartialEq)]
+    struct Tags {
+        /// Tag=Value pairs
+        set: Vec<String>,
+    }
+
+    #[test]
+    fn text_list_items_keep_their_semicolons() {
+        let set = |v: Json| {
+            let o = Tags::schema()
+                .resolve(&raw(serde_json::json!({ "set": v })))
+                .unwrap();
+            Tags::from_options(&o).unwrap().set
+        };
+        // A repeated flag or a JSON list keeps `;` inside text items.
+        assert_eq!(
+            set(serde_json::json!(["Copyright=A; all rights", "B=c"])),
+            vec!["Copyright=A; all rights", "B=c"]
+        );
+        // One string still splits, as the `;` list syntax promises.
+        assert_eq!(set(serde_json::json!("a;b")), vec!["a", "b"]);
     }
 
     #[test]
