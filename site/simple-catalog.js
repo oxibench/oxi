@@ -1,6 +1,6 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 11 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: 122 tools. kind = "<engine>:<mode>" picks the runner in simple-engines.js.
+ * OXI_TOOLS: 124 tools. kind = "<engine>:<mode>" picks the runner in simple-engines.js.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
  */
 "use strict";
@@ -26,7 +26,7 @@ window.OXI_CATS = [
     icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
   { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
     icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
-  { id: "apple", name: "Apple Vision & Native Pro", cls: "c-apple", desc: "On-device OCR, Lift Subject and HEIC on the Mac app",
+  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "On-device OCR and background removal on Windows, Linux and Mac, plus Apple Vision on the Mac app",
     icon: ["M10.6 1.6c-.1 1.1-1 2.1-2.1 2.1-.1-1.1.9-2.1 2.1-2.1Z", "M12.8 10.9c-.5 1.2-1.4 2.9-2.5 2.9-.9 0-1.1-.5-2.2-.5s-1.4.5-2.2.5c-1.1 0-2.3-2-2.8-3.6-.7-2.4.1-4.7 2-5 .9-.1 1.6.5 2.2.5.6 0 1.4-.6 2.5-.5.5 0 1.8.2 2.6 1.4-2.2 1.3-1.7 4 .4 4.3Z"] },
 ];
 
@@ -36,23 +36,25 @@ window.OXI_CATS = [
   const add = (id, cat, name, desc, tags, kind, cli, extra) => T.push(Object.assign({ id, cat, name, desc, tags, kind, cli }, extra || {}));
   const P = { popular: true };
 
-  /* ---------------- PDF (14) ---------------- */
-  add("pdf-merge", "pdf", "Merge PDFs", "Combine several PDFs into one file, in the order you choose.", "combine join append pages", "wasm:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", P);
-  add("pdf-split", "pdf", "Split PDF", "Split a PDF into single pages or page ranges.", "pages separate extract range", "wasm:pdf", "oxi pdf split report.pdf -o pages/");
+  /* ---------------- PDF (15) ---------------- */
+  // "pdf:*" kinds run instantly in the browser (simple-engines-pdf.js); "wasm:pdf" ones hand off to the Rust engine / CLI.
+  add("pdf-merge", "pdf", "Merge PDFs", "Combine several PDFs into one file, in the order you choose.", "combine join append pages", "pdf:merge", "oxi pdf merge a.pdf b.pdf -o merged.pdf", P);
+  add("pdf-split", "pdf", "Split PDF", "Split a PDF into single pages or page ranges.", "pages separate extract range", "pdf:split", "oxi pdf split report.pdf -o pages/");
   add("pdf-compress", "pdf", "Compress PDF", "Shrink a PDF by recompressing images and streams.", "smaller reduce size optimize", "wasm:pdf", "oxi pdf compress big.pdf -o small.pdf", P);
-  add("pdf-rotate", "pdf", "Rotate PDF pages", "Turn every page, or chosen pages, by 90°, 180° or 270°.", "turn orientation landscape", "wasm:pdf", "oxi pdf rotate scan.pdf --angle 90 -o rotated.pdf");
-  add("pdf-watermark", "pdf", "Watermark PDF", "Stamp text such as CONFIDENTIAL across your pages.", "stamp draft confidential", "wasm:pdf", "oxi pdf watermark in.pdf --text CONFIDENTIAL -o marked.pdf");
-  add("pdf-page-numbers", "pdf", "Add page numbers", "Number the pages of a PDF in the footer.", "paginate footer numbering", "wasm:pdf", "oxi pdf page-numbers in.pdf -o numbered.pdf");
+  add("pdf-rotate", "pdf", "Rotate PDF pages", "Turn every page, or chosen pages, by 90°, 180° or 270°.", "turn orientation landscape", "pdf:rotate", "oxi pdf rotate scan.pdf --angle 90 -o rotated.pdf");
+  add("pdf-watermark", "pdf", "Watermark PDF", "Stamp text such as CONFIDENTIAL across your pages.", "stamp draft confidential", "pdf:watermark", "oxi pdf watermark in.pdf --text CONFIDENTIAL -o marked.pdf");
+  add("pdf-page-numbers", "pdf", "Add page numbers", "Number the pages of a PDF in the footer.", "paginate footer numbering", "pdf:numbers", "oxi pdf page-numbers in.pdf -o numbered.pdf");
   add("pdf-protect", "pdf", "Password-protect PDF", "Lock a PDF with a password using AES-256.", "lock encrypt password secure", "wasm:pdf", "oxi pdf protect in.pdf --password -o locked.pdf");
   add("pdf-unlock", "pdf", "Unlock PDF", "Remove the password from a PDF you can open.", "decrypt remove password", "wasm:pdf", "oxi pdf unlock locked.pdf --password -o open.pdf");
-  add("pdf-extract-text", "pdf", "PDF to text", "Pull the plain text out of every page.", "extract copy words txt", "wasm:pdf", "oxi pdf extract-text report.pdf -o report.txt");
+  add("pdf-extract-text", "pdf", "PDF to text", "Pull the plain text out of every page.", "extract copy words txt", "pdf:text", "oxi pdf extract-text report.pdf -o report.txt");
   add("pdf-to-svg", "pdf", "PDF to SVG", "Turn PDF pages into crisp, scalable vector SVG files.", "vector convert svg", "wasm:pdf", "oxi pdf to-svg report.pdf -o pages/");
   add("pdf-to-word", "pdf", "PDF to Word", "Convert a PDF to an editable DOCX with headings, tables and images.", "docx convert editable", "wasm:pdf", "oxi report.pdf report.docx", P);
-  add("images-to-pdf", "pdf", "Images to PDF", "Put photos or scans into a single PDF, one per page.", "jpg png photos scan combine", "wasm:pdf", "oxi pdf from-images '*.jpg' -o album.pdf");
+  add("images-to-pdf", "pdf", "Images to PDF", "Turn one or more PNG, JPG or WebP images into a clean multi-page PDF.", "jpg jpeg png webp photos scan combine album", "pdf:from-images", "oxi pdf merge a.png b.jpg -o album.pdf", { popular: true, badge: "NEW" });
+  add("text-to-pdf", "pdf", "Text to PDF", "Turn plain text or Markdown notes into a clean, paginated PDF.", "txt markdown md notes print convert", "pdf:from-text", "oxi notes.txt notes.pdf");
   add("pdf-strip", "pdf", "Clean PDF metadata", "Remove author, XMP, JavaScript, attachments and thumbnails.", "privacy metadata author remove", "wasm:pdf", "oxi pdf strip in.pdf -o clean.pdf");
   add("pdf-info", "pdf", "PDF info & page count", "See the version, page count, title and encryption of a PDF instantly.", "inspect pages metadata check", "inspect:pdf", "oxi probe report.pdf");
 
-  /* ---------------- Images (16) ---------------- */
+  /* ---------------- Images (17) ---------------- */
   add("image-compress", "image", "Compress image", "Make photos smaller with a live quality slider and exact savings.", "smaller jpeg webp reduce optimize", "image:compress", "oxi image compress photo.jpg --quality 75 -o small.jpg", P);
   add("image-convert", "image", "Convert image", "Change between PNG, JPEG, WebP, BMP and ICO.", "png jpg webp bmp ico format", "image:convert", "oxi photo.png photo.webp", P);
   add("image-resize", "image", "Resize image", "Set an exact width and height, with the aspect ratio locked.", "scale dimensions smaller bigger", "image:resize", "oxi image resize photo.jpg --width 1280 -o photo-1280.jpg", P);
@@ -61,7 +63,8 @@ window.OXI_CATS = [
   add("image-rounded", "image", "Rounded corners", "Give any image soft rounded corners on transparency.", "radius corners round", "image:rounded", null);
   add("image-rotate", "image", "Rotate & flip", "Rotate 90°, 180° or 270°, and mirror horizontally or vertically.", "turn mirror flip orientation", "image:rotate", "oxi image rotate photo.jpg --angle 90 -o rotated.jpg");
   add("image-filters", "image", "Photo filters", "Grayscale, sepia, invert, blur, brightness, contrast and duotone.", "effects black white sepia blur", "image:filters", "oxi image color-convert photo.jpg --space gray -o gray.jpg");
-  add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-color background transparent.", "transparent cutout white background", "image:bgremove", "oxi apple remove-bg photo.jpg -o cutout.png", P);
+  add("img-to-svg", "image", "Image to SVG (Vectorize)", "Trace any PNG, JPG or logo into crisp, editable vector SVG — unlimited, zero uploads.", "vectorize trace vector svg logo png jpg potrace vtracer convert outline", "image:vectorize", "oxi logo.png logo.svg", { popular: true, badge: "NEW" });
+  add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-color background transparent. Subject cut-outs on Windows, Linux and Mac: oxi ml remove-background.", "transparent cutout white background windows linux u2netp", "image:bgremove", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp", P);
   add("screenshot-studio", "image", "Screenshot Studio", "Frame a screenshot in a window with a gradient backdrop and shadow.", "mockup beautify frame window shadow", "image:screenshot", null, { popular: true, badge: "New" });
   add("image-watermark", "image", "Watermark image", "Stamp your name or © on a photo, once or tiled.", "copyright stamp text overlay", "image:watermark", null);
   add("image-pixelate", "image", "Pixelate image", "Blur faces or details with a chunky pixel effect.", "censor mosaic hide blur", "image:pixelate", null);
@@ -136,7 +139,7 @@ window.OXI_CATS = [
   add("link-cleaner", "dev", "Link cleaner", "Remove utm_, fbclid, gclid and other trackers from links.", "utm tracking clean share", "dev:utm", null);
   add("html-entities", "dev", "HTML entities", "Escape and unescape &amp;, &lt;, &#169; and friends.", "escape unescape entity", "dev:entities", null);
   add("text-encodings", "dev", "Hex, binary & Morse", "Convert text to hex, binary, decimal, octal or Morse and back.", "hex binary ascii morse", "dev:encodings", "oxi text encoding-detect in.txt");
-  add("jwt-decode", "dev", "JWT decoder", "Read the header and payload of a JSON Web Token.", "jwt token auth decode", "dev:jwt", null, P);
+  add("jwt-decode", "dev", "JWT decoder", "Read the header and payload of a JSON Web Token.", "jwt token auth decode", "dev:jwt", null);
   add("regex-tester", "dev", "Regex tester", "Test a regular expression with live highlighted matches.", "regexp pattern match test", "dev:regex", null);
   add("sql-format", "dev", "SQL formatter", "Format messy SQL into readable clauses, or minify it.", "sql pretty beautify query", "dev:sql", null);
   add("code-minify", "dev", "CSS & HTML minifier", "Format or minify CSS and HTML.", "css html minify beautify", "dev:minify", null);
@@ -172,11 +175,15 @@ window.OXI_CATS = [
   add("timer", "util", "Stopwatch & Pomodoro", "A stopwatch with laps and a 25/5 focus timer.", "timer stopwatch focus pomodoro", "calc:timer", null);
   add("random-picker", "util", "Random picker & dice", "Pick names from a list, roll dice or flip a coin.", "random dice coin raffle", "calc:random", null);
 
-  /* ---------------- Apple Vision & Native Pro (6) ---------------- */
+  /* ---------------- Local ML (Windows · Linux · Mac) & Apple Vision (6) ---------------- */
   const A = { badge: "Mac" };
-  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Apple Vision OCR adds a selectable text layer to scans.", "ocr scan searchable text", "apple:ocr-pdf", "oxi apple ocr-pdf scan.pdf -o searchable.pdf", A);
-  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into an editable DOCX or Markdown.", "ocr docx markdown photo", "apple:ocr-doc", "oxi apple ocr-doc page.jpg -o page.docx", A);
-  add("apple-lift", "apple", "Lift Subject", "Cut out people, pets and objects with Apple's on-device model.", "remove background cutout subject", "apple:lift", "oxi apple remove-bg photo.heic -o cutout.png", A);
+  const ML = (cmds) => ({ badge: "All OS", cmds });
+  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Add a selectable text layer to scans, fully on-device: ML OCR (OCRia-nano-1) on Windows, Linux and Mac, Apple Vision on the Mac app.", "ocr scan searchable text windows linux ml ocria", "apple:ocr-pdf", "oxi pdf ocr scan.pdf -o out.pdf --engine ml",
+    ML([["Windows · Linux · macOS — local ML OCR (OCRia-nano-1)", "oxi pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
+  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into editable text: ML OCR on Windows, Linux and Mac, plus Apple Vision DOCX / Markdown on the Mac app.", "ocr docx markdown photo windows linux ml", "apple:ocr-doc", "oxi ml ocr page.jpg",
+    ML([["Windows · Linux · macOS — local ML OCR", "oxi ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
+  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects on-device: u2netp ML model on Windows, Linux and Mac, Apple Vision Lift Subject on the Mac app.", "remove background cutout subject windows linux ml u2netp", "apple:lift", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp",
+    ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
   add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec.", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
   add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents.", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
   add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);

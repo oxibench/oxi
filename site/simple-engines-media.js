@@ -157,28 +157,28 @@
       details.push(["PDF Version", ver]);
       if (pages > 0) details.push(["Pages (est.)", String(pages)]);
       if (textAll.includes("/Encrypt")) details.push(["Security", "Encrypted"]);
-      suggestedIds = ["pdf-compress", "pdf-merge", "pdf-to-svg", "pdf-to-word", "pdf-strip", "pdf-info", "file-encrypt"];
+      suggestedIds = ["pdf-merge", "pdf-split", "pdf-rotate", "pdf-extract-text", "pdf-page-numbers", "pdf-watermark", "pdf-compress", "pdf-info"];
     } else if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47) {
       format = "PNG"; badgeClass = "fmt fmt--image"; mime = "image/png";
       const dim = await readImageSize(file);
       if (dim) details.push(["Dimensions", `${dim.w} × ${dim.h}`]);
-      suggestedIds = ["image-compress", "image-convert", "image-resize", "image-bg-remove", "screenshot-studio", "strip-exif", "image-palette", "image-base64"];
+      suggestedIds = ["img-to-svg", "image-compress", "image-convert", "image-resize", "image-bg-remove", "screenshot-studio", "strip-exif", "image-palette"];
     } else if (u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) {
       format = "JPEG"; badgeClass = "fmt fmt--image"; mime = "image/jpeg";
       const dim = await readImageSize(file);
       if (dim) details.push(["Dimensions", `${dim.w} × ${dim.h}`]);
-      suggestedIds = ["image-compress", "image-convert", "image-resize", "image-crop", "strip-exif", "image-filters", "image-palette"];
+      suggestedIds = ["img-to-svg", "image-compress", "image-convert", "image-resize", "image-crop", "strip-exif", "image-filters", "image-palette"];
     } else if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") {
       format = "WEBP"; badgeClass = "fmt fmt--image"; mime = "image/webp";
       const dim = await readImageSize(file);
       if (dim) details.push(["Dimensions", `${dim.w} × ${dim.h}`]);
-      suggestedIds = ["image-convert", "image-compress", "image-resize", "strip-exif", "image-palette"];
+      suggestedIds = ["img-to-svg", "image-convert", "image-compress", "image-resize", "strip-exif", "image-palette"];
     } else if (head.startsWith("GIF8")) {
       format = "GIF"; badgeClass = "fmt fmt--image"; mime = "image/gif";
-      suggestedIds = ["image-convert", "image-resize", "image-base64", "hex-viewer"];
+      suggestedIds = ["img-to-svg", "image-convert", "image-resize", "image-base64", "hex-viewer"];
     } else if (head.startsWith("BM")) {
       format = "BMP"; badgeClass = "fmt fmt--image"; mime = "image/bmp";
-      suggestedIds = ["image-convert", "image-compress", "image-resize"];
+      suggestedIds = ["img-to-svg", "image-convert", "image-compress", "image-resize"];
     } else if (u8.length > 12 && head.slice(4, 8) === "ftyp" && /heic|heix|mif1|msf1/i.test(head.slice(8, 16))) {
       format = "HEIC"; badgeClass = "fmt fmt--image"; mime = "image/heic";
       details.push(["Container", "ISO BMFF / HEIF"]);
@@ -327,6 +327,7 @@
   /* ------------------------------------------------ IMAGE STUDIO ENGINE */
   E.image = function runImage(mount, ctx) {
     const mode = (ctx.tool.kind.split(":")[1] || "compress");
+    if (mode === "vectorize") return runVectorize(mount, ctx);
     const { el } = ctx;
     let srcFile = null;
     let srcImg = null;
@@ -673,6 +674,562 @@
     if (ctx.file) loadFile(ctx.file);
     else makeSampleImageFile().then(loadFile);
   };
+
+  /* ------------------------------------------------ PURE-JS RASTER → SVG VECTORIZER
+   * Boundary-contour tracing on a downscaled grid (never one rect per pixel):
+   *   mask → directed pixel-edge loops → Ramer–Douglas–Peucker → optional quadratic Bézier corners.
+   * Colour mode = median-cut + k-means palette, then one stacked, traced layer per colour.
+   * Pure functions only (no DOM) so it can be unit-tested in Node. Only validated numbers and
+   * #rrggbb colours are ever interpolated into the SVG text.
+   */
+  const VEC = (() => {
+    const DX = [1, 0, -1, 0];
+    const DY = [0, 1, 0, -1];
+    const HEX = /^#[0-9a-fA-F]{6}$/;
+    const safeHex = (v, fb) => (typeof v === "string" && HEX.test(v) ? v.toLowerCase() : fb);
+    const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+    const num = (v) => { const r = Math.round(v * 10) / 10; return Object.is(r, -0) ? "0" : String(r); };
+    const toHex = (r, g, b) => `#${[r, g, b].map((n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, "0")).join("")}`;
+
+    /** Flip 4-connected runs of `val` smaller than minArea to the opposite value. */
+    function despeckle(mask, w, h, minArea, val, skipBorder) {
+      if (minArea <= 1) return;
+      const seen = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      for (let s = 0; s < mask.length; s++) {
+        if (seen[s] || mask[s] !== val) continue;
+        let head = 0, tail = 0, touches = false;
+        queue[tail++] = s; seen[s] = 1;
+        while (head < tail) {
+          const p = queue[head++];
+          const x = p % w, y = (p - x) / w;
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touches = true;
+          if (x > 0 && !seen[p - 1] && mask[p - 1] === val) { seen[p - 1] = 1; queue[tail++] = p - 1; }
+          if (x < w - 1 && !seen[p + 1] && mask[p + 1] === val) { seen[p + 1] = 1; queue[tail++] = p + 1; }
+          if (y > 0 && !seen[p - w] && mask[p - w] === val) { seen[p - w] = 1; queue[tail++] = p - w; }
+          if (y < h - 1 && !seen[p + w] && mask[p + w] === val) { seen[p + w] = 1; queue[tail++] = p + w; }
+        }
+        if (tail < minArea && !(skipBorder && touches)) {
+          const flip = val ? 0 : 1;
+          for (let i = 0; i < tail; i++) mask[queue[i]] = flip;
+        }
+      }
+    }
+
+    /** Boundary loops of a binary mask. Fill stays on the right of every directed edge. */
+    function traceMask(mask, w, h) {
+      const W1 = w + 1;
+      const out = new Uint8Array(W1 * (h + 1)); // bit d = an edge leaves this vertex heading DX/DY[d]
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          if (!mask[row + x]) continue;
+          if (y === 0 || !mask[row - w + x]) out[y * W1 + x] |= 1;
+          if (x === w - 1 || !mask[row + x + 1]) out[y * W1 + x + 1] |= 2;
+          if (y === h - 1 || !mask[row + w + x]) out[(y + 1) * W1 + x + 1] |= 4;
+          if (x === 0 || !mask[row + x - 1]) out[(y + 1) * W1 + x] |= 8;
+        }
+      }
+      const loops = [];
+      for (let sv = 0; sv < out.length; sv++) {
+        while (out[sv] !== 0) {
+          const m = out[sv];
+          const d0 = (m & 1) ? 0 : (m & 2) ? 1 : (m & 4) ? 2 : 3;
+          const pts = [];
+          let v = sv, dir = d0, prev = -1, ok = true;
+          for (;;) {
+            out[v] &= ~(1 << dir);
+            const x = v % W1;
+            const y = (v - x) / W1;
+            if (dir !== prev) pts.push(x, y); // keep corners only
+            prev = dir;
+            v = (y + DY[dir]) * W1 + x + DX[dir];
+            if (v === sv) break;
+            const o = out[v];
+            const r = (dir + 1) & 3, l = (dir + 3) & 3;
+            let nd = -1;
+            if (o & (1 << r)) nd = r; // prefer the right turn: diagonal pixels stay separate
+            else if (o & (1 << dir)) nd = dir;
+            else if (o & (1 << l)) nd = l;
+            if (nd < 0) { ok = false; break; }
+            dir = nd;
+          }
+          if (ok) {
+            if (prev === d0 && pts.length >= 2) pts.splice(0, 2); // start vertex was collinear
+            if (pts.length >= 6) loops.push(pts);
+          }
+        }
+      }
+      return loops;
+    }
+
+    /** Ramer–Douglas–Peucker on a closed loop (iterative, no recursion limit). */
+    function simplifyLoop(p, eps) {
+      const n = p.length >> 1;
+      if (n <= 4 || eps <= 0) return p;
+      let far = 0, best = -1;
+      for (let i = 1; i < n; i++) {
+        const dx = p[2 * i] - p[0], dy = p[2 * i + 1] - p[1];
+        const d = dx * dx + dy * dy;
+        if (d > best) { best = d; far = i; }
+      }
+      const keep = new Uint8Array(n);
+      keep[0] = 1; keep[far] = 1;
+      const stack = [0, far, far, n];
+      const e2 = eps * eps;
+      while (stack.length) {
+        const b = stack.pop(), a = stack.pop();
+        if (b - a < 2) continue;
+        const ax = p[2 * a], ay = p[2 * a + 1];
+        const bi = b % n;
+        const vx = p[2 * bi] - ax, vy = p[2 * bi + 1] - ay;
+        const len2 = vx * vx + vy * vy;
+        let maxD = -1, maxK = -1;
+        for (let k = a + 1; k < b; k++) {
+          const px = p[2 * k], py = p[2 * k + 1];
+          let t = len2 ? ((px - ax) * vx + (py - ay) * vy) / len2 : 0;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const dx = px - (ax + t * vx), dy = py - (ay + t * vy);
+          const d = dx * dx + dy * dy;
+          if (d > maxD) { maxD = d; maxK = k; }
+        }
+        if (maxD > e2) { keep[maxK] = 1; stack.push(a, maxK, maxK, b); }
+      }
+      const res = [];
+      for (let i = 0; i < n; i++) if (keep[i]) res.push(p[2 * i], p[2 * i + 1]);
+      return res;
+    }
+
+    /** SVG sub-path for one loop. Gentle corners become quadratic Béziers, sharp corners stay sharp. */
+    function loopToPath(p, sx, sy, curves, cap) {
+      const n = p.length >> 1;
+      if (n < 3) return "";
+      const q = new Float64Array(n * 2);
+      for (let i = 0; i < n; i++) { q[2 * i] = p[2 * i] * sx; q[2 * i + 1] = p[2 * i + 1] * sy; }
+      const s = [];
+      let cx = 0, cy = 0;
+      const moveTo = (x, y) => { s.push(`M${num(x)} ${num(y)}`); cx = x; cy = y; };
+      const lineTo = (x, y) => {
+        const dx = Math.abs(x - cx), dy = Math.abs(y - cy);
+        if (dx < 0.05 && dy < 0.05) return;
+        if (dy < 0.05) s.push(`H${num(x)}`);
+        else if (dx < 0.05) s.push(`V${num(y)}`);
+        else s.push(`L${num(x)} ${num(y)}`);
+        cx = x; cy = y;
+      };
+      for (let i = 0; i < n; i++) {
+        const bx = q[2 * i], by = q[2 * i + 1];
+        let smooth = false, ex = bx, ey = by, nx = bx, ny = by;
+        if (curves) {
+          const a = (i + n - 1) % n, c = (i + 1) % n;
+          const ax = q[2 * a] - bx, ay = q[2 * a + 1] - by;
+          const cxv = q[2 * c] - bx, cyv = q[2 * c + 1] - by;
+          const la = Math.hypot(ax, ay), lc = Math.hypot(cxv, cyv);
+          if (la > 0 && lc > 0 && (-ax * cxv - ay * cyv) / (la * lc) > 0.35) { // turn < ~70°
+            smooth = true;
+            const ta = Math.min(0.5, cap / la), tc = Math.min(0.5, cap / lc);
+            ex = bx + ax * ta; ey = by + ay * ta;
+            nx = bx + cxv * tc; ny = by + cyv * tc;
+          }
+        }
+        if (i === 0) moveTo(smooth ? ex : bx, smooth ? ey : by);
+        else lineTo(smooth ? ex : bx, smooth ? ey : by);
+        if (smooth) { s.push(`Q${num(bx)} ${num(by)} ${num(nx)} ${num(ny)}`); cx = nx; cy = ny; }
+      }
+      s.push("Z");
+      return s.join("");
+    }
+
+    function layerPath(mask, w, h, sx, sy, eps, curves, cap) {
+      const loops = traceMask(mask, w, h);
+      const parts = [];
+      let contours = 0;
+      for (const loop of loops) {
+        const d = loopToPath(simplifyLoop(loop, eps), sx, sy, curves, cap);
+        if (d) { parts.push(d); contours++; }
+      }
+      return { d: parts.join(""), contours };
+    }
+
+    /** Median-cut seeded k-means palette from opaque pixels. Returns [[r,g,b], …]. */
+    function buildPalette(rgba, npx, k) {
+      const stride = Math.max(1, Math.floor(npx / 20000));
+      const buf = new Uint8Array(Math.ceil(npx / stride) * 3);
+      let n = 0;
+      for (let i = 0; i < npx; i += stride) {
+        const o = i * 4;
+        if (rgba[o + 3] >= 128) { buf[n * 3] = rgba[o]; buf[n * 3 + 1] = rgba[o + 1]; buf[n * 3 + 2] = rgba[o + 2]; n++; }
+      }
+      if (!n) return [];
+      const perm = new Int32Array(n);
+      for (let i = 0; i < n; i++) perm[i] = i;
+      const info = (lo, hi) => {
+        const mn = [255, 255, 255], mx = [0, 0, 0];
+        for (let i = lo; i < hi; i++) {
+          const o = perm[i] * 3;
+          for (let c = 0; c < 3; c++) { const v = buf[o + c]; if (v < mn[c]) mn[c] = v; if (v > mx[c]) mx[c] = v; }
+        }
+        let ch = 0, range = 0;
+        for (let c = 0; c < 3; c++) if (mx[c] - mn[c] > range) { range = mx[c] - mn[c]; ch = c; }
+        return { lo, hi, ch, score: range * Math.sqrt(hi - lo) };
+      };
+      const boxes = [info(0, n)];
+      while (boxes.length < k) {
+        let bi = -1, bs = 0;
+        boxes.forEach((b, i) => { if (b.hi - b.lo > 1 && b.score > bs) { bs = b.score; bi = i; } });
+        if (bi < 0) break;
+        const b = boxes[bi];
+        const ch = b.ch;
+        perm.subarray(b.lo, b.hi).sort((x, y) => buf[x * 3 + ch] - buf[y * 3 + ch]);
+        const mid = b.lo + ((b.hi - b.lo) >> 1);
+        boxes.splice(bi, 1, info(b.lo, mid), info(mid, b.hi));
+      }
+      let pal = boxes.map((b) => {
+        let r = 0, g = 0, bl = 0;
+        for (let i = b.lo; i < b.hi; i++) { const o = perm[i] * 3; r += buf[o]; g += buf[o + 1]; bl += buf[o + 2]; }
+        const c = b.hi - b.lo;
+        return [r / c, g / c, bl / c];
+      });
+      for (let iter = 0; iter < 4; iter++) {
+        const sum = pal.map(() => [0, 0, 0, 0]);
+        for (let i = 0; i < n; i++) {
+          const r = buf[i * 3], g = buf[i * 3 + 1], b = buf[i * 3 + 2];
+          let bj = 0, bd = Infinity;
+          for (let j = 0; j < pal.length; j++) {
+            const dr = r - pal[j][0], dg = g - pal[j][1], db = b - pal[j][2];
+            const d = dr * dr + dg * dg + db * db;
+            if (d < bd) { bd = d; bj = j; }
+          }
+          const sj = sum[bj]; sj[0] += r; sj[1] += g; sj[2] += b; sj[3]++;
+        }
+        pal = pal.map((c, j) => (sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : c));
+      }
+      return pal.map((c) => c.map((v) => Math.round(v)));
+    }
+
+    /** Nearest-palette label per pixel; 255 = transparent. Cached on a 5-bit RGB grid. */
+    function labelPixels(rgba, npx, pal) {
+      const labels = new Uint8Array(npx);
+      const cache = new Int16Array(32768).fill(-1);
+      for (let i = 0; i < npx; i++) {
+        const o = i * 4;
+        if (rgba[o + 3] < 128) { labels[i] = 255; continue; }
+        const r = rgba[o], g = rgba[o + 1], b = rgba[o + 2];
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        let j = cache[key];
+        if (j < 0) {
+          let bd = Infinity;
+          j = 0;
+          for (let t = 0; t < pal.length; t++) {
+            const dr = r - pal[t][0], dg = g - pal[t][1], db = b - pal[t][2];
+            const d = dr * dr + dg * dg + db * db;
+            if (d < bd) { bd = d; j = t; }
+          }
+          cache[key] = j;
+        }
+        labels[i] = j;
+      }
+      return labels;
+    }
+
+    /** Re-label tiny same-colour islands with their most common neighbouring colour. */
+    function mergeSmallLabels(labels, w, h, minArea) {
+      if (minArea <= 1) return;
+      const seen = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      const tally = new Int32Array(16);
+      for (let s = 0; s < labels.length; s++) {
+        if (seen[s] || labels[s] === 255) continue;
+        const lab = labels[s];
+        let head = 0, tail = 0;
+        queue[tail++] = s; seen[s] = 1;
+        tally.fill(0);
+        while (head < tail) {
+          const p = queue[head++];
+          const x = p % w, y = (p - x) / w;
+          const visit = (np) => {
+            const nl = labels[np];
+            if (nl === lab) { if (!seen[np]) { seen[np] = 1; queue[tail++] = np; } }
+            else if (nl !== 255 && nl < 16) tally[nl]++;
+          };
+          if (x > 0) visit(p - 1);
+          if (x < w - 1) visit(p + 1);
+          if (y > 0) visit(p - w);
+          if (y < h - 1) visit(p + w);
+        }
+        if (tail < minArea) {
+          let bj = -1, bc = 0;
+          for (let j = 0; j < 16; j++) if (tally[j] > bc) { bc = tally[j]; bj = j; }
+          if (bj >= 0) for (let i = 0; i < tail; i++) labels[queue[i]] = bj;
+        }
+      }
+    }
+
+    /**
+     * rgba: RGBA bytes of the (downscaled) trace grid, tw × th.
+     * o: { width, height (viewBox), mode:"bw"|"color", threshold, invert, speckle, smooth(0-10), curves,
+     *      fg, bg, transparent, colors }
+     */
+    function vectorize(rgba, tw, th, o) {
+      const W = Math.max(1, Math.round(Number(o.width) || tw));
+      const H = Math.max(1, Math.round(Number(o.height) || th));
+      const sx = W / tw, sy = H / th;
+      const smooth = clamp(Number(o.smooth) || 0, 0, 10);
+      const eps = 0.35 + 0.12 * smooth;
+      const curves = o.curves !== false;
+      const cap = (1.5 + smooth * 0.5) * Math.min(sx, sy);
+      const speckle = clamp(Math.round(Number(o.speckle) || 0), 0, 400);
+      const npx = tw * th;
+      const layers = [];
+      let contours = 0;
+      const bw = o.mode !== "color";
+
+      if (bw) {
+        const thr = clamp(Number(o.threshold) || 128, 0, 255);
+        const mask = new Uint8Array(npx);
+        for (let i = 0; i < npx; i++) {
+          const k = i * 4, a = rgba[k + 3];
+          const lum = (0.299 * rgba[k] + 0.587 * rgba[k + 1] + 0.114 * rgba[k + 2]) * a / 255 + 255 - a;
+          mask[i] = o.invert ? (a >= 128 && lum >= thr ? 1 : 0) : (lum < thr ? 1 : 0);
+        }
+        despeckle(mask, tw, th, speckle, 1, false); // drop stray dots
+        despeckle(mask, tw, th, speckle, 0, true); // fill tiny pinholes (not open background)
+        const lp = layerPath(mask, tw, th, sx, sy, eps, curves, cap);
+        if (lp.d) { layers.push({ fill: safeHex(o.fg, "#000000"), d: lp.d }); contours += lp.contours; }
+      } else {
+        const k = clamp(Math.round(Number(o.colors) || 6), 2, 12);
+        const pal = buildPalette(rgba, npx, k);
+        if (pal.length) {
+          const labels = labelPixels(rgba, npx, pal);
+          mergeSmallLabels(labels, tw, th, speckle);
+          const counts = new Array(pal.length).fill(0);
+          for (let i = 0; i < npx; i++) if (labels[i] !== 255) counts[labels[i]]++;
+          const order = counts.map((c, j) => j).filter((j) => counts[j] > 0).sort((a, b) => counts[b] - counts[a]);
+          const rank = new Int16Array(256).fill(-1);
+          order.forEach((j, r) => { rank[j] = r; });
+          // Stacked layers: layer r covers every colour of rank >= r, so there are no seams between shapes.
+          order.forEach((j, r) => {
+            const mask = new Uint8Array(npx);
+            for (let i = 0; i < npx; i++) { const rk = rank[labels[i]]; mask[i] = rk >= r ? 1 : 0; }
+            const lp = layerPath(mask, tw, th, sx, sy, eps, curves, cap);
+            if (lp.d) { layers.push({ fill: toHex(pal[j][0], pal[j][1], pal[j][2]), d: lp.d }); contours += lp.contours; }
+          });
+        }
+      }
+
+      const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`];
+      if (bw && !o.transparent) parts.push(`<rect width="${W}" height="${H}" fill="${safeHex(o.bg, "#ffffff")}"/>`);
+      for (const l of layers) parts.push(`<path fill="${l.fill}" fill-rule="evenodd" d="${l.d}"/>`);
+      parts.push("</svg>");
+      return { svg: parts.join("\n"), pathCount: layers.length, contours, width: W, height: H };
+    }
+
+    return { vectorize, traceMask, simplifyLoop, buildPalette, despeckle };
+  })();
+  window.OXI_VECTORIZE = VEC;
+
+  function makeLogoSampleFile() {
+    const c = document.createElement("canvas");
+    c.width = 640; c.height = 400;
+    const g = c.getContext("2d");
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, 0, 640, 400);
+    g.fillStyle = "#1b1f29";
+    g.beginPath(); g.roundRect(40, 60, 280, 280, 48); g.fill();
+    g.fillStyle = "#e8622b";
+    g.beginPath(); g.arc(180, 200, 84, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#ffffff";
+    g.beginPath(); g.arc(180, 200, 36, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#1b1f29";
+    g.beginPath(); g.moveTo(360, 320); g.lineTo(440, 120); g.lineTo(520, 320); g.closePath(); g.fill();
+    g.fillStyle = "#5ad4a5";
+    g.beginPath(); g.arc(560, 150, 40, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#1b1f29";
+    g.font = "bold 54px -apple-system, BlinkMacSystemFont, sans-serif";
+    g.fillText("OXI", 380, 370);
+    return new Promise((res) => c.toBlob((b) => res(new File([b], "sample-logo.png", { type: "image/png" })), "image/png"));
+  }
+
+  function runVectorize(mount, ctx) {
+    const { el } = ctx;
+    let srcFile = null, srcImg = null, srcUrl = null, outUrl = null;
+    let svgText = "";
+    let disposed = false;
+    let timer = 0;
+    let grid = null; // cached trace-grid pixels { key, data, tw, th }
+
+    const deferRevoke = (u) => { if (u) setTimeout(() => URL.revokeObjectURL(u), 500); };
+    const beforeImg = el("img", { alt: "Original raster preview" });
+    const afterImg = el("img", { alt: "Vector SVG preview" });
+    const beforeCap = el("div", { class: "sx-preview__cap" });
+    const afterCap = el("div", { class: "sx-preview__cap" });
+    const statsEl = el("span", { class: "sx-save", hidden: true });
+
+    ctx.onCleanup(() => {
+      disposed = true;
+      clearTimeout(timer);
+      beforeImg.removeAttribute("src");
+      afterImg.removeAttribute("src");
+      deferRevoke(srcUrl); srcUrl = null;
+      deferRevoke(outUrl); outUrl = null;
+    });
+
+    const stem = () => ((srcFile && srcFile.name.replace(/\.[^.]+$/, "")) || "image");
+    const copyBtn = el("button", { type: "button", class: "btn btn--ghost", text: "Copy SVG", disabled: true, onClick: () => { if (svgText) ctx.copy(svgText); } });
+    const dlBtn = el("button", { type: "button", class: "btn btn--primary", text: "Download .svg", disabled: true, onClick: () => { if (svgText) ctx.download(new Blob([svgText], { type: "image/svg+xml" }), `${stem()}.svg`, "image/svg+xml"); } });
+
+    const modeSel = el("select", {},
+      el("option", { value: "bw", text: "B&W logo / line art" }),
+      el("option", { value: "color", text: "Poster color (2–12 colors)" }),
+    );
+    const sizeSel = el("select", {},
+      el("option", { value: "192", text: "192 px (fastest)" }),
+      el("option", { value: "256", text: "256 px" }),
+      el("option", { value: "384", text: "384 px (balanced)" }),
+      el("option", { value: "512", text: "512 px (finest)" }),
+    );
+    sizeSel.value = "384";
+    const thrIn = el("input", { type: "range", min: "0", max: "255", value: "128" });
+    const thrOut = el("output", { text: "128" });
+    const invCb = el("input", { type: "checkbox" });
+    const specIn = el("input", { type: "range", min: "0", max: "100", value: "6" });
+    const specOut = el("output", { text: "6 px" });
+    const smoothIn = el("input", { type: "range", min: "0", max: "10", value: "5" });
+    const smoothOut = el("output", { text: "5" });
+    const curveCb = el("input", { type: "checkbox", checked: true });
+    const fgIn = el("input", { type: "color", value: "#0b0c0f" });
+    const transCb = el("input", { type: "checkbox", checked: true });
+    const bgIn = el("input", { type: "color", value: "#ffffff" });
+    const colorsIn = el("input", { type: "range", min: "2", max: "12", value: "6" });
+    const colorsOut = el("output", { text: "6" });
+
+    const field = (label, input, out) => el("label", { class: "sx-field" }, el("span", {}, label, out ? [" ", out] : null), input);
+    const thrField = field("Threshold (0–255)", thrIn, thrOut);
+    const invField = el("label", { class: "sx-check" }, invCb, "Invert");
+    const fgField = field("Foreground color", fgIn);
+    const transField = el("label", { class: "sx-check" }, transCb, "Transparent background");
+    const bgField = field("Background color", bgIn);
+    const colorsField = field("Colors", colorsIn, colorsOut);
+    const bwOnly = [thrField, invField, fgField, transField];
+    const syncVisibility = () => {
+      const bw = modeSel.value === "bw";
+      bwOnly.forEach((n) => { n.hidden = !bw; });
+      bgField.hidden = !bw || transCb.checked;
+      colorsField.hidden = bw;
+    };
+
+    const controls = el("div", { class: "sx-row" },
+      field("Tracing mode", modeSel), thrField, invField, colorsField,
+      field("Speckle filter", specIn, specOut), field("Smoothness", smoothIn, smoothOut),
+      el("label", { class: "sx-check" }, curveCb, "Smooth curves"),
+      fgField, transField, bgField, field("Trace size", sizeSel),
+    );
+
+    function prepareGrid() {
+      const natW = srcImg.naturalWidth || 512, natH = srcImg.naturalHeight || 512;
+      const maxDim = Number(sizeSel.value) || 384;
+      const k = Math.min(1, maxDim / Math.max(natW, natH));
+      const tw = Math.max(1, Math.round(natW * k)), th = Math.max(1, Math.round(natH * k));
+      const key = `${srcUrl}|${tw}x${th}`;
+      if (grid && grid.key === key) return grid;
+      const c = document.createElement("canvas");
+      c.width = tw; c.height = th;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.imageSmoothingQuality = "high";
+      g.drawImage(srcImg, 0, 0, tw, th);
+      grid = { key, data: g.getImageData(0, 0, tw, th).data, tw, th, natW, natH };
+      return grid;
+    }
+
+    function render() {
+      if (disposed || !srcImg || !srcFile) return;
+      const t0 = performance.now();
+      let res;
+      let gr;
+      try {
+        gr = prepareGrid();
+        res = VEC.vectorize(gr.data, gr.tw, gr.th, {
+          width: gr.natW, height: gr.natH, mode: modeSel.value,
+          threshold: Number(thrIn.value), invert: invCb.checked, speckle: Number(specIn.value),
+          smooth: Number(smoothIn.value), curves: curveCb.checked, fg: fgIn.value, bg: bgIn.value,
+          transparent: transCb.checked, colors: Number(colorsIn.value),
+        });
+      } catch (err) {
+        statsEl.hidden = false;
+        statsEl.textContent = `Could not trace this image: ${err && err.message ? err.message : err}`;
+        return;
+      }
+      svgText = res.svg;
+      const blob = new Blob([svgText], { type: "image/svg+xml" });
+      deferRevoke(outUrl);
+      outUrl = URL.createObjectURL(blob);
+      afterImg.src = outUrl;
+      const ms = Math.round(performance.now() - t0);
+      afterCap.textContent = `viewBox 0 0 ${res.width} ${res.height} · trace grid ${gr.tw} × ${gr.th}`;
+      statsEl.hidden = false;
+      statsEl.textContent = `${res.pathCount} ${res.pathCount === 1 ? "path" : "paths"} · ${res.contours} contours · ${(blob.size / 1024).toFixed(1)} KB SVG · ${ms} ms`;
+      copyBtn.disabled = false;
+      dlBtn.disabled = false;
+    }
+
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(render, 60); };
+
+    function loadFile(file) {
+      if (disposed || !file) return;
+      srcFile = file;
+      deferRevoke(srcUrl);
+      const url = URL.createObjectURL(file);
+      srcUrl = url;
+      grid = null;
+      const img = new Image();
+      img.onload = () => {
+        if (disposed || srcUrl !== url) return;
+        srcImg = img;
+        beforeImg.src = url;
+        beforeCap.textContent = `${img.naturalWidth} × ${img.naturalHeight} · ${ctx.fmtBytes(file.size)}`;
+        render();
+      };
+      img.onerror = () => {
+        if (disposed || srcUrl !== url) return;
+        statsEl.hidden = false;
+        statsEl.textContent = "That file could not be decoded as an image.";
+      };
+      img.src = url;
+    }
+
+    thrIn.addEventListener("input", () => { thrOut.textContent = thrIn.value; schedule(); });
+    specIn.addEventListener("input", () => { specOut.textContent = `${specIn.value} px`; schedule(); });
+    smoothIn.addEventListener("input", () => { smoothOut.textContent = smoothIn.value; schedule(); });
+    colorsIn.addEventListener("input", () => { colorsOut.textContent = colorsIn.value; schedule(); });
+    modeSel.addEventListener("input", () => { syncVisibility(); schedule(); });
+    transCb.addEventListener("input", () => { syncVisibility(); schedule(); });
+    [invCb, curveCb, fgIn, bgIn, sizeSel].forEach((n) => n.addEventListener("input", schedule));
+    syncVisibility();
+
+    mount.append(
+      ctx.panel("1. Choose an image",
+        ctx.fileDrop({ accept: "image/*", label: "Drop a PNG, JPG or logo here, or click to pick", hint: "PNG, JPEG, WebP, GIF, BMP — traced in your browser, zero uploads", onFiles: (fs) => loadFile(fs[0]) }),
+        el("div", { class: "sx-btns", style: { marginTop: "10px" } },
+          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Load sample logo", onClick: async () => loadFile(await makeLogoSampleFile()) }),
+        ),
+      ),
+      ctx.panel("2. Tracing settings", controls),
+      ctx.panel("Result",
+        el("div", { class: "sx-btns", style: { marginBottom: "10px" } }, dlBtn, copyBtn, statsEl),
+        el("div", { class: "sx-previews" },
+          el("div", { class: "sx-preview" }, el("div", { class: "sx-preview__box" }, beforeImg), beforeCap),
+          el("div", { class: "sx-preview" }, el("div", { class: "sx-preview__box" }, afterImg), afterCap),
+        ),
+        el("p", { class: "muted", style: { marginTop: "12px", fontSize: "12.5px", lineHeight: "19px" } },
+          "Need gigapixel / full spline VTracer 1.0 tracing on desktop? Run ",
+          el("code", { text: "oxi logo.png logo.svg" }), " or ", el("code", { text: "oxi image trace" }), ".",
+        ),
+      ),
+    );
+
+    if (ctx.file) loadFile(ctx.file);
+    else makeLogoSampleFile().then(loadFile);
+  }
 
   /* ------------------------------------------------ PURE-JS QR CODE ENCODER (v1–v6 ECC-M) */
   const QR_SPEC = [
@@ -1084,6 +1641,9 @@
           el("button", { type: "button", class: "btn btn--primary", text: "Copy CLI command", onClick: () => ctx.copy(cmdPre.textContent) }),
           el("button", { type: "button", class: "btn btn--ghost", text: "Open Desktop App & Install →", onClick: () => ctx.gotoAdvanced("install") }),
         ),
+        ctx.tool.cat === "pdf" ? el("p", { class: "muted", style: { marginTop: "12px", fontSize: "12.5px", lineHeight: "19px" } },
+          "Scanned PDF? ", el("code", { text: "oxi pdf ocr scan.pdf -o out.pdf --engine ml" }),
+          " adds a searchable text layer with local ML OCR on Windows, Linux and macOS (Apple Vision is the macOS alternative).") : null,
       ),
     );
     if (ctx.file) handleFiles([ctx.file]);
@@ -1091,13 +1651,24 @@
 
   E.apple = function runApple(mount, ctx) {
     const { el } = ctx;
+    const cmds = Array.isArray(ctx.tool.cmds) ? ctx.tool.cmds : [[ctx.tool.cat === "apple" && ctx.tool.badge === "Mac" ? "macOS only — Apple Vision / ImageIO" : "Run locally", ctx.tool.cli || "oxi apple --help"]];
+    const crossPlatform = Array.isArray(ctx.tool.cmds);
+    const blocks = cmds.map(([label, cmd]) => el("div", { class: "sx-cmd", style: { marginTop: "12px" } },
+      el("span", { class: "label", text: label }),
+      el("pre", { class: "sx-out", style: { marginTop: "6px" }, text: cmd }),
+      el("div", { class: "sx-btns", style: { marginTop: "8px" } },
+        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Copy command", onClick: () => ctx.copy(cmd) }),
+      ),
+    ));
     mount.append(
-      ctx.panel("On-device macOS Apple Vision & ImageIO",
-        el("div", { class: "sx-msg sx-msg--ok", text: "Runs 100% locally on your Mac's Apple Neural Engine & ImageIO hardware — zero model downloads, zero cloud uploads, zero watermarks." }),
-        el("pre", { class: "sx-out", style: { marginTop: "12px" }, text: ctx.tool.cli || "oxi apple --help" }),
-        el("div", { class: "sx-btns", style: { marginTop: "12px" } },
-          el("button", { type: "button", class: "btn btn--primary", text: "Copy Mac CLI command", onClick: () => ctx.copy(ctx.tool.cli || "") }),
-          el("button", { type: "button", class: "btn btn--ghost", text: "See macOS Vision & Desktop App →", onClick: () => ctx.gotoAdvanced("apple") }),
+      ctx.panel(crossPlatform ? "Local ML on Windows, Linux & Mac — plus Apple Vision on macOS" : "On-device macOS Apple Vision & ImageIO",
+        el("div", { class: "sx-msg sx-msg--ok", text: crossPlatform
+          ? "Runs 100% on your own machine — zero cloud uploads, zero watermarks. The cross-platform ML engine (OCRia-nano-1 OCR, u2netp background removal) works the same on Windows, Linux and macOS; Mac users can also pick Apple Vision."
+          : "Runs 100% locally on your Mac's Apple Neural Engine & ImageIO hardware — zero cloud uploads, zero watermarks. On Windows and Linux use the ML tools (oxi ml ocr, oxi ml remove-background) instead." }),
+        ...blocks,
+        el("div", { class: "sx-btns", style: { marginTop: "14px" } },
+          el("button", { type: "button", class: "btn btn--primary", text: crossPlatform ? "Copy cross-platform command" : "Copy Mac CLI command", onClick: () => ctx.copy(cmds[0][1]) }),
+          el("button", { type: "button", class: "btn btn--ghost", text: "Install the CLI & Desktop App →", onClick: () => ctx.gotoAdvanced(crossPlatform ? "install" : "apple") }),
         ),
       ),
     );

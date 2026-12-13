@@ -13,9 +13,9 @@
   <p>
     <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-e8622b?style=flat-square"></a>
     <img alt="Pure Rust" src="https://img.shields.io/badge/rust-forbid(unsafe__code)-1c1f24?style=flat-square&logo=rust">
-    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-30.1%20MiB-1c1f24?style=flat-square">
+    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-30.2%20MiB-1c1f24?style=flat-square">
     <img alt="Cold Start" src="https://img.shields.io/badge/cold%20start-4.6%20ms-198754?style=flat-square">
-    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-212%20total%20(111%20user--facing)-1c1f24?style=flat-square">
+    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-214%20total%20(112%20user--facing)-1c1f24?style=flat-square">
     <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1c1f24?style=flat-square"></a>
   </p>
 
@@ -38,7 +38,7 @@ Most file workflows glue together Ghostscript, ImageMagick, Pandoc, LibreOffice,
 
 **Oxibench replaces the whole stack with one memory-safe Rust engine** compiled into every shell you need:
 
-- **One 30.1 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
+- **One 30.2 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
 - **Native Desktop App (`oxi-ui` / `Oxibench.app`)** — Graphite & Oxide Copper workbench with Studio, Batch, and Watch modes, Dark & Light themes, GPU micro-animations, subtle Web Audio tactile sounds, and a live `</> CLI` recipe drawer.
 - **Zero-Upload Web Workbench (`site/`)** — normie-friendly **Simple mode (default)** with a universal "Drop anything" box, `⌘K` search, and 120+ instant browser + WebAssembly tools, plus a one-click **Advanced mode** toggle for CLI pipelines, `--explain` route planning, SDKs, and MCP.
 - **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `163 KB` full catalog — **97.1% smaller** context footprint).
@@ -76,13 +76,13 @@ open dist/Oxibench.app
 
 The static web app in [`site/`](site/) deploys straight to GitHub Pages (`.github/workflows/pages.yml`) with **zero external requests, zero ads, and zero tracking**:
 
-- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file`, `Paste ⌘V`, or `Try sample`), and **122 working local tools** across 11 categories (PDF, Images, Documents, Data & Sheets, Archives, Privacy & AES-256-GCM Encryption, Text, Developer Encoders, Design & WCAG Color, QR Code Generator, and Apple Vision Pro).
+- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file`, `Paste ⌘V`, or `Try sample`), and **124 working local tools** across 11 categories (PDF, Images, Documents, Data & Sheets, Archives, Privacy & AES-256-GCM Encryption, Text, Developer Encoders, Design & WCAG Color, QR Code Generator, and Apple Vision Pro).
 - **Advanced Mode (One-Click Toggle):** Live CLI & YAML pipeline builder, interactive `--explain` Format Route Explorer, measured benchmarks, Desktop App interactive preview, MCP token comparison, and SDK install tabs.
 
 <p align="center">
-  <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 122 Local Tools and Universal Dropzone" width="100%">
+  <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 124 Local Tools and Universal Dropzone" width="100%">
 </p>
-<p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 122 tools across 11 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
+<p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 124 tools across 11 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
 
 <p align="center">
   <img src="docs/assets/website-advanced.png" alt="Oxibench Web Workbench — Advanced Developer Mode" width="100%">

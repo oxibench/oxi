@@ -66,10 +66,10 @@ kbd {
 .sx-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: 400 14px/1 var(--font-sans); }
 .sx-search input::placeholder { color: var(--text-tertiary); }
 .sx-search input::-webkit-search-cancel-button { display: none; }
-.sx-nav { display: grid; gap: 1px; }
+.sx-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .sx-nav__label { margin: 12px 10px 4px; }
 .sx-item {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 5px 8px 5px 8px;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; padding: 5px 8px 5px 8px;
   border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary);
   font-size: 14px; font-weight: 450; text-align: left;
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
