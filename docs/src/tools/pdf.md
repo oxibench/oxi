@@ -4,7 +4,7 @@
 
 Catalog formats (1): PDF (`.pdf`).
 
-32 tools in this build (29 user tools, 3 codecs).
+35 tools in this build (30 user tools, 5 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -143,6 +143,47 @@ await convert("in.pdf", "out.pdf");
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
+## `pdf.convert.pdf-svg`
+
+Convert the first page to a vector SVG
+
+| | |
+| --- | --- |
+| ID | `pdf.convert.pdf-svg` |
+| Stability | stable |
+| Role | convert |
+| Input | `pdf` (one) |
+| Output | `svg` (one) |
+| Lossy | Lossless at the default estimate. Relative time 25, estimated peak memory 0 bytes. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`pdf.convert.pdf-svg` is a planner edge (convert: `pdf` -> `svg`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.pdf out.svg
+```
+
+```python
+import oxi
+
+oxi.convert("in.pdf", "out.svg")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.pdf", "out.svg");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
 ## `pdf.crop`
 
 Crop pages to a rectangle or by margins (sets the CropBox)
@@ -208,6 +249,47 @@ This tool takes no options.
 ### Examples
 
 `pdf.decode.doc` is a planner edge (decode: `pdf` -> `<doc>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.pdf out.pdf
+```
+
+```python
+import oxi
+
+oxi.convert("in.pdf", "out.pdf")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.pdf", "out.pdf");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `pdf.decode.table`
+
+Read tables from a PDF into a sheet (ruling lines or aligned columns)
+
+| | |
+| --- | --- |
+| ID | `pdf.decode.table` |
+| Stability | stable |
+| Role | decode |
+| Input | `pdf` (one) |
+| Output | `<table>` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`pdf.decode.table` is a planner edge (decode: `pdf` -> `<table>`). It is not a CLI subcommand. A conversion that routes through this format:
 
 ```sh
 oxi in.pdf out.pdf
@@ -1277,6 +1359,49 @@ oxi.Pipeline("in.pdf").step("pdf.to-pdfa").save("out.pdf")
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.pdf").step("pdf.to-pdfa").save("out.pdf");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `pdf.to-svg`
+
+Convert pages to vector SVG files (page-001.svg, page-002.svg, ...)
+
+| | |
+| --- | --- |
+| ID | `pdf.to-svg` |
+| Stability | stable |
+| Role | transform |
+| Input | `pdf` (one) |
+| Output | `svg` (many) |
+| Lossy | Lossless at the default estimate. Relative time 25, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--pages` | `pages` | string | none |  | Pages to convert, such as `1-3,7` (default all) |
+
+### Examples
+
+```sh
+oxi pdf to-svg in.pdf -o out/
+oxi in.pdf -f "to-svg" out/
+oxi pdf to-svg '*.pdf' -o 'out/{stem}.svg'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.pdf").step("pdf.to-svg").save("out/")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.pdf").step("pdf.to-svg").save("out/");
 ```
 
 ### Limits

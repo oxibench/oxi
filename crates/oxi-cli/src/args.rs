@@ -126,6 +126,7 @@ pub const GLOBAL_LONGS: &[&str] = &[
     "strip-metadata",
     "deterministic",
     "in-place",
+    "follow-symlinks",
     "font-dir",
     "experimental",
     "quiet",
@@ -188,6 +189,8 @@ pub fn global_args() -> Vec<Arg> {
         flag("strip-metadata", "strip-metadata", "Remove EXIF, author and document metadata"),
         flag("deterministic", "deterministic", "Byte-identical output for identical input"),
         flag("in-place", "in-place", "Allow outputs to replace their inputs"),
+        flag("follow-symlinks", "follow-symlinks", "When creating an archive, store the contents of symbolic links")
+            .visible_alias("dereference"),
         value("font-dir", "font-dir", "DIR", "Extra font directory (repeatable)")
             .action(ArgAction::Append)
             .value_hint(ValueHint::DirPath),
@@ -221,9 +224,28 @@ const USAGE: &str = "oxi <INPUT>... <OUTPUT>                  convert by extensi
        oxi help <TOOL>                          options, examples and limits of one tool
        oxi mcp                                  start the MCP server";
 
-const AFTER_HELP: &str = "Families: pdf image office slides sheet archive data font crypto text audio video ml render
-Inputs: paths, globs (`'*.pdf'`, expanded by oxi), `-` for stdin, `@list.txt` for a file list.
-Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt input, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.";
+/// Families this binary actually compiled in. `audio`, `video` and `ml` are
+/// advertised only with `--features full`.
+pub fn advertised_families() -> Vec<&'static str> {
+    FAMILIES
+        .iter()
+        .copied()
+        .filter(|name| match *name {
+            "audio" | "video" | "ml" => cfg!(feature = "full"),
+            "render" => true,
+            _ => cfg!(feature = "families"),
+        })
+        .collect()
+}
+
+fn after_help() -> String {
+    format!(
+        "Families: {}\n\
+Inputs: paths, globs (`'*.pdf'`, expanded by oxi), `-` for stdin, `@list.txt` for a file list.\n\
+Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt input, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.",
+        advertised_families().join(" ")
+    )
+}
 
 /// The skeleton every command shares: name, version, usage and global flags.
 pub fn root() -> Command {
@@ -231,7 +253,7 @@ pub fn root() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("Read, transform and write every common file format")
         .override_usage(USAGE)
-        .after_help(AFTER_HELP)
+        .after_help(after_help())
         .disable_help_subcommand(true)
         .args(global_args())
 }
@@ -270,7 +292,9 @@ pub fn static_subcommands() -> Vec<Command> {
                 Arg::new("family")
                     .long("family")
                     .value_name("FAMILY")
-                    .value_parser(clap::builder::PossibleValuesParser::new(FAMILIES)),
+                    .value_parser(clap::builder::PossibleValuesParser::new(
+                        advertised_families(),
+                    )),
             )
             .arg(
                 Arg::new("stable")
@@ -289,6 +313,27 @@ pub fn static_subcommands() -> Vec<Command> {
             .arg(Arg::new("topic").num_args(0..).value_name("TOOL")),
         Command::new("mcp")
             .about("Start the MCP server over stdio")
+            .override_help(
+                "\
+oxi mcp — MCP server (newline-delimited JSON-RPC on stdio)
+
+Usage: oxi mcp --allow-dir <DIR> [--mode compact|full] [--families LIST]
+
+Options:
+      --allow-dir <DIR>     Directory the server may read and write (repeatable, required)
+      --mode <MODE>         compact (default: 5 tools) or full (every registered tool)
+      --families <LIST>     In full mode, comma-separated families to expose
+      --jobs <N>            Worker threads
+      --mem-limit <SIZE>    Memory budget for inputs in flight
+      --timeout <DURATION>  Wall time per file
+      --deterministic       Byte-identical output for identical input
+  -X, --experimental        Enable experimental tools
+  -h, --help                Show this help
+
+compact tools/list returns oxi_probe, oxi_convert, oxi_search_tools, oxi_run_tool
+and oxi_explain. full returns every user tool. Paths must sit inside --allow-dir.
+",
+            )
             .arg(
                 Arg::new("allow-dir")
                     .long("allow-dir")
@@ -296,6 +341,20 @@ pub fn static_subcommands() -> Vec<Command> {
                     .value_hint(ValueHint::DirPath)
                     .action(ArgAction::Append)
                     .help("Allow reading and writing files inside DIR (repeatable)"),
+            )
+            .arg(
+                Arg::new("mode")
+                    .long("mode")
+                    .value_name("MODE")
+                    .value_parser(["compact", "full"])
+                    .default_value("compact")
+                    .help("compact lists 5 tools; full lists every tool"),
+            )
+            .arg(
+                Arg::new("families")
+                    .long("families")
+                    .value_name("LIST")
+                    .help("Comma-separated families to expose in full mode, such as pdf,image"),
             ),
         Command::new("completions")
             .hide(true)

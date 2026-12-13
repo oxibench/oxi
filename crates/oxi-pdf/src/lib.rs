@@ -68,22 +68,25 @@ mod interp;
 mod layout;
 mod linearize;
 mod ocr;
+mod pngbytes;
 mod probe;
 mod render;
 mod security;
 mod standards;
 mod structure;
+mod svgout;
 mod util;
 
 pub use content::{Annotate, FillForm, Flatten, PageNumbers, Redact, SignVisual, Watermark};
 pub use doc::DecodeDoc;
-pub use extract::{ExtractAttachments, ExtractImages, ExtractTables, ExtractText};
+pub use extract::{DecodeTable, ExtractAttachments, ExtractImages, ExtractTables, ExtractText};
 pub use ocr::Ocr;
 pub use probe::PdfProber;
 pub use render::{ConvertPdfRaster, EncodeRaster, FromImages, Render};
 pub use security::{Metadata, Protect, SetMetadata, Strip, Unlock};
 pub use standards::{ToPdfa, Validate};
 pub use structure::{Compress, Crop, ExtractPages, Linearize, Merge, Reorder, Rotate, Split};
+pub use svgout::{ConvertPdfSvg, ToSvg};
 
 /// Register this crate's tools, probers and detectors.
 pub fn register(reg: &mut Registry) {
@@ -110,11 +113,14 @@ pub fn register(reg: &mut Registry) {
     reg.add(ExtractText);
     reg.add(ExtractImages);
     reg.add(ExtractTables);
+    reg.add(DecodeTable);
     reg.add(ExtractAttachments);
     reg.add(Render);
     reg.add(FromImages);
     reg.add(EncodeRaster);
     reg.add(ConvertPdfRaster);
+    reg.add(ConvertPdfSvg);
+    reg.add(ToSvg);
     reg.add(DecodeDoc);
     reg.add(Validate);
     reg.add(ToPdfa);

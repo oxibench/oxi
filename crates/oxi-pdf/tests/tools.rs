@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use lopdf::Object;
+use lopdf::{Dictionary, Object, Stream, dictionary};
 use oxi_core::ir::Data;
 use oxi_core::{ErrorKind, Value};
 use serde_json::json;
@@ -1330,6 +1330,184 @@ fn decode_doc_tables_and_garbage() {
             .any(|b| matches!(b, oxi_core::ir::Block::Table(_)))
     );
     assert!(run(&c, "pdf.decode.doc", vec![pdf(b"nope".to_vec())], json!({})).is_err());
+}
+
+fn rich_doc() -> Vec<u8> {
+    let mut b = Builder::new();
+    let bold = b.doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica-Bold",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let italic = b.doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica-Oblique",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let pixels = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
+    let img = b.doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 2,
+            "Height" => 2,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels,
+    ));
+    let content = b"1 1 0 rg\n72 740 180 28 re\nf\nBT\n1 0 0 rg\n/F2 24 Tf\n72 746 Td\n(Big Title) Tj\nET\nBT\n0 0 1 rg\n/F3 12 Tf\n72 700 Td\n(Blue italic body.) Tj\nET\nq\n48 0 0 48 72 620 cm\n/Im1 Do\nQ\n/Sh1 sh\n".to_vec();
+    let cid = b.doc.add_object(Stream::new(Dictionary::new(), content));
+    let id = b.doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => b.pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => cid,
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F2" => bold, "F3" => italic },
+            "XObject" => dictionary! { "Im1" => img },
+        },
+    });
+    b.kids.push(id.into());
+    b.finish()
+}
+
+#[test]
+fn decode_doc_keeps_color_size_italic_and_images() {
+    let (c, events) = ctx_collect();
+    let out = run(&c, "pdf.decode.doc", vec![pdf(rich_doc())], json!({})).unwrap();
+    let Value::Doc(d) = &out[0] else { panic!() };
+    let heading = d.blocks.iter().find_map(|b| match b {
+        oxi_core::ir::Block::Heading { level, inlines } => Some((*level, inlines)),
+        _ => None,
+    });
+    let (level, inlines) = heading.expect("heading");
+    assert_eq!(level, 1);
+    let oxi_core::ir::Inline::Text { text, style } = &inlines[0] else {
+        panic!("heading text");
+    };
+    assert!(text.contains("Big Title"));
+    assert!(style.bold);
+    assert!(style.size.unwrap() > 20.0);
+    let color = style.color.unwrap();
+    assert!(color.r > 0.8 && color.g < 0.2);
+    let hi = style.highlight.unwrap();
+    assert!(hi.r > 0.8 && hi.g > 0.8 && hi.b < 0.2);
+    assert!(style.font.as_deref().unwrap().contains("Helvetica"));
+    let body = d.blocks.iter().find_map(|b| match b {
+        oxi_core::ir::Block::Para { inlines, .. } => inlines.iter().find_map(|i| match i {
+            oxi_core::ir::Inline::Text { text, style } if text.contains("italic") => Some(style),
+            _ => None,
+        }),
+        _ => None,
+    });
+    let style = body.expect("body");
+    assert!(style.italic);
+    assert!((style.size.unwrap() - 12.0).abs() < 0.5);
+    let color = style.color.unwrap();
+    assert!(color.b > 0.8 && color.r < 0.2);
+    assert!(d.blocks.iter().any(|b| match b {
+        oxi_core::ir::Block::Para { inlines, .. } => {
+            inlines
+                .iter()
+                .any(|i| matches!(i, oxi_core::ir::Inline::Image { .. }))
+        }
+        _ => false,
+    }));
+    assert!(d.resources[0].data.starts_with(b"\x89PNG"));
+    assert!(warnings(&events.take()).contains(&"W-PDF-DOC-LOSSY".to_string()));
+}
+
+#[test]
+fn pdf_to_svg_is_vector_on_one_page_and_many() {
+    let (c, events) = ctx_collect();
+    let shape = {
+        let mut b = Builder::new();
+        b.page_raw(
+            b"0 0 1 rg\n100 500 80 40 re\nf\nBT /F1 18 Tf 72 700 Td (Hello) Tj ET\n".to_vec(),
+        );
+        b.finish()
+    };
+    let out = run(&c, "pdf.convert.pdf-svg", vec![pdf(shape)], json!({})).unwrap();
+    assert_eq!(out.len(), 1);
+    let svg = String::from_utf8(bytes(out.into_iter().next().unwrap())).unwrap();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("<path"), "{svg}");
+    let many = run(&c, "pdf.to-svg", vec![pdf(three_pages())], json!({})).unwrap();
+    assert_eq!(many.len(), 3);
+    for (i, v) in many.into_iter().enumerate() {
+        let Value::Bytes(b) = v else { panic!() };
+        assert_eq!(
+            b.name.as_deref(),
+            Some(format!("page-{:03}.svg", i + 1).as_str())
+        );
+        let text = String::from_utf8(b.data.to_vec()).unwrap();
+        assert!(text.contains("<svg"));
+        assert!(text.contains("<path"));
+    }
+    let picked = run(
+        &c,
+        "pdf.to-svg",
+        vec![pdf(three_pages())],
+        json!({"pages": "2"}),
+    )
+    .unwrap();
+    assert_eq!(picked.len(), 1);
+    let Value::Bytes(b) = &picked[0] else {
+        panic!()
+    };
+    assert_eq!(b.name.as_deref(), Some("page-002.svg"));
+    let first = run(
+        &c,
+        "pdf.convert.pdf-svg",
+        vec![pdf(three_pages())],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(warnings(&events.take()).contains(&"W-PDF-FIRST-PAGE-ONLY".to_string()));
+    assert!(
+        run(
+            &c,
+            "pdf.convert.pdf-svg",
+            vec![pdf(b"not a pdf".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn pdf_decode_table_extracts_rows_or_errors() {
+    let c = ctx();
+    let out = run(&c, "pdf.decode.table", vec![pdf(table_doc())], json!({})).unwrap();
+    let Value::Table(t) = &out[0] else { panic!() };
+    assert!(!t.sheets.is_empty());
+    assert!(t.sheets[0].rows() >= 3);
+    let apple = t.sheets[0].columns.iter().any(|(_, col)| match col {
+        oxi_core::ir::Column::Str(v) => v.iter().any(|s| s.as_deref() == Some("Apple")),
+        _ => false,
+    });
+    assert!(apple);
+    let err = run(
+        &c,
+        "pdf.decode.table",
+        vec![pdf(simple(&[&["just a sentence"]]))],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "E-PDF-NO-TABLES");
+    assert!(
+        run(
+            &c,
+            "pdf.decode.table",
+            vec![pdf(b"nope".to_vec())],
+            json!({})
+        )
+        .is_err()
+    );
 }
 
 // ---------------------------------------------------------------- standards

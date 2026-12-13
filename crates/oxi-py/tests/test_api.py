@@ -347,6 +347,19 @@ def test_engine_run_keeps_per_input_failures(tmp_path: Path) -> None:
     assert summary["outputs"] == []
 
 
+def test_dir_lists_only_the_public_api() -> None:
+    names = set(dir(oxi))
+    for leaked in ("os", "json", "base64", "threading", "Any", "Optional"):
+        assert leaked not in names
+    assert {"convert", "probe", "Pipeline", "Engine"} <= names
+
+
+def test_pipeline_typo_raises_attribute_error() -> None:
+    pipeline = oxi.Pipeline(b'{"a": 1}', name="a.json")
+    with pytest.raises(AttributeError):
+        pipeline.to_bytes()
+
+
 def test_bad_engine_config_is_usage() -> None:
     with pytest.raises(oxi.UsageError) as caught:
         oxi.Engine(jobs="many")  # type: ignore[arg-type]

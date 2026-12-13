@@ -1,6 +1,7 @@
 //! Small helpers shared by the codecs: IR normalisation, colours, units, base64, MIME.
 
-use oxi_core::ir::{Align, Block, Cell, Color, Doc, Inline};
+use oxi_core::Ctx;
+use oxi_core::ir::{Align, Block, Cell, Color, Doc, Inline, TextStyle};
 
 /// Merge adjacent text runs with equal style and drop empty ones, recursively.
 /// Every decoder runs this so that equal documents compare equal.
@@ -163,6 +164,124 @@ pub fn parse_css_color(s: &str) -> Option<Color> {
         return None;
     }
     named_color(s)
+}
+
+/// Relative luminance, 0 for black and 1 for white.
+pub fn luminance(c: &Color) -> f32 {
+    0.2126 * c.r.clamp(0.0, 1.0) + 0.7152 * c.g.clamp(0.0, 1.0) + 0.0722 * c.b.clamp(0.0, 1.0)
+}
+
+/// Light enough to disappear on an unshaded white page.
+pub fn is_light(c: &Color) -> bool {
+    luminance(c) > 0.85
+}
+
+/// Dark ink to substitute when `ink` would be invisible on `behind`.
+/// `None` means the original colour stays.
+pub fn darken_if_illegible(ink: Option<&Color>, behind: Option<&Color>) -> Option<Color> {
+    let ink = ink?;
+    if !is_light(ink) || behind.is_some_and(|b| !is_light(b)) {
+        return None;
+    }
+    Some(Color::rgba8(0x11, 0x11, 0x11, 255))
+}
+
+/// The highlight shared by every text run, when there is one.
+pub fn shared_highlight(inlines: &[Inline]) -> Option<Color> {
+    let mut found = None;
+    let mut saw = false;
+    fn walk(list: &[Inline], found: &mut Option<Color>, saw: &mut bool) -> bool {
+        for i in list {
+            match i {
+                Inline::Text { text, style } if !text.trim().is_empty() => {
+                    let Some(h) = style.highlight else {
+                        return false;
+                    };
+                    *saw = true;
+                    if let Some(prev) = *found {
+                        if prev != h {
+                            return false;
+                        }
+                    } else {
+                        *found = Some(h);
+                    }
+                }
+                Inline::Link { inlines, .. } if !walk(inlines, found, saw) => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+    if walk(inlines, &mut found, &mut saw) && saw {
+        found
+    } else {
+        None
+    }
+}
+
+/// Give every run without its own highlight the paragraph fill.
+pub fn paint_highlight(inlines: &mut [Inline], fill: Color) {
+    for i in inlines {
+        match i {
+            Inline::Text { style, .. } => {
+                if style.highlight.is_none() {
+                    style.highlight = Some(fill);
+                }
+            }
+            Inline::Link { inlines, .. } => paint_highlight(inlines, fill),
+            _ => {}
+        }
+    }
+}
+
+fn run_illegible(style: &TextStyle, para_fill: Option<Color>) -> bool {
+    let behind = style.highlight.or(para_fill);
+    darken_if_illegible(style.color.as_ref(), behind.as_ref()).is_some()
+}
+
+fn inlines_illegible(list: &[Inline], para_fill: Option<Color>) -> bool {
+    let fill = para_fill.or_else(|| shared_highlight(list));
+    list.iter().any(|i| match i {
+        Inline::Text { text, style } if !text.is_empty() => run_illegible(style, fill),
+        Inline::Link { inlines, .. } => inlines_illegible(inlines, fill),
+        Inline::Footnote(blocks) => blocks_illegible(blocks),
+        _ => false,
+    })
+}
+
+fn blocks_illegible(list: &[Block]) -> bool {
+    list.iter().any(|b| match b {
+        Block::Para { inlines, .. } | Block::Heading { inlines, .. } => {
+            inlines_illegible(inlines, None)
+        }
+        Block::List { items, .. } => items.iter().any(|i| blocks_illegible(i)),
+        Block::Quote(inner) => blocks_illegible(inner),
+        Block::Table(t) => t.rows.iter().any(|row| {
+            row.iter().any(|c| {
+                let behind = c.fill.filter(|f| !is_light(f));
+                c.blocks.iter().any(|b| match b {
+                    Block::Para { inlines, .. } | Block::Heading { inlines, .. } => {
+                        inlines_illegible(inlines, behind)
+                    }
+                    _ => blocks_illegible(std::slice::from_ref(b)),
+                })
+            })
+        }),
+        _ => false,
+    })
+}
+
+/// Warn once when light text would be drawn on a white page.
+pub fn warn_light_text(ctx: &Ctx, doc: &Doc) {
+    if blocks_illegible(&doc.blocks)
+        || blocks_illegible(&doc.header)
+        || blocks_illegible(&doc.footer)
+    {
+        ctx.warn(
+            "W-OFFICE-LIGHT-TEXT",
+            "light text with no dark background was darkened so it stays readable",
+        );
+    }
 }
 
 /// A length in points from a value with a unit (`12pt`, `1in`, `2.5cm`, `10mm`, `16px`, `1em`).

@@ -1437,6 +1437,70 @@ fn compress_png_to_jpeg_and_quality_range() {
 }
 
 #[test]
+fn compress_applies_quality_for_jpeg_webp_and_jpg_alias() {
+    let (ctx, events) = ctx_with_events();
+    let png = encode(&ctx, &smooth(64, 48), "png", json!({}));
+    let jpeg = run1(
+        &ctx,
+        "image.compress",
+        png.clone().into(),
+        json!({"format": "jpeg", "q": 60}),
+    )
+    .unwrap()
+    .into_blob()
+    .unwrap();
+    assert_eq!(jpeg.format, Some(fmt("jpeg")));
+    assert!(
+        !events
+            .warnings()
+            .iter()
+            .any(|w| w == "W-IMAGE-QUALITY-IGNORED")
+    );
+    let jpg = run1(
+        &ctx,
+        "image.compress",
+        png.clone().into(),
+        json!({"format": "jpg", "q": 50}),
+    )
+    .unwrap()
+    .into_blob()
+    .unwrap();
+    assert_eq!(jpg.format, Some(fmt("jpeg")));
+    let hi = run1(
+        &ctx,
+        "image.compress",
+        png.clone().into(),
+        json!({"format": "webp", "q": 95}),
+    )
+    .unwrap()
+    .into_blob()
+    .unwrap();
+    let lo = run1(
+        &ctx,
+        "image.compress",
+        png.into(),
+        json!({"format": "webp", "q": 15}),
+    )
+    .unwrap()
+    .into_blob()
+    .unwrap();
+    assert_eq!(hi.format, Some(fmt("webp")));
+    assert_eq!(lo.format, Some(fmt("webp")));
+    assert!(
+        lo.data.len() < hi.data.len(),
+        "q=15 ({} bytes) should be smaller than q=95 ({} bytes)",
+        lo.data.len(),
+        hi.data.len()
+    );
+    assert!(
+        !events
+            .warnings()
+            .iter()
+            .any(|w| w == "W-IMAGE-QUALITY-IGNORED")
+    );
+}
+
+#[test]
 fn probe_reads_dpi_orientation_and_frames_of_tiff_pages() {
     let ctx = ctx();
     let mut r = pattern(8, 4, PixelFormat::Rgb8);

@@ -4,7 +4,7 @@
 
 No formats in the format table belong to this family.
 
-5 tools in this build (1 user tool, 4 codecs).
+6 tools in this build (1 user tool, 5 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -28,6 +28,47 @@ This tool takes no options.
 ### Examples
 
 `render.convert.pages-vector` is a planner edge (convert: `<pages>` -> `<vector>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.bin out.bin
+```
+
+```python
+import oxi
+
+oxi.convert("in.bin", "out.bin")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.bin", "out.bin");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `render.convert.vector-pages`
+
+Wrap a vector drawing as a one-page document
+
+| | |
+| --- | --- |
+| ID | `render.convert.vector-pages` |
+| Stability | stable |
+| Role | convert |
+| Input | `<vector>` (one) |
+| Output | `<pages>` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`render.convert.vector-pages` is a planner edge (convert: `<vector>` -> `<pages>`). It is not a CLI subcommand. A conversion that routes through this format:
 
 ```sh
 oxi in.bin out.bin

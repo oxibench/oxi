@@ -481,7 +481,50 @@ fn norm(t: &str) -> &str {
 }
 
 fn find_ph(tree: &XNode, pred: impl Fn(&Ph) -> bool) -> Option<&XNode> {
-    tree.elements().find(|e| ph_of(e).is_some_and(|p| pred(&p)))
+    // Placeholders are often nested in a group; a direct-child search misses them.
+    for kind in ["sp", "pic", "cxnSp", "graphicFrame"] {
+        for n in tree.find_all(kind) {
+            if ph_of(n).is_some_and(|p| pred(&p)) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// PowerPoint's usual placeholder boxes, as fractions of the slide.
+/// Used when neither the shape, its layout nor its master carries an `a:xfrm`.
+fn placeholder_xfrm(ph: Option<&Ph>, sw: f32, sh: f32) -> Xfrm {
+    let sw = if sw.is_finite() && sw > 1.0 {
+        sw
+    } else {
+        720.0
+    };
+    let sh = if sh.is_finite() && sh > 1.0 {
+        sh
+    } else {
+        405.0
+    };
+    let typ = ph.map(|p| p.typ.as_str()).unwrap_or("");
+    let (x, y, w, h) = match typ {
+        "ctrTitle" => (0.08, 0.28, 0.84, 0.18),
+        "title" => (0.05, 0.04, 0.90, 0.16),
+        "subTitle" => (0.10, 0.48, 0.80, 0.16),
+        "dt" => (0.05, 0.92, 0.24, 0.05),
+        "ftr" => (0.33, 0.92, 0.34, 0.05),
+        "sldNum" => (0.71, 0.92, 0.24, 0.05),
+        _ => (0.05, 0.22, 0.90, 0.68),
+    };
+    Xfrm {
+        x: sw * x,
+        y: sh * y,
+        w: (sw * w).max(1.0),
+        h: (sh * h).max(1.0),
+        rot: 0.0,
+        flip_h: false,
+        flip_v: false,
+        ch: None,
+    }
 }
 
 fn match_layout<'a>(tree: &'a XNode, ph: &Ph) -> Option<&'a XNode> {
@@ -1009,8 +1052,56 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         if let Some(tree) = Self::sp_tree(&chain.slide) {
             self.walk(&chain.slide, Layer::Slide, tree, &mut out, None, 0)?;
+            self.harvest_missing(tree);
         }
         Ok(out)
+    }
+
+    /// Text from `<p:txBody>` that drawing skipped (no usable geometry).
+    fn harvest_missing(&mut self, tree: &XNode) {
+        let known: BTreeSet<String> = self
+            .info
+            .blocks
+            .iter()
+            .flat_map(|b| b.paras.iter().map(|p| p.text.trim().to_string()))
+            .filter(|t| !t.is_empty())
+            .collect();
+        for sp in tree.find_all("sp") {
+            if hidden(sp) {
+                continue;
+            }
+            let Some(tx) = sp.child("txBody") else {
+                continue;
+            };
+            let ph = ph_of(sp);
+            let kind = match ph.as_ref().map(|p| norm(&p.typ)) {
+                Some("title") => BlockKind::Title,
+                Some("body") => BlockKind::Body,
+                _ => BlockKind::Other,
+            };
+            let mut paras = Vec::new();
+            for p in tx.children_named("p") {
+                let text = para_text(p, Some(self.slide_no));
+                let text = text.trim_end().to_string();
+                if text.trim().is_empty() || known.contains(text.trim()) {
+                    continue;
+                }
+                let lvl = p
+                    .child("pPr")
+                    .and_then(|x| x.attr_i("lvl"))
+                    .unwrap_or(0)
+                    .clamp(0, 8);
+                let level = u32::try_from(lvl).unwrap_or(0);
+                paras.push(OutPara {
+                    level,
+                    text,
+                    bullet: false,
+                });
+            }
+            if !paras.is_empty() {
+                self.info.blocks.push(TextBlock { kind, paras });
+            }
+        }
     }
 
     fn background(&mut self) -> Result<Vec<VecItem>> {
@@ -1346,11 +1437,15 @@ impl<'a, 'c> Painter<'a, 'c> {
             .into_iter()
             .chain(inh.iter().filter_map(|n| n.child("spPr")))
             .collect();
-        let Some(xf) = sppr
+        let has_text = el.child("txBody").is_some();
+        let parsed = sppr
             .iter()
             .find_map(|p| p.child("xfrm"))
-            .and_then(Xfrm::parse)
-        else {
+            .and_then(Xfrm::parse);
+        let Some(xf) = parsed.or_else(|| {
+            (ph.is_some() || has_text)
+                .then(|| placeholder_xfrm(ph.as_ref(), self.deck.width, self.deck.height))
+        }) else {
             return Ok(());
         };
         let style = el
@@ -1666,14 +1761,19 @@ impl<'a, 'c> Painter<'a, 'c> {
         let cc = chain.cc();
         let inh = self.inherited(layer, ph.as_ref());
         let sppr_own = el.child("spPr");
-        let xf = frame.or_else(|| {
+        let parsed = frame.or_else(|| {
             sppr_own
                 .into_iter()
                 .chain(inh.iter().filter_map(|n| n.child("spPr")))
                 .find_map(|p| p.child("xfrm"))
                 .and_then(Xfrm::parse)
         });
-        let Some(xf) = xf else { return Ok(()) };
+        let Some(xf) = parsed.or_else(|| {
+            ph.is_some()
+                .then(|| placeholder_xfrm(ph.as_ref(), self.deck.width, self.deck.height))
+        }) else {
+            return Ok(());
+        };
         let t = xf.transform();
         let fill = el
             .child("blipFill")
@@ -1724,15 +1824,15 @@ impl<'a, 'c> Painter<'a, 'c> {
             return Ok(());
         }
         let inh = self.inherited(layer, ph.as_ref());
+        let Some(data) = el.path(&["graphic", "graphicData"]) else {
+            return Ok(());
+        };
         let xf = el
             .child("xfrm")
             .into_iter()
             .chain(inh.iter().filter_map(|n| n.path(&["spPr", "xfrm"])))
-            .find_map(Xfrm::parse);
-        let Some(xf) = xf else { return Ok(()) };
-        let Some(data) = el.path(&["graphic", "graphicData"]) else {
-            return Ok(());
-        };
+            .find_map(Xfrm::parse)
+            .unwrap_or_else(|| placeholder_xfrm(ph.as_ref(), self.deck.width, self.deck.height));
         let uri = data.attr("uri").unwrap_or_default();
         let record = layer == Layer::Slide;
         if uri.ends_with("/table") {

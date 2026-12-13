@@ -169,6 +169,14 @@ pub trait Tool: Send + Sync + 'static {
     fn estimate(&self, _probe: Option<&ProbeReport>) -> Cost {
         Cost::default()
     }
+    /// Whether the tool can run with no inputs (`crypto.keygen`).
+    ///
+    /// The default is false. A tool that returns true is invoked once, with an
+    /// empty input list, when the job has no files.
+    fn allows_empty_input(&self) -> bool {
+        false
+    }
+
     /// Run the tool.
     ///
     /// `inputs` already match `signature().input` and its arity: exactly one value

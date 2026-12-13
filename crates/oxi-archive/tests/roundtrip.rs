@@ -659,3 +659,58 @@ fn planner_routes_archives_through_the_ir() {
     assert!(ctx.registry.get("archive.encode.rar").is_none());
     let _ = EntryKind::File;
 }
+
+#[test]
+fn create_keeps_modes_supplied_with_the_inputs() {
+    let mut ctx = ctx();
+    ctx.input_modes = vec![Some(0o755), Some(0o640)];
+    let inputs = vec![
+        Blob::unknown(b"#!/bin/sh\n".to_vec())
+            .named("run.sh")
+            .into(),
+        Blob::unknown(b"note\n".to_vec()).named("note.txt").into(),
+    ];
+    let made = run(&ctx, "archive.create", inputs, json!({"format": "tar"})).unwrap();
+    let back = decode(
+        &ctx,
+        "tar",
+        made.into_iter().next().unwrap().into_blob().unwrap(),
+    )
+    .unwrap();
+    let mode = |path: &str| {
+        back.entries
+            .iter()
+            .find(|e| e.path == path)
+            .and_then(|e| e.mode)
+    };
+    assert_eq!(mode("run.sh"), Some(0o755));
+    assert_eq!(mode("note.txt"), Some(0o640));
+}
+
+#[test]
+fn strip_zeroes_mtimes() {
+    let ctx = ctx();
+    assert!(ctx.registry.get("archive.strip").is_some());
+    let made = encode(&ctx, "zip", sample());
+    assert!(made_has_mtime(&ctx, &made));
+    let stripped = run(&ctx, "archive.strip", vec![made.into()], json!({})).unwrap();
+    let back = decode(
+        &ctx,
+        "zip",
+        stripped.into_iter().next().unwrap().into_blob().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        back.entries.iter().all(|e| e.mtime == Some(0)),
+        "{:?}",
+        back.entries.iter().map(|e| e.mtime).collect::<Vec<_>>()
+    );
+}
+
+fn made_has_mtime(ctx: &oxi_core::Ctx, blob: &Blob) -> bool {
+    decode(ctx, "zip", blob.clone())
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.mtime.is_some_and(|t| t != 0))
+}

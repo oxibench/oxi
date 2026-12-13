@@ -21,7 +21,7 @@ pub use job::{
 };
 
 use clock::Stopwatch;
-use oxi_core::pipeline::{self, ExecOptions, POSITIONAL_KEY};
+use oxi_core::pipeline::{self, ExecOptions, POSITIONAL_KEY, Pipeline};
 use oxi_core::{
     Arity, Blob, Bytes, CancelToken, Ctx, Event, FormatId, Kind, Limits, OxiError, ProbeReport,
     Registry, Reporter, Result, Role, Stability, Tool, Value, planner,
@@ -89,6 +89,20 @@ struct UnitOut {
 }
 
 type UnitResult = std::result::Result<UnitOut, Box<Failure>>;
+
+/// Permission bits that archive readers keep (`0o755` versus `0o644`).
+fn unix_mode(meta: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -262,13 +276,21 @@ impl Engine {
             deadline: None,
             depth: 0,
             decompressed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            input_modes: Vec::new(),
         }
     }
 
     // ------------------------------------------------------------ preparation
 
     fn prepare<'j>(&self, job: &'j Job) -> Result<Prepared<'j>> {
-        if job.inputs.is_empty() {
+        let first = job
+            .pipeline
+            .steps
+            .first()
+            .map(|s| pipeline::resolve_tool(&self.registry, &s.tool, None))
+            .transpose()?;
+        let zero = first.is_some_and(|t| t.allows_empty_input());
+        if job.inputs.is_empty() && !zero {
             return Err(OxiError::usage("E-INPUT-NONE", "the job has no inputs")
                 .with_hint("give at least one input file, `-` for stdin, or @list.txt"));
         }
@@ -301,12 +323,6 @@ impl Engine {
             )
             .with_hint("give the output a file extension, or pass --format"));
         }
-        let first = job
-            .pipeline
-            .steps
-            .first()
-            .map(|s| pipeline::resolve_tool(&self.registry, &s.tool, None))
-            .transpose()?;
         let many = first.is_some_and(|t| t.signature().input_arity == Arity::Many);
 
         let out = match &job.output {
@@ -336,7 +352,7 @@ impl Engine {
             ));
         }
         let single_out = matches!(out, OutPlan::Spec(OutputSpec::Path(_) | OutputSpec::Stdout));
-        if !many && job.inputs.len() > 1 && single_out {
+        if !many && !zero && job.inputs.len() > 1 && single_out {
             return Err(OxiError::usage(
                 "E-OUTPUT-AMBIGUOUS",
                 format!(
@@ -379,9 +395,9 @@ impl Engine {
 
     /// Resolve every step against the data kind flowing into it, validating
     /// options and the experimental gate. Returns the tools in order.
-    fn walk(&self, job: &Job, mut kind: Kind) -> Result<Vec<&dyn Tool>> {
-        let mut tools = Vec::with_capacity(job.pipeline.steps.len());
-        for step in &job.pipeline.steps {
+    fn walk(&self, job: &Job, pipeline: &Pipeline, mut kind: Kind) -> Result<Vec<&dyn Tool>> {
+        let mut tools = Vec::with_capacity(pipeline.steps.len());
+        for step in &pipeline.steps {
             let tool = pipeline::resolve_tool(&self.registry, &step.tool, Some(kind))?;
             if !job.allow_experimental && tool.stability() == Stability::Experimental {
                 return Err(OxiError::usage(
@@ -411,17 +427,164 @@ impl Engine {
         Ok(tools)
     }
 
-    fn load(&self, input: &Input, limits: &Limits) -> Result<Blob> {
-        let data = match input {
-            Input::Path(p) => oxi_io::read_path(p, limits)?,
-            Input::Bytes { data, .. } => oxi_io::read_memory(data.clone(), limits)?,
-            Input::Stdin => oxi_io::read_stdin(limits)?,
+    fn packs_archive(&self, job: &Job) -> bool {
+        job.pipeline.steps.first().is_some_and(|step| {
+            pipeline::resolve_tool(&self.registry, &step.tool, None)
+                .is_ok_and(|tool| tool.id() == "archive.create")
+        })
+    }
+
+    /// Tool ids that strip metadata from `format`, or a decode/encode pair
+    /// when the family has no strip tool. `None` when nothing can strip it.
+    fn strip_steps(&self, format: FormatId) -> Option<Vec<String>> {
+        if let Some(info) = format.info() {
+            let id = format!("{}.strip", info.family.as_str());
+            if self.registry.get(&id).is_some() {
+                return Some(vec![id]);
+            }
+        }
+        if self.registry.get("crypto.strip").is_some() {
+            return Some(vec!["crypto.strip".to_string()]);
+        }
+        let decode = self.registry.tools().find(|tool| {
+            let sig = tool.signature();
+            sig.is_edge() && sig.role == Role::Decode && sig.input == Kind::Format(format)
+        })?;
+        let ir = decode.signature().output;
+        let encode = self.registry.tools().find(|tool| {
+            let sig = tool.signature();
+            sig.is_edge()
+                && sig.role == Role::Encode
+                && sig.input == ir
+                && sig.output == Kind::Format(format)
+        })?;
+        Some(vec![decode.id().to_string(), encode.id().to_string()])
+    }
+
+    /// Same-format `--strip-metadata` must not copy the bytes. Inject the
+    /// family's strip tool (or a decode/encode round trip) when the pipeline
+    /// would otherwise be empty.
+    fn effective_pipeline(
+        &self,
+        job: &Job,
+        input: Option<FormatId>,
+        target: Option<Kind>,
+    ) -> Result<Pipeline> {
+        let same = matches!(
+            (input, target),
+            (Some(input), Some(Kind::Format(output))) if input == output
+        );
+        if !job.strip_metadata || !job.pipeline.steps.is_empty() || !same {
+            return Ok(job.pipeline.clone());
+        }
+        let format = input.ok_or_else(|| OxiError::internal("strip without a format"))?;
+        let steps = self.strip_steps(format).ok_or_else(|| {
+            OxiError::unsupported(
+                "E-STRIP-UNSUPPORTED",
+                format!("metadata stripping is not available for {format} files"),
+            )
+            .with_hint("this build has no strip tool and no decode/encode pair for the format")
+        })?;
+        let mut pipeline = job.pipeline.clone();
+        for id in steps {
+            pipeline.steps.push(oxi_core::Step {
+                tool: id,
+                ..oxi_core::Step::default()
+            });
+        }
+        Ok(pipeline)
+    }
+
+    /// Every `--opt` key must be accepted by at least one implicit conversion
+    /// step. Misspelled keys are `E-OPT-UNKNOWN` instead of being ignored.
+    fn check_convert_opts(
+        &self,
+        pipeline: &Pipeline,
+        mut kind: Kind,
+        target: Option<Kind>,
+        opts: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
+        if opts.is_empty() {
+            return Ok(());
+        }
+        let mut pending: Vec<String> = opts.keys().cloned().collect();
+        let consume = |pending: &mut Vec<String>, steps: &[&str]| {
+            pending.retain(|key| {
+                !steps.iter().any(|id| {
+                    self.registry
+                        .get(id)
+                        .is_some_and(|tool| tool.options().find(key).is_some())
+                })
+            });
+        };
+        for step in &pipeline.steps {
+            let tool = pipeline::resolve_tool(&self.registry, &step.tool, Some(kind))?;
+            let sig = tool.signature();
+            if sig.input != Kind::Any && sig.input != kind {
+                let route = planner::plan(&self.registry, kind, sig.input)?;
+                consume(&mut pending, &route.steps);
+            }
+            if sig.output != Kind::Any {
+                kind = sig.output;
+            }
+        }
+        if let Some(target) = target
+            && target != kind
+            && target != Kind::Any
+        {
+            let route = planner::plan(&self.registry, kind, target)?;
+            consume(&mut pending, &route.steps);
+        }
+        if let Some(key) = pending.first() {
+            return Err(
+                OxiError::usage("E-OPT-UNKNOWN", format!("unknown option `{key}`"))
+                    .with_hint("conversion options must name a real option of a step on the route"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Read one input. `mode` is the Unix permission bits when this job is
+    /// packing an archive. Symbolic links are refused in that case unless
+    /// `follow_symlinks` is set, so a link to `/etc/passwd` is not stored.
+    fn load(&self, input: &Input, limits: &Limits, job: &Job) -> Result<(Blob, Option<u32>)> {
+        let pack = self.packs_archive(job);
+        let (data, mode) = match input {
+            Input::Path(p) => {
+                let shown = p.display().to_string();
+                let meta = std::fs::symlink_metadata(p)
+                    .map_err(|err| OxiError::io(format!("cannot stat {shown}"), err))?;
+                if meta.file_type().is_symlink() && pack && !job.follow_symlinks {
+                    return Err(OxiError::usage(
+                        "E-IO-SYMLINK",
+                        format!("{shown} is a symbolic link"),
+                    )
+                    .with_hint(
+                        "pass --follow-symlinks to store the target's contents, or archive the file it points at",
+                    ));
+                }
+                let data = oxi_io::read_path(p, limits)?;
+                let mode = if pack {
+                    let bits = if meta.file_type().is_symlink() {
+                        std::fs::metadata(p).unwrap_or(meta)
+                    } else {
+                        meta
+                    };
+                    unix_mode(&bits)
+                } else {
+                    None
+                };
+                (data, mode)
+            }
+            Input::Bytes { data, .. } => (oxi_io::read_memory(data.clone(), limits)?, None),
+            Input::Stdin => (oxi_io::read_stdin(limits)?, None),
         };
         let blob = Blob::unknown(data);
-        Ok(match input.file_name() {
+        let blob = match input.file_name() {
             Some(n) => blob.named(n),
             None => blob,
-        })
+        };
+        Ok((blob, mode))
     }
 
     // ------------------------------------------------------------ running
@@ -451,7 +614,12 @@ impl Engine {
             cancel.clone(),
             temp_path,
         );
-        let units: Vec<Unit> = if p.many {
+        let units: Vec<Unit> = if job.inputs.is_empty() {
+            vec![Unit {
+                index: 0,
+                inputs: Vec::new(),
+            }]
+        } else if p.many {
             vec![Unit {
                 index: 0,
                 inputs: (0..job.inputs.len()).collect(),
@@ -550,7 +718,16 @@ impl Engine {
             .iter()
             .filter_map(|i| job.inputs.get(*i))
             .map(|input| match input {
-                Input::Path(p) => std::fs::metadata(p).map_or(0, |m| m.len()),
+                Input::Path(p) => {
+                    // Archive packing refuses symlinks unless asked to follow
+                    // them, so the budget must not stat the link target.
+                    let meta = if self.packs_archive(job) && !job.follow_symlinks {
+                        std::fs::symlink_metadata(p)
+                    } else {
+                        std::fs::metadata(p)
+                    };
+                    meta.map_or(0, |m| if m.is_file() { m.len() } else { 0 })
+                }
                 Input::Bytes { data, .. } => data.len() as u64,
                 Input::Stdin => 0,
             })
@@ -558,6 +735,9 @@ impl Engine {
     }
 
     fn unit_name(job: &Job, unit: &Unit) -> String {
+        if unit.inputs.is_empty() {
+            return "(generated)".to_string();
+        }
         unit.inputs
             .iter()
             .filter_map(|i| job.inputs.get(*i))
@@ -615,31 +795,47 @@ impl Engine {
         written: &Mutex<HashSet<PathBuf>>,
     ) -> Result<UnitOut> {
         let inputs = Self::inputs_of(p, unit);
-        let first = *inputs
-            .first()
-            .ok_or_else(|| OxiError::internal("unit without inputs"))?;
+        let generated;
+        let first = if let Some(input) = inputs.first().copied() {
+            input
+        } else {
+            generated = Input::bytes(Bytes::new(), Some("output"));
+            &generated
+        };
         let mut values = Vec::with_capacity(inputs.len());
         let mut input_format = None;
+        let mut modes = Vec::with_capacity(inputs.len());
         for input in &inputs {
             ctx.check_cancelled()?;
-            let mut blob = self.load(input, &p.limits)?;
+            let (mut blob, mode) = self.load(input, &p.limits, p.job)?;
             let f = ctx.format_of(&blob)?;
             blob.format = Some(f);
             input_format.get_or_insert(f);
+            modes.push(mode);
             values.push(Value::Bytes(blob));
         }
-        let input_format = input_format.ok_or_else(|| OxiError::internal("unit without inputs"))?;
-        let tools = self.walk(p.job, Kind::Format(input_format))?;
+        let start_kind = match input_format {
+            Some(format) => Kind::Format(format),
+            None => Kind::Any,
+        };
+        let pipeline = self.effective_pipeline(p.job, input_format, p.target)?;
+        let tools = self.walk(p.job, &pipeline, start_kind)?;
         let inspect = tools
             .last()
             .is_some_and(|t| t.signature().role == Role::Inspect);
         let last_id = tools.last().map(|t| t.id().to_string());
+        let target = if inspect { None } else { p.via.or(p.target) };
+        self.check_convert_opts(&pipeline, start_kind, target, &p.job.convert_opts)?;
         let exec = ExecOptions {
-            target: if inspect { None } else { p.via.or(p.target) },
+            target,
             convert_opts: p.job.convert_opts.clone(),
         };
         let stem = stem_of(first.file_name().as_deref());
-        let mut produced = pipeline::execute(ctx, &p.job.pipeline, values, &exec)?;
+        let mut run_ctx = ctx.clone();
+        if self.packs_archive(p.job) {
+            run_ctx.input_modes = modes;
+        }
+        let mut produced = pipeline::execute(&run_ctx, &pipeline, values, &exec)?;
         if let (Some(via), Some(target)) = (p.via, p.target)
             && !inspect
             && via != target
@@ -674,9 +870,12 @@ impl Engine {
                 other => {
                     // An IR is left (a transform without an output format):
                     // encode it back to the input's format.
-                    let mut blob = ctx.to_format(other, input_format)?;
+                    let format = input_format.ok_or_else(|| {
+                        OxiError::internal("no input format to encode this value")
+                    })?;
+                    let mut blob = ctx.to_format(other, format)?;
                     if blob.name.is_none() {
-                        blob.name = Some(format!("{stem}.{}", input_format.extension()));
+                        blob.name = Some(format!("{stem}.{}", format.extension()));
                     }
                     blobs.push(blob);
                 }
@@ -844,13 +1043,19 @@ impl Engine {
 
     // ------------------------------------------------------------ planning
 
-    fn explain_kind(&self, p: &Prepared<'_>, kind: Kind) -> Result<(Vec<String>, Vec<&dyn Tool>)> {
-        let tools = self.walk(p.job, kind)?;
+    fn explain_kind(
+        &self,
+        p: &Prepared<'_>,
+        kind: Kind,
+        pipeline: &Pipeline,
+    ) -> Result<(Vec<String>, Vec<&dyn Tool>)> {
+        let tools = self.walk(p.job, pipeline, kind)?;
         let inspect = tools
             .last()
             .is_some_and(|t| t.signature().role == Role::Inspect);
         let target = if inspect { None } else { p.via.or(p.target) };
-        let mut lines = pipeline::explain(&self.registry, &p.job.pipeline, kind, target)?;
+        self.check_convert_opts(pipeline, kind, target, &p.job.convert_opts)?;
+        let mut lines = pipeline::explain(&self.registry, pipeline, kind, target)?;
         if let (Some(via), Some(t)) = (p.via, p.target)
             && !inspect
             && via != t
@@ -866,18 +1071,22 @@ impl Engine {
 
     fn plan_unit(&self, p: &Prepared<'_>, unit: &Unit, ctx: &Ctx) -> Result<UnitOut> {
         let inputs = Self::inputs_of(p, unit);
-        let first = *inputs
-            .first()
-            .ok_or_else(|| OxiError::internal("unit without inputs"))?;
+        let generated;
+        let first = if let Some(input) = inputs.first().copied() {
+            input
+        } else {
+            generated = Input::bytes(Bytes::new(), Some("output"));
+            &generated
+        };
         let mut formats = Vec::new();
         for input in &inputs {
-            let blob = self.load(input, &p.limits)?;
+            let (blob, _) = self.load(input, &p.limits, p.job)?;
             formats.push(ctx.format_of(&blob)?);
         }
-        let format = *formats
-            .first()
-            .ok_or_else(|| OxiError::internal("unit without inputs"))?;
-        let (steps, tools) = self.explain_kind(p, Kind::Format(format))?;
+        let format = formats.first().copied();
+        let kind = format.map(Kind::Format).unwrap_or(Kind::Any);
+        let pipeline = self.effective_pipeline(p.job, format, p.target)?;
+        let (steps, tools) = self.explain_kind(p, kind, &pipeline)?;
         let last = tools.last().map(|t| t.signature());
         let inspect = last.is_some_and(|s| s.role == Role::Inspect);
         let stem = stem_of(first.file_name().as_deref());
@@ -886,7 +1095,7 @@ impl Engine {
             let out_format = match (p.via.or(p.target), last.map(|s| s.output)) {
                 (Some(Kind::Format(f)), _) => f,
                 (_, Some(Kind::Format(f))) => f,
-                _ => format,
+                _ => format.unwrap_or(oxi_core::format::TXT),
             };
             let ext = out_format.extension().to_string();
             let many_out = last.is_some_and(|s| s.output_arity == Arity::Many);
@@ -927,7 +1136,7 @@ impl Engine {
         Ok(UnitOut {
             planned: vec![Planned {
                 input: Self::unit_name(p.job, unit),
-                format: format.to_string(),
+                format: format.map(|id| id.to_string()).unwrap_or_default(),
                 steps,
                 outputs,
             }],
@@ -955,12 +1164,19 @@ impl Engine {
         } else {
             &job.inputs
         };
+        if inputs.is_empty() {
+            let pipeline = self.effective_pipeline(job, None, p.target)?;
+            let (steps, _) = self.explain_kind(&p, Kind::Any, &pipeline)?;
+            lines.push("(generated)".to_string());
+            lines.extend(steps.into_iter().map(|l| format!("  {l}")));
+            return Ok(lines);
+        }
         for input in inputs {
             if matches!(input, Input::Stdin) {
                 lines.push("-: standard input (format detected when read)".to_string());
                 continue;
             }
-            let blob = self.load(input, &p.limits)?;
+            let (blob, _) = self.load(input, &p.limits, job)?;
             let f = ctx
                 .format_of(&blob)
                 .map_err(|e| e.in_file(input.display_name()))?;
@@ -968,7 +1184,8 @@ impl Engine {
                 continue;
             }
             lines.push(format!("{}: {f}", input.display_name()));
-            let (steps, _) = self.explain_kind(&p, Kind::Format(f))?;
+            let pipeline = self.effective_pipeline(job, Some(f), p.target)?;
+            let (steps, _) = self.explain_kind(&p, Kind::Format(f), &pipeline)?;
             lines.extend(steps.into_iter().map(|l| format!("  {l}")));
         }
         Ok(lines)

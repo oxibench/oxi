@@ -3,8 +3,8 @@
 //! Tool failures come back as a normal result with `isError: true`. Only a
 //! broken request (bad JSON, unknown method, missing `name`) is a JSON-RPC error.
 
-use crate::McpConfig;
 use crate::sandbox;
+use crate::{McpConfig, McpMode};
 use oxi::{
     Arity, CancelToken, Engine, Event, Input, Job, OptType, Output, Pipeline, Registry, Result,
     Role, RunSummary, Stability, Tool,
@@ -25,6 +25,7 @@ pub(crate) struct Server {
     engine: Engine,
     allow: Vec<std::path::PathBuf>,
     allow_experimental: bool,
+    families: Vec<String>,
     catalog: Vec<Listed>,
 }
 
@@ -42,6 +43,8 @@ enum Call {
     Convert,
     Run,
     Explain,
+    Search,
+    RunTool,
     Registered { id: String, role: Role },
 }
 
@@ -70,12 +73,15 @@ impl Server {
     pub(crate) fn new(config: McpConfig) -> Result<Self> {
         let allow = sandbox::prepare_allow(&config.allow_dirs)?;
         let allow_experimental = config.allow_experimental;
+        let mode = config.mode;
+        let families = config.families;
         let engine = Engine::new(config.engine_config)?;
-        let catalog = build_catalog(engine.registry().as_ref());
+        let catalog = build_catalog(engine.registry().as_ref(), mode, &families);
         Ok(Self {
             engine,
             allow,
             allow_experimental,
+            families,
             catalog,
         })
     }
@@ -182,6 +188,8 @@ impl Server {
                 Call::Convert => self.convert(args),
                 Call::Run => self.run_job(args, false),
                 Call::Explain => self.run_job(args, true),
+                Call::Search => self.search_tools(args),
+                Call::RunTool => self.run_named(args),
                 Call::Registered { id, role } => self.registered(id, *role, args),
             };
         }
@@ -219,7 +227,7 @@ impl Server {
         )?;
         let dry_run = opt_bool(args, "dry_run")?;
         let job = Job {
-            inputs: path_inputs(&paths_from(args)?),
+            inputs: path_inputs(&paths_from(args, false)?),
             pipeline: Pipeline::default(),
             output: parse_output(Some(require_str(args, "output")?), &self.allow, true)?,
             format: opt_string(args, "format")?,
@@ -258,7 +266,7 @@ impl Server {
         };
         let dry_run = opt_bool(args, "dry_run")? || force_dry;
         let job = Job {
-            inputs: path_inputs(&paths_from(args)?),
+            inputs: path_inputs(&paths_from(args, false)?),
             pipeline: pipeline_from(args.get("pipeline"))?,
             output,
             format: opt_string(args, "format")?,
@@ -272,6 +280,121 @@ impl Server {
             ..Job::default()
         };
         self.execute(job, force_dry)
+    }
+
+    fn family_ok(&self, id: &str) -> bool {
+        if self.families.is_empty() {
+            return true;
+        }
+        let family = id.split('.').next().unwrap_or(id);
+        self.families.iter().any(|name| name == family)
+    }
+
+    fn search_tools(&self, args: &Map<String, Json>) -> Result<Json> {
+        reject_unknown(args, &["query", "family"])?;
+        let query = opt_string(args, "query")?
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let family = opt_string(args, "family")?;
+        let mut tools = Vec::new();
+        for tool in self.engine.registry().user_tools() {
+            let role = tool.signature().role;
+            if !matches!(role, Role::Transform | Role::Inspect) {
+                continue;
+            }
+            if !self.family_ok(tool.id()) {
+                continue;
+            }
+            if family
+                .as_deref()
+                .is_some_and(|want| tool.id().split('.').next() != Some(want))
+            {
+                continue;
+            }
+            if !query.is_empty() {
+                let hay = format!("{} {}", tool.id(), tool.summary()).to_ascii_lowercase();
+                if !hay.contains(&query) {
+                    continue;
+                }
+            }
+            tools.push(serde_json::json!({
+                "id": tool.id(),
+                "summary": tool.summary(),
+                "options": tool.options().json_schema(),
+            }));
+        }
+        Ok(serde_json::json!({ "ok": true, "tools": tools }))
+    }
+
+    fn run_named(&self, args: &Map<String, Json>) -> Result<Json> {
+        reject_unknown(
+            args,
+            &[
+                "tool",
+                "input",
+                "inputs",
+                "output",
+                "options",
+                "dry_run",
+                "overwrite",
+                "strip_metadata",
+                "password",
+            ],
+        )?;
+        let id = require_str(args, "tool")?;
+        let Some(tool) = find_tool(self.engine.registry().as_ref(), id) else {
+            return Err(
+                oxi::OxiError::usage("E-MCP-TOOL", format!("unknown tool `{id}`"))
+                    .with_hint("call oxi_search_tools to find an id"),
+            );
+        };
+        if !self.family_ok(tool.id()) {
+            return Err(oxi::OxiError::usage(
+                "E-MCP-TOOL",
+                format!("`{}` is not enabled for this server", tool.id()),
+            )
+            .with_hint("restart with --families including this tool's family, or --mode full"));
+        }
+        let role = tool.signature().role;
+        let opts = opt_object(args, "options")?;
+        for key in opts.keys() {
+            if tool.options().find(key).is_none() {
+                let known: Vec<&str> = tool.options().options.iter().map(|opt| opt.name).collect();
+                return Err(oxi::OxiError::usage(
+                    "E-OPT-UNKNOWN",
+                    format!("unknown option `{key}`"),
+                )
+                .with_hint(if known.is_empty() {
+                    "this tool takes no options".to_string()
+                } else {
+                    format!("known options: {}", known.join(", "))
+                }));
+            }
+        }
+        let paths = paths_from(args, tool.allows_empty_input())?;
+        let dry_run = opt_bool(args, "dry_run")?;
+        let output = match opt_string(args, "output")? {
+            Some(path) => parse_output(Some(&path), &self.allow, true)?,
+            None if role == Role::Transform && !dry_run => {
+                return Err(oxi::OxiError::usage(
+                    "E-MCP-OUTPUT",
+                    "this tool writes a file and needs an output path",
+                ));
+            }
+            None => Output::Memory,
+        };
+        let job = Job {
+            inputs: path_inputs(&paths),
+            pipeline: Pipeline::single(tool.id(), opts),
+            output,
+            overwrite: opt_bool(args, "overwrite")?,
+            dry_run,
+            strip_metadata: opt_bool(args, "strip_metadata")?,
+            password: opt_string(args, "password")?,
+            allow_experimental: self.allow_experimental,
+            ..Job::default()
+        };
+        self.execute(job, false)
     }
 
     fn registered(&self, id: &str, role: Role, args: &Map<String, Json>) -> Result<Json> {
@@ -319,7 +442,7 @@ impl Server {
             None => Output::Memory,
         };
         let job = Job {
-            inputs: path_inputs(&paths_from(&job_args)?),
+            inputs: path_inputs(&paths_from(&job_args, tool.allows_empty_input())?),
             pipeline: Pipeline::single(id, opts),
             output,
             overwrite: opt_bool(&job_args, "overwrite")?,
@@ -661,7 +784,7 @@ fn opt_object(args: &Map<String, Json>, key: &str) -> Result<Map<String, Json>> 
     }
 }
 
-fn paths_from(args: &Map<String, Json>) -> Result<Vec<String>> {
+fn paths_from(args: &Map<String, Json>, allow_empty: bool) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     if let Some(value) = args.get("inputs") {
         match value {
@@ -691,7 +814,7 @@ fn paths_from(args: &Map<String, Json>) -> Result<Vec<String>> {
         };
         paths.push(path.to_string());
     }
-    if paths.is_empty() {
+    if paths.is_empty() && !allow_empty {
         return Err(
             oxi::OxiError::usage("E-MCP-ARG", "pass `input` or `inputs`")
                 .with_hint("paths must sit inside a directory passed with --allow-dir"),
@@ -739,38 +862,62 @@ fn pipeline_from(value: Option<&Json>) -> Result<Pipeline> {
     }
 }
 
-fn build_catalog(registry: &Registry) -> Vec<Listed> {
+fn build_catalog(registry: &Registry, mode: McpMode, families: &[String]) -> Vec<Listed> {
     let mut listed = vec![
         listed_meta(
             "oxi_probe",
-            "Probe a file inside an allowed directory. Returns the format, size, hash and security flags as JSON, never the file bytes.",
+            "Probe a file. Returns format, size, hash and flags as JSON, never the file bytes.",
             probe_schema(),
             Call::Probe,
         ),
         listed_meta(
             "oxi_convert",
-            "Convert a file to another format. Paths must sit inside an allowed directory. Set dry_run to see the plan without writing.",
+            "Convert a file to another format. Set dry_run to see the plan without writing.",
             convert_schema(),
             Call::Convert,
         ),
         listed_meta(
-            "oxi_run",
-            "Run a pipeline (a filter string or a recipe) on files inside an allowed directory. Returns output paths, sizes, inspect JSON and warnings, never file bytes.",
-            run_schema(),
-            Call::Run,
+            "oxi_search_tools",
+            "Search registered tools by query and/or family. Returns ids, summaries and option schemas.",
+            search_schema(),
+            Call::Search,
+        ),
+        listed_meta(
+            "oxi_run_tool",
+            "Run any registered tool by id. Paths must sit inside --allow-dir.",
+            run_tool_schema(),
+            Call::RunTool,
         ),
         listed_meta(
             "oxi_explain",
-            "Explain the tools and conversion route for a job. Reads inputs to detect formats, validates the plan, and writes nothing.",
+            "Preview the conversion route and cost. Reads inputs to detect formats and writes nothing.",
             run_schema(),
             Call::Explain,
         ),
     ];
+    if mode == McpMode::Compact {
+        return listed;
+    }
+    listed.insert(
+        2,
+        listed_meta(
+            "oxi_run",
+            "Run a pipeline (a filter string or a recipe). Returns paths, sizes and warnings, never file bytes.",
+            run_schema(),
+            Call::Run,
+        ),
+    );
     let mut used: BTreeSet<String> = listed.iter().map(|tool| tool.name.clone()).collect();
     for tool in registry.user_tools() {
         let role = tool.signature().role;
         if !matches!(role, Role::Transform | Role::Inspect) {
             continue;
+        }
+        if !families.is_empty() {
+            let family = tool.id().split('.').next().unwrap_or("");
+            if !families.iter().any(|name| name == family) {
+                continue;
+            }
         }
         let name = unique_name(&mut used, mcp_name(tool.id()));
         let mut description = format!("{} — {}", tool.id(), tool.summary());
@@ -916,6 +1063,64 @@ fn tool_schema(tool: &dyn Tool) -> Json {
         }
     }
     object_schema(properties, required)
+}
+
+fn search_schema() -> Json {
+    let mut properties = Map::new();
+    properties.insert(
+        "query".to_string(),
+        string_prop("Text matched against the tool id and summary. Omit to list a family."),
+    );
+    properties.insert(
+        "family".to_string(),
+        string_prop("Family id such as pdf or image. Omit to search every family."),
+    );
+    object_schema(properties, Vec::new())
+}
+
+fn run_tool_schema() -> Json {
+    let mut properties = Map::new();
+    properties.insert(
+        "tool".to_string(),
+        string_prop("Tool id such as pdf.merge or image.resize, or a unique verb."),
+    );
+    properties.insert(
+        "inputs".to_string(),
+        path_array("Input paths inside --allow-dir. Omit for tools that need no input."),
+    );
+    properties.insert(
+        "input".to_string(),
+        string_prop("One input path, if `inputs` is omitted."),
+    );
+    properties.insert(
+        "output".to_string(),
+        string_prop("Output file, directory (trailing slash), or template inside --allow-dir."),
+    );
+    properties.insert(
+        "options".to_string(),
+        serde_json::json!({
+            "type": "object",
+            "description": "Tool options. Use oxi_search_tools for the schema.",
+            "additionalProperties": true
+        }),
+    );
+    properties.insert(
+        "overwrite".to_string(),
+        bool_prop("Replace an existing output file.", false),
+    );
+    properties.insert(
+        "dry_run".to_string(),
+        bool_prop("Plan and validate only; write nothing.", false),
+    );
+    properties.insert(
+        "strip_metadata".to_string(),
+        bool_prop("Remove EXIF, author and document metadata.", false),
+    );
+    properties.insert(
+        "password".to_string(),
+        string_prop("Password for encrypted inputs and outputs."),
+    );
+    object_schema(properties, vec!["tool".to_string()])
 }
 
 fn probe_schema() -> Json {

@@ -405,6 +405,9 @@ impl Tool for Keygen {
     fn signature(&self) -> Signature {
         Signature::new(Kind::Any, Kind::Format(TXT), Role::Transform)
     }
+    fn allows_empty_input(&self) -> bool {
+        true
+    }
     fn options(&self) -> &'static OptionSchema {
         <() as ToolOptions>::schema()
     }

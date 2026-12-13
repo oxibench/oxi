@@ -532,3 +532,77 @@ fn empty_and_degenerate_documents() {
     pdf_with(&ctx, &doc).unwrap();
     pdf_with(&ctx, &Doc::default()).unwrap();
 }
+
+#[test]
+fn shading_lists_and_images_lay_out() {
+    let shaded = TextStyle {
+        color: Some(Color::WHITE),
+        highlight: Some(Color::rgba8(0x1A, 0x1A, 0x2E, 255)),
+        ..TextStyle::default()
+    };
+    let bare = TextStyle {
+        color: Some(Color::WHITE),
+        ..TextStyle::default()
+    };
+    let doc = Doc {
+        blocks: vec![
+            Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![Inline::Text {
+                    text: "Shaded".into(),
+                    style: shaded,
+                }],
+            },
+            Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![Inline::Text {
+                    text: "BareWhite".into(),
+                    style: bare,
+                }],
+            },
+            Block::List {
+                ordered: false,
+                start: 1,
+                items: vec![vec![p(vec![t("Alpha")])], vec![p(vec![t("Beta")])]],
+            },
+            p(vec![Inline::Image {
+                resource: 0,
+                alt: "pic".into(),
+                width: Some(40.0),
+                height: Some(20.0),
+            }]),
+        ],
+        resources: vec![Resource {
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            data: Bytes::from(png()),
+        }],
+        ..Doc::default()
+    };
+    let (ctx, warnings) = ctx();
+    let (markup, _, _) = oxi_typst_bridge::to_markup(&ctx, &doc).unwrap();
+    assert!(
+        markup.contains("#block(fill: rgb(\"#1a1a2e\"), inset: 8pt, width: 100%)"),
+        "{markup}"
+    );
+    assert!(markup.contains("#block(above: 0.65em, below: 0.65em)"));
+    assert!(markup.contains("spacing: 0.65em"));
+    assert!(markup.contains("leading: 0.65em"));
+    assert!(markup.contains("rgb(\"#111111\")"), "{markup}");
+    let codes: Vec<String> = warnings
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.0.clone())
+        .collect();
+    assert!(
+        codes.iter().any(|c| c == "W-OFFICE-LIGHT-TEXT"),
+        "{codes:?}"
+    );
+    let pdf = pdf_with(&ctx, &doc).unwrap();
+    let (_, text) = text_of(&pdf);
+    for needle in ["Shaded", "BareWhite", "Alpha", "Beta"] {
+        assert!(text.contains(needle), "missing {needle} in {text}");
+    }
+}

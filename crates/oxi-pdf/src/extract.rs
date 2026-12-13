@@ -9,7 +9,9 @@ use crate::util::{
 use lopdf::{Document, Object, ObjectId};
 use oxi_core::format::{JPEG, PDF, PNG, TXT};
 use oxi_core::ir::{Column, Sheet, Table};
-use oxi_core::{Blob, Ctx, FormatId, IrKind, Kind, Result, Signature, ToolOptions, Value};
+use oxi_core::{
+    Blob, Ctx, FormatId, IrKind, Kind, OxiError, Result, Signature, ToolOptions, Value,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -233,26 +235,59 @@ pub(crate) fn sheet(name: String, rows: &[Vec<String>], header: bool) -> Sheet {
     Sheet { name, columns }
 }
 
-fn extract_tables(ctx: &Ctx, inputs: Vec<Value>, o: ExtractTablesOpts) -> Result<Vec<Value>> {
-    let (doc, _) = load_input(ctx, inputs)?;
-    let all = pages(ctx, &doc)?;
-    let picks = parse_pages(o.pages.as_deref(), all.len())?;
+fn table_sheets(ctx: &Ctx, doc: &Document, picks: &[usize], header: bool) -> Result<Vec<Sheet>> {
+    let all = pages(ctx, doc)?;
+    ctx.limits.check_pages(all.len() as u64)?;
     let mut sheets = Vec::new();
     for (k, &i) in picks.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress((k + 1) as u64, picks.len() as u64, "page");
         let Some(p) = all.get(i) else { continue };
-        let l = page_layout(ctx, &doc, p)?;
+        let l = page_layout(ctx, doc, p)?;
         let mut n = 0;
         for item in l.items {
             if let Item::Table(t) = item {
                 n += 1;
-                sheets.push(sheet(format!("page{}-table{n}", i + 1), &t.rows, o.header));
+                sheets.push(sheet(format!("page{}-table{n}", i + 1), &t.rows, header));
             }
         }
     }
+    Ok(sheets)
+}
+
+fn extract_tables(ctx: &Ctx, inputs: Vec<Value>, o: ExtractTablesOpts) -> Result<Vec<Value>> {
+    let (doc, _) = load_input(ctx, inputs)?;
+    let all = pages(ctx, &doc)?;
+    let picks = parse_pages(o.pages.as_deref(), all.len())?;
+    let sheets = table_sheets(ctx, &doc, &picks, o.header)?;
     if sheets.is_empty() {
         ctx.warn("W-PDF-NO-TABLES", "no tables were found");
+    }
+    Ok(vec![Value::Table(Arc::new(Table { sheets }))])
+}
+
+pdf_tool! {
+    /// `pdf.decode.table`: detected tables as the `Table` IR (planner edge).
+    DecodeTable {
+        id: "pdf.decode.table",
+        summary: "Read tables from a PDF into a sheet (ruling lines or aligned columns)",
+        signature: Signature::new(PDF_KIND, Kind::Ir(IrKind::Table), oxi_core::Role::Decode),
+        options: (),
+        run: decode_table,
+        cost: oxi_core::Cost::LOSSY,
+    }
+}
+
+fn decode_table(ctx: &Ctx, inputs: Vec<Value>, (): ()) -> Result<Vec<Value>> {
+    let (doc, _) = load_input(ctx, inputs)?;
+    let all = pages(ctx, &doc)?;
+    let picks: Vec<usize> = (0..all.len()).collect();
+    let sheets = table_sheets(ctx, &doc, &picks, true)?;
+    if sheets.is_empty() {
+        return Err(
+            OxiError::unsupported("E-PDF-NO-TABLES", "no tables were found in this PDF")
+                .with_hint("tables are detected from ruling lines or from aligned columns"),
+        );
     }
     Ok(vec![Value::Table(Arc::new(Table { sheets }))])
 }

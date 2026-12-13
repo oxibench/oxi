@@ -2,22 +2,24 @@
 //!
 //! Which tools apply is decided by each tool's [`oxi::Signature`] and by
 //! [`oxi::planner`]. A tool is shown when its input is the probed format,
-//! `Kind::Any`, or the cheapest IR the planner can reach (a JSON file's
-//! raster route is real, and it is not that IR, so resize stays hidden).
+//! `Kind::Any`, or an IR owned by the same family (a PDF can reach a table,
+//! and that route is real, but `sheet.sort` stays hidden).
 //! Codecs stay hidden. Conversion targets are the formats
 //! [`oxi::planner::reachable`] lists.
 
-use crate::cli_gen::PipelineBuilder;
+use crate::cli_gen::{self, PipelineBuilder};
 use crate::forms::{form_from_schema, initial_text};
+use crate::present::{self, NoticeLevel};
 use crate::preview::{self, Preview};
 use crate::routes::{self, Focus};
 use oxi::{
     CancelToken, Engine, Event, FormatId, Input, Job, Kind, Output, OxiError, Pipeline,
-    ProbeReport, Role,
+    ProbeReport, Reporter, Role,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 
 /// Flags the probe banner draws as warnings. Names are the engine's constants.
 const HIGHLIGHT: &[&str] = &[
@@ -171,13 +173,57 @@ pub struct BatchFile {
     pub outputs: Vec<String>,
 }
 
+/// One file the studio is holding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenFile {
+    /// File name shown in the rail.
+    pub name: String,
+    /// File bytes.
+    pub bytes: Vec<u8>,
+    /// Where it was opened from, when it came from disk.
+    pub path: Option<PathBuf>,
+    /// Probe of [`Self::bytes`].
+    pub probe: ProbeView,
+}
+
+/// One output the user can save. The bytes stay in memory until Save As.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputArtifact {
+    /// File name (`report.pdf`, `page-001.png`).
+    pub name: String,
+    /// Format id (`pdf`, `png`, `yaml`).
+    pub format: String,
+    /// Output bytes. Never discarded after a successful run.
+    pub bytes: Vec<u8>,
+    /// [`Self::bytes`] length.
+    pub size: u64,
+}
+
+/// A progress or completion message from a background run.
+#[derive(Debug)]
+pub enum RunUpdate {
+    /// Units finished so far.
+    Progress {
+        /// Units finished.
+        done: u64,
+        /// Total units. `0` when the tool has not reported a total.
+        total: u64,
+        /// `page`, `file`, `byte`, ...
+        unit: String,
+    },
+    /// The run finished. The error string is `code: message`.
+    Finished(Result<MemoryRun, String>),
+}
+
 /// Bytes from a memory run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRun {
-    /// Output blobs, in engine order.
+    /// Output blobs, in engine order. Kept so older callers can read the bytes directly.
     pub bytes: Vec<Vec<u8>>,
     /// Warning codes emitted during the run.
     pub warnings: Vec<String>,
+    /// Named outputs. This is what Save As writes.
+    pub artifacts: Vec<OutputArtifact>,
 }
 
 /// The session the Dioxus tree renders.
@@ -213,6 +259,38 @@ pub struct Workbench {
     pub focus: Focus,
     /// A non-fatal notice, such as a preview that could not be drawn.
     pub notice: Option<String>,
+    /// Colour of [`Self::notice`]. Success uses the clean status, never danger.
+    pub notice_level: NoticeLevel,
+    /// Every file open in the studio, in order.
+    pub files: Vec<OpenFile>,
+    /// Index into [`Self::files`] of the file on the canvas.
+    pub active_index: usize,
+    /// Outputs of the last successful run. Empty until a run finishes.
+    pub outputs: Vec<OutputArtifact>,
+    /// Byte size of the inputs that produced [`Self::outputs`].
+    pub output_before: u64,
+    /// Byte size of [`Self::outputs`].
+    pub output_after: u64,
+    /// Preview of the first output, when one could be drawn.
+    pub output_preview: Option<Preview>,
+    /// Paths written by the last Save As or batch.
+    pub saved_paths: Vec<PathBuf>,
+    /// A run is in flight.
+    pub running: bool,
+    /// Bumped each time a run starts, so a late result cannot clobber a newer one.
+    pub run_id: u64,
+    /// Last progress count.
+    pub progress_done: u64,
+    /// Last progress total.
+    pub progress_total: u64,
+    /// Last progress unit.
+    pub progress_unit: String,
+    /// The selected tool or target is ready to export without an extra confirm step.
+    pub armed: bool,
+    /// The next tool click appends a step instead of replacing the pipeline.
+    pub chain_mode: bool,
+    /// Directory the batch queue writes into.
+    pub batch_dir: String,
 }
 
 impl Default for Workbench {
@@ -233,31 +311,31 @@ impl Default for Workbench {
             landing_title: "Workbench".to_string(),
             focus: Focus::Workbench,
             notice: None,
+            notice_level: NoticeLevel::Success,
+            files: Vec::new(),
+            active_index: 0,
+            outputs: Vec::new(),
+            output_before: 0,
+            output_after: 0,
+            output_preview: None,
+            saved_paths: Vec::new(),
+            running: false,
+            run_id: 0,
+            progress_done: 0,
+            progress_total: 0,
+            progress_unit: String::new(),
+            armed: false,
+            chain_mode: false,
+            batch_dir: String::new(),
         }
     }
 }
 
 impl Workbench {
-    /// Probe `bytes`, refresh actions and preview, and keep the pipeline.
+    /// Probe `bytes`, replace the open file list with that one file, and preview it.
     pub fn open_bytes(&mut self, engine: &Engine, name: &str, bytes: Vec<u8>) -> oxi::Result<()> {
-        let probe = inspect_bytes(engine, &bytes, Some(name))?;
-        let groups = actions_for(engine.registry(), &probe.format)?;
-        let preview = match preview::preview(engine, &bytes, Some(name)) {
-            Ok(preview) => {
-                self.notice = None;
-                Some(preview)
-            }
-            Err(err) => {
-                self.notice = Some(err.to_string());
-                None
-            }
-        };
-        self.name = name.to_string();
-        self.bytes = bytes;
-        self.probe = Some(probe);
-        self.groups = groups;
-        self.preview = preview;
-        Ok(())
+        let file = open_one(engine, name, bytes, None)?;
+        self.install(engine, vec![file], true, true)
     }
 
     /// Read `path` after the engine's input-size limit, then [`Self::open_bytes`].
@@ -265,11 +343,314 @@ impl Workbench {
         let meta = std::fs::metadata(path).map_err(|err| OxiError::io(path.display(), err))?;
         engine.config().limits.check_input(meta.len())?;
         let bytes = std::fs::read(path).map_err(|err| OxiError::io(path.display(), err))?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        self.open_bytes(engine, &name, bytes)
+        let name = file_label(path);
+        let file = open_one(engine, &name, bytes, Some(path.to_path_buf()))?;
+        self.install(engine, vec![file], true, true)
+    }
+
+    /// Append probed files. An empty `files` is a no-op.
+    ///
+    /// A file that fails to probe is skipped. When every file fails, the error
+    /// from the first one is returned and the session is unchanged. When some
+    /// succeed, they are kept and the failure is a warning.
+    pub fn add_files(
+        &mut self,
+        engine: &Engine,
+        files: Vec<(String, Vec<u8>, Option<PathBuf>)>,
+    ) -> oxi::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut opened = Vec::with_capacity(files.len());
+        let mut first_err: Option<OxiError> = None;
+        for (name, bytes, path) in files {
+            match open_one(engine, &name, bytes, path) {
+                Ok(file) => opened.push(file),
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if opened.is_empty() {
+            return Err(first_err
+                .unwrap_or_else(|| OxiError::usage("E-UI-OPEN", "no file could be opened")));
+        }
+        let warning = first_err.map(|err| err.to_string());
+        self.install(engine, opened, false, true)?;
+        if let Some(warning) = warning {
+            self.notice_level = NoticeLevel::Warning;
+            self.notice = Some(warning);
+        }
+        Ok(())
+    }
+
+    /// Move the file at `index` by `delta` positions (`-1` is up). The active file stays active.
+    pub fn move_file(&mut self, index: usize, delta: isize) -> bool {
+        let Some(target) = index.checked_add_signed(delta) else {
+            return false;
+        };
+        if index >= self.files.len() || target >= self.files.len() {
+            return false;
+        }
+        self.files.swap(index, target);
+        if self.active_index == index {
+            self.active_index = target;
+        } else if self.active_index == target {
+            self.active_index = index;
+        }
+        true
+    }
+
+    /// Drop the file at `index` and refresh the active probe.
+    pub fn remove_file(&mut self, engine: &Engine, index: usize) -> oxi::Result<bool> {
+        if index >= self.files.len() {
+            return Ok(false);
+        }
+        self.files.remove(index);
+        if self.files.is_empty() {
+            self.clear_document();
+            return Ok(true);
+        }
+        if self.active_index > index || self.active_index >= self.files.len() {
+            self.active_index = index.min(self.files.len().saturating_sub(1));
+        }
+        self.bind_active(engine)?;
+        Ok(true)
+    }
+
+    /// Show the file at `index` on the canvas without drawing a preview.
+    ///
+    /// Preview generation is separate so a window can do it off the UI thread
+    /// without holding the session lock.
+    pub fn focus_file(&mut self, engine: &Engine, index: usize) -> oxi::Result<()> {
+        if index >= self.files.len() {
+            return Err(OxiError::usage(
+                "E-UI-FILE",
+                format!("there is no open file {index}"),
+            ));
+        }
+        self.active_index = index;
+        self.bind_active(engine)
+    }
+
+    /// Show the file at `index` and draw its preview on this thread.
+    pub fn set_active(&mut self, engine: &Engine, index: usize) -> oxi::Result<()> {
+        self.focus_file(engine, index)?;
+        self.load_preview(engine);
+        Ok(())
+    }
+
+    /// Install already-probed files without drawing a preview.
+    pub fn attach_opened(
+        &mut self,
+        engine: &Engine,
+        files: Vec<OpenFile>,
+        replace: bool,
+    ) -> oxi::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        self.install(engine, files, replace, false)
+    }
+
+    /// Point the canvas at a rendered page. Out-of-range indexes are ignored.
+    pub fn show_page(&mut self, index: usize) {
+        if let Some(Preview::Pages { pages, index: slot }) = self.preview.as_mut()
+            && index < pages.len()
+        {
+            *slot = index;
+        }
+    }
+
+    /// Replace the pipeline with `id` unless a chain is being built, and open its form.
+    pub fn arm_tool(&mut self, registry: &oxi::Registry, id: &str) -> oxi::Result<()> {
+        if !self.chain_mode {
+            self.pipeline.steps.clear();
+        }
+        self.select_tool(registry, id)?;
+        self.armed = true;
+        Ok(())
+    }
+
+    /// Arm a pure conversion to `format`. Reachability is the caller's job.
+    pub fn arm_target(&mut self, format: &str) {
+        self.pipeline.output = Some(format.to_string());
+        if !self.chain_mode {
+            self.pipeline.steps.clear();
+            self.selected_tool = None;
+            self.form.clear();
+            self.form_values.clear();
+            self.form_defaults.clear();
+        }
+        self.armed = true;
+        self.notice = None;
+    }
+
+    /// Append the current tool so the next click adds another step.
+    pub fn begin_chain(&mut self, registry: &oxi::Registry) -> oxi::Result<()> {
+        let selected = self.selected_tool.clone();
+        let last_same = self
+            .pipeline
+            .steps
+            .last()
+            .is_some_and(|step| Some(&step.tool) == selected.as_ref());
+        if selected.is_some() && !last_same {
+            self.push_selected(registry)?;
+        }
+        self.chain_mode = true;
+        self.armed = true;
+        Ok(())
+    }
+
+    /// The pipeline Export runs: the built steps, plus the armed tool when it is not already last.
+    pub fn armed_pipeline(&self, registry: &oxi::Registry) -> oxi::Result<Pipeline> {
+        self.staged_builder().compile(registry)
+    }
+
+    /// Inputs for a studio run. Many-input tools receive every open file, in order.
+    pub fn conversion_inputs(
+        &self,
+        registry: &oxi::Registry,
+        pipeline: &Pipeline,
+    ) -> Vec<(Vec<u8>, String)> {
+        let every = pipeline_uses_every_file(registry, pipeline);
+        if every {
+            return self
+                .files
+                .iter()
+                .map(|file| (file.bytes.clone(), file.name.clone()))
+                .collect();
+        }
+        if let Some(file) = self.files.get(self.active_index) {
+            return vec![(file.bytes.clone(), file.name.clone())];
+        }
+        if self.bytes.is_empty() {
+            Vec::new()
+        } else {
+            vec![(self.bytes.clone(), self.name.clone())]
+        }
+    }
+
+    /// Keep `run` so Save As can write it, and raise a clean or warning notice.
+    pub fn store_run(&mut self, run: MemoryRun, before: u64) {
+        let after = run
+            .artifacts
+            .iter()
+            .fold(0u64, |sum, artifact| sum.saturating_add(artifact.size));
+        self.output_before = before;
+        self.output_after = after;
+        self.outputs = run.artifacts;
+        self.output_preview = None;
+        let change = present::size_change(before, after);
+        if run.warnings.is_empty() {
+            self.notice_level = NoticeLevel::Success;
+            self.notice = Some(format!("Ready. {change}"));
+        } else {
+            self.notice_level = NoticeLevel::Warning;
+            self.notice = Some(format!("{} — {change}", run.warnings.join(", ")));
+        }
+    }
+
+    /// Draw a preview of the first output. A failure leaves the success notice alone.
+    pub fn attach_output_preview(&mut self, engine: &Engine) {
+        self.output_preview = self.outputs.first().and_then(|artifact| {
+            preview::preview(engine, &artifact.bytes, Some(&artifact.name)).ok()
+        });
+    }
+
+    /// Record a failure. The notice uses the danger status.
+    pub fn fail(&mut self, err: &OxiError) {
+        self.notice_level = NoticeLevel::Error;
+        self.notice = Some(format!("{}: {}", err.code, err.message));
+        self.running = false;
+    }
+
+    fn install(
+        &mut self,
+        engine: &Engine,
+        files: Vec<OpenFile>,
+        replace: bool,
+        preview: bool,
+    ) -> oxi::Result<()> {
+        if replace || self.files.is_empty() {
+            self.files = files;
+            self.active_index = 0;
+            self.outputs.clear();
+            self.output_preview = None;
+            self.saved_paths.clear();
+            self.notice = None;
+        } else {
+            self.files.extend(files);
+            self.active_index = self.files.len().saturating_sub(1);
+        }
+        self.bind_active(engine)?;
+        if preview {
+            self.load_preview(engine);
+        }
+        Ok(())
+    }
+
+    fn bind_active(&mut self, engine: &Engine) -> oxi::Result<()> {
+        let Some(file) = self.files.get(self.active_index) else {
+            self.clear_document();
+            return Ok(());
+        };
+        self.name = file.name.clone();
+        self.bytes = file.bytes.clone();
+        let format = file.probe.format.clone();
+        self.probe = Some(file.probe.clone());
+        self.groups = actions_for(engine.registry(), &format)?;
+        Ok(())
+    }
+
+    fn load_preview(&mut self, engine: &Engine) {
+        if self.bytes.is_empty() {
+            self.preview = None;
+            return;
+        }
+        match preview::preview(engine, &self.bytes, Some(&self.name)) {
+            Ok(preview) => self.preview = Some(preview),
+            Err(err) => {
+                self.preview = None;
+                self.notice_level = NoticeLevel::Warning;
+                self.notice = Some(err.to_string());
+            }
+        }
+    }
+
+    fn clear_document(&mut self) {
+        self.name.clear();
+        self.bytes.clear();
+        self.probe = None;
+        self.groups = ActionGroups::default();
+        self.preview = None;
+        self.active_index = 0;
+    }
+
+    fn staged_builder(&self) -> PipelineBuilder {
+        let mut builder = self.pipeline.clone();
+        let Some(id) = self.selected_tool.clone() else {
+            return builder;
+        };
+        let last_same = builder.steps.last().is_some_and(|step| step.tool == id);
+        let include = builder.steps.is_empty() || (self.chain_mode && !last_same);
+        if !include {
+            return builder;
+        }
+        builder.add_tool(id);
+        let index = builder.steps.len().saturating_sub(1);
+        for (key, value) in &self.form_values {
+            let unchanged = self.form_defaults.get(key).map(String::as_str) == Some(value.as_str());
+            if value.is_empty() || unchanged {
+                continue;
+            }
+            if builder.set_value(index, key, value).is_err() {
+                break;
+            }
+        }
+        builder
     }
 
     /// Select `id` and fill its form from the option schema.
@@ -326,13 +707,16 @@ impl Workbench {
         self.landing_title = landing.title.to_string();
         self.focus = landing.focus;
         routes::apply_landing(&mut self.pipeline, landing);
+        self.chain_mode = false;
         if let Some(id) = landing.tool_id {
             self.select_tool(registry, id)?;
+            self.armed = true;
         } else {
             self.selected_tool = None;
             self.form.clear();
             self.form_values.clear();
             self.form_defaults.clear();
+            self.armed = landing.target_format.is_some();
         }
         Ok(())
     }
@@ -410,13 +794,9 @@ pub fn actions_for(registry: &oxi::Registry, format: &str) -> oxi::Result<Action
     })?;
     let from = Kind::Format(format_id);
     let reached = oxi::planner::reachable(registry, from);
-    let primary = reached.iter().find_map(|(kind, _)| match kind {
-        Kind::Ir(ir) => Some(*ir),
-        _ => None,
-    });
     let mut groups = ActionGroups::default();
     for tool in registry.user_tools() {
-        if !applies(from, primary, tool) {
+        if !applies(from, format_id, tool) {
             continue;
         }
         let action = Action {
@@ -461,8 +841,45 @@ pub fn run_memory(
     pipeline: &Pipeline,
     format: Option<&str>,
 ) -> oxi::Result<MemoryRun> {
+    run_memory_live(
+        engine,
+        &[(data.to_vec(), name.to_string())],
+        pipeline,
+        format,
+        &CancelToken::new(),
+        progress_ignore(),
+    )
+}
+
+/// Run `pipeline` on `inputs`, in order, reporting progress and honouring `cancel`.
+///
+/// The callback may run on a worker thread. It must be cheap.
+pub fn run_memory_live<F>(
+    engine: &Engine,
+    inputs: &[(Vec<u8>, String)],
+    pipeline: &Pipeline,
+    format: Option<&str>,
+    cancel: &CancelToken,
+    progress: F,
+) -> oxi::Result<MemoryRun>
+where
+    F: Fn(u64, u64, &str) + Send + Sync + 'static,
+{
+    let progress: ProgressHook = Arc::new(progress);
+    if inputs.is_empty() {
+        return Err(OxiError::usage("E-UI-INPUT", "open a file first"));
+    }
+    progress(0, 1, "file");
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let reporter = Arc::new(LiveReporter {
+        progress: Arc::clone(&progress),
+        warnings: Arc::clone(&warnings),
+    });
     let job = Job {
-        inputs: vec![Input::bytes(data.to_vec(), Some(name))],
+        inputs: inputs
+            .iter()
+            .map(|(bytes, name)| Input::bytes(bytes.clone(), Some(name.as_str())))
+            .collect(),
         pipeline: pipeline.clone(),
         output: Output::Memory,
         format: format
@@ -470,21 +887,97 @@ pub fn run_memory(
             .or_else(|| pipeline.output.clone()),
         ..Job::default()
     };
-    let reporter = Arc::new(oxi::event::CollectReporter::default());
-    let summary = engine.run(&job, reporter.clone(), CancelToken::new())?;
+    let summary = engine.run(&job, reporter, cancel.clone())?;
+    if cancel.is_cancelled() {
+        return Err(OxiError::cancelled());
+    }
     if let Some(failure) = summary.failures.first() {
         return Err(failure.to_error());
     }
-    let warnings = warning_codes(&reporter.take());
-    let bytes = summary
+    let artifacts = summary
         .outputs
         .into_iter()
-        .filter_map(|record| record.data.map(|b| b.to_vec()))
+        .map(|record| {
+            let bytes = record.data.map(|b| b.to_vec()).unwrap_or_default();
+            let size = if record.size == 0 {
+                bytes.len() as u64
+            } else {
+                record.size
+            };
+            let name = artifact_name(&record.path, record.format.as_deref(), &inputs[0].1);
+            OutputArtifact {
+                format: record.format.unwrap_or_default(),
+                bytes,
+                size,
+                name,
+            }
+        })
+        .collect::<Vec<_>>();
+    progress(1, 1, "file");
+    let bytes = artifacts
+        .iter()
+        .map(|artifact| artifact.bytes.clone())
         .collect();
-    Ok(MemoryRun { bytes, warnings })
+    let warnings = warnings.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok(MemoryRun {
+        bytes,
+        warnings,
+        artifacts,
+    })
 }
 
-/// Run `pipeline` on each path, one job at a time, writing under `output_dir`.
+/// Start `run_memory_live` on a background thread and return its cancel token and event channel.
+pub fn spawn_memory_run(
+    engine: &'static Engine,
+    inputs: Vec<(Vec<u8>, String)>,
+    pipeline: Pipeline,
+    format: Option<String>,
+) -> (CancelToken, Receiver<RunUpdate>) {
+    let cancel = CancelToken::new();
+    let token = cancel.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let tx_progress = tx.clone();
+        let progress = move |done, total, unit: &str| {
+            let _ = tx_progress.send(RunUpdate::Progress {
+                done,
+                total,
+                unit: unit.to_string(),
+            });
+        };
+        let result = run_memory_live(
+            engine,
+            &inputs,
+            &pipeline,
+            format.as_deref(),
+            &token,
+            progress,
+        );
+        let _ = tx.send(RunUpdate::Finished(
+            result.map_err(|err| format!("{}: {}", err.code, err.message)),
+        ));
+    });
+    (cancel, rx)
+}
+
+/// A progress callback that drops every event.
+pub fn progress_ignore() -> impl Fn(u64, u64, &str) + Send + Sync {
+    |_: u64, _: u64, _: &str| {}
+}
+
+type ProgressHook = Arc<dyn Fn(u64, u64, &str) + Send + Sync>;
+type RowHook = Arc<dyn Fn(usize, &BatchFile) + Send + Sync>;
+
+/// Whether any step accepts every input in one call (`pdf.merge`, `image.montage`, ...).
+pub fn pipeline_uses_every_file(registry: &oxi::Registry, pipeline: &Pipeline) -> bool {
+    pipeline.steps.iter().any(|step| {
+        registry
+            .get(&step.tool)
+            .is_some_and(|tool| tool.signature().input_arity == oxi::Arity::Many)
+    })
+}
+
+/// Run `pipeline` on each path, one job at a time, writing `{stem}.{ext}` under `output_dir`.
 ///
 /// A failure of one file is recorded on that row. The next file still runs.
 /// Creating `output_dir` is a hard error (`E-IO-*`).
@@ -494,50 +987,79 @@ pub fn run_batch(
     pipeline: &Pipeline,
     output_dir: &Path,
 ) -> oxi::Result<Vec<BatchFile>> {
+    run_batch_live(
+        engine,
+        files,
+        pipeline,
+        output_dir,
+        &CancelToken::new(),
+        |_, _| {},
+    )
+}
+
+/// [`run_batch`] plus a callback each time a row's progress or status changes.
+///
+/// `on_row` may run on a worker thread while that file is in flight.
+pub fn run_batch_live<F>(
+    engine: &Engine,
+    files: &[PathBuf],
+    pipeline: &Pipeline,
+    output_dir: &Path,
+    cancel: &CancelToken,
+    on_row: F,
+) -> oxi::Result<Vec<BatchFile>>
+where
+    F: Fn(usize, &BatchFile) + Send + Sync + 'static,
+{
+    let on_row: RowHook = Arc::new(on_row);
     std::fs::create_dir_all(output_dir).map_err(|err| OxiError::io(output_dir.display(), err))?;
+    let mut used = BTreeSet::new();
     let mut rows = Vec::with_capacity(files.len());
     for (index, path) in files.iter().enumerate() {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        let mut row = BatchFile {
-            path: path.display().to_string(),
-            name,
-            status: BatchStatus::Running,
-            done: 0,
-            total: 0,
-            unit: String::new(),
-            warnings: Vec::new(),
-            error: None,
-            outputs: Vec::new(),
-        };
-        let dest = output_dir.join(format!("{index:03}"));
-        if let Err(err) = std::fs::create_dir_all(&dest) {
+        if cancel.is_cancelled() {
+            let mut row = pending_row(path);
             row.status = BatchStatus::Failed;
-            row.error = Some(OxiError::io(dest.display(), err).to_string());
+            row.error = Some("E-CANCELLED: the run was cancelled".to_string());
             finish_progress(&mut row);
+            on_row(index, &row);
             rows.push(row);
             continue;
         }
+        let name = file_label(path);
+        let mut row = pending_row(path);
+        row.status = BatchStatus::Running;
+        on_row(index, &row);
+        let desired = cli_gen::output_name(&name, pipeline);
+        let dest = unique_output(output_dir, &desired, &mut used);
+        let row_slot = Arc::new(Mutex::new(row.clone()));
+        let hook = Arc::clone(&on_row);
+        let reporter = Arc::new(BatchReporter {
+            index,
+            row: Arc::clone(&row_slot),
+            on_row: hook,
+        });
         let job = Job {
             inputs: vec![Input::path(path)],
             pipeline: pipeline.clone(),
-            output: Output::Dir(dest),
+            output: Output::Path(dest),
             overwrite: true,
             format: pipeline.output.clone(),
             ..Job::default()
         };
-        let reporter = Arc::new(oxi::event::CollectReporter::default());
-        match engine.run(&job, reporter.clone(), CancelToken::new()) {
+        match engine.run(&job, reporter, cancel.clone()) {
             Ok(summary) => {
-                apply_events(&mut row, &reporter.take());
+                if let Ok(guard) = row_slot.lock() {
+                    row = guard.clone();
+                }
                 row.outputs = summary
                     .outputs
                     .iter()
                     .map(|record| record.path.clone())
                     .collect();
-                if let Some(failure) = summary.failures.first() {
+                if cancel.is_cancelled() {
+                    row.status = BatchStatus::Failed;
+                    row.error = Some("E-CANCELLED: the run was cancelled".to_string());
+                } else if let Some(failure) = summary.failures.first() {
                     row.status = BatchStatus::Failed;
                     row.error = Some(format!("{}: {}", failure.code, failure.message));
                 } else {
@@ -545,15 +1067,151 @@ pub fn run_batch(
                 }
             }
             Err(err) => {
-                apply_events(&mut row, &reporter.take());
+                if let Ok(guard) = row_slot.lock() {
+                    row = guard.clone();
+                }
                 row.status = BatchStatus::Failed;
                 row.error = Some(format!("{}: {}", err.code, err.message));
             }
         }
         finish_progress(&mut row);
+        on_row(index, &row);
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// Probe `bytes` into an [`OpenFile`] without attaching it to a session.
+pub fn open_one(
+    engine: &Engine,
+    name: &str,
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+) -> oxi::Result<OpenFile> {
+    engine.config().limits.check_input(bytes.len() as u64)?;
+    let probe = inspect_bytes(engine, &bytes, Some(name))?;
+    Ok(OpenFile {
+        name: name.to_string(),
+        bytes,
+        path,
+        probe,
+    })
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn pending_row(path: &Path) -> BatchFile {
+    BatchFile {
+        path: path.display().to_string(),
+        name: file_label(path),
+        status: BatchStatus::Pending,
+        done: 0,
+        total: 0,
+        unit: String::new(),
+        warnings: Vec::new(),
+        error: None,
+        outputs: Vec::new(),
+    }
+}
+
+fn unique_output(dir: &Path, desired: &str, used: &mut BTreeSet<String>) -> PathBuf {
+    let (stem, ext) = split_output_name(desired);
+    let mut n = 0u32;
+    loop {
+        let name = if n == 0 {
+            desired.to_string()
+        } else if ext.is_empty() {
+            format!("{stem}-{n}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        let path = dir.join(&name);
+        let fresh = used.insert(name.clone());
+        if fresh && !path.exists() {
+            return path;
+        }
+        if fresh {
+            used.remove(&name);
+        }
+        n = n.saturating_add(1);
+        if n > 10_000 {
+            return dir.join(desired);
+        }
+    }
+}
+
+fn split_output_name(name: &str) -> (String, String) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            (stem.to_string(), ext.to_string())
+        }
+        _ => (name.to_string(), String::new()),
+    }
+}
+
+fn artifact_name(path: &str, format: Option<&str>, input_name: &str) -> String {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if !base.is_empty() && base != "-" && base != "memory" {
+        return base.to_string();
+    }
+    let stem = input_name.rsplit(['/', '\\']).next().unwrap_or(input_name);
+    let stem = stem.rsplit_once('.').map(|(s, _)| s).unwrap_or(stem);
+    match format {
+        Some(fmt) if !fmt.is_empty() => format!("{stem}.{fmt}"),
+        _ => stem.to_string(),
+    }
+}
+
+struct LiveReporter {
+    progress: ProgressHook,
+    warnings: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reporter for LiveReporter {
+    fn emit(&self, event: Event) {
+        match event {
+            Event::Progress { done, total, unit } => (self.progress)(done, total, &unit),
+            Event::Warning { code, .. } => {
+                if let Ok(mut guard) = self.warnings.lock() {
+                    guard.push(code);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct BatchReporter {
+    index: usize,
+    row: Arc<Mutex<BatchFile>>,
+    on_row: RowHook,
+}
+
+impl Reporter for BatchReporter {
+    fn emit(&self, event: Event) {
+        let Ok(mut row) = self.row.lock() else {
+            return;
+        };
+        match event {
+            Event::Progress { done, total, unit } => {
+                row.done = done;
+                row.total = total;
+                row.unit = unit;
+            }
+            Event::Warning { code, .. } => row.warnings.push(code),
+            Event::Error { code, message, .. } => {
+                row.error = Some(format!("{code}: {message}"));
+            }
+            _ => return,
+        }
+        let snapshot = row.clone();
+        drop(row);
+        (self.on_row)(self.index, &snapshot);
+    }
 }
 
 fn finish_progress(row: &mut BatchFile) {
@@ -564,42 +1222,19 @@ fn finish_progress(row: &mut BatchFile) {
     }
 }
 
-fn apply_events(row: &mut BatchFile, events: &[Event]) {
-    for event in events {
-        match event {
-            Event::Progress { done, total, unit } => {
-                row.done = *done;
-                row.total = *total;
-                row.unit = unit.clone();
-            }
-            Event::Warning { code, .. } => row.warnings.push(code.clone()),
-            Event::Error { code, message, .. } => {
-                row.error = Some(format!("{code}: {message}"));
-            }
-            Event::Started { .. } | Event::Output { .. } | Event::Finished { .. } => {}
-        }
-    }
-}
-
-fn warning_codes(events: &[Event]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Warning { code, .. } => Some(code.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn sort_actions(actions: &mut [Action]) {
     actions.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
-fn applies(from: Kind, primary: Option<oxi::IrKind>, tool: &dyn oxi::Tool) -> bool {
+fn applies(from: Kind, format: FormatId, tool: &dyn oxi::Tool) -> bool {
     match tool.signature().input {
         Kind::Any => true,
         Kind::Format(id) => Kind::Format(id) == from,
-        Kind::Ir(ir) => primary == Some(ir),
+        // IR tools stay in their own family. A PDF can reach a table, and that
+        // route is real, but sheet.sort is not a PDF action.
+        Kind::Ir(_) => format
+            .info()
+            .is_some_and(|info| oxi::tool::family_of(tool.id()) == info.family.as_str()),
     }
 }
 

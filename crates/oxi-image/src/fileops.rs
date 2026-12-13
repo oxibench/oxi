@@ -59,8 +59,8 @@ struct CompressOpts {
     quality: Option<u8>,
     /// Target file size such as 200k, 1.5M or 50000 (bytes); lossy formats search for the best quality that fits
     target_size: Option<String>,
-    /// Output format; default keeps the input format
-    #[opt(choices = ["png", "jpeg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif"])]
+    /// Output format; default keeps the input format. `jpg` is accepted for JPEG.
+    #[opt(choices = ["png", "jpeg", "jpg", "webp", "gif", "tiff", "bmp", "ico", "qoi", "avif"])]
     format: Option<String>,
 }
 
@@ -111,7 +111,7 @@ impl Tool for Compress {
         let o = CompressOpts::from_options(opts)?;
         let (blob, in_fmt) = image_input(ctx, inputs)?;
         let out_fmt = match &o.format {
-            Some(f) => FormatId::from_id(f).ok_or_else(|| {
+            Some(f) => FormatId::parse(f).ok_or_else(|| {
                 OxiError::usage("E-IMAGE-FORMAT", format!("unknown format `{f}`"))
             })?,
             None => in_fmt,
@@ -119,7 +119,9 @@ impl Tool for Compress {
         writable(out_fmt)?;
         let target = o.target_size.as_deref().map(parse_size).transpose()?;
         let raster = crate::decode::decode(ctx, in_fmt, &blob.data)?;
-        let lossy = encode::is_lossy(out_fmt) && out_fmt != GIF;
+        let still = raster.frames.len() <= 1;
+        let webp_lossy = out_fmt == WEBP && still && (o.quality.is_some() || target.is_some());
+        let lossy = (encode::is_lossy(out_fmt) && out_fmt != GIF) || webp_lossy;
         let enc = |q: Option<u8>| -> Result<Vec<u8>> {
             ctx.check_cancelled()?;
             encode::encode(
@@ -174,7 +176,7 @@ impl Tool for Compress {
                     ctx.warn(
                         "W-IMAGE-QUALITY-IGNORED",
                         format!(
-                            "{} is written losslessly here; `quality` has no effect",
+                            "{} is written losslessly here; `quality` has no effect. Pass format=jpeg, webp or avif to apply it",
                             out_fmt.as_str().to_uppercase()
                         ),
                     );

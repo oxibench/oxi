@@ -87,10 +87,11 @@ impl Tool for Create {
                     blob.name.as_deref().unwrap_or(""),
                 ));
             }
+            let mode = ctx.input_modes.get(i).copied().flatten().unwrap_or(0o644);
             entries.push(Entry {
                 path,
                 kind: EntryKind::File,
-                mode: Some(0o644),
+                mode: Some(mode),
                 mtime: Some(ctx.now_epoch),
                 data: blob.data,
             });
@@ -119,6 +120,49 @@ impl Tool for Create {
         blob.name = name;
         Ok(vec![blob.into()])
     }
+}
+
+// ------------------------------------------------------------------ strip
+
+/// `archive.strip`: drop comments and timestamps by decoding and re-encoding.
+pub(crate) struct Strip;
+
+impl Tool for Strip {
+    fn id(&self) -> &'static str {
+        "archive.strip"
+    }
+    fn summary(&self) -> &'static str {
+        "Remove archive comments and entry timestamps"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Any, Role::Transform)
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+        let mut out = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            ctx.check_cancelled()?;
+            out.push(strip_archive(ctx, input.into_blob()?)?);
+        }
+        Ok(out)
+    }
+}
+
+fn strip_archive(ctx: &Ctx, blob: Blob) -> Result<Value> {
+    let format = ctx.format_of(&blob)?;
+    let name = blob.name.clone();
+    let mut archive = ctx
+        .convert(Value::Bytes(blob), Kind::Ir(oxi_core::IrKind::Archive))?
+        .into_archive()?;
+    for entry in &mut archive.entries {
+        entry.mtime = Some(0);
+    }
+    let mut inner = ctx.clone();
+    inner.strip_metadata = true;
+    let mut stripped = inner.to_format(Value::from(archive), format)?;
+    if stripped.name.is_none() {
+        stripped.name = name;
+    }
+    Ok(Value::Bytes(stripped))
 }
 
 // ------------------------------------------------------------------ extract

@@ -836,3 +836,52 @@ fn probe_ods_csv_and_bad_input() {
     let r = probe(XLSX, vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]).unwrap();
     assert_eq!(r.flags, vec!["encrypted"]);
 }
+
+#[test]
+fn strip_xlsx_drops_author_and_keeps_cells() {
+    let sheet = sheet_xml(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Kept</t></is></c></row>"#);
+    let core = r#"<cp:coreProperties xmlns:cp="x" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Mallory</dc:creator><dc:title>Secret</dc:title></cp:coreProperties>"#;
+    let bytes = xlsx_with(&sheet, "<sst/>", &[("docProps/core.xml", core.as_bytes())]);
+    let ctx = ctx();
+    let out = run(
+        &ctx,
+        "sheet.strip",
+        vec![Value::Bytes(Blob::new(bytes, XLSX).named("book.xlsx"))],
+        json!({}),
+    )
+    .unwrap();
+    let data = out[0].as_blob().unwrap().data.to_vec();
+    let back = decode(&ctx, XLSX, data.clone()).unwrap();
+    assert_eq!(back.sheets[0].columns[0].0, "Kept");
+    let report = probe(XLSX, data).unwrap();
+    assert!(report.details["sheet"].get("author").is_none());
+}
+
+#[test]
+fn strip_ods_keeps_cell_values() {
+    let ctx = ctx();
+    let original = workbook();
+    let bytes = encode(&ctx, ODS, &original).unwrap();
+    let out = run(
+        &ctx,
+        "sheet.strip",
+        vec![Value::Bytes(Blob::new(bytes, ODS))],
+        json!({}),
+    )
+    .unwrap();
+    let back = decode(&ctx, ODS, out[0].as_blob().unwrap().data.to_vec()).unwrap();
+    assert_eq!(back, original);
+}
+
+#[test]
+fn strip_rejects_garbage() {
+    let ctx = ctx();
+    let err = run(
+        &ctx,
+        "sheet.strip",
+        vec![Value::Bytes(Blob::new(b"not a workbook".to_vec(), XLSX))],
+        json!({}),
+    )
+    .unwrap_err();
+    assert!(err.code.starts_with("E-SHEET-"), "{}", err.code);
+}

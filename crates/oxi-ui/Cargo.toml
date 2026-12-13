@@ -13,9 +13,11 @@ workspace = true
 [features]
 default = []
 # Native window (wry / system webview). Mutually exclusive with `web` in one binary.
-desktop = ["dioxus/desktop"]
+desktop = ["dioxus/desktop", "rfd"]
 # Browser / WASM renderer. Build with `--target wasm32-unknown-unknown`.
 web = ["dioxus/web"]
+# Native save / open dialogs. Enabled by `desktop`.
+rfd = ["dep:rfd"]
 
 [dependencies]
 serde_json.workspace = true
@@ -25,7 +27,9 @@ dioxus = { version = "0.7.10", optional = true, default-features = false, featur
     "signals",
     "hooks",
     "launch",
+    "document",
 ] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
 
 # The facade's workspace entry turns default features off. Name the `default`
 # feature so native and WASM builds link the families the workbench drives.

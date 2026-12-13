@@ -26,4 +26,5 @@ pub fn register(reg: &mut Registry) {
     reg.add(tools::EncodePdf);
     reg.add(tools::EncodeSvg);
     reg.add(tools::PagesToVector);
+    reg.add(tools::VectorToPages);
 }

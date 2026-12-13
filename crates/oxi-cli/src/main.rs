@@ -22,12 +22,12 @@ use clap::ArgMatches;
 use oxi::core::pipeline::resolve_tool;
 use oxi::io::InputSpec;
 use oxi::{
-    CancelToken, Config, Engine, Input, Job, Limits, Output, OxiError, Pipeline, Registry,
-    Reporter, Result, Role, RunSummary,
+    CancelToken, Config, Engine, Input, Job, Limits, OptType, Output, OxiError, Pipeline, Registry,
+    Reporter, Result, Role, RunSummary, Tool,
 };
 use report::{HumanReporter, JsonReporter, Style};
 use serde_json::{Map, Value as Json};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::{Arc, OnceLock};
 
 fn main() {
@@ -265,15 +265,27 @@ fn settings(m: &ArgMatches) -> Result<Settings> {
             let (k, v) = o.split_once('=').ok_or_else(|| {
                 OxiError::usage("E-CLI-VALUE", format!("--opt expects KEY=VALUE, got `{o}`"))
             })?;
-            convert_opts.insert(k.trim().replace('-', "_"), Json::String(v.to_string()));
+            convert_opts.insert(
+                k.trim().replace('-', "_"),
+                Json::String(expand_at_text(v, &config.limits)?),
+            );
         }
     }
     let password = match std::env::var("OXI_PASSWORD") {
         Ok(p) if !p.is_empty() => Some(p),
-        _ if flag(m, "password") => Some(
-            rpassword::prompt_password("Password: ")
-                .map_err(|e| OxiError::io("cannot read the password", e))?,
-        ),
+        _ if flag(m, "password") => {
+            if !std::io::stdin().is_terminal() {
+                return Err(OxiError::password(
+                    "E-PASSWORD-REQUIRED",
+                    "a password is required and this is not an interactive terminal",
+                )
+                .with_hint("set the OXI_PASSWORD environment variable"));
+            }
+            Some(
+                rpassword::prompt_password("Password: ")
+                    .map_err(|e| OxiError::io("cannot read the password", e))?,
+            )
+        }
         _ => None,
     };
     let job = Job {
@@ -283,6 +295,7 @@ fn settings(m: &ArgMatches) -> Result<Settings> {
         in_place: flag(m, "in-place"),
         password,
         strip_metadata: flag(m, "strip-metadata"),
+        follow_symlinks: flag(m, "follow-symlinks"),
         convert_opts,
         via: opt_str(m, "via").cloned(),
         allow_experimental: flag(m, "experimental"),
@@ -328,6 +341,61 @@ fn default_output(reg: &Registry, pipeline: &Pipeline, s: &Settings) -> Result<O
 
 // ------------------------------------------------------------ running
 
+/// `@path` in a string option is the file's text. `@@` keeps a literal `@`.
+fn expand_at_text(text: &str, limits: &Limits) -> Result<String> {
+    if let Some(rest) = text.strip_prefix("@@") {
+        return Ok(format!("@{rest}"));
+    }
+    let Some(path) = text.strip_prefix('@') else {
+        return Ok(text.to_string());
+    };
+    if path.is_empty() {
+        return Ok(text.to_string());
+    }
+    let meta =
+        std::fs::metadata(path).map_err(|err| OxiError::io(format!("cannot read @{path}"), err))?;
+    if !meta.is_file() {
+        return Err(
+            OxiError::usage("E-OPT-TYPE", format!("@{path} is not a file")).with_hint(
+                "name the file that holds the option text, such as --schema @schema.json",
+            ),
+        );
+    }
+    limits
+        .check_input(meta.len())
+        .map_err(|err| err.in_file(path))?;
+    std::fs::read_to_string(path).map_err(|err| {
+        OxiError::io(format!("cannot read @{path}"), err).with_hint("the file must be UTF-8 text")
+    })
+}
+
+fn expand_at_json(value: &mut Json, limits: &Limits) -> Result<()> {
+    if let Json::String(text) = value {
+        *text = expand_at_text(text, limits)?;
+    }
+    Ok(())
+}
+
+fn expand_at_options(tool: &dyn Tool, opts: &mut Map<String, Json>, limits: &Limits) -> Result<()> {
+    for (key, value) in opts.iter_mut() {
+        let Some(spec) = tool.options().find(key) else {
+            continue;
+        };
+        match spec.ty {
+            OptType::String => expand_at_json(value, limits)?,
+            OptType::List(&OptType::String) => {
+                if let Json::Array(items) = value {
+                    for item in items {
+                        expand_at_json(item, limits)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn cancel_token() -> CancelToken {
     static TOKEN: OnceLock<CancelToken> = OnceLock::new();
     TOKEN
@@ -354,7 +422,9 @@ fn execute(engine: &Engine, job: Job, s: &Settings) -> Result<i32> {
         )
         .with_hint("write the output to a file, or drop --json"));
     }
-    if s.explain {
+    // `--explain -n` already prints the plan from the dry run. Printing the
+    // explain lines as well repeats it. JSON keeps both events.
+    if s.explain && !(job.dry_run && !s.style.json) {
         let lines = engine.explain(&job)?;
         if s.style.json {
             let mut body = Map::new();
@@ -480,7 +550,9 @@ fn cmd_tool(m: &ArgMatches, reg: Arc<Registry>) -> Result<i32> {
         OxiError::usage("E-TOOL-UNKNOWN", format!("no tool named `{id}`"))
             .with_hint("run `oxi tools` to list available tools")
     })?;
-    let pipeline = Pipeline::single(tool.id(), tools::collect_options(tool, tm));
+    let mut opts = tools::collect_options(tool, tm);
+    expand_at_options(tool, &mut opts, &s.config.limits)?;
+    let pipeline = Pipeline::single(tool.id(), opts);
     let inputs: Vec<String> = tm
         .get_many::<String>("inputs")
         .map(|v| v.cloned().collect())
@@ -733,10 +805,24 @@ fn cmd_mcp(m: &ArgMatches) -> Result<i32> {
     if opt_str(m, "timeout").is_none() && opt_str(m, "limit-time").is_none() {
         engine_config.limits.timeout_ms = Limits::default().timeout_ms;
     }
+    let mode = match opt_str(m, "mode").map(String::as_str) {
+        Some("full") => oxi_mcp::McpMode::Full,
+        _ => oxi_mcp::McpMode::Compact,
+    };
+    let families = opt_str(m, "families")
+        .map(|list| {
+            list.split(',')
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     oxi_mcp::serve_stdio(oxi_mcp::McpConfig {
         allow_dirs,
         engine_config,
         allow_experimental: s.job.allow_experimental,
+        mode,
+        families,
     })?;
     Ok(0)
 }

@@ -9,7 +9,7 @@ use crate::container::ZipOut;
 use crate::util::{self, color_hex, twips};
 use crate::xml::Writer;
 use oxi_core::ir::{
-    Align, Block, Cell, Doc, DocTable, Field, Inline, ParaStyle, Resource, TextStyle,
+    Align, Block, Cell, Color, Doc, DocTable, Field, Inline, ParaStyle, Resource, TextStyle,
 };
 use oxi_core::{Ctx, Result};
 use std::collections::BTreeMap;
@@ -41,6 +41,7 @@ struct State<'a> {
 
 /// Encode a `Doc` as DOCX bytes.
 pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
+    util::warn_light_text(ctx, doc);
     let mut st = State {
         doc,
         links: BTreeMap::new(),
@@ -288,18 +289,20 @@ impl State<'_> {
                     style.align = util::effective_align(style.align, a);
                 }
                 w.open("w:p", &[]);
-                self.ppr(w, pstyle, Some(&style), None, false);
+                let fill = util::shared_highlight(inlines);
+                self.ppr(w, pstyle, Some(&style), None, false, fill.as_ref());
                 if cx == Ctxt::Note {
                     note_ref_mark(w);
                 }
-                self.inlines(w, inlines)?;
+                self.inlines(w, inlines, fill.as_ref())?;
                 w.close("w:p");
             }
             Block::Heading { level, inlines } => {
                 let st = format!("Heading{}", level.clamp(&1, &6));
                 w.open("w:p", &[]);
-                self.ppr(w, Some(&st), None, None, false);
-                self.inlines(w, inlines)?;
+                let fill = util::shared_highlight(inlines);
+                self.ppr(w, Some(&st), None, None, false, fill.as_ref());
+                self.inlines(w, inlines, fill.as_ref())?;
                 w.close("w:p");
             }
             Block::List {
@@ -310,7 +313,7 @@ impl State<'_> {
             Block::Table(t) => self.table(w, t)?,
             Block::Code { text, .. } => {
                 w.open("w:p", &[]);
-                self.ppr(w, Some("SourceCode"), None, None, false);
+                self.ppr(w, Some("SourceCode"), None, None, false, None);
                 w.open("w:r", &[]);
                 run_text(w, text);
                 w.close("w:r");
@@ -326,7 +329,7 @@ impl State<'_> {
             }
             Block::Rule => {
                 w.open("w:p", &[]);
-                self.ppr(w, None, None, None, true);
+                self.ppr(w, None, None, None, true, None);
                 w.close("w:p");
             }
             Block::PageBreak => {
@@ -352,14 +355,16 @@ impl State<'_> {
             match item.first() {
                 Some(Block::Para { style, inlines }) => {
                     w.open("w:p", &[]);
+                    let fill = util::shared_highlight(inlines);
                     self.ppr(
                         w,
                         Some("ListParagraph"),
                         Some(style),
                         Some((num_id, level.min(8))),
                         false,
+                        fill.as_ref(),
                     );
-                    self.inlines(w, inlines)?;
+                    self.inlines(w, inlines, fill.as_ref())?;
                     w.close("w:p");
                     rest = item.get(1..).unwrap_or(&[]);
                 }
@@ -371,6 +376,7 @@ impl State<'_> {
                         None,
                         Some((num_id, level.min(8))),
                         false,
+                        None,
                     );
                     w.close("w:p");
                 }
@@ -396,6 +402,7 @@ impl State<'_> {
         style: Option<&ParaStyle>,
         numbering: Option<(usize, u32)>,
         rule: bool,
+        fill: Option<&Color>,
     ) {
         w.open("w:pPr", &[]);
         if let Some(s) = pstyle {
@@ -448,21 +455,39 @@ impl State<'_> {
             };
             w.empty("w:jc", &[("w:val", jc)]);
         }
+        if let Some(c) = fill {
+            let hex = color_hex(c);
+            w.empty(
+                "w:shd",
+                &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &hex)],
+            );
+        }
         w.close("w:pPr");
     }
 
-    fn inlines(&mut self, w: &mut Writer, inlines: &[Inline]) -> Result<()> {
+    fn inlines(&mut self, w: &mut Writer, inlines: &[Inline], fill: Option<&Color>) -> Result<()> {
         for i in inlines {
-            self.inline(w, i, None)?;
+            self.inline(w, i, None, fill)?;
         }
         Ok(())
     }
 
-    fn inline(&mut self, w: &mut Writer, i: &Inline, char_style: Option<&str>) -> Result<()> {
+    fn inline(
+        &mut self,
+        w: &mut Writer,
+        i: &Inline,
+        char_style: Option<&str>,
+        fill: Option<&Color>,
+    ) -> Result<()> {
         match i {
             Inline::Text { text, style } => {
+                let mut style = style.clone();
+                let behind = style.highlight.as_ref().or(fill);
+                if let Some(ink) = util::darken_if_illegible(style.color.as_ref(), behind) {
+                    style.color = Some(ink);
+                }
                 w.open("w:r", &[]);
-                rpr(w, style, char_style);
+                rpr(w, &style, char_style);
                 run_text(w, text);
                 w.close("w:r");
             }
@@ -487,7 +512,7 @@ impl State<'_> {
                     w.open("w:hyperlink", &[("r:id", &id)]);
                 }
                 for inner in inlines {
-                    self.inline(w, inner, Some("Hyperlink"))?;
+                    self.inline(w, inner, Some("Hyperlink"), fill)?;
                 }
                 w.close("w:hyperlink");
             }
@@ -571,9 +596,17 @@ impl State<'_> {
                     if first {
                         if let Block::Para { style, inlines } = b {
                             fw.open("w:p", &[]);
-                            self.ppr(&mut fw, Some("FootnoteText"), Some(style), None, false);
+                            let fill = util::shared_highlight(inlines);
+                            self.ppr(
+                                &mut fw,
+                                Some("FootnoteText"),
+                                Some(style),
+                                None,
+                                false,
+                                fill.as_ref(),
+                            );
                             note_ref_mark(&mut fw);
-                            self.inlines(&mut fw, inlines)?;
+                            self.inlines(&mut fw, inlines, fill.as_ref())?;
                             fw.close("w:p");
                         }
                         first = false;

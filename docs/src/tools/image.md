@@ -4,7 +4,7 @@
 
 Catalog formats (11): PNG (`.png`), JPEG (`.jpg`, `.jpeg`, `.jpe`), WebP (`.webp`), AVIF (`.avif`), HEIC (`.heic`, `.heif`), GIF (`.gif`), TIFF (`.tiff`, `.tif`), BMP (`.bmp`), ICO (`.ico`), QOI (`.qoi`), SVG (`.svg`).
 
-33 tools in this build (14 user tools, 19 codecs).
+34 tools in this build (14 user tools, 20 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -114,7 +114,7 @@ Re-encode an image file smaller: toward a quality or a target size
 | --- | --- | --- | --- | --- | --- |
 | `--quality` (filter `q`) | `quality` | integer | none | 1..=100 | Quality for lossy formats, 1 (smallest) to 100 (best) |
 | `--target-size` | `target_size` | string | none |  | Target file size such as 200k, 1.5M or 50000 (bytes); lossy formats search for the best quality that fits |
-| `--opt-format` | `format` | string | none | png, jpeg, webp, gif, tiff, bmp, ico, qoi, avif | Output format; default keeps the input format |
+| `--opt-format` | `format` | string | none | png, jpeg, jpg, webp, gif, tiff, bmp, ico, qoi, avif | Output format; default keeps the input format. `jpg` is accepted for JPEG. |
 
 ### Examples
 
@@ -542,6 +542,47 @@ Render SVG to a raster; never fetches external resources
 ### Examples
 
 `image.decode.svg` is a planner edge (decode: `svg` -> `<raster>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.svg out.png
+```
+
+```python
+import oxi
+
+oxi.convert("in.svg", "out.png")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.svg", "out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.decode.svg-vector`
+
+Decode SVG to a vector drawing; text is outlined with the bundled fonts
+
+| | |
+| --- | --- |
+| ID | `image.decode.svg-vector` |
+| Stability | stable |
+| Role | decode |
+| Input | `svg` (one) |
+| Output | `<vector>` (one) |
+| Lossy | Lossless at the default estimate. Relative time 6, estimated peak memory 0 bytes. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.decode.svg-vector` is a planner edge (decode: `svg` -> `<vector>`). It is not a CLI subcommand. A conversion that routes through this format:
 
 ```sh
 oxi in.svg out.png

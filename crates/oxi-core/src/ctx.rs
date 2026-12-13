@@ -188,6 +188,12 @@ pub struct Ctx {
     /// Bytes decompressed so far in this run, shared by every clone of the context.
     /// See [`Ctx::account_decompressed`].
     pub decompressed: Arc<std::sync::atomic::AtomicU64>,
+    /// Unix permission bits for the inputs of the current tool call, in input
+    /// order. The engine fills this when it reads files for `archive.create`.
+    /// `None` means the source had no mode (memory, stdin, or a non-Unix host).
+    /// Existing `Ctx::new` callers get an empty list, so tools keep their
+    /// previous default mode.
+    pub input_modes: Vec<Option<u32>>,
     /// Returns true when the per-file deadline has passed. Set by the shell.
     pub deadline: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
@@ -219,6 +225,7 @@ impl Ctx {
             deadline: None,
             depth: 0,
             decompressed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            input_modes: Vec::new(),
         }
     }
 

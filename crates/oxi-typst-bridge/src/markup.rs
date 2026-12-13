@@ -70,6 +70,46 @@ fn color(c: &Color) -> String {
     }
 }
 
+fn is_light(c: &Color) -> bool {
+    let y =
+        0.2126 * c.r.clamp(0.0, 1.0) + 0.7152 * c.g.clamp(0.0, 1.0) + 0.0722 * c.b.clamp(0.0, 1.0);
+    y > 0.85
+}
+
+/// Highlight shared by every text run. Paragraph shading is stored this way
+/// because `ParaStyle` has no fill field.
+fn shared_highlight(inlines: &[Inline]) -> Option<Color> {
+    let mut found = None;
+    let mut saw = false;
+    fn walk(list: &[Inline], found: &mut Option<Color>, saw: &mut bool) -> bool {
+        for i in list {
+            match i {
+                Inline::Text { text, style } if !text.trim().is_empty() => {
+                    let Some(h) = style.highlight else {
+                        return false;
+                    };
+                    *saw = true;
+                    if let Some(prev) = *found {
+                        if prev != h {
+                            return false;
+                        }
+                    } else {
+                        *found = Some(h);
+                    }
+                }
+                Inline::Link { inlines, .. } if !walk(inlines, found, saw) => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+    if walk(inlines, &mut found, &mut saw) && saw {
+        found
+    } else {
+        None
+    }
+}
+
 fn align(a: Align) -> &'static str {
     match a {
         Align::Left | Align::Justify => "left",
@@ -100,6 +140,8 @@ pub struct Gen<'a> {
     warned: BTreeSet<&'static str>,
     /// Width of the text area in points.
     text_width: f32,
+    /// Dark paragraph fill currently being emitted, so light text stays light.
+    behind: Option<Color>,
 }
 
 /// Options that change the output.
@@ -151,6 +193,7 @@ impl<'a> Gen<'a> {
             container: 0,
             warned: BTreeSet::new(),
             text_width: text_width.max(36.0),
+            behind: None,
         }
     }
 
@@ -194,7 +237,9 @@ impl<'a> Gen<'a> {
             }
         }
         let _ = writeln!(head, "#set text({text_args})");
-        let _ = writeln!(head, "#set par(spacing: 0pt, leading: 0.55em)");
+        let _ = writeln!(head, "#set par(spacing: 0pt, leading: 0.65em)");
+        let _ = writeln!(head, "#set list(spacing: 0.65em)");
+        let _ = writeln!(head, "#set enum(spacing: 0.65em)");
         let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
         let _ = writeln!(head, "#show heading: set block(above: 14pt, below: 7pt)");
         let _ = writeln!(head, "#set table(stroke: 0.5pt + luma(110), inset: 4pt)");
@@ -264,13 +309,18 @@ impl<'a> Gen<'a> {
                 items,
             } => {
                 if *ordered {
-                    let _ = write!(self.out, "#enum(tight: false, start: {}", *start);
+                    let _ = write!(
+                        self.out,
+                        "#enum(tight: false, spacing: 0.65em, start: {}",
+                        *start
+                    );
                 } else {
-                    self.out.push_str("#list(tight: false");
+                    self.out.push_str("#list(tight: false, spacing: 0.65em");
                 }
                 self.container += 1;
                 for item in items {
-                    self.out.push_str(", [");
+                    self.out
+                        .push_str(", [#set par(spacing: 0.65em, leading: 0.65em);");
                     let saved = std::mem::take(&mut self.out);
                     self.blocks(item);
                     let inner = std::mem::replace(&mut self.out, saved);
@@ -368,7 +418,21 @@ impl<'a> Gen<'a> {
         if padded {
             let _ = write!(self.out, "#pad(left: {}, right: {})[", pt(left), pt(right));
         }
+        let fill = shared_highlight(inlines);
+        let saved = self.behind;
+        if let Some(f) = fill {
+            let _ = write!(
+                self.out,
+                "#block(fill: {}, inset: 8pt, width: 100%)[",
+                color(&f)
+            );
+            self.behind = Some(f);
+        }
         self.inlines(inlines);
+        if fill.is_some() {
+            self.out.push(']');
+        }
+        self.behind = saved;
         if padded {
             self.out.push(']');
         }
@@ -440,7 +504,10 @@ impl<'a> Gen<'a> {
         if s.strike {
             body = format!("#strike[{body}]");
         }
-        if let Some(h) = &s.highlight {
+        let para_fill = self.behind.is_some() && s.highlight == self.behind;
+        if let Some(h) = &s.highlight
+            && !para_fill
+        {
             body = format!("#highlight(fill: {})[{body}]", color(h));
         }
         let mut args = Vec::new();
@@ -462,7 +529,17 @@ impl<'a> Gen<'a> {
             args.push(format!("size: {}", pt(sz.min(1000.0))));
         }
         if let Some(c) = &s.color {
-            args.push(format!("fill: {}", color(c)));
+            let behind = s.highlight.as_ref().or(self.behind.as_ref());
+            let ink = if is_light(c) && !behind.is_some_and(|b| !is_light(b)) {
+                self.warn_once(
+                    "W-OFFICE-LIGHT-TEXT",
+                    "light text with no dark background was darkened so it stays readable",
+                );
+                Color::rgba8(0x11, 0x11, 0x11, 255)
+            } else {
+                *c
+            };
+            args.push(format!("fill: {}", color(&ink)));
         }
         if !args.is_empty() {
             body = format!("#text({})[{body}]", args.join(", "));
@@ -490,17 +567,18 @@ impl<'a> Gen<'a> {
             h *= self.text_width / w;
             w = self.text_width;
         }
+        let w = w.clamp(1.0, self.text_width);
         let _ = write!(
             self.out,
-            "#box(image({}, width: {}, height: {}, fit: \"stretch\"",
+            "#block(above: 0.65em, below: 0.65em)[#image({}, width: {}, height: {}, fit: \"contain\"",
             lit(&img.path),
             pt(w),
-            pt(h)
+            pt(h.max(1.0))
         );
         if !alt.is_empty() {
             let _ = write!(self.out, ", alt: {}", lit(alt));
         }
-        self.out.push_str("));");
+        self.out.push_str("))]");
     }
 
     fn table(&mut self, t: &DocTable) {

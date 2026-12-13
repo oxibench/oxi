@@ -253,7 +253,11 @@ mod tests {
         });
         assert_eq!(
             format!("{report:?}"),
-            "error[E-PDF-ENCRYPTED]: the document is encrypted\n  hint: pass --password, or set OXI_PASSWORD"
+            format!(
+                "{}[E-PDF-ENCRYPTED]: the document is encrypted\n  {}: pass --password, or set OXI_PASSWORD",
+                paint("error", "31"),
+                paint("hint", "36"),
+            )
         );
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(2048), "2.0 KB");

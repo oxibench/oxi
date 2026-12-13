@@ -1,0 +1,510 @@
+/* ==========================================================================
+ * workbench.css · Oxibench design tokens + core components
+ * Brand system v1.0 · dark-first, crisp light mode
+ *
+ * How to use (Dioxus desktop + web):
+ *   - Ship this file as an asset and link it once at the app root.
+ *   - Themes: dark by default. Set data-theme="light" or "dark" on <html>
+ *     to force one; with no attribute, the OS preference decides.
+ *   - Every color is given twice: a hex fallback, then OKLCH inside
+ *     @supports. Values were computed from the OKLCH source, so they match.
+ *   - Fonts: Geist and Geist Mono (SIL OFL). Bundle the .woff2 files with the
+ *     desktop app so it never fetches anything at runtime (local-only promise).
+ *
+ * WCAG 2.2 contrast, measured on bg-canvas, bg-surface and bg-elevated:
+ *   dark  text-primary    15.03:1 worst case  AAA
+ *   dark  text-secondary   8.31:1 worst case  AAA
+ *   dark  text-tertiary    4.95:1 worst case  AA
+ *   dark  accent-text      7.45:1 worst case  AAA
+ *   dark  success          8.20:1 worst case  AAA
+ *   dark  warning          9.43:1 worst case  AAA
+ *   dark  danger           5.80:1 worst case  AA
+ *   dark  info             7.33:1 worst case  AAA
+ *   dark  on-accent/accent  6.78:1   border-control 3.32:1 (non-text, needs 3:1)
+ *   dark  format badges, label on its tint: 7.23:1 or better
+ *   light text-primary    16.57:1 worst case  AAA
+ *   light text-secondary   7.21:1 worst case  AAA
+ *   light text-tertiary    4.92:1 worst case  AA
+ *   light accent-text      5.32:1 worst case  AA
+ *   light success          4.85:1 worst case  AA
+ *   light warning          4.97:1 worst case  AA
+ *   light danger           4.97:1 worst case  AA
+ *   light info             5.11:1 worst case  AA
+ *   light on-accent/accent  4.53:1   border-control 3.14:1 (non-text, needs 3:1)
+ *   light format badges, label on its tint: 5.87:1 or better
+ *   text-tertiary is for metadata only (sizes, timestamps), never for body copy.
+ * ========================================================================== */
+
+/* ---------- 1. Theme-independent tokens ---------- */
+:root {
+  /* Type families */
+  --font-sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+
+  /* Type scale: size / line-height / tracking / weight
+     UI runs at 13px base (dense, desktop). Docs and marketing run at 16px. */
+  --text-display-size: 56px;  --text-display-lh: 60px;  --text-display-track: -0.035em; --text-display-weight: 600;
+  --text-h1-size: 36px;       --text-h1-lh: 40px;       --text-h1-track: -0.028em;      --text-h1-weight: 600;
+  --text-h2-size: 24px;       --text-h2-lh: 30px;       --text-h2-track: -0.02em;       --text-h2-weight: 600;
+  --text-h3-size: 17px;       --text-h3-lh: 24px;       --text-h3-track: -0.011em;      --text-h3-weight: 600;
+  --text-body-lg-size: 16px;  --text-body-lg-lh: 26px;  --text-body-lg-track: -0.006em;  /* docs, landing */
+  --text-body-size: 13px;     --text-body-lh: 20px;     --text-body-track: 0;           /* app UI default */
+  --text-label-size: 12px;    --text-label-lh: 16px;    --text-label-track: 0.005em;    --text-label-weight: 500;
+  --text-micro-size: 11px;    --text-micro-lh: 14px;    --text-micro-track: 0.02em;     --text-micro-weight: 600; /* badges only */
+  --text-mono-size: 12.5px;   --text-mono-lh: 20px;     --text-mono-track: 0;
+  --text-mono-lg-size: 14px;  --text-mono-lg-lh: 22px;
+  --weight-regular: 400; --weight-medium: 500; --weight-semibold: 600;
+  --numeric: "tnum" 1, "zero" 1;            /* tabular, slashed zero: sizes, DPI, page counts */
+
+  /* Spacing: 4px base, 8px rhythm */
+  --space-0: 0; --space-px: 1px; --space-0-5: 2px;
+  --space-1: 4px;  --space-1-5: 6px; --space-2: 8px;  --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --space-12: 48px; --space-16: 64px; --space-20: 80px; --space-24: 96px;
+
+  /* Radii: machined, never bubbly */
+  --radius-xs: 3px;    /* badges, kbd */
+  --radius-sm: 5px;    /* inputs, pills, segmented items */
+  --radius-md: 8px;    /* buttons, tiles, rows */
+  --radius-lg: 12px;   /* panels, drop zone, dialogs */
+  --radius-xl: 16px;   /* window, sheets */
+  --radius-pill: 999px;
+
+  /* Control heights */
+  --control-sm: 24px; --control-md: 32px; --control-lg: 40px;
+  --hit-min: 44px;     /* touch / PWA targets */
+
+  /* Borders + focus */
+  --border-width: 1px;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+
+  /* Motion: quick, damped, never bouncy */
+  --dur-instant: 80ms;   /* hover, press */
+  --dur-fast: 140ms;     /* toggles, pills, tooltips */
+  --dur-base: 200ms;     /* drawers, panels */
+  --dur-slow: 320ms;     /* page / sheet transitions */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-linear-progress: linear;
+
+  /* Layers */
+  --z-base: 0; --z-sticky: 10; --z-drawer: 20; --z-popover: 40; --z-modal: 60; --z-toast: 80;
+}
+
+/* ---------- 2. Dark theme (default) ---------- */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b0c0f;
+  --bg-surface: #131518;
+  --bg-elevated: #1c1e22;
+  --bg-sunken: #060608;
+  --border-subtle: #292b2f;
+  --border-strong: #404248;
+  --border-control: #656970;
+  --text-primary: #f2f3f5;
+  --text-secondary: #b4b7be;
+  --text-tertiary: #888c94;
+  --accent-primary: #f27842;
+  --accent-hover: #fc8e59;
+  --accent-text: #f99360;
+  --on-accent: #1d0d07;
+  --success: #63ca84;
+  --warning: #f1ba4b;
+  --danger: #f66d67;
+  --info: #6db3e4;
+  --accent-surface: rgb(242 120 66 / 0.14);
+  --accent-border: rgb(242 120 66 / 0.364);
+  --success-surface: rgb(99 202 132 / 0.14);
+  --warning-surface: rgb(241 186 75 / 0.14);
+  --danger-surface: rgb(246 109 103 / 0.14);
+  --info-surface: rgb(109 179 228 / 0.14);
+  --fmt-pdf-fg: #f0a8a7; --fmt-pdf-bg: rgb(240 168 167 / 0.14);
+  --fmt-image-fg: #deaad8; --fmt-image-bg: rgb(222 170 216 / 0.14);
+  --fmt-docs-fg: #8fc4f1; --fmt-docs-bg: rgb(143 196 241 / 0.14);
+  --fmt-slides-fg: #e6b285; --fmt-slides-bg: rgb(230 178 133 / 0.14);
+  --fmt-sheets-fg: #96cea1; --fmt-sheets-bg: rgb(150 206 161 / 0.14);
+  --fmt-archive-fg: #cfbe7e; --fmt-archive-bg: rgb(207 190 126 / 0.14);
+  --fmt-security-fg: #77cfcf; --fmt-security-bg: rgb(119 207 207 / 0.14);
+  --fmt-media-fg: #bcb5f1; --fmt-media-bg: rgb(188 181 241 / 0.14);
+  --focus-ring: var(--accent-primary);
+  --selection: rgb(242 120 66 / 0.28);
+  /* Elevation in dark mode = lighter surface + a top hairline highlight */
+  --highlight-top: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.40);
+  --shadow-2: 0 4px 12px rgb(0 0 0 / 0.40), 0 1px 2px rgb(0 0 0 / 0.30);
+  --shadow-3: 0 16px 40px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.35);
+  --scrim: rgb(5 6 8 / 0.64);
+}
+@supports (color: oklch(0 0 0)) {
+  :root, [data-theme="dark"] {
+    --bg-canvas: oklch(0.155 0.006 265);
+    --bg-surface: oklch(0.195 0.007 265);
+    --bg-elevated: oklch(0.235 0.008 265);
+    --bg-sunken: oklch(0.125 0.005 265);
+    --border-subtle: oklch(0.290 0.008 265);
+    --border-strong: oklch(0.380 0.010 265);
+    --border-control: oklch(0.520 0.012 265);
+    --text-primary: oklch(0.965 0.003 265);
+    --text-secondary: oklch(0.780 0.010 265);
+    --text-tertiary: oklch(0.640 0.012 265);
+    --accent-primary: oklch(0.705 0.165 43);
+    --accent-hover: oklch(0.755 0.150 45);
+    --accent-text: oklch(0.760 0.140 46);
+    --on-accent: oklch(0.180 0.030 40);
+    --success: oklch(0.760 0.140 152);
+    --warning: oklch(0.820 0.140 82);
+    --danger: oklch(0.700 0.170 25);
+    --info: oklch(0.740 0.100 240);
+    --accent-surface: oklch(0.705 0.165 43 / 0.14);
+    --accent-border: oklch(0.705 0.165 43 / 0.364);
+    --success-surface: oklch(0.760 0.140 152 / 0.14);
+    --warning-surface: oklch(0.820 0.140 82 / 0.14);
+    --danger-surface: oklch(0.700 0.170 25 / 0.14);
+    --info-surface: oklch(0.740 0.100 240 / 0.14);
+    --fmt-pdf-fg: oklch(0.800 0.085 20); --fmt-pdf-bg: oklch(0.800 0.085 20 / 0.14);
+    --fmt-image-fg: oklch(0.800 0.085 330); --fmt-image-bg: oklch(0.800 0.085 330 / 0.14);
+    --fmt-docs-fg: oklch(0.800 0.085 245); --fmt-docs-bg: oklch(0.800 0.085 245 / 0.14);
+    --fmt-slides-fg: oklch(0.800 0.085 62); --fmt-slides-bg: oklch(0.800 0.085 62 / 0.14);
+    --fmt-sheets-fg: oklch(0.800 0.085 150); --fmt-sheets-bg: oklch(0.800 0.085 150 / 0.14);
+    --fmt-archive-fg: oklch(0.800 0.085 95); --fmt-archive-bg: oklch(0.800 0.085 95 / 0.14);
+    --fmt-security-fg: oklch(0.800 0.085 195); --fmt-security-bg: oklch(0.800 0.085 195 / 0.14);
+    --fmt-media-fg: oklch(0.800 0.085 290); --fmt-media-bg: oklch(0.800 0.085 290 / 0.14);
+  }
+}
+
+/* ---------- 3. Light theme ---------- */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f6f7f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-sunken: #eff0f2;
+  --border-subtle: #e1e3e6;
+  --border-strong: #c8cace;
+  --border-control: #898c92;
+  --text-primary: #16181c;
+  --text-secondary: #4f5359;
+  --text-tertiary: #686c73;
+  --accent-primary: #cd4c0c;
+  --accent-hover: #b63e03;
+  --accent-text: #b63e03;
+  --on-accent: #ffffff;
+  --success: #137d41;
+  --warning: #985e07;
+  --danger: #c92f33;
+  --info: #1f6cb0;
+  --accent-surface: rgb(205 76 12 / 0.1);
+  --accent-border: rgb(205 76 12 / 0.26);
+  --success-surface: rgb(19 125 65 / 0.1);
+  --warning-surface: rgb(152 94 7 / 0.1);
+  --danger-surface: rgb(201 47 51 / 0.1);
+  --info-surface: rgb(31 108 176 / 0.1);
+  --fmt-pdf-fg: #8b3b3e; --fmt-pdf-bg: rgb(139 59 62 / 0.1);
+  --fmt-image-fg: #793f75; --fmt-image-bg: rgb(121 63 117 / 0.1);
+  --fmt-docs-fg: #0d5c91; --fmt-docs-bg: rgb(13 92 145 / 0.1);
+  --fmt-slides-fg: #814800; --fmt-slides-bg: rgb(129 72 0 / 0.1);
+  --fmt-sheets-fg: #1d6835; --fmt-sheets-bg: rgb(29 104 53 / 0.1);
+  --fmt-archive-fg: #695700; --fmt-archive-bg: rgb(105 87 0 / 0.1);
+  --fmt-security-fg: #006566; --fmt-security-bg: rgb(0 101 102 / 0.1);
+  --fmt-media-fg: #584b90; --fmt-media-bg: rgb(88 75 144 / 0.1);
+  --focus-ring: var(--accent-primary);
+  --selection: rgb(205 76 12 / 0.18);
+  --highlight-top: inset 0 1px 0 rgb(255 255 255 / 0.8);
+  --shadow-1: 0 1px 2px rgb(22 24 28 / 0.06), 0 0 0 1px rgb(22 24 28 / 0.04);
+  --shadow-2: 0 4px 12px rgb(22 24 28 / 0.08), 0 1px 2px rgb(22 24 28 / 0.06);
+  --shadow-3: 0 20px 48px rgb(22 24 28 / 0.14), 0 2px 6px rgb(22 24 28 / 0.08);
+  --scrim: rgb(22 24 28 / 0.32);
+}
+@supports (color: oklch(0 0 0)) {
+  [data-theme="light"] {
+    --bg-canvas: oklch(0.975 0.002 265);
+    --bg-surface: oklch(1.000 0 0);
+    --bg-elevated: oklch(1.000 0 0);
+    --bg-sunken: oklch(0.955 0.003 265);
+    --border-subtle: oklch(0.915 0.004 265);
+    --border-strong: oklch(0.840 0.006 265);
+    --border-control: oklch(0.640 0.010 265);
+    --text-primary: oklch(0.210 0.008 265);
+    --text-secondary: oklch(0.440 0.012 265);
+    --text-tertiary: oklch(0.530 0.012 265);
+    --accent-primary: oklch(0.585 0.175 41);
+    --accent-hover: oklch(0.530 0.165 40);
+    --accent-text: oklch(0.530 0.165 40);
+    --on-accent: oklch(1.000 0 0);
+    --success: oklch(0.520 0.130 152);
+    --warning: oklch(0.535 0.115 68);
+    --danger: oklch(0.550 0.190 25);
+    --info: oklch(0.520 0.130 250);
+    --accent-surface: oklch(0.585 0.175 41 / 0.1);
+    --accent-border: oklch(0.585 0.175 41 / 0.26);
+    --success-surface: oklch(0.520 0.130 152 / 0.1);
+    --warning-surface: oklch(0.535 0.115 68 / 0.1);
+    --danger-surface: oklch(0.550 0.190 25 / 0.1);
+    --info-surface: oklch(0.520 0.130 250 / 0.1);
+    --fmt-pdf-fg: oklch(0.460 0.110 20); --fmt-pdf-bg: oklch(0.460 0.110 20 / 0.1);
+    --fmt-image-fg: oklch(0.460 0.110 330); --fmt-image-bg: oklch(0.460 0.110 330 / 0.1);
+    --fmt-docs-fg: oklch(0.460 0.110 245); --fmt-docs-bg: oklch(0.460 0.110 245 / 0.1);
+    --fmt-slides-fg: oklch(0.460 0.106 62); --fmt-slides-bg: oklch(0.460 0.106 62 / 0.1);
+    --fmt-sheets-fg: oklch(0.460 0.110 150); --fmt-sheets-bg: oklch(0.460 0.110 150 / 0.1);
+    --fmt-archive-fg: oklch(0.460 0.095 95); --fmt-archive-bg: oklch(0.460 0.095 95 / 0.1);
+    --fmt-security-fg: oklch(0.460 0.079 195); --fmt-security-bg: oklch(0.460 0.079 195 / 0.1);
+    --fmt-media-fg: oklch(0.460 0.110 290); --fmt-media-bg: oklch(0.460 0.110 290 / 0.1);
+  }
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+  --bg-canvas: #f6f7f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-sunken: #eff0f2;
+  --border-subtle: #e1e3e6;
+  --border-strong: #c8cace;
+  --border-control: #898c92;
+  --text-primary: #16181c;
+  --text-secondary: #4f5359;
+  --text-tertiary: #686c73;
+  --accent-primary: #cd4c0c;
+  --accent-hover: #b63e03;
+  --accent-text: #b63e03;
+  --on-accent: #ffffff;
+  --success: #137d41;
+  --warning: #985e07;
+  --danger: #c92f33;
+  --info: #1f6cb0;
+  --accent-surface: rgb(205 76 12 / 0.1);
+  --accent-border: rgb(205 76 12 / 0.26);
+  --success-surface: rgb(19 125 65 / 0.1);
+  --warning-surface: rgb(152 94 7 / 0.1);
+  --danger-surface: rgb(201 47 51 / 0.1);
+  --info-surface: rgb(31 108 176 / 0.1);
+  --fmt-pdf-fg: #8b3b3e; --fmt-pdf-bg: rgb(139 59 62 / 0.1);
+  --fmt-image-fg: #793f75; --fmt-image-bg: rgb(121 63 117 / 0.1);
+  --fmt-docs-fg: #0d5c91; --fmt-docs-bg: rgb(13 92 145 / 0.1);
+  --fmt-slides-fg: #814800; --fmt-slides-bg: rgb(129 72 0 / 0.1);
+  --fmt-sheets-fg: #1d6835; --fmt-sheets-bg: rgb(29 104 53 / 0.1);
+  --fmt-archive-fg: #695700; --fmt-archive-bg: rgb(105 87 0 / 0.1);
+  --fmt-security-fg: #006566; --fmt-security-bg: rgb(0 101 102 / 0.1);
+  --fmt-media-fg: #584b90; --fmt-media-bg: rgb(88 75 144 / 0.1);
+    --selection: rgb(205 76 12 / 0.18);
+    --highlight-top: inset 0 1px 0 rgb(255 255 255 / 0.8);
+    --shadow-1: 0 1px 2px rgb(22 24 28 / 0.06), 0 0 0 1px rgb(22 24 28 / 0.04);
+    --shadow-2: 0 4px 12px rgb(22 24 28 / 0.08), 0 1px 2px rgb(22 24 28 / 0.06);
+    --shadow-3: 0 20px 48px rgb(22 24 28 / 0.14), 0 2px 6px rgb(22 24 28 / 0.08);
+    --scrim: rgb(22 24 28 / 0.32);
+  }
+  @supports (color: oklch(0 0 0)) {
+    :root:not([data-theme]) {
+    --bg-canvas: oklch(0.975 0.002 265);
+    --bg-surface: oklch(1.000 0 0);
+    --bg-elevated: oklch(1.000 0 0);
+    --bg-sunken: oklch(0.955 0.003 265);
+    --border-subtle: oklch(0.915 0.004 265);
+    --border-strong: oklch(0.840 0.006 265);
+    --border-control: oklch(0.640 0.010 265);
+    --text-primary: oklch(0.210 0.008 265);
+    --text-secondary: oklch(0.440 0.012 265);
+    --text-tertiary: oklch(0.530 0.012 265);
+    --accent-primary: oklch(0.585 0.175 41);
+    --accent-hover: oklch(0.530 0.165 40);
+    --accent-text: oklch(0.530 0.165 40);
+    --on-accent: oklch(1.000 0 0);
+    --success: oklch(0.520 0.130 152);
+    --warning: oklch(0.535 0.115 68);
+    --danger: oklch(0.550 0.190 25);
+    --info: oklch(0.520 0.130 250);
+    --accent-surface: oklch(0.585 0.175 41 / 0.1);
+    --accent-border: oklch(0.585 0.175 41 / 0.26);
+    --success-surface: oklch(0.520 0.130 152 / 0.1);
+    --warning-surface: oklch(0.535 0.115 68 / 0.1);
+    --danger-surface: oklch(0.550 0.190 25 / 0.1);
+    --info-surface: oklch(0.520 0.130 250 / 0.1);
+    --fmt-pdf-fg: oklch(0.460 0.110 20); --fmt-pdf-bg: oklch(0.460 0.110 20 / 0.1);
+    --fmt-image-fg: oklch(0.460 0.110 330); --fmt-image-bg: oklch(0.460 0.110 330 / 0.1);
+    --fmt-docs-fg: oklch(0.460 0.110 245); --fmt-docs-bg: oklch(0.460 0.110 245 / 0.1);
+    --fmt-slides-fg: oklch(0.460 0.106 62); --fmt-slides-bg: oklch(0.460 0.106 62 / 0.1);
+    --fmt-sheets-fg: oklch(0.460 0.110 150); --fmt-sheets-bg: oklch(0.460 0.110 150 / 0.1);
+    --fmt-archive-fg: oklch(0.460 0.095 95); --fmt-archive-bg: oklch(0.460 0.095 95 / 0.1);
+    --fmt-security-fg: oklch(0.460 0.079 195); --fmt-security-bg: oklch(0.460 0.079 195 / 0.1);
+    --fmt-media-fg: oklch(0.460 0.110 290); --fmt-media-bg: oklch(0.460 0.110 290 / 0.1);
+    }
+  }
+}
+
+/* ---------- 4. Terminal theme (oxi CLI, ANSI 16) ----------
+   Used by the CLI drawer and the docs. Mirrors oxi's --color output. */
+:root {
+  --term-bg: #0b0c0f;  --term-fg: #e4e5e8;  --term-cursor: #f27842; --term-selection: #2b2e34;
+  --term-black: #1c1e22;   --term-bright-black: #888c94;
+  --term-red: #f66d67;     --term-bright-red: #ff9590;
+  --term-green: #63ca84;   --term-bright-green: #8fe0a8;
+  --term-yellow: #f1ba4b;  --term-bright-yellow: #ffd37f;
+  --term-blue: #6db3e4;    --term-bright-blue: #9ccdf2;
+  --term-magenta: #c9a5e6; --term-bright-magenta: #dcc2f2;
+  --term-cyan: #5cc6c6;    --term-bright-cyan: #8fdcdc;
+  --term-white: #b4b7be;   --term-bright-white: #f2f3f5;
+  --term-oxide: #f27842;   /* 256-color 209 fallback: brand accent for prompts and progress */
+}
+
+/* ---------- 5. Base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: var(--selection); }
+:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+code, kbd, pre, .ob-mono { font-family: var(--font-mono); font-size: var(--text-mono-size); line-height: var(--text-mono-lh); }
+.ob-num { font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: var(--numeric); }
+.ob-display { font-size: var(--text-display-size); line-height: var(--text-display-lh); letter-spacing: var(--text-display-track); font-weight: var(--text-display-weight); }
+.ob-h1 { font-size: var(--text-h1-size); line-height: var(--text-h1-lh); letter-spacing: var(--text-h1-track); font-weight: var(--text-h1-weight); }
+.ob-h2 { font-size: var(--text-h2-size); line-height: var(--text-h2-lh); letter-spacing: var(--text-h2-track); font-weight: var(--text-h2-weight); }
+.ob-h3 { font-size: var(--text-h3-size); line-height: var(--text-h3-lh); letter-spacing: var(--text-h3-track); font-weight: var(--text-h3-weight); }
+.ob-label { font-size: var(--text-label-size); line-height: var(--text-label-lh); letter-spacing: var(--text-label-track); font-weight: var(--text-label-weight); color: var(--text-secondary); }
+.ob-meta { font-size: var(--text-label-size); line-height: var(--text-label-lh); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---------- 6. Surfaces ---------- */
+.ob-surface  { background: var(--bg-surface);  border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-lg); }
+.ob-elevated { background: var(--bg-elevated); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-lg); box-shadow: var(--highlight-top), var(--shadow-2); }
+.ob-sunken   { background: var(--bg-sunken);   border-radius: var(--radius-md); }
+.ob-divider  { height: 1px; background: var(--border-subtle); border: 0; margin: 0; }
+
+/* ---------- 7. Buttons ---------- */
+.ob-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: var(--control-md); padding: 0 var(--space-3);
+  border-radius: var(--radius-md); border: var(--border-width) solid var(--border-strong);
+  background: var(--bg-elevated); color: var(--text-primary);
+  font: var(--weight-medium) var(--text-body-size)/1 var(--font-sans);
+  cursor: pointer; user-select: none; white-space: nowrap;
+  transition: background var(--dur-instant) var(--ease-standard), border-color var(--dur-instant) var(--ease-standard), transform var(--dur-instant) var(--ease-standard);
+}
+.ob-btn:hover  { border-color: var(--border-control); }
+.ob-btn:active { transform: translateY(0.5px); }
+.ob-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.ob-btn--primary { background: var(--accent-primary); border-color: transparent; color: var(--on-accent); box-shadow: var(--highlight-top); }
+.ob-btn--primary:hover { background: var(--accent-hover); }
+.ob-btn--ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
+.ob-btn--ghost:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.ob-btn--lg { height: var(--control-lg); padding: 0 var(--space-5); font-size: 14px; }
+.ob-btn--danger { color: var(--danger); }
+.ob-kbd { font: var(--weight-medium) var(--text-micro-size)/1 var(--font-mono); padding: 3px 5px; border-radius: var(--radius-xs); border: 1px solid var(--border-strong); color: var(--text-secondary); background: var(--bg-sunken); }
+
+/* ---------- 8. Format pills ("Convert to" grid) ---------- */
+.ob-pillgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: var(--space-1-5); }
+.ob-pill {
+  height: var(--control-md); border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary);
+  font: var(--weight-medium) var(--text-label-size)/1 var(--font-mono); letter-spacing: 0.02em;
+  cursor: pointer; transition: all var(--dur-fast) var(--ease-standard);
+}
+.ob-pill:hover { color: var(--text-primary); border-color: var(--border-control); }
+.ob-pill[aria-pressed="true"] { background: var(--accent-surface); border-color: var(--accent-border); color: var(--accent-text); }
+
+/* ---------- 9. Segmented control ---------- */
+.ob-seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--bg-sunken); border: 1px solid var(--border-subtle); border-radius: calc(var(--radius-sm) + 3px); }
+.ob-seg button {
+  height: 26px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-secondary); font: var(--weight-medium) var(--text-label-size)/1 var(--font-sans); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.ob-seg button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--highlight-top), var(--shadow-1); }
+
+/* ---------- 10. Toggle ---------- */
+.ob-toggle { appearance: none; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--border-strong); position: relative; cursor: pointer; margin: 0; transition: background var(--dur-fast) var(--ease-standard); }
+.ob-toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-primary); transition: transform var(--dur-fast) var(--ease-emphasized); }
+.ob-toggle:checked { background: var(--accent-primary); }
+.ob-toggle:checked::after { transform: translateX(12px); background: var(--on-accent); }
+
+/* ---------- 11. Slider ---------- */
+.ob-slider { appearance: none; width: 100%; height: 18px; background: transparent; margin: 0; --fill: 50%; }
+.ob-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent-primary) var(--fill), var(--border-strong) var(--fill)); }
+.ob-slider::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border-strong); }
+.ob-slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent-primary); }
+.ob-slider::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--text-primary); border: 0; box-shadow: 0 0 0 3px var(--bg-canvas); }
+.ob-slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--text-primary); border: 0; box-shadow: 0 0 0 3px var(--bg-canvas); }
+
+/* ---------- 12. Format-family badges ----------
+   Always pair the tint with the 2-3 letter code: color is never the only cue. */
+.ob-badge {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--radius-xs);
+  font: var(--text-micro-weight) var(--text-micro-size)/1 var(--font-mono); letter-spacing: var(--text-micro-track);
+}
+.fmt-pdf      { color: var(--fmt-pdf-fg);      background: var(--fmt-pdf-bg); }
+.fmt-image    { color: var(--fmt-image-fg);    background: var(--fmt-image-bg); }
+.fmt-docs     { color: var(--fmt-docs-fg);     background: var(--fmt-docs-bg); }
+.fmt-slides   { color: var(--fmt-slides-fg);   background: var(--fmt-slides-bg); }
+.fmt-sheets   { color: var(--fmt-sheets-fg);   background: var(--fmt-sheets-bg); }
+.fmt-archive  { color: var(--fmt-archive-fg);  background: var(--fmt-archive-bg); }
+.fmt-security { color: var(--fmt-security-fg); background: var(--fmt-security-bg); }
+.fmt-media    { color: var(--fmt-media-fg);    background: var(--fmt-media-bg); }
+
+/* ---------- 13. Security status ---------- */
+.ob-status { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: var(--radius-xs); font: var(--weight-medium) var(--text-label-size)/1 var(--font-sans); }
+.ob-status--clean  { color: var(--success); background: var(--success-surface); }
+.ob-status--warn   { color: var(--warning); background: var(--warning-surface); }
+.ob-status--danger { color: var(--danger);  background: var(--danger-surface); }
+
+/* ---------- 14. Progress ---------- */
+.ob-progress { height: 4px; border-radius: 2px; background: var(--border-subtle); overflow: hidden; }
+.ob-progress > span { display: block; height: 100%; width: var(--value, 0%); background: var(--accent-primary); transition: width var(--dur-base) var(--ease-linear-progress); }
+.ob-progress--done > span { background: var(--success); }
+.ob-progress--failed > span { background: var(--danger); }
+
+/* ---------- 15. Drop zone + quick-action tiles ---------- */
+.ob-dropzone {
+  display: grid; place-items: center; gap: var(--space-4); padding: var(--space-12) var(--space-6);
+  border: 1.5px dashed var(--border-control); border-radius: var(--radius-lg); background: var(--bg-surface);
+  text-align: center; transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+}
+.ob-dropzone[data-over="true"] { border-color: var(--accent-primary); border-style: solid; background: var(--accent-surface); }
+.ob-tile {
+  display: grid; gap: var(--space-1); padding: var(--space-3); text-align: left;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-primary);
+  cursor: pointer; transition: border-color var(--dur-instant) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+.ob-tile:hover { border-color: var(--border-control); transform: translateY(-1px); }
+
+/* ---------- 16. File Studio layout ---------- */
+.ob-studio { display: grid; grid-template-columns: 112px minmax(0, 1fr) 288px; grid-template-rows: minmax(0, 1fr) auto; height: 100%; }
+.ob-thumbs { border-right: 1px solid var(--border-subtle); background: var(--bg-surface); overflow: auto; padding: var(--space-3); display: grid; align-content: start; gap: var(--space-3); }
+.ob-thumb { border-radius: var(--radius-xs); outline: 1px solid var(--border-subtle); }
+.ob-thumb[aria-current="true"] { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.ob-canvas { background: var(--bg-sunken); display: grid; place-items: center; overflow: auto; }
+.ob-inspector { border-left: 1px solid var(--border-subtle); background: var(--bg-surface); padding: var(--space-4); display: grid; align-content: start; gap: var(--space-5); overflow: auto; }
+
+/* ---------- 17. Pipeline bar + CLI drawer ---------- */
+.ob-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.ob-step { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--radius-pill); border: 1px solid var(--border-strong); background: var(--bg-elevated); font: var(--weight-medium) var(--text-label-size)/1 var(--font-sans); }
+.ob-step + .ob-step::before { content: ""; }
+.ob-step-sep { width: 12px; height: 1px; background: var(--border-control); }
+.ob-cli { grid-column: 1 / -1; border-top: 1px solid var(--border-subtle); background: var(--term-bg); color: var(--term-fg); font-family: var(--font-mono); }
+.ob-cli summary { list-style: none; display: flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-4); cursor: pointer; color: var(--term-white); font-size: var(--text-label-size); }
+.ob-cli[open] summary { color: var(--term-fg); }
+.ob-cli pre { margin: 0; padding: 0 var(--space-4) var(--space-4); overflow-x: auto; }
+.ob-cli .p { color: var(--term-oxide); } .ob-cli .f { color: var(--term-cyan); } .ob-cli .s { color: var(--term-green); } .ob-cli .c { color: var(--term-bright-black); }
+
+/* ---------- 18. Batch queue ---------- */
+.ob-queue { display: grid; }
+.ob-row {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) 72px 140px 132px; align-items: center; gap: var(--space-3);
+  min-height: 44px; padding: 0 var(--space-3); border-bottom: 1px solid var(--border-subtle);
+}
+.ob-row:hover { background: var(--bg-elevated); }
+.ob-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -27,7 +27,8 @@
 //! `name` is a full tool id (`pdf.compress`) or just the verb (`compress`),
 //! resolved against the kind of the data at that point. `key` is an option
 //! name, flag or alias. A bare `value` fills the tool's positional option.
-//! Quote values that contain `|`, `,`, `=`, `:` or spaces.
+//! Quote values that contain `|`, `,`, `=`, `:` or spaces. A backslash escapes
+//! the next character, so `\,` and `\|` are a comma and a pipe inside a value.
 
 use crate::ctx::Ctx;
 use crate::error::{OxiError, Result};
@@ -252,12 +253,35 @@ fn unquote(s: &str) -> String {
     }
 }
 
-/// Split on `sep` outside quotes.
+/// Split on `sep` outside quotes. A backslash escapes the next character,
+/// including the separator and quote marks, and is not kept.
 fn split_quoted(s: &str, sep: char) -> Result<Vec<String>> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    for c in s.chars() {
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                // Only the separator (and quotes) is consumed here. Other
+                // escapes stay so a later split, such as `,` after `|`,
+                // still sees them.
+                Some(escaped) if escaped == sep || escaped == '\'' || escaped == '"' => {
+                    current.push(escaped);
+                }
+                Some(escaped) => {
+                    current.push('\\');
+                    current.push(escaped);
+                }
+                None => {
+                    return Err(OxiError::usage(
+                        "E-FILTER-PARSE",
+                        "trailing escape in filter string",
+                    ));
+                }
+            }
+            continue;
+        }
         match quote {
             Some(q) if c == q => {
                 quote = None;
@@ -284,7 +308,16 @@ fn split_quoted(s: &str, sep: char) -> Result<Vec<String>> {
 
 fn split_once_quoted(s: &str, sep: char) -> Result<Option<(String, String)>> {
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+            continue;
+        }
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => {}
@@ -297,6 +330,12 @@ fn split_once_quoted(s: &str, sep: char) -> Result<Option<(String, String)>> {
             }
             None => {}
         }
+    }
+    if escaped {
+        return Err(OxiError::usage(
+            "E-FILTER-PARSE",
+            "trailing escape in filter string",
+        ));
     }
     if quote.is_some() {
         return Err(OxiError::usage(
@@ -452,10 +491,36 @@ pub fn execute(
             all
         };
         if ins.is_empty() {
-            return Err(OxiError::usage(
-                "E-PIPE-EMPTY",
-                format!("step `{}` has no input", step.tool),
-            ));
+            let tool = resolve_tool(&ctx.registry, &step.tool, None)?;
+            if !tool.allows_empty_input() {
+                return Err(OxiError::usage(
+                    "E-PIPE-EMPTY",
+                    format!("step `{}` has no input", step.tool),
+                ));
+            }
+            let opts = tool.options().resolve(&step.opts)?;
+            let produced = tool.run(ctx, Vec::new(), &opts)?;
+            let mut outs = Vec::with_capacity(produced.len());
+            for value in produced {
+                outs.push(Item {
+                    stem: stem_of(&value),
+                    value,
+                });
+            }
+            if outs.is_empty() && tool.signature().role != Role::Inspect {
+                return Err(OxiError::internal(format!(
+                    "tool `{}` produced no output",
+                    tool.id()
+                )));
+            }
+            ctx.limits.check_entries(outs.len() as u64)?;
+            if let Some(id) = &step.id
+                && referenced.contains(id.as_str())
+            {
+                named.insert(id.clone(), outs.clone());
+            }
+            current = outs;
+            continue;
         }
         ctx.limits.check_entries(ins.len() as u64)?;
         let first_kind = ctx.kind_of(&ins[0].value)?;
@@ -775,6 +840,14 @@ mod tests {
             Pipeline::from_filter("a:x='oops").unwrap_err().code,
             "E-FILTER-PARSE"
         );
+        let quoted = Pipeline::from_filter(r#"watermark:text="A,B""#).unwrap();
+        assert_eq!(quoted.steps[0].opts["text"], "A,B");
+        let escaped = Pipeline::from_filter(r"watermark:text=A\,B").unwrap();
+        assert_eq!(escaped.steps[0].opts["text"], "A,B");
+        let pipes = Pipeline::from_filter(r"a:x=1\|2 | b:y=2").unwrap();
+        assert_eq!(pipes.steps.len(), 2);
+        assert_eq!(pipes.steps[0].opts["x"], "1|2");
+        assert_eq!(pipes.steps[1].opts["y"], "2");
     }
 
     #[test]

@@ -146,7 +146,9 @@ pub fn tool_command(tool: &dyn Tool) -> Command {
         .value_name("INPUTS")
         .num_args(0..)
         .value_hint(ValueHint::FilePath)
-        .help(if sig.input_arity == oxi::Arity::Many {
+        .help(if tool.allows_empty_input() {
+            "Optional. This tool runs with no input file (globs, `-`, @list.txt)"
+        } else if sig.input_arity == oxi::Arity::Many {
             "Input files, all processed together (globs, `-`, @list.txt)"
         } else {
             "Input files, each processed on its own (globs, `-`, @list.txt)"

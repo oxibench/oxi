@@ -21,6 +21,16 @@ use std::path::PathBuf;
 /// How large one JSON-RPC line may be. Tool arguments are paths and options, not file bytes.
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 
+/// How many tools `tools/list` returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpMode {
+    /// Five tools: probe, convert, search, run and explain.
+    #[default]
+    Compact,
+    /// Every user-facing tool, optionally limited to [`McpConfig::families`].
+    Full,
+}
+
 /// Limits and directories for one MCP server process.
 #[derive(Debug, Clone)]
 pub struct McpConfig {
@@ -30,6 +40,10 @@ pub struct McpConfig {
     pub engine_config: oxi::Config,
     /// When false, experimental tools fail with `E-TOOL-EXPERIMENTAL`.
     pub allow_experimental: bool,
+    /// `tools/list` shape. Compact is the default.
+    pub mode: McpMode,
+    /// In [`McpMode::Full`], only tools from these families. Empty means all.
+    pub families: Vec<String>,
 }
 
 /// Read newline-delimited JSON-RPC from `reader` and write responses to `writer`.

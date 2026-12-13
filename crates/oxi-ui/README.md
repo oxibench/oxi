@@ -23,7 +23,7 @@ cargo run -p oxi-ui --features desktop
 
 `desktop/Info.plist`, `desktop/oxibench.desktop` and `desktop/oxibench-context.reg` are packaging templates (macOS document types, a Linux `.desktop` file, a Windows "Convert to PDF" context-menu fragment). They are not installed into the OS.
 
-Watch folders live in `src/watch.rs`. `prime` records files already in the directory. `poll` runs the saved pipeline on files added since then, one directory level, skipping symlinks and the output directory. The window has buttons for those two steps. There is no FSEvents or inotify daemon.
+Watch folders live in `src/watch.rs`. `prime` records files already in the directory. `poll` runs the saved pipeline on files added since then, one directory level, skipping symlinks and the output directory. While Start watching is on, the desktop window polls every 2 seconds on a background thread. There is no FSEvents or inotify daemon. The watch tab is omitted on `wasm32`.
 
 ## Web and the PWA
 

@@ -1,6 +1,13 @@
 /* Oxibench service worker: cache the shell, scripts and wasm. Never cache other origins. */
-const CACHE = "oxibench-static-v1";
-const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg", "/register-sw.js"];
+const CACHE = "oxibench-static-v2";
+const PRECACHE = [
+  "/",
+  "/manifest.webmanifest",
+  "/favicon.svg",
+  "/icon-pwa-512.svg",
+  "/icon-pwa-maskable-512.svg",
+  "/register-sw.js"
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -39,7 +46,7 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => caches.match("/index.html"));
+        .catch(() => caches.match("/"));
     })
   );
 });

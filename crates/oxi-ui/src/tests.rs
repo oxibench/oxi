@@ -538,10 +538,16 @@ fn preview_csv_table() {
     let csv = b"name,score\nada,10\ngrace,9\n";
     let preview = preview::preview(engine(), csv, Some("scores.csv")).unwrap();
     match preview {
-        Preview::Table { columns, rows } => {
+        Preview::Table {
+            columns,
+            rows,
+            row_count,
+            ..
+        } => {
             assert_eq!(columns, ["name", "score"]);
             assert_eq!(rows[0], ["ada", "10"]);
             assert_eq!(rows[1][0], "grace");
+            assert_eq!(row_count, 2);
         }
         other => panic!("{other:?}"),
     }
@@ -558,7 +564,7 @@ fn preview_xlsx_round_trip_through_the_engine() {
     let bytes = made.bytes.first().unwrap();
     let preview = preview::preview(engine(), bytes, Some("scores.xlsx")).unwrap();
     match preview {
-        Preview::Table { columns, rows } => {
+        Preview::Table { columns, rows, .. } => {
             assert!(columns.iter().any(|column| column == "name"), "{columns:?}");
             assert!(
                 rows.iter().any(|row| row.iter().any(|cell| cell == "ada")),
@@ -573,10 +579,20 @@ fn preview_xlsx_round_trip_through_the_engine() {
 fn preview_pdf_page_is_png() {
     let preview = preview::preview(engine(), PAGE_PDF, Some("page.pdf")).unwrap();
     match preview {
-        Preview::Page { data_uri } => {
+        Preview::Pages { pages, index } => {
+            assert_eq!(index, 0);
+            assert!(!pages.is_empty());
             assert!(
-                data_uri.starts_with("data:image/png;base64,"),
-                "{data_uri:.40}"
+                pages[0].data_uri.starts_with("data:image/png;base64,"),
+                "{:.40}",
+                pages[0].data_uri
+            );
+            assert_eq!(preview::PREVIEW_DPI, 144);
+            assert_eq!(
+                preview::preview_page_options(1)
+                    .get("dpi")
+                    .and_then(serde_json::Value::as_u64),
+                Some(144)
             );
         }
         other => panic!("{other:?}"),
@@ -697,4 +713,384 @@ fn watch_prime_skips_existing_files_and_missing_dirs_error() {
     let mut missing = missing;
     let err = missing.prime().unwrap_err();
     assert!(err.code.starts_with("E-IO"), "{}", err.code);
+}
+
+#[test]
+fn multi_file_open_reorders_and_removes() {
+    let mut session = Workbench::default();
+    session
+        .add_files(
+            engine(),
+            vec![
+                ("a.json".into(), br#"{"a":1}"#.to_vec(), None),
+                ("b.json".into(), br#"{"b":2}"#.to_vec(), None),
+            ],
+        )
+        .unwrap();
+    assert_eq!(session.files.len(), 2);
+    assert_eq!(session.active_index, 0);
+    assert_eq!(session.name, "a.json");
+    assert!(session.move_file(1, -1));
+    assert_eq!(session.files[0].name, "b.json");
+    assert_eq!(session.files[1].name, "a.json");
+    assert_eq!(session.active_index, 1);
+    assert!(session.remove_file(engine(), 1).unwrap());
+    assert_eq!(session.files.len(), 1);
+    assert_eq!(session.name, "b.json");
+    session
+        .add_files(
+            engine(),
+            vec![("c.json".into(), br#"{"c":3}"#.to_vec(), None)],
+        )
+        .unwrap();
+    assert_eq!(session.files.len(), 2);
+    assert_eq!(session.active_index, 1);
+    assert_eq!(session.name, "c.json");
+    assert!(!session.move_file(0, -1));
+    assert!(!session.remove_file(engine(), 9).unwrap());
+}
+
+#[test]
+fn memory_run_keeps_named_artifacts_for_save() {
+    let pipeline = Pipeline {
+        output: Some("yaml".into()),
+        ..Pipeline::default()
+    };
+    let done = run_memory(
+        engine(),
+        br#"{"hello":"world"}"#,
+        "in.json",
+        &pipeline,
+        Some("yaml"),
+    )
+    .unwrap();
+    assert_eq!(done.artifacts.len(), 1);
+    assert_eq!(done.artifacts[0].bytes, done.bytes[0]);
+    assert_eq!(done.artifacts[0].size, done.artifacts[0].bytes.len() as u64);
+    assert!(
+        done.artifacts[0].format == "yaml" || done.artifacts[0].name.ends_with(".yaml"),
+        "{:?}",
+        done.artifacts[0].name
+    );
+    let before = br#"{"hello":"world"}"#.len() as u64;
+    let mut session = Workbench::default();
+    session.store_run(done, before);
+    assert_eq!(session.outputs.len(), 1);
+    assert_eq!(session.notice_level, NoticeLevel::Success);
+    assert_eq!(session.notice_level.class(), "ob-status ob-status--clean");
+    assert!(session.notice.as_deref().unwrap().contains("→"));
+    let tmp = Tmp::new("save");
+    let path = tmp.path().join(&session.outputs[0].name);
+    write_bytes_atomic(&path, &session.outputs[0].bytes).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), session.outputs[0].bytes);
+    let (cmd, args) = reveal_args(&path);
+    if cfg!(target_os = "macos") {
+        assert_eq!(cmd, "open");
+        assert_eq!(args.first().map(String::as_str), Some("-R"));
+    } else if cfg!(target_os = "windows") {
+        assert_eq!(cmd, "explorer");
+    } else {
+        assert_eq!(cmd, "xdg-open");
+    }
+}
+
+#[test]
+fn human_sizes_use_binary_units() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(1024), "1.0 KB");
+    assert_eq!(format_bytes(2_621_440), "2.5 MB");
+    assert_eq!(format_bytes(626_688), "612.0 KB");
+    let change = size_change(2_621_440, 626_688);
+    assert!(change.contains("2.5 MB"), "{change}");
+    assert!(change.contains("612.0 KB"), "{change}");
+    assert!(change.contains('→'), "{change}");
+    assert!(change.contains('%'), "{change}");
+    assert_eq!(
+        default_batch_dir(Path::new("/tmp/docs/a.pdf")),
+        PathBuf::from("/tmp/docs/oxibench-out")
+    );
+}
+
+#[test]
+fn convert_targets_are_only_planner_reachable() {
+    let registry = engine().registry();
+    let groups = actions_for(registry, "json").unwrap();
+    let from = oxi::Kind::Format(oxi::FormatId::from_id("json").unwrap());
+    let reachable: Vec<String> = oxi::planner::reachable(registry, from)
+        .into_iter()
+        .filter_map(|(kind, _)| match kind {
+            oxi::Kind::Format(id) => Some(id.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    let shown: Vec<String> = groups
+        .targets
+        .iter()
+        .map(|target| target.format.clone())
+        .collect();
+    assert_eq!(shown, reachable);
+    assert!(shown.iter().any(|format| format == "yaml"));
+}
+
+#[test]
+fn landing_route_auto_arms_one_tool() {
+    let mut session = Workbench::default();
+    session
+        .apply_route(engine().registry(), "/compress-pdf")
+        .unwrap();
+    assert!(session.armed);
+    session.form_values.insert("quality".into(), "70".into());
+    let pipeline = session.armed_pipeline(engine().registry()).unwrap();
+    assert_eq!(pipeline.steps.len(), 1);
+    assert_eq!(pipeline.steps[0].tool, "pdf.compress");
+    assert_eq!(
+        pipeline.steps[0]
+            .opts
+            .get("quality")
+            .and_then(serde_json::Value::as_u64),
+        Some(70)
+    );
+    session
+        .open_bytes(engine(), "page.pdf", PAGE_PDF.to_vec())
+        .unwrap();
+    let done = run_memory(
+        engine(),
+        &session.bytes,
+        &session.name,
+        &pipeline,
+        Some("pdf"),
+    )
+    .unwrap();
+    assert!(done.artifacts[0].bytes.starts_with(b"%PDF"));
+    assert_eq!(tool_label("pdf.compress"), "Compress PDF");
+    assert_eq!(option_label("quality"), "Quality");
+}
+
+#[test]
+fn merge_uses_every_open_file_in_order() {
+    let mut session = Workbench::default();
+    session
+        .add_files(
+            engine(),
+            vec![
+                ("a.pdf".into(), PAGE_PDF.to_vec(), None),
+                ("b.pdf".into(), PAGE_PDF.to_vec(), None),
+            ],
+        )
+        .unwrap();
+    session.arm_tool(engine().registry(), "pdf.merge").unwrap();
+    let pipeline = session.armed_pipeline(engine().registry()).unwrap();
+    assert!(pipeline_uses_every_file(engine().registry(), &pipeline));
+    let inputs = session.conversion_inputs(engine().registry(), &pipeline);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].1, "a.pdf");
+    assert_eq!(inputs[1].1, "b.pdf");
+    let done = run_memory_live(
+        engine(),
+        &inputs,
+        &pipeline,
+        Some("pdf"),
+        &oxi::CancelToken::new(),
+        progress_ignore(),
+    )
+    .unwrap();
+    assert!(done.artifacts[0].bytes.starts_with(b"%PDF"));
+}
+
+#[test]
+fn background_run_reports_progress_and_cancel_stops_it() {
+    let pipeline = Pipeline::single("data.minify", serde_json::Map::new());
+    let (cancel, rx) = spawn_memory_run(
+        engine(),
+        vec![(b"{\n  \"a\": 1\n}\n".to_vec(), "in.json".into())],
+        pipeline,
+        None,
+    );
+    assert!(!cancel.is_cancelled());
+    let mut saw_progress = false;
+    let mut finished = None;
+    while let Ok(update) = rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match update {
+            RunUpdate::Progress { .. } => saw_progress = true,
+            RunUpdate::Finished(result) => {
+                finished = Some(result);
+                break;
+            }
+        }
+    }
+    assert!(saw_progress);
+    let done = finished.expect("finished").expect("ok");
+    assert!(!done.artifacts.is_empty());
+
+    let token = oxi::CancelToken::new();
+    token.cancel();
+    let err = run_memory_live(
+        engine(),
+        &[(b"{}".to_vec(), "a.json".into())],
+        &Pipeline::default(),
+        Some("yaml"),
+        &token,
+        progress_ignore(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "E-CANCELLED");
+}
+
+#[test]
+fn office_and_large_image_previews_are_not_dumps() {
+    let md = b"# Hello\n\nA short note for the preview.\n";
+    let to_docx = Pipeline {
+        output: Some("docx".into()),
+        ..Pipeline::default()
+    };
+    let docx = run_memory(engine(), md, "note.md", &to_docx, Some("docx")).unwrap();
+    let docx_bytes = docx.bytes.first().unwrap();
+    assert!(
+        docx_bytes.starts_with(b"PK"),
+        "the fixture should be a real docx package"
+    );
+    let preview = preview::preview(engine(), docx_bytes, Some("note.docx")).unwrap();
+    assert_not_zip_dump(&preview);
+
+    let to_pptx = Pipeline {
+        output: Some("pptx".into()),
+        ..Pipeline::default()
+    };
+    if let Ok(pptx) = run_memory(engine(), md, "note.md", &to_pptx, Some("pptx"))
+        && let Some(bytes) = pptx.bytes.first()
+    {
+        let preview = preview::preview(engine(), bytes, Some("note.pptx")).unwrap();
+        assert_not_zip_dump(&preview);
+    }
+
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#f27842"/></svg>"##;
+    let preview = preview::preview(engine(), svg, Some("mark.svg")).unwrap();
+    match preview {
+        Preview::Image { mime, data_uri } => {
+            assert_eq!(mime, "image/png");
+            assert!(data_uri.starts_with("data:image/png;base64,"));
+        }
+        other => panic!("svg preview {other:?}"),
+    }
+
+    let bmp = solid_bmp(1200, 700);
+    assert!(bmp.len() > preview::MAX_INLINE);
+    let preview = preview::preview(engine(), &bmp, Some("wide.bmp")).unwrap();
+    match preview {
+        Preview::Image { data_uri, .. } => {
+            assert!(data_uri.starts_with("data:image/"));
+        }
+        other => panic!("large image preview {other:?}"),
+    }
+}
+
+fn assert_not_zip_dump(preview: &Preview) {
+    match preview {
+        Preview::Pages { pages, .. } => assert!(!pages.is_empty()),
+        Preview::Text { body, .. } => {
+            assert!(!body.starts_with("PK"), "raw zip dumped: {body:.20}");
+            assert!(body.to_ascii_lowercase().contains("hello") || !body.is_empty());
+        }
+        other => panic!("document preview {other:?}"),
+    }
+}
+
+fn solid_bmp(width: u32, height: u32) -> Vec<u8> {
+    let row = (width.saturating_mul(3)) as usize;
+    let pad = (4 - (row % 4)) % 4;
+    let stride = row + pad;
+    let pixels = stride.saturating_mul(height as usize);
+    let file_size = 54usize.saturating_add(pixels);
+    let mut out = Vec::with_capacity(file_size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(file_size as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(pixels as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    let blank = vec![0u8; stride];
+    for _ in 0..height {
+        out.extend_from_slice(&blank);
+    }
+    out
+}
+
+#[test]
+fn archive_preview_is_a_file_list() {
+    let pipeline = Pipeline::single("archive.create", serde_json::Map::new());
+    let made = run_memory(
+        engine(),
+        b"hello archive\n",
+        "note.txt",
+        &pipeline,
+        Some("zip"),
+    )
+    .unwrap();
+    let bytes = made.bytes.first().unwrap();
+    let preview = preview::preview(engine(), bytes, Some("notes.zip")).unwrap();
+    match preview {
+        Preview::Archive { entries } => {
+            assert!(
+                entries.iter().any(|entry| entry.path.contains("note")),
+                "{entries:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn batch_writes_stem_names_under_the_output_dir() {
+    let tmp = Tmp::new("batch-names");
+    let good = tmp.path().join("ok.json");
+    std::fs::write(&good, b"{\"a\": 1}\n").unwrap();
+    let minify = Pipeline::single("data.minify", serde_json::Map::new());
+    let dir = default_batch_dir(&good);
+    let rows = run_batch(engine(), &[good], &minify, &dir).unwrap();
+    assert_eq!(rows[0].status, model::BatchStatus::Ok);
+    let output = rows[0].outputs.first().unwrap();
+    assert!(output.ends_with("ok.json"), "{output}");
+    assert!(!output.contains("/000"), "{output}");
+    assert!(dir.ends_with("oxibench-out"));
+}
+
+#[test]
+fn watch_session_pauses_and_resumes() {
+    assert_eq!(POLL_EVERY, std::time::Duration::from_secs(2));
+    let tmp = Tmp::new("watch-session");
+    let incoming = tmp.path().join("in");
+    let outgoing = tmp.path().join("out");
+    std::fs::create_dir(&incoming).unwrap();
+    let pipeline = Pipeline::single("text.line-endings", serde_json::Map::new());
+    let mut session = WatchSession::default();
+    session.configure(incoming.to_string_lossy(), outgoing.to_string_lossy());
+    session.start(pipeline).unwrap();
+    assert!(session.is_active());
+    std::fs::write(incoming.join("a.txt"), b"hello\r\n").unwrap();
+    let rows = session.tick(engine()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!session.log.is_empty());
+    session.stop();
+    std::fs::write(incoming.join("b.txt"), b"next\r\n").unwrap();
+    assert!(session.tick(engine()).unwrap().is_empty());
+    session.resume().unwrap();
+    let rows = session.tick(engine()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "b.txt");
+}
+
+#[test]
+fn service_worker_does_not_precache_a_missing_index() {
+    let worker = include_str!("../public/sw.js");
+    assert!(!worker.contains("index.html"));
+    assert!(worker.contains("favicon.svg"));
+    let manifest = include_str!("../public/manifest.webmanifest");
+    assert!(manifest.contains("icon-pwa-512.svg"));
+    assert!(manifest.contains("icon-pwa-maskable-512.svg"));
 }

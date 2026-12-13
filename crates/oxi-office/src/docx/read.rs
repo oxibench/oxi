@@ -97,6 +97,9 @@ struct PProps {
     line: Option<(i64, bool)>,
     keep_next: Option<bool>,
     page_break_before: Option<bool>,
+    /// Paragraph background (`w:shd`). The IR has no paragraph fill, so this is
+    /// painted onto runs that have no highlight of their own.
+    shd: Option<Color>,
     num_id: Option<String>,
     ilvl: Option<u32>,
     outline: Option<u8>,
@@ -117,6 +120,7 @@ impl PProps {
             line,
             keep_next,
             page_break_before,
+            shd,
             num_id,
             ilvl,
             outline
@@ -205,6 +209,14 @@ fn parse_ppr(ppr: &Element) -> PProps {
             }
             "w:keepNext" => p.keep_next = Some(on_off(e)),
             "w:pageBreakBefore" => p.page_break_before = Some(on_off(e)),
+            "w:shd" => {
+                if e.attr("w:val") != Some("nil")
+                    && let Some(fill) = e.attr("w:fill").and_then(util::parse_hex_color)
+                    && fill != Color::WHITE
+                {
+                    p.shd = Some(fill);
+                }
+            }
             "w:outlineLvl" => {
                 p.outline = e.attr("w:val").and_then(|v| v.parse::<u8>().ok());
             }
@@ -1055,7 +1067,10 @@ impl Walker<'_> {
         let mut segments = std::mem::take(&mut pb.segments);
         segments.push(std::mem::take(&mut pb.cur));
         let count = segments.len();
-        for (i, inlines) in segments.into_iter().enumerate() {
+        for (i, mut inlines) in segments.into_iter().enumerate() {
+            if let Some(fill) = eff_p.shd {
+                util::paint_highlight(&mut inlines, fill);
+            }
             if i > 0 {
                 self.push_item(out, Item::Block(Block::PageBreak));
             }

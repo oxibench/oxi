@@ -44,6 +44,39 @@ pub(crate) fn unit_bbox(m: &Matrix) -> util::Rect {
     bbox_of(&pts)
 }
 
+fn clamp3(a: f32, b: f32, c: f32) -> [f32; 3] {
+    [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c.clamp(0.0, 1.0)]
+}
+
+fn cmyk_to_rgb(c: f32, m: f32, y: f32, k: f32) -> [f32; 3] {
+    let (c, m, y, k) = (
+        c.clamp(0.0, 1.0),
+        m.clamp(0.0, 1.0),
+        y.clamp(0.0, 1.0),
+        k.clamp(0.0, 1.0),
+    );
+    [
+        (1.0 - c) * (1.0 - k),
+        (1.0 - m) * (1.0 - k),
+        (1.0 - y) * (1.0 - k),
+    ]
+}
+
+/// Axis-aligned rectangle, including the closed 5-point form of `re`.
+fn axis_rect(pts: &[(f32, f32)]) -> Option<util::Rect> {
+    if !(4..=6).contains(&pts.len()) {
+        return None;
+    }
+    let b = bbox_of(pts);
+    let corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])];
+    let near = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 0.8 && (p.1 - q.1).abs() < 0.8;
+    if pts.iter().all(|p| corners.iter().any(|c| near(*p, *c))) {
+        Some(b)
+    } else {
+        None
+    }
+}
+
 fn bbox_of(pts: &[(f32, f32)]) -> util::Rect {
     let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for (x, y) in pts {
@@ -68,6 +101,12 @@ pub(crate) struct Glyph {
     /// Effective font size in user space.
     pub size: f32,
     pub bold: bool,
+    /// Italic or oblique, from the font name.
+    pub italic: bool,
+    /// Fill colour in device RGB, 0 to 1.
+    pub color: [f32; 3],
+    /// Font family. Empty when the page did not name one.
+    pub font: String,
     /// Index of the top-level operation that drew it.
     pub op: usize,
     /// Element index within a `TJ` array (0 for `Tj`).
@@ -116,6 +155,13 @@ pub(crate) struct Placed {
     pub pixels: (u32, u32),
 }
 
+/// A filled rectangle (a banner, highlight or cell background).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shade {
+    pub bbox: util::Rect,
+    pub color: [f32; 3],
+}
+
 /// A horizontal or vertical line segment (a table ruling).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Rule {
@@ -133,6 +179,9 @@ pub(crate) struct PageScan {
     pub images: Vec<Placed>,
     pub forms: Vec<Placed>,
     pub rules: Vec<Rule>,
+    pub shades: Vec<Shade>,
+    /// Shading, patterns or non-rectangular vector art the `Doc` IR cannot keep.
+    pub complex: bool,
 }
 
 #[derive(Clone)]
@@ -145,6 +194,8 @@ struct GState {
     rise: f32,
     font: Option<Vec<u8>>,
     font_size: f32,
+    /// Non-stroking colour, device RGB.
+    fill: [f32; 3],
 }
 
 impl Default for GState {
@@ -158,6 +209,7 @@ impl Default for GState {
             rise: 0.0,
             font: None,
             font_size: 0.0,
+            fill: [0.0, 0.0, 0.0],
         }
     }
 }
@@ -267,6 +319,41 @@ impl<'a> Scanner<'a, '_> {
                 "Tz" => gs.hscale = n(0) / 100.0,
                 "TL" => gs.leading = n(0),
                 "Ts" => gs.rise = n(0),
+                "rg" => gs.fill = clamp3(n(0), n(1), n(2)),
+                "g" => {
+                    let v = n(0).clamp(0.0, 1.0);
+                    gs.fill = [v, v, v];
+                }
+                "k" => gs.fill = cmyk_to_rgb(n(0), n(1), n(2), n(3)),
+                "sc" | "scn" | "SC" | "SCN" => {
+                    if op.operands.iter().any(|o| matches!(o, Object::Name(_))) {
+                        self.out.complex = true;
+                    } else {
+                        match op.operands.len() {
+                            1 => {
+                                let v = n(0).clamp(0.0, 1.0);
+                                gs.fill = [v, v, v];
+                            }
+                            3 => gs.fill = clamp3(n(0), n(1), n(2)),
+                            4 => gs.fill = cmyk_to_rgb(n(0), n(1), n(2), n(3)),
+                            _ => self.out.complex = true,
+                        }
+                    }
+                }
+                "cs" | "CS" => {
+                    let name = op
+                        .operands
+                        .first()
+                        .and_then(|o| o.as_name().ok())
+                        .unwrap_or(b"");
+                    if !matches!(
+                        name,
+                        b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK"
+                    ) {
+                        self.out.complex = true;
+                    }
+                }
+                "sh" => self.out.complex = true,
                 "Td" => {
                     tlm = mul(&[1.0, 0.0, 0.0, 1.0, n(0), n(1)], &tlm);
                     tm = tlm;
@@ -445,8 +532,23 @@ impl<'a> Scanner<'a, '_> {
                         subpaths.push(std::mem::take(&mut path));
                     }
                     let fill_only = matches!(op.operator.as_str(), "f" | "F" | "f*");
+                    let filled = matches!(
+                        op.operator.as_str(),
+                        "f" | "F" | "f*" | "B" | "B*" | "b" | "b*"
+                    );
                     if op.operator != "n" {
                         for sp in &subpaths {
+                            if let Some(b) = axis_rect(sp) {
+                                let (w, h) = (b[2] - b[0], b[3] - b[1]);
+                                if filled && w > 4.0 && h > 4.0 && self.out.shades.len() < 4096 {
+                                    self.out.shades.push(Shade {
+                                        bbox: b,
+                                        color: gs.fill,
+                                    });
+                                }
+                            } else if sp.len() > 2 {
+                                self.out.complex = true;
+                            }
                             self.rules_from(sp, fill_only);
                         }
                     }
@@ -544,6 +646,9 @@ impl<'a> Scanner<'a, '_> {
             Some(f) => f.codes(bytes),
             None => bytes.iter().map(|&b| (u32::from(b), vec![b])).collect(),
         };
+        let italic = font.is_some_and(|f| f.italic);
+        let family = font.map(|f| f.family.clone()).unwrap_or_default();
+        let color = gs.fill;
         for (code_index, (code, raw)) in codes.iter().enumerate() {
             let (w0, text, bold) = match font {
                 Some(f) => (f.width(*code), f.decode(raw), f.bold),
@@ -580,6 +685,9 @@ impl<'a> Scanner<'a, '_> {
                     w: w.abs(),
                     size,
                     bold,
+                    italic,
+                    color,
+                    font: family.clone(),
                     op,
                     elem,
                     code_index,

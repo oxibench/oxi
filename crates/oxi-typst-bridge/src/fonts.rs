@@ -1,5 +1,6 @@
-//! Fonts for layout: the bundled faces from `oxi-render`, faces found in
-//! `ctx.font_dirs`, and Typst's own embedded faces when nothing is bundled.
+//! Fonts for layout: the bundled faces from `oxi-render`, plus faces found in
+//! `ctx.font_dirs`. Typst's own font bundle is not linked; those files repeat
+//! the metric-compatible faces `oxi-render` already ships.
 //!
 //! Reading `ctx.font_dirs` is the one file-system access in this crate; the
 //! brief requires it. Only regular files with font extensions are read, the
@@ -25,18 +26,14 @@ const BODY: &[&str] = &["Carlito", "Liberation Sans", "Libertinus Serif"];
 /// Preferred monospace families, in order.
 const MONO: &[&str] = &["Liberation Mono", "DejaVu Sans Mono"];
 
-/// The bundled faces, parsed once.
+/// The bundled faces from `oxi-render`, parsed once.
 fn bundled_fonts() -> &'static [Font] {
     static FONTS: OnceLock<Vec<Font>> = OnceLock::new();
     FONTS.get_or_init(|| {
-        let mut fonts: Vec<Font> = oxi_render::fonts::bundled()
+        oxi_render::fonts::bundled()
             .iter()
             .flat_map(|f| Font::iter(Bytes::new(f.data)))
-            .collect();
-        if fonts.is_empty() {
-            fonts.extend(typst_assets::fonts().flat_map(|data| Font::iter(Bytes::new(data))));
-        }
-        fonts
+            .collect()
     })
 }
 

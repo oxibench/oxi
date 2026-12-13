@@ -41,6 +41,8 @@ fn session(allow: &[PathBuf], lines: &[String]) -> Vec<Json> {
             ..oxi::Config::default()
         },
         allow_experimental: false,
+        mode: crate::McpMode::Full,
+        families: Vec::new(),
     };
     let mut input = lines.join("\n");
     input.push('\n');
@@ -202,6 +204,8 @@ fn missing_allow_dir_fails_before_the_engine() {
             allow_dirs: vec![PathBuf::from("/no/such/oxi-mcp-allow")],
             engine_config: oxi::Config::default(),
             allow_experimental: false,
+            mode: crate::McpMode::Compact,
+            families: Vec::new(),
         },
         &b""[..],
         &mut Vec::new(),
@@ -561,4 +565,60 @@ fn empty_allow_dirs_refuse_every_path() {
     let body = body(response);
     let hint = body["error"]["hint"].as_str().unwrap();
     assert!(hint.contains("--allow-dir"), "{hint}");
+}
+
+#[test]
+fn compact_tools_list_is_five_tools_and_much_smaller_than_full() {
+    let dir = tmp("compact");
+    let allow = std::fs::canonicalize(&dir.0).unwrap();
+    let engine_config = oxi::Config {
+        jobs: 1,
+        ..oxi::Config::default()
+    };
+    let list = |mode: crate::McpMode| {
+        let config = McpConfig {
+            allow_dirs: vec![allow.clone()],
+            engine_config: engine_config.clone(),
+            allow_experimental: false,
+            mode,
+            families: Vec::new(),
+        };
+        let mut input = req(1, "tools/list", json!({}));
+        input.push('\n');
+        let mut output = Vec::new();
+        serve(config, input.as_bytes(), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let response: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        response["result"].clone()
+    };
+    let compact = list(crate::McpMode::Compact);
+    let names: Vec<&str> = compact["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "oxi_probe",
+            "oxi_convert",
+            "oxi_search_tools",
+            "oxi_run_tool",
+            "oxi_explain"
+        ]
+    );
+    let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+    let full_bytes = serde_json::to_vec(&list(crate::McpMode::Full))
+        .unwrap()
+        .len();
+    assert!(
+        compact_bytes < 8_000,
+        "compact tools/list is {compact_bytes} bytes"
+    );
+    assert!(
+        full_bytes > compact_bytes * 5,
+        "full {full_bytes} vs compact {compact_bytes}"
+    );
+    eprintln!("mcp tools/list compact={compact_bytes} bytes full={full_bytes} bytes");
 }

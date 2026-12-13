@@ -2,7 +2,7 @@
 
 use crate::raster::{RasterOptions, rasterize};
 use oxi_core::format::{PDF, SVG};
-use oxi_core::ir::{Pages, Vector};
+use oxi_core::ir::{Meta, Page, Pages, Vector};
 use oxi_core::{
     Blob, Cost, Ctx, IrKind, Kind, OptionSchema, Options, OxiError, ProbeReport, Result, Role,
     Signature, Tool, ToolOptions, Value,
@@ -232,5 +232,38 @@ impl Tool for PagesToVector {
             );
         }
         Ok(vec![first.content.into()])
+    }
+}
+
+/// `render.convert.vector-pages`
+pub struct VectorToPages;
+
+impl Tool for VectorToPages {
+    fn id(&self) -> &'static str {
+        "render.convert.vector-pages"
+    }
+    fn summary(&self) -> &'static str {
+        "Wrap a vector drawing as a one-page document"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(
+            Kind::Ir(IrKind::Vector),
+            Kind::Ir(IrKind::Pages),
+            Role::Convert,
+        )
+    }
+    fn run(&self, _ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+        let input = one(inputs)?;
+        let content = input.into_vector()?;
+        Ok(vec![
+            Pages {
+                pages: vec![Page {
+                    content,
+                    notes: None,
+                }],
+                meta: Meta::default(),
+            }
+            .into(),
+        ])
     }
 }

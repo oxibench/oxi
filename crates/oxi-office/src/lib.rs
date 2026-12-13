@@ -19,6 +19,7 @@ pub mod markdown;
 pub mod odt;
 pub mod probe;
 pub mod rtf;
+pub mod strip;
 pub mod tools;
 pub mod txt;
 pub mod util;
@@ -30,5 +31,6 @@ use oxi_core::Registry;
 pub fn register(reg: &mut Registry) {
     codecs::register(reg);
     tools::register(reg);
+    reg.add(strip::Strip);
     reg.add_prober(probe::OfficeProber);
 }

@@ -12,8 +12,10 @@
 pub mod cli_gen;
 pub mod forms;
 pub mod model;
+pub mod present;
 pub mod preview;
 pub mod routes;
+pub mod save;
 pub mod watch;
 
 #[cfg(any(feature = "desktop", feature = "web"))]
@@ -24,11 +26,20 @@ pub mod components;
 pub use cli_gen::{PipelineBuilder, cli_command, recipe_yaml};
 pub use forms::{Field, FieldKind, form_from_schema, validate_values};
 pub use model::{
-    Workbench, actions_for, inspect_bytes, inspect_path, run_batch, run_memory, view_of,
+    MemoryRun, OpenFile, OutputArtifact, RunUpdate, Workbench, actions_for, inspect_bytes,
+    inspect_path, pipeline_uses_every_file, progress_ignore, run_batch, run_batch_live, run_memory,
+    run_memory_live, spawn_memory_run, view_of,
+};
+pub use present::{
+    NoticeLevel, badge_class, badge_code, default_batch_dir, document_facts, format_bytes,
+    human_flag, option_label, progress_percent, security_pill, size_change, tool_label,
 };
 pub use preview::Preview;
 pub use routes::{Focus, Landing, apply_landing, parse_route};
-pub use watch::WatchFolder;
+pub use save::reveal_args;
+#[cfg(not(target_arch = "wasm32"))]
+pub use save::write_bytes_atomic;
+pub use watch::{POLL_EVERY, WatchFolder, WatchSession};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

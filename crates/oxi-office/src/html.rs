@@ -357,6 +357,10 @@ pub struct Converter<'a> {
     pub header: Vec<Block>,
     /// Footer blocks found (`footer.oxi-footer`).
     pub footer: Vec<Block>,
+    /// Rules from `<style>` blocks, in source order.
+    sheet: Vec<CssRule>,
+    /// Text style inherited from an ancestor (`li { color }`).
+    text_base: TextStyle,
     steps: u64,
 }
 
@@ -523,6 +527,11 @@ fn has_class(e: &Element, class: &str) -> bool {
         .is_some_and(|c| c.split_whitespace().any(|x| x == class))
 }
 
+fn has_class_ci(e: &Element, class: &str) -> bool {
+    e.attr("class")
+        .is_some_and(|c| c.split_whitespace().any(|x| x.eq_ignore_ascii_case(class)))
+}
+
 impl<'a> Converter<'a> {
     /// A converter using `resolve` for images.
     pub fn new(ctx: &'a Ctx, resolve: &'a mut ImageResolver<'a>) -> Self {
@@ -534,6 +543,8 @@ impl<'a> Converter<'a> {
             warned: BTreeSet::new(),
             header: Vec::new(),
             footer: Vec::new(),
+            sheet: Vec::new(),
+            text_base: TextStyle::default(),
             steps: 0,
         }
     }
@@ -546,6 +557,7 @@ impl<'a> Converter<'a> {
 
     /// Convert a whole parsed page: head metadata, body, footnotes, header and footer.
     pub fn document(&mut self, root: &Element) -> Result<Doc> {
+        self.sheet = load_sheet(root);
         let mut doc = Doc::default();
         read_head(root, &mut doc);
         self.collect_notes(root);
@@ -565,6 +577,7 @@ impl<'a> Converter<'a> {
 
     /// Convert the content of `body` (used for EPUB chapters).
     pub fn body_blocks(&mut self, root: &Element) -> Result<Vec<Block>> {
+        self.sheet = load_sheet(root);
         self.collect_notes(root);
         let body = root
             .descendants()
@@ -632,7 +645,8 @@ impl<'a> Converter<'a> {
             }
             match child {
                 Node::Text(t) => {
-                    push_text(&mut pending, t, &TextStyle::default(), false);
+                    let base = self.text_base.clone();
+                    push_text(&mut pending, t, &base, false);
                 }
                 Node::Elem(e) => {
                     if self.is_skipped(e) {
@@ -648,7 +662,8 @@ impl<'a> Converter<'a> {
                         flush_para(&mut pending, out, ParaStyle::default());
                         self.block(e, out)?;
                     } else {
-                        self.inline(e, &TextStyle::default(), &mut pending)?;
+                        let base = self.text_base.clone();
+                        self.inline(e, &base, &mut pending)?;
                     }
                 }
             }
@@ -660,20 +675,26 @@ impl<'a> Converter<'a> {
     fn block(&mut self, e: &Element, out: &mut Vec<Block>) -> Result<()> {
         match e.name.as_str() {
             "p" | "dt" | "dd" | "address" | "figcaption" | "summary" | "caption" => {
-                let style = para_style(e);
+                let decls = self.merged_decls(e);
+                let style = para_from(e, &decls);
+                let mut text = self.text_base.clone();
+                apply_css_decls(&mut text, &decls);
                 let mut inl = Vec::new();
                 for c in &e.children {
                     match c {
-                        Node::Text(t) => push_text(&mut inl, t, &TextStyle::default(), false),
+                        Node::Text(t) => push_text(&mut inl, t, &text, false),
                         Node::Elem(x) if self.is_skipped(x) => {}
                         Node::Elem(x) if is_block(&x.name) => {
                             flush_para(&mut inl, out, style.clone());
                             self.block(x, out)?;
                         }
-                        Node::Elem(x) => self.inline(x, &TextStyle::default(), &mut inl)?,
+                        Node::Elem(x) => self.inline(x, &text, &mut inl)?,
                     }
                 }
                 trim_inlines(&mut inl);
+                if let Some(bg) = background_from(&decls) {
+                    util::paint_highlight(&mut inl, bg);
+                }
                 if e.name == "p" || !inl.is_empty() {
                     out.push(Block::Para {
                         style,
@@ -706,8 +727,18 @@ impl<'a> Converter<'a> {
                     if li.name != "li" {
                         continue;
                     }
+                    let decls = self.merged_decls(li);
+                    let mut base = self.text_base.clone();
+                    apply_css_decls(&mut base, &decls);
+                    let saved = std::mem::replace(&mut self.text_base, base);
                     let mut blocks = Vec::new();
-                    self.blocks(li, &mut blocks)?;
+                    let read = self.blocks(li, &mut blocks);
+                    self.text_base = saved;
+                    read?;
+                    apply_item_margin(&decls, &mut blocks);
+                    if let Some(bg) = background_from(&decls) {
+                        paint_blocks(&mut blocks, bg);
+                    }
                     items.push(blocks);
                 }
                 out.push(Block::List {
@@ -812,8 +843,14 @@ impl<'a> Converter<'a> {
                 for td in tr.elems().filter(|e| e.name == "td" || e.name == "th") {
                     let mut blocks = Vec::new();
                     this.blocks(td, &mut blocks)?;
-                    let decls = td.attr("style").map(declarations).unwrap_or_default();
-                    let get = |k: &str| decls.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                    let decls = this.merged_decls(td);
+                    let get = |k: &str| {
+                        decls
+                            .iter()
+                            .rev()
+                            .find(|(n, _)| n == k)
+                            .map(|(_, v)| v.clone())
+                    };
                     let fill = get("background-color")
                         .or_else(|| get("background"))
                         .or_else(|| td.attr("bgcolor").map(str::to_string))
@@ -895,10 +932,11 @@ impl<'a> Converter<'a> {
                 let src = e.attr("src").unwrap_or_default().to_string();
                 let name = e.attr("data-name").unwrap_or_default().to_string();
                 if let Some(index) = (self.resolve)(&src, &name)? {
-                    let decls = e.attr("style").map(declarations).unwrap_or_default();
+                    let decls = self.merged_decls(e);
                     let dim = |k: &str| {
                         decls
                             .iter()
+                            .rev()
                             .find(|(n, _)| n == k)
                             .and_then(|(_, v)| util::parse_length_pt(v))
                             .or_else(|| {
@@ -984,10 +1022,23 @@ impl<'a> Converter<'a> {
             }
             _ => {}
         }
-        if let Some(st) = e.attr("style") {
-            apply_css_text(&mut s, st);
-        }
+        let decls = self.merged_decls(e);
+        apply_css_decls(&mut s, &decls);
         self.inline_children(e, &s, out)
+    }
+
+    /// Stylesheet rules that match `e`, then its inline `style`, later wins.
+    fn merged_decls(&self, e: &Element) -> Vec<(String, String)> {
+        let mut rules: Vec<&CssRule> = self.sheet.iter().filter(|r| r.matches(e)).collect();
+        rules.sort_by_key(|r| r.spec);
+        let mut decls = Vec::new();
+        for r in rules {
+            decls.extend(declarations(&r.body));
+        }
+        if let Some(st) = e.attr("style") {
+            decls.extend(declarations(st));
+        }
+        decls
     }
 }
 
@@ -1041,46 +1092,229 @@ fn parse_align(a: &str) -> Align {
     }
 }
 
-fn para_style(e: &Element) -> ParaStyle {
+fn para_from(e: &Element, decls: &[(String, String)]) -> ParaStyle {
     let mut p = ParaStyle::default();
     if let Some(a) = e.attr("align") {
         p.align = parse_align(a);
     }
-    if let Some(st) = e.attr("style") {
-        for (k, v) in declarations(st) {
-            let len = || util::parse_length_pt(&v).unwrap_or(0.0);
-            match k.as_str() {
-                "text-align" => p.align = parse_align(&v),
-                "margin-left" => p.indent_left = len(),
-                "margin-right" => p.indent_right = len(),
-                "text-indent" => p.indent_first = len(),
-                "margin-top" => p.space_before = len(),
-                "margin-bottom" => p.space_after = len(),
-                "line-height" => {
-                    let v = v.trim();
-                    p.line_height = if let Some(pc) = v.strip_suffix('%') {
-                        pc.trim().parse::<f32>().ok().map(|x| x / 100.0)
-                    } else if let Ok(x) = v.parse::<f32>() {
-                        Some(x)
-                    } else {
-                        util::parse_length_pt(v).map(|pt| pt / (12.0 * 1.2))
-                    };
-                }
-                "page-break-before" | "break-before" => {
-                    p.page_break_before = matches!(v.as_str(), "always" | "page");
-                }
-                "page-break-after" | "break-after" => {
-                    p.keep_with_next = v == "avoid";
-                }
-                _ => {}
-            }
-        }
-    }
+    apply_para_decls(&mut p, decls);
     p
 }
 
-fn apply_css_text(s: &mut TextStyle, style: &str) {
-    for (k, v) in declarations(style) {
+fn apply_para_decls(p: &mut ParaStyle, decls: &[(String, String)]) {
+    for (k, v) in decls {
+        let len = || util::parse_length_pt(v).unwrap_or(0.0);
+        match k.as_str() {
+            "text-align" => p.align = parse_align(v),
+            "margin-left" | "padding-left" => p.indent_left = len(),
+            "margin-right" | "padding-right" => p.indent_right = len(),
+            "text-indent" => p.indent_first = len(),
+            "margin-top" | "padding-top" => p.space_before = len(),
+            "margin-bottom" | "padding-bottom" => p.space_after = len(),
+            "margin" | "padding" => {
+                if let Some((t, r, b, l)) = box_sides(v) {
+                    p.space_before = t;
+                    p.indent_right = r;
+                    p.space_after = b;
+                    p.indent_left = l;
+                }
+            }
+            "line-height" => {
+                let v = v.trim();
+                p.line_height = if let Some(pc) = v.strip_suffix('%') {
+                    pc.trim().parse::<f32>().ok().map(|x| x / 100.0)
+                } else if let Ok(x) = v.parse::<f32>() {
+                    Some(x)
+                } else {
+                    util::parse_length_pt(v).map(|pt| pt / (12.0 * 1.2))
+                };
+            }
+            "page-break-before" | "break-before" => {
+                p.page_break_before = matches!(v.as_str(), "always" | "page");
+            }
+            "page-break-after" | "break-after" => {
+                p.keep_with_next = v == "avoid";
+            }
+            _ => {}
+        }
+    }
+}
+
+/// CSS `margin` / `padding` shorthand as top, right, bottom, left in points.
+fn box_sides(v: &str) -> Option<(f32, f32, f32, f32)> {
+    let parts: Vec<f32> = v
+        .split_whitespace()
+        .filter_map(util::parse_length_pt)
+        .collect();
+    match parts.as_slice() {
+        [a] => Some((*a, *a, *a, *a)),
+        [a, b] => Some((*a, *b, *a, *b)),
+        [a, b, c] => Some((*a, *b, *c, *b)),
+        [a, b, c, d, ..] => Some((*a, *b, *c, *d)),
+        _ => None,
+    }
+}
+
+fn background_from(decls: &[(String, String)]) -> Option<Color> {
+    let raw = decls.iter().rev().find_map(|(k, v)| {
+        matches!(k.as_str(), "background-color" | "background").then_some(v.as_str())
+    })?;
+    first_css_color(raw)
+}
+
+fn first_css_color(v: &str) -> Option<Color> {
+    for tok in v.split(|c: char| c.is_whitespace() || c == ',') {
+        if let Some(c) = util::parse_css_color(tok) {
+            return Some(c);
+        }
+    }
+    util::parse_css_color(v)
+}
+
+fn apply_item_margin(decls: &[(String, String)], blocks: &mut [Block]) {
+    let mut p = ParaStyle::default();
+    apply_para_decls(&mut p, decls);
+    if let Some(Block::Para { style, .. }) = blocks.first_mut() {
+        if p.space_before > 0.0 {
+            style.space_before = style.space_before.max(p.space_before);
+        }
+        if p.indent_left > 0.0 {
+            style.indent_left = style.indent_left.max(p.indent_left);
+        }
+    }
+    if let Some(Block::Para { style, .. }) = blocks.last_mut()
+        && p.space_after > 0.0
+    {
+        style.space_after = style.space_after.max(p.space_after);
+    }
+}
+
+fn paint_blocks(blocks: &mut [Block], fill: Color) {
+    for b in blocks {
+        match b {
+            Block::Para { inlines, .. } | Block::Heading { inlines, .. } => {
+                util::paint_highlight(inlines, fill);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    paint_blocks(item, fill);
+                }
+            }
+            Block::Quote(inner) => paint_blocks(inner, fill),
+            _ => {}
+        }
+    }
+}
+
+/// One simple selector from a `<style>` block.
+struct CssRule {
+    spec: u16,
+    sel: Sel,
+    body: String,
+}
+
+enum Sel {
+    Tag(String),
+    Class(String),
+    Id(String),
+    TagClass(String, String),
+}
+
+impl CssRule {
+    fn matches(&self, e: &Element) -> bool {
+        let name = e.name.to_ascii_lowercase();
+        match &self.sel {
+            Sel::Tag(t) => name == *t,
+            Sel::Class(c) => has_class_ci(e, c),
+            Sel::Id(id) => e.attr("id").is_some_and(|v| v.eq_ignore_ascii_case(id)),
+            Sel::TagClass(t, c) => name == *t && has_class_ci(e, c),
+        }
+    }
+}
+
+fn load_sheet(root: &Element) -> Vec<CssRule> {
+    let mut rules = Vec::new();
+    for st in root.descendants() {
+        if st.name == "style" {
+            rules.extend(parse_sheet(&st.text()));
+        }
+    }
+    rules
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        rest = rest.get(start + 2..).unwrap_or("");
+        let end = rest.find("*/").map_or(rest.len(), |i| i + 2);
+        rest = rest.get(end..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
+}
+
+fn parse_sheet(css: &str) -> Vec<CssRule> {
+    let css = strip_css_comments(css);
+    let mut rules = Vec::new();
+    let mut rest = css.as_str();
+    while let Some(start) = rest.find('{') {
+        let sel = rest[..start].trim();
+        rest = rest.get(start + 1..).unwrap_or("");
+        let end = rest.find('}').unwrap_or(rest.len());
+        let body = rest.get(..end).unwrap_or("").to_string();
+        rest = rest.get(end + 1..).unwrap_or("");
+        if sel.is_empty() || sel.starts_with('@') {
+            continue;
+        }
+        for part in sel.split(',') {
+            if let Some((spec, sel)) = simple_selector(part) {
+                rules.push(CssRule {
+                    spec,
+                    sel,
+                    body: body.clone(),
+                });
+            }
+        }
+    }
+    rules
+}
+
+/// The subject of `sel` (the last compound), ignoring combinators and pseudos.
+fn simple_selector(sel: &str) -> Option<(u16, Sel)> {
+    let subject = sel.rsplit([' ', '\t', '\n', '>', '+', '~']).next()?.trim();
+    let subject = subject.split(':').next()?.trim();
+    if subject.is_empty() || subject == "*" || subject.contains('[') {
+        return None;
+    }
+    if let Some(id) = subject.strip_prefix('#') {
+        return ident(id).map(|id| (100, Sel::Id(id)));
+    }
+    if let Some(class) = subject.strip_prefix('.') {
+        return ident(class).map(|c| (10, Sel::Class(c)));
+    }
+    if let Some((tag, class)) = subject.split_once('.') {
+        let tag = ident(tag)?;
+        let class = ident(class.split('.').next().unwrap_or(""))?;
+        return Some((11, Sel::TagClass(tag, class)));
+    }
+    ident(subject).map(|t| (1, Sel::Tag(t)))
+}
+
+fn ident(s: &str) -> Option<String> {
+    if s.is_empty()
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(s.to_ascii_lowercase())
+}
+
+fn apply_css_decls(s: &mut TextStyle, decls: &[(String, String)]) {
+    for (k, v) in decls {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
             "font-weight" => {
@@ -1110,17 +1344,17 @@ fn apply_css_text(s: &mut TextStyle, style: &str) {
                     .filter(|f| !f.is_empty());
             }
             "font-size" => {
-                if let Some(pt) = util::parse_length_pt(&v) {
+                if let Some(pt) = util::parse_length_pt(v) {
                     s.size = Some(pt);
                 }
             }
             "color" => {
-                if let Some(c) = util::parse_css_color(&v) {
+                if let Some(c) = first_css_color(v) {
                     s.color = Some(c);
                 }
             }
             "background-color" | "background" => {
-                if let Some(c) = util::parse_css_color(&v) {
+                if let Some(c) = first_css_color(v) {
                     s.highlight = Some(c);
                 }
             }
@@ -1207,7 +1441,8 @@ pub struct WriteOpts<'a> {
 }
 
 /// `Doc` to a standalone HTML page.
-pub fn encode(_ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
+pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
+    util::warn_light_text(ctx, doc);
     let names = crate::docx::write::unique_names(&doc.resources);
     let opts = WriteOpts {
         inline_images: true,
@@ -1350,7 +1585,16 @@ impl HtmlOut<'_> {
     fn block(&mut self, b: &Block) {
         match b {
             Block::Para { style, inlines } => {
-                let css = para_css(style);
+                let mut css = para_css(style);
+                if let Some(fill) = util::shared_highlight(inlines) {
+                    if !css.is_empty() {
+                        css.push_str("; ");
+                    }
+                    css.push_str(&format!(
+                        "background-color: #{}; padding: 4pt 6pt",
+                        util::color_hex(&fill)
+                    ));
+                }
                 if css.is_empty() {
                     self.out.push_str("<p>");
                 } else {
@@ -1601,7 +1845,8 @@ fn style_tags(s: &TextStyle) -> (String, String) {
         css.push(format!("font-size: {}pt", num(sz)));
     }
     if let Some(c) = &s.color {
-        css.push(format!("color: #{}", util::color_hex(c)));
+        let ink = util::darken_if_illegible(Some(c), s.highlight.as_ref()).unwrap_or(*c);
+        css.push(format!("color: #{}", util::color_hex(&ink)));
     }
     if let Some(c) = &s.highlight {
         css.push(format!("background-color: #{}", util::color_hex(c)));
@@ -1640,7 +1885,7 @@ fn style_tags(s: &TextStyle) -> (String, String) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use oxi_core::Registry;
@@ -1681,5 +1926,46 @@ mod tests {
             decode_entities("a &amp; b &#x41;&#66; &nbsp;&bogus; &"),
             "a & b AB \u{a0}&bogus; &"
         );
+    }
+
+    #[test]
+    fn stylesheet_merges_with_inline_style() {
+        let html = r#"<html><head><style>
+            p.note { color: #ffffff; background-color: #1a1a2e; font-weight: bold; text-align: center; }
+            #two { font-style: italic; font-size: 14pt; }
+            li { margin-bottom: 10pt; }
+        </style></head><body>
+            <p class="note" style="font-size: 18pt">Night</p>
+            <p id="two">Leaned</p>
+            <ul><li>One</li><li>Two</li></ul>
+        </body></html>"#;
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        let Block::Para { style, inlines } = &d.blocks[0] else {
+            panic!("{:?}", d.blocks);
+        };
+        assert_eq!(style.align, Align::Center);
+        let Inline::Text { text, style: ts } = &inlines[0] else {
+            panic!("{inlines:?}");
+        };
+        assert_eq!(text.trim(), "Night");
+        assert!(ts.bold);
+        assert_eq!(ts.size, Some(18.0));
+        assert_eq!(ts.color, Some(Color::WHITE));
+        assert_eq!(ts.highlight, Some(Color::rgba8(0x1A, 0x1A, 0x2E, 255)));
+        let Block::Para { inlines, .. } = &d.blocks[1] else {
+            panic!("{:?}", d.blocks);
+        };
+        let Inline::Text { style: ts, .. } = &inlines[0] else {
+            panic!("{inlines:?}");
+        };
+        assert!(ts.italic);
+        assert_eq!(ts.size, Some(14.0));
+        let Block::List { items, .. } = &d.blocks[2] else {
+            panic!("{:?}", d.blocks);
+        };
+        let Block::Para { style, .. } = &items[0][0] else {
+            panic!("{:?}", items[0]);
+        };
+        assert!(style.space_after >= 9.0, "{}", style.space_after);
     }
 }

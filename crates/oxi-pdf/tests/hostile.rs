@@ -37,7 +37,10 @@ const PDF_TOOLS: &[(&str, &str)] = &[
     ("pdf.extract-attachments", "{}"),
     ("pdf.render", r#"{"dpi":10}"#),
     ("pdf.convert.pdf-raster", r#"{"dpi":10}"#),
+    ("pdf.convert.pdf-svg", "{}"),
+    ("pdf.to-svg", "{}"),
     ("pdf.decode.doc", "{}"),
+    ("pdf.decode.table", "{}"),
     ("pdf.to-pdfa", "{}"),
 ];
 

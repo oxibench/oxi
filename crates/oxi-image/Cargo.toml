@@ -20,9 +20,10 @@ image-webp = { version = "0.2", default-features = false }
 kamadak-exif = "0.6"
 moxcms = "0.8"
 oxi-core.workspace = true
+oxi-render.workspace = true
 png = { version = "0.18", default-features = false }
 ravif = { version = "0.13", default-features = false }
-resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+resvg = { version = "0.51", default-features = false, features = ["raster-images", "fontdb"] }
 roxmltree = "0.21.3"
 serde_json.workspace = true
 tiff = "0.11"

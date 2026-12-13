@@ -19,6 +19,7 @@ mod ods;
 #[cfg(feature = "parquet")]
 mod parquet_io;
 mod probe;
+mod strip;
 mod table;
 mod tools;
 mod xlsx;
@@ -53,6 +54,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(tools::Schema);
     reg.add(tools::Stats);
     reg.add(tools::Head);
+    reg.add(strip::Strip);
     reg.add_prober(probe::SheetProber);
 }
 

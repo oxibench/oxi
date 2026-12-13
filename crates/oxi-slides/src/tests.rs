@@ -515,6 +515,57 @@ fn placeholder_inherits_geometry_and_styles() {
     assert!(bulx < bx);
 }
 
+/// Title and body placeholders with no `a:xfrm` on the slide, the layout or the master.
+#[test]
+fn placeholder_without_xfrm_keeps_title_and_body() {
+    let slide = sp(2, r#"<p:ph type="title"/>"#, None, "", &["Bare Title"])
+        + &sp(
+            3,
+            r#"<p:ph type="body" idx="1"/>"#,
+            None,
+            "",
+            &["Bare Body"],
+        );
+    let bare = sp(2, r#"<p:ph type="title"/>"#, None, "", &[])
+        + &sp(3, r#"<p:ph type="body" idx="1"/>"#, None, "", &[]);
+    let mut fx = Fx::new(vec![slide]);
+    fx.layout = bare.clone();
+    fx.master = bare;
+    let bytes = fx.build();
+    let pages = decode_pptx(bytes.clone());
+    find_text(&pages, 0, "Bare Title");
+    find_text(&pages, 0, "Bare Body");
+    let out = run(&ctx(), "slides.extract-text", vec![pptx_value(bytes)]).unwrap();
+    let t = text_of(&out[0]);
+    assert!(t.contains("Bare Title"), "{t}");
+    assert!(t.contains("Bare Body"), "{t}");
+}
+
+#[test]
+fn strip_drops_author_and_keeps_slide_text() {
+    let slide = sp(2, r#"<p:ph type="title"/>"#, None, "", &["Keep Title"]);
+    let bytes = Fx::new(vec![slide]).build();
+    let out = run(&ctx(), "slides.strip", vec![pptx_value(bytes)])
+        .unwrap()
+        .remove(0);
+    let data = out.as_blob().unwrap().data.to_vec();
+    let pages = decode_pptx(data);
+    assert!(pages.meta.author.is_none());
+    assert!(pages.meta.title.is_none());
+    find_text(&pages, 0, "Keep Title");
+}
+
+#[test]
+fn strip_rejects_garbage() {
+    let err = run(
+        &ctx(),
+        "slides.strip",
+        vec![pptx_value(b"not a pptx".to_vec())],
+    )
+    .unwrap_err();
+    assert!(err.code.starts_with("E-SLIDES-"), "{}", err.code);
+}
+
 #[test]
 fn theme_color_with_lum_mod() {
     let fill = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>"#;

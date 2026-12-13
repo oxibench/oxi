@@ -1,7 +1,7 @@
 //! Command-line flags for the `oxi-mcp` binary.
 
 use oxi::{Config, OxiError, Result};
-use oxi_mcp::McpConfig;
+use oxi_mcp::{McpConfig, McpMode};
 use std::path::PathBuf;
 
 /// What the binary should do.
@@ -24,6 +24,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
         return Ok(Cli::Version);
     }
     let mut allow_dirs = Vec::new();
+    let mut mode = McpMode::Compact;
+    let mut families = Vec::new();
     let mut jobs = None;
     let mut mem_limit = None;
     let mut timeout_ms = None;
@@ -33,6 +35,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
     while let Some(arg) = it.next() {
         if let Some(value) = arg.strip_prefix("--allow-dir=") {
             allow_dirs.push(dir_value("--allow-dir", value)?);
+        } else if let Some(value) = arg.strip_prefix("--mode=") {
+            mode = parse_mode(value)?;
+        } else if let Some(value) = arg.strip_prefix("--families=") {
+            families = parse_families(value);
         } else if let Some(value) = arg.strip_prefix("--jobs=") {
             jobs = Some(parse_jobs(value)?);
         } else if let Some(value) = arg.strip_prefix("--mem-limit=") {
@@ -44,6 +50,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
                 "--allow-dir" => {
                     allow_dirs.push(dir_value("--allow-dir", next_value(&mut it, arg)?)?)
                 }
+                "--mode" => mode = parse_mode(next_value(&mut it, arg)?)?,
+                "--families" => families = parse_families(next_value(&mut it, arg)?),
                 "--jobs" => jobs = Some(parse_jobs(next_value(&mut it, arg)?)?),
                 "--mem-limit" => mem_limit = Some(parse_size(next_value(&mut it, arg)?)?),
                 "--timeout" => timeout_ms = Some(parse_duration_ms(next_value(&mut it, arg)?)?),
@@ -80,7 +88,28 @@ pub(crate) fn parse(args: &[String]) -> Result<Cli> {
         allow_dirs,
         engine_config,
         allow_experimental: experimental,
+        mode,
+        families,
     }))
+}
+
+fn parse_mode(value: &str) -> Result<McpMode> {
+    match value {
+        "compact" => Ok(McpMode::Compact),
+        "full" => Ok(McpMode::Full),
+        _ => Err(OxiError::usage(
+            "E-CLI-VALUE",
+            format!("--mode expects compact or full, got `{value}`"),
+        )),
+    }
+}
+
+fn parse_families(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 /// Usage text for `--help`.
@@ -92,6 +121,8 @@ Usage: oxi-mcp [options]
 
 Options:
       --allow-dir <DIR>   Directory the server may read and write (repeatable)
+      --mode <MODE>       compact (default, 5 tools) or full (every tool)
+      --families <LIST>   In full mode, comma-separated families to expose
       --jobs <N>          Worker threads (0 = one per CPU)
       --mem-limit <SIZE>  Memory budget for inputs in flight, such as 64M or 2G
       --timeout <DUR>     Wall time per file, such as 500ms, 60s or 2m (0 = none)

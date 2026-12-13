@@ -1,383 +1,1086 @@
-//! Workbench layout: drop zone, probe, actions, preview, form, pipeline, batch.
+//! Workbench layout: studio, batch queue, watch folder.
 
 use crate::cli_gen::{cli_command, output_name, recipe_yaml};
 use crate::forms::FieldKind;
 use crate::model::{self, BatchStatus, Workbench, shared_engine};
-use crate::preview::Preview;
-use crate::routes;
-use crate::watch::WatchFolder;
+use crate::present::{self, NoticeLevel};
+use crate::preview::{self, Preview};
+use crate::save;
+use crate::watch::WatchSession;
+use dioxus::prelude::dioxus_elements::HasFileData;
 use dioxus::prelude::*;
+use oxi::{CancelToken, Engine};
 use std::path::PathBuf;
 
 const CSS: &str = include_str!("workbench.css");
+const NATIVE: bool = cfg!(all(feature = "desktop", not(target_arch = "wasm32")));
+const SHOW_WATCH: bool = cfg!(not(target_arch = "wasm32"));
+
+type Session = Signal<Workbench, SyncStorage>;
+type CancelSlot = Signal<CancelToken, SyncStorage>;
+type WatchSig = Signal<WatchSession, SyncStorage>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Studio,
+    Batch,
+    Watch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Convert,
+    Edit,
+    Organize,
+    Protect,
+}
 
 /// Root component passed to [`dioxus::launch`].
 pub fn app() -> Element {
-    let mut session = use_signal(Workbench::default);
-    let mut path_text = use_signal(String::new);
-    let mut batch_text = use_signal(String::new);
-    let mut watch_dir = use_signal(String::new);
-    let mut watch_out = use_signal(String::new);
-    let watcher = use_signal(|| None::<WatchFolder>);
+    let session = use_signal_sync(Workbench::default);
+    let cancel = use_signal_sync(CancelToken::new);
+    let watch = use_signal_sync(WatchSession::default);
+    let mut theme = use_signal(|| "dark".to_string());
+    let mut mode = use_signal(|| Mode::Studio);
+    let mut cli_open = use_signal(|| false);
+    let tab = use_signal(|| Tab::Convert);
+    let over = use_signal(|| false);
+    let batch_paths = use_signal(Vec::<PathBuf>::new);
+    let batch_dir = use_signal(String::new);
 
     let engine = match shared_engine() {
         Ok(engine) => engine,
         Err(err) => {
             return rsx! {
-                main { class: "bench",
+                main { class: "ob-app",
                     p { "The engine did not start: {err}" }
                 }
             };
         }
     };
     let snap = session.read().clone();
+    let theme_name = theme.read().clone();
+    let mode_now = *mode.read();
+    let cli_is_open = *cli_open.read();
+    let tab_now = *tab.read();
+    let dragging = *over.read();
     let (cli, yaml) = pipeline_text(engine, &snap);
 
     rsx! {
         style { "{CSS}" }
-        main { class: "bench",
-            header { class: "top",
-                p { class: "mark", "Oxi" span { "bench" } }
-                p { class: "landing-title", "{snap.landing_title}" }
-            }
-            nav { class: "routes",
-                {routes::landings().iter().copied().map(|landing| {
-                    let path = landing.path;
-                    let on = snap.landing_path == landing.path;
-                    rsx! {
+        div {
+            class: "ob-app",
+            "data-theme": "{theme_name}",
+            header { class: "ob-topbar",
+                {brand_mark()}
+                span { class: "ob-brand", "Oxibench" }
+                div { class: "ob-seg", role: "tablist", aria_label: "Mode",
+                    button {
+                        aria_pressed: pressed(mode_now == Mode::Studio),
+                        onclick: move |_| mode.set(Mode::Studio),
+                        "Studio"
+                    }
+                    button {
+                        aria_pressed: pressed(mode_now == Mode::Batch),
+                        onclick: move |_| mode.set(Mode::Batch),
+                        "Batch"
+                    }
+                    if SHOW_WATCH {
                         button {
-                            key: "{landing.path}",
-                            class: if on { "route on" } else { "route" },
-                            onclick: move |_| apply_path(session, path),
-                            "{landing.title}"
+                            aria_pressed: pressed(mode_now == Mode::Watch),
+                            onclick: move |_| mode.set(Mode::Watch),
+                            "Watch"
                         }
                     }
-                })}
+                }
+                span { class: "spacer" }
+                span { class: "ob-status ob-status--clean", "Local only" }
+                button {
+                    class: "ob-btn ob-btn--ghost",
+                    onclick: move |_| {
+                        let next = if theme.read().as_str() == "dark" { "light" } else { "dark" };
+                        theme.set(next.to_string());
+                    },
+                    if theme_name == "dark" { "Light" } else { "Dark" }
+                }
+                button {
+                    class: "ob-btn ob-btn--ghost",
+                    aria_pressed: pressed(cli_is_open),
+                    onclick: move |_| {
+                        let open = !*cli_open.read();
+                        cli_open.set(open);
+                    },
+                    "</> CLI"
+                }
             }
-            if let Some(notice) = &snap.notice {
-                p { class: "notice", "{notice}" }
+            div { class: "ob-main",
+                if mode_now == Mode::Batch {
+                    {batch_view(session, cancel, batch_paths, batch_dir, &snap)}
+                } else if mode_now == Mode::Watch && SHOW_WATCH {
+                    {watch_view(session, watch, engine, &snap)}
+                } else if snap.files.is_empty() {
+                    {empty_state(session, over, dragging)}
+                } else {
+                    {studio(
+                        session,
+                        cancel,
+                        engine,
+                        &snap,
+                        StudioChrome {
+                            tab,
+                            tab_now,
+                            cli_open,
+                            cli_is_open,
+                            cli: &cli,
+                            yaml: &yaml,
+                        },
+                    )}
+                }
             }
-            section { class: "stage",
-                div { class: "col",
-                    h2 { "File" }
-                    label { class: "drop",
-                        "Drop a file here, or choose one"
-                        input {
-                            r#type: "file",
-                            aria_label: "Choose a file",
-                            onchange: move |evt| ingest_files(session, evt),
-                        }
+            if let Some(notice) = snap.notice.clone() {
+                div { class: "ob-toast {snap.notice_level.class()}", "{notice}" }
+            }
+        }
+    }
+}
+
+fn brand_mark() -> Element {
+    rsx! {
+        svg {
+            class: "ob-mark",
+            view_box: "0 0 16 16",
+            width: "16",
+            height: "16",
+            role: "img",
+            "aria-label": "Oxibench",
+            path {
+                class: "ob-mark-plate",
+                fill_rule: "evenodd",
+                d: "M5.5 1H10.5L13 3.5V8.5L10.5 11H5.5L3 8.5V3.5ZM6.33 3L5 4.33V7.67L6.33 9H9.67L11 7.67V4.33L9.67 3Z",
+            }
+            path { class: "ob-mark-bar", d: "M3 13H13V15H3Z" }
+        }
+    }
+}
+
+fn empty_state(session: Session, mut over: Signal<bool>, dragging: bool) -> Element {
+    let over_flag = if dragging { "true" } else { "false" };
+    rsx! {
+        div { class: "ob-empty",
+            div {
+                class: "ob-dropzone",
+                "data-over": "{over_flag}",
+                ondragover: move |evt| {
+                    evt.prevent_default();
+                    over.set(true);
+                },
+                ondragleave: move |_| over.set(false),
+                ondrop: move |evt| {
+                    evt.prevent_default();
+                    over.set(false);
+                    ingest_files(session, evt.files(), true);
+                },
+                h2 { class: "ob-h3", "Drop any file or folder here" }
+                p { class: "ob-meta", "Nothing is uploaded. Conversion stays on this device." }
+                div { class: "ob-actions",
+                    {choose_button(session, true)}
+                }
+            }
+            div { class: "ob-tiles",
+                button {
+                    class: "ob-tile",
+                    onclick: move |_| arm_pdf_export(session),
+                    strong { "PDF → SVG / Word" }
+                    span { "Drop a PDF, then pick a format" }
+                }
+                button {
+                    class: "ob-tile",
+                    onclick: move |_| apply_path(session, "/compress-pdf"),
+                    strong { "Compress PDF" }
+                    span { "Smaller file, same pages" }
+                }
+                button {
+                    class: "ob-tile",
+                    onclick: move |_| apply_path(session, "/convert-image"),
+                    strong { "Image Studio" }
+                    span { "Convert, resize, export" }
+                }
+                button {
+                    class: "ob-tile",
+                    onclick: move |_| apply_path(session, "/merge-pdf"),
+                    strong { "Merge PDFs" }
+                    span { "Combine files, in order" }
+                }
+            }
+        }
+    }
+}
+
+struct StudioChrome<'a> {
+    tab: Signal<Tab>,
+    tab_now: Tab,
+    cli_open: Signal<bool>,
+    cli_is_open: bool,
+    cli: &'a str,
+    yaml: &'a str,
+}
+
+fn studio(
+    session: Session,
+    cancel: CancelSlot,
+    engine: &'static Engine,
+    snap: &Workbench,
+    chrome: StudioChrome<'_>,
+) -> Element {
+    let StudioChrome {
+        tab,
+        tab_now,
+        cli_open,
+        cli_is_open,
+        cli,
+        yaml,
+    } = chrome;
+    let tabs = available_tabs(&snap.groups);
+    let active_tab = if tabs.contains(&tab_now) {
+        tab_now
+    } else {
+        tabs.first().copied().unwrap_or(Tab::Convert)
+    };
+    rsx! {
+        div { class: "ob-studio",
+            aside { class: "ob-thumbs",
+                if snap.files.len() > 1 {
+                    {file_rail(session, engine, snap)}
+                } else {
+                    {page_rail(session, snap)}
+                }
+                button {
+                    class: "ob-btn ob-btn--ghost",
+                    onclick: move |_| pick_more(session),
+                    "+ Add files"
+                }
+            }
+            div { class: "ob-canvas",
+                {canvas(session, cancel, engine, snap)}
+            }
+            aside { class: "ob-inspector",
+                {inspector(session, engine, snap, tab, active_tab, &tabs)}
+                button {
+                    class: "ob-btn ob-btn--primary ob-btn--lg ob-export",
+                    disabled: snap.running || snap.files.is_empty(),
+                    onclick: move |_| start_export(session, cancel),
+                    "{export_label(snap)}"
+                }
+                if snap.running {
+                    button {
+                        class: "ob-btn ob-btn--danger",
+                        onclick: move |_| cancel.read().cancel(),
+                        "Cancel"
                     }
-                    div { class: "path-row",
-                        input {
-                            r#type: "text",
-                            placeholder: "Or a filesystem path",
-                            aria_label: "Filesystem path",
-                            value: "{path_text}",
-                            oninput: move |evt| path_text.set(evt.value()),
-                        }
-                        button {
-                            class: "primary",
-                            onclick: move |_| open_typed_path(session, path_text),
-                            "Open path"
-                        }
+                }
+                details { class: "ob-tech",
+                    summary { "Technical details" }
+                    if let Some(hash) = snap.probe.as_ref().and_then(|probe| probe.blake3.clone()) {
+                        p { class: "ob-mono ob-meta", "{hash}" }
                     }
                     if let Some(probe) = &snap.probe {
-                        {probe_banner(probe)}
+                        {probe.details.iter().map(|(key, value)| {
+                            let key = key.clone();
+                            let value = value.clone();
+                            rsx! { pre { key: "{key}", class: "ob-meta", "{key}: {value}" } }
+                        })}
                     }
-                    h2 { "Options" }
-                    {option_form(session, &snap)}
-                    button {
-                        class: "primary",
-                        onclick: move |_| push_tool(session),
-                        "Add to pipeline"
-                    }
-                }
-                div { class: "col",
-                    h2 { "Preview" }
-                    div { class: "preview-frame",
-                        {preview_body(&snap)}
-                    }
-                    button {
-                        class: "primary",
-                        onclick: move |_| run_open_file(session),
-                        "Run on this file"
-                    }
-                }
-                div { class: "col",
-                    h2 { "Actions" }
-                    {action_sidebar(session, &snap)}
                 }
             }
-            section { class: "pipeline",
-                h2 { "Pipeline" }
-                p { class: "hint", "Copy the command or the recipe. Both are generated from the steps above." }
-                p { class: "cli", "{cli}" }
-                pre { class: "yaml", "{yaml}" }
-                div { class: "row",
-                    input {
-                        r#type: "text",
-                        placeholder: "Target format, such as pdf or csv",
-                        aria_label: "Target format",
-                        value: snap.pipeline.output.clone().unwrap_or_default(),
-                        oninput: move |evt| {
-                            let text = evt.value();
-                            let mut current = session.write();
-                            current.pipeline.output = if text.trim().is_empty() {
-                                None
-                            } else {
-                                Some(text)
-                            };
-                        },
+            {cli_drawer(cli_is_open, cli_open, cli, yaml)}
+        }
+    }
+}
+
+fn canvas(
+    session: Session,
+    _cancel: CancelSlot,
+    engine: &'static Engine,
+    snap: &Workbench,
+) -> Element {
+    let pct = if snap.running && snap.progress_total == 0 {
+        12
+    } else {
+        present::progress_percent(snap.progress_done, snap.progress_total)
+    };
+    let bar = format!("--value: {pct}%;");
+    let steps = visible_steps(engine, snap);
+    rsx! {
+        div { class: "ob-stage",
+            div { class: "ob-filebar",
+                {file_header(snap)}
+            }
+            div { class: "ob-viewport",
+                {preview_body(snap)}
+            }
+            {page_nav(session, snap)}
+            if snap.running {
+                div { class: "ob-progress",
+                    span { style: "{bar}" }
+                }
+            }
+            if !snap.outputs.is_empty() {
+                {result_banner(session, snap)}
+            }
+            div { class: "ob-pipeline",
+                {steps.into_iter().enumerate().map(|(index, label)| {
+                    rsx! {
+                        span { key: "{index}", class: "ob-step", "{label}" }
+                    }
+                })}
+                button {
+                    class: "ob-btn ob-btn--ghost",
+                    disabled: snap.selected_tool.is_none(),
+                    onclick: move |_| chain(session),
+                    "+ Chain step"
+                }
+            }
+        }
+    }
+}
+
+fn file_header(snap: &Workbench) -> Element {
+    let Some(probe) = &snap.probe else {
+        return rsx! { span { class: "ob-meta", "No file" } };
+    };
+    let format = probe.format.clone();
+    let badge = present::badge_class(&format);
+    let code = present::badge_code(&format);
+    let size = present::format_bytes(probe.size);
+    let facts = present::document_facts(&probe.details);
+    let flags: Vec<(&str, bool)> = probe
+        .flags
+        .iter()
+        .map(|flag| (flag.name.as_str(), flag.security))
+        .collect();
+    let (status_class, status_label) = present::security_pill(&flags);
+    let name = snap.name.clone();
+    rsx! {
+        span { class: "{badge}", "{code}" }
+        strong { "{name}" }
+        span { class: "ob-num ob-meta", "{size}" }
+        if !facts.is_empty() {
+            span { class: "ob-num ob-meta", "{facts}" }
+        }
+        span { class: "{status_class}", "{status_label}" }
+    }
+}
+
+fn page_nav(mut session: Session, snap: &Workbench) -> Element {
+    let Some(Preview::Pages { pages, index }) = snap.preview.as_ref() else {
+        return rsx! {};
+    };
+    if pages.len() < 2 {
+        return rsx! {};
+    }
+    let shown = index.saturating_add(1);
+    let total = pages.len();
+    let at = *index;
+    rsx! {
+        div { class: "ob-pagebar",
+            button {
+                class: "ob-btn ob-btn--ghost",
+                disabled: at == 0,
+                onclick: move |_| session.write().show_page(at.saturating_sub(1)),
+                "‹"
+            }
+            span { class: "ob-num", "Page {shown} of {total}" }
+            button {
+                class: "ob-btn ob-btn--ghost",
+                disabled: at + 1 >= total,
+                onclick: move |_| session.write().show_page(at.saturating_add(1)),
+                "›"
+            }
+        }
+    }
+}
+
+fn page_rail(mut session: Session, snap: &Workbench) -> Element {
+    let Preview::Pages { pages, index } = snap.preview.clone().unwrap_or(Preview::Pages {
+        pages: Vec::new(),
+        index: 0,
+    }) else {
+        return rsx! {};
+    };
+    if pages.is_empty() {
+        return rsx! { p { class: "ob-meta", "No pages" } };
+    }
+    rsx! {
+        {pages.into_iter().enumerate().map(|(i, page)| {
+            let current = if i == index { "true" } else { "false" };
+            let uri = page.data_uri.clone();
+            let number = page.number;
+            rsx! {
+                button {
+                    key: "{number}",
+                    class: "ob-thumb",
+                    aria_current: "{current}",
+                    onclick: move |_| session.write().show_page(i),
+                    img { src: "{uri}", alt: "Page {number}" }
+                    span { class: "ob-num ob-meta", "{number}" }
+                }
+            }
+        })}
+    }
+}
+
+fn file_rail(mut session: Session, engine: &'static Engine, snap: &Workbench) -> Element {
+    let files = snap.files.clone();
+    let active = snap.active_index;
+    rsx! {
+        {files.into_iter().enumerate().map(|(index, file)| {
+            let name = file.name.clone();
+            let size = present::format_bytes(file.bytes.len() as u64);
+            let current = if index == active { "true" } else { "false" };
+            rsx! {
+                div { key: "{index}-{name}", class: "ob-file", aria_current: "{current}",
+                    button {
+                        class: "ob-btn ob-btn--ghost",
+                        onclick: move |_| focus_at(session, engine, index),
+                        span { class: "name", "{name}" }
+                        span { class: "ob-num ob-meta", "{size}" }
+                    }
+                    div { class: "ob-file-actions",
+                        button {
+                            class: "ob-btn ob-btn--ghost",
+                            aria_label: "Move up",
+                            onclick: move |_| {
+                                session.write().move_file(index, -1);
+                            },
+                            "↑"
+                        }
+                        button {
+                            class: "ob-btn ob-btn--ghost",
+                            aria_label: "Move down",
+                            onclick: move |_| {
+                                session.write().move_file(index, 1);
+                            },
+                            "↓"
+                        }
+                        button {
+                            class: "ob-btn ob-btn--ghost",
+                            aria_label: "Remove",
+                            onclick: move |_| remove_at(session, engine, index),
+                            "×"
+                        }
                     }
                 }
-                ol {
-                    {snap.pipeline.steps.iter().enumerate().map(|(index, step)| {
-                        let label = step.tool.clone();
-                        rsx! {
-                            li { key: "{index}-{label}",
-                                "{label}"
-                                button {
-                                    onclick: move |_| {
-                                        let mut current = session.write();
-                                        if let Err(err) = current.pipeline.remove(index) {
-                                            current.notice = Some(err.to_string());
-                                        }
-                                    },
-                                    "Remove"
+            }
+        })}
+    }
+}
+
+fn preview_body(snap: &Workbench) -> Element {
+    match &snap.preview {
+        None => rsx! { p { class: "ob-meta", "No preview for this file." } },
+        Some(Preview::Image { data_uri, .. }) => {
+            let uri = data_uri.clone();
+            rsx! { img { src: "{uri}", alt: "File preview" } }
+        }
+        Some(Preview::Pages { pages, index }) => {
+            if let Some(page) = pages.get(*index) {
+                let uri = page.data_uri.clone();
+                rsx! { img { src: "{uri}", alt: "Page preview" } }
+            } else {
+                rsx! { p { class: "ob-meta", "No page" } }
+            }
+        }
+        Some(Preview::Text {
+            body,
+            kind,
+            truncated,
+        }) => {
+            let body = body.clone();
+            let kind = kind.clone();
+            let truncated = *truncated;
+            rsx! {
+                pre { class: "ob-code", "{body}" }
+                if truncated {
+                    p { class: "ob-meta", "{kind} · truncated" }
+                }
+            }
+        }
+        Some(Preview::Table {
+            columns,
+            rows,
+            sheet,
+            row_count,
+        }) => {
+            let columns = columns.clone();
+            let rows = rows.clone();
+            let sheet = sheet.clone();
+            let row_count = *row_count;
+            rsx! {
+                div { class: "ob-table-wrap",
+                    p { class: "ob-label", "{sheet}" }
+                    p { class: "ob-num ob-meta", "{row_count} rows" }
+                    table { class: "ob-table",
+                        thead { tr {
+                            {columns.iter().map(|column| {
+                                let column = column.clone();
+                                rsx! { th { key: "{column}", "{column}" } }
+                            })}
+                        } }
+                        tbody {
+                            {rows.iter().enumerate().map(|(index, row)| {
+                                let row = row.clone();
+                                rsx! {
+                                    tr { key: "{index}",
+                                        {row.into_iter().enumerate().map(|(cell_index, cell)| rsx! {
+                                            td { key: "{cell_index}", "{cell}" }
+                                        })}
+                                    }
                                 }
+                            })}
+                        }
+                    }
+                }
+            }
+        }
+        Some(Preview::Archive { entries }) => {
+            let entries = entries.clone();
+            rsx! {
+                div { class: "ob-table-wrap",
+                    table { class: "ob-table",
+                        thead { tr { th { "Path" } th { "Size" } th { "Flags" } } }
+                        tbody {
+                            {entries.into_iter().enumerate().map(|(index, entry)| {
+                                let size = present::format_bytes(entry.size);
+                                rsx! {
+                                    tr { key: "{index}",
+                                        td { "{entry.path}" }
+                                        td { class: "ob-num", "{size}" }
+                                        td { "{entry.flags}" }
+                                    }
+                                }
+                            })}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn result_banner(session: Session, snap: &Workbench) -> Element {
+    let change = present::size_change(snap.output_before, snap.output_after);
+    let names: Vec<String> = snap.outputs.iter().map(|item| item.name.clone()).collect();
+    let saved = !snap.saved_paths.is_empty();
+    rsx! {
+        div { class: "ob-result",
+            strong { "Ready to save" }
+            p { class: "ob-num", "{change}" }
+            {names.into_iter().map(|name| rsx! { p { key: "{name}", class: "ob-mono", "{name}" } })}
+            {output_preview(snap)}
+            div { class: "ob-result-actions",
+                button {
+                    class: "ob-btn ob-btn--primary",
+                    onclick: move |_| save_outputs(session),
+                    "Save As…"
+                }
+                if saved {
+                    button {
+                        class: "ob-btn",
+                        onclick: move |_| reveal_saved(session),
+                        "Reveal in Finder"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn output_preview(snap: &Workbench) -> Element {
+    let uri = match snap.output_preview.as_ref() {
+        Some(Preview::Image { data_uri, .. }) => Some(data_uri.clone()),
+        Some(Preview::Pages { pages, index }) => {
+            pages.get(*index).map(|page| page.data_uri.clone())
+        }
+        Some(Preview::Text { body, .. }) => {
+            let body = body.chars().take(400).collect::<String>();
+            return rsx! { pre { class: "ob-code", "{body}" } };
+        }
+        _ => None,
+    };
+    let Some(uri) = uri else {
+        return rsx! {};
+    };
+    rsx! { img { src: "{uri}", alt: "Output preview" } }
+}
+
+fn inspector(
+    session: Session,
+    engine: &'static Engine,
+    snap: &Workbench,
+    mut tab: Signal<Tab>,
+    active: Tab,
+    tabs: &[Tab],
+) -> Element {
+    rsx! {
+        div { class: "ob-seg", role: "tablist", aria_label: "Inspector",
+            {tabs.iter().copied().map(|item| {
+                let label = match item {
+                    Tab::Convert => "Convert",
+                    Tab::Edit => "Edit",
+                    Tab::Organize => "Pages",
+                    Tab::Protect => "Protect",
+                };
+                rsx! {
+                    button {
+                        key: "{label}",
+                        aria_pressed: pressed(item == active),
+                        onclick: move |_| tab.set(item),
+                        "{label}"
+                    }
+                }
+            })}
+        }
+        match active {
+            Tab::Convert => convert_tab(session, snap),
+            Tab::Edit => tool_list(session, engine, &snap.groups.edit, &snap.groups.extract, &snap.selected_tool),
+            Tab::Organize => tool_list(session, engine, &snap.groups.organize, &[], &snap.selected_tool),
+            Tab::Protect => tool_list(session, engine, &snap.groups.secure, &[], &snap.selected_tool),
+        }
+        {option_form(session, snap)}
+    }
+}
+
+fn convert_tab(mut session: Session, snap: &Workbench) -> Element {
+    let targets = snap.groups.targets.clone();
+    let selected = snap.pipeline.output.clone();
+    let tools = snap.groups.convert.clone();
+    rsx! {
+        div { class: "ob-pillgrid",
+            {targets.into_iter().map(|target| {
+                let format = target.format.clone();
+                let pressed_now = selected.as_deref() == Some(format.as_str());
+                let code = present::badge_code(&format);
+                rsx! {
+                    button {
+                        key: "{format}",
+                        class: "ob-pill",
+                        aria_pressed: pressed(pressed_now),
+                        onclick: move |_| session.write().arm_target(&format),
+                        "{code}"
+                    }
+                }
+            })}
+        }
+        {tools.into_iter().map(|action| {
+            let id = action.id.clone();
+            let label = present::tool_label(&id);
+            let id_click = id.clone();
+            rsx! {
+                button {
+                    key: "{id}",
+                    class: "ob-btn",
+                    onclick: move |_| arm(session, &id_click),
+                    "{label}"
+                }
+            }
+        })}
+    }
+}
+
+fn tool_list(
+    session: Session,
+    _engine: &'static Engine,
+    primary: &[crate::model::Action],
+    extra: &[crate::model::Action],
+    selected: &Option<String>,
+) -> Element {
+    let mut actions = primary.to_vec();
+    actions.extend(extra.iter().cloned());
+    rsx! {
+        div { class: "ob-actions",
+            {actions.into_iter().map(|action| {
+                let id = action.id.clone();
+                let label = present::tool_label(&id);
+                let on = selected.as_deref() == Some(id.as_str());
+                let id_click = id.clone();
+                rsx! {
+                    button {
+                        key: "{id}",
+                        class: "ob-btn",
+                        aria_pressed: pressed(on),
+                        onclick: move |_| arm(session, &id_click),
+                        "{label}"
+                    }
+                }
+            })}
+        }
+    }
+}
+
+fn option_form(session: Session, snap: &Workbench) -> Element {
+    if snap.form.is_empty() {
+        return rsx! {};
+    }
+    let fields = snap.form.clone();
+    let values = snap.form_values.clone();
+    rsx! {
+        {fields.into_iter().map(|field| {
+            let name = field.name.clone();
+            let label = present::option_label(&name);
+            let current = values.get(&field.name).cloned().unwrap_or_default();
+            let control = field_control(session, &field, current);
+            rsx! {
+                div { key: "{name}", class: "ob-field",
+                    span { class: "ob-label", "{label}" }
+                    {control}
+                }
+            }
+        })}
+    }
+}
+
+fn field_control(mut session: Session, field: &crate::forms::Field, current: String) -> Element {
+    let name = field.name.clone();
+    match &field.kind {
+        FieldKind::Bool => {
+            let checked = matches!(current.as_str(), "true" | "yes" | "1");
+            rsx! {
+                input {
+                    class: "ob-toggle",
+                    r#type: "checkbox",
+                    checked: checked,
+                    aria_label: "{name}",
+                    onchange: move |evt| {
+                        let value = if evt.checked() { "true" } else { "false" };
+                        session.write().form_values.insert(name.clone(), value.to_string());
+                    },
+                }
+            }
+        }
+        FieldKind::Choice { choices } => {
+            let choices = choices.clone();
+            let selected = current.clone();
+            rsx! {
+                div { class: "ob-seg",
+                    {choices.into_iter().map(|choice| {
+                        let on = choice == selected;
+                        let value = choice.clone();
+                        let key_name = name.clone();
+                        rsx! {
+                            button {
+                                key: "{value}",
+                                aria_pressed: pressed(on),
+                                onclick: move |_| {
+                                    session.write().form_values.insert(key_name.clone(), value.clone());
+                                },
+                                "{choice}"
                             }
                         }
                     })}
                 }
             }
-            section { class: "queue",
-                h2 { "Batch" }
-                textarea {
-                    aria_label: "Batch input paths",
-                    placeholder: "One input path per line",
-                    value: "{batch_text}",
-                    oninput: move |evt| batch_text.set(evt.value()),
+        }
+        FieldKind::Int { min, max } | FieldKind::Float { min, max }
+            if min.is_some() && max.is_some() =>
+        {
+            let min_v = min.unwrap_or(0.0);
+            let max_v = max.unwrap_or(100.0);
+            let parsed = current.parse::<f64>().unwrap_or(min_v);
+            let span = (max_v - min_v).abs();
+            let pct = if span < f64::EPSILON {
+                0.0
+            } else {
+                ((parsed - min_v) / span * 100.0).clamp(0.0, 100.0)
+            };
+            let style = format!("--fill: {pct:.0}%;");
+            let min_attr = min_v.to_string();
+            let max_attr = max_v.to_string();
+            let step = if matches!(field.kind, FieldKind::Int { .. }) {
+                "1"
+            } else {
+                "any"
+            };
+            let readout = current.clone();
+            rsx! {
+                div { class: "ob-slider-row",
+                    input {
+                        class: "ob-slider",
+                        r#type: "range",
+                        min: "{min_attr}",
+                        max: "{max_attr}",
+                        step: "{step}",
+                        value: "{current}",
+                        style: "{style}",
+                        aria_label: "{name}",
+                        oninput: move |evt| {
+                            session.write().form_values.insert(name.clone(), evt.value());
+                        },
+                    }
+                    span { class: "ob-num", "{readout}" }
+                }
+            }
+        }
+        FieldKind::Int { .. }
+        | FieldKind::Float { .. }
+        | FieldKind::String
+        | FieldKind::List { .. } => {
+            let value = current.clone();
+            rsx! {
+                input {
+                    class: "ob-btn",
+                    r#type: "text",
+                    aria_label: "{name}",
+                    value: "{value}",
+                    oninput: move |evt| {
+                        session.write().form_values.insert(name.clone(), evt.value());
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn cli_drawer(open: bool, mut cli_open: Signal<bool>, cli: &str, yaml: &str) -> Element {
+    let cli_text = cli.to_string();
+    let yaml_text = yaml.to_string();
+    let cli_copy = cli_text.clone();
+    let yaml_copy = yaml_text.clone();
+    rsx! {
+        details {
+            class: "ob-cli",
+            open: open,
+            summary {
+                onclick: move |evt| {
+                    evt.prevent_default();
+                    let next = !*cli_open.read();
+                    cli_open.set(next);
+                },
+                "</> CLI"
+            }
+            pre { "{cli_text}" }
+            pre { "{yaml_text}" }
+            div { class: "ob-actions",
+                button {
+                    class: "ob-btn ob-btn--ghost",
+                    onclick: move |_| copy_text(&cli_copy),
+                    "Copy CLI"
                 }
                 button {
-                    class: "primary",
-                    onclick: move |_| run_batch_text(session, batch_text),
+                    class: "ob-btn ob-btn--ghost",
+                    onclick: move |_| copy_text(&yaml_copy),
+                    "Copy YAML"
+                }
+            }
+        }
+    }
+}
+
+fn batch_view(
+    session: Session,
+    cancel: CancelSlot,
+    batch_paths: Signal<Vec<PathBuf>>,
+    batch_dir: Signal<String>,
+    snap: &Workbench,
+) -> Element {
+    let dir = batch_dir.read().clone();
+    let count = batch_paths.read().len();
+    rsx! {
+        section { class: "ob-batch",
+            h2 { class: "ob-h3", "Batch" }
+            p { class: "ob-meta", "{count} files · output {dir}" }
+            div { class: "ob-actions",
+                button {
+                    class: "ob-btn ob-btn--primary",
+                    onclick: move |_| pick_batch(batch_paths, batch_dir),
+                    "Choose files…"
+                }
+                if NATIVE {
+                    button {
+                        class: "ob-btn",
+                        onclick: move |_| pick_batch_dir(batch_dir),
+                        "Output folder…"
+                    }
+                }
+                button {
+                    class: "ob-btn ob-btn--primary",
+                    disabled: snap.running,
+                    onclick: move |_| start_batch(session, cancel, batch_paths, batch_dir),
                     "Run batch"
                 }
-                {batch_table(&snap)}
-                h2 { "Watch folder" }
-                div { class: "row",
-                    input {
-                        r#type: "text",
-                        placeholder: "Folder to watch",
-                        aria_label: "Watch folder",
-                        value: "{watch_dir}",
-                        oninput: move |evt| watch_dir.set(evt.value()),
-                    }
-                    input {
-                        r#type: "text",
-                        placeholder: "Output folder",
-                        aria_label: "Watch output folder",
-                        value: "{watch_out}",
-                        oninput: move |evt| watch_out.set(evt.value()),
-                    }
-                }
-                div { class: "row",
-                    button {
-                        onclick: move |_| prime_watch(session, watcher, watch_dir, watch_out),
-                        "Remember current files"
-                    }
-                    button {
-                        class: "primary",
-                        onclick: move |_| poll_watch(session, watcher, watch_dir, watch_out),
-                        "Scan for new files"
-                    }
+                button {
+                    class: "ob-btn",
+                    onclick: move |_| reveal_dir(&batch_dir.read()),
+                    "Open output folder"
                 }
             }
-        }
-    }
-}
-
-fn apply_path(mut session: Signal<Workbench>, path: &'static str) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let mut current = session.write();
-    if let Err(err) = current.apply_route(engine.registry(), path) {
-        current.notice = Some(err.to_string());
-    }
-}
-
-fn ingest_files(mut session: Signal<Workbench>, evt: Event<FormData>) {
-    let files = evt.files();
-    spawn(async move {
-        for file in files {
-            let name = file.name();
-            match file.read_bytes().await {
-                Ok(bytes) => {
-                    let Ok(engine) = shared_engine() else {
-                        return;
+            div { class: "ob-queue",
+                {snap.batch.iter().map(|row| {
+                    let pct = present::progress_percent(row.done, row.total);
+                    let bar = format!("--value: {pct}%;");
+                    let name = row.name.clone();
+                    let status = batch_label(row.status);
+                    let class = match row.status {
+                        BatchStatus::Ok => "ob-status ob-status--clean",
+                        BatchStatus::Failed => "ob-status ob-status--danger",
+                        BatchStatus::Running => "ob-status ob-status--warn",
+                        BatchStatus::Pending => "ob-meta",
                     };
-                    let mut current = session.write();
-                    if let Err(err) = current.open_bytes(engine, &name, bytes.to_vec()) {
-                        current.notice = Some(err.to_string());
+                    let detail = row.error.clone().unwrap_or_else(|| row.outputs.join(", "));
+                    rsx! {
+                        div { key: "{row.path}", class: "ob-row",
+                            span { class: "ob-badge fmt-docs", "FILE" }
+                            span { class: "name", "{name}" }
+                            span { class: "ob-num ob-meta", "{row.done}/{row.total}" }
+                            div { class: "ob-progress", span { style: "{bar}" } }
+                            span { class: "{class}", "{status}" }
+                            if !detail.is_empty() {
+                                span { class: "ob-meta", "{detail}" }
+                            }
+                        }
                     }
+                })}
+            }
+        }
+    }
+}
+
+fn watch_view(
+    session: Session,
+    watch: WatchSig,
+    engine: &'static Engine,
+    _snap: &Workbench,
+) -> Element {
+    let active = watch.read().active;
+    let dir = watch.read().dir.clone();
+    let out = watch.read().output_dir.clone();
+    let log = watch.read().log.clone();
+    rsx! {
+        section { class: "ob-watch",
+            h2 { class: "ob-h3", "Watch folder" }
+            div { class: "ob-actions",
+                if active {
+                    span { class: "ob-pulse", aria_label: "Watching" }
                 }
-                Err(err) => {
-                    session.write().notice = Some(err.to_string());
+                button {
+                    class: "ob-btn",
+                    onclick: move |_| pick_watch_dir(watch, true),
+                    if dir.is_empty() { "Watch folder…" } else { "{dir}" }
+                }
+                button {
+                    class: "ob-btn",
+                    onclick: move |_| pick_watch_dir(watch, false),
+                    if out.is_empty() { "Output folder…" } else { "{out}" }
+                }
+                button {
+                    class: "ob-btn ob-btn--primary",
+                    onclick: move |_| toggle_watch(session, watch, engine),
+                    if active { "Stop" } else { "Start watching" }
+                }
+            }
+            div { class: "ob-queue",
+                {log.into_iter().enumerate().map(|(index, row)| {
+                    let name = row.name.clone();
+                    let status = batch_label(row.status);
+                    rsx! {
+                        div { key: "{index}-{name}", class: "ob-row",
+                            span { class: "name", "{name}" }
+                            span { "{status}" }
+                        }
+                    }
+                })}
+            }
+        }
+    }
+}
+
+fn choose_button(session: Session, replace: bool) -> Element {
+    rsx! {
+        if NATIVE {
+            button {
+                class: "ob-btn ob-btn--primary ob-btn--lg",
+                onclick: move |_| pick_native(session, replace),
+                "Choose Files…"
+            }
+        } else {
+            label { class: "ob-btn ob-btn--primary ob-btn--lg",
+                "Choose Files…"
+                input {
+                    class: "ob-file-input",
+                    r#type: "file",
+                    multiple: true,
+                    aria_label: "Choose files",
+                    onchange: move |evt| ingest_files(session, evt.files(), replace),
                 }
             }
         }
-    });
-}
-
-fn open_typed_path(mut session: Signal<Workbench>, path_text: Signal<String>) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let path = path_text.read().clone();
-    let mut current = session.write();
-    if let Err(err) = current.open_path(engine, std::path::Path::new(&path)) {
-        current.notice = Some(err.to_string());
     }
 }
 
-fn push_tool(mut session: Signal<Workbench>) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let mut current = session.write();
-    if let Err(err) = current.push_selected(engine.registry()) {
-        current.notice = Some(err.to_string());
+fn available_tabs(groups: &crate::model::ActionGroups) -> Vec<Tab> {
+    let mut tabs = Vec::new();
+    if !groups.targets.is_empty() || !groups.convert.is_empty() {
+        tabs.push(Tab::Convert);
     }
+    if !groups.edit.is_empty() || !groups.extract.is_empty() {
+        tabs.push(Tab::Edit);
+    }
+    if !groups.organize.is_empty() {
+        tabs.push(Tab::Organize);
+    }
+    if !groups.secure.is_empty() {
+        tabs.push(Tab::Protect);
+    }
+    if tabs.is_empty() {
+        tabs.push(Tab::Convert);
+    }
+    tabs
 }
 
-fn run_open_file(mut session: Signal<Workbench>) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let mut current = session.write();
-    let compiled = current.pipeline.compile(engine.registry());
-    match compiled {
+fn pressed(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
+}
+
+fn export_label(snap: &Workbench) -> String {
+    if snap.pipeline.steps.is_empty()
+        && let Some(id) = snap.selected_tool.as_deref()
+    {
+        return format!("{}…", present::tool_label(id));
+    }
+    if let Some(fmt) = snap.pipeline.output.as_deref() {
+        return format!("Export {}…", fmt.to_uppercase());
+    }
+    if let Some(id) = snap.selected_tool.as_deref() {
+        return format!("{}…", present::tool_label(id));
+    }
+    "Export…".to_string()
+}
+
+fn visible_steps(engine: &Engine, snap: &Workbench) -> Vec<String> {
+    match snap.armed_pipeline(engine.registry()) {
         Ok(pipeline) => {
-            let name = if current.name.is_empty() {
-                "input.bin".to_string()
-            } else {
-                current.name.clone()
-            };
-            let bytes = current.bytes.clone();
-            let format = pipeline.output.clone();
-            match model::run_memory(engine, &bytes, &name, &pipeline, format.as_deref()) {
-                Ok(done) => {
-                    let total: usize = done.bytes.iter().map(Vec::len).sum();
-                    current.notice = Some(format!("{} output(s), {total} bytes", done.bytes.len()));
+            if pipeline.steps.is_empty() {
+                if let Some(fmt) = pipeline.output.as_deref() {
+                    return vec![format!("Convert to {}", fmt.to_uppercase())];
                 }
-                Err(err) => current.notice = Some(err.to_string()),
+                return Vec::new();
             }
+            pipeline
+                .steps
+                .iter()
+                .map(|step| present::tool_label(&step.tool))
+                .collect()
         }
-        Err(err) => current.notice = Some(err.to_string()),
+        Err(_) => snap
+            .pipeline
+            .steps
+            .iter()
+            .map(|step| present::tool_label(&step.tool))
+            .collect(),
     }
 }
 
-fn run_batch_text(mut session: Signal<Workbench>, batch_text: Signal<String>) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let text = batch_text.read().clone();
-    let files: Vec<PathBuf> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .collect();
-    let mut current = session.write();
-    match current.pipeline.compile(engine.registry()) {
-        Ok(pipeline) => {
-            let dir = std::env::temp_dir().join(format!("oxi-ui-batch-{}", std::process::id()));
-            match model::run_batch(engine, &files, &pipeline, &dir) {
-                Ok(rows) => current.batch = rows,
-                Err(err) => current.notice = Some(err.to_string()),
-            }
-        }
-        Err(err) => current.notice = Some(err.to_string()),
-    }
-}
-
-fn watch_pipeline(session: Signal<Workbench>) -> Option<oxi::Pipeline> {
-    let Ok(engine) = shared_engine() else {
-        return None;
-    };
-    session.read().pipeline.compile(engine.registry()).ok()
-}
-
-fn prime_watch(
-    mut session: Signal<Workbench>,
-    mut watcher: Signal<Option<WatchFolder>>,
-    watch_dir: Signal<String>,
-    watch_out: Signal<String>,
-) {
-    let Some(pipeline) = watch_pipeline(session) else {
-        session.write().notice = Some("Fix the pipeline before watching a folder.".to_string());
-        return;
-    };
-    let mut folder = WatchFolder::new(
-        watch_dir.read().as_str(),
-        watch_out.read().as_str(),
-        pipeline,
-    );
-    match folder.prime() {
-        Ok(count) => {
-            session.write().notice =
-                Some(format!("Remembered {count} file(s) already in the folder."));
-            watcher.set(Some(folder));
-        }
-        Err(err) => session.write().notice = Some(err.to_string()),
-    }
-}
-
-fn poll_watch(
-    mut session: Signal<Workbench>,
-    mut watcher: Signal<Option<WatchFolder>>,
-    watch_dir: Signal<String>,
-    watch_out: Signal<String>,
-) {
-    let Ok(engine) = shared_engine() else {
-        return;
-    };
-    let Some(pipeline) = watch_pipeline(session) else {
-        session.write().notice = Some("Fix the pipeline before scanning.".to_string());
-        return;
-    };
-    if watcher.read().is_none() {
-        let mut folder = WatchFolder::new(
-            watch_dir.read().as_str(),
-            watch_out.read().as_str(),
-            pipeline.clone(),
-        );
-        if let Err(err) = folder.prime() {
-            session.write().notice = Some(err.to_string());
-            return;
-        }
-        watcher.set(Some(folder));
-    }
-    let mut slot = watcher.write();
-    let Some(folder) = slot.as_mut() else {
-        return;
-    };
-    folder.set_pipeline(pipeline);
-    match folder.poll(engine) {
-        Ok(rows) => {
-            if !rows.is_empty() {
-                session.write().batch = rows;
-            }
-            session.write().notice = Some("Watch scan finished.".to_string());
-        }
-        Err(err) => session.write().notice = Some(err.to_string()),
-    }
-}
-
-fn pipeline_text(engine: &oxi::Engine, snap: &Workbench) -> (String, String) {
-    match snap.pipeline.compile(engine.registry()) {
+fn pipeline_text(engine: &Engine, snap: &Workbench) -> (String, String) {
+    match snap.armed_pipeline(engine.registry()) {
         Ok(pipeline) => {
             let input = if snap.name.is_empty() {
                 "input.bin"
@@ -393,300 +1096,647 @@ fn pipeline_text(engine: &oxi::Engine, snap: &Workbench) -> (String, String) {
     }
 }
 
-fn probe_banner(probe: &model::ProbeView) -> Element {
-    let hash = probe.blake3.clone().unwrap_or_default();
-    let confidence = format!("{:.0}%", probe.confidence * 100.0);
-    let size = probe.size;
-    let format = probe.format.clone();
-    let mime = probe.mime.clone();
-    let flags = probe.flags.clone();
-    let details = probe.details.clone();
-    rsx! {
-        div { class: "probe",
-            p { strong { "{format}" } "  {mime}" }
-            p { class: "meta", "{size} bytes · {confidence} confidence" }
-            if !hash.is_empty() {
-                p { class: "hash", "{hash}" }
-            }
-            div { class: "flags",
-                {flags.into_iter().map(|flag| {
-                    let hot = flag.security;
-                    let name = flag.name.clone();
-                    rsx! {
-                        span {
-                            key: "{name}",
-                            class: if hot { "flag hot" } else { "flag" },
-                            "{name}"
-                        }
-                    }
-                })}
-            }
-            {details.into_iter().map(|(key, value)| rsx! {
-                p { key: "{key}", class: "meta", "{key}: {value}" }
-            })}
-        }
+fn batch_label(status: BatchStatus) -> &'static str {
+    match status {
+        BatchStatus::Pending => "Waiting",
+        BatchStatus::Running => "Running",
+        BatchStatus::Ok => "Done",
+        BatchStatus::Failed => "Failed",
     }
 }
 
-fn preview_body(snap: &Workbench) -> Element {
-    match &snap.preview {
-        None => rsx! { p { class: "hint", "Open a file to preview it." } },
-        Some(Preview::Image { data_uri, .. }) | Some(Preview::Page { data_uri }) => {
-            let uri = data_uri.clone();
-            rsx! { img { src: "{uri}", alt: "File preview" } }
-        }
-        Some(Preview::Text { body, truncated }) => {
-            let body = body.clone();
-            let truncated = *truncated;
-            rsx! {
-                pre { "{body}" }
-                if truncated {
-                    p { class: "hint", "Truncated." }
-                }
-            }
-        }
-        Some(Preview::Table { columns, rows }) => {
-            let columns = columns.clone();
-            let rows = rows.clone();
-            rsx! {
-                table {
-                    thead {
-                        tr {
-                            {columns.iter().map(|column| {
-                                let column = column.clone();
-                                rsx! { th { key: "{column}", "{column}" } }
-                            })}
-                        }
-                    }
-                    tbody {
-                        {rows.iter().enumerate().map(|(index, row)| {
-                            let row = row.clone();
-                            rsx! {
-                                tr { key: "{index}",
-                                    {row.into_iter().enumerate().map(|(cell_index, cell)| rsx! {
-                                        td { key: "{cell_index}", "{cell}" }
-                                    })}
-                                }
-                            }
-                        })}
-                    }
-                }
-            }
-        }
+fn apply_path(mut session: Session, path: &'static str) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let mut current = session.write();
+    if let Err(err) = current.apply_route(engine.registry(), path) {
+        current.fail(&err);
     }
 }
 
-fn option_form(session: Signal<Workbench>, snap: &Workbench) -> Element {
-    if snap.form.is_empty() {
-        return rsx! { p { class: "hint", "Choose an action to fill in its options." } };
-    }
-    let fields = snap.form.clone();
-    let values = snap.form_values.clone();
-    rsx! {
-        div {
-            {fields.into_iter().map(|field| {
-                let name = field.name.clone();
-                let doc = field.doc.clone();
-                let current = values.get(&field.name).cloned().unwrap_or_default();
-                let control = field_control(session, &field, current);
-                rsx! {
-                    div { key: "{name}", class: "field",
-                        label { "{name}"
-                            if field.required { " (required)" }
-                        }
-                        p { class: "hint", "{doc}" }
-                        {control}
-                    }
-                }
-            })}
-        }
+fn arm_pdf_export(mut session: Session) {
+    let mut current = session.write();
+    current.pipeline.steps.clear();
+    current.pipeline.output = Some("svg".into());
+    current.selected_tool = None;
+    current.armed = true;
+    current.notice = None;
+}
+
+fn arm(mut session: Session, id: &str) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let mut current = session.write();
+    if let Err(err) = current.arm_tool(engine.registry(), id) {
+        current.fail(&err);
     }
 }
 
-fn field_control(
-    mut session: Signal<Workbench>,
-    field: &crate::forms::Field,
-    current: String,
-) -> Element {
-    let name = field.name.clone();
-    match &field.kind {
-        FieldKind::Bool => {
-            let checked = current == "true" || current == "yes" || current == "1";
-            rsx! {
-                input {
-                    r#type: "checkbox",
-                    checked: checked,
-                    aria_label: "{name}",
-                    onchange: move |evt| {
-                        let value = if evt.checked() { "true" } else { "false" };
-                        session.write().form_values.insert(name.clone(), value.to_string());
-                    },
+fn chain(mut session: Session) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let mut current = session.write();
+    if let Err(err) = current.begin_chain(engine.registry()) {
+        current.fail(&err);
+    }
+}
+
+fn focus_at(mut session: Session, engine: &'static Engine, index: usize) {
+    {
+        let mut current = session.write();
+        if let Err(err) = current.focus_file(engine, index) {
+            current.fail(&err);
+            return;
+        }
+    }
+    on_background(move || refresh_preview(session, None));
+}
+
+fn remove_at(mut session: Session, engine: &'static Engine, index: usize) {
+    {
+        let mut current = session.write();
+        match current.remove_file(engine, index) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                current.fail(&err);
+                return;
+            }
+        }
+    }
+    on_background(move || refresh_preview(session, None));
+}
+
+fn pick_more(session: Session) {
+    if NATIVE {
+        pick_native(session, false);
+    }
+}
+
+fn ingest_files(mut session: Session, files: Vec<dioxus_elements::FileData>, replace: bool) {
+    spawn(async move {
+        let mut incoming = Vec::new();
+        for file in files {
+            let name = file.name();
+            match file.read_bytes().await {
+                Ok(bytes) => incoming.push((name, bytes.to_vec(), None)),
+                Err(err) => {
+                    let mut current = session.write();
+                    current.notice_level = NoticeLevel::Error;
+                    current.notice = Some(err.to_string());
                 }
             }
         }
-        FieldKind::Choice { choices } => {
-            let choices = choices.clone();
-            let selected = current.clone();
-            rsx! {
-                select {
-                    aria_label: "{name}",
-                    value: "{selected}",
-                    onchange: move |evt| {
-                        session.write().form_values.insert(name.clone(), evt.value());
-                    },
-                    {choices.into_iter().map(|choice| {
-                        let choice_label = choice.clone();
-                        rsx! { option { key: "{choice_label}", value: "{choice_label}", "{choice}" } }
-                    })}
-                }
-            }
+        if incoming.is_empty() {
+            return;
         }
-        FieldKind::Int { min, max } | FieldKind::Float { min, max } => {
-            let min_attr = min.map(|v| v.to_string()).unwrap_or_default();
-            let max_attr = max.map(|v| v.to_string()).unwrap_or_default();
-            let value = current.clone();
-            rsx! {
-                input {
-                    r#type: "number",
-                    aria_label: "{name}",
-                    min: "{min_attr}",
-                    max: "{max_attr}",
-                    value: "{value}",
-                    oninput: move |evt| {
-                        session.write().form_values.insert(name.clone(), evt.value());
-                    },
-                }
-            }
+        on_background(move || install_bytes(session, incoming, replace));
+    });
+}
+
+fn install_bytes(
+    mut session: Session,
+    incoming: Vec<(String, Vec<u8>, Option<PathBuf>)>,
+    replace: bool,
+) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let mut opened = Vec::new();
+    let mut warning = None;
+    for (name, bytes, path) in incoming {
+        match model::open_one(engine, &name, bytes, path) {
+            Ok(file) => opened.push(file),
+            Err(err) => warning = Some(err.to_string()),
         }
-        FieldKind::String | FieldKind::List { .. } => {
-            let value = current.clone();
-            rsx! {
-                input {
-                    r#type: "text",
-                    aria_label: "{name}",
-                    value: "{value}",
-                    oninput: move |evt| {
-                        session.write().form_values.insert(name.clone(), evt.value());
-                    },
-                }
+    }
+    {
+        let mut current = session.write();
+        if opened.is_empty() {
+            current.notice_level = NoticeLevel::Error;
+            current.notice = warning.or_else(|| Some("No file could be opened.".to_string()));
+            return;
+        }
+        if let Err(err) = current.attach_opened(engine, opened, replace) {
+            current.fail(&err);
+            return;
+        }
+        if let Some(warning) = warning {
+            current.notice_level = NoticeLevel::Warning;
+            current.notice = Some(warning);
+        }
+    }
+    refresh_preview(session, None);
+}
+
+fn refresh_preview(mut session: Session, cancel: Option<CancelToken>) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let preview_input = {
+        let current = session.read();
+        if current.bytes.is_empty() {
+            None
+        } else {
+            Some((current.name.clone(), current.bytes.clone()))
+        }
+    };
+    let Some((name, bytes)) = preview_input else {
+        session.write().preview = None;
+        return;
+    };
+    let token = cancel.unwrap_or_default();
+    let result = preview::preview_with(engine, &bytes, Some(&name), &token);
+    let mut current = session.write();
+    match result {
+        Ok(preview) => current.preview = Some(preview),
+        Err(err) => {
+            current.preview = None;
+            if err.code != "E-CANCELLED" {
+                current.notice_level = NoticeLevel::Warning;
+                current.notice = Some(format!("{}: {}", err.code, err.message));
             }
         }
     }
 }
 
-fn action_sidebar(mut session: Signal<Workbench>, snap: &Workbench) -> Element {
-    if snap.probe.is_none() {
-        return rsx! { p { class: "hint", "Actions appear after a file is probed." } };
-    }
-    let groups = snap.groups.clone();
-    rsx! {
-        div {
-            {action_group(session, "Convert", groups.convert)}
-            div { class: "group",
-                h2 { "Convert to" }
-                {groups.targets.iter().map(|target| {
-                    let format = target.format.clone();
-                    let label = format!("{} .{}", target.label, target.extension);
-                    rsx! {
-                        button {
-                            key: "{format}",
-                            class: "target",
-                            onclick: move |_| {
-                                session.write().pipeline.output = Some(format.clone());
-                            },
-                            "{label}"
-                        }
-                    }
-                })}
+fn start_export(mut session: Session, mut cancel: CancelSlot) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let (inputs, pipeline, format, before, id, token) = {
+        let mut current = session.write();
+        let pipeline = match current.armed_pipeline(engine.registry()) {
+            Ok(pipeline) => pipeline,
+            Err(err) => {
+                current.fail(&err);
+                return;
             }
-            {action_group(session, "Edit", groups.edit)}
-            {action_group(session, "Organize", groups.organize)}
-            {action_group(session, "Secure", groups.secure)}
-            {action_group(session, "Extract", groups.extract)}
+        };
+        let inputs = current.conversion_inputs(engine.registry(), &pipeline);
+        if inputs.is_empty() {
+            current.notice_level = NoticeLevel::Error;
+            current.notice = Some("E-UI-INPUT: open a file first".to_string());
+            return;
+        }
+        let before = inputs.iter().fold(0u64, |sum, (bytes, _)| {
+            sum.saturating_add(bytes.len() as u64)
+        });
+        let format = pipeline.output.clone();
+        cancel.read().cancel();
+        let token = CancelToken::new();
+        cancel.set(token.clone());
+        current.run_id = current.run_id.saturating_add(1);
+        let id = current.run_id;
+        current.running = true;
+        current.progress_done = 0;
+        current.progress_total = 1;
+        current.progress_unit = "file".to_string();
+        current.notice = None;
+        (inputs, pipeline, format, before, id, token)
+    };
+    on_background(move || {
+        let Ok(engine) = shared_engine() else {
+            return;
+        };
+        let result = model::run_memory_live(
+            engine,
+            &inputs,
+            &pipeline,
+            format.as_deref(),
+            &token,
+            move |done, total, unit: &str| {
+                let mut session = session;
+                let mut current = session.write();
+                if current.run_id == id {
+                    current.progress_done = done;
+                    current.progress_total = total;
+                    current.progress_unit = unit.to_string();
+                }
+            },
+        );
+        let mut current = session.write();
+        if current.run_id != id {
+            return;
+        }
+        current.running = false;
+        match result {
+            Ok(run) => {
+                current.store_run(run, before);
+                current.attach_output_preview(engine);
+            }
+            Err(err) => current.fail(&err),
+        }
+    });
+}
+
+fn save_outputs(mut session: Session) {
+    let artifacts: Vec<(String, Vec<u8>)> = session
+        .read()
+        .outputs
+        .iter()
+        .map(|item| (item.name.clone(), item.bytes.clone()))
+        .collect();
+    if artifacts.is_empty() {
+        return;
+    }
+    #[cfg(feature = "desktop")]
+    {
+        if artifacts.len() == 1 {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Save As")
+                .set_file_name(&artifacts[0].0)
+                .save_file()
+            else {
+                return;
+            };
+            match save::write_bytes_atomic(&path, &artifacts[0].1) {
+                Ok(()) => {
+                    let mut current = session.write();
+                    current.saved_paths = vec![path];
+                    current.notice_level = NoticeLevel::Success;
+                    current.notice = Some("Saved.".to_string());
+                }
+                Err(err) => session.write().fail(&err),
+            }
+            return;
+        }
+        let Some(dir) = rfd::FileDialog::new().set_title("Save files").pick_folder() else {
+            return;
+        };
+        let pairs: Vec<(&str, &[u8])> = artifacts
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        match save::write_named_files(&dir, &pairs) {
+            Ok(paths) => {
+                let mut current = session.write();
+                current.saved_paths = paths;
+                current.notice_level = NoticeLevel::Success;
+                current.notice = Some("Saved.".to_string());
+            }
+            Err(err) => session.write().fail(&err),
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        for (name, bytes) in &artifacts {
+            download_bytes(name, bytes);
+        }
+        let mut current = session.write();
+        current.notice_level = NoticeLevel::Success;
+        current.notice = Some("Download started.".to_string());
+    }
+}
+
+fn reveal_saved(mut session: Session) {
+    let Some(path) = session.read().saved_paths.first().cloned() else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(err) = save::reveal_path(&path) {
+        session.write().fail(&err);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        let _ = session;
+    }
+}
+
+fn reveal_dir(dir: &str) {
+    if dir.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = PathBuf::from(dir);
+        let _ = save::reveal_path(&path);
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn pick_native(session: Session, replace: bool) {
+    let Some(paths) = rfd::FileDialog::new()
+        .set_title("Choose files")
+        .pick_files()
+    else {
+        return;
+    };
+    on_background(move || open_paths(session, paths, replace));
+}
+
+#[cfg(not(feature = "desktop"))]
+fn pick_native(session: Session, replace: bool) {
+    let _ = (session, replace);
+}
+
+fn open_paths(mut session: Session, paths: Vec<PathBuf>, replace: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (session, paths, replace);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut incoming = Vec::new();
+        for path in paths {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    incoming.push((name, bytes, Some(path)));
+                }
+                Err(err) => {
+                    let mut current = session.write();
+                    current.notice_level = NoticeLevel::Error;
+                    current.notice = Some(err.to_string());
+                }
+            }
+        }
+        if !incoming.is_empty() {
+            install_bytes(session, incoming, replace);
         }
     }
 }
 
-fn action_group(
-    mut session: Signal<Workbench>,
-    title: &'static str,
-    actions: Vec<model::Action>,
-) -> Element {
-    rsx! {
-        div { class: "group",
-            h2 { "{title}" }
-            {actions.into_iter().map(|action| {
-                let id = action.id.clone();
-                let summary = action.summary.clone();
-                let lossy = action.lossy;
-                let id_for_click = id.clone();
-                rsx! {
-                    button {
-                        key: "{id}",
-                        class: "action",
-                        onclick: move |_| {
-                            let Ok(engine) = shared_engine() else { return };
-                            let mut current = session.write();
-                            if let Err(err) = current.select_tool(engine.registry(), &id_for_click) {
-                                current.notice = Some(err.to_string());
-                            }
-                        },
-                        "{summary}"
-                        small { "{id}" }
-                        if lossy {
-                            span { class: "lossy", "lossy" }
-                        }
-                    }
-                }
-            })}
+fn pick_batch(mut batch_paths: Signal<Vec<PathBuf>>, mut batch_dir: Signal<String>) {
+    #[cfg(feature = "desktop")]
+    {
+        let Some(paths) = rfd::FileDialog::new().set_title("Batch files").pick_files() else {
+            return;
+        };
+        if batch_dir.read().is_empty()
+            && let Some(first) = paths.first()
+        {
+            batch_dir.set(present::default_batch_dir(first).display().to_string());
         }
+        batch_paths.set(paths);
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = (batch_paths, batch_dir);
     }
 }
 
-fn batch_table(snap: &Workbench) -> Element {
-    if snap.batch.is_empty() {
-        return rsx! { p { class: "hint", "No batch yet." } };
+fn pick_batch_dir(mut batch_dir: Signal<String>) {
+    #[cfg(feature = "desktop")]
+    {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Output folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        batch_dir.set(dir.display().to_string());
     }
-    let rows = snap.batch.clone();
-    rsx! {
-        table { class: "batch-table",
-            thead {
-                tr {
-                    th { "File" }
-                    th { "Status" }
-                    th { "Progress" }
-                    th { "Warnings" }
-                    th { "Output" }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = batch_dir;
+    }
+}
+
+fn start_batch(
+    mut session: Session,
+    mut cancel: CancelSlot,
+    batch_paths: Signal<Vec<PathBuf>>,
+    batch_dir: Signal<String>,
+) {
+    let Ok(engine) = shared_engine() else {
+        return;
+    };
+    let paths = batch_paths.read().clone();
+    if paths.is_empty() {
+        session.write().notice_level = NoticeLevel::Error;
+        session.write().notice = Some("E-UI-BATCH: choose files first".to_string());
+        return;
+    }
+    let dir = if batch_dir.read().is_empty() {
+        present::default_batch_dir(&paths[0])
+    } else {
+        PathBuf::from(batch_dir.read().as_str())
+    };
+    let compiled = session.read().armed_pipeline(engine.registry());
+    let pipeline = match compiled {
+        Ok(pipeline) => pipeline,
+        Err(err) => {
+            session.write().fail(&err);
+            return;
+        }
+    };
+    {
+        let mut current = session.write();
+        current.batch = paths
+            .iter()
+            .map(|path| model::BatchFile {
+                path: path.display().to_string(),
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+                status: BatchStatus::Pending,
+                done: 0,
+                total: 0,
+                unit: String::new(),
+                warnings: Vec::new(),
+                error: None,
+                outputs: Vec::new(),
+            })
+            .collect();
+        current.batch_dir = dir.display().to_string();
+        current.running = true;
+        current.notice = None;
+        cancel.read().cancel();
+        let token = CancelToken::new();
+        cancel.set(token.clone());
+    }
+    let token = cancel.read().clone();
+    on_background(move || {
+        let Ok(engine) = shared_engine() else {
+            return;
+        };
+        let result = model::run_batch_live(
+            engine,
+            &paths,
+            &pipeline,
+            &dir,
+            &token,
+            move |index, row: &model::BatchFile| {
+                let mut session = session;
+                let mut current = session.write();
+                if let Some(slot) = current.batch.get_mut(index) {
+                    *slot = row.clone();
                 }
+            },
+        );
+        let mut current = session.write();
+        current.running = false;
+        match result {
+            Ok(rows) => {
+                current.batch = rows;
+                current.saved_paths = vec![dir];
+                current.notice_level = NoticeLevel::Success;
+                current.notice = Some("Batch finished.".to_string());
             }
-            tbody {
-                {rows.into_iter().map(|row| {
-                    let status = match row.status {
-                        BatchStatus::Pending => "pending",
-                        BatchStatus::Running => "running",
-                        BatchStatus::Ok => "ok",
-                        BatchStatus::Failed => "failed",
-                    };
-                    let class = if row.status == BatchStatus::Failed { "bad" } else { "ok" };
-                    let progress = format!("{} / {} {}", row.done, row.total, row.unit);
-                    let warnings = if row.warnings.is_empty() {
-                        String::new()
-                    } else {
-                        row.warnings.join(", ")
-                    };
-                    let output = row.error.clone().unwrap_or_else(|| row.outputs.join(", "));
-                    let name = row.name.clone();
-                    rsx! {
-                        tr { key: "{row.path}",
-                            td { "{name}" }
-                            td { class: "{class}", "{status}" }
-                            td { "{progress}" }
-                            td { "{warnings}" }
-                            td { "{output}" }
-                        }
+            Err(err) => current.fail(&err),
+        }
+    });
+}
+
+fn pick_watch_dir(mut watch: WatchSig, incoming: bool) {
+    #[cfg(feature = "desktop")]
+    {
+        let title = if incoming {
+            "Watch folder"
+        } else {
+            "Output folder"
+        };
+        let Some(dir) = rfd::FileDialog::new().set_title(title).pick_folder() else {
+            return;
+        };
+        let mut current = watch.write();
+        if incoming {
+            current.dir = dir.display().to_string();
+        } else {
+            current.output_dir = dir.display().to_string();
+        }
+        current.active = false;
+        current.folder_clear();
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = (watch, incoming);
+    }
+}
+
+fn toggle_watch(mut session: Session, mut watch: WatchSig, engine: &'static Engine) {
+    if watch.read().active {
+        watch.write().stop();
+        return;
+    }
+    let compiled = session.read().armed_pipeline(engine.registry());
+    let pipeline = match compiled {
+        Ok(pipeline) => pipeline,
+        Err(err) => {
+            session.write().fail(&err);
+            return;
+        }
+    };
+    if let Err(err) = watch.write().start(pipeline) {
+        session.write().fail(&err);
+        return;
+    }
+    spawn_watch(session, watch);
+}
+
+fn spawn_watch(mut session: Session, mut watch: WatchSig) {
+    {
+        let mut current = watch.write();
+        if current.thread_live {
+            return;
+        }
+        current.thread_live = true;
+    }
+    on_background(move || {
+        loop {
+            if !watch.read().active {
+                watch.write().thread_live = false;
+                break;
+            }
+            let Ok(engine) = shared_engine() else {
+                break;
+            };
+            let pipeline = session.read().armed_pipeline(engine.registry()).ok();
+            let mut slot = watch.write().take_folder();
+            let polled = if let Some(folder) = slot.as_mut() {
+                if let Some(pipeline) = pipeline {
+                    folder.set_pipeline(pipeline);
+                }
+                Some(folder.poll(engine))
+            } else {
+                None
+            };
+            match polled {
+                Some(Ok(rows)) => {
+                    let mut current = watch.write();
+                    for row in rows.iter().rev() {
+                        current.log.insert(0, row.clone());
                     }
-                })}
+                    current.log.truncate(40);
+                    current.put_folder(slot);
+                }
+                Some(Err(err)) => {
+                    session.write().fail(&err);
+                    watch.write().put_folder(slot);
+                }
+                None => {}
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            for _ in 0..10 {
+                if !watch.read().active {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
+    });
+}
+
+fn on_background(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::spawn(work);
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        spawn(async move {
+            work();
+        });
+    }
+}
+
+fn copy_text(text: &str) {
+    let escaped = js_string(text);
+    dioxus::document::eval(&format!("navigator.clipboard.writeText(\"{escaped}\")"));
+}
+
+#[cfg(not(feature = "desktop"))]
+fn download_bytes(name: &str, bytes: &[u8]) {
+    let b64 = preview::base64_encode(bytes);
+    let name = js_string(name);
+    dioxus::document::eval(&format!(
+        r#"{{
+            const bin = atob("{b64}");
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            const blob = new Blob([arr]);
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "{name}";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(a.href);
+        }}"#
+    ));
+}
+
+fn js_string(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '<' => out.push_str("\\u003c"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }

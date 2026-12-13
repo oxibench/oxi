@@ -55,6 +55,11 @@ __all__ = [
     "tools",
 ]
 
+
+def __dir__() -> list[str]:
+    """Only the public names. Imports such as ``os`` and ``json`` stay private."""
+    return list(__all__)
+
 for _cls in (
     OxiError,
     UsageError,
@@ -337,6 +342,23 @@ def _tool_ids(engine: Engine) -> set[str]:
     return cached
 
 
+def _resolve_step_name(name: str, engine: Engine) -> str:
+    """Return a tool id or verb, or raise ``AttributeError`` for a typo."""
+    known = _tool_ids(engine)
+    if name in known:
+        return name
+    mapped = _attr_to_tool(name, engine)
+    if mapped in known:
+        return mapped
+    verb = name.replace("_", "-")
+    if any(
+        tid.split(".", 1)[-1] in (name, verb) or tid.split(".", 1)[-1].replace("-", "_") == name
+        for tid in known
+    ):
+        return name if "_" not in name else mapped
+    raise AttributeError(f"'{Pipeline.__name__}' object has no attribute {name!r}")
+
+
 def _attr_to_tool(name: str, engine: Engine) -> str:
     """Map ``pdf_compress`` to ``pdf.compress`` and ``text_line_endings`` to ``text.line-endings``."""
     if "_" not in name:
@@ -434,7 +456,8 @@ def convert(
 class Pipeline:
     """A chain of tools over one or more inputs.
 
-    Calling an unknown attribute appends a step. ``compress`` stays the verb
+    Calling a tool name appends a step. An unknown name raises ``AttributeError``.
+    ``compress`` stays the verb
     ``compress``. ``pdf_compress`` becomes ``pdf.compress``. A hyphenated id
     such as ``text.line-endings`` is written ``text_line_endings``. Ids with
     several dots, such as codecs, go through :meth:`step`.
@@ -471,7 +494,7 @@ class Pipeline:
     def __getattr__(self, name: str) -> Callable[..., "Pipeline"]:
         if name.startswith("_"):
             raise AttributeError(name)
-        tool = _attr_to_tool(name, _pick(self._engine))
+        tool = _resolve_step_name(name, _pick(self._engine))
 
         def method(**opts: Any) -> "Pipeline":
             self._filter = None

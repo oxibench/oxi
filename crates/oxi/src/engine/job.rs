@@ -293,6 +293,11 @@ pub struct Job {
     /// Allow experimental tools. Default true; the CLI sets it from `-X`.
     #[serde(default = "yes")]
     pub allow_experimental: bool,
+    /// When packing an archive, read through symbolic links. Off by default:
+    /// a symlink input is refused with `E-IO-SYMLINK` instead of storing the
+    /// target's contents.
+    #[serde(default)]
+    pub follow_symlinks: bool,
 }
 
 impl Default for Job {
@@ -311,6 +316,7 @@ impl Default for Job {
             via: None,
             timeout: None,
             allow_experimental: true,
+            follow_symlinks: false,
         }
     }
 }

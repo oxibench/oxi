@@ -3,11 +3,17 @@
 //! checked against the pixel limit before resvg may decode them.
 
 use crate::header::HeaderInfo;
-use oxi_core::format::SVG;
-use oxi_core::ir::{ColorSpace, Frame, PixelFormat, Raster};
-use oxi_core::{Ctx, Limits, OxiError, Result, ToolOptions};
+use oxi_core::format::{GIF, JPEG, PNG, SVG, WEBP};
+use oxi_core::ir::{
+    Color, ColorSpace, Frame, Paint, PathSeg, PixelFormat, Raster, Stroke, Transform, VecItem,
+    Vector,
+};
+use oxi_core::{
+    Cost, Ctx, IrKind, Limits, OptionSchema, Options, OxiError, ProbeReport, Result, Signature,
+    Tool, ToolOptions, Value,
+};
 use resvg::{tiny_skia, usvg};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// SVG rendering options.
 #[derive(ToolOptions, Debug, Default)]
@@ -38,17 +44,37 @@ fn reject_compressed(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn bundled_fonts() -> Arc<usvg::fontdb::Database> {
+    static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        for face in oxi_render::fonts::bundled() {
+            db.load_font_data(face.data.to_vec());
+        }
+        db.set_sans_serif_family("Liberation Sans");
+        db.set_serif_family("Liberation Serif");
+        db.set_monospace_family("Liberation Mono");
+        db.set_cursive_family("Carlito");
+        db.set_fantasy_family("Carlito");
+        Arc::new(db)
+    })
+    .clone()
+}
+
 /// Parse an SVG with every external path disabled.
 fn parse(ctx: &Ctx, data: &[u8], dpi: f32) -> Result<usvg::Tree> {
     reject_compressed(data)?;
     let opt = usvg::Options {
         resources_dir: None,
         dpi,
+        font_family: "Liberation Sans".to_owned(),
         max_depth: ctx.limits.max_depth,
         ..usvg::Options::default()
     };
+    let fonts = usvg::FontdbResolver::new(bundled_fonts);
     let limits: Limits = ctx.limits.clone();
     let resolvers = usvg::Resolvers {
+        font: &fonts,
         image_href: usvg::ImageHrefResolver {
             // Embedded `data:` images only, and only within the pixel limit.
             resolve_data: Box::new(move |mime, bytes, opts, resolvers| {
@@ -136,12 +162,6 @@ pub(crate) fn render(ctx: &Ctx, data: &[u8], o: &SvgOpts) -> Result<Raster> {
     let size = tree.size();
     let (w, h) = target_size(size.width(), size.height(), o)?;
     ctx.limits.check_pixels(w, h, 1)?;
-    if has_text(data) {
-        ctx.warn(
-            "W-IMAGE-SVG-TEXT",
-            "SVG text is not rendered: this build loads no fonts for SVG",
-        );
-    }
     ctx.check_cancelled()?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h)
         .ok_or_else(|| OxiError::limit("pixels", format!("cannot allocate a {w}x{h} canvas")))?;
@@ -175,10 +195,220 @@ pub(crate) fn render(ctx: &Ctx, data: &[u8], o: &SvgOpts) -> Result<Raster> {
     })
 }
 
-fn has_text(data: &[u8]) -> bool {
-    std::str::from_utf8(data)
-        .map(|s| s.contains("<text") || s.contains(":text"))
-        .unwrap_or(false)
+/// Decode an SVG into a [`Vector`]. Text is outlined with the bundled fonts.
+pub(crate) fn to_vector(ctx: &Ctx, data: &[u8]) -> Result<Vector> {
+    let tree = parse(ctx, data, 96.0)?;
+    let mut items = Vec::new();
+    let mut lossy =
+        !tree.filters().is_empty() || !tree.masks().is_empty() || !tree.clip_paths().is_empty();
+    walk(ctx, tree.root(), &mut items, 1.0, 0, &mut lossy)?;
+    if lossy {
+        ctx.warn(
+            "W-IMAGE-SVG-VECTOR-LOSSY",
+            "a clip, mask, filter, pattern or radial gradient was approximated",
+        );
+    }
+    let size = tree.size();
+    Ok(Vector {
+        width: size.width(),
+        height: size.height(),
+        items,
+    })
+}
+
+fn walk(
+    ctx: &Ctx,
+    group: &usvg::Group,
+    items: &mut Vec<VecItem>,
+    opacity: f32,
+    depth: u32,
+    lossy: &mut bool,
+) -> Result<()> {
+    ctx.limits.check_depth(depth)?;
+    ctx.check_cancelled()?;
+    let op = (opacity * group.opacity().get()).clamp(0.0, 1.0);
+    if group.clip_path().is_some() || group.mask().is_some() {
+        *lossy = true;
+    }
+    for child in group.children() {
+        ctx.limits.check_entries(items.len() as u64 + 1)?;
+        match child {
+            usvg::Node::Group(g) => walk(ctx, g, items, op, depth + 1, lossy)?,
+            usvg::Node::Path(p) => push_path(p, items, op, lossy),
+            usvg::Node::Text(t) => walk(ctx, t.flattened(), items, op, depth + 1, lossy)?,
+            usvg::Node::Image(img) => push_image(ctx, img, items, lossy)?,
+        }
+    }
+    Ok(())
+}
+
+fn segs_of(path: &usvg::tiny_skia_path::Path) -> Vec<PathSeg> {
+    use usvg::tiny_skia_path::PathSegment;
+    path.segments()
+        .map(|seg| match seg {
+            PathSegment::MoveTo(p) => PathSeg::MoveTo(p.x, p.y),
+            PathSegment::LineTo(p) => PathSeg::LineTo(p.x, p.y),
+            PathSegment::QuadTo(a, b) => PathSeg::QuadTo(a.x, a.y, b.x, b.y),
+            PathSegment::CubicTo(a, b, c) => PathSeg::CubicTo(a.x, a.y, b.x, b.y, c.x, c.y),
+            PathSegment::Close => PathSeg::Close,
+        })
+        .collect()
+}
+
+fn color_of(c: usvg::Color, alpha: f32) -> Color {
+    Color {
+        r: f32::from(c.red) / 255.0,
+        g: f32::from(c.green) / 255.0,
+        b: f32::from(c.blue) / 255.0,
+        a: alpha.clamp(0.0, 1.0),
+    }
+}
+
+fn paint_of(p: &usvg::Paint, opacity: f32, lossy: &mut bool) -> Option<Paint> {
+    match p {
+        usvg::Paint::Color(c) => Some(Paint::Solid(color_of(*c, opacity))),
+        usvg::Paint::LinearGradient(g) => {
+            let stops = g
+                .stops()
+                .iter()
+                .map(|s| {
+                    (
+                        s.offset().get(),
+                        color_of(s.color(), opacity * s.opacity().get()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if stops.is_empty() {
+                None
+            } else {
+                Some(Paint::Linear {
+                    from: (g.x1(), g.y1()),
+                    to: (g.x2(), g.y2()),
+                    stops,
+                })
+            }
+        }
+        usvg::Paint::RadialGradient(g) => {
+            *lossy = true;
+            g.stops()
+                .first()
+                .map(|s| Paint::Solid(color_of(s.color(), opacity * s.opacity().get())))
+        }
+        usvg::Paint::Pattern(_) => {
+            *lossy = true;
+            None
+        }
+    }
+}
+
+fn push_path(path: &usvg::Path, items: &mut Vec<VecItem>, opacity: f32, lossy: &mut bool) {
+    if !path.is_visible() {
+        return;
+    }
+    let Some(abs) = path.data().clone().transform(path.abs_transform()) else {
+        *lossy = true;
+        return;
+    };
+    let segs = segs_of(&abs);
+    if segs.is_empty() {
+        return;
+    }
+    if path
+        .fill()
+        .is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd)
+    {
+        *lossy = true;
+    }
+    let fill = path
+        .fill()
+        .and_then(|f| paint_of(f.paint(), opacity * f.opacity().get(), lossy));
+    let stroke = path.stroke().and_then(|s| {
+        Some(Stroke {
+            paint: paint_of(s.paint(), opacity * s.opacity().get(), lossy)?,
+            width: s.width().get(),
+            dash: s.dasharray().unwrap_or(&[]).to_vec(),
+        })
+    });
+    if fill.is_none() && stroke.is_none() {
+        return;
+    }
+    items.push(VecItem::Path {
+        segs,
+        fill,
+        stroke,
+        transform: Transform::IDENTITY,
+    });
+}
+
+fn push_image(
+    ctx: &Ctx,
+    img: &usvg::Image,
+    items: &mut Vec<VecItem>,
+    lossy: &mut bool,
+) -> Result<()> {
+    if !img.is_visible() {
+        return Ok(());
+    }
+    let decoded = match img.kind() {
+        usvg::ImageKind::PNG(d) => Some((PNG, d.as_slice())),
+        usvg::ImageKind::JPEG(d) => Some((JPEG, d.as_slice())),
+        usvg::ImageKind::GIF(d) => Some((GIF, d.as_slice())),
+        usvg::ImageKind::WEBP(d) => Some((WEBP, d.as_slice())),
+        usvg::ImageKind::SVG(_) => {
+            *lossy = true;
+            None
+        }
+    };
+    let Some((format, bytes)) = decoded else {
+        return Ok(());
+    };
+    let raster = crate::decode::decode(ctx, format, bytes)?;
+    let (w, h) = (img.size().width(), img.size().height());
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Ok(());
+    }
+    let t = img.abs_transform();
+    items.push(VecItem::Image {
+        raster: Arc::new(raster),
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        transform: Transform([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty]),
+    });
+    Ok(())
+}
+
+/// `image.decode.svg-vector`: SVG to [`Vector`], so a later PDF encode can stay vector.
+pub(crate) struct DecodeSvgVector;
+
+impl Tool for DecodeSvgVector {
+    fn id(&self) -> &'static str {
+        "image.decode.svg-vector"
+    }
+    fn summary(&self) -> &'static str {
+        "Decode SVG to a vector drawing; text is outlined with the bundled fonts"
+    }
+    fn signature(&self) -> Signature {
+        Signature::decode(SVG, IrKind::Vector)
+    }
+    fn options(&self) -> &'static OptionSchema {
+        &oxi_core::options::NO_OPTIONS
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        // Keeps SVG vector (paths, fills, strokes, glyph outlines), so vector
+        // targets such as PDF win over rasterizing to a fixed DPI bitmap.
+        Cost {
+            lossy: false,
+            time: 6,
+            memory: 0,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+        let blob = crate::single(inputs)?.into_blob()?;
+        ctx.limits.check_input(blob.data.len() as u64)?;
+        Ok(vec![Value::Vector(Arc::new(to_vector(ctx, &blob.data)?))])
+    }
 }
 
 /// What a probe learns from an SVG without rendering it.
@@ -332,5 +562,43 @@ mod tests {
         );
         let entity = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>"#;
         assert!(scan(entity).is_err());
+    }
+
+    #[test]
+    fn text_pixels_differ_from_a_blank_svg() {
+        let blank = br#"<svg xmlns="http://www.w3.org/2000/svg" width="220" height="48"/>"#;
+        let text = br##"<svg xmlns="http://www.w3.org/2000/svg" width="220" height="48"><text x="4" y="32" font-family="Liberation Sans" font-size="28" fill="#111">Hello Oxibench</text></svg>"##;
+        let with = render(&ctx(), text, &SvgOpts::default()).unwrap();
+        let without = render(&ctx(), blank, &SvgOpts::default()).unwrap();
+        let ink = |r: &Raster| {
+            r.frames[0]
+                .data
+                .chunks(4)
+                .filter(|p| p.get(3).copied().unwrap_or(0) > 16)
+                .count()
+        };
+        assert!(ink(&with) > ink(&without));
+        assert!(ink(&with) > 20, "text drew {} ink pixels", ink(&with));
+    }
+
+    #[test]
+    fn vector_keeps_shapes_and_text_outlines() {
+        let v = to_vector(&ctx(), SQUARE).unwrap();
+        assert!(v.width >= 10.0 && v.height >= 20.0);
+        assert!(
+            v.items
+                .iter()
+                .any(|i| matches!(i, oxi_core::ir::VecItem::Path { fill: Some(_), .. }))
+        );
+        let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="32"><text x="2" y="24" font-size="20" font-family="Liberation Sans">Hello Oxibench</text></svg>"#;
+        let outlined = to_vector(&ctx(), text).unwrap();
+        assert!(
+            outlined
+                .items
+                .iter()
+                .any(|i| matches!(i, oxi_core::ir::VecItem::Path { .. })),
+            "text should become vector outlines"
+        );
+        assert!(to_vector(&ctx(), b"<svg").is_err());
     }
 }

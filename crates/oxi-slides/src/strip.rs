@@ -1,0 +1,95 @@
+//! `slides.strip`: drop author, title and revision metadata from a deck.
+//!
+//! The slide XML is copied unchanged. `docProps/core.xml` (PPTX) and `meta.xml`
+//! (ODP) are replaced with empty property parts.
+
+use crate::zip::{Zip, ZipWriter};
+use oxi_core::format::{ODP, PPTX};
+use oxi_core::{Blob, Bytes, Ctx, Kind, Options, OxiError, Result, Role, Signature, Tool, Value};
+
+/// `slides.strip`.
+pub struct Strip;
+
+impl Tool for Strip {
+    fn id(&self) -> &'static str {
+        "slides.strip"
+    }
+    fn summary(&self) -> &'static str {
+        "Remove author, title and revision metadata from a presentation"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Any, Role::Transform)
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+        let mut out = Vec::with_capacity(inputs.len());
+        for v in inputs {
+            ctx.check_cancelled()?;
+            let blob = v.into_blob()?;
+            let fmt = match blob.format {
+                Some(f) => f,
+                None => ctx.format_of(&blob)?,
+            };
+            if fmt != PPTX && fmt != ODP {
+                return Err(OxiError::unsupported(
+                    "E-SLIDES-STRIP",
+                    format!("metadata stripping is not available for {fmt} files"),
+                ));
+            }
+            let data = strip_zip(ctx, blob.data.clone())?;
+            let mut stripped = Blob::new(data, fmt);
+            if let Some(name) = blob.name {
+                stripped = stripped.named(name);
+            }
+            out.push(Value::Bytes(stripped));
+        }
+        Ok(out)
+    }
+}
+
+const EMPTY_CORE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" \
+xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" \
+xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"/>";
+
+const EMPTY_APP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">\
+<Application>Oxibench</Application></Properties>";
+
+const EMPTY_META: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"><office:meta>\
+<meta:generator>Oxibench</meta:generator></office:meta></office:document-meta>";
+
+fn strip_zip(ctx: &Ctx, data: Bytes) -> Result<Vec<u8>> {
+    let z = Zip::open(data, &ctx.limits)?;
+    let names: Vec<String> = z.entries().iter().map(|e| e.name.clone()).collect();
+    let mut w = ZipWriter::new();
+    if names.iter().any(|n| n.eq_ignore_ascii_case("mimetype")) {
+        let bytes = z.read("mimetype")?.unwrap_or_default();
+        w.add("mimetype", &bytes, false)?;
+    }
+    for name in &names {
+        if name.eq_ignore_ascii_case("mimetype") {
+            continue;
+        }
+        ctx.check_cancelled()?;
+        let bytes = z.read(name)?.unwrap_or_default();
+        let rewritten = rewrite(name, &bytes);
+        w.add(name, &rewritten, true)?;
+    }
+    w.finish()
+}
+
+fn rewrite(name: &str, data: &[u8]) -> Vec<u8> {
+    let n = name.trim_start_matches('/').to_ascii_lowercase();
+    if n == "docprops/core.xml" {
+        return EMPTY_CORE.as_bytes().to_vec();
+    }
+    if n == "docprops/app.xml" || n == "docprops/custom.xml" {
+        return EMPTY_APP.as_bytes().to_vec();
+    }
+    if n == "meta.xml" {
+        return EMPTY_META.as_bytes().to_vec();
+    }
+    data.to_vec()
+}

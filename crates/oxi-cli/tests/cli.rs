@@ -523,7 +523,13 @@ fn mcp_subcommand_serves_jsonrpc() {
 
     // With --allow-dir, initialize + tools/list work over stdio.
     let mut child = Command::new(OXI)
-        .args(["mcp", "--allow-dir", d.path().to_str().unwrap()])
+        .args([
+            "mcp",
+            "--mode",
+            "full",
+            "--allow-dir",
+            d.path().to_str().unwrap(),
+        ])
         .current_dir(d.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -552,4 +558,224 @@ fn mcp_subcommand_serves_jsonrpc() {
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "oxibench");
     assert!(lines[1]["result"]["tools"].as_array().unwrap().len() >= 50);
+}
+
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn png_with_text() -> Vec<u8> {
+    fn crc(buf: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &byte in buf {
+            c ^= u32::from(byte);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(4 + data.len());
+        body.extend_from_slice(kind);
+        body.extend_from_slice(data);
+        let sum = crc(&body);
+        let mut out = Vec::new();
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend(body);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out
+    }
+    let mut png = PNG[..PNG.len() - 12].to_vec();
+    let mut text = b"Comment".to_vec();
+    text.push(0);
+    text.extend_from_slice(b"SecretAuthor");
+    png.extend(chunk(b"tEXt", &text));
+    png.extend(chunk(b"IEND", b""));
+    png
+}
+
+#[test]
+fn same_format_strip_metadata_removes_pdf_and_png_metadata() {
+    let d = Dir::new();
+    let hello = include_bytes!("../../../corpus/smoke/valid/hello.pdf");
+    d.write("hello.pdf", hello);
+    let tagged = d.oxi(&[
+        "pdf",
+        "set-metadata",
+        "hello.pdf",
+        "-o",
+        "meta.pdf",
+        "--title",
+        "Secret Title",
+        "--author",
+        "Secret Author",
+    ]);
+    assert_eq!(code(&tagged), 0, "{}", stderr(&tagged));
+    let copied = d.oxi(&["meta.pdf", "copy.pdf"]);
+    assert_eq!(code(&copied), 0, "{}", stderr(&copied));
+    let copy = std::fs::read(d.path().join("copy.pdf")).unwrap();
+    assert!(
+        copy.windows(13).any(|w| w == b"Secret Author"),
+        "plain copy should keep the author"
+    );
+    let stripped = d.oxi(&["--strip-metadata", "meta.pdf", "out.pdf"]);
+    assert_eq!(code(&stripped), 0, "{}", stderr(&stripped));
+    let out = std::fs::read(d.path().join("out.pdf")).unwrap();
+    assert!(
+        !out.windows(13).any(|w| w == b"Secret Author"),
+        "author survived --strip-metadata"
+    );
+    assert!(
+        !out.windows(12).any(|w| w == b"Secret Title"),
+        "title survived --strip-metadata"
+    );
+
+    let png = png_with_text();
+    d.write("in.png", &png);
+    let kept = d.oxi(&["in.png", "copy.png"]);
+    assert_eq!(code(&kept), 0, "{}", stderr(&kept));
+    assert!(
+        std::fs::read(d.path().join("copy.png"))
+            .unwrap()
+            .windows(12)
+            .any(|w| w == b"SecretAuthor")
+    );
+    let image = d.oxi(&["--strip-metadata", "in.png", "out.png"]);
+    assert_eq!(code(&image), 0, "{}", stderr(&image));
+    assert!(
+        !std::fs::read(d.path().join("out.png"))
+            .unwrap()
+            .windows(12)
+            .any(|w| w == b"SecretAuthor"),
+        "png text survived --strip-metadata"
+    );
+}
+
+#[test]
+fn explain_and_dry_run_print_the_plan_once() {
+    let d = Dir::new();
+    d.write("a.txt", b"x\n");
+    let o = d.oxi(&["--explain", "-n", "a.txt", "b.txt"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let text = format!("{}{}", stdout(&o), stderr(&o));
+    assert_eq!(text.matches("copy").count(), 1, "{text}");
+}
+
+#[test]
+fn unknown_convert_option_is_rejected() {
+    let d = Dir::new();
+    d.write("a.png", PNG);
+    let bad = d.oxi(&["--opt", "qualty=10", "a.png", "b.jpg"]);
+    assert_eq!(code(&bad), 2, "{}", stderr(&bad));
+    assert!(stderr(&bad).contains("E-OPT-UNKNOWN"), "{}", stderr(&bad));
+    let good = d.oxi(&["--opt", "quality=80", "a.png", "b.jpg"]);
+    assert_eq!(code(&good), 0, "{}", stderr(&good));
+    assert!(d.exists("b.jpg"));
+}
+
+#[test]
+fn password_flag_fails_when_stdin_is_not_a_terminal() {
+    let d = Dir::new();
+    d.write("a.txt", b"x\n");
+    let o = d.oxi(&["--password", "a.txt", "b.txt"]);
+    assert_eq!(code(&o), 6, "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains("E-PASSWORD-REQUIRED"), "{err}");
+    assert!(err.contains("OXI_PASSWORD"), "{err}");
+}
+
+#[test]
+fn keygen_writes_a_key_without_an_input_file() {
+    let d = Dir::new();
+    let o = d.oxi(&["crypto", "keygen", "-o", "key.txt"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let text = d.read("key.txt");
+    assert!(text.contains("AGE-SECRET-KEY-"), "{text}");
+}
+
+#[test]
+fn schema_option_reads_an_at_file() {
+    let d = Dir::new();
+    d.write("a.json", br#"{"n": 1}"#);
+    d.write("schema.json", br#"{"type": "object"}"#);
+    let o = d.oxi(&["data", "validate", "a.json", "--schema", "@schema.json"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+}
+
+#[test]
+fn help_lists_only_compiled_families_and_mcp_hides_convert_flags() {
+    let help = Command::new(OXI)
+        .arg("--help")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let text = stdout(&help);
+    assert!(text.contains("Families:"), "{text}");
+    assert!(text.contains("pdf"), "{text}");
+    assert!(!text.contains(" audio "), "{text}");
+    assert!(!text.contains(" video "), "{text}");
+    assert!(!text.contains(" ml "), "{text}");
+    let mcp = Command::new(OXI)
+        .args(["mcp", "--help"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let mcp_text = format!("{}{}", stdout(&mcp), stderr(&mcp));
+    assert!(mcp_text.contains("--mode"), "{mcp_text}");
+    assert!(mcp_text.contains("--families"), "{mcp_text}");
+    assert!(!mcp_text.contains("--opt"), "{mcp_text}");
+    assert!(!mcp_text.contains("--via"), "{mcp_text}");
+    assert!(!mcp_text.contains("--in-place"), "{mcp_text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_create_refuses_symlinks_and_keeps_the_file_mode() {
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = Dir::new();
+    let real = d.path().join("real.txt");
+    let mut file = std::fs::File::create(&real).unwrap();
+    file.write_all(b"#!/bin/sh\necho hi\n").unwrap();
+    drop(file);
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let canary = std::env::temp_dir().join(format!("oxi-canary-{}", std::process::id()));
+    std::fs::write(&canary, b"CANARY-SECRET-BYTES").unwrap();
+    symlink(&canary, d.path().join("evil_link")).unwrap();
+    let refused = d.oxi(&[
+        "archive",
+        "create",
+        "real.txt",
+        "evil_link",
+        "-o",
+        "sym.tar",
+    ]);
+    let _ = std::fs::remove_file(&canary);
+    // One `archive.create` call takes both files, so a single failure is exit 7
+    // (the job had two inputs and one failure record).
+    assert_eq!(code(&refused), 7, "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("E-IO-SYMLINK"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!d.exists("sym.tar"));
+    let packed = d.oxi(&["archive", "create", "real.txt", "-o", "ok.tar"]);
+    assert_eq!(code(&packed), 0, "{}", stderr(&packed));
+    let listed = d.oxi(&["archive", "list", "ok.tar"]);
+    assert_eq!(code(&listed), 0, "{}", stderr(&listed));
+    let text = stdout(&listed);
+    assert!(
+        text.contains("493") || text.contains("755") || text.contains("0o755"),
+        "mode was not preserved: {text}"
+    );
 }

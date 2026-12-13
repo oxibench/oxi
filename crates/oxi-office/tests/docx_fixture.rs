@@ -3,9 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use oxi_core::format::DOCX;
-use oxi_core::ir::{Align, Block, Doc, Inline};
-use oxi_core::{Blob, Ctx, Options, Registry, Value};
-use std::io::{Cursor, Write};
+use oxi_core::ir::{Align, Block, Color, Doc, Inline, Resource};
+use oxi_core::{Blob, Bytes, Ctx, Options, Registry, Value};
+use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
 const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -233,4 +233,79 @@ fn reads_hand_written_docx() {
     };
     assert_eq!(inlines.len(), 1);
     assert!(matches!(&inlines[0], Inline::Text { text, .. } if text == "Inserted"));
+}
+
+#[test]
+fn paragraph_shading_round_trips_and_images_are_embedded() {
+    let document = format!(
+        r#"<?xml version="1.0"?><w:document {W}><w:body>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="1A1A2E"/></w:pPr><w:r><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:t>Night</w:t></w:r></w:p>
+</w:body></w:document>"#
+    );
+    let packed = zip(&[
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        ("word/document.xml", &document),
+    ]);
+    let mut doc = decode(packed);
+    let Block::Para { inlines, .. } = &doc.blocks[0] else {
+        panic!("{:?}", doc.blocks);
+    };
+    let Inline::Text { text, style } = &inlines[0] else {
+        panic!("{inlines:?}");
+    };
+    assert_eq!(text, "Night");
+    assert_eq!(style.color, Some(Color::WHITE));
+    assert_eq!(style.highlight, Some(Color::rgba8(0x1A, 0x1A, 0x2E, 255)));
+
+    doc.blocks.push(Block::Para {
+        style: oxi_core::ir::ParaStyle::default(),
+        inlines: vec![Inline::Image {
+            resource: 0,
+            alt: "pic".into(),
+            width: Some(30.0),
+            height: Some(15.0),
+        }],
+    });
+    doc.resources.push(Resource {
+        name: "pic.png".into(),
+        mime: "image/png".into(),
+        data: Bytes::from(vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+    });
+    let c = ctx();
+    let bytes = oxi_office::docx::write::encode(&c, &doc).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut document = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut document)
+        .unwrap();
+    assert!(document.contains("w:fill=\"1A1A2E\""), "{document}");
+    assert!(document.contains("w:color w:val=\"FFFFFF\"") || document.contains("w:val=\"FFFFFF\""));
+    assert!(document.contains("cx=\"381000\""), "{document}");
+    assert!(archive.by_name("word/media/pic.png").is_ok());
+    let mut types = String::new();
+    archive
+        .by_name("[Content_Types].xml")
+        .unwrap()
+        .read_to_string(&mut types)
+        .unwrap();
+    assert!(types.contains("image/png"), "{types}");
+    let mut rels = String::new();
+    archive
+        .by_name("word/_rels/document.xml.rels")
+        .unwrap()
+        .read_to_string(&mut rels)
+        .unwrap();
+    assert!(rels.contains("media/pic.png"), "{rels}");
+
+    let html = String::from_utf8(oxi_office::html::encode(&c, &doc).unwrap()).unwrap();
+    assert!(html.contains("background-color: #1A1A2E"), "{html}");
+    assert!(
+        html.contains("color: #FFFFFF") || html.contains("color: #ffffff"),
+        "{html}"
+    );
 }

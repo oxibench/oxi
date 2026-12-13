@@ -52,6 +52,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(compose::Montage);
     reg.add(compose::FramesJoin);
     reg.add(compose::FramesSplit);
+    reg.add(svg::DecodeSvgVector);
     reg.add_prober(probe::ImageProber);
 }
 

@@ -4,7 +4,7 @@
 
 Catalog formats (5): Excel workbook (`.xlsx`), OpenDocument spreadsheet (`.ods`), CSV (`.csv`), TSV (`.tsv`, `.tab`), Apache Parquet (`.parquet`).
 
-19 tools in this build (10 user tools, 9 codecs).
+20 tools in this build (11 user tools, 9 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -825,6 +825,47 @@ oxi.Pipeline("in.xlsx").step("sheet.stats").run()
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.xlsx").step("sheet.stats").run();
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `sheet.strip`
+
+Remove author, title and revision metadata from a spreadsheet
+
+| | |
+| --- | --- |
+| ID | `sheet.strip` |
+| Stability | stable |
+| Role | transform |
+| Input | `*` (one) |
+| Output | `*` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+```sh
+oxi sheet strip in.xlsx -o out.xlsx
+oxi in.xlsx -f "strip" out.xlsx
+oxi sheet strip '*.xlsx' -o 'out/{stem}.xlsx'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.xlsx").step("sheet.strip").save("out.xlsx")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.xlsx").step("sheet.strip").save("out.xlsx");
 ```
 
 ### Limits

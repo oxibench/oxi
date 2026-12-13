@@ -4,7 +4,7 @@
 
 Catalog formats (2): PowerPoint presentation (`.pptx`), OpenDocument presentation (`.odp`).
 
-8 tools in this build (6 user tools, 2 codecs).
+9 tools in this build (7 user tools, 2 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -327,6 +327,47 @@ oxi.Pipeline("in.pptx").step("slides.stats").run()
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.pptx").step("slides.stats").run();
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `slides.strip`
+
+Remove author, title and revision metadata from a presentation
+
+| | |
+| --- | --- |
+| ID | `slides.strip` |
+| Stability | stable |
+| Role | transform |
+| Input | `*` (one) |
+| Output | `*` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+```sh
+oxi slides strip in.pptx -o out.pptx
+oxi in.pptx -f "strip" out.pptx
+oxi slides strip '*.pptx' -o 'out/{stem}.pptx'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.pptx").step("slides.strip").save("out.pptx")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.pptx").step("slides.strip").save("out.pptx");
 ```
 
 ### Limits

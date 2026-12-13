@@ -168,6 +168,10 @@ pub(crate) struct FontInfo<'a> {
     standard: Standard,
     /// Whether the font name says bold.
     pub bold: bool,
+    /// Whether the font name says italic or oblique.
+    pub italic: bool,
+    /// Family name with the subset prefix and style suffix removed.
+    pub family: String,
     /// Whether the font is embedded.
     pub embedded: bool,
 }
@@ -179,13 +183,32 @@ enum Standard {
     Fixed,
 }
 
+/// Family from a BaseFont, dropping a subset tag (`ABCDEF+`) and a style suffix.
+fn font_family(raw: &str) -> String {
+    let name = match raw.rsplit_once('+') {
+        Some((prefix, rest))
+            if prefix.len() == 6 && prefix.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            rest
+        }
+        _ => raw,
+    };
+    let head = name.split([',', '-']).next().unwrap_or(name).trim();
+    if head.is_empty() {
+        "Helvetica".to_string()
+    } else {
+        head.to_string()
+    }
+}
+
 impl<'a> FontInfo<'a> {
     /// Read a font dictionary.
     pub(crate) fn new(doc: &'a Document, font: &'a Dictionary, limit: usize) -> Self {
         let subtype = get_name(doc, font, b"Subtype").unwrap_or_default();
-        let base = get_name(doc, font, b"BaseFont")
-            .map(|n| String::from_utf8_lossy(n).to_ascii_lowercase())
+        let raw = get_name(doc, font, b"BaseFont")
+            .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
+        let base = raw.to_ascii_lowercase();
         let encoding = font.get_font_encoding_with_limit(doc, limit).ok();
         let two_byte = subtype == b"Type0";
         let mut info = FontInfo {
@@ -198,6 +221,8 @@ impl<'a> FontInfo<'a> {
             scale: 0.001,
             standard: Standard::None,
             bold: base.contains("bold") || base.contains("black") || base.contains("heavy"),
+            italic: base.contains("italic") || base.contains("oblique"),
+            family: font_family(&raw),
             embedded: false,
         };
         if two_byte {

@@ -23,6 +23,53 @@ function targets() {
   return [...writes].sort();
 }
 
+let edgesPromise = null;
+
+/** Codec edges (input kind → output kind) from every module's tool list. */
+function codecEdges() {
+  if (!edgesPromise) {
+    edgesPromise = Promise.all(
+      manifest.modules.map((mod) =>
+        client.tools(mod.name).then((r) => r.tools || []).catch(() => []),
+      ),
+    ).then((lists) => {
+      const edges = [];
+      for (const tool of lists.flat()) {
+        if (tool.role !== 'decode' && tool.role !== 'encode' && tool.role !== 'convert') continue;
+        if (tool.input_arity !== 'one' || tool.output_arity !== 'one') continue;
+        if (!tool.input || !tool.output || tool.input === '*' || tool.output === '*') continue;
+        edges.push([tool.input, tool.output]);
+      }
+      return edges;
+    });
+  }
+  return edgesPromise;
+}
+
+/**
+ * Formats reachable from `from` along codec edges. A PDF that was encoded
+ * from a raster has no text layer, so it is not a route into a document.
+ */
+function reachableFormats(from, edges) {
+  const seen = new Set([`${from}\0`]);
+  const queue = [[from, false]];
+  const formats = [];
+  while (queue.length) {
+    const [node, rasterPdf] = queue.shift();
+    for (const [input, output] of edges) {
+      if (input !== node) continue;
+      if (rasterPdf && output === '<doc>') continue;
+      const nextRaster = output === 'pdf' && node === '<raster>';
+      const key = `${output}\0${nextRaster ? 1 : 0}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push([output, nextRaster]);
+      if (!output.startsWith('<') && output !== from) formats.push(output);
+    }
+  }
+  return [...new Set(formats)].sort();
+}
+
 async function take(f) {
   status(`Probing ${f.name}...`);
   $('result-section').hidden = true;
@@ -32,7 +79,16 @@ async function take(f) {
     file = { name: f.name, data: r.data };
     $('probe').textContent = JSON.stringify(r.report, null, 2);
     const sel = $('target');
-    sel.replaceChildren(...targets().filter((t) => t !== r.report.format).map((t) => new Option(t, t)));
+    const from = r.report.format;
+    let choices = targets().filter((t) => t !== from);
+    try {
+      const edges = await codecEdges();
+      const reachable = reachableFormats(from, edges);
+      if (reachable.length) choices = reachable;
+    } catch {
+      /* keep the unfiltered list if a module's tool catalog cannot be read */
+    }
+    sel.replaceChildren(...choices.map((t) => new Option(t, t)));
     $('probe-section').hidden = false;
     status(`${r.report.format}, ${r.report.size} bytes (probed with the ${r.module} module)`);
   } catch (e) {

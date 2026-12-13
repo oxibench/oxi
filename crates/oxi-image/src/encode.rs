@@ -152,7 +152,7 @@ pub(crate) fn encode(ctx: &Ctx, r: &Raster, format: FormatId, p: &Params) -> Res
     match format {
         f if f == PNG => encode_png(ctx, r, p),
         f if f == JPEG => encode_jpeg(ctx, r, p),
-        f if f == WEBP => encode_webp(ctx, r),
+        f if f == WEBP => encode_webp(ctx, r, p),
         f if f == GIF => encode_gif(ctx, r),
         f if f == TIFF => encode_tiff(ctx, r, p),
         f if f == BMP => encode_bmp(ctx, r),
@@ -343,7 +343,56 @@ fn vp8l(data: &[u8], w: u32, h: u32, alpha: bool) -> Result<Vec<u8>> {
         .ok_or_else(|| OxiError::internal("WebP encoder produced a short chunk"))
 }
 
-fn encode_webp(ctx: &Ctx, r: &Raster) -> Result<Vec<u8>> {
+fn encode_webp_lossy(ctx: &Ctx, r: &Raster, quality: u8) -> Result<Vec<u8>> {
+    check_max(WEBP, r, 16_384)?;
+    let r = reduce_depth(ctx, r, WEBP)?;
+    let alpha = r.format.has_alpha();
+    let target = if alpha {
+        PixelFormat::Rgba8
+    } else {
+        PixelFormat::Rgb8
+    };
+    let r = convert_format(ctx, &r, target)?;
+    let data = r
+        .frames
+        .first()
+        .map(|f| f.data.as_slice())
+        .ok_or_else(|| OxiError::internal("raster without frames"))?;
+    let mut buf = Vec::new();
+    let mut enc = image_webp::WebPEncoder::new(&mut buf);
+    let mut params = image_webp::EncoderParams::default();
+    params.use_lossy = true;
+    params.lossy_quality = quality.clamp(1, 100);
+    enc.set_params(params);
+    if let Some(icc) = &r.icc {
+        enc.set_icc_profile(icc.to_vec());
+    }
+    if let Some(exif) = exif_bytes(&r) {
+        enc.set_exif_metadata(exif);
+    }
+    if let Some(xmp) = &r.xmp {
+        enc.set_xmp_metadata(xmp.to_vec());
+    }
+    let ct = if alpha {
+        image_webp::ColorType::Rgba8
+    } else {
+        image_webp::ColorType::Rgb8
+    };
+    ctx.check_cancelled()?;
+    enc.encode(data, r.width, r.height, ct)
+        .map_err(|e| encode_err(WEBP, e))?;
+    Ok(buf)
+}
+
+fn encode_webp(ctx: &Ctx, r: &Raster, p: &Params) -> Result<Vec<u8>> {
+    if r.frames.len() > 1 && p.quality.is_some() {
+        ctx.warn(
+            "W-IMAGE-WEBP-ANIM-LOSSLESS",
+            "animated WebP is written losslessly; `quality` applies to a still image",
+        );
+    } else if let Some(q) = p.quality {
+        return encode_webp_lossy(ctx, r, q);
+    }
     check_max(WEBP, r, 16_384)?;
     let r = reduce_depth(ctx, r, WEBP)?;
     let alpha = r.format.has_alpha();

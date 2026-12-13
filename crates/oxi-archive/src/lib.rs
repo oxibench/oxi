@@ -2,7 +2,7 @@
 //!
 //! Codecs `archive.decode.<format>` / `archive.encode.<format>` connect ZIP, TAR,
 //! TGZ, TBZ2, TXZ, TZST, 7z, GZ, BZ2, XZ and ZSTD with `Ir(Archive)`; RAR is
-//! decode only. User tools: `archive.create`, `archive.extract`, `archive.list`,
+//! decode only. User tools: `archive.create`, `archive.strip`, `archive.extract`, `archive.list`,
 //! `archive.test`, `archive.protect` and `archive.unlock`. Conversion between
 //! archive formats goes through the planner (zip -> `Ir(Archive)` -> tgz).
 //!
@@ -81,6 +81,7 @@ pub fn register(reg: &mut Registry) {
         }
     }
     reg.add(tools::Create);
+    reg.add(tools::Strip);
     reg.add(tools::Extract);
     reg.add(tools::List);
     reg.add(tools::Test);

@@ -4,7 +4,7 @@
 
 Catalog formats (7): Word document (`.docx`), OpenDocument text (`.odt`), Rich Text Format (`.rtf`), HTML (`.html`, `.htm`), Markdown (`.md`, `.markdown`), EPUB (`.epub`), Typst markup (`.typ`).
 
-24 tools in this build (8 user tools, 16 codecs).
+25 tools in this build (9 user tools, 16 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -947,6 +947,47 @@ oxi.Pipeline("in.docx").step("office.stats").run()
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.docx").step("office.stats").run();
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `office.strip`
+
+Remove author, title, subject, comments and revision metadata from an office file
+
+| | |
+| --- | --- |
+| ID | `office.strip` |
+| Stability | stable |
+| Role | transform |
+| Input | `*` (one) |
+| Output | `*` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+```sh
+oxi office strip in.docx -o out.docx
+oxi in.docx -f "strip" out.docx
+oxi office strip '*.docx' -o 'out/{stem}.docx'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.docx").step("office.strip").save("out.docx")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.docx").step("office.strip").save("out.docx");
 ```
 
 ### Limits

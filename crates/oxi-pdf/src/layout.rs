@@ -2,13 +2,27 @@
 //! to blocks, blocks to reading order across columns, and tables from
 //! ruling lines or column alignment. Heuristic by nature.
 
-use crate::interp::{Glyph, PageScan, Rule};
+use crate::interp::{Glyph, PageScan, Rule, Shade};
 use crate::util::Rect;
+
+/// One styled span inside a [`Segment`].
+#[derive(Debug, Clone)]
+pub(crate) struct StyleRun {
+    pub text: String,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: [f32; 3],
+    pub font: String,
+}
 
 /// A run of glyphs on one baseline without a large gap.
 #[derive(Debug, Clone)]
 pub(crate) struct Segment {
     pub text: String,
+    /// Styled pieces of `text`, in order. Their texts concatenate to `text`
+    /// before trimming.
+    pub runs: Vec<StyleRun>,
     /// Glyph index for every char of `text` (`None` for synthesized spaces).
     pub chars: Vec<Option<usize>>,
     pub x0: f32,
@@ -46,26 +60,6 @@ impl Block {
             .collect::<Vec<_>>()
             .join("\n")
     }
-    /// The block's text as one paragraph (lines joined, hyphenation undone).
-    pub(crate) fn paragraph(&self) -> String {
-        let mut out = String::new();
-        for line in &self.lines {
-            let t = line.text.trim();
-            if t.is_empty() {
-                continue;
-            }
-            if out.ends_with('-')
-                && t.chars().next().is_some_and(char::is_lowercase)
-                && out.chars().rev().nth(1).is_some_and(char::is_alphabetic)
-            {
-                out.pop();
-            } else if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(t);
-        }
-        out
-    }
 }
 
 /// A table found on a page.
@@ -73,6 +67,8 @@ impl Block {
 pub(crate) struct Table {
     pub bbox: Rect,
     pub rows: Vec<Vec<String>>,
+    /// Fill colour per cell, parallel to `rows`. Empty when none were found.
+    pub fills: Vec<Vec<Option<[f32; 3]>>>,
 }
 
 /// An item in reading order.
@@ -86,10 +82,55 @@ pub(crate) enum Item {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Layout {
     pub items: Vec<Item>,
+    pub images: Vec<crate::interp::Placed>,
+    pub shades: Vec<Shade>,
+    /// Vector art or shading the document IR cannot represent.
+    pub complex: bool,
 }
 
 fn seg_bbox(s: &Segment) -> Rect {
     [s.x0, s.y - s.size * 0.22, s.x1, s.y + s.size * 0.78]
+}
+
+fn rect_area(r: Rect) -> f32 {
+    (r[2] - r[0]).abs() * (r[3] - r[1]).abs()
+}
+
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = a[2].min(b[2]);
+    let y1 = a[3].min(b[3]);
+    (x1 - x0).max(0.0) * (y1 - y0).max(0.0)
+}
+
+/// Fill behind `target`, ignoring a shade that covers most of the page.
+pub(crate) fn shade_for(
+    shades: &[Shade],
+    target: Rect,
+    page_area: f32,
+) -> Option<(usize, [f32; 3])> {
+    let carea = rect_area(target).max(1.0);
+    shades
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            let sarea = rect_area(s.bbox);
+            if page_area > 1.0 && sarea > page_area * 0.85 {
+                return false;
+            }
+            overlap(s.bbox, target) >= carea * 0.45
+        })
+        .map(|(i, s)| (i, s.color))
+}
+
+/// A shade about the size of one cell.
+fn cell_shade(shades: &[Shade], cell: Rect) -> Option<[f32; 3]> {
+    let carea = rect_area(cell).max(1.0);
+    shades
+        .iter()
+        .find(|s| rect_area(s.bbox) <= carea * 4.0 && overlap(s.bbox, cell) >= carea * 0.45)
+        .map(|s| s.color)
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -99,6 +140,38 @@ fn union(a: Rect, b: Rect) -> Rect {
         a[2].max(b[2]),
         a[3].max(b[3]),
     ]
+}
+
+fn style_run(text: &str, g: &Glyph) -> StyleRun {
+    StyleRun {
+        text: text.to_string(),
+        size: g.size,
+        bold: g.bold,
+        italic: g.italic,
+        color: g.color,
+        font: g.font.clone(),
+    }
+}
+
+fn same_run(r: &StyleRun, g: &Glyph) -> bool {
+    r.bold == g.bold
+        && r.italic == g.italic
+        && r.font == g.font
+        && (r.size - g.size).abs() < 0.4
+        && r.color
+            .iter()
+            .zip(g.color)
+            .all(|(a, b)| (a - b).abs() < 0.02)
+}
+
+fn push_run(seg: &mut Segment, g: &Glyph) {
+    if seg.runs.last().is_some_and(|r| same_run(r, g)) {
+        if let Some(r) = seg.runs.last_mut() {
+            r.text.push_str(&g.text);
+        }
+    } else {
+        seg.runs.push(style_run(&g.text, g));
+    }
 }
 
 /// Group the given glyphs into segments, top to bottom then left to right.
@@ -148,7 +221,11 @@ pub(crate) fn segments(glyphs: &[Glyph], subset: &[usize]) -> Vec<Segment> {
                     if gap > em * 0.15 && !s.text.ends_with(' ') {
                         s.text.push(' ');
                         s.chars.push(None);
+                        if let Some(r) = s.runs.last_mut() {
+                            r.text.push(' ');
+                        }
                     }
+                    push_run(s, g);
                     for c in g.text.chars() {
                         s.text.push(c);
                         s.chars.push(Some(i));
@@ -161,6 +238,9 @@ pub(crate) fn segments(glyphs: &[Glyph], subset: &[usize]) -> Vec<Segment> {
                     if !s.text.ends_with(' ') {
                         s.text.push(' ');
                         s.chars.push(Some(i));
+                        if let Some(r) = s.runs.last_mut() {
+                            r.text.push(' ');
+                        }
                     }
                     s.x1 = s.x1.max(g.x + g.w);
                     continue;
@@ -170,6 +250,7 @@ pub(crate) fn segments(glyphs: &[Glyph], subset: &[usize]) -> Vec<Segment> {
                 continue;
             }
             seg = Some(Segment {
+                runs: vec![style_run(&g.text, g)],
                 chars: g.text.chars().map(|_| Some(i)).collect(),
                 text: g.text.clone(),
                 x0: g.x,
@@ -415,12 +496,30 @@ pub(crate) fn layout(scan: &PageScan, page_width: f32) -> Layout {
         if !any {
             continue;
         }
-        let rows: Vec<Vec<String>> = cells
-            .iter()
-            .map(|row| row.iter().map(|c| cell_text(glyphs, c)).collect())
-            .filter(|row: &Vec<String>| row.iter().any(|c| !c.is_empty()))
-            .collect();
-        items.push(Item::Table(Table { bbox, rows }));
+        let mut texts = Vec::new();
+        let mut fills = Vec::new();
+        for (ri, row) in cells.iter().enumerate() {
+            let line: Vec<String> = row.iter().map(|c| cell_text(glyphs, c)).collect();
+            if line.iter().all(|c| c.is_empty()) {
+                continue;
+            }
+            let wi = rows.saturating_sub(1).saturating_sub(ri);
+            let y0 = ys.get(wi).copied().unwrap_or(bbox[1]);
+            let y1 = ys.get(wi + 1).copied().unwrap_or(bbox[3]);
+            let mut row_fill = Vec::with_capacity(cols);
+            for ci in 0..cols {
+                let x0 = xs.get(ci).copied().unwrap_or(bbox[0]);
+                let x1 = xs.get(ci + 1).copied().unwrap_or(bbox[2]);
+                row_fill.push(cell_shade(&scan.shades, [x0, y0.min(y1), x1, y0.max(y1)]));
+            }
+            texts.push(line);
+            fills.push(row_fill);
+        }
+        items.push(Item::Table(Table {
+            bbox,
+            rows: texts,
+            fills,
+        }));
     }
 
     let rest: Vec<usize> = (0..glyphs.len())
@@ -432,6 +531,9 @@ pub(crate) fn layout(scan: &PageScan, page_width: f32) -> Layout {
     items.extend(blocks(flow).into_iter().map(Item::Block));
     Layout {
         items: reading_order(items),
+        images: scan.images.clone(),
+        shades: scan.shades.clone(),
+        complex: scan.complex,
     }
 }
 
@@ -507,6 +609,7 @@ fn aligned_tables(segs: Vec<Segment>, page_width: f32) -> (Vec<Table>, Vec<Segme
             tables.push(Table {
                 bbox,
                 rows: out_rows,
+                fills: Vec::new(),
             });
         } else {
             for line in lines.get(i..j).unwrap_or_default() {
@@ -554,6 +657,9 @@ mod tests {
                     w: 5.0,
                     size: 10.0,
                     bold: false,
+                    italic: false,
+                    color: [0.0, 0.0, 0.0],
+                    font: String::new(),
                     op: 0,
                     elem: 0,
                     code_index: 0,

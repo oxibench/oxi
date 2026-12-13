@@ -161,6 +161,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
 
 /// `Doc` to EPUB 3.
 pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
+    crate::util::warn_light_text(ctx, doc);
     let names = crate::docx::write::unique_names(&doc.resources);
     let mut chapters: Vec<Vec<Block>> = vec![Vec::new()];
     for b in &doc.blocks {

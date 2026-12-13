@@ -20,6 +20,7 @@ mod odp;
 mod opc;
 mod pptx;
 mod probe;
+mod strip;
 mod textlayout;
 mod xml;
 mod zip;
@@ -44,6 +45,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(Outline);
     reg.add(Merge);
     reg.add(Stats);
+    reg.add(strip::Strip);
     reg.add_prober(SlidesProber);
 }
 
