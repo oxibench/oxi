@@ -72,7 +72,7 @@ Phase 0 is real and measured. Everything else in this document is not.
 
 | Area | State today | What the suite needs |
 | --- | --- | --- |
-| Local ML | `oxi-ml` verifies manifest, size and SHA-256 of model files. `ml.remove-background` (u2netp) and `ml.ocr` (ocrs models) run in pure Rust through `rten`; `ml.upscale` and `ml.transcribe` still return `E-ML-NOT-IMPLEMENTED`. Apple Vision OCR and Lift Subject do work on macOS through `oxi-apple`. | A real inference runtime (`oxi-inference`) with checked forward passes |
+| Local ML | `oxi-ml` verifies manifest, size and SHA-256 of model files. `ml.remove-background` (u2netp), `ml.ocr` (ocrs), `ml.transcribe` (Whisper tiny/base) and `ml.upscale` (Real-ESRGAN) run on CPU in pure Rust through `rten`. Apple Vision OCR and Lift Subject do work on macOS through `oxi-apple`. | A real inference runtime (`oxi-inference`) with checked forward passes |
 | Video | MP4/MOV/WebM/Matroska containers, stream-copy, AV1 encode (`rav1e`), AV1/VP8/VP9/H.264 decode in pure Rust. HEVC decode and H.264/HEVC/AAC encode are refused with `E-VIDEO-CODEC-UNSUPPORTED`. | Hardware codecs behind a platform layer, a timeline model |
 | Audio | WAV, FLAC, OGG/Vorbis, MP3, AAC, ALAC decode and FLAC/Vorbis/Opus encode via `symphonia`, `flacenc`, `opus-pure`, `vorbis-enc`. Offline only. | A real-time graph, device I/O, DSP |
 | Raster | CPU decode/encode and `tiny-skia` rasterization (`oxi-render`). 8-bit centric. | Tiled 16/32-bit float canvases, GPU compositing, ICC pipeline |
@@ -398,7 +398,7 @@ Offline speech-to-text and text-to-speech in one app, and the speech service for
 
 | Id | Milestone | Done when |
 | --- | --- | --- |
-| VO-1 | Inference proof | One Whisper size gives correct transcripts on CPU and Metal; `ml.transcribe` in Oxibench stops returning `E-ML-NOT-IMPLEMENTED` |
+| VO-1 | Inference proof | One Whisper size gives correct transcripts on CPU and Metal; matches or beats the CPU `rten` path `ml.transcribe` already ships |
 | VO-2 | Transcribe | Batch and live STT with word timings, SRT/VTT/DOCX/Markdown export |
 | VO-3 | Diarize | Speaker labels, editable transcript with audio sync |
 | VO-4 | Speak | Kokoro and Piper TTS, multi-speaker scripts, WAV/MP3/Opus export |
@@ -526,13 +526,13 @@ Universal file engine, CLI, desktop app, WASM workbench, bindings and MCP. **Exi
 Build the shared crates first and prove them with the app that needs the least real-time machinery.
 
 - `oxi-ui-kit`: brand tokens, core widgets, accessibility, keyboard maps.
-- `oxi-inference`: Candle and CoreML backends behind one trait; first checked forward pass (Whisper tiny/base) replacing the `E-ML-NOT-IMPLEMENTED` stubs in `ml.transcribe`. Model manifest and BLAKE3 verification. Hub MVP: model cache and downloader only.
+- `oxi-inference`: Candle and CoreML backends behind one trait; GPU forward passes for the models `oxi-ml` already runs on CPU through `rten` (Whisper, Real-ESRGAN, u2netp, ocrs). Model manifest and BLAKE3 verification. Hub MVP: model cache and downloader only.
 - `oxi-gpu` and `oxi-scene`: tiled canvas, blend shaders, layer graph, undo journal, first `.oxiproj` writer and reader.
 - **OxiVoice** VO-1 to VO-3 (transcription, diarization, caption export).
 - **OxiPixel** PX-1 to PX-3 and **OxiVector** VC-1 to VC-2 as MVPs. Both prove `oxi-scene`, `oxi-gpu` and the engine's `Raster`/`Vector` extensions from opposite directions.
 
 **Exit criteria:**
-- The ML stubs in `oxi-ml` are replaced by checked forward passes, verified on public test audio.
+- The CPU `rten` paths in `oxi-ml` gain GPU backends, verified against the CPU results on public test audio and images.
 - OxiPixel opens and saves a layered `.oxiproj` and exports PNG/TIFF/EXR through the engine; OxiVector round-trips SVG/PDF through the `Vector` IR.
 - The Oxibench CLI size and cold-start numbers in the README benchmark table do not regress.
 

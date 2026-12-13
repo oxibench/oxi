@@ -38,6 +38,6 @@ cargo run -p oxi-ui --features desktop
 ## ML and platform notes
 
 The `apple` family (Vision OCR, Lift Subject) is macOS only. On Windows, `ml.*` tools
-(`--features ml`) verify model files from `MODELS.md`. `ml.remove-background` (u2netp) and `ml.ocr` (ocrs-layout detection and recognition models) run in pure Rust through `rten`; `ml.upscale` and `ml.transcribe` still return `E-ML-NOT-IMPLEMENTED`
+(`--features ml`) verify model files from `MODELS.md`. `ml.remove-background` (u2netp), `ml.ocr` (ocrs models), `ml.transcribe` (Whisper tiny/base) and `ml.upscale` (Real-ESRGAN) run in pure Rust through `rten`; fetch models with `oxi models download <name>`
 for inference on every platform; see `docs/oxisuite-roadmap.md`. Every other family behaves the same on
 Windows, Linux and macOS.
