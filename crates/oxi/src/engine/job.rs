@@ -33,6 +33,10 @@ pub struct Config {
     /// Byte-identical output for identical input: `now_epoch` becomes
     /// `SOURCE_DATE_EPOCH` (or 0) and tools fix ids and ordering.
     pub deterministic: bool,
+    /// Embed images a Markdown or HTML input names by a relative path
+    /// (`![](img/a.png)`), read from the input file's directory. Only for
+    /// inputs given as paths; never outside that directory. Default true.
+    pub local_resources: bool,
 }
 
 /// Default memory budget: 2 GiB.
@@ -48,6 +52,7 @@ impl Default for Config {
             font_dirs: Vec::new(),
             system_fonts: true,
             deterministic: false,
+            local_resources: true,
         }
     }
 }

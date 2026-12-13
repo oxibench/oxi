@@ -34,7 +34,7 @@ pub mod tool;
 pub mod value;
 
 pub use bytes::Bytes;
-pub use ctx::{CancelToken, Ctx, Limits};
+pub use ctx::{CancelToken, Ctx, Limits, ResourceResolver, normalize_resource_path};
 pub use error::{ErrorKind, Location, OxiError, Result};
 pub use event::{Event, NullReporter, Reporter};
 pub use format::{Family, FormatId, FormatInfo};

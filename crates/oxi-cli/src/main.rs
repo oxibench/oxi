@@ -282,6 +282,7 @@ fn settings(m: &ArgMatches) -> Result<Settings> {
     // System fonts are a fallback for characters the bundled fonts lack. Only
     // the directory names go in; nothing is read unless layout needs them.
     config.system_fonts = !flag(m, "no-system-fonts");
+    config.local_resources = !flag(m, "no-local-resources");
     config.font_dirs = user_font_dirs;
     let mut convert_opts = Map::new();
     if let Ok(Some(opts)) = m.try_get_many::<String>("opt") {

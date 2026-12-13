@@ -3,7 +3,9 @@
 //!
 //! Writing is lossy: paragraph formatting, fonts, sizes, colours, underline,
 //! image sizes, cell spans and fields have no Markdown form. Images are
-//! embedded as `data:` URIs; reading never fetches remote images.
+//! embedded as `data:` URIs; reading embeds `data:` URIs and images given by a
+//! relative path the shell resolves (see `Ctx::resource`), and never fetches
+//! remote images.
 
 use crate::util;
 use oxi_core::ir::{
@@ -14,7 +16,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options,
     Parser, Tag, TagEnd,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const NOTE_MARK: &str = "\u{0}oxi-footnote";
 
@@ -80,7 +82,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
         ..Doc::default()
     };
     let mut html_open: Vec<HtmlOpen> = Vec::new();
-    let mut warned_local = false;
+    let mut warned_local: BTreeSet<&'static str> = BTreeSet::new();
     let mut stack: Vec<Frame> = vec![Frame::Blocks(Vec::new())];
     let mut style_stack: Vec<TextStyle> = vec![TextStyle::default()];
     let mut notes: HashMap<String, Vec<Block>> = HashMap::new();
@@ -488,13 +490,14 @@ fn linkify_blocks(blocks: &mut [Block], depth: u32) {
     }
 }
 
-/// Image sources of one document: `data:` URIs become resources; nothing
-/// else is read, and the image's alt text stands in for it.
+/// Image sources of one document: `data:` URIs and local relative paths read
+/// through [`Ctx::resource`] become resources; remote URLs are never fetched,
+/// and the image's alt text stands in for anything not embedded.
 struct Images<'a, 'b> {
     ctx: &'a Ctx,
     resources: &'b mut Vec<Resource>,
     warned_remote: &'b mut bool,
-    warned_local: &'b mut bool,
+    warned_local: &'b mut BTreeSet<&'static str>,
 }
 
 impl Images<'_, '_> {
@@ -511,21 +514,34 @@ impl Images<'_, '_> {
             return Some(index);
         }
         let l = src.trim().to_ascii_lowercase();
-        let remote = ["http:", "https:", "ftp:", "//"]
-            .iter()
-            .any(|p| l.starts_with(p));
-        if remote && !*self.warned_remote {
-            *self.warned_remote = true;
-            self.ctx.warn(
-                "W-OFFICE-REMOTE-RESOURCE",
-                "the document references images by URL; they were not fetched and their alt text is shown",
-            );
-        } else if !remote && !l.is_empty() && !l.starts_with("data:") && !*self.warned_local {
-            *self.warned_local = true;
-            self.ctx.warn(
-                "W-OFFICE-LOCAL-IMAGE",
-                "images given by a file path were not read (only data: URIs are embedded); their alt text is shown",
-            );
+        if crate::html::is_remote_src(src) {
+            if !*self.warned_remote {
+                *self.warned_remote = true;
+                self.ctx.warn(
+                    "W-OFFICE-REMOTE-RESOURCE",
+                    "the document references images by URL; they were not fetched and their alt text is shown",
+                );
+            }
+            return None;
+        }
+        if l.is_empty() || l.starts_with("data:") {
+            return None;
+        }
+        match crate::html::local_image(self.ctx, src) {
+            Ok((mime, data)) => {
+                let index = self.resources.len();
+                self.resources.push(Resource {
+                    name: format!("image{}.{}", index + 1, util::ext_for(&mime)),
+                    mime,
+                    data,
+                });
+                return Some(index);
+            }
+            Err((code, message)) => {
+                if self.warned_local.insert(code) {
+                    self.ctx.warn(code, message);
+                }
+            }
         }
         None
     }

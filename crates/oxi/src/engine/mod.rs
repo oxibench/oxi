@@ -14,6 +14,8 @@
 mod b64;
 mod clock;
 mod job;
+#[cfg(not(target_arch = "wasm32"))]
+mod resources;
 
 pub use job::{
     Config, DEFAULT_MEM_LIMIT, Failure, Input, InspectRecord, Job, Output, OutputRecord, Planned,
@@ -280,7 +282,43 @@ impl Engine {
             depth: 0,
             decompressed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             input_modes: Vec::new(),
+            resources: None,
         }
+    }
+
+    /// A resolver for the local resources of a unit's inputs: only when local
+    /// resources are on and every input is a file path in the same directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolver_for(
+        &self,
+        inputs: &[&Input],
+        limits: &Limits,
+    ) -> Option<Arc<dyn oxi_core::ResourceResolver>> {
+        if !self.config.local_resources {
+            return None;
+        }
+        let mut found: Option<resources::DirResolver> = None;
+        for input in inputs {
+            let Input::Path(path) = input else {
+                return None;
+            };
+            let r = resources::DirResolver::for_input(path, limits)?;
+            match &found {
+                Some(prev) if prev.base() != r.base() => return None,
+                Some(_) => {}
+                None => found = Some(r),
+            }
+        }
+        found.map(|r| Arc::new(r) as Arc<dyn oxi_core::ResourceResolver>)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn resolver_for(
+        &self,
+        _inputs: &[&Input],
+        _limits: &Limits,
+    ) -> Option<Arc<dyn oxi_core::ResourceResolver>> {
+        None
     }
 
     // ------------------------------------------------------------ preparation
@@ -852,6 +890,7 @@ impl Engine {
         };
         let stem = stem_of(first.file_name().as_deref());
         let mut run_ctx = ctx.clone();
+        run_ctx.resources = self.resolver_for(&inputs, &p.limits);
         if self.packs_archive(p.job) {
             run_ctx.input_modes = modes;
         }

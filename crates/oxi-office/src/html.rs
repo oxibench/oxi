@@ -2,8 +2,9 @@
 //!
 //! Reading uses a small tolerant tokenizer (tag soup is fine), checks nesting
 //! depth against `ctx.limits`, skips scripts and styles, and never fetches a
-//! remote resource: only inline `data:` images are decoded (and, for EPUB,
-//! images inside the book). Writing produces one standalone page with images
+//! remote resource: inline `data:` images are decoded, images given by a
+//! relative path are read through `Ctx::resource` when the shell installed a
+//! resolver (and, for EPUB, images inside the book are used). Writing produces one standalone page with images
 //! embedded as `data:` URIs, page setup in `@page` CSS, and header, footer,
 //! footnotes and fields marked with classes so the page reads back losslessly.
 
@@ -348,6 +349,83 @@ pub fn decode_entities(s: &str) -> String {
     out
 }
 
+// ---------------------------------------------------------------- local images
+
+/// Whether an image source names a remote resource, which is never fetched.
+pub(crate) fn is_remote_src(src: &str) -> bool {
+    let l = src.trim().to_ascii_lowercase();
+    ["http:", "https:", "ftp:", "//"]
+        .iter()
+        .any(|p| l.starts_with(p))
+}
+
+/// The image MIME type of `data` from its leading bytes: PNG, JPEG, GIF,
+/// WebP, BMP or SVG, the types the renderers decode. `None` otherwise.
+pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) {
+        return Some("image/webp");
+    }
+    if data.starts_with(b"BM") && data.len() > 26 {
+        return Some("image/bmp");
+    }
+    let head = data.get(..data.len().min(4096)).unwrap_or_default();
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let t = head.trim_start_matches('\u{feff}').trim_start();
+    if t.starts_with('<') && t.contains("<svg") {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+/// An image a document names by a local path, read through
+/// [`Ctx::resource`] from the input file's directory. `Err` carries a warning
+/// code and message when it cannot be embedded; the caller shows the alt text.
+pub(crate) fn local_image(
+    ctx: &Ctx,
+    src: &str,
+) -> std::result::Result<(String, Bytes), (&'static str, String)> {
+    let shown: String = src.trim().chars().take(200).collect();
+    if ctx.resources.is_none() {
+        return Err((
+            "W-OFFICE-LOCAL-IMAGE",
+            "images given by a file path were not read (the input has no source directory, \
+             or local resources are off); their alt text is shown"
+                .to_string(),
+        ));
+    }
+    match ctx.resource(src) {
+        Ok(Some(data)) => match sniff_image(&data) {
+            Some(mime) => Ok((mime.to_string(), data)),
+            None => Err((
+                "W-OFFICE-LOCAL-IMAGE-TYPE",
+                format!(
+                    "`{shown}` is not a PNG, JPEG, GIF, WebP, BMP or SVG image; its alt text is shown"
+                ),
+            )),
+        },
+        Ok(None) => Err((
+            "W-OFFICE-LOCAL-IMAGE-MISSING",
+            format!("image `{shown}` was not found next to the input; its alt text is shown"),
+        )),
+        Err(e) => Err((
+            "W-OFFICE-LOCAL-IMAGE-REFUSED",
+            format!(
+                "image `{shown}` was not read: {}; its alt text is shown",
+                e.message
+            ),
+        )),
+    }
+}
+
 // ---------------------------------------------------------------- reader
 
 /// Resolves an `img` source to a resource index.
@@ -381,33 +459,42 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
     let text = crate::txt::decode_bytes(ctx, data);
     let root = parse_html(ctx, &text)?;
     let mut resources: Vec<Resource> = Vec::new();
-    let mut warned_remote = false;
+    let mut warned: BTreeSet<&'static str> = BTreeSet::new();
     let mut resolve = |src: &str, name: &str| -> Result<Option<usize>> {
-        if let Some((mime, data)) = util::decode_data_uri(src) {
+        let (mime, data) = if let Some((mime, data)) = util::decode_data_uri(src) {
             if !mime.starts_with("image/") {
                 return Ok(None);
             }
-            let index = resources.len();
-            let name = if name.is_empty() {
-                format!("image{}.{}", index + 1, util::ext_for(&mime))
-            } else {
-                name.to_string()
-            };
-            resources.push(Resource {
-                name,
-                mime,
-                data: Bytes::from(data),
-            });
-            return Ok(Some(index));
-        }
-        if !warned_remote {
-            warned_remote = true;
-            ctx.warn(
-                "W-OFFICE-REMOTE-RESOURCE",
-                "the page references images by URL; they were not fetched",
-            );
-        }
-        Ok(None)
+            (mime, Bytes::from(data))
+        } else if is_remote_src(src) {
+            if warned.insert("W-OFFICE-REMOTE-RESOURCE") {
+                ctx.warn(
+                    "W-OFFICE-REMOTE-RESOURCE",
+                    "the page references images by URL; they were not fetched",
+                );
+            }
+            return Ok(None);
+        } else if src.trim().is_empty() || src.trim_start().starts_with("data:") {
+            return Ok(None);
+        } else {
+            match local_image(ctx, src) {
+                Ok(found) => found,
+                Err((code, message)) => {
+                    if warned.insert(code) {
+                        ctx.warn(code, message);
+                    }
+                    return Ok(None);
+                }
+            }
+        };
+        let index = resources.len();
+        let name = if name.is_empty() {
+            format!("image{}.{}", index + 1, util::ext_for(&mime))
+        } else {
+            name.to_string()
+        };
+        resources.push(Resource { name, mime, data });
+        Ok(Some(index))
     };
     let mut conv = Converter::new(ctx, &mut resolve);
     let mut doc = conv.document(&root)?;

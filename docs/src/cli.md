@@ -39,6 +39,7 @@ Inputs are paths, globs expanded by oxi (`'*.pdf'`), `-` for stdin, and `@list.t
 | `--deterministic` | Byte-identical output for identical input |
 | `--in-place` | Allow an output to replace its input |
 | `--font-dir DIR` | Extra font directory. Repeatable |
+| `--no-local-resources` | Do not read images a Markdown or HTML input names by a relative path; show their alt text instead. See [Local images](#local-images) |
 | `--no-system-fonts` | Do not fall back to system fonts for scripts the bundled fonts lack. Same as `OXI_NO_SYSTEM_FONTS=1` |
 | `-X, --experimental` | Allow experimental tools |
 | `-q, --quiet` | Errors only |
@@ -87,6 +88,18 @@ They are read only when a document has such characters, and then only the font t
 When a character still has no font, the run warns once per script with `W-FONT-MISSING-GLYPHS`, for example `Arabic text has no font; install one or pass --font-dir`. Font files that cannot be read are skipped with `W-FONT-UNREADABLE`.
 
 For reproducible builds that must not depend on the machine's fonts, pass `--no-system-fonts` or set `OXI_NO_SYSTEM_FONTS=1`. Non-Latin text then needs a `--font-dir`.
+
+## Local images
+
+When a Markdown or HTML input is given as a file path, images it names by a relative path are read from the input's directory and embedded, so `oxi README.md README.pdf` shows `![logo](docs/logo.png)` and `oxi page.html page.pdf` shows `<img src="img/a.jpg">`. Each input in a batch resolves against its own directory.
+
+- Only paths inside the input's directory (or below it) are read. `..`, absolute paths, `file:` URLs, Windows drive and UNC paths, NUL bytes and percent-encoded traversal such as `%2e%2e/` are refused, and so is a symlink whose target lies outside the directory.
+- Remote images (`http:`, `https:`, `//host`) are never fetched.
+- Only PNG, JPEG, GIF, WebP, BMP and SVG files are embedded. Each is held to `--limit-input`; one document reads at most 1000 files and 512 MB in total.
+- Stdin input reads no local files. Neither do the Python, Node and WASM bindings when given bytes. In the MCP server, inputs already sit inside `--allow-dir`, and images resolve only below the input's own directory.
+- Anything not embedded keeps its alt text, with a warning: `W-OFFICE-LOCAL-IMAGE-MISSING`, `-REFUSED`, `-TYPE`, or `W-OFFICE-LOCAL-IMAGE` when local resources are off.
+
+Pass `--no-local-resources` (engine config `"local_resources": false`) to read nothing but the input.
 
 ## Metadata stripping
 

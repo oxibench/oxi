@@ -213,10 +213,29 @@ impl oxi_core::Prober for TxtProber {
     }
 }
 
+toy!(
+    Embed,
+    "text.embed",
+    Signature::transform(Kind::Format(TXT)),
+    |ctx, inputs, opts| {
+        let text = text_of(&inputs[0]);
+        let out: Vec<String> = text
+            .lines()
+            .map(|l| match ctx.resource(l) {
+                Ok(Some(b)) => format!("ok:{}", String::from_utf8_lossy(&b)),
+                Ok(None) => "none".to_string(),
+                Err(e) => format!("err:{}", e.code),
+            })
+            .collect();
+        Ok(vec![Blob::new(out.join("\n").into_bytes(), TXT).into()])
+    }
+);
+
 fn registry() -> Arc<Registry> {
     let mut reg = Registry::new();
     oxi_detect::register(&mut reg);
     reg.add(DecTxt);
+    reg.add(Embed);
     reg.add(EncJson);
     reg.add(DecJson);
     reg.add(EncYaml);
@@ -895,4 +914,174 @@ fn input_limit_is_a_per_input_failure() {
     assert_eq!(s.failures[0].code, "E-LIMIT-INPUT");
     assert_eq!(s.exit_code(), 5);
     assert_eq!(fx.names(), vec!["a.txt"]);
+}
+
+// ------------------------------------------------------------ local resources
+
+fn embed(engine: &Engine, inputs: Vec<Input>) -> Vec<String> {
+    let (r, _) = run(engine, &job(inputs, "text.embed", Output::Memory));
+    let s = r.unwrap();
+    assert!(s.ok(), "{:?}", s.failures);
+    s.outputs
+        .iter()
+        .map(|o| String::from_utf8_lossy(o.data.as_ref().unwrap()).into_owned())
+        .collect()
+}
+
+#[test]
+fn local_resources_resolve_next_to_a_path_input() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.path("img")).unwrap();
+    fx.file("img/a.png", "PNGDATA");
+    let doc = fx.file("doc.txt", "img/a.png\n./img/a.png\nimg/missing.png\nimg");
+    assert_eq!(
+        embed(&engine(), vec![Input::Path(doc)]),
+        ["ok:PNGDATA\nok:PNGDATA\nnone\nnone"]
+    );
+}
+
+#[test]
+fn local_resources_refuse_escapes() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.path("sub")).unwrap();
+    fx.file("secret.txt", "SECRET");
+    let abs = fx.path("secret.txt").display().to_string();
+    let doc = fx.file(
+        "sub/doc.txt",
+        &format!("../secret.txt\n%2e%2e/secret.txt\n..%2fsecret.txt\nfile:../secret.txt\n{abs}"),
+    );
+    let out = embed(&engine(), vec![Input::Path(doc)]);
+    assert!(!out[0].contains("SECRET"), "{out:?}");
+    assert!(
+        out[0].lines().all(|l| l == "err:E-RESOURCE-PATH"),
+        "{out:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_resources_refuse_symlinks_leaving_the_directory() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.path("sub")).unwrap();
+    fx.file("secret.txt", "SECRET");
+    fx.file("sub/real.png", "REAL");
+    std::os::unix::fs::symlink(fx.path("secret.txt"), fx.path("sub/out.png")).unwrap();
+    std::os::unix::fs::symlink(fx.path("sub/real.png"), fx.path("sub/in.png")).unwrap();
+    std::os::unix::fs::symlink(fx.path(""), fx.path("sub/up")).unwrap();
+    let doc = fx.file("sub/doc.txt", "out.png\nin.png\nup/secret.txt");
+    assert_eq!(
+        embed(&engine(), vec![Input::Path(doc)]),
+        ["err:E-RESOURCE-OUTSIDE\nok:REAL\nerr:E-RESOURCE-OUTSIDE"]
+    );
+}
+
+#[test]
+fn local_resources_each_batch_input_has_its_own_directory() {
+    let fx = Fixture::new();
+    for d in ["one", "two"] {
+        std::fs::create_dir(fx.path(d)).unwrap();
+        fx.file(&format!("{d}/a.png"), d);
+    }
+    let a = fx.file("one/doc.txt", "a.png");
+    let b = fx.file("two/doc.txt", "a.png");
+    assert_eq!(
+        embed(&engine(), vec![Input::Path(a), Input::Path(b)]),
+        ["ok:one", "ok:two"]
+    );
+}
+
+#[test]
+fn local_resources_off_for_memory_inputs_and_by_config() {
+    let fx = Fixture::new();
+    fx.file("a.png", "PNG");
+    let doc = fx.file("doc.txt", "a.png");
+    let mem = Input::bytes(Bytes::from_static(b"a.png"), Some("doc.txt"));
+    assert_eq!(embed(&engine(), vec![mem]), ["none"]);
+    let off = Engine::with_registry(
+        Config {
+            local_resources: false,
+            ..Config::default()
+        },
+        registry(),
+    )
+    .unwrap();
+    assert_eq!(embed(&off, vec![Input::Path(doc)]), ["none"]);
+    assert!(Config::default().local_resources);
+    assert!(
+        !Config::from_json(r#"{"local_resources": false}"#)
+            .unwrap()
+            .local_resources
+    );
+}
+
+#[test]
+fn local_resources_limits_size() {
+    let fx = Fixture::new();
+    fx.file("big.png", &"x".repeat(100));
+    let doc = fx.file("doc.txt", "big.png");
+    let mut config = Config::default();
+    config.limits.max_input_bytes = 50;
+    let small = Engine::with_registry(config, registry()).unwrap();
+    assert_eq!(embed(&small, vec![Input::Path(doc)]), ["err:E-LIMIT-INPUT"]);
+}
+
+#[test]
+fn dir_resolver_caps_count_and_total() {
+    use oxi_core::ResourceResolver;
+    let fx = Fixture::new();
+    fx.file("a.png", "0123456789");
+    let base = std::fs::canonicalize(fx.dir.path()).unwrap();
+    let r = resources::DirResolver::new(base.clone(), Limits::default());
+    for _ in 0..resources::MAX_COUNT {
+        assert!(r.resolve("a.png").unwrap().is_some());
+    }
+    assert_eq!(r.resolve("a.png").unwrap_err().code, "E-LIMIT-RESOURCES");
+    // Total: the cap is the smaller of MAX_TOTAL and max_input_bytes.
+    let limits = Limits {
+        max_input_bytes: 25,
+        ..Limits::default()
+    };
+    let r = resources::DirResolver::new(base, limits);
+    assert!(r.resolve("a.png").unwrap().is_some());
+    assert!(r.resolve("a.png").unwrap().is_some());
+    assert_eq!(r.resolve("a.png").unwrap_err().code, "E-LIMIT-RESOURCES");
+    // Directories and hostile names are not read, even called directly.
+    assert_eq!(
+        r.resolve("/etc/passwd").unwrap_err().code,
+        "E-RESOURCE-OUTSIDE"
+    );
+    assert_eq!(r.resolve("../x").unwrap_err().code, "E-RESOURCE-OUTSIDE");
+    assert_eq!(r.resolve("a\0.png").unwrap_err().code, "E-RESOURCE-OUTSIDE");
+}
+
+#[test]
+fn local_resources_base_stays_inside_an_allow_dir() {
+    // MCP checks each input path is inside --allow-dir; the resolver's base is
+    // the input's canonical parent, so nothing outside it is reachable.
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.path("allow")).unwrap();
+    fx.file("outside.png", "OUT");
+    let doc = fx.file("allow/doc.txt", "../outside.png");
+    let allow = std::fs::canonicalize(fx.path("allow")).unwrap();
+    let r = resources::DirResolver::for_input(&doc, &Limits::default()).unwrap();
+    assert!(r.base().starts_with(&allow));
+    assert_eq!(
+        embed(&engine(), vec![Input::Path(doc)]),
+        ["err:E-RESOURCE-PATH"]
+    );
+}
+
+#[test]
+fn local_resources_need_one_shared_directory() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.path("two")).unwrap();
+    let a = Input::Path(fx.file("a.txt", ""));
+    let b = Input::Path(fx.file("b.txt", ""));
+    let c = Input::Path(fx.file("two/c.txt", ""));
+    let e = engine();
+    let limits = Limits::default();
+    assert!(e.resolver_for(&[&a, &b], &limits).is_some());
+    assert!(e.resolver_for(&[&a, &c], &limits).is_none());
+    assert!(e.resolver_for(&[&a, &Input::Stdin], &limits).is_none());
+    assert!(e.resolver_for(&[&Input::Stdin], &limits).is_none());
 }

@@ -130,6 +130,7 @@ pub const GLOBAL_LONGS: &[&str] = &[
     "follow-symlinks",
     "font-dir",
     "no-system-fonts",
+    "no-local-resources",
     "experimental",
     "quiet",
     "verbose",
@@ -197,6 +198,7 @@ pub fn global_args() -> Vec<Arg> {
             .action(ArgAction::Append)
             .value_hint(ValueHint::DirPath),
         flag("no-system-fonts", "no-system-fonts", "Never fall back to system fonts for scripts the bundled fonts lack (or set OXI_NO_SYSTEM_FONTS=1)"),
+        flag("no-local-resources", "no-local-resources", "Do not read images a Markdown or HTML input names by a relative path"),
         flag("experimental", "experimental", "Enable experimental tools").short('X'),
         flag("quiet", "quiet", "Print only errors").short('q'),
         Arg::new("verbose")
