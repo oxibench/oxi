@@ -618,7 +618,7 @@ fn truncated_png_does_not_panic() {
 
 #[test]
 fn routes_preselect_tools_and_targets() {
-    assert_eq!(routes::landings().len(), 10);
+    assert_eq!(routes::landings().len(), 12);
     assert_eq!(parse_route("/").unwrap().path, "/");
     assert_eq!(parse_route("/probe/").unwrap().focus, Focus::Probe);
     assert_eq!(parse_route("/batch?x=1").unwrap().focus, Focus::Batch);
@@ -1093,4 +1093,325 @@ fn service_worker_does_not_precache_a_missing_index() {
     let manifest = include_str!("../public/manifest.webmanifest");
     assert!(manifest.contains("icon-pwa-512.svg"));
     assert!(manifest.contains("icon-pwa-maskable-512.svg"));
+}
+
+#[test]
+fn apple_and_new_tools_have_human_labels() {
+    assert_eq!(tool_label("apple.ocr"), "Apple Vision OCR");
+    assert_eq!(tool_label("apple.ocr-pdf"), "OCR to Searchable PDF");
+    assert_eq!(tool_label("apple.ocr-doc"), "OCR to Word / Markdown");
+    assert_eq!(tool_label("apple.remove-bg"), "Remove Background");
+    assert_eq!(tool_label("apple.barcode"), "Scan QR / Barcodes");
+    assert_eq!(tool_label("pdf.to-svg"), "PDF to SVG Pages");
+    for id in [
+        "office.strip",
+        "slides.strip",
+        "sheet.strip",
+        "archive.strip",
+    ] {
+        assert_eq!(tool_label(id), "Strip Metadata", "{id}");
+    }
+    // Unlisted ids still fall back to the generic rule.
+    assert_eq!(tool_label("pdf.compress"), "Compress PDF");
+    assert_eq!(tool_label("image.resize"), "Resize Image");
+    assert_eq!(tool_label("apple.unknown-verb"), "Unknown Verb");
+}
+
+#[test]
+fn vision_option_labels_are_human() {
+    assert_eq!(option_label("correction"), "Language correction");
+    assert_eq!(option_label("languages"), "Languages");
+    assert_eq!(option_label("threshold"), "Edge threshold");
+    assert_eq!(option_label("background"), "Background color");
+    assert_eq!(option_label("level"), "Compression");
+    assert_eq!(
+        option_label_for(Some("pdf.compress"), "level"),
+        "Compression"
+    );
+    assert_eq!(option_label_for(None, "level"), "Compression");
+    assert_eq!(option_label_for(Some("apple.ocr"), "level"), "Accuracy");
+    assert_eq!(option_label_for(Some("apple.ocr-pdf"), "level"), "Accuracy");
+    assert_eq!(option_label_for(Some("apple.ocr"), "dpi"), "Resolution");
+    assert_eq!(
+        option_label_for(Some("apple.ocr"), "x_unknown"),
+        "X Unknown"
+    );
+}
+
+#[test]
+fn ocr_and_remove_bg_routes_arm_a_registered_tool_or_fall_back() {
+    let registry = engine().registry();
+    for (path, primary, alternate) in [
+        ("/ocr", "apple.ocr-pdf", "ml.ocr"),
+        ("/remove-bg/", "apple.remove-bg", "ml.remove-background"),
+    ] {
+        let landing = parse_route(path).unwrap();
+        assert_eq!(landing.tool_id, Some(primary));
+        assert_eq!(landing.alternates, &[alternate]);
+        let expected = [primary, alternate]
+            .into_iter()
+            .find(|id| registry.get(id).is_some());
+        assert_eq!(resolve_tool(registry, landing), expected);
+
+        let mut session = Workbench::default();
+        session.apply_route(registry, path).unwrap();
+        assert_eq!(session.landing_path, landing.path);
+        assert_eq!(session.selected_tool.as_deref(), expected, "{path}");
+        match expected {
+            Some(_) => {
+                assert!(session.armed);
+                assert!(session.notice.is_none());
+            }
+            None => {
+                assert!(!session.armed, "a missing tool must not arm export");
+                assert!(session.form.is_empty());
+                assert_eq!(session.notice_level, NoticeLevel::Warning);
+                assert!(session.notice.as_deref().unwrap().contains("not available"));
+            }
+        }
+    }
+    let vision: Vec<&str> = vision_landings(registry)
+        .iter()
+        .map(|landing| landing.path)
+        .collect();
+    let apple = registry.get("apple.ocr-pdf").is_some();
+    assert_eq!(vision.is_empty(), !apple, "{vision:?}");
+}
+
+#[test]
+fn json_never_offers_apple_tools() {
+    let groups = actions_for(engine().registry(), "json").unwrap();
+    assert!(
+        groups.iter().all(|action| !action.id.starts_with("apple.")),
+        "{:?}",
+        groups.iter().map(|a| a.id.as_str()).collect::<Vec<_>>()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apple_actions_scope_to_images_and_pdfs_on_macos() {
+    let registry = engine().registry();
+    for id in [
+        "apple.ocr",
+        "apple.ocr-pdf",
+        "apple.ocr-doc",
+        "apple.remove-bg",
+        "apple.barcode",
+    ] {
+        assert!(registry.get(id).is_some(), "{id} not registered");
+    }
+    let png = actions_for(registry, "png").unwrap();
+    for id in [
+        "apple.ocr",
+        "apple.ocr-pdf",
+        "apple.remove-bg",
+        "apple.barcode",
+    ] {
+        assert!(png.contains(id), "png lacks {id}");
+    }
+    assert!(png.extract.iter().any(|a| a.id == "apple.ocr"));
+    assert!(png.edit.iter().any(|a| a.id == "apple.remove-bg"));
+
+    let pdf = actions_for(registry, "pdf").unwrap();
+    for id in ["apple.ocr", "apple.ocr-pdf", "apple.ocr-doc"] {
+        assert!(pdf.contains(id), "pdf lacks {id}");
+    }
+    assert!(!pdf.contains("apple.remove-bg"));
+    assert!(!pdf.contains("apple.barcode"));
+
+    let csv = actions_for(registry, "csv").unwrap();
+    assert!(csv.iter().all(|action| !action.id.starts_with("apple.")));
+
+    let paths: Vec<&str> = vision_landings(registry)
+        .iter()
+        .map(|landing| landing.path)
+        .collect();
+    assert_eq!(paths, ["/ocr", "/remove-bg"]);
+}
+
+fn artifact(name: &str, format: &str, bytes: &[u8]) -> OutputArtifact {
+    OutputArtifact {
+        name: name.into(),
+        format: format.into(),
+        bytes: bytes.to_vec(),
+        size: bytes.len() as u64,
+    }
+}
+
+#[test]
+fn ocr_and_barcode_results_read_as_text() {
+    let ocr = artifact(
+        "scan.json",
+        "json",
+        br#"{"engine":"apple-vision","page_count":1,"text":"  Hello\nWorld  ","pages":[]}"#,
+    );
+    let found = readable_result(std::slice::from_ref(&ocr)).unwrap();
+    assert_eq!(found.title, "Extracted text");
+    assert_eq!(found.text, "Hello\nWorld");
+
+    let blank = artifact("scan.json", "json", br#"{"text":"   ","pages":[]}"#);
+    assert_eq!(readable_result(&[blank]).unwrap().text, "No text found.");
+
+    let codes = artifact(
+        "codes.json",
+        "json",
+        br#"{"count":2,"barcodes":[{"symbology":"qr","payload":"https://example.com"},{"symbology":"ean13","payload":"4006381333931"}]}"#,
+    );
+    let found = readable_result(&[codes]).unwrap();
+    assert_eq!(found.title, "Scanned codes");
+    assert_eq!(found.text, "QR: https://example.com\nEAN13: 4006381333931");
+
+    let none = artifact("codes.json", "json", br#"{"count":0,"barcodes":[]}"#);
+    assert_eq!(
+        readable_result(&[none]).unwrap().text,
+        "No QR codes or barcodes found."
+    );
+
+    let txt = artifact("page.txt", "txt", b"plain words\n");
+    assert_eq!(readable_result(&[txt]).unwrap().text, "plain words");
+}
+
+#[test]
+fn ordinary_and_hostile_outputs_are_not_readable_results() {
+    // A JSON conversion keeps its file preview.
+    let plain = artifact("out.json", "json", br#"{"hello":"world"}"#);
+    assert!(readable_result(&[plain]).is_none());
+    // Several outputs are files to save, not one text.
+    let a = artifact("a.json", "json", br#"{"text":"a"}"#);
+    let b = artifact("b.json", "json", br#"{"text":"b"}"#);
+    assert!(readable_result(&[a, b]).is_none());
+    // Truncated JSON, invalid UTF-8, a wrong-typed field and binary bytes never panic.
+    for bytes in [
+        &br#"{"text":"unterminated"#[..],
+        &[0xFF, 0xFE, b'{', 0x00][..],
+        &br#"{"text":42}"#[..],
+        &br#"{"barcodes":"nope"}"#[..],
+        DOT_PNG,
+        &b""[..],
+    ] {
+        let item = artifact("x.json", "json", bytes);
+        assert!(readable_result(&[item]).is_none(), "{bytes:?}");
+    }
+    assert!(readable_result(&[]).is_none());
+}
+
+#[test]
+fn store_run_keeps_readable_text_and_reopen_clears_it() {
+    let run = MemoryRun {
+        bytes: vec![br#"{"text":"Invoice 42"}"#.to_vec()],
+        warnings: Vec::new(),
+        artifacts: vec![artifact("scan.json", "json", br#"{"text":"Invoice 42"}"#)],
+    };
+    let mut session = Workbench::default();
+    session
+        .open_bytes(engine(), "dot.png", DOT_PNG.to_vec())
+        .unwrap();
+    session.store_run(run, DOT_PNG.len() as u64);
+    assert_eq!(
+        session.output_text.as_ref().map(|r| r.text.as_str()),
+        Some("Invoice 42")
+    );
+    session
+        .open_bytes(engine(), "dot.png", DOT_PNG.to_vec())
+        .unwrap();
+    assert!(session.output_text.is_none());
+}
+
+fn paged(count: u32, index: usize) -> Workbench {
+    let pages = (1..=count)
+        .map(|number| preview::PageShot {
+            number,
+            data_uri: String::new(),
+        })
+        .collect();
+    Workbench {
+        preview: Some(Preview::Pages { pages, index }),
+        ..Workbench::default()
+    }
+}
+
+#[test]
+fn keyboard_shortcuts_follow_session_state() {
+    let mut session = paged(3, 0);
+    assert_eq!(shortcut_for("ArrowLeft", false, false, &session), None);
+    assert_eq!(
+        shortcut_for("ArrowRight", false, false, &session),
+        Some(Shortcut::NextPage)
+    );
+    assert_eq!(shortcut_for("ArrowRight", false, true, &session), None);
+    assert_eq!(shortcut_for("ArrowRight", true, false, &session), None);
+    assert!(session.step_page(1));
+    assert!(session.step_page(1));
+    assert!(!session.step_page(1), "past the last page");
+    assert_eq!(shortcut_for("ArrowRight", false, false, &session), None);
+    assert_eq!(
+        shortcut_for("ArrowLeft", false, false, &session),
+        Some(Shortcut::PrevPage)
+    );
+    assert!(!session.step_page(isize::MIN), "underflow is ignored");
+
+    // Export needs a file and an idle session.
+    assert_eq!(shortcut_for("Enter", true, false, &session), None);
+    session
+        .open_bytes(engine(), "dot.png", DOT_PNG.to_vec())
+        .unwrap();
+    assert_eq!(shortcut_for("Enter", false, false, &session), None);
+    assert_eq!(
+        shortcut_for("Enter", true, false, &session),
+        Some(Shortcut::Export)
+    );
+    assert_eq!(
+        shortcut_for("Enter", true, true, &session),
+        Some(Shortcut::Export)
+    );
+    assert_eq!(shortcut_for("Escape", false, false, &session), None);
+    session.running = true;
+    assert_eq!(shortcut_for("Enter", true, false, &session), None);
+    assert_eq!(
+        shortcut_for("Escape", false, false, &session),
+        Some(Shortcut::Cancel)
+    );
+    assert_eq!(shortcut_for("q", true, false, &session), None);
+
+    // No paged preview: arrows do nothing.
+    let mut plain = Workbench::default();
+    assert_eq!(shortcut_for("ArrowRight", false, false, &plain), None);
+    assert!(!plain.step_page(1));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_apple_ocr_and_barcode_runs_show_readable_text() {
+    let image = solid_bmp(64, 64);
+    for id in ["apple.ocr", "apple.barcode"] {
+        let mut session = Workbench::default();
+        session
+            .open_bytes(engine(), "plain.bmp", image.clone())
+            .unwrap();
+        session.arm_tool(engine().registry(), id).unwrap();
+        let pipeline = session.armed_pipeline(engine().registry()).unwrap();
+        let run = run_memory(engine(), &image, "plain.bmp", &pipeline, None).unwrap();
+        session.store_run(run, image.len() as u64);
+        let found = session.output_text.as_ref().expect(id);
+        assert!(!found.text.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn inspect_results_become_a_named_json_artifact() {
+    let data = br#"{"a":1}"#;
+    let mut builder = PipelineBuilder::default();
+    builder.add_tool("crypto.hash");
+    let pipeline = builder.compile(engine().registry()).unwrap();
+    let run = run_memory(engine(), data, "notes/in.json", &pipeline, None).unwrap();
+    assert_eq!(run.artifacts.len(), 1, "{:?}", run.artifacts);
+    let artifact = &run.artifacts[0];
+    assert_eq!(artifact.name, "in-hash.json");
+    assert_eq!(artifact.format, "json");
+    assert_eq!(artifact.size, artifact.bytes.len() as u64);
+    let parsed: Json = serde_json::from_slice(&artifact.bytes).unwrap();
+    assert!(parsed.is_object(), "{parsed}");
+    // A hash report is JSON to save, not OCR text.
+    assert!(readable_result(&run.artifacts).is_none());
 }

@@ -485,3 +485,98 @@ fn hostile_files_fail_safely() {
     );
     assert_no_panic_summary(&bad);
 }
+
+#[test]
+fn pdf_converts_to_vector_svg() {
+    let engine = engine();
+    let dir = corpus("valid");
+    let summary = run(
+        &engine,
+        &convert(&read(&dir, "hello.pdf"), "hello.pdf", "svg"),
+    );
+    assert!(summary.ok(), "{:?}", summary.failures);
+    let svg = summary
+        .outputs
+        .iter()
+        .find(|o| o.format.as_deref() == Some("svg"))
+        .and_then(|o| o.data.as_ref())
+        .unwrap_or_else(|| panic!("no svg output: {:?}", summary.outputs));
+    let text = String::from_utf8_lossy(svg);
+    let body = text.trim_start_matches('\u{feff}').trim_start();
+    let body = match body.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or(rest, |(_, r)| r).trim_start(),
+        None => body,
+    };
+    assert!(body.starts_with("<svg"), "not an SVG document: {text}");
+    assert!(text.contains("viewBox"), "SVG has no viewBox: {text}");
+}
+
+#[test]
+fn svg_plans_a_lossless_vector_route_to_pdf() {
+    let engine = engine();
+    let dir = corpus("valid");
+    let job = convert(&read(&dir, "tiny.svg"), "tiny.svg", "pdf");
+    let lines = engine
+        .explain(&job)
+        .unwrap_or_else(|err| panic!("explain svg -> pdf: {err}"));
+    let plan = lines.join("\n");
+    assert!(
+        plan.contains("<vector>"),
+        "route skips the vector IR: {plan}"
+    );
+    assert!(!plan.contains("<raster>"), "route rasterizes: {plan}");
+    assert!(plan.contains("lossless"), "route is lossy: {plan}");
+
+    let summary = run(&engine, &job);
+    assert!(summary.ok(), "{:?}", summary.failures);
+    let pdf = summary
+        .outputs
+        .iter()
+        .find_map(|o| o.data.as_ref())
+        .unwrap_or_else(|| panic!("no pdf output"));
+    assert!(pdf.starts_with(b"%PDF-"), "output is not a PDF");
+}
+
+#[test]
+fn image_to_docx_has_no_route_and_hints_ocr() {
+    let engine = engine();
+    let dir = corpus("valid");
+    let job = convert(&read(&dir, "tiny.png"), "tiny.png", "docx");
+    let (code, hint) = match engine.run(&job, Arc::new(NullReporter), CancelToken::new()) {
+        Err(err) => {
+            assert_no_panic_error(&err);
+            (err.code.clone(), err.hint.clone().unwrap_or_default())
+        }
+        Ok(summary) => {
+            assert_no_panic_summary(&summary);
+            assert!(
+                !summary.ok(),
+                "png -> docx succeeded: {}",
+                payload(&summary)
+            );
+            let failure = summary.failures.first().expect("one failure");
+            (
+                failure.code.clone(),
+                failure.hint.clone().unwrap_or_default(),
+            )
+        }
+    };
+    assert_eq!(code, "E-NO-ROUTE");
+    assert!(hint.contains("OCR"), "hint does not mention OCR: {hint:?}");
+}
+
+#[test]
+fn same_format_strip_metadata_pdf_succeeds() {
+    let engine = engine();
+    let dir = corpus("valid");
+    let mut job = convert(&read(&dir, "hello.pdf"), "hello.pdf", "pdf");
+    job.strip_metadata = true;
+    let summary = run(&engine, &job);
+    assert!(summary.ok(), "{:?}", summary.failures);
+    let pdf = summary
+        .outputs
+        .iter()
+        .find_map(|o| o.data.as_ref())
+        .unwrap_or_else(|| panic!("no pdf output"));
+    assert!(pdf.starts_with(b"%PDF-"), "output is not a PDF");
+}

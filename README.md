@@ -32,9 +32,58 @@ oxi tools --family pdf
 oxi help pdf.compress
 ```
 
-Inputs can be paths, globs (`'*.pdf'`), `-` for stdin, or `@list.txt`. `-y` overwrites an existing output. `-n` plans and writes nothing. `--json` prints NDJSON events. Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.
+Inputs can be paths, globs (`'*.pdf'`), `-` for stdin, or `@list.txt`. `-y` overwrites an existing output. `-n` plans and writes nothing. `--explain` prints the planner route and whether it is lossless. `--json` prints NDJSON events. Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.
 
-`oxi mcp --allow-dir DIR` starts the built-in MCP server over stdio (also available standalone as `oxi-mcp`).
+### Vector PDF and SVG
+
+```sh
+oxi report.pdf out.svg                    # first page as vector SVG
+oxi pdf to-svg report.pdf -o pages/       # every page: page-001.svg, page-002.svg, ...
+oxi logo.svg logo.pdf                     # SVG -> PDF through the vector IR, never rasterized
+oxi report.pdf report.docx                # PDF -> DOCX: text, tables, colors, images
+```
+
+`PDF → SVG` (`pdf.convert.pdf-svg`, `pdf.to-svg`) writes paths, outlined glyphs and embedded images as SVG, so the result does not depend on the PDF's fonts. Patterns, soft masks and non-normal blend modes are approximated and reported as the warning `W-PDF-SVG-LOSSY`. `pdf.to-svg` takes a page selection such as `1-3,7`. `SVG → PDF` plans `svg → <vector> → pdf`, a lossless route; `oxi logo.svg logo.pdf --explain` shows it. `PDF → DOCX` keeps text runs with their colors and highlights, headings, tables and embedded images; shadings or shapes it cannot represent are reported as a warning.
+
+An image is not a document: `oxi scan.png scan.docx` fails with `E-NO-ROUTE` and a hint to use OCR (`oxi apple ocr-doc` on macOS).
+
+### Metadata stripping
+
+`--strip-metadata` asks encoders to drop EXIF, author and document metadata, and works on a same-format rewrite such as `oxi in.pdf out.pdf --strip-metadata`. Dedicated tools remove it explicitly: `pdf.strip` (metadata, XMP, JavaScript, actions, attachments, thumbnails), `office.strip` (DOCX/ODT `docProps` and `meta.xml`, HTML `<meta>`, RTF info), `slides.strip` (PPTX/ODP), `sheet.strip` (XLSX/ODS; cell values unchanged) and `archive.strip` (archive comments and entry timestamps):
+
+```sh
+oxi office strip contract.docx -o clean.docx
+oxi slides strip deck.pptx -o clean.pptx
+oxi sheet strip book.xlsx -o clean.xlsx
+oxi archive strip bundle.zip -o clean.zip
+```
+
+### Native macOS tools (`oxi-apple`)
+
+On macOS the CLI, the desktop UI, and the Python and Node packages link `oxi-apple` automatically. It calls Apple Vision and ImageIO on the machine: no model download and no network.
+
+```sh
+oxi apple ocr scan.png                       # recognized text and boxes (JSON)
+oxi apple ocr-pdf scan.pdf -o searchable.pdf # invisible, selectable text layer
+oxi apple ocr-doc scan.pdf -o scan.docx      # OCR into a document: .docx, .md, .html, ...
+oxi apple remove-bg photo.jpg -o cutout.png  # Vision Lift Subject, macOS 14 or newer
+oxi apple barcode label.png                  # QR codes and barcodes
+oxi apple deskew photo.jpg -o flat.png       # Vision document perspective correction
+oxi photo.heic photo.jpg                     # ImageIO HEIC decode
+oxi photo.png photo.heic                     # ImageIO HEIC encode
+```
+
+OCR takes `--level accurate|fast`, `--languages en-US,fr-FR`, `--dpi` for PDF input and a page selection. `remove-bg` takes `--threshold` and `--background '#ffffff'`. `deskew` takes `--enhance` for contrast cleanup. `cargo build -p oxi-cli --features apple` names the feature explicitly; on other systems every `apple.*` tool returns `E-APPLE-PLATFORM`.
+
+### MCP server
+
+```sh
+oxi mcp --allow-dir .                          # compact: 5 tools
+oxi mcp --allow-dir . --mode full              # one MCP tool per registered tool
+oxi mcp --allow-dir . --mode full --families pdf,image
+```
+
+Compact mode, the default, lists `oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool` and `oxi_explain`, which keeps the `tools/list` reply small (a test holds it under 8 KB and at least 5 times smaller than full mode). Every path must sit under an `--allow-dir`. The same server is the standalone `oxi-mcp` binary.
 
 ## Families
 
@@ -52,8 +101,9 @@ The default CLI (`oxi` feature `families`, which is the facade's default) links:
 | font | TTF, OTF, WOFF, WOFF2 |
 | crypto | `crypto.hash`, age encryption |
 | text | encoding, line endings, counts |
+| apple (macOS) | Vision OCR, searchable PDF, Lift Subject, deskew, barcodes, ImageIO HEIC |
 
-`cargo build -p oxi-cli --features full` also links audio, video and ml. Opt-in codecs kept out of the default build can be enabled with `--features heic` (patent-encumbered HEVC decoding) and `--features rar` (RAR extraction via `rars`, which uses `unsafe` SIMD and `libc`). The format ids themselves are the table in `oxi_core::format`, whether or not a codec is linked.
+`cargo build -p oxi-cli --features full` also links audio, video and ml. On macOS, HEIC already goes through ImageIO. Elsewhere, the cross-platform software codecs kept out of the default build are opt-in: `cargo build -p oxi-cli --features heic,rar` adds HEIC decoding (patent-encumbered HEVC) and RAR extraction (via `rars`, which uses `unsafe` SIMD and `libc`). The format ids themselves are the table in `oxi_core::format`, whether or not a codec is linked.
 
 Generated pages for every registered tool: `cargo run -p xtask -- docs`, then the book under `docs/`.
 
@@ -63,11 +113,11 @@ Generated pages for every registered tool: `cargo run -p xtask -- docs`, then th
 | --- | --- | --- |
 | Rust | `oxi` (`Engine`, `registry`) | default families, or `full` |
 | C | `oxi-capi` (`include/oxi.h`, ABI 1) | default families |
-| Python | `oxibench`, `import oxi` | default families |
-| Node | `@oxibench/oxi` | default families |
+| Python | `oxibench`, `import oxi` | default families, plus `apple` on macOS |
+| Node | `@oxibench/oxi` | default families, plus `apple` on macOS |
 | WASM | `@oxibench/wasm` (`OxiClient` in a worker) | `core` module is data, text, crypto; other families are separate modules |
-| MCP | `oxi mcp` / `oxi-mcp` | default families; paths must sit in `--allow-dir` |
-| UI | `oxi-ui` (Dioxus desktop + web) | default families; auto-generated option forms & PWA assets |
+| MCP | `oxi mcp` / `oxi-mcp` | default families; compact 5-tool mode by default; paths must sit in `--allow-dir` |
+| UI | `oxi-ui` (Dioxus desktop + web) | default families, plus `apple` on macOS; Graphite and Oxide Copper workbench |
 
 ```python
 import oxi
@@ -80,6 +130,8 @@ import { convert, probe } from "@oxibench/oxi";
 await convert("notes.json", "notes.yaml");
 const info = await probe("notes.json");
 ```
+
+The desktop workbench is `cargo run -p oxi-ui --features desktop`: drop files, pick a tool, fill a form generated from the tool's options, and save. It uses the Graphite and Oxide Copper theme in light and dark.
 
 Python, from `crates/oxi-py`: `maturin develop` (CPython 3.9+, package `oxibench`). Node, from `crates/oxi-node`: `npm run build`. WASM, from `crates/oxi-wasm`: `npm run build`. Job JSON, events and probe JSON are specified in `docs/engine-api.md`.
 

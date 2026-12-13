@@ -26,16 +26,18 @@ pub mod components;
 pub use cli_gen::{PipelineBuilder, cli_command, recipe_yaml};
 pub use forms::{Field, FieldKind, form_from_schema, validate_values};
 pub use model::{
-    MemoryRun, OpenFile, OutputArtifact, RunUpdate, Workbench, actions_for, inspect_bytes,
-    inspect_path, pipeline_uses_every_file, progress_ignore, run_batch, run_batch_live, run_memory,
-    run_memory_live, spawn_memory_run, view_of,
+    MemoryRun, OpenFile, OutputArtifact, ReadableResult, RunUpdate, Shortcut, Workbench,
+    actions_for, inspect_bytes, inspect_path, pipeline_uses_every_file, progress_ignore,
+    readable_result, run_batch, run_batch_live, run_memory, run_memory_live, shortcut_for,
+    spawn_memory_run, view_of,
 };
 pub use present::{
     NoticeLevel, badge_class, badge_code, default_batch_dir, document_facts, format_bytes,
-    human_flag, option_label, progress_percent, security_pill, size_change, tool_label,
+    human_flag, option_label, option_label_for, progress_percent, security_pill, size_change,
+    tool_label,
 };
 pub use preview::Preview;
-pub use routes::{Focus, Landing, apply_landing, parse_route};
+pub use routes::{Focus, Landing, apply_landing, parse_route, resolve_tool, vision_landings};
 pub use save::reveal_args;
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::write_bytes_atomic;

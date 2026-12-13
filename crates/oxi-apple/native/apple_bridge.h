@@ -79,20 +79,68 @@ OxiAppleResult oxi_apple_detect_barcodes_rgba(
     uint32_t height
 );
 
-/* Decode HEIC/HEIF bytes using ImageIO into straight RGBA8 pixels. */
+/* Detect the largest document quadrilateral with VNDetectDocumentSegmentationRequest
+ * (macOS 12+, falling back to VNDetectRectanglesRequest) and rectify it with
+ * CoreImage CIPerspectiveCorrection. Optional gentle contrast/white-point cleanup.
+ *
+ * On success with a detected document: result.page_count = 1 and result.data holds
+ * straight RGBA8 pixels (result.width * result.height * 4 bytes).
+ * When no document is found: status OK, result.page_count = 0, result.data = NULL.
+ * The output size is checked against `max_pixels` (0 = unlimited) before rendering.
+ */
+OxiAppleResult oxi_apple_deskew_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    bool enhance,
+    uint64_t max_pixels
+);
+
+/* Decode HEIC/HEIF bytes using ImageIO into straight sRGB RGBA8 pixels, applying
+ * the EXIF/HEIF orientation (1..8) so the result is upright. Header dimensions are
+ * checked against `max_pixels` before decoding. result.width_pt / result.height_pt
+ * carry the horizontal / vertical DPI (0 when the file records none).
+ */
 OxiAppleResult oxi_apple_heic_decode(
     const uint8_t *bytes,
     size_t len,
     uint64_t max_pixels
 );
 
-/* Encode straight RGBA8 pixels to HEIC using ImageIO (`public.heic`). */
+/* Encode straight RGBA8 pixels to HEIC using ImageIO (`public.heic`).
+ * `dpi_x` / `dpi_y` (0 = unknown) are written unless `strip_metadata` is set;
+ * with `strip_metadata` no EXIF, GPS, TIFF or DPI properties are written.
+ */
 OxiAppleResult oxi_apple_heic_encode(
     const uint8_t *rgba,
     uint32_t width,
     uint32_t height,
     float quality,
-    bool strip_metadata
+    bool strip_metadata,
+    float dpi_x,
+    float dpi_y
+);
+
+/* ---- Test support (used only by the crate's unit tests) ---- */
+
+/* Render `payload` as a QR code (CIQRCodeGenerator, correction level M), scaled by
+ * `scale` pixels per module with a 4-module white quiet zone. Opaque RGBA8. */
+OxiAppleResult oxi_apple_testsupport_qr_rgba(const char *payload, uint32_t scale);
+
+/* Render one line of black `text` on white with CoreText (Helvetica, `font_size`). */
+OxiAppleResult oxi_apple_testsupport_text_rgba(
+    const char *text,
+    uint32_t width,
+    uint32_t height,
+    float font_size
+);
+
+/* Encode RGBA8 to HEIC tagging it with EXIF orientation `orientation` (1..8). */
+OxiAppleResult oxi_apple_testsupport_heic_oriented(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t orientation
 );
 
 #ifdef __cplusplus

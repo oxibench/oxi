@@ -12,11 +12,17 @@ name = "oxi_capi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+serde_json.workspace = true
+
 # `oxi` is default-features = false in the workspace. This shell links the
 # default family set (pdf, image, office, slides, sheet, archive, data, font,
-# crypto, text). The facade always links detect, io and render.
+# crypto, text). The facade always links detect, io and render. On macOS it
+# also links `apple` (Vision OCR, barcodes, native HEIC codecs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 oxi = { workspace = true, features = ["default"] }
-serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
 
 # Workspace lints, with `unsafe_code` allowed: this shell is the C boundary.
 # A package cannot override a workspace forbid, so the set is copied.

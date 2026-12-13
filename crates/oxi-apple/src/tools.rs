@@ -1,6 +1,6 @@
 //! Tool implementations for `oxi-apple`: Apple Vision OCR, searchable PDFs,
-//! OCR-to-Doc, Lift Subject background removal, barcode detection, and native
-//! ImageIO HEIC decode/encode.
+//! OCR-to-Doc, Lift Subject background removal, barcode detection, document
+//! deskew (perspective correction), and native ImageIO HEIC decode/encode.
 
 use crate::ffi::{self, VisionTextBlock};
 use oxi_core::format::{HEIC, PDF};
@@ -22,6 +22,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(OcrDocTool);
     reg.add(RemoveBgTool);
     reg.add(BarcodeTool);
+    reg.add(DeskewTool);
     reg.add(DecodeHeicTool);
     reg.add(EncodeHeicTool);
 }
@@ -55,6 +56,13 @@ struct RemoveBgOpts {
     /// Optional hex background color to composite onto, e.g. `#ffffff` (empty = transparent).
     #[opt(default = "")]
     background: String,
+}
+
+#[derive(ToolOptions, Debug)]
+struct DeskewOpts {
+    /// Apply a gentle contrast and white-point cleanup for receipts and whiteboards.
+    #[opt(default = false)]
+    enhance: bool,
 }
 
 #[derive(ToolOptions, Debug)]
@@ -820,6 +828,88 @@ impl Tool for BarcodeTool {
     }
 }
 
+struct DeskewTool;
+
+impl Tool for DeskewTool {
+    fn id(&self) -> &'static str {
+        "apple.deskew"
+    }
+    fn summary(&self) -> &'static str {
+        "Detect a photographed document and flatten it with perspective correction (macOS Vision + CoreImage)"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(
+            Kind::Ir(IrKind::Raster),
+            Kind::Ir(IrKind::Raster),
+            Role::Transform,
+        )
+    }
+    fn options(&self) -> &'static OptionSchema {
+        DeskewOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        // Cropping and resampling lose information.
+        Cost {
+            lossy: true,
+            time: 30,
+            memory: 64 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = DeskewOpts::from_options(opts)?;
+        let input = inputs.into_iter().next().ok_or_else(|| {
+            OxiError::usage("E-APPLE-INPUT", "apple.deskew requires one image input")
+        })?;
+        let Value::Raster(raster) = input else {
+            return Err(OxiError::unsupported(
+                "E-APPLE-INPUT",
+                "apple.deskew requires a raster image",
+            ));
+        };
+        check_raster_limits(ctx, &raster)?;
+        if raster.frames.len() > 1 {
+            ctx.warn(
+                "W-APPLE-FIRST-FRAME",
+                "apple.deskew uses only the first frame of an animated image",
+            );
+        }
+        let rgba = raster_to_rgba8(&raster)?;
+        let result = ffi::deskew_rgba(
+            &rgba,
+            raster.width,
+            raster.height,
+            opts.enhance,
+            ctx.limits.max_pixels,
+        )?;
+        ctx.progress(1, 1, "frame");
+        let flat = match result {
+            ffi::Deskewed::NoDocument => {
+                ctx.warn(
+                    "W-APPLE-NO-DOCUMENT",
+                    "no document rectangle was detected; the image is returned unchanged",
+                );
+                return Ok(vec![Value::Raster(raster)]);
+            }
+            ffi::Deskewed::Rectified(flat) => flat,
+        };
+        ctx.limits.check_pixels(flat.width, flat.height, 1)?;
+        let mut out = Raster::still(flat.width, flat.height, PixelFormat::Rgba8, flat.rgba);
+        out.dpi = raster.dpi;
+        if !ctx.strip_metadata {
+            // Pixel values stay in the input's colour space, so its profile still
+            // applies; EXIF is dropped because its size and orientation tags no
+            // longer describe the rectified page.
+            out.icc = raster.icc.clone();
+            out.xmp = raster.xmp.clone();
+        }
+        Ok(vec![Value::Raster(Arc::new(out))])
+    }
+}
+
 struct DecodeHeicTool;
 
 impl Tool for DecodeHeicTool {
@@ -855,12 +945,15 @@ impl Tool for DecodeHeicTool {
         };
         ctx.limits.check_input(blob.data.len() as u64)?;
         let decoded = ffi::heic_decode(&blob.data, ctx.limits.max_pixels)?;
-        let raster = Raster::still(
+        let mut raster = Raster::still(
             decoded.width,
             decoded.height,
             PixelFormat::Rgba8,
             decoded.rgba,
         );
+        if !ctx.strip_metadata {
+            raster.dpi = decoded.dpi;
+        }
         check_raster_limits(ctx, &raster)?;
         Ok(vec![Value::Raster(Arc::new(raster))])
     }
@@ -915,6 +1008,7 @@ impl Tool for EncodeHeicTool {
             raster.height,
             quality,
             ctx.strip_metadata,
+            raster.dpi,
         )?;
         Ok(vec![Value::Bytes(Blob::new(bytes, HEIC))])
     }
@@ -924,6 +1018,7 @@ impl Tool for EncodeHeicTool {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use oxi_core::ErrorKind;
 
     #[test]
     fn parse_pages_handles_ranges_and_rejects_out_of_bounds() {
@@ -1115,5 +1210,466 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.code.starts_with("E-APPLE-PDF"), "{err:?}");
+    }
+
+    // ------------------------------------------------------------ real Apple tests
+
+    #[cfg(target_os = "macos")]
+    #[derive(Default)]
+    struct Warnings(std::sync::Mutex<Vec<String>>);
+
+    #[cfg(target_os = "macos")]
+    impl oxi_core::Reporter for Warnings {
+        fn emit(&self, event: oxi_core::Event) {
+            if let oxi_core::Event::Warning { code, .. } = event {
+                self.0.lock().unwrap().push(code);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Warnings {
+        fn codes(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn test_ctx() -> (Ctx, Arc<Warnings>) {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let mut ctx = Ctx::new(Arc::new(reg));
+        let warnings = Arc::new(Warnings::default());
+        ctx.reporter = warnings.clone();
+        (ctx, warnings)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn opts_with(tool: &dyn Tool, pairs: serde_json::Value) -> Options {
+        let serde_json::Value::Object(map) = pairs else {
+            panic!("expected a JSON object");
+        };
+        tool.options().resolve(&map).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn data_json(values: &[Value]) -> serde_json::Value {
+        let Value::Data(data) = &values[0] else {
+            panic!("expected Data, got {:?}", values[0]);
+        };
+        serde_json::Value::from(data.as_ref().clone())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_unit_bbox(bbox: &serde_json::Value) {
+        let b: Vec<f64> = bbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(b.len(), 4, "bbox must be [x, y, w, h]: {bbox}");
+        for v in &b {
+            assert!((0.0..=1.0).contains(v), "bbox value outside [0, 1]: {bbox}");
+        }
+        assert!(b[2] > 0.0 && b[3] > 0.0, "bbox must have area: {bbox}");
+        assert!(
+            b[0] + b[2] <= 1.0 + 1e-6,
+            "bbox overflows right edge: {bbox}"
+        );
+        assert!(
+            b[1] + b[3] <= 1.0 + 1e-6,
+            "bbox overflows bottom edge: {bbox}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_barcode_decodes_real_qr_code() {
+        let (ctx, _) = test_ctx();
+        let (rgba, w, h) = ffi::testsupport::qr_rgba("https://oxibench.dev", 8).unwrap();
+        let raster = Raster::still(w, h, PixelFormat::Rgba8, rgba);
+        let out = BarcodeTool
+            .run(
+                &ctx,
+                vec![Value::Raster(Arc::new(raster))],
+                &Options::default(),
+            )
+            .unwrap();
+        let body = data_json(&out);
+        assert_eq!(body["count"], 1, "{body}");
+        let code = &body["barcodes"][0];
+        assert_eq!(code["symbology"], "QR", "{body}");
+        assert_eq!(code["payload"], "https://oxibench.dev", "{body}");
+        assert_unit_bbox(&code["bbox"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ocr_recognizes_rendered_text_with_normalized_boxes() {
+        let (ctx, _) = test_ctx();
+        let (w, h) = (900u32, 160u32);
+        let rgba = ffi::testsupport::text_rgba("OXIBENCH READS TEXT", w, h, 64.0).unwrap();
+        let raster = Raster::still(w, h, PixelFormat::Rgba8, rgba);
+        let out = OcrInspectTool
+            .run(
+                &ctx,
+                vec![Value::Raster(Arc::new(raster))],
+                &default_opts(&OcrInspectTool),
+            )
+            .unwrap();
+        let body = data_json(&out);
+        assert_eq!(body["engine"], "apple-vision");
+        assert_eq!(body["page_count"], 1);
+        let text = body["text"].as_str().unwrap().to_uppercase();
+        assert!(text.contains("OXIBENCH"), "OCR text was {text:?}");
+        assert!(text.contains("TEXT"), "OCR text was {text:?}");
+        let page = &body["pages"][0];
+        assert_eq!(page["width"], w);
+        assert_eq!(page["height"], h);
+        let blocks = page["blocks"].as_array().unwrap();
+        assert!(!blocks.is_empty());
+        for block in blocks {
+            assert_unit_bbox(&block["bbox"]);
+            let conf = block["confidence"].as_f64().unwrap();
+            assert!((0.0..=1.0).contains(&conf));
+        }
+        // The line is drawn across the vertical middle and starts near the left edge.
+        let first = blocks[0]["bbox"].as_array().unwrap();
+        let (x, y, bh) = (
+            first[0].as_f64().unwrap(),
+            first[1].as_f64().unwrap(),
+            first[3].as_f64().unwrap(),
+        );
+        assert!(x < 0.2, "text should start near the left edge, x = {x}");
+        let mid = y + bh / 2.0;
+        assert!((0.25..=0.75).contains(&mid), "text centre y = {mid}");
+    }
+
+    /// A 640x480 photo of a white page lying skewed on a dark desk, with a black
+    /// marker in the page's top-left corner and dark text lines below it.
+    #[cfg(target_os = "macos")]
+    fn skewed_page_photo() -> Raster {
+        let (w, h) = (640u32, 480u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let t = ((x * 7 + y * 13) % 9) as u8;
+                rgba.extend_from_slice(&[34 + t, 36 + t, 40 + t, 255]);
+            }
+        }
+        // Page corners in pixel space (top-left origin): TL, TR, BR, BL.
+        let c = [
+            (150.0, 70.0),
+            (520.0, 110.0),
+            (480.0, 420.0),
+            (110.0, 390.0),
+        ];
+        let steps = 1200;
+        for j in 0..=steps {
+            let v = f64::from(j) / f64::from(steps);
+            for i in 0..=steps {
+                let u = f64::from(i) / f64::from(steps);
+                let top = (
+                    c[0].0 + (c[1].0 - c[0].0) * u,
+                    c[0].1 + (c[1].1 - c[0].1) * u,
+                );
+                let bot = (
+                    c[3].0 + (c[2].0 - c[3].0) * u,
+                    c[3].1 + (c[2].1 - c[3].1) * u,
+                );
+                let px = (top.0 + (bot.0 - top.0) * v) as u32;
+                let py = (top.1 + (bot.1 - top.1) * v) as u32;
+                let marker = (0.06..0.2).contains(&u) && (0.06..0.2).contains(&v);
+                let line =
+                    (0.3..0.9).contains(&v) && (v * 12.5).fract() < 0.3 && (0.1..0.9).contains(&u);
+                let g = if marker || line { 15 } else { 248 };
+                let idx = ((py * w + px) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[g, g, g, 255]);
+            }
+        }
+        Raster::still(w, h, PixelFormat::Rgba8, rgba)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mean_luma(r: &Raster, x0: u32, y0: u32, x1: u32, y1: u32) -> f64 {
+        let data = &r.frames[0].data;
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * r.width + x) * 4) as usize;
+                sum += (f64::from(data[i]) + f64::from(data[i + 1]) + f64::from(data[i + 2])) / 3.0;
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_deskew_rectifies_skewed_page_and_respects_limits() {
+        let (mut ctx, warnings) = test_ctx();
+        let photo = Arc::new(skewed_page_photo());
+        let input_pixels = u64::from(photo.width) * u64::from(photo.height);
+        ctx.limits.max_pixels = input_pixels;
+
+        let out = DeskewTool
+            .run(
+                &ctx,
+                vec![Value::Raster(photo.clone())],
+                &default_opts(&DeskewTool),
+            )
+            .unwrap();
+        let Value::Raster(flat) = &out[0] else {
+            panic!("expected Raster");
+        };
+        assert!(
+            !warnings.codes().iter().any(|c| c == "W-APPLE-NO-DOCUMENT"),
+            "document should be detected: {:?}",
+            warnings.codes()
+        );
+        assert_eq!(flat.format, PixelFormat::Rgba8);
+        assert_eq!(flat.frames.len(), 1);
+        assert_eq!(
+            flat.frames[0].data.len(),
+            (flat.width * flat.height * 4) as usize
+        );
+        assert!(u64::from(flat.width) * u64::from(flat.height) <= ctx.limits.max_pixels);
+        assert_ne!((flat.width, flat.height), (photo.width, photo.height));
+        // The page edges are ~370 px wide and ~320 px tall.
+        assert!((300..=460).contains(&flat.width), "width {}", flat.width);
+        assert!((260..=400).contains(&flat.height), "height {}", flat.height);
+        // Mostly white page, dark desk cropped away.
+        let (fw, fh) = (flat.width, flat.height);
+        assert!(mean_luma(flat, 0, 0, fw, fh) > 140.0);
+        // The marker lands top-left, upright and unmirrored.
+        let tl = mean_luma(flat, fw / 20, fh / 20, fw / 5, fh / 5);
+        let tr = mean_luma(flat, fw * 4 / 5, fh / 20, fw * 19 / 20, fh / 5);
+        let bl = mean_luma(flat, fw / 20, fh * 4 / 5, fw / 5, fh * 19 / 20);
+        assert!(tl < 100.0, "marker should be dark at top-left: {tl}");
+        assert!(tr > 180.0, "top-right should be paper: {tr}");
+        assert!(
+            bl > tl + 60.0,
+            "bottom-left should be lighter than marker: {bl}"
+        );
+
+        // The enhance pass keeps the geometry and brightens the paper.
+        let enhanced = DeskewTool
+            .run(
+                &ctx,
+                vec![Value::Raster(photo.clone())],
+                &opts_with(&DeskewTool, json!({ "enhance": true })),
+            )
+            .unwrap();
+        let Value::Raster(bright) = &enhanced[0] else {
+            panic!("expected Raster");
+        };
+        assert_eq!((bright.width, bright.height), (fw, fh));
+        assert!(mean_luma(bright, fw * 4 / 5, fh / 20, fw * 19 / 20, fh / 5) >= tr - 1.0);
+
+        // A pixel budget below the input size is refused before any native work.
+        ctx.limits.max_pixels = input_pixels / 4;
+        let err = DeskewTool
+            .run(&ctx, vec![Value::Raster(photo)], &default_opts(&DeskewTool))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit, "{err:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_deskew_passes_through_when_no_document() {
+        let (ctx, warnings) = test_ctx();
+        let (w, h) = (200u32, 150u32);
+        let flat = Arc::new(Raster::still(
+            w,
+            h,
+            PixelFormat::Rgb8,
+            vec![128u8; (w * h * 3) as usize],
+        ));
+        let out = DeskewTool
+            .run(
+                &ctx,
+                vec![Value::Raster(flat.clone())],
+                &default_opts(&DeskewTool),
+            )
+            .unwrap();
+        let Value::Raster(same) = &out[0] else {
+            panic!("expected Raster");
+        };
+        assert!(
+            Arc::ptr_eq(same, &flat),
+            "input must pass through unchanged"
+        );
+        assert_eq!(warnings.codes(), vec!["W-APPLE-NO-DOCUMENT".to_string()]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_deskew_rejects_empty_and_hostile_rasters() {
+        let (ctx, _) = test_ctx();
+        let opts = default_opts(&DeskewTool);
+
+        let empty = Raster::still(0, 0, PixelFormat::Rgba8, Vec::new());
+        let err = DeskewTool
+            .run(&ctx, vec![Value::Raster(Arc::new(empty))], &opts)
+            .unwrap_err();
+        assert_eq!(err.code, "E-APPLE-EMPTY");
+        assert_eq!(err.kind, ErrorKind::Corrupt);
+
+        let short = Raster::still(100, 100, PixelFormat::Rgba8, vec![0u8; 10]);
+        let err = DeskewTool
+            .run(&ctx, vec![Value::Raster(Arc::new(short))], &opts)
+            .unwrap_err();
+        assert_eq!(err.code, "E-APPLE-RASTER");
+
+        let huge = Raster::still(u32::MAX, u32::MAX, PixelFormat::Rgba8, vec![0u8; 16]);
+        let err = DeskewTool
+            .run(&ctx, vec![Value::Raster(Arc::new(huge))], &opts)
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit);
+
+        let err = DeskewTool
+            .run(
+                &ctx,
+                vec![Value::Bytes(Blob::new(b"not pixels".to_vec(), HEIC))],
+                &opts,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "E-APPLE-INPUT");
+
+        assert!(DeskewTool.run(&ctx, Vec::new(), &opts).is_err());
+    }
+
+    /// 40x20: left half red, right half blue.
+    #[cfg(target_os = "macos")]
+    fn red_blue_halves() -> (Vec<u8>, u32, u32) {
+        let (w, h) = (40u32, 20u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..h {
+            for x in 0..w {
+                if x < w / 2 {
+                    rgba.extend_from_slice(&[230, 20, 20, 255]);
+                } else {
+                    rgba.extend_from_slice(&[20, 20, 230, 255]);
+                }
+            }
+        }
+        (rgba, w, h)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn px(r: &Raster, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * r.width + x) * 4) as usize;
+        let d = &r.frames[0].data;
+        [d[i], d[i + 1], d[i + 2], d[i + 3]]
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_red(p: [u8; 4]) -> bool {
+        p[0] > 150 && p[2] < 100
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_blue(p: [u8; 4]) -> bool {
+        p[2] > 150 && p[0] < 100
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_heic_decode_applies_exif_orientation() {
+        let (ctx, _) = test_ctx();
+        let (rgba, w, h) = red_blue_halves();
+        let decode = |orientation: u32| -> Arc<Raster> {
+            let heic = ffi::testsupport::heic_oriented(&rgba, w, h, orientation).unwrap();
+            let out = DecodeHeicTool
+                .run(
+                    &ctx,
+                    vec![Value::Bytes(Blob::new(heic, HEIC))],
+                    &Options::default(),
+                )
+                .unwrap();
+            let Value::Raster(r) = &out[0] else {
+                panic!("expected Raster");
+            };
+            r.clone()
+        };
+
+        // 1: stored upright.
+        let r = decode(1);
+        assert_eq!((r.width, r.height), (w, h));
+        assert!(is_red(px(&r, 5, 10)) && is_blue(px(&r, 35, 10)));
+
+        // 6: rotate 90 degrees clockwise to display, the iPhone portrait case.
+        let r = decode(6);
+        assert_eq!((r.width, r.height), (h, w), "portrait must decode upright");
+        assert!(is_red(px(&r, 10, 5)), "{:?}", px(&r, 10, 5));
+        assert!(is_blue(px(&r, 10, 35)), "{:?}", px(&r, 10, 35));
+
+        // 8: rotate 90 degrees counter-clockwise.
+        let r = decode(8);
+        assert_eq!((r.width, r.height), (h, w));
+        assert!(is_blue(px(&r, 10, 5)) && is_red(px(&r, 10, 35)));
+
+        // 3: rotate 180 degrees.
+        let r = decode(3);
+        assert_eq!((r.width, r.height), (w, h));
+        assert!(is_blue(px(&r, 5, 10)) && is_red(px(&r, 35, 10)));
+
+        // 2: mirror horizontally.
+        let r = decode(2);
+        assert!(is_blue(px(&r, 5, 10)) && is_red(px(&r, 35, 10)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_heic_header_pixel_limit_is_enforced_before_decode() {
+        let (mut ctx, _) = test_ctx();
+        let (rgba, w, h) = red_blue_halves();
+        let heic = ffi::testsupport::heic_oriented(&rgba, w, h, 6).unwrap();
+        ctx.limits.max_pixels = u64::from(w * h) - 1;
+        let err = DecodeHeicTool
+            .run(
+                &ctx,
+                vec![Value::Bytes(Blob::new(heic, HEIC))],
+                &Options::default(),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit, "{err:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_heic_dpi_round_trips_and_strip_metadata_drops_it() {
+        let (mut ctx, _) = test_ctx();
+        let (rgba, w, h) = red_blue_halves();
+        let mut raster = Raster::still(w, h, PixelFormat::Rgba8, rgba);
+        raster.dpi = Some((300.0, 300.0));
+        let raster = Arc::new(raster);
+        let opts = default_opts(&EncodeHeicTool);
+
+        let encoded = EncodeHeicTool
+            .run(&ctx, vec![Value::Raster(raster.clone())], &opts)
+            .unwrap();
+        let decoded = DecodeHeicTool
+            .run(&ctx, encoded, &Options::default())
+            .unwrap();
+        let Value::Raster(out) = &decoded[0] else {
+            panic!("expected Raster");
+        };
+        assert_eq!(out.dpi, Some((300.0, 300.0)));
+
+        ctx.strip_metadata = true;
+        let encoded = EncodeHeicTool
+            .run(&ctx, vec![Value::Raster(raster)], &opts)
+            .unwrap();
+        ctx.strip_metadata = false;
+        let decoded = DecodeHeicTool
+            .run(&ctx, encoded, &Options::default())
+            .unwrap();
+        let Value::Raster(out) = &decoded[0] else {
+            panic!("expected Raster");
+        };
+        assert_ne!(out.dpi, Some((300.0, 300.0)));
     }
 }

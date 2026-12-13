@@ -93,6 +93,10 @@ export interface RunOptions {
   dryRun?: boolean;
   inPlace?: boolean;
   password?: string;
+  /**
+   * Drop EXIF, author and document metadata. With the same format on both sides
+   * (`a.pdf` to `pdf`) the file is rewritten without its metadata.
+   */
   stripMetadata?: boolean;
   /** Options offered to every implicit conversion step. */
   convertOpts?: ToolOptions;
@@ -100,6 +104,8 @@ export interface RunOptions {
   via?: string;
   /** Per-input wall time in milliseconds. `0` means no limit. */
   timeout?: number;
+  /** Same as `timeout`: milliseconds, `0` for no limit. Giving both with different values is `E-USAGE`. */
+  timeoutMs?: number;
   allowExperimental?: boolean;
   /** File-name hint for a bare `Buffer`, `Uint8Array` or stream. */
   name?: string;
@@ -235,6 +241,7 @@ export interface EngineOptions {
   memLimit?: number;
   tempDir?: string | null;
   fontDirs?: string[];
+  /** Byte-identical output for identical input: no wall-clock timestamps or random ids. */
   deterministic?: boolean;
 }
 
@@ -288,6 +295,14 @@ export declare class Engine {
   /** Every tool compiled into this build, sorted by id. */
   tools(): ToolInfo[];
   pipeline(input: Input): Pipeline;
+  /** Whether this build registers `id`, codecs included. `apple.*` tools exist on macOS builds only. */
+  hasTool(id: string): boolean;
+  /**
+   * What {@link Engine.convert} would do, without writing: detected formats and the
+   * planner's route. A route through `<vector>` keeps vectors; `<raster>` rasterizes.
+   * A missing route rejects with code `E-NO-ROUTE`.
+   */
+  explain(input: Input, output?: OutputTarget | RunOptions, options?: RunOptions): Promise<string[]>;
   /**
    * Run recipe JSON (or the object from {@link PipelineBase.toRecipe}).
    * The promise is an async iterator of events.
@@ -311,5 +326,13 @@ export function probe(input: Input, options?: { name?: string }): Promise<ProbeR
 export function tools(): ToolInfo[];
 
 export function pipeline(input: Input): Pipeline;
+
+export function explain(
+  input: Input,
+  output?: OutputTarget | RunOptions,
+  options?: RunOptions,
+): Promise<string[]>;
+
+export function hasTool(id: string): boolean;
 
 export type { Readable };

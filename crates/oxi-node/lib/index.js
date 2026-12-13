@@ -6,6 +6,7 @@ const HANDLE = Symbol('handle');
 const MAX_INPUT = Symbol('maxInput');
 const LAUNCH = Symbol('launch');
 const FACADE = Symbol('facade');
+const TOOL_IDS = Symbol('toolIds');
 
 // Library default from oxi_core::Limits. `2 << 30` is wrong in JS (bitwise ops are signed).
 const DEFAULT_MAX_INPUT = 2 * 1024 * 1024 * 1024;
@@ -35,6 +36,8 @@ const RUN_OPTS = new Set([
   'convert_opts',
   'via',
   'timeout',
+  'timeoutMs',
+  'timeout_ms',
   'allowExperimental',
   'allow_experimental',
   'onEvent',
@@ -257,6 +260,16 @@ function collectInputs(inputs, limit, signal, fallbackName) {
   return chain.then(() => ({ jsonInputs, buffers }));
 }
 
+// `timeout`, `timeoutMs` and `timeout_ms` are one option, in milliseconds.
+function pickTimeout(opts) {
+  const given = [opts.timeout, opts.timeoutMs, opts.timeout_ms].filter((value) => value != null);
+  if (given.length === 0) return undefined;
+  if (given.some((value) => value !== given[0])) {
+    throw usage('E-USAGE', 'timeout and timeoutMs disagree; pass one of them (both are milliseconds)');
+  }
+  return given[0];
+}
+
 function buildJob(jsonInputs, steps, output, opts) {
   const job = { inputs: jsonInputs };
   job.pipeline = steps.length
@@ -272,7 +285,8 @@ function buildJob(jsonInputs, steps, output, opts) {
   const convertOpts = opts.convertOpts || opts.convert_opts;
   if (convertOpts && Object.keys(convertOpts).length > 0) job.convert_opts = convertOpts;
   if (opts.via != null) job.via = opts.via;
-  if (opts.timeout != null) job.timeout = opts.timeout;
+  const timeout = pickTimeout(opts);
+  if (timeout != null) job.timeout = timeout;
   if (opts.allowExperimental != null || opts.allow_experimental != null) {
     job.allow_experimental =
       opts.allowExperimental != null ? opts.allowExperimental : opts.allow_experimental;
@@ -565,6 +579,38 @@ class Engine {
     return new Pipeline(this, input)[FACADE];
   }
 
+  /** Whether this build registers `id` (codecs included). `apple.*` is macOS-only. */
+  hasTool(id) {
+    if (!this[TOOL_IDS]) this[TOOL_IDS] = new Set(this.tools().map((tool) => tool.id));
+    return this[TOOL_IDS].has(id);
+  }
+
+  /**
+   * What `convert(input, output, opts)` would do, without writing: detected formats and
+   * the planner's route (`<vector>` keeps vectors, `<raster>` rasterizes).
+   */
+  explain(input, output, opts) {
+    let target = output;
+    let options = opts;
+    if (options === undefined && output && typeof output === 'object' && !isOutput(output)) {
+      options = output;
+      target = undefined;
+    }
+    return Promise.resolve()
+      .then(() => {
+        const checked = checkOpts(options ?? {});
+        return collectInputs(input, this[MAX_INPUT], checked.signal, checked.name).then(
+          ({ jsonInputs, buffers }) => {
+            const job = buildJob(jsonInputs, [], target, checked);
+            return native.explainJob(this[HANDLE], JSON.stringify(job), buffers);
+          },
+        );
+      })
+      .then(undefined, (err) => {
+        throw asOxiError(err);
+      });
+  }
+
   run(recipe, opts) {
     return Promise.resolve().then(() => {
       const options = opts ?? {};
@@ -704,6 +750,14 @@ function pipeline(input) {
   return getDefault().pipeline(input);
 }
 
+function explain(input, output, opts) {
+  return getDefault().explain(input, output, opts);
+}
+
+function hasTool(id) {
+  return getDefault().hasTool(id);
+}
+
 module.exports = {
   OxiError,
   Engine,
@@ -711,4 +765,6 @@ module.exports = {
   probe,
   tools,
   pipeline,
+  explain,
+  hasTool,
 };

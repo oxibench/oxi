@@ -359,8 +359,10 @@ pub struct Converter<'a> {
     pub footer: Vec<Block>,
     /// Rules from `<style>` blocks, in source order.
     sheet: Vec<CssRule>,
-    /// Text style inherited from an ancestor (`li { color }`).
+    /// Text style inherited from an ancestor (`li { color }`, `div { color }`).
     text_base: TextStyle,
+    /// Alignment inherited from an ancestor (`div { text-align }`, `<center>`).
+    align_base: Align,
     steps: u64,
 }
 
@@ -545,6 +547,7 @@ impl<'a> Converter<'a> {
             footer: Vec::new(),
             sheet: Vec::new(),
             text_base: TextStyle::default(),
+            align_base: Align::Left,
             steps: 0,
         }
     }
@@ -568,7 +571,7 @@ impl<'a> Converter<'a> {
             .cloned()
             .unwrap_or_else(|| root.clone());
         let mut blocks = Vec::new();
-        self.blocks(&body, &mut blocks)?;
+        self.container(&body, &mut blocks, false)?;
         doc.blocks = blocks;
         doc.header = std::mem::take(&mut self.header);
         doc.footer = std::mem::take(&mut self.footer);
@@ -586,7 +589,7 @@ impl<'a> Converter<'a> {
             .cloned()
             .unwrap_or_else(|| root.clone());
         let mut blocks = Vec::new();
-        self.blocks(&body, &mut blocks)?;
+        self.container(&body, &mut blocks, false)?;
         Ok(blocks)
     }
 
@@ -659,7 +662,7 @@ impl<'a> Converter<'a> {
                         continue;
                     }
                     if is_block(&e.name) {
-                        flush_para(&mut pending, out, ParaStyle::default());
+                        flush_para(&mut pending, out, self.anon_style());
                         self.block(e, out)?;
                     } else {
                         let base = self.text_base.clone();
@@ -668,7 +671,68 @@ impl<'a> Converter<'a> {
                 }
             }
         }
-        flush_para(&mut pending, out, ParaStyle::default());
+        flush_para(&mut pending, out, self.anon_style());
+        Ok(())
+    }
+
+    /// Style of a paragraph made from loose text in a container.
+    fn anon_style(&self) -> ParaStyle {
+        ParaStyle {
+            align: self.align_base,
+            ..ParaStyle::default()
+        }
+    }
+
+    /// Paragraph style of `e`: inherited alignment, then its own attributes and CSS.
+    fn para_style(&self, e: &Element, decls: &[(String, String)]) -> ParaStyle {
+        let mut p = self.anon_style();
+        if let Some(a) = e.attr("align") {
+            p.align = parse_align(a);
+        }
+        apply_para_decls(&mut p, decls);
+        p
+    }
+
+    /// Convert the children of a block container (`div`, `section`, `body`, ...)
+    /// with its inherited CSS (`color`, `font-*`, `text-align`) as their base,
+    /// its `background-color` as a shared fill when `fill` is allowed, and its
+    /// vertical margin and padding as spacing around its first and last child.
+    fn container(&mut self, e: &Element, out: &mut Vec<Block>, fill: bool) -> Result<()> {
+        let decls = self.merged_decls(e);
+        let bg = background_from(&decls).filter(|c| fill && is_visible_fill(c));
+        let text_decls: Vec<(String, String)> = decls
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "background-color" | "background"))
+            .cloned()
+            .collect();
+        let mut base = self.text_base.clone();
+        apply_css_decls(&mut base, &text_decls);
+        if let Some(c) = bg {
+            base.highlight = Some(c);
+        }
+        let mut align = self.align_base;
+        if e.name == "center" {
+            align = Align::Center;
+        }
+        if let Some(a) = e.attr("align") {
+            align = parse_align(a);
+        }
+        if let Some((_, v)) = decls.iter().rev().find(|(k, _)| k == "text-align") {
+            align = parse_align(v);
+        }
+        let saved_text = std::mem::replace(&mut self.text_base, base);
+        let saved_align = std::mem::replace(&mut self.align_base, align);
+        let start = out.len();
+        let read = self.blocks(e, out);
+        self.text_base = saved_text;
+        self.align_base = saved_align;
+        read?;
+        // A filled box draws its padding as the fill's inset; otherwise
+        // padding and margin both read as space around the content.
+        let (top, bottom) = box_spacing(&decls, bg.is_none());
+        if let Some(children) = out.get_mut(start..) {
+            apply_vertical_space(children, top, bottom);
+        }
         Ok(())
     }
 
@@ -676,7 +740,7 @@ impl<'a> Converter<'a> {
         match e.name.as_str() {
             "p" | "dt" | "dd" | "address" | "figcaption" | "summary" | "caption" => {
                 let decls = self.merged_decls(e);
-                let style = para_from(e, &decls);
+                let style = self.para_style(e, &decls);
                 let mut text = self.text_base.clone();
                 apply_css_decls(&mut text, &decls);
                 let mut inl = Vec::new();
@@ -708,9 +772,16 @@ impl<'a> Converter<'a> {
                     .get(1..)
                     .and_then(|l| l.parse::<u8>().ok())
                     .unwrap_or(1);
+                // Headings inherit the container's colour, font and fill.
+                let decls = self.merged_decls(e);
+                let mut text = self.text_base.clone();
+                apply_css_decls(&mut text, &decls);
                 let mut inl = Vec::new();
-                self.inline_children(e, &TextStyle::default(), &mut inl)?;
+                self.inline_children(e, &text, &mut inl)?;
                 trim_inlines(&mut inl);
+                if let Some(bg) = background_from(&decls) {
+                    util::paint_highlight(&mut inl, bg);
+                }
                 out.push(Block::Heading {
                     level,
                     inlines: inl,
@@ -723,17 +794,28 @@ impl<'a> Converter<'a> {
                     .and_then(|s| s.trim().parse::<u32>().ok())
                     .unwrap_or(1);
                 let mut items = Vec::new();
+                let list_decls = self.merged_decls(e);
+                let mut list_base = self.text_base.clone();
+                apply_css_decls(&mut list_base, &list_decls);
                 for li in e.elems() {
                     if li.name != "li" {
                         continue;
                     }
                     let decls = self.merged_decls(li);
-                    let mut base = self.text_base.clone();
+                    let mut base = list_base.clone();
                     apply_css_decls(&mut base, &decls);
+                    let mut align = self.align_base;
+                    for (k, v) in list_decls.iter().chain(&decls) {
+                        if k == "text-align" {
+                            align = parse_align(v);
+                        }
+                    }
                     let saved = std::mem::replace(&mut self.text_base, base);
+                    let saved_align = std::mem::replace(&mut self.align_base, align);
                     let mut blocks = Vec::new();
                     let read = self.blocks(li, &mut blocks);
                     self.text_base = saved;
+                    self.align_base = saved_align;
                     read?;
                     apply_item_margin(&decls, &mut blocks);
                     if let Some(bg) = background_from(&decls) {
@@ -771,7 +853,7 @@ impl<'a> Converter<'a> {
             }
             "blockquote" => {
                 let mut inner = Vec::new();
-                self.blocks(e, &mut inner)?;
+                self.container(e, &mut inner, true)?;
                 out.push(Block::Quote(inner));
             }
             "hr" => out.push(Block::Rule),
@@ -795,7 +877,9 @@ impl<'a> Converter<'a> {
                 if breaks && e.text().trim().is_empty() {
                     out.push(Block::PageBreak);
                 } else {
-                    self.blocks(e, out)?;
+                    // The page background of `body` / `html` is not a callout.
+                    let fill = !matches!(e.name.as_str(), "body" | "html");
+                    self.container(e, out, fill)?;
                 }
             }
         }
@@ -1092,13 +1176,63 @@ fn parse_align(a: &str) -> Align {
     }
 }
 
-fn para_from(e: &Element, decls: &[(String, String)]) -> ParaStyle {
-    let mut p = ParaStyle::default();
-    if let Some(a) = e.attr("align") {
-        p.align = parse_align(a);
+/// A container background worth drawing: not transparent, not page white.
+fn is_visible_fill(c: &Color) -> bool {
+    c.a > 0.05 && !(c.r > 0.97 && c.g > 0.97 && c.b > 0.97)
+}
+
+/// Vertical space a container's CSS puts before and after its content:
+/// its margin, plus its padding when `with_padding`.
+fn box_spacing(decls: &[(String, String)], with_padding: bool) -> (f32, f32) {
+    let (mut mt, mut mb, mut pt, mut pb) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for (k, v) in decls {
+        let len = || util::parse_length_pt(v).unwrap_or(0.0);
+        match k.as_str() {
+            "margin-top" => mt = len(),
+            "margin-bottom" => mb = len(),
+            "padding-top" => pt = len(),
+            "padding-bottom" => pb = len(),
+            "margin" => {
+                if let Some((t, _, b, _)) = box_sides(v) {
+                    mt = t;
+                    mb = b;
+                }
+            }
+            "padding" => {
+                if let Some((t, _, b, _)) = box_sides(v) {
+                    pt = t;
+                    pb = b;
+                }
+            }
+            _ => {}
+        }
     }
-    apply_para_decls(&mut p, decls);
-    p
+    let clean = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 720.0)
+        } else {
+            0.0
+        }
+    };
+    if with_padding {
+        (clean(mt) + clean(pt), clean(mb) + clean(pb))
+    } else {
+        (clean(mt), clean(mb))
+    }
+}
+
+/// Widen the space before the first and after the last paragraph of `blocks`.
+fn apply_vertical_space(blocks: &mut [Block], top: f32, bottom: f32) {
+    if top > 0.0
+        && let Some(Block::Para { style, .. }) = blocks.first_mut()
+    {
+        style.space_before = style.space_before.max(top);
+    }
+    if bottom > 0.0
+        && let Some(Block::Para { style, .. }) = blocks.last_mut()
+    {
+        style.space_after = style.space_after.max(bottom);
+    }
 }
 
 fn apply_para_decls(p: &mut ParaStyle, decls: &[(String, String)]) {
@@ -1336,13 +1470,7 @@ fn apply_css_decls(s: &mut TextStyle, decls: &[(String, String)]) {
                 _ => {}
             },
             "font-variant" | "font-variant-caps" => s.small_caps = lv.contains("small-caps"),
-            "font-family" => {
-                s.font = v
-                    .split(',')
-                    .next()
-                    .map(|f| f.trim().trim_matches(['"', '\'']).to_string())
-                    .filter(|f| !f.is_empty());
-            }
+            "font-family" => s.font = css_font_family(v),
             "font-size" => {
                 if let Some(pt) = util::parse_length_pt(v) {
                     s.size = Some(pt);
@@ -1361,6 +1489,31 @@ fn apply_css_decls(s: &mut TextStyle, decls: &[(String, String)]) {
             _ => {}
         }
     }
+}
+
+/// The first usable family of a CSS `font-family` list. Browser aliases
+/// for the system UI font (`-apple-system`, `system-ui`) are skipped, and the
+/// generic `serif` / `sans-serif` mean the document's body font.
+fn css_font_family(v: &str) -> Option<String> {
+    for f in v.split(',') {
+        let f = f.trim().trim_matches(['"', '\'']).trim();
+        let l = f.to_ascii_lowercase();
+        if f.is_empty()
+            || l.starts_with('-')
+            || l.starts_with("ui-")
+            || matches!(
+                l.as_str(),
+                "blinkmacsystemfont" | "system-ui" | "inherit" | "initial" | "unset" | "emoji"
+            )
+        {
+            continue;
+        }
+        if matches!(l.as_str(), "serif" | "sans-serif" | "cursive" | "fantasy") {
+            return None;
+        }
+        return Some(f.to_string());
+    }
+    None
 }
 
 /// Append text with HTML whitespace collapsing.
@@ -1967,5 +2120,106 @@ mod tests {
             panic!("{:?}", items[0]);
         };
         assert!(style.space_after >= 9.0, "{}", style.space_after);
+    }
+    fn fill_of(inlines: &[Inline]) -> Option<Color> {
+        util::shared_highlight(inlines)
+    }
+
+    fn ink_of(inlines: &[Inline]) -> Option<Color> {
+        inlines.iter().find_map(|i| match i {
+            Inline::Text { style, .. } => style.color,
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn container_css_cascades_into_child_blocks() {
+        let html = r#"<html><head><style>
+            body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #ffffff; }
+            .hdr { background-color: #1c1f24; color: #ffffff; padding: 14px; text-align: center; }
+            .note { background: #fff4d6; color: #5a4500; margin-top: 12pt; margin-bottom: 9pt; }
+        </style></head><body>
+            <div class="hdr"><h1>Banner</h1><p>Subtitle</p></div>
+            <div style="background-color:#1c1f24; color:#f27842; font-family: Georgia"><h2>Orange</h2></div>
+            <div class="note"><p>Note</p></div>
+            <section style="color: #224488"><h3 style="color: #aa0000">Own</h3><ul><li>Item</li></ul>Loose</section>
+            <p>One</p><p>Two</p>
+        </body></html>"#;
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        let dark = Color::rgba8(0x1C, 0x1F, 0x24, 255);
+        let b = &d.blocks;
+        let Block::Heading { inlines, .. } = &b[0] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(fill_of(inlines), Some(dark));
+        assert_eq!(ink_of(inlines), Some(Color::WHITE));
+        let Block::Para { style, inlines } = &b[1] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(fill_of(inlines), Some(dark));
+        assert_eq!(ink_of(inlines), Some(Color::WHITE));
+        assert_eq!(style.align, Align::Center);
+        // The fill draws the padding as its inset, so it is not spacing.
+        assert_eq!(style.space_after, 0.0);
+        let Block::Heading { inlines, .. } = &b[2] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(fill_of(inlines), Some(dark));
+        assert_eq!(ink_of(inlines), Some(Color::rgba8(0xF2, 0x78, 0x42, 255)));
+        let Inline::Text { style: ts, .. } = &inlines[0] else {
+            panic!("{inlines:?}")
+        };
+        assert_eq!(ts.font.as_deref(), Some("Georgia"));
+        let Block::Para { style, inlines } = &b[3] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(fill_of(inlines), Some(Color::rgba8(0xFF, 0xF4, 0xD6, 255)));
+        assert_eq!(style.space_before, 12.0);
+        assert_eq!(style.space_after, 9.0);
+        // A child's own colour wins over the container's.
+        let Block::Heading { inlines, .. } = &b[4] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(ink_of(inlines), Some(Color::rgba8(0xAA, 0, 0, 255)));
+        let Block::List { items, .. } = &b[5] else {
+            panic!("{b:?}")
+        };
+        let Block::Para { inlines, .. } = &items[0][0] else {
+            panic!("{items:?}")
+        };
+        assert_eq!(ink_of(inlines), Some(Color::rgba8(0x22, 0x44, 0x88, 255)));
+        let Block::Para { inlines, .. } = &b[6] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(ink_of(inlines), Some(Color::rgba8(0x22, 0x44, 0x88, 255)));
+        // White page background and system font aliases are not carried down.
+        let Block::Para { inlines, .. } = &b[7] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(fill_of(inlines), None);
+        let Inline::Text { style: ts, .. } = &inlines[0] else {
+            panic!("{inlines:?}")
+        };
+        assert_eq!(ts.font, None);
+        assert_eq!(b.len(), 9, "{b:?}");
+    }
+
+    #[test]
+    fn hostile_container_css_is_harmless() {
+        let html = r#"<div style="background: url(x) ; color: ; padding: -5px NaNpx 1e30px; margin: auto; text-align: \"><h1 style="font-family: ,,,">X</h1><p style="padding-top: 1e39pt">Y</p></div>"#;
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert_eq!(d.plain_text(), "X\nY\n");
+        for b in &d.blocks {
+            if let Block::Para { style, .. } = b {
+                assert!(!style.space_before.is_nan() && style.space_before >= 0.0);
+                assert!(!style.space_after.is_nan() && style.space_after >= 0.0);
+            }
+        }
+        assert_eq!(
+            css_font_family("-apple-system, system-ui, 'Inter', sans-serif").as_deref(),
+            Some("Inter")
+        );
+        assert_eq!(css_font_family("sans-serif"), None);
+        assert_eq!(css_font_family(""), None);
     }
 }

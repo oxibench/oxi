@@ -11,7 +11,13 @@ Python, so a new tool shows up here without a binding change.
     info = oxi.probe("scan.pdf")
     oxi.Pipeline("scan.pdf").ocr(lang="eng").compress(quality=70).save("out.pdf")
 
-This build links the data, text and crypto families (plus format detection).
+This build links the full default family set (pdf, image, office, slides,
+sheet, archive, data, font, crypto, text). On macOS it also links the native
+``apple`` family: Vision OCR (``apple.ocr``, ``apple.ocr-pdf``,
+``apple.ocr-doc``), Lift Subject (``apple.remove-bg``), barcodes
+(``apple.barcode``) and ImageIO HEIC codecs. :func:`has_tool` reports what a
+given build has.
+
 Decoded images are not returned as NumPy arrays: the engine hands back
 encoded file bytes, not a raster buffer, so there is no zero-copy path to
 an ``ndarray``.
@@ -51,6 +57,9 @@ __all__ = [
     "UnsupportedError",
     "UsageError",
     "convert",
+    "default_engine",
+    "explain",
+    "has_tool",
     "probe",
     "tools",
 ]
@@ -129,6 +138,16 @@ def _raise_failures(summary: Mapping[str, Any]) -> None:
     err.exit_code = 7
     err.location = first.get("location")
     raise err
+
+
+def _pick_timeout(timeout: Optional[int], timeout_ms: Optional[int]) -> Optional[int]:
+    """``timeout`` and ``timeout_ms`` are the same thing, in milliseconds."""
+    if timeout is not None and timeout_ms is not None and timeout != timeout_ms:
+        _usage(
+            "timeout and timeout_ms disagree",
+            hint="pass one of them; both are milliseconds",
+        )
+    return timeout_ms if timeout_ms is not None else timeout
 
 
 def _clean_opts(opts: Mapping[str, Any]) -> dict[str, Any]:
@@ -253,10 +272,16 @@ class Engine:
         temp_dir: Optional[Union[str, os.PathLike[str]]] = None,
         font_dirs: Optional[Sequence[Union[str, os.PathLike[str]]]] = None,
         deterministic: Optional[bool] = None,
+        timeout_ms: Optional[int] = None,
     ) -> None:
+        """``timeout_ms`` sets ``limits["timeout_ms"]``: the per-input wall-time
+        limit (0 means none; the library default is 60 s). ``deterministic``
+        makes output byte-identical for identical input."""
         config: dict[str, Any] = {}
         if limits is not None:
             config["limits"] = dict(limits)
+        if timeout_ms is not None:
+            config.setdefault("limits", {})["timeout_ms"] = timeout_ms
         if jobs is not None:
             config["jobs"] = jobs
         if mem_limit is not None:
@@ -395,30 +420,19 @@ def tools(*, all: bool = False, engine: Optional[Engine] = None) -> list[dict[st
     return _pick(engine).tools(all=all)
 
 
-def convert(
+def _convert_job(
     src: Union[_Input, Sequence[_Input]],
-    dst: Union[str, os.PathLike[str], None] = None,
+    dst: Union[str, os.PathLike[str], None],
     *,
-    format: Optional[str] = None,
-    name: Optional[str] = None,
-    overwrite: bool = False,
-    password: Optional[str] = None,
-    strip_metadata: bool = False,
-    via: Optional[str] = None,
-    timeout: Optional[int] = None,
-    convert_opts: Optional[Mapping[str, Any]] = None,
-    on_event: Optional[Callable[[dict[str, Any]], None]] = None,
-    progress: Optional[Callable[[int, int, str], None]] = None,
-    cancel: Optional[CancelHandle] = None,
-    engine: Optional[Engine] = None,
-) -> Optional[Union[bytes, list[bytes]]]:
-    """Convert ``src`` to ``dst``.
-
-    ``dst`` is a file path, a directory (trailing separator), a template such
-    as ``out/{stem}.pdf``, or omitted. With no ``dst``, pass ``format`` and
-    the converted bytes are returned. ``src`` may be a path, bytes, a
-    ``(bytes, name)`` pair, or a list of those.
-    """
+    format: Optional[str],
+    name: Optional[str],
+    overwrite: bool,
+    password: Optional[str],
+    strip_metadata: bool,
+    via: Optional[str],
+    timeout: Optional[int],
+    convert_opts: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
     if dst is None and format is None:
         _usage(
             "convert needs an output path or a format",
@@ -446,6 +460,93 @@ def convert(
         job["timeout"] = timeout
     if convert_opts:
         job["convert_opts"] = _clean_opts(convert_opts)
+    return job
+
+
+def has_tool(tool_id: str, *, engine: Optional[Engine] = None) -> bool:
+    """Whether this build registers ``tool_id`` (codecs included).
+
+    ``oxi.has_tool("apple.ocr")`` is true on macOS builds only.
+    """
+    return tool_id in _tool_ids(_pick(engine))
+
+
+def explain(
+    src: Union[_Input, Sequence[_Input]],
+    dst: Union[str, os.PathLike[str], None] = None,
+    *,
+    format: Optional[str] = None,
+    name: Optional[str] = None,
+    password: Optional[str] = None,
+    strip_metadata: bool = False,
+    via: Optional[str] = None,
+    convert_opts: Optional[Mapping[str, Any]] = None,
+    engine: Optional[Engine] = None,
+) -> list[str]:
+    """What :func:`convert` would do, without writing anything.
+
+    Returns the resolved tools and the planner's conversion route, one line
+    each. A route through ``<vector>`` keeps vector content; ``<raster>``
+    rasterizes. A missing route raises :class:`UnsupportedError`
+    (``E-NO-ROUTE``) just as :func:`convert` would.
+    """
+    job = _convert_job(
+        src,
+        dst,
+        format=format,
+        name=name,
+        overwrite=False,
+        password=password,
+        strip_metadata=strip_metadata,
+        via=via,
+        timeout=None,
+        convert_opts=convert_opts,
+    )
+    return _pick(engine).explain(job)
+
+
+def convert(
+    src: Union[_Input, Sequence[_Input]],
+    dst: Union[str, os.PathLike[str], None] = None,
+    *,
+    format: Optional[str] = None,
+    name: Optional[str] = None,
+    overwrite: bool = False,
+    password: Optional[str] = None,
+    strip_metadata: bool = False,
+    via: Optional[str] = None,
+    timeout: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    convert_opts: Optional[Mapping[str, Any]] = None,
+    on_event: Optional[Callable[[dict[str, Any]], None]] = None,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+    cancel: Optional[CancelHandle] = None,
+    engine: Optional[Engine] = None,
+) -> Optional[Union[bytes, list[bytes]]]:
+    """Convert ``src`` to ``dst``.
+
+    ``dst`` is a file path, a directory (trailing separator), a template such
+    as ``out/{stem}.pdf``, or omitted. With no ``dst``, pass ``format`` and
+    the converted bytes are returned. ``src`` may be a path, bytes, a
+    ``(bytes, name)`` pair, or a list of those.
+
+    ``strip_metadata`` drops EXIF, author and document metadata; with the
+    same format on both sides (``a.pdf`` to ``b.pdf``) it rewrites the file
+    without its metadata. ``timeout_ms`` (alias ``timeout``) is the
+    per-input wall-time limit in milliseconds, 0 for none.
+    """
+    job = _convert_job(
+        src,
+        dst,
+        format=format,
+        name=name,
+        overwrite=overwrite,
+        password=password,
+        strip_metadata=strip_metadata,
+        via=via,
+        timeout=_pick_timeout(timeout, timeout_ms),
+        convert_opts=convert_opts,
+    )
     summary = _pick(engine).run(job, on_event=on_event, progress=progress, cancel=cancel)
     _raise_failures(summary)
     if dst is None:
@@ -476,6 +577,7 @@ class Pipeline:
         strip_metadata: bool = False,
         via: Optional[str] = None,
         timeout: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
         convert_opts: Optional[Mapping[str, _JSON]] = None,
         allow_experimental: bool = True,
     ) -> None:
@@ -487,7 +589,7 @@ class Pipeline:
         self._password = password
         self._strip_metadata = strip_metadata
         self._via = via
-        self._timeout = timeout
+        self._timeout = _pick_timeout(timeout, timeout_ms)
         self._convert_opts = _clean_opts(convert_opts or {})
         self._allow_experimental = allow_experimental
 
@@ -558,6 +660,7 @@ class Pipeline:
         cancel: Optional[CancelHandle] = None,
         password: Optional[str] = None,
         timeout: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
     ) -> list[str]:
         """Write to a path, a directory, or a template. Return the paths written.
 
@@ -568,7 +671,7 @@ class Pipeline:
             output=os.fspath(path),
             overwrite=overwrite,
             password=password,
-            timeout=timeout,
+            timeout=_pick_timeout(timeout, timeout_ms),
         )
         summary = _pick(self._engine).run(
             job, on_event=on_event, progress=progress, cancel=cancel
@@ -585,6 +688,7 @@ class Pipeline:
         cancel: Optional[CancelHandle] = None,
         password: Optional[str] = None,
         timeout: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
         overwrite: bool = False,
     ) -> Any:
         """Run and return memory outputs.
@@ -597,7 +701,7 @@ class Pipeline:
             overwrite=overwrite,
             format=format,
             password=password,
-            timeout=timeout,
+            timeout=_pick_timeout(timeout, timeout_ms),
         )
         summary = _pick(self._engine).run(
             job, on_event=on_event, progress=progress, cancel=cancel

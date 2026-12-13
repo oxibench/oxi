@@ -1,27 +1,114 @@
-// Demo: probe a dropped file, then convert it. Talks only to its own origin.
+// Oxibench browser demo: probe a dropped file, show the formats the planner can
+// reach, explain the route, convert in a Web Worker and offer the result as a
+// download. Talks only to its own origin; the file never leaves this tab.
 import { OxiClient } from './js/index.js';
 
 const $ = (id) => document.getElementById(id);
-const client = new OxiClient({ baseUrl: new URL('./', import.meta.url) });
-const manifest = await (await fetch('./manifest.json')).json();
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+};
 
-let file = null; // { name, data: ArrayBuffer } owned by the page
+// ------------------------------------------------------------ formats
+
+/** Format id → brand family class (oxi-core's Family; data and text use docs). */
+const FAMILY = {};
+const families = {
+  pdf: ['pdf'],
+  image: ['avif', 'bmp', 'gif', 'heic', 'ico', 'jpeg', 'png', 'qoi', 'svg', 'tiff', 'webp'],
+  slides: ['odp', 'pptx'],
+  sheets: ['csv', 'ods', 'parquet', 'tsv', 'xlsx'],
+  archive: ['7z', 'bz2', 'gz', 'rar', 'tar', 'tbz2', 'tgz', 'txz', 'tzst', 'xz', 'zip', 'zstd'],
+  security: ['age'],
+  media: ['aac', 'flac', 'm4a', 'mp3', 'ogg', 'opus', 'wav', 'mkv', 'mov', 'mp4', 'webm'],
+};
+for (const [fam, ids] of Object.entries(families)) for (const id of ids) FAMILY[id] = fam;
+
+/** Short labels where the id is long or unclear; everything else is upper-cased. */
+const CODE = { markdown: 'MD', typst: 'TYP', jpeg: 'JPG', ndjson: 'NDJSON', woff2: 'WOFF2', parquet: 'PARQUET' };
+
+const badgeCode = (f) => CODE[f] ?? (f || 'bin').toUpperCase();
+
+function badge(format) {
+  return el('span', { className: `ob-badge fmt-${FAMILY[format] ?? 'docs'}`, textContent: badgeCode(format), title: format });
+}
+
+/** Security flags from the probe report, in words a person can act on. */
+const FLAGS = {
+  javascript: ['JavaScript', 'danger', 'Contains scripts. Oxibench never runs them.'],
+  macros: ['Macros', 'danger', 'Contains macros. Oxibench never runs them.'],
+  'external-refs': ['External references', 'warn', 'Links to remote resources. They are not fetched.'],
+  'zip-bomb-ratio': ['Suspicious compression', 'danger', 'Expands far more than normal; extraction is capped.'],
+  'path-traversal': ['Path traversal', 'danger', 'Entries try to escape their folder.'],
+  'gps-location': ['GPS location', 'warn', 'Carries a location. Strip metadata before sharing.'],
+  'ext-mismatch': ['Extension mismatch', 'warn', 'The name does not match the content.'],
+  encrypted: ['Encrypted', 'info', 'Needs a password to read.'],
+  'embedded-files': ['Embedded files', 'warn', 'Carries attachments.'],
+};
+
+const KB = 1024;
+function bytes(n) {
+  if (!Number.isFinite(n)) return '?';
+  if (n < KB) return `${n} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let v = n / KB;
+  let i = 0;
+  while (v >= KB && i < units.length - 1) {
+    v /= KB;
+    i += 1;
+  }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+function delta(before, after) {
+  if (!before) return null;
+  const pct = ((after - before) / before) * 100;
+  const sign = pct > 0 ? '+' : pct < 0 ? '−' : '±';
+  const text = `${sign}${Math.abs(pct) < 10 ? Math.abs(pct).toFixed(1) : Math.abs(pct).toFixed(0)}%`;
+  return el('span', { className: `delta ${pct < 0 ? 'delta--down' : 'delta--up'}`, textContent: text });
+}
+
+// ------------------------------------------------------------ page state
+
+let client = null;
+let manifest = { modules: [] };
+let file = null; // { name, size, format, data: ArrayBuffer } owned by the page
+let target = null;
 let running = null;
+let explainSeq = 0;
+let objectUrls = [];
 
-function status(text, error = false) {
+function status(text) {
   $('status').textContent = text;
-  $('status').className = error ? 'error' : '';
 }
 
-function errorText(e) {
-  return e && e.code ? `${e.code}: ${e.message}${e.hint ? ` (${e.hint})` : ''}` : String(e);
+function clearBanners() {
+  $('banners').replaceChildren();
 }
 
-/** Formats some module can write, for the target list. */
-function targets() {
-  const writes = new Set(manifest.modules.flatMap((m) => m.writes));
-  return [...writes].sort();
+/** A banner for an error, a warning or a note: code, message and hint. */
+function banner(kind, code, message, hint) {
+  const b = el(
+    'div',
+    { className: `banner banner--${kind}`, role: kind === 'danger' ? 'alert' : 'status' },
+    el('span', { className: 'code', textContent: code }),
+    el('span', { className: 'msg', textContent: message }),
+    hint ? el('span', { className: 'hint', textContent: hint }) : null,
+  );
+  $('banners').append(b);
 }
+
+function errorBanner(e) {
+  if (e && e.code) {
+    const hint = e.code === 'E-NO-ROUTE' && !e.hint ? 'Pick one of the formats listed under Convert to.' : e.hint;
+    banner('danger', e.code, e.message, hint);
+  } else {
+    banner('danger', 'E-INTERNAL', String(e?.message ?? e));
+  }
+}
+
+// ------------------------------------------------------------ reachability
 
 let edgesPromise = null;
 
@@ -70,85 +157,246 @@ function reachableFormats(from, edges) {
   return [...new Set(formats)].sort();
 }
 
+// ------------------------------------------------------------ probe
+
+function renderFile(report, name) {
+  $('file-badge').replaceWith(Object.assign(badge(report.format), { id: 'file-badge' }));
+  $('file-name').textContent = name;
+  $('file-name').title = name;
+  const parts = [report.format, bytes(report.size), report.mime];
+  if (report.blake3) parts.push(`blake3 ${report.blake3.slice(0, 12)}…`);
+  $('file-meta').textContent = parts.join(' · ');
+
+  const flags = report.flags ?? [];
+  const chips = flags.length
+    ? flags.map((f) => {
+        const [label, level, why] = FLAGS[f] ?? [f, 'warn', ''];
+        return el('span', { className: `ob-status ob-status--${level}`, textContent: label, title: why || f });
+      })
+    : [el('span', { className: 'ob-status ob-status--clean', textContent: 'No flags' })];
+  $('flags').replaceChildren(...chips);
+  for (const f of flags) {
+    const [label, level, why] = FLAGS[f] ?? [f, 'warn', ''];
+    if (level === 'danger') banner('warn', `flag: ${f}`, `${label}. ${why}`);
+  }
+  $('probe').textContent = JSON.stringify(report, null, 2);
+  $('file-section').hidden = false;
+}
+
+function renderTargets(choices, filtered) {
+  target = null;
+  $('go').disabled = true;
+  $('progress').hidden = true;
+  $('progress-text').textContent = '';
+  const pills = choices.map((t) => {
+    const b = el('button', { type: 'button', className: 'ob-pill', textContent: badgeCode(t), title: t });
+    b.dataset.format = t;
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => choose(t));
+    return b;
+  });
+  $('targets').replaceChildren(...pills);
+  $('no-targets').hidden = choices.length > 0;
+  $('reach-note').textContent = filtered
+    ? `${choices.length} reachable from ${badgeCode(file.format)}`
+    : `${choices.length} formats (route check unavailable)`;
+  $('plan').replaceChildren(el('span', { className: 'c', textContent: 'Pick a target format to see the planned steps.' }));
+  $('convert-section').hidden = false;
+}
+
 async function take(f) {
-  status(`Probing ${f.name}...`);
+  if (!client) return;
+  clearBanners();
   $('result-section').hidden = true;
+  $('convert-section').hidden = true;
+  status(`Probing ${f.name}…`);
   try {
     // The buffer is transferred to the worker and comes back with the report.
     const r = await client.probe({ name: f.name, data: await f.arrayBuffer() });
-    file = { name: f.name, data: r.data };
-    $('probe').textContent = JSON.stringify(r.report, null, 2);
-    const sel = $('target');
-    const from = r.report.format;
-    let choices = targets().filter((t) => t !== from);
+    file = { name: f.name, size: r.report.size, format: r.report.format, data: r.data };
+    renderFile(r.report, f.name);
+    let choices = writable().filter((t) => t !== file.format);
+    let filtered = false;
     try {
-      const edges = await codecEdges();
-      const reachable = reachableFormats(from, edges);
-      if (reachable.length) choices = reachable;
+      const reachable = reachableFormats(file.format, await codecEdges());
+      choices = reachable;
+      filtered = true;
     } catch {
       /* keep the unfiltered list if a module's tool catalog cannot be read */
     }
-    sel.replaceChildren(...choices.map((t) => new Option(t, t)));
-    $('probe-section').hidden = false;
-    status(`${r.report.format}, ${r.report.size} bytes (probed with the ${r.module} module)`);
+    renderTargets(choices, filtered);
+    status(`Probed with the ${r.module} module.`);
   } catch (e) {
-    status(errorText(e), true);
+    $('file-section').hidden = true;
+    errorBanner(e);
+    status('Probe failed.');
   }
 }
 
-$('file').addEventListener('change', (e) => e.target.files[0] && take(e.target.files[0]));
-const drop = $('drop');
-drop.addEventListener('dragover', (e) => {
-  e.preventDefault();
-  drop.classList.add('over');
-});
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', (e) => {
-  e.preventDefault();
-  drop.classList.remove('over');
-  const f = e.dataTransfer.files[0];
-  if (f) take(f);
-});
+/** Formats some module can write: the fallback target list. */
+function writable() {
+  return [...new Set(manifest.modules.flatMap((m) => m.writes))].sort();
+}
 
-$('convert').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!file) return;
-  const job = { format: $('target').value };
-  // Runs transfer their input buffers, so keep a copy for the next conversion.
-  const data = file.data.slice(0);
+// ------------------------------------------------------------ explain
+
+function cliLine(fmt) {
+  return [
+    el('span', { className: 'p', textContent: '$ ' }),
+    'oxi convert ',
+    el('span', { className: 'f', textContent: file.name.includes(' ') ? `"${file.name}"` : file.name }),
+    ` --to ${fmt} --explain\n`,
+  ];
+}
+
+async function choose(fmt) {
+  if (!file || running) return;
+  target = fmt;
+  for (const b of $('targets').children) b.setAttribute('aria-pressed', String(b.dataset.format === fmt));
+  $('go').disabled = false;
+  clearBanners();
+  const seq = ++explainSeq;
+  $('plan').replaceChildren(...cliLine(fmt), el('span', { className: 'c', textContent: 'planning…' }));
+  try {
+    // Explaining transfers its buffer: hand over a copy.
+    const r = await client.explain({ format: fmt }, [{ name: file.name, data: file.data.slice(0) }]);
+    if (seq !== explainSeq) return;
+    const body = r.lines.map((line, i) =>
+      el('span', { className: i === 0 ? 's' : '', textContent: `${line}\n` }),
+    );
+    $('plan').replaceChildren(...cliLine(fmt), ...body, el('span', { className: 'c', textContent: `# ${r.module} module` }));
+  } catch (e) {
+    if (seq !== explainSeq) return;
+    $('plan').replaceChildren(...cliLine(fmt), el('span', { className: 'e', textContent: `${e.code ?? 'error'}: ${e.message ?? e}` }));
+    if (e && e.code === 'E-NO-ROUTE') $('go').disabled = true;
+    errorBanner(e);
+  }
+}
+
+// ------------------------------------------------------------ run
+
+function setProgress(state, value) {
+  const bar = $('progress');
+  bar.hidden = false;
+  bar.className = `ob-progress${state ? ` ob-progress--${state}` : ''}`;
+  if (value !== undefined) bar.style.setProperty('--value', `${Math.round(value * 100)}%`);
+}
+
+function outputRow(o) {
+  const blob = new Blob([o.data], { type: mimeOf(o.format) });
+  const url = URL.createObjectURL(blob);
+  objectUrls.push(url);
+  const link = el('a', { className: 'ob-btn', href: url, download: o.name, textContent: 'Download' });
+  return el(
+    'li',
+    { className: 'out' },
+    badge(o.format ?? ''),
+    el(
+      'div',
+      { className: 'out-size' },
+      el('span', { className: 'out-name', textContent: o.name, title: o.name }),
+      el('span', { className: 'ob-meta ob-num', textContent: `${bytes(file.size)} → ${bytes(o.size)}` }),
+      delta(file.size, o.size),
+    ),
+    link,
+  );
+}
+
+/** MIME type for a download: the browser only needs a hint. */
+function mimeOf(format) {
+  const m = { pdf: 'application/pdf', svg: 'image/svg+xml', png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', json: 'application/json', yaml: 'application/yaml', csv: 'text/csv', html: 'text/html', markdown: 'text/markdown', txt: 'text/plain' };
+  return m[format] ?? 'application/octet-stream';
+}
+
+async function convert() {
+  if (!file || !target || running) return;
+  clearBanners();
+  for (const u of objectUrls) URL.revokeObjectURL(u);
+  objectUrls = [];
+  const job = { format: target };
   const log = [];
+  const warnings = new Map();
   $('log').textContent = '';
   $('outputs').replaceChildren();
-  $('result-section').hidden = false;
+  $('result-meta').textContent = '';
+  $('result-section').hidden = true;
   $('cancel').disabled = false;
   $('go').disabled = true;
-  status(`Converting to ${job.format}...`);
-  running = client.run(job, [{ name: file.name, data }], {
+  for (const b of $('targets').children) b.disabled = true;
+  setProgress('busy');
+  $('progress-text').textContent = `Converting to ${badgeCode(target)}…`;
+  status(`Converting ${file.name} to ${target}…`);
+  // Runs transfer their input buffers: keep the original for the next conversion.
+  running = client.run(job, [{ name: file.name, data: file.data.slice(0) }], {
     onEvent: (ev) => {
       log.push(JSON.stringify(ev));
       $('log').textContent = log.join('\n');
+      if (ev.event === 'progress' && ev.total > 0) {
+        setProgress('', ev.done / ev.total);
+        $('progress-text').textContent = `${ev.done} / ${ev.total} ${ev.unit}${ev.total === 1 ? '' : 's'}`;
+      } else if (ev.event === 'warning' && !warnings.has(ev.code)) {
+        warnings.set(ev.code, ev.message);
+      }
     },
   });
   try {
     const r = await running.result;
-    for (const o of r.outputs) {
-      const url = URL.createObjectURL(new Blob([o.data]));
-      const a = Object.assign(document.createElement('a'), { href: url, download: o.name, textContent: `${o.name} (${o.size} bytes)` });
-      const li = document.createElement('li');
-      li.append(a);
-      $('outputs').append(li);
-    }
-    const failed = r.summary.failures.map((f) => `${f.code}: ${f.message}`).join('; ');
-    status(failed ? `Failed: ${failed}` : `Done with the ${r.module} module in ${r.summary.elapsed_ms} ms`, Boolean(failed));
+    for (const o of r.outputs) $('outputs').append(outputRow(o));
+    for (const [code, message] of warnings) banner('warn', code, message);
+    for (const f of r.summary.failures) errorBanner(f);
+    const ok = r.summary.failures.length === 0;
+    setProgress(ok ? 'done' : 'failed');
+    const total = r.outputs.reduce((n, o) => n + o.size, 0);
+    $('result-meta').textContent = `${r.outputs.length} file${r.outputs.length === 1 ? '' : 's'} · ${bytes(file.size)} → ${bytes(total)} · ${r.summary.elapsed_ms} ms · ${r.module} module`;
+    $('result-section').hidden = r.outputs.length === 0;
+    $('progress-text').textContent = ok ? 'Done' : `Failed (exit ${r.exit_code})`;
+    status(ok ? `Converted in ${r.summary.elapsed_ms} ms. Nothing was uploaded.` : 'Conversion failed.');
   } catch (err) {
-    status(errorText(err), true);
+    setProgress('failed');
+    $('progress-text').textContent = err?.code === 'E-CANCELLED' ? 'Cancelled' : 'Failed';
+    if (err?.code === 'E-CANCELLED') banner('info', err.code, 'The run was cancelled.');
+    else errorBanner(err);
+    status('Conversion stopped.');
   } finally {
     running = null;
     $('cancel').disabled = true;
-    $('go').disabled = false;
+    $('go').disabled = !target;
+    for (const b of $('targets').children) b.disabled = false;
   }
-});
+}
 
+// ------------------------------------------------------------ wiring
+
+$('file').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  if (f) take(f);
+  e.target.value = '';
+});
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  drop.dataset.over = 'true';
+});
+drop.addEventListener('dragleave', () => {
+  drop.dataset.over = 'false';
+});
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.dataset.over = 'false';
+  const f = e.dataTransfer.files[0];
+  if (f) take(f);
+});
+$('go').addEventListener('click', convert);
 $('cancel').addEventListener('click', () => running?.cancel());
 
-status(`Ready. ${manifest.modules.length} modules; ${client.sharedCancel ? 'cross-origin isolated' : 'not isolated: cancel restarts the worker'}.`);
+try {
+  const res = await fetch('./manifest.json');
+  if (!res.ok) throw new Error(`manifest.json: HTTP ${res.status}`);
+  manifest = await res.json();
+  client = new OxiClient({ baseUrl: new URL('./', import.meta.url) });
+  const isolated = client.sharedCancel ? 'cross-origin isolated' : 'not isolated, so cancel restarts the worker';
+  status(`Ready · ${manifest.modules.length} modules · ${isolated}`);
+} catch (e) {
+  banner('danger', 'E-WASM-LOAD', 'The WebAssembly modules could not be loaded.', `Build them with \`node scripts/build.mjs\` and serve dist/. (${e.message ?? e})`);
+  status('Not loaded.');
+}

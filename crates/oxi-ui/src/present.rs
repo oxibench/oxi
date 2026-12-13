@@ -85,6 +85,16 @@ pub fn tool_label(id: &str) -> String {
         "image.contact-sheet" => return "Contact Sheet".to_string(),
         "archive.create" => return "Create Archive".to_string(),
         "office.merge" => return "Merge Documents".to_string(),
+        "apple.ocr" => return "Apple Vision OCR".to_string(),
+        "apple.ocr-pdf" => return "OCR to Searchable PDF".to_string(),
+        "apple.ocr-doc" => return "OCR to Word / Markdown".to_string(),
+        "apple.remove-bg" => return "Remove Background".to_string(),
+        "apple.barcode" => return "Scan QR / Barcodes".to_string(),
+        "apple.deskew" => return "Deskew Document".to_string(),
+        "pdf.to-svg" => return "PDF to SVG Pages".to_string(),
+        "office.strip" | "slides.strip" | "sheet.strip" | "archive.strip" => {
+            return "Strip Metadata".to_string();
+        }
         _ => {}
     }
     let verb = title_words(&oxi::tool::verb_of(id).replace('.', " "));
@@ -125,8 +135,24 @@ pub fn option_label(name: &str) -> String {
         "pages" => "Pages".to_string(),
         "password" => "Password".to_string(),
         "level" => "Compression".to_string(),
+        "correction" => "Language correction".to_string(),
+        "languages" => "Languages".to_string(),
+        "threshold" => "Edge threshold".to_string(),
+        "background" => "Background color".to_string(),
         other => title_words(other),
     }
+}
+
+/// [`option_label`] in the context of `tool`. OCR `level` is accuracy, not compression.
+pub fn option_label_for(tool: Option<&str>, name: &str) -> String {
+    let ocr = tool.is_some_and(|id| {
+        let verb = oxi::tool::verb_of(id);
+        verb == "ocr" || verb.starts_with("ocr-")
+    });
+    if ocr && name == "level" {
+        return "Accuracy".to_string();
+    }
+    option_label(name)
 }
 
 /// Brand badge classes for a format id (`pdf` → `ob-badge fmt-pdf`).

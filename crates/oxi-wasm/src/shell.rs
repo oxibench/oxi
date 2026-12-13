@@ -268,7 +268,18 @@ mod tests {
         }
     }
 
+    /// Only the default build is the `core` module; `--features all` and the
+    /// other module features name themselves differently.
     #[test]
+    #[cfg(not(any(
+        feature = "render",
+        feature = "image",
+        feature = "sheet",
+        feature = "archive",
+        feature = "font",
+        feature = "audio",
+        feature = "video"
+    )))]
     fn module_is_core_by_default() {
         assert_eq!(module_name(), "core");
         let f = families();
@@ -300,7 +311,7 @@ mod tests {
     fn module_info_lists_tools_and_formats() {
         let e = engine();
         let info = module_info(e.registry());
-        assert_eq!(info["module"], "core");
+        assert_eq!(info["module"], module_name());
         assert_eq!(info["protocol_version"], PROTOCOL_VERSION);
         assert!(!info["tools"].as_array().unwrap().is_empty());
         assert!(info["reads"].is_array() && info["writes"].is_array());

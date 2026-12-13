@@ -1,33 +1,108 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>Oxibench in the browser</title>
+<meta name="description" content="Probe and convert files in this tab with the Oxibench WebAssembly engine. Nothing is uploaded.">
+<script src="theme.js"></script>
 <link rel="stylesheet" href="demo.css">
 </head>
 <body>
+<header class="bar">
+  <a class="brand" href="./" aria-label="Oxibench">
+    <svg class="mark" viewBox="0 0 16 16" width="22" height="22" aria-hidden="true">
+      <path class="mark-body" fill-rule="evenodd" d="M5.5 1H10.5L13 3.5V8.5L10.5 11H5.5L3 8.5V3.5ZM6.33 3L5 4.33V7.67L6.33 9H9.67L11 7.67V4.33L9.67 3Z"/>
+      <path class="mark-bar" d="M3 13H13V15H3Z"/>
+    </svg>
+    <span class="wordmark">Oxibench</span>
+  </a>
+  <span class="ob-status ob-status--clean" title="Files are read and converted in a Web Worker in this tab. The page can only talk to its own origin.">
+    <span class="dot" aria-hidden="true"></span>Local only · WebAssembly
+  </span>
+  <div class="ob-seg theme" role="group" aria-label="Theme">
+    <button type="button" data-theme-set="dark" aria-pressed="true">Dark</button>
+    <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+  </div>
+</header>
+
 <main>
-  <h1>Oxibench</h1>
-  <p>Drop a file. It is probed and converted in this tab, in a Web Worker; nothing is uploaded.</p>
-  <label id="drop" for="file">Drop a file here, or choose one<input id="file" type="file"></label>
-  <section id="probe-section" hidden>
-    <h2>Probe</h2>
-    <pre id="probe"></pre>
-    <form id="convert">
-      <label>Convert to <select id="target"></select></label>
-      <button type="submit" id="go">Convert</button>
-      <button type="button" id="cancel" disabled>Cancel</button>
-    </form>
-    <pre id="plan"></pre>
+  <section class="intro">
+    <h1>Convert files without uploading them</h1>
+    <p>The Oxibench engine runs here as WebAssembly. Drop a file to see what it is, which formats it can become, and the route the planner picks.</p>
   </section>
-  <section id="result-section" hidden>
-    <h2>Result</h2>
-    <ul id="outputs"></ul>
-    <pre id="log"></pre>
+
+  <label id="drop" class="ob-dropzone" for="file" data-over="false">
+    <svg class="drop-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="drop-title">Drop a file here</span>
+    <span class="ob-btn">Choose file</span>
+    <span class="ob-meta">PDF, images, Office, spreadsheets, data, archives, audio, video</span>
+    <input id="file" type="file" class="visually-hidden">
+  </label>
+
+  <div id="banners" class="banners" aria-live="polite"></div>
+
+  <section id="file-section" class="ob-surface panel" hidden>
+    <div class="file-head">
+      <span id="file-badge" class="ob-badge fmt-docs">BIN</span>
+      <div class="file-id">
+        <h2 id="file-name" class="file-name"></h2>
+        <p id="file-meta" class="ob-meta ob-num"></p>
+      </div>
+    </div>
+    <div class="flags-row">
+      <span class="ob-label">Security</span>
+      <div id="flags" class="flags"></div>
+    </div>
+    <details class="raw">
+      <summary>Probe report (JSON)</summary>
+      <pre id="probe"></pre>
+    </details>
   </section>
-  <p id="status" role="status"></p>
+
+  <section id="convert-section" class="ob-surface panel" hidden>
+    <div class="panel-head">
+      <h2 class="ob-h3">Convert to</h2>
+      <span id="reach-note" class="ob-meta"></span>
+    </div>
+    <div id="targets" class="ob-pillgrid" role="group" aria-label="Target format"></div>
+    <p id="no-targets" class="empty" hidden>No format is reachable from this file in the loaded modules.</p>
+
+    <div class="route">
+      <div class="route-head">
+        <span class="ob-label">Route</span>
+        <span class="ob-meta">same as <code>oxi convert --explain</code></span>
+      </div>
+      <pre id="plan" class="ob-cli-block" aria-live="polite"><span class="c">Pick a target format to see the planned steps.</span></pre>
+    </div>
+
+    <div class="actions">
+      <button type="button" id="go" class="ob-btn ob-btn--primary ob-btn--lg" disabled>Convert</button>
+      <button type="button" id="cancel" class="ob-btn ob-btn--ghost" disabled>Cancel</button>
+      <div class="progress-wrap">
+        <div id="progress" class="ob-progress" hidden><span></span></div>
+        <span id="progress-text" class="ob-meta ob-num"></span>
+      </div>
+    </div>
+  </section>
+
+  <section id="result-section" class="ob-surface panel" hidden>
+    <div class="panel-head">
+      <h2 class="ob-h3">Result</h2>
+      <span id="result-meta" class="ob-meta ob-num"></span>
+    </div>
+    <ul id="outputs" class="outputs"></ul>
+    <details class="raw">
+      <summary>Event log</summary>
+      <pre id="log"></pre>
+    </details>
+  </section>
 </main>
+
+<footer class="foot">
+  <p id="status" class="ob-meta" role="status">Loading modules…</p>
+</footer>
 <script type="module" src="app.js"></script>
 </body>
 </html>

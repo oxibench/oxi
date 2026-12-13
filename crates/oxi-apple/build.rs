@@ -23,6 +23,7 @@ fn main() {
                 "CoreFoundation",
                 "CoreGraphics",
                 "CoreImage",
+                "CoreText",
                 "CoreVideo",
                 "ImageIO",
                 "UniformTypeIdentifiers",

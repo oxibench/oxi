@@ -64,7 +64,7 @@ function buildJs() {
     process.exit(1);
   }
   execFileSync(tsc, ['-p', path.join(crateDir, 'js', 'tsconfig.json')], { stdio: 'inherit', env });
-  for (const f of ["index.html", "app.js", "demo.css", "_headers"]) {
+  for (const f of ["index.html", "theme.js", "app.js", "demo.css", "_headers"]) {
     fs.copyFileSync(path.join(crateDir, 'demo', f), path.join(dist, f));
   }
   console.log('js: dist/js, demo: dist/index.html');

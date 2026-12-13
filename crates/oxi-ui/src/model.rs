@@ -273,6 +273,8 @@ pub struct Workbench {
     pub output_after: u64,
     /// Preview of the first output, when one could be drawn.
     pub output_preview: Option<Preview>,
+    /// Text pulled out of an inspect result (OCR text, scanned codes), for the result card.
+    pub output_text: Option<ReadableResult>,
     /// Paths written by the last Save As or batch.
     pub saved_paths: Vec<PathBuf>,
     /// A run is in flight.
@@ -318,6 +320,7 @@ impl Default for Workbench {
             output_before: 0,
             output_after: 0,
             output_preview: None,
+            output_text: None,
             saved_paths: Vec::new(),
             running: false,
             run_id: 0,
@@ -464,6 +467,21 @@ impl Workbench {
         }
     }
 
+    /// Move the canvas `delta` pages. Returns whether the page changed.
+    pub fn step_page(&mut self, delta: isize) -> bool {
+        let Some(Preview::Pages { pages, index }) = self.preview.as_mut() else {
+            return false;
+        };
+        let Some(next) = index.checked_add_signed(delta) else {
+            return false;
+        };
+        if next >= pages.len() || next == *index {
+            return false;
+        }
+        *index = next;
+        true
+    }
+
     /// Replace the pipeline with `id` unless a chain is being built, and open its form.
     pub fn arm_tool(&mut self, registry: &oxi::Registry, id: &str) -> oxi::Result<()> {
         if !self.chain_mode {
@@ -541,6 +559,7 @@ impl Workbench {
             .fold(0u64, |sum, artifact| sum.saturating_add(artifact.size));
         self.output_before = before;
         self.output_after = after;
+        self.output_text = readable_result(&run.artifacts);
         self.outputs = run.artifacts;
         self.output_preview = None;
         let change = present::size_change(before, after);
@@ -579,6 +598,7 @@ impl Workbench {
             self.active_index = 0;
             self.outputs.clear();
             self.output_preview = None;
+            self.output_text = None;
             self.saved_paths.clear();
             self.notice = None;
         } else {
@@ -708,7 +728,7 @@ impl Workbench {
         self.focus = landing.focus;
         routes::apply_landing(&mut self.pipeline, landing);
         self.chain_mode = false;
-        if let Some(id) = landing.tool_id {
+        if let Some(id) = routes::resolve_tool(registry, landing) {
             self.select_tool(registry, id)?;
             self.armed = true;
         } else {
@@ -717,8 +737,130 @@ impl Workbench {
             self.form_values.clear();
             self.form_defaults.clear();
             self.armed = landing.target_format.is_some();
+            if landing.tool_id.is_some() {
+                self.notice_level = NoticeLevel::Warning;
+                self.notice = Some(format!(
+                    "{} is not available in this build. Pick another tool.",
+                    landing.title
+                ));
+            }
         }
         Ok(())
+    }
+}
+
+/// Readable text from an inspect result, shown in the result card with a Copy button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadableResult {
+    /// Card heading (`Extracted text`, `Scanned codes`).
+    pub title: String,
+    /// The text to show and copy. Never empty.
+    pub text: String,
+}
+
+/// Largest output, in bytes, that the result card parses for text.
+const READABLE_LIMIT: usize = 8 << 20;
+
+/// Pull readable text out of a run's outputs.
+///
+/// Recognises OCR results (a JSON object with a `text` string), barcode scans
+/// (a `barcodes` array of `symbology` / `payload` objects) and a single plain
+/// text output. Anything else, including ordinary JSON conversions, is `None`
+/// so the card keeps its file preview.
+pub fn readable_result(artifacts: &[OutputArtifact]) -> Option<ReadableResult> {
+    let [artifact] = artifacts else {
+        return None;
+    };
+    if artifact.bytes.is_empty() || artifact.bytes.len() > READABLE_LIMIT {
+        return None;
+    }
+    let body = std::str::from_utf8(&artifact.bytes).ok()?;
+    let format = artifact.format.to_ascii_lowercase();
+    if format == "txt" || format == "text" {
+        let text = body.trim();
+        return (!text.is_empty()).then(|| ReadableResult {
+            title: "Extracted text".to_string(),
+            text: text.to_string(),
+        });
+    }
+    if !body.trim_start().starts_with('{') {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    if let Some(codes) = value.get("barcodes").and_then(serde_json::Value::as_array) {
+        let lines: Vec<String> = codes
+            .iter()
+            .filter_map(|code| {
+                let payload = code.get("payload").and_then(serde_json::Value::as_str)?;
+                let symbology = code
+                    .get("symbology")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("code");
+                Some(format!("{}: {payload}", symbology.to_ascii_uppercase()))
+            })
+            .collect();
+        let text = if lines.is_empty() {
+            "No QR codes or barcodes found.".to_string()
+        } else {
+            lines.join("\n")
+        };
+        return Some(ReadableResult {
+            title: "Scanned codes".to_string(),
+            text,
+        });
+    }
+    let text = value.get("text").and_then(serde_json::Value::as_str)?;
+    let text = text.trim();
+    Some(ReadableResult {
+        title: "Extracted text".to_string(),
+        text: if text.is_empty() {
+            "No text found.".to_string()
+        } else {
+            text.to_string()
+        },
+    })
+}
+
+/// A keyboard shortcut on the workbench root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Previous page of a paged preview (`ArrowLeft`).
+    PrevPage,
+    /// Next page of a paged preview (`ArrowRight`).
+    NextPage,
+    /// Run Export (`Meta+Enter` / `Ctrl+Enter`).
+    Export,
+    /// Cancel the running job (`Escape`).
+    Cancel,
+}
+
+/// Map a key press to a shortcut the session can act on right now.
+///
+/// `key` is the DOM key name (`ArrowLeft`, `Enter`, `Escape`). `command` is
+/// Meta or Ctrl held. `in_field` is true when focus is in a text field or
+/// slider, where arrow keys belong to the control.
+pub fn shortcut_for(
+    key: &str,
+    command: bool,
+    in_field: bool,
+    session: &Workbench,
+) -> Option<Shortcut> {
+    match key {
+        "Escape" if session.running => Some(Shortcut::Cancel),
+        "Enter" if command && !session.running && !session.files.is_empty() => {
+            Some(Shortcut::Export)
+        }
+        "ArrowLeft" | "ArrowRight" if !command && !in_field => {
+            let Some(Preview::Pages { pages, index }) = session.preview.as_ref() else {
+                return None;
+            };
+            if key == "ArrowLeft" {
+                (*index > 0).then_some(Shortcut::PrevPage)
+            } else {
+                (index.saturating_add(1) < pages.len()).then_some(Shortcut::NextPage)
+            }
+        }
+        _ => None,
     }
 }
 
@@ -912,6 +1054,24 @@ where
                 name,
             }
         })
+        .chain(summary.inspect.into_iter().map(|record| {
+            // Inspect tools (OCR, barcode scan, hash) report JSON, not files.
+            // Keep it as a named artifact so the result card and Save As see it.
+            let bytes = serde_json::to_vec_pretty(&record.result).unwrap_or_default();
+            let input = inputs
+                .first()
+                .map(|(_, name)| name.as_str())
+                .unwrap_or(record.input.as_str());
+            let stem = input.rsplit(['/', '\\']).next().unwrap_or(input);
+            let stem = stem.rsplit_once('.').map(|(s, _)| s).unwrap_or(stem);
+            let verb = oxi::tool::verb_of(&record.tool);
+            OutputArtifact {
+                name: format!("{stem}-{verb}.json"),
+                format: "json".to_string(),
+                size: bytes.len() as u64,
+                bytes,
+            }
+        }))
         .collect::<Vec<_>>();
     progress(1, 1, "file");
     let bytes = artifacts

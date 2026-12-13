@@ -70,23 +70,23 @@ oxi_engine *oxi_engine_new(const char *config_json);
  */
 oxi_engine *oxi_engine_new_ex(const char *config_json, char **err_json);
 
-/** Free an engine. NULL is a no-op. Do not use `e` after this returns. */
-void oxi_engine_free(oxi_engine *e);
+/** Free an engine. NULL is a no-op. Do not use `engine` after this returns. */
+void oxi_engine_free(oxi_engine *engine);
 
 /** A cancel flag that is not yet triggered. */
 oxi_cancel *oxi_cancel_new(void);
 
 /** Ask runs holding this flag to stop. NULL is a no-op. Safe to call twice. */
-void oxi_cancel_trigger(oxi_cancel *c);
+void oxi_cancel_trigger(oxi_cancel *cancel);
 
 /** Free a cancel flag. NULL is a no-op. */
-void oxi_cancel_free(oxi_cancel *c);
+void oxi_cancel_free(oxi_cancel *cancel);
 
 /**
  * Run a recipe. `on_event` may be NULL to drop events. Returns the CLI exit
- * code. NULL `e` or `recipe_json` returns `OXI_ERR_USAGE`.
+ * code. NULL `engine` or `recipe_json` returns `OXI_ERR_USAGE`.
  */
-int oxi_run(oxi_engine *e, const char *recipe_json, oxi_event_cb on_event,
+int oxi_run(oxi_engine *engine, const char *recipe_json, oxi_event_cb on_event,
             void *user_data);
 
 /**
@@ -95,36 +95,39 @@ int oxi_run(oxi_engine *e, const char *recipe_json, oxi_event_cb on_event,
  * JSON when the job itself is rejected or cancelled. Free that string with
  * `oxi_string_free`.
  */
-int oxi_run_ex(oxi_engine *e, const char *recipe_json, oxi_event_cb on_event,
-               void *user_data, oxi_cancel *cancel, char **out_summary_json);
+int oxi_run_ex(oxi_engine *engine, const char *recipe_json,
+               oxi_event_cb on_event, void *user_data, oxi_cancel *cancel,
+               char **out_summary_json);
 
 /**
  * Probe a filesystem path. On success `*out_json` is the probe report.
- * On failure it is error JSON when `out_json` is non-NULL.
+ * On failure it is error JSON when `out_json` is non-NULL. NULL `engine` or
+ * `path` returns `OXI_ERR_USAGE`.
  */
-int oxi_probe(oxi_engine *e, const char *path, char **out_json);
+int oxi_probe(oxi_engine *engine, const char *path, char **out_json);
 
 /**
  * Probe `len` bytes. `name_hint` may be NULL. `data` NULL with `len` 0 probes
  * an empty buffer. `data` NULL with `len` > 0 is `OXI_ERR_USAGE`.
  */
-int oxi_probe_bytes(oxi_engine *e, const uint8_t *data, size_t len,
+int oxi_probe_bytes(oxi_engine *engine, const uint8_t *data, size_t len,
                     const char *name_hint, char **out_json);
 
 /**
  * Every tool in this build, codecs included, as
  * `{"schema_version":1,"tools":[...]}`. Each tool matches `oxi tools --json`.
  */
-int oxi_tools(oxi_engine *e, char **out_json);
+int oxi_tools(oxi_engine *engine, char **out_json);
 
 /**
  * What a recipe would run: `{"schema_version":1,"lines":[...]}`.
  * Does not write outputs.
  */
-int oxi_explain(oxi_engine *e, const char *recipe_json, char **out_json);
+int oxi_explain(oxi_engine *engine, const char *recipe_json,
+                char **out_json);
 
 /** Free a string returned through a `char **` out-parameter. NULL is a no-op. */
-void oxi_string_free(char *s);
+void oxi_string_free(char *ptr);
 
 #ifdef __cplusplus
 }

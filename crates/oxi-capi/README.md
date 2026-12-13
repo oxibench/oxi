@@ -21,12 +21,13 @@ That writes, under `target/debug` (or `target/release`):
 The crate name stays `oxi_capi` so it can depend on the `oxi` crate. Link with `-loxi_capi`.
 
 ```sh
-cc -std=c99 -Wall -Wextra -Werror \
+cc -std=c11 -Wall -Wextra -Werror -pedantic \
   -I crates/oxi-capi/include \
-  crates/oxi-capi/tests/c_smoke.c \
+  crates/oxi-capi/tests/smoke.c \
   -L target/debug -loxi_capi \
   -Wl,-rpath,@loader_path \
-  -o oxi_c_smoke
+  -o oxi_smoke
+./oxi_smoke corpus/smoke/valid /tmp/oxi-smoke-out
 ```
 
 On Linux use `-Wl,-rpath,'$ORIGIN'` instead of `@loader_path`. The macOS install name is `@rpath/liboxi.1.dylib` and the Linux SONAME is `liboxi.so.1`, so an in-tree run also needs the SONAME file next to the binary:
@@ -37,6 +38,10 @@ ln -sfn liboxi_capi.so target/debug/liboxi.so.1         # Linux
 ```
 
 Put that directory on the runtime path (`@loader_path` / `$ORIGIN`, or copy both names beside the executable).
+
+`cargo test -p oxi-capi` does all of this for you: `tests/c_consumer.rs` compiles `tests/smoke.c` with `$CC` (default `cc`) against the cdylib from the same test build and runs it on `corpus/smoke/valid` (probe, PDF→SVG, SVG→PDF, a structured `E-NO-ROUTE`, events, cancel, and PNG→HEIC→JPEG on macOS). It also compiles `oxi.h` alone as C99 and C++11. `tests/header_parity.rs` fails if a `#[unsafe(no_mangle)]` export in `src/lib.rs` and its prototype or doc comment in `oxi.h` drift apart.
+
+On macOS the crate links the facade's `apple` feature (Vision OCR, barcodes, native HEIC codecs); elsewhere it links the default family set.
 
 Static link: the cdylib is enough for callers. For `liboxi_capi.a`, pass the native libraries rustc wants:
 

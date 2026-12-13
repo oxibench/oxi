@@ -12,10 +12,19 @@ name = "_oxi"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
-oxi = { workspace = true, features = ["default"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
+# The facade's workspace entry turns default features off, so name `default`.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+# On macOS, also link native Apple Vision OCR, Lift Subject, barcodes and
+# ImageIO HEIC codecs (`apple.ocr`, `apple.ocr-pdf`, `apple.ocr-doc`,
+# `apple.remove-bg`, `apple.barcode`).
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
 
 # Copied from the workspace, with unsafe_code allowed: PyO3's macros expand
 # to unsafe, and a package cannot override a workspace forbid.

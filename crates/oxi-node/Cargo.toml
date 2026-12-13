@@ -12,12 +12,21 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
-oxi = { workspace = true, features = ["default"] }
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 serde = { version = "1", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+# Full default family set (pdf, image, office, slides, sheet, archive, data, font, crypto, text).
+# The facade's workspace entry turns default features off, so name `default`.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+# On macOS, also link native Apple Vision OCR, Lift Subject, barcodes and
+# ImageIO HEIC codecs (`apple.ocr`, `apple.ocr-pdf`, `apple.ocr-doc`,
+# `apple.remove-bg`, `apple.barcode`).
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
 
 [build-dependencies]
 # 2.x is the published crate; there is no napi-build 3 (napi-rs 3 still uses it).

@@ -10,12 +10,12 @@ oxi run <RECIPE> [INPUTS]                run a saved pipeline (YAML or JSON)
 oxi probe <FILE>... [--json]             say what a file is and what is inside
 oxi tools [--family F] [--json]          list tools and their options
 oxi help <TOOL>                          options, examples and limits of one tool
-oxi mcp                                  start the MCP server
+oxi mcp --allow-dir <DIR>                start the MCP server
 ```
 
-`oxi mcp` in this binary returns `E-MCP-UNAVAILABLE`. The server is the `oxi-mcp` binary. See [MCP server](mcp.md).
+`oxi mcp` is built in (the `mcp` feature, on by default) and is the same server as the standalone `oxi-mcp` binary. A build without that feature returns `E-MCP-UNAVAILABLE`. See [MCP server](mcp.md) and [MCP mode](#mcp-server) below.
 
-Anything that is not a command or a family name is an implicit convert. The families the CLI knows by name are `pdf`, `image`, `office`, `slides`, `sheet`, `archive`, `data`, `font`, `crypto`, `text`, `audio`, `video`, `ml` and `render`. A family with no tools in the build still parses, and then reports that it is empty.
+Anything that is not a command or a family name is an implicit convert. The families the CLI knows by name are `pdf`, `image`, `office`, `slides`, `sheet`, `archive`, `data`, `font`, `crypto`, `text`, `audio`, `video`, `ml`, `render` and, on macOS (or with `--features apple`), `apple`. A family with no tools in the build still parses, and then reports that it is empty.
 
 Inputs are paths, globs expanded by oxi (`'*.pdf'`), `-` for stdin, and `@list.txt` for a file list. An output is a path, a directory ending in `/`, a template such as `out/{stem}-p{page:03}.png`, or `-` for stdout. Writes are atomic. An existing output is `E-IO-EXISTS` unless `-y` / `--yes`. Replacing an input needs `--in-place`.
 
@@ -47,6 +47,66 @@ Inputs are paths, globs expanded by oxi (`'*.pdf'`), `-` for stdin, and `@list.t
 Limit flags, all optional, override the library defaults for one run: `--limit-input`, `--limit-pixels`, `--limit-pages`, `--limit-ratio`, `--limit-decompressed`, `--limit-depth`, `--limit-entries`, `--limit-time`. Sizes accept suffixes such as `2G`. The library default wall time is 60 seconds; the CLI default is none.
 
 A tool option whose name clashes with a global flag is renamed `--opt-<name>` on the CLI. The recipe key stays the snake_case field name.
+
+## Common conversions
+
+```sh
+oxi report.pdf out.svg                 # first page as vector SVG (pdf.convert.pdf-svg)
+oxi pdf to-svg report.pdf -o pages/    # every page: page-001.svg, page-002.svg, ...
+oxi logo.svg logo.pdf                  # svg -> <vector> -> pdf, lossless
+oxi report.pdf report.docx             # text, headings, tables, colors and images
+oxi logo.svg logo.pdf --explain        # print the route and whether it is lossless
+```
+
+`PDF → SVG` outlines text and keeps paths and images as vectors. Patterns, soft masks and non-normal blend modes are approximated and reported as `W-PDF-SVG-LOSSY`. A multi-page PDF converted by extension keeps the first page and warns `W-PDF-FIRST-PAGE-ONLY`; `pdf to-svg` takes a page selection such as `1-3,7`.
+
+An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that.
+
+## Metadata stripping
+
+`--strip-metadata` asks every encoder to drop EXIF, author and document metadata, including on a same-format rewrite (`oxi in.pdf out.pdf --strip-metadata`). The strip tools work on the file directly:
+
+| Tool | Removes |
+| --- | --- |
+| `pdf.strip` | metadata, XMP, JavaScript and actions, attachments, thumbnails |
+| `office.strip` | DOCX/ODT `docProps` and `meta.xml`, HTML identity `<meta>` and `<title>`, RTF info |
+| `slides.strip` | PPTX/ODP document properties; slide XML unchanged |
+| `sheet.strip` | XLSX/ODS document properties; cell values unchanged |
+| `archive.strip` | archive comments and entry timestamps |
+
+```sh
+oxi office strip contract.docx -o clean.docx
+oxi slides strip deck.pptx -o clean.pptx
+oxi sheet strip book.xlsx -o clean.xlsx
+oxi archive strip bundle.zip -o clean.zip
+```
+
+## Native macOS tools
+
+The `apple` family (`crates/oxi-apple`) is linked automatically into macOS builds of the CLI. It calls Apple Vision and ImageIO locally, with no model download and no network access.
+
+| Command | Tool | Does |
+| --- | --- | --- |
+| `oxi apple ocr scan.png` | `apple.ocr` | Text with bounding boxes, as JSON. Images or PDFs |
+| `oxi apple ocr-pdf scan.pdf -o out.pdf` | `apple.ocr-pdf` | Searchable PDF with an invisible, selectable text layer |
+| `oxi apple ocr-doc scan.pdf -o out.docx` | `apple.ocr-doc` | OCR into a document; the extension picks DOCX, Markdown, HTML, TXT, RTF, ODT, EPUB or PDF |
+| `oxi apple remove-bg photo.jpg -o cut.png` | `apple.remove-bg` | Vision Lift Subject foreground mask. macOS 14 or newer |
+| `oxi apple barcode label.png` | `apple.barcode` | QR codes and barcodes |
+| `oxi apple deskew photo.jpg -o flat.png` | `apple.deskew` | Document perspective correction (`--enhance` for contrast cleanup) |
+| `oxi photo.heic photo.jpg` | `apple.decode.heic` | ImageIO HEIC decode |
+| `oxi photo.png photo.heic` | `apple.encode.heic` | ImageIO HEIC encode (`--opt quality=85`) |
+
+OCR options: `--level accurate|fast`, `--languages en-US,fr-FR`, `--dpi 72..300` for PDF input, and a page selection. `remove-bg` options: `--threshold 0.0..1.0` and `--background '#ffffff'`. `deskew` options: `--enhance` for contrast cleanup. On other systems these tools return `E-APPLE-PLATFORM`; there, `cargo build -p oxi-cli --features heic,rar` adds the software HEIC decoder and RAR extraction.
+
+## MCP server
+
+```sh
+oxi mcp --allow-dir .                                 # compact (default)
+oxi mcp --allow-dir . --mode full                     # every registered tool
+oxi mcp --allow-dir . --mode full --families pdf,image
+```
+
+Compact mode lists five tools: `oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool` and `oxi_explain`. An agent finds a tool with `oxi_search_tools` and runs it with `oxi_run_tool`, so the `tools/list` reply stays small (the test suite holds it under 8 KB and at least five times smaller than full mode). `--mode full` lists one MCP tool per registered tool; `--families` narrows that list. Every path must be inside an `--allow-dir`.
 
 ## Tools and help
 

@@ -3,11 +3,13 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreImage/CoreImage.h>
+#import <CoreText/CoreText.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -516,6 +518,56 @@ OxiAppleResult oxi_apple_detect_barcodes_rgba(
     }
 }
 
+/* Hand an owned RGBA8 buffer to the caller as a successful result. */
+static OxiAppleResult make_ok_raster(uint8_t *buf, size_t total, uint32_t width, uint32_t height) {
+    OxiAppleResult r;
+    memset(&r, 0, sizeof(r));
+    r.status = OXI_APPLE_OK;
+    r.data = buf;
+    r.len = total;
+    r.width = width;
+    r.height = height;
+    return r;
+}
+
+/* Remap a top-left-origin RGBA8 image stored with EXIF orientation `o` (2..8) into
+ * its upright form. `dst` holds ow * oh pixels where (ow, oh) is (iw, ih), or
+ * (ih, iw) for orientations 5..8. */
+static void apply_exif_orientation(
+    const uint8_t *src,
+    uint32_t iw,
+    uint32_t ih,
+    uint32_t o,
+    uint8_t *dst,
+    uint32_t ow,
+    uint32_t oh
+) {
+    for (uint32_t y = 0; y < oh; y++) {
+        for (uint32_t x = 0; x < ow; x++) {
+            uint32_t sx = x;
+            uint32_t sy = y;
+            switch (o) {
+                case 2: sx = iw - 1 - x; sy = y; break;          /* mirror horizontal */
+                case 3: sx = iw - 1 - x; sy = ih - 1 - y; break; /* rotate 180 */
+                case 4: sx = x; sy = ih - 1 - y; break;          /* mirror vertical */
+                case 5: sx = y; sy = x; break;                   /* transpose */
+                case 6: sx = y; sy = ih - 1 - x; break;          /* rotate 90 CW */
+                case 7: sx = iw - 1 - y; sy = ih - 1 - x; break; /* transverse */
+                case 8: sx = iw - 1 - y; sy = x; break;          /* rotate 90 CCW */
+                default: break;
+            }
+            if (sx >= iw || sy >= ih) {
+                continue;
+            }
+            memcpy(
+                dst + ((size_t)y * ow + x) * 4u,
+                src + ((size_t)sy * iw + sx) * 4u,
+                4u
+            );
+        }
+    }
+}
+
 OxiAppleResult oxi_apple_heic_decode(
     const uint8_t *bytes,
     size_t len,
@@ -524,6 +576,9 @@ OxiAppleResult oxi_apple_heic_decode(
     @autoreleasepool {
         if (!bytes || len < 12) {
             return make_error(OXI_APPLE_ERR_CORRUPT, @"HEIC input is truncated");
+        }
+        if (len > (size_t)LONG_MAX) {
+            return make_error(OXI_APPLE_ERR_LIMIT, @"HEIC input is too large");
         }
         CFDataRef data = CFDataCreateWithBytesNoCopy(
             kCFAllocatorDefault,
@@ -557,14 +612,35 @@ OxiAppleResult oxi_apple_heic_decode(
             );
         }
 
-        /* Inspect header dimensions before full decode to enforce pixel limits. */
+        /* Inspect header properties before the full decode: enforce the pixel limit,
+         * and read the orientation and resolution. */
+        uint32_t orientation = 1;
+        double dpi_x = 0.0;
+        double dpi_y = 0.0;
         CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
         if (props) {
             NSDictionary *dict = (__bridge NSDictionary *)props;
             uint64_t pw = [dict[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedLongLongValue];
             uint64_t ph = [dict[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedLongLongValue];
+            id o = dict[(__bridge NSString *)kCGImagePropertyOrientation];
+            if ([o isKindOfClass:[NSNumber class]]) {
+                long ov = [(NSNumber *)o longValue];
+                if (ov >= 1 && ov <= 8) {
+                    orientation = (uint32_t)ov;
+                }
+            }
+            id dx = dict[(__bridge NSString *)kCGImagePropertyDPIWidth];
+            id dy = dict[(__bridge NSString *)kCGImagePropertyDPIHeight];
+            if ([dx isKindOfClass:[NSNumber class]] && [dy isKindOfClass:[NSNumber class]]) {
+                double vx = [(NSNumber *)dx doubleValue];
+                double vy = [(NSNumber *)dy doubleValue];
+                if (isfinite(vx) && isfinite(vy) && vx > 0.0 && vy > 0.0 && vx < 1.0e6 && vy < 1.0e6) {
+                    dpi_x = vx;
+                    dpi_y = vy;
+                }
+            }
             CFRelease(props);
-            if (max_pixels > 0 && pw > 0 && ph > 0 && (pw * ph) > max_pixels) {
+            if (max_pixels > 0 && pw > 0 && ph > 0 && pw > max_pixels / ph) {
                 CFRelease(src);
                 return make_error(
                     OXI_APPLE_ERR_LIMIT,
@@ -580,13 +656,15 @@ OxiAppleResult oxi_apple_heic_decode(
             return make_error(OXI_APPLE_ERR_CORRUPT, @"ImageIO failed to decode HEIC frame");
         }
 
-        uint32_t width = (uint32_t)CGImageGetWidth(img);
-        uint32_t height = (uint32_t)CGImageGetHeight(img);
-        uint64_t pixels = (uint64_t)width * (uint64_t)height;
-        if (width == 0 || height == 0) {
+        size_t iw_sz = CGImageGetWidth(img);
+        size_t ih_sz = CGImageGetHeight(img);
+        if (iw_sz == 0 || ih_sz == 0 || iw_sz > UINT32_MAX || ih_sz > UINT32_MAX) {
             CGImageRelease(img);
-            return make_error(OXI_APPLE_ERR_CORRUPT, @"HEIC image has zero dimensions");
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"HEIC image has invalid dimensions");
         }
+        uint32_t width = (uint32_t)iw_sz;
+        uint32_t height = (uint32_t)ih_sz;
+        uint64_t pixels = (uint64_t)width * (uint64_t)height;
         if (max_pixels > 0 && pixels > max_pixels) {
             CGImageRelease(img);
             return make_error(OXI_APPLE_ERR_LIMIT, @"decoded HEIC exceeds pixel limit");
@@ -599,6 +677,8 @@ OxiAppleResult oxi_apple_heic_decode(
             return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory allocating HEIC raster");
         }
 
+        /* Drawing into an sRGB context colour-matches wide-gamut (Display P3) and
+         * tagged images into sRGB. */
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         if (!cs) {
             cs = CGColorSpaceCreateDeviceRGB();
@@ -619,19 +699,37 @@ OxiAppleResult oxi_apple_heic_decode(
             return make_error(OXI_APPLE_ERR_RUNTIME, @"failed to create bitmap context for HEIC decode");
         }
 
+        CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
         CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), img);
         CGContextRelease(ctx);
         CGImageRelease(img);
 
         unpremultiply_rgba(buf, (size_t)width * (size_t)height);
 
-        OxiAppleResult r;
-        memset(&r, 0, sizeof(r));
-        r.status = OXI_APPLE_OK;
-        r.data = buf;
-        r.len = total;
-        r.width = width;
-        r.height = height;
+        uint32_t out_w = width;
+        uint32_t out_h = height;
+        if (orientation != 1) {
+            if (orientation >= 5) {
+                out_w = height;
+                out_h = width;
+                double t = dpi_x;
+                dpi_x = dpi_y;
+                dpi_y = t;
+            }
+            uint8_t *rot = (uint8_t *)calloc(1, total);
+            if (!rot) {
+                free(buf);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory applying HEIC orientation");
+            }
+            apply_exif_orientation(buf, width, height, orientation, rot, out_w, out_h);
+            free(buf);
+            buf = rot;
+        }
+
+        OxiAppleResult r = make_ok_raster(buf, total, out_w, out_h);
+        r.width_pt = (float)dpi_x;
+        r.height_pt = (float)dpi_y;
         return r;
     }
 }
@@ -641,10 +739,11 @@ OxiAppleResult oxi_apple_heic_encode(
     uint32_t width,
     uint32_t height,
     float quality,
-    bool strip_metadata
+    bool strip_metadata,
+    float dpi_x,
+    float dpi_y
 ) {
     @autoreleasepool {
-        (void)strip_metadata;
         CGImageRef img = create_cgimage_from_rgba(rgba, width, height);
         if (!img) {
             return make_error(OXI_APPLE_ERR_CORRUPT, @"failed to construct CGImage for HEIC encode");
@@ -662,16 +761,382 @@ OxiAppleResult oxi_apple_heic_encode(
         }
 
         float q = quality;
-        if (q < 0.01f) q = 0.01f;
+        if (!isfinite(q) || q < 0.01f) q = 0.01f;
         if (q > 1.0f) q = 1.0f;
-        NSDictionary *opts = @{
-            (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q),
-        };
+        NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+        opts[(__bridge NSString *)kCGImageDestinationLossyCompressionQuality] = @(q);
+        if (!strip_metadata && isfinite(dpi_x) && isfinite(dpi_y) && dpi_x > 0.0f && dpi_y > 0.0f) {
+            opts[(__bridge NSString *)kCGImagePropertyDPIWidth] = @((double)dpi_x);
+            opts[(__bridge NSString *)kCGImagePropertyDPIHeight] = @((double)dpi_y);
+        }
+        /* The source CGImage is built from raw pixels, so it carries no EXIF, GPS,
+         * TIFF or XMP: with strip_metadata nothing but the quality is written. */
         CGImageDestinationAddImage(dest, img, (__bridge CFDictionaryRef)opts);
         BOOL ok = CGImageDestinationFinalize(dest);
         CFRelease(dest);
         CGImageRelease(img);
 
+        if (!ok || outData.length == 0) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"ImageIO failed to finalize HEIC output");
+        }
+        return make_ok_bytes(outData.bytes, outData.length);
+    }
+}
+
+/* Render `img` over `bounds` into a newly allocated straight sRGB RGBA8 buffer. */
+static uint8_t *render_ciimage_rgba(CIImage *img, CGRect bounds, uint32_t width, uint32_t height) {
+    size_t total = (size_t)width * (size_t)height * 4u;
+    uint8_t *buf = (uint8_t *)calloc(1, total);
+    if (!buf) {
+        return NULL;
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) {
+        cs = CGColorSpaceCreateDeviceRGB();
+    }
+    CIContext *cictx = [CIContext contextWithOptions:@{
+        kCIContextCacheIntermediates: @NO,
+        kCIContextOutputColorSpace: (__bridge id)cs,
+    }];
+    [cictx render:img
+         toBitmap:buf
+         rowBytes:(ptrdiff_t)width * 4
+           bounds:bounds
+           format:kCIFormatRGBA8
+       colorSpace:cs];
+    CGColorSpaceRelease(cs);
+    unpremultiply_rgba(buf, (size_t)width * (size_t)height);
+    return buf;
+}
+
+static BOOL point_is_sane(CGPoint p) {
+    return isfinite(p.x) && isfinite(p.y) && p.x >= -0.05 && p.x <= 1.05 && p.y >= -0.05 && p.y <= 1.05;
+}
+
+/* Area (normalized units) of a quadrilateral observation, by the shoelace formula. */
+static double quad_area(VNRectangleObservation *o) {
+    CGPoint p[4] = {o.topLeft, o.topRight, o.bottomRight, o.bottomLeft};
+    double s = 0.0;
+    for (int i = 0; i < 4; i++) {
+        CGPoint a = p[i];
+        CGPoint b = p[(i + 1) % 4];
+        s += (double)a.x * (double)b.y - (double)b.x * (double)a.y;
+    }
+    return fabs(s) * 0.5;
+}
+
+/* Pick the largest plausible quadrilateral among Vision observations. */
+static VNRectangleObservation *largest_quad(NSArray *results, float min_confidence, double min_area) {
+    VNRectangleObservation *best = nil;
+    double best_area = 0.0;
+    for (id item in results) {
+        if (![item isKindOfClass:[VNRectangleObservation class]]) {
+            continue;
+        }
+        VNRectangleObservation *o = (VNRectangleObservation *)item;
+        if (o.confidence < min_confidence) {
+            continue;
+        }
+        if (!point_is_sane(o.topLeft) || !point_is_sane(o.topRight) ||
+            !point_is_sane(o.bottomLeft) || !point_is_sane(o.bottomRight)) {
+            continue;
+        }
+        double area = quad_area(o);
+        if (area >= min_area && area > best_area) {
+            best = o;
+            best_area = area;
+        }
+    }
+    return best;
+}
+
+static CIVector *pixel_vector(CGPoint normalized, uint32_t width, uint32_t height) {
+    double x = fmin(1.0, fmax(0.0, (double)normalized.x)) * (double)width;
+    double y = fmin(1.0, fmax(0.0, (double)normalized.y)) * (double)height;
+    return [CIVector vectorWithX:x Y:y];
+}
+
+OxiAppleResult oxi_apple_deskew_rgba(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    bool enhance,
+    uint64_t max_pixels
+) {
+    @autoreleasepool {
+        if (@available(macOS 12.0, *)) {
+            CGImageRef image = create_cgimage_from_rgba(rgba, width, height);
+            if (!image) {
+                return make_error(OXI_APPLE_ERR_CORRUPT, @"failed to construct CGImage from raster pixels");
+            }
+
+            VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+            VNDetectDocumentSegmentationRequest *seg = [[VNDetectDocumentSegmentationRequest alloc] init];
+            NSError *err = nil;
+            BOOL ok = [handler performRequests:@[seg] error:&err];
+            VNRectangleObservation *best = nil;
+            if (ok && !err) {
+                best = largest_quad(seg.results, 0.3f, 0.05);
+            }
+            if (!best) {
+                /* Fall back to the classic rectangle detector: it finds high-contrast
+                 * pages that the segmentation model occasionally misses. */
+                VNDetectRectanglesRequest *rect = [[VNDetectRectanglesRequest alloc] init];
+                rect.maximumObservations = 8;
+                rect.minimumSize = 0.2f;
+                rect.minimumConfidence = 0.5f;
+                rect.minimumAspectRatio = 0.2f;
+                rect.maximumAspectRatio = 1.0f;
+                rect.quadratureTolerance = 30.0f;
+                err = nil;
+                if ([handler performRequests:@[rect] error:&err] && !err) {
+                    best = largest_quad(rect.results, 0.5f, 0.05);
+                }
+            }
+            if (!best) {
+                CGImageRelease(image);
+                OxiAppleResult r;
+                memset(&r, 0, sizeof(r));
+                r.status = OXI_APPLE_OK;
+                r.page_count = 0;
+                return r;
+            }
+
+            CIImage *ci = [CIImage imageWithCGImage:image];
+            CIFilter *pc = [CIFilter filterWithName:@"CIPerspectiveCorrection"];
+            if (!ci || !pc) {
+                CGImageRelease(image);
+                return make_error(OXI_APPLE_ERR_UNSUPPORTED, @"CoreImage CIPerspectiveCorrection is unavailable");
+            }
+            [pc setValue:ci forKey:kCIInputImageKey];
+            /* Vision and CoreImage both use a bottom-left origin. */
+            [pc setValue:pixel_vector(best.topLeft, width, height) forKey:@"inputTopLeft"];
+            [pc setValue:pixel_vector(best.topRight, width, height) forKey:@"inputTopRight"];
+            [pc setValue:pixel_vector(best.bottomLeft, width, height) forKey:@"inputBottomLeft"];
+            [pc setValue:pixel_vector(best.bottomRight, width, height) forKey:@"inputBottomRight"];
+            CIImage *out = pc.outputImage;
+
+            if (out && enhance) {
+                CIFilter *exposure = [CIFilter filterWithName:@"CIExposureAdjust"];
+                if (exposure) {
+                    [exposure setValue:out forKey:kCIInputImageKey];
+                    [exposure setValue:@(0.25) forKey:kCIInputEVKey];
+                    out = exposure.outputImage ?: out;
+                }
+                CIFilter *controls = [CIFilter filterWithName:@"CIColorControls"];
+                if (controls) {
+                    [controls setValue:out forKey:kCIInputImageKey];
+                    [controls setValue:@(1.15) forKey:kCIInputContrastKey];
+                    [controls setValue:@(0.02) forKey:kCIInputBrightnessKey];
+                    [controls setValue:@(0.9) forKey:kCIInputSaturationKey];
+                    out = controls.outputImage ?: out;
+                }
+            }
+            if (!out) {
+                CGImageRelease(image);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"CIPerspectiveCorrection produced no image");
+            }
+
+            CGRect ext = out.extent;
+            if (CGRectIsNull(ext) || CGRectIsInfinite(ext) || CGRectIsEmpty(ext) ||
+                !isfinite(ext.size.width) || !isfinite(ext.size.height)) {
+                CGImageRelease(image);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"rectified document has an invalid extent");
+            }
+            ext = CGRectIntegral(ext);
+            if (ext.size.width < 1.0 || ext.size.height < 1.0 ||
+                ext.size.width > 65535.0 || ext.size.height > 65535.0) {
+                CGImageRelease(image);
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"rectified document has implausible dimensions");
+            }
+            uint32_t ow = (uint32_t)ext.size.width;
+            uint32_t oh = (uint32_t)ext.size.height;
+            uint64_t pixels = (uint64_t)ow * (uint64_t)oh;
+            if (max_pixels > 0 && pixels > max_pixels) {
+                CGImageRelease(image);
+                return make_error(
+                    OXI_APPLE_ERR_LIMIT,
+                    [NSString stringWithFormat:@"rectified document (%ux%u = %llu pixels) exceeds limit %llu",
+                        ow, oh, (unsigned long long)pixels, (unsigned long long)max_pixels]
+                );
+            }
+
+            uint8_t *buf = render_ciimage_rgba(out, ext, ow, oh);
+            CGImageRelease(image);
+            if (!buf) {
+                return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory allocating rectified document");
+            }
+            OxiAppleResult r = make_ok_raster(buf, (size_t)pixels * 4u, ow, oh);
+            r.page_count = 1;
+            return r;
+        } else {
+            return make_error(
+                OXI_APPLE_ERR_UNSUPPORTED,
+                @"Apple Vision document segmentation requires macOS 12.0 or newer"
+            );
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ test support */
+
+OxiAppleResult oxi_apple_testsupport_qr_rgba(const char *payload, uint32_t scale) {
+    @autoreleasepool {
+        if (!payload || scale == 0 || scale > 64) {
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"invalid QR payload or scale");
+        }
+        NSData *message = [NSData dataWithBytes:payload length:strlen(payload)];
+        CIFilter *qr = [CIFilter filterWithName:@"CIQRCodeGenerator"];
+        if (!qr) {
+            return make_error(OXI_APPLE_ERR_UNSUPPORTED, @"CIQRCodeGenerator is unavailable");
+        }
+        [qr setValue:message forKey:@"inputMessage"];
+        [qr setValue:@"M" forKey:@"inputCorrectionLevel"];
+        CIImage *img = qr.outputImage;
+        if (!img) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"CIQRCodeGenerator produced no image");
+        }
+        CGRect ext = CGRectIntegral(img.extent);
+        uint32_t mw = (uint32_t)ext.size.width;
+        uint32_t mh = (uint32_t)ext.size.height;
+        if (mw == 0 || mh == 0 || mw > 1024 || mh > 1024) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"QR code has unexpected size");
+        }
+        uint8_t *modules = render_ciimage_rgba(img, ext, mw, mh);
+        if (!modules) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory rendering QR code");
+        }
+        const uint32_t quiet = 4;
+        uint32_t ow = (mw + 2 * quiet) * scale;
+        uint32_t oh = (mh + 2 * quiet) * scale;
+        size_t total = (size_t)ow * (size_t)oh * 4u;
+        uint8_t *out = (uint8_t *)malloc(total);
+        if (!out) {
+            free(modules);
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory scaling QR code");
+        }
+        memset(out, 255, total);
+        for (uint32_t my = 0; my < mh; my++) {
+            for (uint32_t mx = 0; mx < mw; mx++) {
+                const uint8_t *p = modules + ((size_t)my * mw + mx) * 4u;
+                unsigned lum = ((unsigned)p[0] + p[1] + p[2]) / 3u;
+                if (!(p[3] >= 128 && lum < 128)) {
+                    continue;
+                }
+                for (uint32_t dy = 0; dy < scale; dy++) {
+                    uint32_t y = (my + quiet) * scale + dy;
+                    for (uint32_t dx = 0; dx < scale; dx++) {
+                        uint32_t x = (mx + quiet) * scale + dx;
+                        uint8_t *q = out + ((size_t)y * ow + x) * 4u;
+                        q[0] = 0;
+                        q[1] = 0;
+                        q[2] = 0;
+                        q[3] = 255;
+                    }
+                }
+            }
+        }
+        free(modules);
+        return make_ok_raster(out, total, ow, oh);
+    }
+}
+
+OxiAppleResult oxi_apple_testsupport_text_rgba(
+    const char *text,
+    uint32_t width,
+    uint32_t height,
+    float font_size
+) {
+    @autoreleasepool {
+        if (!text || width == 0 || height == 0 || width > 8192 || height > 8192 || !(font_size > 0.0f)) {
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"invalid text rendering parameters");
+        }
+        NSString *str = [NSString stringWithUTF8String:text];
+        if (!str) {
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"text is not valid UTF-8");
+        }
+        size_t total = (size_t)width * (size_t)height * 4u;
+        uint8_t *buf = (uint8_t *)calloc(1, total);
+        if (!buf) {
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"out of memory allocating text raster");
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(
+            buf,
+            width,
+            height,
+            8,
+            (size_t)width * 4u,
+            cs,
+            (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+        );
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            free(buf);
+            return make_error(OXI_APPLE_ERR_RUNTIME, @"failed to create text bitmap context");
+        }
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+        CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
+        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+
+        CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica"), (CGFloat)font_size, NULL);
+        if (!font) {
+            CGContextRelease(ctx);
+            free(buf);
+            return make_error(OXI_APPLE_ERR_UNSUPPORTED, @"Helvetica font is unavailable");
+        }
+        NSDictionary *attrs = @{
+            (__bridge NSString *)kCTFontAttributeName: (__bridge id)font,
+            (__bridge NSString *)kCTForegroundColorFromContextAttributeName: @YES,
+        };
+        NSAttributedString *as = [[NSAttributedString alloc] initWithString:str attributes:attrs];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+        CFRelease(font);
+        if (line) {
+            CGFloat baseline = ((CGFloat)height - (CGFloat)font_size) * 0.5 + (CGFloat)font_size * 0.25;
+            CGContextSetTextPosition(ctx, (CGFloat)font_size * 0.5, baseline);
+            CTLineDraw(line, ctx);
+            CFRelease(line);
+        }
+        CGContextRelease(ctx);
+        unpremultiply_rgba(buf, (size_t)width * (size_t)height);
+        return make_ok_raster(buf, total, width, height);
+    }
+}
+
+OxiAppleResult oxi_apple_testsupport_heic_oriented(
+    const uint8_t *rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t orientation
+) {
+    @autoreleasepool {
+        if (orientation < 1 || orientation > 8) {
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"orientation must be 1..8");
+        }
+        CGImageRef img = create_cgimage_from_rgba(rgba, width, height);
+        if (!img) {
+            return make_error(OXI_APPLE_ERR_CORRUPT, @"failed to construct CGImage for HEIC encode");
+        }
+        NSMutableData *outData = [NSMutableData data];
+        CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+            (__bridge CFMutableDataRef)outData,
+            CFSTR("public.heic"),
+            1,
+            NULL
+        );
+        if (!dest) {
+            CGImageRelease(img);
+            return make_error(OXI_APPLE_ERR_UNSUPPORTED, @"ImageIO cannot encode public.heic on this host");
+        }
+        NSDictionary *opts = @{
+            (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(1.0),
+            (__bridge NSString *)kCGImagePropertyOrientation: @(orientation),
+        };
+        CGImageDestinationAddImage(dest, img, (__bridge CFDictionaryRef)opts);
+        BOOL ok = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        CGImageRelease(img);
         if (!ok || outData.length == 0) {
             return make_error(OXI_APPLE_ERR_RUNTIME, @"ImageIO failed to finalize HEIC output");
         }

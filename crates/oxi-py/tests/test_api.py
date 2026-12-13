@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -365,3 +366,149 @@ def test_bad_engine_config_is_usage() -> None:
         oxi.Engine(jobs="many")  # type: ignore[arg-type]
     assert caught.value.code == "E-CONFIG-PARSE"
     assert caught.value.exit_code == 2
+
+
+# ---------------------------------------------------------------- rebuilt engine
+
+CORPUS = Path(__file__).resolve().parents[3] / "corpus" / "smoke" / "valid"
+ON_MAC = sys.platform == "darwin"
+
+TEXT_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="160">'
+    b'<rect width="640" height="160" fill="white"/>'
+    b'<text x="20" y="100" font-family="Helvetica, Arial, sans-serif" '
+    b'font-size="64" fill="black">HELLO OXI</text></svg>'
+)
+
+
+def test_pdf_to_svg(tmp_path: Path) -> None:
+    require("pdf.convert.pdf-svg")
+    src = CORPUS / "hello.pdf"
+    out = oxi.convert(src, format="svg")
+    pages = out if isinstance(out, list) else [out]
+    assert pages and all(isinstance(page, bytes) for page in pages)
+    assert b"<svg" in pages[0]
+
+    dst = tmp_path / "hello.svg"
+    oxi.convert(src, dst)
+    written = sorted(tmp_path.glob("*.svg"))
+    assert written
+    assert b"<svg" in written[0].read_bytes()
+
+    route = oxi.explain(src, format="svg")
+    assert any("pdf -> svg" in line for line in route)
+    assert any("lossless" in line for line in route)
+
+
+def test_svg_to_pdf_is_vector_not_raster() -> None:
+    src = CORPUS / "tiny.svg"
+    route = oxi.explain(src, format="pdf")
+    joined = "\n".join(route)
+    assert "<vector>" in joined
+    assert "<raster>" not in joined
+    assert "lossless" in joined
+    pdf = oxi.convert(src, format="pdf")
+    assert isinstance(pdf, bytes) and pdf[:5] == b"%PDF-"
+
+    # Bytes plus a name take the same route as a path.
+    assert oxi.explain(TEXT_SVG, format="pdf", name="t.svg")[-1] == route[-1]
+
+
+def test_png_to_docx_refused_with_ocr_hint() -> None:
+    png = CORPUS / "tiny.png"
+    with pytest.raises(oxi.UnsupportedError) as caught:
+        oxi.convert(png, format="docx")
+    err = caught.value
+    assert err.code == "E-NO-ROUTE"
+    assert err.exit_code == 3
+    assert err.hint and "OCR" in err.hint
+
+    with pytest.raises(oxi.UnsupportedError) as explained:
+        oxi.explain(png, format="docx")
+    assert explained.value.code == "E-NO-ROUTE"
+
+
+def test_same_format_strip_metadata_pdf() -> None:
+    require("pdf.decode.doc")
+    md = b"---\ntitle: Secret Plan\nauthor: Jane Roe\n---\n# Hi\n\nbody\n"
+    pdf = oxi.convert(md, format="pdf", name="doc.md")
+    assert isinstance(pdf, bytes)
+    assert b"Jane Roe" in pdf and b"Secret Plan" in pdf
+
+    kept = oxi.convert(pdf, format="pdf", name="doc.pdf")
+    assert kept == pdf
+
+    stripped = oxi.convert(pdf, format="pdf", name="doc.pdf", strip_metadata=True)
+    assert isinstance(stripped, bytes) and stripped[:5] == b"%PDF-"
+    assert stripped != pdf
+    for secret in (b"Jane Roe", b"Secret Plan", b"/Author", b"/CreationDate", b"/Metadata"):
+        assert secret not in stripped, secret
+
+    piped = oxi.Pipeline(pdf, name="doc.pdf", strip_metadata=True).run(format="pdf")
+    assert b"Jane Roe" not in piped
+
+
+def test_deterministic_engine_is_byte_identical() -> None:
+    engine = oxi.Engine(deterministic=True)
+    md = b"# Same\n\nEvery time.\n"
+    first = oxi.convert(md, format="pdf", name="a.md", engine=engine)
+    second = oxi.convert(md, format="pdf", name="a.md", engine=engine)
+    assert isinstance(first, bytes)
+    assert first == second
+
+
+def test_timeout_ms_alias() -> None:
+    require("data.encode.yaml")
+    out = oxi.convert(b'{"a": 1}', format="yaml", name="a.json", timeout_ms=30_000)
+    assert isinstance(out, bytes) and b"a" in out
+    recipe = oxi.Pipeline(b"{}", name="a.json", timeout_ms=1234).to_recipe()
+    assert recipe["timeout"] == 1234
+    with pytest.raises(oxi.UsageError):
+        oxi.convert(b"{}", format="yaml", name="a.json", timeout=1, timeout_ms=2)
+    engine = oxi.Engine(timeout_ms=0)
+    assert engine.probe(b"{}", name="a.json")["format"] == "json"
+
+
+def test_timeout_ms_expires() -> None:
+    md = (("# Title\n\n" + "Lorem ipsum dolor sit amet. " * 200 + "\n\n") * 60).encode()
+    with pytest.raises(oxi.LimitError) as caught:
+        oxi.convert(md, format="pdf", name="long.md", timeout_ms=1)
+    assert caught.value.code == "E-LIMIT-TIME"
+    assert caught.value.exit_code == 5
+
+
+def test_has_tool_reports_platform_family() -> None:
+    assert oxi.has_tool("pdf.convert.pdf-svg")
+    assert not oxi.has_tool("no.such-tool")
+    assert oxi.has_tool("apple.ocr") is ON_MAC
+
+
+@pytest.mark.skipif(not ON_MAC, reason="native ImageIO HEIC is macOS-only")
+def test_png_heic_jpeg_round_trip() -> None:
+    png = (CORPUS / "tiny.png").read_bytes()
+    heic = oxi.convert(png, format="heic", name="tiny.png")
+    assert isinstance(heic, bytes)
+    assert heic[4:8] == b"ftyp"
+    assert oxi.probe(heic)["format"] == "heic"
+    jpg = oxi.convert(heic, format="jpeg", name="tiny.heic")
+    assert isinstance(jpg, bytes) and jpg[:3] == b"\xff\xd8\xff"
+    back = oxi.convert(jpg, format="png", name="tiny.jpg")
+    assert isinstance(back, bytes) and back[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.skipif(not ON_MAC, reason="Apple Vision OCR is macOS-only")
+def test_apple_ocr_reads_rendered_svg_text() -> None:
+    png = oxi.convert(TEXT_SVG, format="png", name="text.svg")
+    assert isinstance(png, bytes) and png[:4] == b"\x89PNG"
+    result = oxi.Pipeline(png, name="text.png").apple_ocr().run()
+    assert isinstance(result, dict)
+    assert result["engine"] == "apple-vision"
+    assert result["page_count"] == 1
+    assert "HELLO OXI" in result["text"].upper()
+
+
+@pytest.mark.skipif(not ON_MAC, reason="Apple Vision OCR is macOS-only")
+def test_apple_ocr_rejects_garbage() -> None:
+    with pytest.raises(oxi.OxiError) as caught:
+        oxi.Pipeline(b"\x89PNG\r\n\x1a\nnot really a png", name="bad.png").apple_ocr().run()
+    assert caught.value.code.startswith("E-")

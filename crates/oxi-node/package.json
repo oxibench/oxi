@@ -23,7 +23,7 @@
   },
   "scripts": {
     "build": "napi build --platform --js generated.js --dts generated.d.ts && node scripts/stage.js",
-    "test": "node --test test/api.test.mjs test/cjs.test.cjs"
+    "test": "node --test test/api.test.mjs test/engine.test.mjs test/cjs.test.cjs"
   },
   "napi": {
     "binaryName": "oxi",

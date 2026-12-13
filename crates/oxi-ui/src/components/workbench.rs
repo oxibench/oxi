@@ -71,6 +71,11 @@ pub fn app() -> Element {
         div {
             class: "ob-app",
             "data-theme": "{theme_name}",
+            tabindex: "-1",
+            onmounted: move |evt| async move {
+                let _ = evt.set_focus(true).await;
+            },
+            onkeydown: move |evt| on_shortcut(session, cancel, evt),
             header { class: "ob-topbar",
                 {brand_mark()}
                 span { class: "ob-brand", "Oxibench" }
@@ -119,7 +124,7 @@ pub fn app() -> Element {
                 } else if mode_now == Mode::Watch && SHOW_WATCH {
                     {watch_view(session, watch, engine, &snap)}
                 } else if snap.files.is_empty() {
-                    {empty_state(session, over, dragging)}
+                    {empty_state(session, engine, over, dragging)}
                 } else {
                     {studio(
                         session,
@@ -163,8 +168,14 @@ fn brand_mark() -> Element {
     }
 }
 
-fn empty_state(session: Session, mut over: Signal<bool>, dragging: bool) -> Element {
+fn empty_state(
+    session: Session,
+    engine: &'static Engine,
+    mut over: Signal<bool>,
+    dragging: bool,
+) -> Element {
     let over_flag = if dragging { "true" } else { "false" };
+    let vision = crate::routes::vision_landings(engine.registry());
     rsx! {
         div { class: "ob-empty",
             div {
@@ -212,6 +223,28 @@ fn empty_state(session: Session, mut over: Signal<bool>, dragging: bool) -> Elem
                     span { "Combine files, in order" }
                 }
             }
+            if !vision.is_empty() {
+                div { class: "ob-tiles ob-tiles--vision", aria_label: "Apple Vision, on this Mac",
+                    {vision.into_iter().map(|landing| {
+                        let path = landing.path;
+                        let (title, hint) = if path == "/ocr" {
+                            ("Scan OCR", "Vision OCR · searchable PDF, Word, text")
+                        } else {
+                            ("Lift Subject", "Remove background · PNG, JPEG, HEIC")
+                        };
+                        rsx! {
+                            button {
+                                key: "{path}",
+                                class: "ob-tile ob-tile--vision",
+                                onclick: move |_| apply_path(session, path),
+                                span { class: "ob-eyebrow", "Apple Vision · on-device" }
+                                strong { "{title}" }
+                                span { "{hint}" }
+                            }
+                        }
+                    })}
+                }
+            }
         }
     }
 }
@@ -246,8 +279,13 @@ fn studio(
     } else {
         tabs.first().copied().unwrap_or(Tab::Convert)
     };
+    let studio_class = if snap.files.len() > 1 {
+        "ob-studio ob-studio--multi"
+    } else {
+        "ob-studio"
+    };
     rsx! {
-        div { class: "ob-studio",
+        div { class: "{studio_class}",
             aside { class: "ob-thumbs",
                 if snap.files.len() > 1 {
                     {file_rail(session, engine, snap)}
@@ -440,7 +478,8 @@ fn file_rail(mut session: Session, engine: &'static Engine, snap: &Workbench) ->
             rsx! {
                 div { key: "{index}-{name}", class: "ob-file", aria_current: "{current}",
                     button {
-                        class: "ob-btn ob-btn--ghost",
+                        class: "ob-btn ob-btn--ghost ob-file-main",
+                        title: "{name}",
                         onclick: move |_| focus_at(session, engine, index),
                         span { class: "name", "{name}" }
                         span { class: "ob-num ob-meta", "{size}" }
@@ -571,6 +610,39 @@ fn result_banner(session: Session, snap: &Workbench) -> Element {
     let change = present::size_change(snap.output_before, snap.output_after);
     let names: Vec<String> = snap.outputs.iter().map(|item| item.name.clone()).collect();
     let saved = !snap.saved_paths.is_empty();
+    if let Some(found) = snap.output_text.clone() {
+        let copy = found.text.clone();
+        let lines = found.text.lines().count();
+        let noun = if lines == 1 { "line" } else { "lines" };
+        return rsx! {
+            div { class: "ob-result ob-result--text",
+                div { class: "ob-result-head",
+                    strong { "{found.title}" }
+                    span { class: "ob-num ob-meta", "{lines} {noun}" }
+                }
+                pre { class: "ob-code ob-result-body", "{found.text}" }
+                div { class: "ob-result-actions",
+                    button {
+                        class: "ob-btn ob-btn--primary",
+                        onclick: move |_| copy_text(&copy),
+                        "Copy text"
+                    }
+                    button {
+                        class: "ob-btn",
+                        onclick: move |_| save_outputs(session),
+                        "Save As…"
+                    }
+                    if saved {
+                        button {
+                            class: "ob-btn",
+                            onclick: move |_| reveal_saved(session),
+                            "Reveal in Finder"
+                        }
+                    }
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "ob-result",
             strong { "Ready to save" }
@@ -723,10 +795,11 @@ fn option_form(session: Session, snap: &Workbench) -> Element {
     }
     let fields = snap.form.clone();
     let values = snap.form_values.clone();
+    let tool = snap.selected_tool.clone();
     rsx! {
         {fields.into_iter().map(|field| {
             let name = field.name.clone();
-            let label = present::option_label(&name);
+            let label = present::option_label_for(tool.as_deref(), &name);
             let current = values.get(&field.name).cloned().unwrap_or_default();
             let control = field_control(session, &field, current);
             rsx! {
@@ -812,6 +885,7 @@ fn field_control(mut session: Session, field: &crate::forms::Field, current: Str
                         value: "{current}",
                         style: "{style}",
                         aria_label: "{name}",
+                        onkeydown: keep_arrows,
                         oninput: move |evt| {
                             session.write().form_values.insert(name.clone(), evt.value());
                         },
@@ -831,6 +905,7 @@ fn field_control(mut session: Session, field: &crate::forms::Field, current: Str
                     r#type: "text",
                     aria_label: "{name}",
                     value: "{value}",
+                    onkeydown: keep_arrows,
                     oninput: move |evt| {
                         session.write().form_values.insert(name.clone(), evt.value());
                     },
@@ -1034,6 +1109,33 @@ fn available_tabs(groups: &crate::model::ActionGroups) -> Vec<Tab> {
         tabs.push(Tab::Convert);
     }
     tabs
+}
+
+/// Arrow keys in a text field or slider move the caret or value, not the page.
+fn keep_arrows(evt: KeyboardEvent) {
+    if matches!(evt.key(), Key::ArrowLeft | Key::ArrowRight) {
+        evt.stop_propagation();
+    }
+}
+
+fn on_shortcut(mut session: Session, cancel: CancelSlot, evt: KeyboardEvent) {
+    let key = evt.key().to_string();
+    let mods = evt.modifiers();
+    let command = mods.meta() || mods.ctrl();
+    let Some(shortcut) = model::shortcut_for(&key, command, false, &session.read()) else {
+        return;
+    };
+    evt.prevent_default();
+    match shortcut {
+        model::Shortcut::PrevPage => {
+            session.write().step_page(-1);
+        }
+        model::Shortcut::NextPage => {
+            session.write().step_page(1);
+        }
+        model::Shortcut::Export => start_export(session, cancel),
+        model::Shortcut::Cancel => cancel.read().cancel(),
+    }
 }
 
 fn pressed(on: bool) -> &'static str {

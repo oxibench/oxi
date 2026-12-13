@@ -28,6 +28,8 @@ pub struct Landing {
     pub title: &'static str,
     /// Registry tool id to select, when the page is a single tool.
     pub tool_id: Option<&'static str>,
+    /// Tools tried in order when [`Self::tool_id`] is not registered in this build.
+    pub alternates: &'static [&'static str],
     /// Output format id or extension to pre-fill.
     pub target_format: Option<&'static str>,
     /// Which part of the workbench the page emphasises.
@@ -39,12 +41,14 @@ const LANDINGS: &[Landing] = &[
         path: "/",
         title: "Workbench",
         tool_id: None,
+        alternates: &[],
         target_format: None,
         focus: Focus::Workbench,
     },
     Landing {
         path: "/compress-pdf",
         title: "Compress PDF",
+        alternates: &[],
         tool_id: Some("pdf.compress"),
         target_format: Some("pdf"),
         focus: Focus::Workbench,
@@ -52,6 +56,7 @@ const LANDINGS: &[Landing] = &[
     Landing {
         path: "/merge-pdf",
         title: "Merge PDF",
+        alternates: &[],
         tool_id: Some("pdf.merge"),
         target_format: Some("pdf"),
         focus: Focus::Workbench,
@@ -60,6 +65,7 @@ const LANDINGS: &[Landing] = &[
         path: "/docx-to-pdf",
         title: "DOCX to PDF",
         tool_id: None,
+        alternates: &[],
         target_format: Some("pdf"),
         focus: Focus::Convert,
     },
@@ -67,12 +73,14 @@ const LANDINGS: &[Landing] = &[
         path: "/convert-image",
         title: "Convert image",
         tool_id: None,
+        alternates: &[],
         target_format: None,
         focus: Focus::Convert,
     },
     Landing {
         path: "/resize-image",
         title: "Resize image",
+        alternates: &[],
         tool_id: Some("image.resize"),
         target_format: None,
         focus: Focus::Workbench,
@@ -81,6 +89,7 @@ const LANDINGS: &[Landing] = &[
         path: "/xlsx-to-csv",
         title: "XLSX to CSV",
         tool_id: None,
+        alternates: &[],
         target_format: Some("csv"),
         focus: Focus::Convert,
     },
@@ -88,13 +97,31 @@ const LANDINGS: &[Landing] = &[
         path: "/json-to-yaml",
         title: "JSON to YAML",
         tool_id: None,
+        alternates: &[],
         target_format: Some("yaml"),
         focus: Focus::Convert,
+    },
+    Landing {
+        path: "/ocr",
+        title: "OCR to PDF",
+        tool_id: Some("apple.ocr-pdf"),
+        alternates: &["ml.ocr"],
+        target_format: None,
+        focus: Focus::Workbench,
+    },
+    Landing {
+        path: "/remove-bg",
+        title: "Remove background",
+        tool_id: Some("apple.remove-bg"),
+        alternates: &["ml.remove-background"],
+        target_format: None,
+        focus: Focus::Workbench,
     },
     Landing {
         path: "/probe",
         title: "Probe",
         tool_id: None,
+        alternates: &[],
         target_format: None,
         focus: Focus::Probe,
     },
@@ -102,6 +129,7 @@ const LANDINGS: &[Landing] = &[
         path: "/batch",
         title: "Batch",
         tool_id: None,
+        alternates: &[],
         target_format: None,
         focus: Focus::Batch,
     },
@@ -119,6 +147,28 @@ pub fn landings() -> &'static [Landing] {
 pub fn parse_route(path: &str) -> Option<&'static Landing> {
     let key = normalize(path);
     LANDINGS.iter().find(|landing| landing.path == key)
+}
+
+/// The first of the landing's tool and its alternates that `registry` has.
+///
+/// `None` when the page names no tool, or when this build has none of them.
+pub fn resolve_tool(registry: &oxi::Registry, landing: &Landing) -> Option<&'static str> {
+    landing
+        .tool_id
+        .into_iter()
+        .chain(landing.alternates.iter().copied())
+        .find(|id| registry.get(id).is_some())
+}
+
+/// On-device vision pages (`/ocr`, `/remove-bg`) whose own tool is registered.
+///
+/// Empty unless the build links the macOS Apple Vision family.
+pub fn vision_landings(registry: &oxi::Registry) -> Vec<&'static Landing> {
+    LANDINGS
+        .iter()
+        .filter(|landing| matches!(landing.path, "/ocr" | "/remove-bg"))
+        .filter(|landing| landing.tool_id.is_some_and(|id| registry.get(id).is_some()))
+        .collect()
 }
 
 /// Point `builder` at the target format the landing page names.

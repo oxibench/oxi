@@ -9,4 +9,6 @@ export const convert = api.convert;
 export const probe = api.probe;
 export const tools = api.tools;
 export const pipeline = api.pipeline;
+export const explain = api.explain;
+export const hasTool = api.hasTool;
 export default api;

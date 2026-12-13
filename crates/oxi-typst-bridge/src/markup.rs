@@ -55,6 +55,43 @@ fn pt(v: f32) -> String {
     format!("{s}pt")
 }
 
+/// A length in em, trailing zeros trimmed.
+fn em(v: f32) -> String {
+    let v = if v.is_finite() {
+        v.clamp(0.0, 10.0)
+    } else {
+        0.0
+    };
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{}em", if s.is_empty() { "0" } else { s })
+}
+
+/// Default inter-line gap (Typst `leading`) of body text.
+const LEADING: f32 = 0.65;
+
+/// Extra space between body paragraphs that carry no spacing of their own.
+const PARA_GAP: f32 = 6.0;
+
+/// The same inside lists, tables, quotes, notes and page furniture.
+const PARA_GAP_TIGHT: f32 = 4.0;
+
+/// Leading for a paragraph with CSS / Word line height `lh` (1.0 = single).
+fn leading_for(lh: Option<f32>) -> Option<f32> {
+    lh.filter(|l| l.is_finite() && *l > 0.0)
+        .map(|lh| (0.55 + (lh - 1.0) * 1.15).clamp(0.0, 10.0))
+}
+
+/// Block spacing that keeps a full line gap between adjacent paragraphs.
+///
+/// Each paragraph is its own block, and a block's box runs from the first
+/// line's cap height to the last line's baseline. With no spacing, the
+/// descenders of one paragraph touch the ascenders of the next, so every
+/// gap carries the leading plus the paragraph's own spacing.
+fn gap(leading: f32, extra: f32) -> String {
+    format!("{} + {}", em(leading), pt(extra.max(0.0)))
+}
+
 fn color(c: &Color) -> String {
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     if c.a >= 0.999 {
@@ -107,6 +144,17 @@ fn shared_highlight(inlines: &[Inline]) -> Option<Color> {
         found
     } else {
         None
+    }
+}
+
+/// The shading of a paragraph or heading, when all its text shares one.
+fn block_fill(b: &Block) -> Option<Color> {
+    match b {
+        Block::Para { inlines, style } if !inlines.is_empty() && !style.page_break_before => {
+            shared_highlight(inlines)
+        }
+        Block::Heading { inlines, .. } => shared_highlight(inlines),
+        _ => None,
     }
 }
 
@@ -237,7 +285,14 @@ impl<'a> Gen<'a> {
             }
         }
         let _ = writeln!(head, "#set text({text_args})");
-        let _ = writeln!(head, "#set par(spacing: 0pt, leading: 0.65em)");
+        // Paragraph blocks set their own spacing; this is the spacing of
+        // tables, lists, quotes and code blocks, which default to it.
+        let _ = writeln!(
+            head,
+            "#set par(spacing: {}, leading: {})",
+            gap(LEADING, PARA_GAP_TIGHT),
+            em(LEADING)
+        );
         let _ = writeln!(head, "#set list(spacing: 0.65em)");
         let _ = writeln!(head, "#set enum(spacing: 0.65em)");
         let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
@@ -289,9 +344,65 @@ impl<'a> Gen<'a> {
     }
 
     fn blocks(&mut self, blocks: &[Block]) {
-        for b in blocks {
+        let mut i = 0;
+        while let Some(b) = blocks.get(i) {
+            // Consecutive paragraphs and headings shaded with the same colour
+            // (an HTML banner or callout, a shaded Word paragraph run) share
+            // one filled box instead of one stripe each.
+            let run = block_fill(b).filter(|f| self.behind != Some(*f)).map(|f| {
+                let n = blocks
+                    .get(i..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|x| block_fill(x) == Some(f))
+                    .count();
+                (f, n)
+            });
+            match run {
+                Some((f, n)) if n >= 2 => {
+                    let group = blocks.get(i..i + n).unwrap_or_default();
+                    self.fill_group(f, group);
+                    i += n;
+                }
+                _ => {
+                    self.block(b);
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// One filled box around `group`, every block of which is shaded `fill`.
+    fn fill_group(&mut self, fill: Color, group: &[Block]) {
+        self.sep();
+        let g = gap(
+            LEADING,
+            if self.container == 0 {
+                PARA_GAP
+            } else {
+                PARA_GAP_TIGHT
+            },
+        );
+        let _ = write!(
+            self.out,
+            "#block(fill: {}, inset: 8pt, width: 100%, above: {g}, below: {g}",
+            color(&fill)
+        );
+        if matches!(group.last(), Some(Block::Heading { .. })) {
+            self.out.push_str(", sticky: true");
+        }
+        self.out.push_str(")[");
+        let saved_behind = self.behind.replace(fill);
+        self.container += 1;
+        let saved = std::mem::take(&mut self.out);
+        for b in group {
             self.block(b);
         }
+        let content = std::mem::replace(&mut self.out, saved);
+        self.container -= 1;
+        self.behind = saved_behind;
+        self.out.push_str(&content);
+        self.out.push(']');
     }
 
     fn block(&mut self, b: &Block) {
@@ -299,9 +410,25 @@ impl<'a> Gen<'a> {
         match b {
             Block::Para { style, inlines } => self.para(style, inlines),
             Block::Heading { level, inlines } => {
+                // A shaded heading (an HTML banner) is drawn on its fill, and
+                // its light text stays light there.
+                let fill = shared_highlight(inlines).filter(|f| self.behind != Some(*f));
+                let saved = self.behind;
+                if let Some(f) = fill {
+                    let _ = write!(
+                        self.out,
+                        "#block(fill: {}, inset: 8pt, width: 100%, above: 14pt, below: 7pt, sticky: true)[",
+                        color(&f)
+                    );
+                    self.behind = Some(f);
+                }
                 let _ = write!(self.out, "#heading(level: {})[", (*level).clamp(1, 6));
                 self.inlines(inlines);
                 self.out.push(']');
+                if fill.is_some() {
+                    self.out.push(']');
+                }
+                self.behind = saved;
             }
             Block::List {
                 ordered,
@@ -375,18 +502,37 @@ impl<'a> Gen<'a> {
         if style.page_break_before && self.container == 0 {
             self.out.push_str("#pagebreak(weak: true)\n\n");
         }
+        let before = style.space_before.max(0.0);
+        let after = style.space_after.max(0.0);
+        let leading = leading_for(style.line_height);
+        if inlines.is_empty() {
+            // An empty paragraph is a spacer: the gaps around it already
+            // hold a line's leading, so it only adds a cap height.
+            let _ = write!(
+                self.out,
+                "#block(width: 100%, above: {}, below: {}, height: 0.7em)[]",
+                pt(before),
+                pt(after)
+            );
+            return;
+        }
+        let lead = leading.unwrap_or(LEADING);
+        let (above, below) = if before == 0.0 && after == 0.0 {
+            let extra = if self.container == 0 {
+                PARA_GAP
+            } else {
+                PARA_GAP_TIGHT
+            };
+            (gap(lead, extra), gap(lead, extra))
+        } else {
+            (gap(lead, before), gap(lead, after))
+        };
         let _ = write!(
             self.out,
-            "#block(width: 100%, above: {}, below: {}",
-            pt(style.space_before.max(0.0)),
-            pt(style.space_after.max(0.0))
+            "#block(width: 100%, above: {above}, below: {below}"
         );
         if style.keep_with_next {
             self.out.push_str(", sticky: true");
-        }
-        if inlines.is_empty() {
-            self.out.push_str(", height: 1.2em)[]");
-            return;
         }
         self.out.push_str(")[");
         let mut par = Vec::new();
@@ -401,9 +547,8 @@ impl<'a> Gen<'a> {
         } else if style.indent_first < 0.0 {
             par.push(format!("hanging-indent: {}", pt(-style.indent_first)));
         }
-        if let Some(lh) = style.line_height.filter(|l| l.is_finite() && *l > 0.0) {
+        if let Some(leading) = leading {
             // Typst leading is the gap between lines; single spacing is about 0.55em here.
-            let leading = (0.55 + (lh - 1.0) * 1.15).clamp(0.0, 10.0);
             par.push(format!("leading: {leading:.3}em"));
         }
         if !par.is_empty() {
@@ -418,7 +563,8 @@ impl<'a> Gen<'a> {
         if padded {
             let _ = write!(self.out, "#pad(left: {}, right: {})[", pt(left), pt(right));
         }
-        let fill = shared_highlight(inlines);
+        // Inside a shaded group the fill is already drawn.
+        let fill = shared_highlight(inlines).filter(|f| self.behind != Some(*f));
         let saved = self.behind;
         if let Some(f) = fill {
             let _ = write!(

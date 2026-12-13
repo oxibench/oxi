@@ -48,6 +48,33 @@ pub(crate) struct DecodedRgba {
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Horizontal and vertical resolution, when the file records one.
+    pub dpi: Option<(f32, f32)>,
+}
+
+/// Outcome of document detection and perspective correction.
+#[derive(Debug, Clone)]
+pub(crate) enum Deskewed {
+    /// A document quad was found and rectified into this RGBA8 bitmap.
+    Rectified(DecodedRgba),
+    /// No document rectangle was detected; the input should pass through unchanged.
+    NoDocument,
+}
+
+/// Check that an RGBA8 buffer is non-empty and holds `width * height * 4` bytes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_rgba(rgba: &[u8], width: u32, height: u32) -> Result<()> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
+    if rgba.len() < expected || width == 0 || height == 0 {
+        return Err(OxiError::corrupt(
+            "E-APPLE-RASTER",
+            "RGBA raster buffer does not match dimensions",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -146,6 +173,13 @@ mod native {
             width: u32,
             height: u32,
         ) -> OxiAppleResult;
+        fn oxi_apple_deskew_rgba(
+            rgba: *const u8,
+            width: u32,
+            height: u32,
+            enhance: bool,
+            max_pixels: u64,
+        ) -> OxiAppleResult;
         fn oxi_apple_heic_decode(bytes: *const u8, len: usize, max_pixels: u64) -> OxiAppleResult;
         fn oxi_apple_heic_encode(
             rgba: *const u8,
@@ -153,7 +187,35 @@ mod native {
             height: u32,
             quality: f32,
             strip_metadata: bool,
+            dpi_x: f32,
+            dpi_y: f32,
         ) -> OxiAppleResult;
+    }
+
+    /// Copy a raster result out of the bridge, checking its length against its size.
+    fn raster_of(res: &OwnedResult, code_prefix: &str) -> Result<DecodedRgba> {
+        let rgba = res.bytes();
+        let expected = (res.0.width as usize)
+            .checked_mul(res.0.height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if res.0.width == 0 || res.0.height == 0 || expected != Some(rgba.len()) {
+            return Err(OxiError::new(
+                ErrorKind::Internal,
+                format!("{code_prefix}-FAILED"),
+                "native bridge returned a raster of inconsistent size",
+            ));
+        }
+        let dpi = (res.0.width_pt.is_finite()
+            && res.0.height_pt.is_finite()
+            && res.0.width_pt > 0.0
+            && res.0.height_pt > 0.0)
+            .then_some((res.0.width_pt, res.0.height_pt));
+        Ok(DecodedRgba {
+            rgba,
+            width: res.0.width,
+            height: res.0.height,
+            dpi,
+        })
     }
 
     pub(crate) fn pdf_page_count(pdf_bytes: &[u8]) -> Result<u32> {
@@ -192,6 +254,19 @@ mod native {
         })
     }
 
+    /// Apple Vision's Neural Engine / CoreML model loader can fail with
+    /// `CRImageReaderError error 1` when concurrent requests cold-start on
+    /// parallel worker threads (e.g. `oxi apple ocr *.png -j 8`). Serializing
+    /// Vision requests prevents the race cleanly while keeping CoreGraphics PDF
+    /// and ImageIO HEIC calls parallel.
+    static VISION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_vision() -> std::sync::MutexGuard<'static, ()> {
+        VISION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn ocr_rgba(
         rgba: &[u8],
         width: u32,
@@ -200,16 +275,7 @@ mod native {
         language_correction: bool,
         languages: Option<&str>,
     ) -> Result<Vec<VisionTextBlock>> {
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
-        if rgba.len() < expected || width == 0 || height == 0 {
-            return Err(OxiError::corrupt(
-                "E-APPLE-RASTER",
-                "RGBA raster buffer does not match dimensions",
-            ));
-        }
+        check_rgba(rgba, width, height)?;
         let c_langs = match languages {
             Some(s) if !s.trim().is_empty() => {
                 let clean = s.replace('\0', "");
@@ -220,6 +286,7 @@ mod native {
             _ => None,
         };
         let lang_ptr = c_langs.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        let _guard = lock_vision();
         let res = OwnedResult(unsafe {
             oxi_apple_ocr_rgba(
                 rgba.as_ptr(),
@@ -230,6 +297,7 @@ mod native {
                 lang_ptr,
             )
         });
+        drop(_guard);
         if res.0.status != OXI_APPLE_OK {
             return Err(res.err("E-APPLE-OCR"));
         }
@@ -243,18 +311,11 @@ mod native {
     }
 
     pub(crate) fn foreground_mask_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
-        if rgba.len() < expected || width == 0 || height == 0 {
-            return Err(OxiError::corrupt(
-                "E-APPLE-RASTER",
-                "RGBA raster buffer does not match dimensions",
-            ));
-        }
+        check_rgba(rgba, width, height)?;
+        let _guard = lock_vision();
         let res =
             OwnedResult(unsafe { oxi_apple_foreground_mask_rgba(rgba.as_ptr(), width, height) });
+        drop(_guard);
         if res.0.status != OXI_APPLE_OK {
             return Err(res.err("E-APPLE-MATTE"));
         }
@@ -266,18 +327,11 @@ mod native {
         width: u32,
         height: u32,
     ) -> Result<Vec<VisionBarcode>> {
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
-        if rgba.len() < expected || width == 0 || height == 0 {
-            return Err(OxiError::corrupt(
-                "E-APPLE-RASTER",
-                "RGBA raster buffer does not match dimensions",
-            ));
-        }
+        check_rgba(rgba, width, height)?;
+        let _guard = lock_vision();
         let res =
             OwnedResult(unsafe { oxi_apple_detect_barcodes_rgba(rgba.as_ptr(), width, height) });
+        drop(_guard);
         if res.0.status != OXI_APPLE_OK {
             return Err(res.err("E-APPLE-BARCODE"));
         }
@@ -296,11 +350,29 @@ mod native {
         if res.0.status != OXI_APPLE_OK {
             return Err(res.err("E-APPLE-HEIC"));
         }
-        Ok(DecodedRgba {
-            rgba: res.bytes(),
-            width: res.0.width,
-            height: res.0.height,
-        })
+        raster_of(&res, "E-APPLE-HEIC")
+    }
+
+    pub(crate) fn deskew_rgba(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        enhance: bool,
+        max_pixels: u64,
+    ) -> Result<Deskewed> {
+        check_rgba(rgba, width, height)?;
+        let _guard = lock_vision();
+        let res = OwnedResult(unsafe {
+            oxi_apple_deskew_rgba(rgba.as_ptr(), width, height, enhance, max_pixels)
+        });
+        drop(_guard);
+        if res.0.status != OXI_APPLE_OK {
+            return Err(res.err("E-APPLE-DESKEW"));
+        }
+        if res.0.page_count == 0 {
+            return Ok(Deskewed::NoDocument);
+        }
+        raster_of(&res, "E-APPLE-DESKEW").map(Deskewed::Rectified)
     }
 
     pub(crate) fn heic_encode(
@@ -309,19 +381,20 @@ mod native {
         height: u32,
         quality: f32,
         strip_metadata: bool,
+        dpi: Option<(f32, f32)>,
     ) -> Result<Vec<u8>> {
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
-        if rgba.len() < expected || width == 0 || height == 0 {
-            return Err(OxiError::corrupt(
-                "E-APPLE-RASTER",
-                "RGBA raster buffer does not match dimensions",
-            ));
-        }
+        check_rgba(rgba, width, height)?;
+        let (dpi_x, dpi_y) = dpi.unwrap_or((0.0, 0.0));
         let res = OwnedResult(unsafe {
-            oxi_apple_heic_encode(rgba.as_ptr(), width, height, quality, strip_metadata)
+            oxi_apple_heic_encode(
+                rgba.as_ptr(),
+                width,
+                height,
+                quality,
+                strip_metadata,
+                dpi_x,
+                dpi_y,
+            )
         });
         if res.0.status != OXI_APPLE_OK {
             return Err(res.err("E-APPLE-HEIC"));
@@ -367,9 +440,99 @@ mod native {
     pub(crate) fn heic_decode(_: &[u8], _: u64) -> Result<DecodedRgba> {
         Err(unsupported())
     }
-    pub(crate) fn heic_encode(_: &[u8], _: u32, _: u32, _: f32, _: bool) -> Result<Vec<u8>> {
+    pub(crate) fn deskew_rgba(_: &[u8], _: u32, _: u32, _: bool, _: u64) -> Result<Deskewed> {
+        Err(unsupported())
+    }
+    pub(crate) fn heic_encode(
+        _: &[u8],
+        _: u32,
+        _: u32,
+        _: f32,
+        _: bool,
+        _: Option<(f32, f32)>,
+    ) -> Result<Vec<u8>> {
         Err(unsupported())
     }
 }
 
 pub(crate) use native::*;
+
+/// Fixture generators backed by Apple frameworks, for unit tests only.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod testsupport {
+    use super::*;
+    use std::ffi::{CString, c_char, c_void};
+
+    #[repr(C)]
+    struct OxiAppleResult {
+        status: i32,
+        data: *mut u8,
+        len: usize,
+        width: u32,
+        height: u32,
+        width_pt: f32,
+        height_pt: f32,
+        page_count: u32,
+        error: *mut c_char,
+    }
+
+    unsafe extern "C" {
+        fn oxi_apple_free(ptr: *mut c_void);
+        fn oxi_apple_testsupport_qr_rgba(payload: *const c_char, scale: u32) -> OxiAppleResult;
+        fn oxi_apple_testsupport_text_rgba(
+            text: *const c_char,
+            width: u32,
+            height: u32,
+            font_size: f32,
+        ) -> OxiAppleResult;
+        fn oxi_apple_testsupport_heic_oriented(
+            rgba: *const u8,
+            width: u32,
+            height: u32,
+            orientation: u32,
+        ) -> OxiAppleResult;
+    }
+
+    fn take(res: OxiAppleResult) -> Result<(Vec<u8>, u32, u32)> {
+        let bytes = if res.data.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(res.data, res.len) }.to_vec()
+        };
+        unsafe {
+            oxi_apple_free(res.data.cast::<c_void>());
+            oxi_apple_free(res.error.cast::<c_void>());
+        }
+        if res.status != 0 {
+            return Err(OxiError::internal("test fixture generation failed"));
+        }
+        Ok((bytes, res.width, res.height))
+    }
+
+    /// A QR code for `payload` (CoreImage `CIQRCodeGenerator`) as opaque RGBA8.
+    pub(crate) fn qr_rgba(payload: &str, scale: u32) -> Result<(Vec<u8>, u32, u32)> {
+        let c = CString::new(payload).map_err(|_| OxiError::internal("NUL in payload"))?;
+        take(unsafe { oxi_apple_testsupport_qr_rgba(c.as_ptr(), scale) })
+    }
+
+    /// One line of black Helvetica text on white, rendered by CoreText, as RGBA8.
+    pub(crate) fn text_rgba(text: &str, width: u32, height: u32, size: f32) -> Result<Vec<u8>> {
+        let c = CString::new(text).map_err(|_| OxiError::internal("NUL in text"))?;
+        take(unsafe { oxi_apple_testsupport_text_rgba(c.as_ptr(), width, height, size) })
+            .map(|t| t.0)
+    }
+
+    /// HEIC bytes for an RGBA8 image tagged with EXIF `orientation` (1..=8).
+    pub(crate) fn heic_oriented(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        orientation: u32,
+    ) -> Result<Vec<u8>> {
+        check_rgba(rgba, width, height)?;
+        take(unsafe {
+            oxi_apple_testsupport_heic_oriented(rgba.as_ptr(), width, height, orientation)
+        })
+        .map(|t| t.0)
+    }
+}

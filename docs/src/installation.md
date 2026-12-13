@@ -33,6 +33,22 @@ Default features of the `oxi` facade, which the CLI turns on with its `families`
 cargo build --profile cli -p oxi-cli --features full
 ```
 
+Other CLI features:
+
+| Feature | Adds |
+| --- | --- |
+| `mcp` (default) | the built-in `oxi mcp` server |
+| `apple` | native macOS Vision and ImageIO tools. Turned on automatically when building on macOS |
+| `heic` | software HEIC decoding (patent-encumbered HEVC), for systems without ImageIO |
+| `rar` | RAR extraction via `rars`, which uses `unsafe` SIMD and `libc` |
+| `mimalloc` | the mimalloc allocator (C code, so off by default) |
+
+```sh
+cargo build --profile cli -p oxi-cli --features heic,rar
+```
+
+On macOS, `oxi tools --family apple` lists the native tools. `apple.remove-bg` needs macOS 14 or newer.
+
 ## Python
 
 The distribution name is `oxibench`. The import name is `oxi`. From a checkout:
@@ -44,7 +60,7 @@ python3 -m venv .venv
 .venv/bin/maturin develop
 ```
 
-This checkout's extension links the data, text and crypto families, plus format detection. Office, PDF and image are not in that wheel. Requires CPython 3.9 or newer (`abi3`).
+The extension links the default engine families (pdf, image, office, slides, sheet, archive, data, font, crypto, text), plus `apple` when built on macOS. Requires CPython 3.9 or newer (`abi3`).
 
 ## Node
 
@@ -55,7 +71,7 @@ npm run build
 npm test
 ```
 
-The addon in this checkout links data, text and crypto, the same set as the Python extension. Prebuilt platform packages are optional dependencies under `npm/<triple>/`, so a published install does not compile. Node 22 or newer is what the package declares.
+The addon links the same families as the Python extension: the default set, plus `apple` on macOS. Prebuilt platform packages are optional dependencies under `npm/<triple>/`, so a published install does not compile. Node 22 or newer is what the package declares.
 
 ## WASM
 
@@ -73,14 +89,23 @@ cargo build --locked --profile wasm --target wasm32-unknown-unknown -p oxi-wasm
 
 That default module is the `core` feature: detection, plus data, text and crypto.
 
+## Desktop workbench
+
+```sh
+cargo run -p oxi-ui --features desktop
+```
+
+The Dioxus desktop app links the default families, plus `apple` on macOS. `--features web` with `--target wasm32-unknown-unknown` builds the browser version.
+
 ## C library and MCP server
 
 ```sh
 cargo build -p oxi-capi
+oxi mcp --allow-dir .
 cargo run -p oxi-mcp -- --allow-dir .
 ```
 
-`oxi-capi` links the default families. Cargo writes `liboxi_capi` (the macOS install name is `liboxi.1.dylib`, the Linux SONAME is `liboxi.so.1`). The header is `crates/oxi-capi/include/oxi.h`. `oxi mcp` inside the CLI binary returns `E-MCP-UNAVAILABLE`; the server is `oxi-mcp`.
+`oxi-capi` links the default families. Cargo writes `liboxi_capi` (the macOS install name is `liboxi.1.dylib`, the Linux SONAME is `liboxi.so.1`). The header is `crates/oxi-capi/include/oxi.h`. The MCP server is built into the CLI as `oxi mcp` and also ships as the standalone `oxi-mcp`. Both default to compact mode (five tools); add `--mode full` for every tool, and `--families pdf,image` to narrow it.
 
 ## Docs and the dependency check
 

@@ -64,6 +64,7 @@ class Engine:
         temp_dir: Optional[_Path] = ...,
         font_dirs: Optional[Sequence[_Path]] = ...,
         deterministic: Optional[bool] = ...,
+        timeout_ms: Optional[int] = ...,
     ) -> None: ...
     def run(
         self,
@@ -89,6 +90,19 @@ def probe(
     engine: Optional[Engine] = ...,
 ) -> dict[str, Any]: ...
 def tools(*, all: bool = ..., engine: Optional[Engine] = ...) -> list[dict[str, Any]]: ...
+def has_tool(tool_id: str, *, engine: Optional[Engine] = ...) -> bool: ...
+def explain(
+    src: Union[_Input, Sequence[_Input]],
+    dst: Optional[_Path] = ...,
+    *,
+    format: Optional[str] = ...,
+    name: Optional[str] = ...,
+    password: Optional[str] = ...,
+    strip_metadata: bool = ...,
+    via: Optional[str] = ...,
+    convert_opts: Optional[Mapping[str, Any]] = ...,
+    engine: Optional[Engine] = ...,
+) -> list[str]: ...
 
 @overload
 def convert(
@@ -102,6 +116,7 @@ def convert(
     strip_metadata: bool = ...,
     via: Optional[str] = ...,
     timeout: Optional[int] = ...,
+    timeout_ms: Optional[int] = ...,
     convert_opts: Optional[Mapping[str, Any]] = ...,
     on_event: Optional[_OnEvent] = ...,
     progress: Optional[_Progress] = ...,
@@ -120,6 +135,7 @@ def convert(
     strip_metadata: bool = ...,
     via: Optional[str] = ...,
     timeout: Optional[int] = ...,
+    timeout_ms: Optional[int] = ...,
     convert_opts: Optional[Mapping[str, Any]] = ...,
     on_event: Optional[_OnEvent] = ...,
     progress: Optional[_Progress] = ...,
@@ -139,6 +155,7 @@ class Pipeline:
         strip_metadata: bool = ...,
         via: Optional[str] = ...,
         timeout: Optional[int] = ...,
+        timeout_ms: Optional[int] = ...,
         convert_opts: Optional[Mapping[str, Any]] = ...,
         allow_experimental: bool = ...,
     ) -> None: ...
@@ -154,6 +171,7 @@ class Pipeline:
         cancel: Optional[CancelHandle] = ...,
         password: Optional[str] = ...,
         timeout: Optional[int] = ...,
+        timeout_ms: Optional[int] = ...,
     ) -> list[str]: ...
     def run(
         self,
@@ -164,6 +182,7 @@ class Pipeline:
         cancel: Optional[CancelHandle] = ...,
         password: Optional[str] = ...,
         timeout: Optional[int] = ...,
+        timeout_ms: Optional[int] = ...,
         overwrite: bool = ...,
     ) -> Any: ...
     def to_recipe(self) -> dict[str, Any]: ...

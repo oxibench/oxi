@@ -606,3 +606,218 @@ fn shading_lists_and_images_lay_out() {
         assert!(text.contains(needle), "missing {needle} in {text}");
     }
 }
+
+fn styled(s: &str, style: TextStyle) -> Inline {
+    Inline::Text {
+        text: s.into(),
+        style,
+    }
+}
+
+/// What `office.decode.html` makes of a shaded banner `div`, a callout and
+/// plain paragraphs (see `oxi-office` html tests).
+fn banner_doc() -> Doc {
+    let dark = Color::rgba8(0x1C, 0x1F, 0x24, 255);
+    let on_dark = TextStyle {
+        color: Some(Color::WHITE),
+        highlight: Some(dark),
+        ..TextStyle::default()
+    };
+    let note = TextStyle {
+        color: Some(Color::rgba8(0x5A, 0x45, 0x00, 255)),
+        highlight: Some(Color::rgba8(0xFF, 0xF4, 0xD6, 255)),
+        ..TextStyle::default()
+    };
+    Doc {
+        blocks: vec![
+            Block::Heading {
+                level: 1,
+                inlines: vec![styled("Banner", on_dark.clone())],
+            },
+            Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![styled("Note", note)],
+            },
+            Block::Heading {
+                level: 2,
+                inlines: vec![styled("GroupHead", on_dark.clone())],
+            },
+            Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![styled("GroupBody", on_dark)],
+            },
+            p(vec![t("FirstPara")]),
+            p(vec![t("SecondPara")]),
+            Block::Para {
+                style: ParaStyle {
+                    space_before: 12.0,
+                    space_after: 3.0,
+                    ..ParaStyle::default()
+                },
+                inlines: vec![t("Explicit")],
+            },
+        ],
+        ..Doc::default()
+    }
+}
+
+/// Baseline heights of the text runs on page 1, top to bottom.
+fn baselines(pdf: &[u8]) -> Vec<f32> {
+    let d = lopdf::Document::load_mem(pdf).unwrap();
+    let (_, id) = d.get_pages().into_iter().next().unwrap();
+    let content = lopdf::content::Content::decode(&d.get_page_content(id)).unwrap();
+    let num = |o: &lopdf::Object| match o {
+        lopdf::Object::Integer(i) => *i as f32,
+        lopdf::Object::Real(r) => *r as f32,
+        _ => 0.0,
+    };
+    let mut ys: Vec<f32> = Vec::new();
+    // Text matrix f after the current transform (only translations and the
+    // page flip are used for plain text).
+    let mut stack: Vec<(f32, f32)> = Vec::new();
+    let mut cm = (1.0f32, 0.0f32); // (d, f): y' = d*y + f
+    for op in &content.operations {
+        match op.operator.as_str() {
+            "q" => stack.push(cm),
+            "Q" => cm = stack.pop().unwrap_or((1.0, 0.0)),
+            "cm" if op.operands.len() == 6 => {
+                let (d2, f2) = (num(&op.operands[3]), num(&op.operands[5]));
+                cm = (d2 * cm.0, f2 * cm.0 + cm.1);
+            }
+            "Tm" if op.operands.len() == 6 => {
+                let y = cm.0 * num(&op.operands[5]) + cm.1;
+                if ys.last().is_none_or(|l| (l - y).abs() > 0.5) {
+                    ys.push(y);
+                }
+            }
+            _ => {}
+        }
+    }
+    ys
+}
+
+#[test]
+fn banners_keep_their_fill_and_paragraphs_do_not_collide() {
+    let doc = banner_doc();
+    let (ctx, warnings) = ctx();
+    let (markup, _, _) = oxi_typst_bridge::to_markup(&ctx, &doc).unwrap();
+    // The shaded heading is drawn on its fill.
+    assert!(
+        markup.contains("#block(fill: rgb(\"#1c1f24\"), inset: 8pt, width: 100%, above: 14pt, below: 7pt, sticky: true)[#heading(level: 1)"),
+        "{markup}"
+    );
+    // The callout paragraph keeps its own fill.
+    assert!(
+        markup.contains("#block(fill: rgb(\"#fff4d6\"), inset: 8pt, width: 100%)"),
+        "{markup}"
+    );
+    // A heading and paragraph shaded alike share one box, not two stripes.
+    assert_eq!(markup.matches("rgb(\"#1c1f24\")").count(), 2, "{markup}");
+    assert!(
+        markup.contains("#block(fill: rgb(\"#1c1f24\"), inset: 8pt, width: 100%, above: 0.65em + 6pt, below: 0.65em + 6pt)["),
+        "{markup}"
+    );
+    // White text on the dark fill stays white.
+    assert!(markup.contains("fill: rgb(\"#ffffff\")"), "{markup}");
+    assert!(!markup.contains("rgb(\"#111111\")"), "{markup}");
+    // Plain paragraphs are separated by a line gap and paragraph space;
+    // explicit spacing is kept on top of the line gap.
+    assert!(!markup.contains("above: 0pt, below: 0pt"), "{markup}");
+    assert!(
+        markup.contains("#block(width: 100%, above: 0.65em + 6pt, below: 0.65em + 6pt)"),
+        "{markup}"
+    );
+    assert!(
+        markup.contains("#block(width: 100%, above: 0.65em + 12pt, below: 0.65em + 3pt)"),
+        "{markup}"
+    );
+    assert!(!markup.contains("par(spacing: 0pt"), "{markup}");
+    let codes: Vec<String> = warnings
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.0.clone())
+        .collect();
+    assert!(
+        !codes.iter().any(|c| c == "W-OFFICE-LIGHT-TEXT"),
+        "{codes:?}"
+    );
+
+    let pdf = pdf_with(&ctx, &doc).unwrap();
+    let (_, text) = text_of(&pdf);
+    for needle in [
+        "Banner",
+        "Note",
+        "GroupHead",
+        "GroupBody",
+        "FirstPara",
+        "SecondPara",
+        "Explicit",
+    ] {
+        assert!(text.contains(needle), "missing {needle} in {text}");
+    }
+    // Consecutive 11pt paragraphs: baselines at least a line plus 6pt apart
+    // (cap height + 0.65em leading + 6pt is about 21pt; a collision is < 12pt).
+    let ys = baselines(&pdf);
+    assert!(ys.len() >= 7, "{ys:?}");
+    let n = ys.len();
+    let first_to_second = ys[n - 3] - ys[n - 2];
+    let second_to_explicit = ys[n - 2] - ys[n - 1];
+    assert!(first_to_second > 18.0, "{ys:?}");
+    assert!(second_to_explicit > first_to_second + 4.0, "{ys:?}");
+}
+
+#[test]
+fn tight_spacing_in_lists_and_hostile_spacing_values() {
+    let doc = Doc {
+        blocks: vec![
+            Block::List {
+                ordered: false,
+                start: 1,
+                items: vec![vec![p(vec![t("A")]), p(vec![t("B")])]],
+            },
+            Block::Para {
+                style: ParaStyle {
+                    space_before: f32::NAN,
+                    space_after: f32::INFINITY,
+                    line_height: Some(f32::NAN),
+                    ..ParaStyle::default()
+                },
+                inlines: vec![t("Weird")],
+            },
+            Block::Para {
+                style: ParaStyle {
+                    space_before: -40.0,
+                    space_after: -1.0,
+                    ..ParaStyle::default()
+                },
+                inlines: vec![],
+            },
+            Block::Heading {
+                level: 9,
+                inlines: vec![Inline::Text {
+                    text: "\"]#read(\"x\")".into(),
+                    style: TextStyle {
+                        highlight: Some(Color::rgba8(0, 0, 0, 255)),
+                        ..TextStyle::default()
+                    },
+                }],
+            },
+        ],
+        ..Doc::default()
+    };
+    let (ctx, _) = ctx();
+    let (markup, _, _) = oxi_typst_bridge::to_markup(&ctx, &doc).unwrap();
+    assert!(
+        markup.contains("above: 0.65em + 4pt, below: 0.65em + 4pt"),
+        "{markup}"
+    );
+    assert!(
+        !markup.contains("NaN") && !markup.contains("inf"),
+        "{markup}"
+    );
+    let pdf = pdf_with(&ctx, &doc).unwrap();
+    let (_, text) = text_of(&pdf);
+    assert!(text.contains("Weird") && text.contains("#read"), "{text}");
+}

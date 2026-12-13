@@ -373,13 +373,14 @@ pub extern "C" fn oxi_version() -> *const c_char {
     }
 }
 
-/// ABI version. Returns [`OXI_ABI_VERSION`].
+/// ABI version. `OXI_ABI_VERSION` (1) on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_abi_version() -> u32 {
     std::panic::catch_unwind(|| OXI_ABI_VERSION).unwrap_or_default()
 }
 
-/// Engine from config JSON. NULL or `""` uses defaults. NULL if config is invalid.
+/// Engine from config JSON. NULL or "" uses defaults. Returns NULL if the config is invalid or the
+/// worker pool cannot start.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_engine_new(config_json: *const c_char) -> *mut oxi_engine {
     match std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -390,7 +391,8 @@ pub extern "C" fn oxi_engine_new(config_json: *const c_char) -> *mut oxi_engine 
     }
 }
 
-/// Like [`oxi_engine_new`], and writes config error JSON when `err_json` is set.
+/// Like `oxi_engine_new`. On failure writes error JSON to `*err_json` when `err_json` is non-NULL
+/// (free it with `oxi_string_free`). On success stores NULL there.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_engine_new_ex(
     config_json: *const c_char,
@@ -412,7 +414,7 @@ pub extern "C" fn oxi_engine_new_ex(
     }
 }
 
-/// Free an engine. NULL is a no-op.
+/// Free an engine. NULL is a no-op. Do not use `engine` after this returns.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_engine_free(engine: *mut oxi_engine) {
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| free_engine(engine)));
@@ -432,7 +434,7 @@ pub extern "C" fn oxi_cancel_new() -> *mut oxi_cancel {
     }
 }
 
-/// Ask runs holding this flag to stop. NULL is a no-op.
+/// Ask runs holding this flag to stop. NULL is a no-op. Safe to call twice.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_cancel_trigger(cancel: *mut oxi_cancel) {
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -451,7 +453,8 @@ pub extern "C" fn oxi_cancel_free(cancel: *mut oxi_cancel) {
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| free_cancel(cancel)));
 }
 
-/// Run a recipe. NULL engine or recipe returns exit code 2.
+/// Run a recipe. `on_event` may be NULL to drop events. Returns the CLI exit code. NULL `engine` or
+/// `recipe_json` returns `OXI_ERR_USAGE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_run(
     engine: *mut oxi_engine,
@@ -470,7 +473,9 @@ pub extern "C" fn oxi_run(
     })
 }
 
-/// Like [`oxi_run`], with a cancel flag and a summary or error JSON out-parameter.
+/// Like `oxi_run`. `cancel` may be NULL. When `out_summary_json` is non-NULL, stores summary JSON
+/// on a finished run (including a partial batch) or error JSON when the job itself is rejected or
+/// cancelled. Free that string with `oxi_string_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_run_ex(
     engine: *mut oxi_engine,
@@ -485,7 +490,8 @@ pub extern "C" fn oxi_run_ex(
     })
 }
 
-/// Probe a path. NULL engine or path returns exit code 2.
+/// Probe a filesystem path. On success `*out_json` is the probe report. On failure it is error JSON
+/// when `out_json` is non-NULL. NULL `engine` or `path` returns `OXI_ERR_USAGE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_probe(
     engine: *mut oxi_engine,
@@ -505,7 +511,8 @@ pub extern "C" fn oxi_probe(
     })
 }
 
-/// Probe bytes. NULL `data` with a non-zero length returns exit code 2.
+/// Probe `len` bytes. `name_hint` may be NULL. `data` NULL with `len` 0 probes an empty buffer.
+/// `data` NULL with `len` > 0 is `OXI_ERR_USAGE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_probe_bytes(
     engine: *mut oxi_engine,
@@ -520,7 +527,8 @@ pub extern "C" fn oxi_probe_bytes(
     })
 }
 
-/// JSON list of every tool compiled into this build.
+/// Every tool in this build, codecs included, as `{"schema_version":1,"tools":[...]}`. Each tool
+/// matches `oxi tools --json`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_tools(engine: *mut oxi_engine, out_json: *mut *mut c_char) -> i32 {
     guard_status(out_json, || {
@@ -532,7 +540,7 @@ pub extern "C" fn oxi_tools(engine: *mut oxi_engine, out_json: *mut *mut c_char)
     })
 }
 
-/// Planner lines for a recipe, as JSON. Does not write outputs.
+/// What a recipe would run: `{"schema_version":1,"lines":[...]}`. Does not write outputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_explain(
     engine: *mut oxi_engine,
