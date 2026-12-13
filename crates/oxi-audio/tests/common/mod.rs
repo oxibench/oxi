@@ -164,3 +164,22 @@ pub fn rms(samples: &[f32]) -> f64 {
         / samples.len().max(1) as f64)
         .sqrt()
 }
+
+/// Run the audio prober on `data` and return its `audio` details.
+pub fn probe(ctx: &Ctx, data: Vec<u8>, format: &str) -> Result<serde_json::Value, OxiError> {
+    use oxi_core::ProbeReport;
+    use oxi_core::probe::Detection;
+    let format = FormatId::from_id(format).unwrap();
+    let prober = ctx.registry.prober_for(format).unwrap();
+    let blob = Blob::new(data, format);
+    let mut report = ProbeReport::new(
+        Detection {
+            format,
+            confidence: 1.0,
+            ext_mismatch: false,
+        },
+        blob.data.len() as u64,
+    );
+    prober.probe(ctx, &blob, &mut report)?;
+    Ok(report.details["audio"].clone())
+}

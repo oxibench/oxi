@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+aac-decoder-symphonia = "0.0.2"
 ebur128 = { version = "0.1.11", default-features = false }
 flacenc = { version = "0.5.1", default-features = false }
 lofty = { version = "0.26.0", default-features = false }

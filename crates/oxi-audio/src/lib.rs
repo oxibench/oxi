@@ -4,8 +4,9 @@
 //! PCM), user tools on that IR, tag tools that edit encoded files in place, and a
 //! header-only prober.
 //!
-//! - Decoding: `symphonia` (WAV, FLAC, Ogg Vorbis, MP3, AAC, M4A) and `opus-pure`
-//!   (Ogg Opus), all pure Rust.
+//! - Decoding: `symphonia` (WAV including RF64/BW64, FLAC, Ogg Vorbis, MP3, and
+//!   the ADTS and MP4 containers), `aac-decoder-symphonia` (AAC-LC, HE-AAC and
+//!   HE-AAC v2) and `opus-pure` (Ogg Opus), all pure Rust.
 //! - Encoding: our own WAV writer, `flacenc` (FLAC), `vorbis-enc` (Ogg Vorbis) and
 //!   `opus-pure` (Ogg Opus). MP3 and AAC encoders are patent-encumbered and are not
 //!   registered, so the planner answers `E-NO-ROUTE` for them.
@@ -13,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aac;
 mod decode;
 mod dsp;
 mod encode;

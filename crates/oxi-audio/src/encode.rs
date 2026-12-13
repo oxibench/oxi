@@ -266,17 +266,18 @@ impl Tool for EncodeFlac {
             )
             .with_hint("reduce the channel count with audio.channels first"));
         }
-        // FLAC itself allows up to 655350 Hz, but the encoder (flacenc) only
-        // writes the streamable subset and rejects anything above 96 kHz.
-        if audio.sample_rate > 96_000 {
+        // FLAC's STREAMINFO holds up to 655350 Hz; flacenc writes 88.2, 176.4
+        // and 192 kHz with their own frame-header codes and other rates as
+        // immediate values.
+        if audio.sample_rate > 655_350 {
             return Err(OxiError::unsupported(
                 "E-AUDIO-FLAC-RATE",
                 format!(
-                    "the FLAC encoder writes at most 96000 Hz, not {} Hz",
+                    "FLAC stores at most 655350 Hz, not {} Hz",
                     audio.sample_rate
                 ),
             )
-            .with_hint("resample with audio.resample (rate=96000) first, or write WAV"));
+            .with_hint("resample with audio.resample first, or write WAV"));
         }
         let bits = match depth(o.bits.as_deref(), audio.source_bits) {
             32 => {
@@ -292,12 +293,16 @@ impl Tool for EncodeFlac {
         let config = flacenc::config::Encoder::default()
             .into_verified()
             .map_err(|(_, e)| OxiError::internal(format!("FLAC encoder configuration: {e:?}")))?;
+        // flacenc's STREAMINFO check stops at 96 kHz (the FLAC subset); above
+        // it, encode at 96 kHz and give the frames and STREAMINFO the real rate.
+        let high_rate = audio.sample_rate > FLACENC_MAX_RATE;
+        let encode_rate = audio.sample_rate.min(FLACENC_MAX_RATE);
         let source = FlacSource {
             inner: flacenc::source::MemSource::from_samples(
                 &ints,
                 usize::from(audio.channels),
                 bits as usize,
-                audio.sample_rate as usize,
+                encode_rate as usize,
             ),
             ctx,
             done: 0,
@@ -309,13 +314,77 @@ impl Tool for EncodeFlac {
                     .err()
                     .unwrap_or_else(|| OxiError::internal(format!("FLAC encoding failed: {e:?}")))
             })?;
+        let stream = if high_rate {
+            with_rate(&stream, audio.sample_rate, bits as usize)?
+        } else {
+            stream
+        };
         let mut sink = flacenc::bitsink::ByteSink::new();
         stream
             .write(&mut sink)
             .map_err(|e| OxiError::internal(format!("FLAC writing failed: {e:?}")))?;
         let mut data = sink.as_slice().to_vec();
+        if high_rate {
+            set_streaminfo_rate(&mut data, audio.sample_rate);
+        }
         fix_min_block_size(&mut data);
         Ok(out(with_tags(ctx, &audio, data)?, FLAC))
+    }
+}
+
+/// The highest rate flacenc's `StreamInfo` accepts.
+const FLACENC_MAX_RATE: u32 = 96_000;
+
+/// A copy of `stream` whose frame headers carry `rate`. Frame headers code
+/// 176.4 and 192 kHz directly and other rates as immediate values; flacenc
+/// computes their CRCs when it writes them.
+fn with_rate(
+    stream: &flacenc::component::Stream,
+    rate: u32,
+    bits: usize,
+) -> Result<flacenc::component::Stream> {
+    use flacenc::component::{Frame, FrameHeader, FrameOffset, Stream};
+    let err = |e: flacenc::error::VerifyError| {
+        OxiError::internal(format!("FLAC frame header at {rate} Hz: {e:?}"))
+    };
+    let info = stream.stream_info();
+    let mut out = Stream::new(
+        FLACENC_MAX_RATE as usize,
+        info.channels(),
+        info.bits_per_sample(),
+    )
+    .map_err(err)?;
+    out.stream_info_mut().set_md5_digest(info.md5_digest());
+    for n in 0..stream.frame_count() {
+        let Some(frame) = stream.frame(n) else {
+            break;
+        };
+        let block = frame.block_size();
+        let (header, subframes) = frame.clone().into_parts();
+        let number = u32::try_from(n).map_err(|_| OxiError::internal("too many FLAC frames"))?;
+        let header = FrameHeader::new(
+            block,
+            header.channel_assignment().clone(),
+            bits,
+            rate as usize,
+            FrameOffset::Frame(number),
+        )
+        .map_err(err)?;
+        out.add_frame(Frame::new(header, subframes.into_iter()).map_err(err)?);
+    }
+    Ok(out)
+}
+
+/// Write `rate` into the 20-bit sample-rate field of STREAMINFO (bytes 18 to
+/// 20 of the file; the block has no checksum).
+fn set_streaminfo_rate(data: &mut [u8], rate: u32) {
+    if let Some([a, b, c]) = data
+        .get_mut(18..21)
+        .and_then(|s| <&mut [u8; 3]>::try_from(s).ok())
+    {
+        *a = (rate >> 12) as u8;
+        *b = (rate >> 4) as u8;
+        *c = (((rate & 0x0F) as u8) << 4) | (*c & 0x0F);
     }
 }
 

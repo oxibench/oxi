@@ -147,16 +147,15 @@ fn flac_rejects_too_many_channels() {
 }
 
 #[test]
-fn flac_above_96khz_is_unsupported_not_internal() {
-    // flacenc rejects rates over 96 kHz; that used to surface as E-INTERNAL.
+fn flac_above_96khz_encodes() {
+    // flacenc's own check stops at 96 kHz; the encoder writes the real rate
+    // into the frame headers and STREAMINFO (see tests/hires.rs).
     let ctx = ctx();
     let a = sine(1000.0, 192_000, 0.05, 0.5, 2);
-    let err = encode(&ctx, &a, "flac", json!({})).unwrap_err();
-    assert_eq!(err.code, "E-AUDIO-FLAC-RATE");
-    assert_eq!(err.exit_code(), 3);
-    assert!(err.hint.is_some());
-    let ok = sine(1000.0, 96_000, 0.05, 0.5, 2);
-    assert!(encode(&ctx, &ok, "flac", json!({})).is_ok());
+    let blob = encode(&ctx, &a, "flac", json!({})).unwrap();
+    let back = decode_bytes(&ctx, blob.data.to_vec(), "flac").unwrap();
+    assert_eq!(back.sample_rate, 192_000);
+    assert_eq!(back.samples, on_grid(&a, 16));
 }
 
 // ---------------------------------------------------------------- Vorbis

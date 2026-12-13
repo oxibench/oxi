@@ -1,11 +1,19 @@
 //! The audio prober: stream properties and tags from headers, no audio decoded.
 
+use crate::aac::AacConfig;
 use crate::tags;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use oxi_core::format::{AAC, FLAC, FormatId, M4A, MP3, OGG, OPUS, WAV};
-use oxi_core::{Blob, Ctx, ProbeReport, Prober, Result};
+use oxi_core::{Blob, Bytes, Ctx, ProbeReport, Prober, Result};
 use serde_json::{Map, Value as Json, json};
 use std::io::Cursor;
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
 
 /// Prober for every audio format.
 pub(crate) struct AudioProber;
@@ -65,6 +73,75 @@ fn codec(format: FormatId, file_type: FileType, data: &[u8]) -> String {
     }
 }
 
+fn is_rf64(data: &[u8]) -> bool {
+    data.starts_with(b"RF64") || data.starts_with(b"BW64")
+}
+
+/// The AAC configuration of an ADTS stream or the first audio track of an
+/// MP4. SBR and PS may be signalled only inside the audio (always so in
+/// ADTS), so the first packets are decoded to find the output rate and
+/// channels.
+fn aac_config(data: &Bytes) -> Option<AacConfig> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension(if AacConfig::from_adts(data).is_some() {
+        "aac"
+    } else {
+        "m4a"
+    });
+    let mut reader = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .ok()?;
+    let track = reader.default_track(TrackType::Audio)?;
+    let track_id = track.id;
+    let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
+        return None;
+    };
+    if params.codec != CODEC_ID_AAC {
+        return None;
+    }
+    let mut config = match &params.extra_data {
+        Some(asc) => AacConfig::parse(asc)?,
+        None => AacConfig::from_adts(data)?,
+    };
+    if !config.supported() {
+        return Some(config);
+    }
+    let mut decoder = crate::aac::codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .ok()?;
+    // SBR and PS appear in the first frames that carry audio; a few suffice.
+    for _ in 0..8 {
+        let Ok(Some(packet)) = reader.next_packet() else {
+            break;
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        let Ok(buf) = decoder.decode(&packet) else {
+            continue;
+        };
+        let (rate, channels) = (buf.spec().rate(), buf.spec().channels().count());
+        if channels == 0 || rate == 0 {
+            continue;
+        }
+        if !config.sbr && rate >= config.core_rate.saturating_mul(2) {
+            config.sbr = true;
+            config.ext_rate = Some(rate);
+        }
+        if config.sbr && config.channel_config == 1 && channels == 2 {
+            config.ps = true;
+        }
+        break;
+    }
+    Some(config)
+}
+
 impl Prober for AudioProber {
     fn formats(&self) -> &'static [FormatId] {
         &[WAV, FLAC, OGG, OPUS, MP3, AAC, M4A]
@@ -76,7 +153,7 @@ impl Prober for AudioProber {
         // The same header repairs the decoder applies (odd PCM widths, mu-law
         // without cbSize), so a file that converts also probes.
         let fixed = if format == WAV {
-            crate::decode::wav_compat(&blob.data)
+            crate::decode::wav_compat(&ctx.limits, &blob.data)?
         } else {
             None
         };
@@ -103,6 +180,22 @@ impl Prober for AudioProber {
             "cover_art": cover,
         });
         if let Some(obj) = details.as_object_mut() {
+            if fixed.is_some() && is_rf64(&blob.data) {
+                obj.insert("container".into(), json!("rf64"));
+            }
+            // lofty reports the AAC core of HE-AAC: half the rate, and mono for v2.
+            if matches!(format, AAC | M4A)
+                && let Some(c) = aac_config(&blob.data)
+            {
+                obj.insert("profile".into(), json!(c.profile()));
+                obj.insert("sample_rate".into(), json!(c.output_rate()));
+                if let Some(ch) = c.output_channels() {
+                    obj.insert("channels".into(), json!(ch));
+                }
+                if !c.supported() {
+                    obj.insert("decodable".into(), json!(false));
+                }
+            }
             obj.retain(|_, v| !v.is_null());
         }
         report.set_details("audio", details);

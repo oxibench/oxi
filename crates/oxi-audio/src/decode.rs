@@ -1,14 +1,17 @@
 //! Decoders: every audio format to `Audio`.
 
+use crate::aac::AacConfig;
 use crate::{check_pcm, tags, tick};
 use oxi_core::format::FormatId;
 use oxi_core::ir::Audio;
 use oxi_core::{
-    Bytes, Cost, Ctx, IrKind, Options, OxiError, ProbeReport, Result, Signature, Tool, Value,
+    Bytes, Cost, Ctx, IrKind, Limits, Options, OxiError, ProbeReport, Result, Signature, Tool,
+    Value,
 };
 use std::io::Cursor;
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
@@ -113,69 +116,265 @@ pub(crate) fn sym_err(e: SymError) -> OxiError {
     }
 }
 
-/// Rewrite two valid WAV header variants that symphonia rejects, or `None`
-/// when the file needs no change:
+/// Rewrite valid WAV header variants that symphonia and lofty reject, or
+/// `None` when the file needs no change:
 ///
+/// - RF64 and BW64 (EBU Tech 3306, ITU-R BS.2088): the 64-bit sizes of the
+///   `ds64` chunk are checked against the file and written back as a plain
+///   RIFF header, with `ds64` renamed `JUNK`;
 /// - integer PCM whose `wBitsPerSample` is not a whole byte (12 or 20 bits in
 ///   a 16- or 24-bit container): the samples are left-justified, so reading
 ///   them at the container width gives the same values;
 /// - A-law or mu-law with a 16-byte `fmt ` chunk (no `cbSize`), as Python's
 ///   and many telephony writers produce, or one with trailing extra bytes:
 ///   the chunk is rewritten as 18 bytes with `cbSize = 0`.
-pub(crate) fn wav_compat(data: &[u8]) -> Option<Vec<u8>> {
-    if data.get(..4)? != b"RIFF" || data.get(8..12)? != b"WAVE" {
-        return None;
+///
+/// A PCM or float `fmt ` chunk whose block align does not match its channels
+/// and bits is an error.
+pub(crate) fn wav_compat(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let rf64 = rf64_to_riff(limits, data)?;
+    let riff = rf64.as_deref().unwrap_or(data);
+    Ok(fmt_compat(riff)?.or(rf64))
+}
+
+fn le16(data: &[u8], at: usize) -> Option<u16> {
+    let b = data.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn le32(data: &[u8], at: usize) -> Option<u32> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn le64(data: &[u8], at: usize) -> Option<u64> {
+    let b = data.get(at..at.checked_add(8)?)?;
+    let mut a = [0u8; 8];
+    a.copy_from_slice(b);
+    Some(u64::from_le_bytes(a))
+}
+
+fn rf64_err(msg: impl Into<String>) -> OxiError {
+    OxiError::corrupt("E-AUDIO-RF64", msg)
+}
+
+/// The `fmt ` fields `(tag, channels, block_align, bits)` of a chunk at `body`.
+fn fmt_fields(data: &[u8], body: usize) -> Option<(u16, u16, u16, u16)> {
+    Some((
+        le16(data, body)?,
+        le16(data, body + 2)?,
+        le16(data, body + 12)?,
+        le16(data, body + 14)?,
+    ))
+}
+
+/// Turn an RF64/BW64 file into the equivalent RIFF file, or `None` when it is
+/// not one.
+fn rf64_to_riff(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let magic = data.get(..4);
+    if !(magic == Some(b"RF64") || magic == Some(b"BW64")) || data.get(8..12) != Some(b"WAVE") {
+        return Ok(None);
+    }
+    // EBU Tech 3306: `ds64` is the first chunk, at least 28 bytes.
+    if data.get(12..16) != Some(b"ds64") {
+        return Err(rf64_err("the RF64 file has no ds64 chunk after its header"));
+    }
+    let ds_len = le32(data, 16).ok_or_else(|| rf64_err("the ds64 chunk is truncated"))?;
+    let ds_len = usize::try_from(ds_len).map_err(|_| rf64_err("the ds64 chunk is too large"))?;
+    if ds_len < 28 || 20usize.saturating_add(ds_len) > data.len() {
+        return Err(rf64_err(format!(
+            "the ds64 chunk is truncated: it declares {ds_len} bytes, needs at least 28, \
+             and the file holds {}",
+            data.len().saturating_sub(20)
+        )));
+    }
+    let data_size = le64(data, 28).ok_or_else(|| rf64_err("the ds64 chunk is truncated"))?;
+    let sample_count = le64(data, 36).ok_or_else(|| rf64_err("the ds64 chunk is truncated"))?;
+
+    // Walk the chunks; sizes of 0xFFFFFFFF come from ds64.
+    let mut pos = 20 + ds_len + (ds_len & 1);
+    let mut block_align: Option<u16> = None;
+    let mut fmt_seen = false;
+    let mut data_at = None;
+    while let (Some(id), Some(len)) = (data.get(pos..pos + 4), le32(data, pos + 4)) {
+        let body = pos + 8;
+        if id == b"data" {
+            data_at = Some(pos);
+            break;
+        }
+        if id == b"fmt " {
+            fmt_seen = true;
+            block_align = fmt_fields(data, body).map(|f| f.2);
+        }
+        let len = usize::try_from(len).map_err(|_| rf64_err("a chunk is too large"))?;
+        pos = body
+            .checked_add(len)
+            .and_then(|p| p.checked_add(len & 1))
+            .ok_or_else(|| rf64_err("a chunk size overflows"))?;
+    }
+    let Some(data_at) = data_at else {
+        return Err(OxiError::corrupt(
+            "E-AUDIO-NO-TRACK",
+            "the RF64 file has no data chunk",
+        ));
+    };
+    if !fmt_seen {
+        return Err(rf64_err("the RF64 file has no fmt chunk before its data"));
+    }
+    let header_size = le32(data, data_at + 4).unwrap_or(0);
+    let data_size = if header_size == u32::MAX {
+        data_size
+    } else {
+        u64::from(header_size)
+    };
+    let available = (data.len() - (data_at + 8)) as u64;
+    if data_size == 0 {
+        return Err(OxiError::corrupt(
+            "E-AUDIO-EMPTY",
+            "the RF64 data chunk holds no audio",
+        ));
+    }
+    if data_size > available {
+        return Err(OxiError::corrupt(
+            "E-AUDIO-TRUNCATED",
+            format!(
+                "the ds64 chunk declares {data_size} bytes of audio but the file holds only \
+                 {available}"
+            ),
+        ));
+    }
+    let align = u64::from(block_align.unwrap_or(0));
+    if align == 0 {
+        return Err(OxiError::corrupt(
+            "E-AUDIO-WAV-FMT",
+            "the fmt chunk has a block align of 0",
+        ));
+    }
+    let frames = data_size / align;
+    // A sample count of 0 is allowed for PCM (the fact chunk is optional).
+    if sample_count != 0 && sample_count > frames {
+        return Err(rf64_err(format!(
+            "the ds64 chunk declares {sample_count} sample frames, but its {data_size} data \
+             bytes hold only {frames}"
+        )));
+    }
+    // Every byte of the data chunk becomes at most four bytes of f32 per
+    // sample (8-bit PCM is the worst case).
+    limits.check_decompressed(data_size.saturating_mul(4), data.len() as u64)?;
+    let data_size = u32::try_from(data_size).map_err(|_| {
+        OxiError::unsupported(
+            "E-AUDIO-RF64-SIZE",
+            "RF64 audio of 4 GiB or more cannot be decoded in memory",
+        )
+        .with_hint("split the recording into shorter files first")
+    })?;
+    let riff_len = u32::try_from(data.len() - 8).map_err(|_| {
+        OxiError::unsupported(
+            "E-AUDIO-RF64-SIZE",
+            "RF64 files of 4 GiB or more cannot be decoded in memory",
+        )
+    })?;
+    let mut out = data.to_vec();
+    let mut put = |at: usize, bytes: &[u8]| {
+        if let Some(dst) = out.get_mut(at..at + bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
+    };
+    put(0, b"RIFF");
+    put(4, &riff_len.to_le_bytes());
+    put(12, b"JUNK");
+    put(data_at + 4, &data_size.to_le_bytes());
+    Ok(Some(out))
+}
+
+fn fmt_compat(data: &[u8]) -> Result<Option<Vec<u8>>> {
+    if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
+        return Ok(None);
     }
     let mut pos = 12usize;
-    while let Some(head) = data.get(pos..pos.checked_add(8)?) {
+    while let Some(head) = data.get(pos..pos.saturating_add(8)) {
         let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         if &head[..4] != b"fmt " {
-            let len = usize::try_from(len).ok()?;
-            pos = pos.checked_add(8)?.checked_add(len)?.checked_add(len & 1)?;
+            let Ok(len) = usize::try_from(len) else {
+                return Ok(None);
+            };
+            match pos
+                .checked_add(8)
+                .and_then(|p| p.checked_add(len))
+                .and_then(|p| p.checked_add(len & 1))
+            {
+                Some(p) => pos = p,
+                None => return Ok(None),
+            }
             continue;
         }
         let fmt = pos + 8;
-        let field = |at: usize| -> Option<u16> {
-            let b = data.get(fmt + at..fmt + at + 2)?;
-            Some(u16::from_le_bytes([b[0], b[1]]))
+        let Some((tag, channels, align, bits)) = fmt_fields(data, fmt) else {
+            return Ok(None);
         };
-        let (tag, channels, align, bits) = (field(0)?, field(2)?, field(12)?, field(14)?);
-        if tag == 1 && len >= 16 && (1..32).contains(&bits) && bits % 8 != 0 {
-            let container = bits.div_ceil(8);
-            if channels == 0 || channels.checked_mul(container)? != align {
-                return None;
+        if matches!(tag, 1 | 3 | 0xFFFE) && len >= 16 {
+            let container = u32::from(bits.div_ceil(8));
+            let expected = u32::from(channels).saturating_mul(container);
+            if channels == 0 || bits == 0 || expected != u32::from(align) {
+                return Err(OxiError::corrupt(
+                    "E-AUDIO-WAV-FMT",
+                    format!(
+                        "the fmt chunk declares {channels} channels of {bits}-bit samples, \
+                         which need {expected}-byte frames, but its block align is {align}"
+                    ),
+                ));
             }
+        }
+        if tag == 1 && len >= 16 && (1..32).contains(&bits) && bits % 8 != 0 {
             let mut out = data.to_vec();
-            out.get_mut(fmt + 14..fmt + 16)?
-                .copy_from_slice(&(container * 8).to_le_bytes());
-            return Some(out);
+            if let Some(dst) = out.get_mut(fmt + 14..fmt + 16) {
+                dst.copy_from_slice(&(bits.div_ceil(8) * 8).to_le_bytes());
+            }
+            return Ok(Some(out));
         }
         if matches!(tag, 6 | 7) && len != 18 && len >= 16 {
-            // Rebuild the chunk as exactly 18 bytes (`cbSize = 0`); extra
-            // bytes after the basic fields carry nothing for these codecs.
-            let old_len = usize::try_from(len).ok()?;
-            let after = fmt.checked_add(old_len)?.checked_add(old_len & 1)?;
-            let rest = data.get(after.min(data.len())..)?;
-            let riff = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
-            let riff = i64::from(riff) + 18 - i64::try_from(old_len + (old_len & 1)).ok()?;
-            let mut out = Vec::with_capacity(data.len().checked_add(2)?);
-            out.extend_from_slice(b"RIFF");
-            out.extend_from_slice(&u32::try_from(riff.max(4)).ok()?.to_le_bytes());
-            out.extend_from_slice(data.get(8..pos + 4)?);
-            out.extend_from_slice(&18u32.to_le_bytes());
-            out.extend_from_slice(data.get(fmt..fmt + 16)?);
-            out.extend_from_slice(&[0, 0]);
-            out.extend_from_slice(rest);
-            return Some(out);
+            return Ok(rebuild_law_fmt(data, pos, len));
         }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
+/// Rebuild an A-law or mu-law `fmt ` chunk at `pos` as exactly 18 bytes
+/// (`cbSize = 0`); extra bytes after the basic fields carry nothing for these
+/// codecs.
+fn rebuild_law_fmt(data: &[u8], pos: usize, len: u32) -> Option<Vec<u8>> {
+    let fmt = pos + 8;
+    let old_len = usize::try_from(len).ok()?;
+    let after = fmt.checked_add(old_len)?.checked_add(old_len & 1)?;
+    let rest = data.get(after.min(data.len())..)?;
+    let riff = le32(data, 4)?;
+    let riff = i64::from(riff) + 18 - i64::try_from(old_len + (old_len & 1)).ok()?;
+    let mut out = Vec::with_capacity(data.len().checked_add(2)?);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&u32::try_from(riff.max(4)).ok()?.to_le_bytes());
+    out.extend_from_slice(data.get(8..pos + 4)?);
+    out.extend_from_slice(&18u32.to_le_bytes());
+    out.extend_from_slice(data.get(fmt..fmt + 16)?);
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(rest);
+    Some(out)
+}
+
+/// The AAC profile of a track, from its `AudioSpecificConfig` or ADTS header.
+fn aac_config(params: &AudioCodecParameters, data: &[u8]) -> Option<AacConfig> {
+    if params.codec != CODEC_ID_AAC {
         return None;
     }
-    None
+    match &params.extra_data {
+        Some(asc) => AacConfig::parse(asc),
+        None => AacConfig::from_adts(data),
+    }
 }
 
 fn decode_symphonia(ctx: &Ctx, data: &Bytes, format: FormatId) -> Result<Audio> {
-    let fixed = if format == oxi_core::format::WAV {
-        wav_compat(data).map(Bytes::from)
+    let fixed = if format == oxi_core::format::WAV || data.starts_with(b"RF64") {
+        wav_compat(&ctx.limits, data)?.map(Bytes::from)
     } else {
         None
     };
@@ -208,7 +407,22 @@ fn decode_symphonia(ctx: &Ctx, data: &Bytes, format: FormatId) -> Result<Audio> 
     };
     let track_id = track.id;
     let declared = track.num_frames;
-    let codecs = symphonia::default::get_codecs();
+    let aac = aac_config(&params, data);
+    if let Some(c) = aac.as_ref().filter(|c| !c.supported()) {
+        return Err(c.unsupported());
+    }
+    // Name the profile in any other refusal of the AAC decoder.
+    let sym_err = |e: SymError| match (&aac, e) {
+        (Some(c), SymError::Unsupported(msg)) => OxiError::unsupported(
+            "E-AUDIO-CODEC-UNSUPPORTED",
+            format!(
+                "this {} stream uses a feature that is not supported: {msg}",
+                c.profile()
+            ),
+        ),
+        (_, e) => sym_err(e),
+    };
+    let codecs = crate::aac::codecs();
     let codec_name = codecs
         .get_audio_decoder(params.codec)
         .map_or("", |d| d.codec.info.short_name);
@@ -292,9 +506,11 @@ fn decode_symphonia(ctx: &Ctx, data: &Bytes, format: FormatId) -> Result<Audio> 
             .bits_per_sample
             .and_then(|b| u16::try_from(b).ok())
             .or(match params.sample_format {
-                Some(SampleFormat::F32 | SampleFormat::F64) => Some(32),
+                Some(SampleFormat::F32) => Some(32),
+                Some(SampleFormat::F64) => Some(64),
                 _ => None,
             })
+            .or_else(|| codec_name.starts_with("pcm_f64").then_some(64))
             .or_else(|| codec_name.starts_with("pcm_f").then_some(32))
     } else {
         None

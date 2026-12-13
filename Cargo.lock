@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "aac-decoder"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "311852a19f207db3aed8f3f582a16b722ef4e32267964d026b7accd49ab3c195"
+
+[[package]]
+name = "aac-decoder-symphonia"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc8ab422cd6aa9604b3a63c48811dec9e014ce4120a5228f0c5cc3e14ef8bec6"
+dependencies = [
+ "aac-decoder",
+ "symphonia-core",
+]
+
+[[package]]
 name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6257,6 +6273,7 @@ dependencies = [
 name = "oxi-audio"
 version = "0.1.0"
 dependencies = [
+ "aac-decoder-symphonia",
  "ebur128",
  "flacenc",
  "lofty",
@@ -6475,7 +6492,9 @@ dependencies = [
  "rustybuzz",
  "serde_json",
  "tiny-skia",
+ "unicode-bidi",
  "unicode-linebreak",
+ "unicode-script",
 ]
 
 [[package]]
