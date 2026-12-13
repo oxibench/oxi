@@ -24,7 +24,7 @@ This document fixes the architecture before any app is started, so that Oxibench
 
 **Oxibench stays ultra-light. OxiSuite is a family of focused native apps on one shared engine and a few shared foundation crates. It is not one 400 MB monolith.**
 
-Oxibench's value is that it is instant. The `oxi` CLI cold-starts in about 4.6 ms, ships as one static binary of about 31 MiB, and converts files, merges PDFs, runs OCR and serves a five-tool MCP server without loading anything it does not need. That is the reason to install it in a Dockerfile, a CI job or an agent sandbox.
+Oxibench's value is that it is instant. The `oxi` CLI cold-starts in about 4.6 ms, ships as one static binary of 30.1 MiB, and converts files, merges PDFs, runs OCR and serves a five-tool MCP server without loading anything it does not need. That is the reason to install it in a Dockerfile, a CI job or an agent sandbox.
 
 The creative and engineering apps have almost nothing in common with that budget:
 

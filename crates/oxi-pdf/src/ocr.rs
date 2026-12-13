@@ -195,7 +195,7 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
     }
     let engine_opts = engine.options().resolve_lenient(&raw)?;
     let font = fonts::glyphless_font(&mut doc);
-    let scale = 72.0 / o.dpi as f32;
+    let fallback_scale = 72.0 / o.dpi as f32;
     let mut found = 0usize;
     for (k, &i) in picks.iter().enumerate() {
         ctx.check_cancelled()?;
@@ -237,18 +237,28 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
         }
         found += words.len();
         let (b, rot) = util::page_geometry(&doc, page);
-        let (m, _, _) = display_matrix(b, rot);
+        let (m, page_w, page_h) = display_matrix(b, rot);
+        let scale_x = if rw > 0 && page_w > 0.0 {
+            page_w / rw as f32
+        } else {
+            fallback_scale
+        };
+        let scale_y = if rh > 0 && page_h > 0.0 {
+            page_h / rh as f32
+        } else {
+            fallback_scale
+        };
         let fname = util::add_resource(&mut doc, page, b"Font", "OxiOcr", font.clone())?;
         let fname = String::from_utf8_lossy(&fname).into_owned();
         let mut c = format!("q\n{}BT\n3 Tr\n", cm(&m));
         for w in &words {
-            let size = (w.h * scale).max(1.0);
-            let x = w.x * scale;
-            let y = (ph - w.y - w.h) * scale + size * 0.2;
+            let size = (w.h * scale_y).max(1.0);
+            let x = w.x * scale_x;
+            let y = (ph - w.y - w.h) * scale_y + size * 0.2;
             let codes = fonts::ucs2(&w.text);
             let natural = (codes.len() / 2) as f32 * 0.5 * size;
             let tz = if natural > 0.0 {
-                (w.w * scale / natural * 100.0).clamp(1.0, 1000.0)
+                (w.w * scale_x / natural * 100.0).clamp(1.0, 1000.0)
             } else {
                 100.0
             };
