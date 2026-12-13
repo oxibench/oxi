@@ -1,0 +1,185 @@
+/* Oxibench Simple mode · tool catalog (data only, no DOM).
+ * OXI_CATS: the 11 categories. icon = stroke path data on a 16×16 grid.
+ * OXI_TOOLS: 122 tools. kind = "<engine>:<mode>" picks the runner in simple-engines.js.
+ * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
+ */
+"use strict";
+
+window.OXI_CATS = [
+  { id: "pdf", name: "PDF", cls: "c-pdf", desc: "Merge, split, compress, protect and convert PDFs",
+    icon: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13", "M6 9h5M6 11.5h3.5"] },
+  { id: "image", name: "Images", cls: "c-image", desc: "Compress, convert, resize, crop and clean up photos",
+    icon: ["M2 3.5h12v9H2Z", "M2 10.5l3.5-3.5 3 3 2-2 3.5 3.5", "M10.5 6.2a.7.7 0 1 0 0-.01"] },
+  { id: "docs", name: "Documents", cls: "c-docs", desc: "Word, Markdown and HTML conversions",
+    icon: ["M3.5 1.5h9v13h-9Z", "M5.5 4.5h5M5.5 7h5M5.5 9.5h5M5.5 12h3"] },
+  { id: "data", name: "Data & Sheets", cls: "c-data", desc: "JSON, CSV, YAML and TOML: format, convert, clean",
+    icon: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.5h12M6.5 2.5v11"] },
+  { id: "archive", name: "Archives & Files", cls: "c-archive", desc: "Zip, unzip, inspect and compare any file",
+    icon: ["M2 4.5h12v9.5H2Z", "M1.5 2h13v2.5h-13Z", "M6.5 7.5h3"] },
+  { id: "privacy", name: "Privacy & Security", cls: "c-privacy", desc: "Passwords, encryption, checksums and redaction",
+    icon: ["M8 1.5 13.5 3.5v4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7v-4Z", "M5.8 8l1.6 1.6L10.5 6.5"] },
+  { id: "text", name: "Text & Writing", cls: "c-text", desc: "Count, clean, compare and restyle text",
+    icon: ["M2.5 3.5h11M8 3.5v10M5.5 13.5h5"] },
+  { id: "dev", name: "Developer", cls: "c-dev", desc: "Encoders, decoders, regex, cron and network helpers",
+    icon: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 2.5 7 13.5"] },
+  { id: "design", name: "Design & Color", cls: "c-design", desc: "Colors, contrast, gradients and CSS generators",
+    icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
+  { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
+    icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
+  { id: "apple", name: "Apple Vision & Native Pro", cls: "c-apple", desc: "On-device OCR, Lift Subject and HEIC on the Mac app",
+    icon: ["M10.6 1.6c-.1 1.1-1 2.1-2.1 2.1-.1-1.1.9-2.1 2.1-2.1Z", "M12.8 10.9c-.5 1.2-1.4 2.9-2.5 2.9-.9 0-1.1-.5-2.2-.5s-1.4.5-2.2.5c-1.1 0-2.3-2-2.8-3.6-.7-2.4.1-4.7 2-5 .9-.1 1.6.5 2.2.5.6 0 1.4-.6 2.5-.5.5 0 1.8.2 2.6 1.4-2.2 1.3-1.7 4 .4 4.3Z"] },
+];
+
+(function () {
+  const T = [];
+  // id, cat, name, desc, tags, kind, cli, extra
+  const add = (id, cat, name, desc, tags, kind, cli, extra) => T.push(Object.assign({ id, cat, name, desc, tags, kind, cli }, extra || {}));
+  const P = { popular: true };
+
+  /* ---------------- PDF (14) ---------------- */
+  add("pdf-merge", "pdf", "Merge PDFs", "Combine several PDFs into one file, in the order you choose.", "combine join append pages", "wasm:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", P);
+  add("pdf-split", "pdf", "Split PDF", "Split a PDF into single pages or page ranges.", "pages separate extract range", "wasm:pdf", "oxi pdf split report.pdf -o pages/");
+  add("pdf-compress", "pdf", "Compress PDF", "Shrink a PDF by recompressing images and streams.", "smaller reduce size optimize", "wasm:pdf", "oxi pdf compress big.pdf -o small.pdf", P);
+  add("pdf-rotate", "pdf", "Rotate PDF pages", "Turn every page, or chosen pages, by 90°, 180° or 270°.", "turn orientation landscape", "wasm:pdf", "oxi pdf rotate scan.pdf --angle 90 -o rotated.pdf");
+  add("pdf-watermark", "pdf", "Watermark PDF", "Stamp text such as CONFIDENTIAL across your pages.", "stamp draft confidential", "wasm:pdf", "oxi pdf watermark in.pdf --text CONFIDENTIAL -o marked.pdf");
+  add("pdf-page-numbers", "pdf", "Add page numbers", "Number the pages of a PDF in the footer.", "paginate footer numbering", "wasm:pdf", "oxi pdf page-numbers in.pdf -o numbered.pdf");
+  add("pdf-protect", "pdf", "Password-protect PDF", "Lock a PDF with a password using AES-256.", "lock encrypt password secure", "wasm:pdf", "oxi pdf protect in.pdf --password -o locked.pdf");
+  add("pdf-unlock", "pdf", "Unlock PDF", "Remove the password from a PDF you can open.", "decrypt remove password", "wasm:pdf", "oxi pdf unlock locked.pdf --password -o open.pdf");
+  add("pdf-extract-text", "pdf", "PDF to text", "Pull the plain text out of every page.", "extract copy words txt", "wasm:pdf", "oxi pdf extract-text report.pdf -o report.txt");
+  add("pdf-to-svg", "pdf", "PDF to SVG", "Turn PDF pages into crisp, scalable vector SVG files.", "vector convert svg", "wasm:pdf", "oxi pdf to-svg report.pdf -o pages/");
+  add("pdf-to-word", "pdf", "PDF to Word", "Convert a PDF to an editable DOCX with headings, tables and images.", "docx convert editable", "wasm:pdf", "oxi report.pdf report.docx", P);
+  add("images-to-pdf", "pdf", "Images to PDF", "Put photos or scans into a single PDF, one per page.", "jpg png photos scan combine", "wasm:pdf", "oxi pdf from-images '*.jpg' -o album.pdf");
+  add("pdf-strip", "pdf", "Clean PDF metadata", "Remove author, XMP, JavaScript, attachments and thumbnails.", "privacy metadata author remove", "wasm:pdf", "oxi pdf strip in.pdf -o clean.pdf");
+  add("pdf-info", "pdf", "PDF info & page count", "See the version, page count, title and encryption of a PDF instantly.", "inspect pages metadata check", "inspect:pdf", "oxi probe report.pdf");
+
+  /* ---------------- Images (16) ---------------- */
+  add("image-compress", "image", "Compress image", "Make photos smaller with a live quality slider and exact savings.", "smaller jpeg webp reduce optimize", "image:compress", "oxi image compress photo.jpg --quality 75 -o small.jpg", P);
+  add("image-convert", "image", "Convert image", "Change between PNG, JPEG, WebP, BMP and ICO.", "png jpg webp bmp ico format", "image:convert", "oxi photo.png photo.webp", P);
+  add("image-resize", "image", "Resize image", "Set an exact width and height, with the aspect ratio locked.", "scale dimensions smaller bigger", "image:resize", "oxi image resize photo.jpg --width 1280 -o photo-1280.jpg", P);
+  add("image-crop", "image", "Crop image", "Crop to 1:1, 4:3, 16:9 and more, with zoom and position.", "cut trim square aspect", "image:crop", "oxi image crop photo.jpg --x 0 --y 0 --width 1080 --height 1080 -o square.jpg");
+  add("image-avatar", "image", "Circle avatar", "Cut a round profile picture with a transparent background.", "profile round circle crop", "image:circle", null);
+  add("image-rounded", "image", "Rounded corners", "Give any image soft rounded corners on transparency.", "radius corners round", "image:rounded", null);
+  add("image-rotate", "image", "Rotate & flip", "Rotate 90°, 180° or 270°, and mirror horizontally or vertically.", "turn mirror flip orientation", "image:rotate", "oxi image rotate photo.jpg --angle 90 -o rotated.jpg");
+  add("image-filters", "image", "Photo filters", "Grayscale, sepia, invert, blur, brightness, contrast and duotone.", "effects black white sepia blur", "image:filters", "oxi image color-convert photo.jpg --space gray -o gray.jpg");
+  add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-color background transparent.", "transparent cutout white background", "image:bgremove", "oxi apple remove-bg photo.jpg -o cutout.png", P);
+  add("screenshot-studio", "image", "Screenshot Studio", "Frame a screenshot in a window with a gradient backdrop and shadow.", "mockup beautify frame window shadow", "image:screenshot", null, { popular: true, badge: "New" });
+  add("image-watermark", "image", "Watermark image", "Stamp your name or © on a photo, once or tiled.", "copyright stamp text overlay", "image:watermark", null);
+  add("image-pixelate", "image", "Pixelate image", "Blur faces or details with a chunky pixel effect.", "censor mosaic hide blur", "image:pixelate", null);
+  add("image-palette", "image", "Extract color palette", "Find the dominant colors of a photo with HEX codes.", "colors dominant swatches hex", "image:palette", null);
+  add("image-base64", "image", "Image to Base64", "Turn an image into a data URI you can paste into HTML or CSS.", "data uri embed inline", "image:base64", null);
+  add("svg-to-png", "image", "SVG to PNG", "Render an SVG to a sharp PNG at 1×, 2× or 4×.", "vector raster export png", "image:svgpng", "oxi logo.svg logo.png");
+  add("image-icon", "image", "Favicon & ICO maker", "Build a multi-size .ico favicon from any image.", "favicon ico icon 16 32 48", "image:ico", "oxi image icon-set logo.png --ico-sizes '16;32;48' -o icons/");
+
+  /* ---------------- Documents (8) ---------------- */
+  add("docx-to-pdf", "docs", "Word to PDF", "Convert a DOCX into a PDF that looks the same everywhere.", "docx word convert print", "wasm:docx", "oxi letter.docx letter.pdf", P);
+  add("md-to-pdf", "docs", "Markdown to PDF", "Typeset a Markdown file as a clean PDF.", "markdown md print", "wasm:md", "oxi notes.md notes.pdf");
+  add("docx-to-md", "docs", "Word to Markdown", "Turn a DOCX into Markdown with headings and lists kept.", "docx markdown convert", "wasm:docx", "oxi letter.docx letter.md");
+  add("pptx-to-pdf", "docs", "PowerPoint to PDF", "Export the slides of a PPTX deck to PDF.", "slides pptx deck", "wasm:pptx", "oxi deck.pptx deck.pdf");
+  add("md-preview", "docs", "Markdown to HTML", "Write Markdown, see the safe HTML preview and copy the code.", "markdown preview render html", "text:md", "oxi notes.md notes.html", P);
+  add("html-to-md", "docs", "HTML to Markdown", "Paste a web page or HTML and get clean Markdown.", "convert markdown web", "text:htmlmd", "oxi page.html page.md");
+  add("html-to-text", "docs", "HTML to plain text", "Strip every tag and keep only the readable text.", "strip tags plain clean", "text:htmltext", "oxi page.html page.txt");
+  add("office-inspect", "docs", "Office file inspector", "Look inside a DOCX, XLSX or PPTX: parts, sizes and properties.", "docx xlsx pptx inspect zip parts", "inspect:office", "oxi office stats report.docx");
+
+  /* ---------------- Data & Sheets (12) ---------------- */
+  add("json-format", "data", "JSON formatter", "Pretty-print, validate, minify or sort the keys of JSON.", "pretty beautify validate lint indent", "data:json", "oxi data format in.json -o pretty.json", P);
+  add("json-minify", "data", "JSON minifier", "Remove every space and newline from JSON.", "compact minify small", "data:jsonmin", "oxi data minify in.json -o min.json");
+  add("json-flatten", "data", "Flatten / unflatten JSON", "Turn nested JSON into dotted keys and back.", "dot keys nested flat", "data:flatten", null);
+  add("json-diff", "data", "Compare JSON", "See what was added, removed or changed between two JSON files.", "diff compare changes", "data:jsondiff", "oxi data diff a.json b.json");
+  add("json-path", "data", "JSONPath query", "Pick values out of JSON with paths like $.items[*].name.", "query select filter jq", "data:jsonpath", "oxi data query in.json --path '$.items[*].name'");
+  add("csv-to-json", "data", "CSV to JSON", "Turn a spreadsheet export into a JSON array.", "convert csv json table", "data:csvjson", "oxi table.csv table.json", P);
+  add("json-to-csv", "data", "JSON to CSV", "Turn a JSON array into a CSV you can open in Excel.", "convert excel table export", "data:jsoncsv", "oxi data.json data.csv");
+  add("json-yaml", "data", "JSON ↔ YAML", "Convert between JSON and YAML both ways.", "yaml yml convert config", "data:yaml", "oxi config.json config.yaml");
+  add("json-toml", "data", "JSON ↔ TOML", "Convert between JSON and TOML both ways.", "toml cargo config convert", "data:toml", "oxi config.json config.toml");
+  add("csv-clean", "data", "Clean CSV", "Trim cells, drop empty rows, remove duplicates and sort.", "dedupe sort trim tidy", "data:csvclean", "oxi sheet clean messy.csv -o clean.csv");
+  add("csv-stats", "data", "CSV column stats", "Count, unique, min, max, mean and type for every column.", "summary statistics profile", "data:csvstats", "oxi sheet stats data.csv");
+  add("xlsx-to-csv", "data", "Excel to CSV", "Export a sheet of an XLSX workbook as CSV.", "excel xlsx spreadsheet export", "wasm:xlsx", "oxi book.xlsx book.csv");
+
+  /* ---------------- Archives & Files (8) ---------------- */
+  add("zip-create", "archive", "Create ZIP", "Bundle files into a .zip that opens anywhere.", "compress bundle archive", "zip:create", "oxi archive create a.txt b.png -o bundle.zip", P);
+  add("zip-extract", "archive", "Open ZIP", "List what is inside a .zip and save single files from it.", "unzip extract list browse", "zip:inspect", "oxi archive extract bundle.zip -o out/", P);
+  add("file-inspect", "archive", "What is this file?", "Identify any file from its bytes, with size, type and SHA-256.", "identify magic type detect unknown", "inspect:file", "oxi probe mystery.bin");
+  add("hex-viewer", "archive", "Hex viewer", "Look at the raw bytes of any file, 16 per row with ASCII.", "bytes binary dump raw", "hex:view", null);
+  add("file-compare", "archive", "Are these files identical?", "Compare two files byte for byte with SHA-256.", "duplicate same compare checksum", "crypto:compare", "oxi crypto hash a.bin b.bin --algorithm sha256");
+  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a tarball on the Rust engine.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/ -o src.tar.gz");
+  add("7z-extract", "archive", "Open 7z / RAR-free archives", "Unpack .7z, .tar.zst and .tar.gz archives.", "7zip 7z unpack", "wasm:archive", "oxi archive extract pack.7z -o out/");
+  add("zstd-compress", "archive", "Zstandard compress", "Compress a file with fast, modern Zstandard.", "zst zstd compress", "wasm:archive", "oxi big.log big.log.zst");
+
+  /* ---------------- Privacy & Security (10) ---------------- */
+  add("password-gen", "privacy", "Password generator", "Strong random passwords with real entropy bits.", "random secure strong generate", "crypto:password", null, P);
+  add("passphrase-gen", "privacy", "Passphrase generator", "Memorable multi-word passphrases from a secure random source.", "diceware words memorable", "crypto:passphrase", null);
+  add("uuid-gen", "privacy", "UUID generator", "Random UUID v4 and time-ordered UUID v7, in bulk.", "guid id unique v4 v7", "crypto:uuid", null);
+  add("secret-key", "privacy", "Secret key generator", "Random API keys and secrets as hex or Base64.", "api token key hex base64", "crypto:key", null);
+  add("checksum", "privacy", "Checksum (SHA-256)", "SHA-1, SHA-256, SHA-384 and SHA-512 of text or files, with verify.", "hash sha256 verify integrity", "crypto:hash", "oxi crypto hash file.iso --algorithm sha256", P);
+  add("file-encrypt", "privacy", "Encrypt a file", "Lock any file with a password using AES-256-GCM.", "lock password aes secure", "crypto:encrypt", "oxi crypto encrypt secret.pdf -o secret.pdf.age", P);
+  add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file you encrypted here with its password.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
+  add("redact-text", "privacy", "Redact personal info", "Hide emails, phone numbers, card numbers and IP addresses in text.", "pii privacy mask hide gdpr", "crypto:redact", "oxi pdf redact in.pdf --text 'jane@example.com' -o redacted.pdf");
+  add("strip-exif", "privacy", "Remove photo metadata", "Strip EXIF, GPS location and camera data from photos.", "exif gps location privacy", "image:strip", "oxi image strip photo.jpg -o clean.jpg");
+  add("age-encrypt", "privacy", "age encryption", "Encrypt files with the open age standard (scrypt or X25519).", "age x25519 encrypt", "wasm:age", "oxi crypto encrypt in.txt -o out.age");
+
+  /* ---------------- Text & Writing (12) ---------------- */
+  add("word-count", "text", "Word counter", "Words, characters, sentences, reading and speaking time.", "count characters length reading", "text:count", "oxi text count essay.txt", P);
+  add("case-convert", "text", "Case converter", "UPPER, lower, Title, Sentence, camelCase, snake_case and more.", "uppercase lowercase title camel snake kebab", "text:case", null);
+  add("slugify", "text", "Slug generator", "Turn titles into clean URL slugs.", "url slug permalink", "text:slug", null);
+  add("line-tools", "text", "Sort & dedupe lines", "Sort, dedupe, reverse, shuffle or drop empty lines.", "sort unique duplicate lines shuffle", "text:lines", "oxi sheet dedupe list.csv -o unique.csv");
+  add("find-replace", "text", "Find & replace", "Replace words or regex patterns across text.", "search replace regex", "text:replace", "oxi office find-replace doc.docx --find old --replace new -o out.docx");
+  add("text-diff", "text", "Compare text", "Line-by-line diff of two texts with additions and deletions.", "diff compare changes", "text:diff", "oxi text diff a.txt b.txt", P);
+  add("text-extract", "text", "Extract emails & links", "Pull every email, URL, number or hashtag out of text.", "emails urls numbers find", "text:extract", null);
+  add("smart-quotes", "text", "Smart quotes", "Switch between “curly” and \"straight\" quotes and dashes.", "typography quotes apostrophe", "text:quotes", null);
+  add("line-numbers", "text", "Add line numbers", "Number every line, or strip numbers back out.", "number lines prefix", "text:numbers", null);
+  add("fancy-text", "text", "Fancy text styles", "𝐁𝐨𝐥𝐝, 𝘪𝘵𝘢𝘭𝘪𝘤, 𝒮𝒸𝓇𝒾𝓅𝓉 and more Unicode styles for bios.", "unicode font bold italic instagram", "text:fancy", null);
+  add("lorem-ipsum", "text", "Lorem ipsum", "Placeholder paragraphs, sentences or words.", "placeholder dummy filler", "text:lorem", null);
+  add("text-clean", "text", "Clean up text", "Trim spaces, fix line endings and remove invisible characters.", "whitespace trim tidy normalize", "text:clean", "oxi text line-endings in.txt --to lf -o out.txt");
+
+  /* ---------------- Developer (14) ---------------- */
+  add("base64", "dev", "Base64 encode / decode", "Encode text or files to Base64 and decode it back.", "b64 encode decode", "dev:base64", null, P);
+  add("url-encode", "dev", "URL encode / decode", "Percent-encode text and read the parts of any URL.", "percent encode query params", "dev:url", null);
+  add("link-cleaner", "dev", "Link cleaner", "Remove utm_, fbclid, gclid and other trackers from links.", "utm tracking clean share", "dev:utm", null);
+  add("html-entities", "dev", "HTML entities", "Escape and unescape &amp;, &lt;, &#169; and friends.", "escape unescape entity", "dev:entities", null);
+  add("text-encodings", "dev", "Hex, binary & Morse", "Convert text to hex, binary, decimal, octal or Morse and back.", "hex binary ascii morse", "dev:encodings", "oxi text encoding-detect in.txt");
+  add("jwt-decode", "dev", "JWT decoder", "Read the header and payload of a JSON Web Token.", "jwt token auth decode", "dev:jwt", null, P);
+  add("regex-tester", "dev", "Regex tester", "Test a regular expression with live highlighted matches.", "regexp pattern match test", "dev:regex", null);
+  add("sql-format", "dev", "SQL formatter", "Format messy SQL into readable clauses, or minify it.", "sql pretty beautify query", "dev:sql", null);
+  add("code-minify", "dev", "CSS & HTML minifier", "Format or minify CSS and HTML.", "css html minify beautify", "dev:minify", null);
+  add("cron-explain", "dev", "Cron explainer", "Explain a cron schedule in plain English with the next runs.", "crontab schedule job", "dev:cron", null);
+  add("chmod-calc", "dev", "chmod calculator", "Unix permissions as checkboxes, octal and rwx.", "permissions unix 755 644", "dev:chmod", "chmod 755 file");
+  add("cidr-calc", "dev", "IP subnet calculator", "Network, broadcast, host range and mask of any IPv4 CIDR.", "ipv4 subnet netmask network", "dev:cidr", null);
+  add("http-status", "dev", "HTTP status codes", "Look up what 404, 418, 503 and friends mean.", "http status code error", "dev:http", "curl -I https://example.com");
+  add("number-base", "dev", "Number base converter", "Convert numbers between binary, octal, decimal, hex and base 36.", "binary hex octal radix", "dev:base", null);
+
+  /* ---------------- Design & Color (10) ---------------- */
+  add("color-picker", "design", "Color converter", "HEX, RGB, HSL and OKLCH for any color.", "hex rgb hsl oklch picker", "design:color", null, P);
+  add("contrast-check", "design", "Contrast checker", "WCAG 2.1 AA and AAA contrast ratio for text and background.", "wcag accessibility a11y ratio", "design:contrast", null, P);
+  add("color-harmony", "design", "Palette harmonies", "Complementary, analogous, triadic and tetradic palettes.", "palette scheme complementary", "design:harmony", null);
+  add("color-shades", "design", "Tints & shades", "A 50–950 scale of any color, ready as CSS variables.", "scale tailwind shades tints", "design:shades", null);
+  add("css-gradient", "design", "CSS gradient", "Build linear, radial and conic gradients visually.", "gradient background css", "design:gradient", null);
+  add("box-shadow", "design", "Box shadow", "Design layered CSS shadows with a live preview.", "shadow css elevation", "design:shadow", null);
+  add("glassmorphism", "design", "Glassmorphism", "Frosted glass CSS with blur, tint and border.", "glass blur frosted backdrop", "design:glass", null);
+  add("css-clamp", "design", "Fluid type clamp()", "Responsive font sizes with CSS clamp().", "clamp fluid typography responsive", "design:clamp", null);
+  add("px-rem", "design", "PX ↔ REM", "Convert pixels to rem and back for any root size.", "px rem em units", "design:pxrem", null);
+  add("svg-optimize", "design", "SVG viewer & optimizer", "Preview an SVG safely and shrink it.", "svg minify optimize clean", "design:svg", null);
+
+  /* ---------------- QR & Utilities (12) ---------------- */
+  add("qr-code", "util", "QR code generator", "Scannable QR codes for links and text, as SVG and PNG.", "qr link url barcode", "qr:url", null, P);
+  add("qr-wifi", "util", "Wi-Fi QR code", "Let guests join your Wi-Fi by scanning a code.", "wifi network password guest", "qr:wifi", null);
+  add("qr-vcard", "util", "Contact QR (vCard)", "Share your name, phone and email as a QR code.", "vcard contact business card", "qr:vcard", null);
+  add("unit-convert", "util", "Unit converter", "Length, weight, temperature, speed, area and volume.", "convert metric imperial", "calc:units", null);
+  add("byte-size", "util", "File size converter", "Bytes, KB, MB, GB and their KiB, MiB, GiB cousins.", "bytes kb mb gb mib", "calc:bytes", null);
+  add("timestamp", "util", "Unix timestamp", "Convert Unix time to a date and back, live.", "epoch unix time date", "calc:timestamp", "date +%s");
+  add("date-diff", "util", "Date calculator", "Days between dates, business days, and date + N days.", "days between age countdown", "calc:datediff", null);
+  add("aspect-ratio", "util", "Aspect ratio & DPI", "Resize by ratio and work out print sizes from DPI.", "ratio 16:9 dpi print", "calc:aspect", "oxi image resize in.png --width 1920 --fit contain -o out.png");
+  add("percent-calc", "util", "Percent, discount & tip", "Percentages, discounts, tips and profit margins.", "percentage discount tip margin", "calc:percent", null);
+  add("loan-calc", "util", "Loan & compound interest", "Monthly payments, total interest and savings growth.", "mortgage interest savings", "calc:loan", null);
+  add("timer", "util", "Stopwatch & Pomodoro", "A stopwatch with laps and a 25/5 focus timer.", "timer stopwatch focus pomodoro", "calc:timer", null);
+  add("random-picker", "util", "Random picker & dice", "Pick names from a list, roll dice or flip a coin.", "random dice coin raffle", "calc:random", null);
+
+  /* ---------------- Apple Vision & Native Pro (6) ---------------- */
+  const A = { badge: "Mac" };
+  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Apple Vision OCR adds a selectable text layer to scans.", "ocr scan searchable text", "apple:ocr-pdf", "oxi apple ocr-pdf scan.pdf -o searchable.pdf", A);
+  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into an editable DOCX or Markdown.", "ocr docx markdown photo", "apple:ocr-doc", "oxi apple ocr-doc page.jpg -o page.docx", A);
+  add("apple-lift", "apple", "Lift Subject", "Cut out people, pets and objects with Apple's on-device model.", "remove background cutout subject", "apple:lift", "oxi apple remove-bg photo.heic -o cutout.png", A);
+  add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec.", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
+  add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents.", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
+  add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);
+
+  window.OXI_TOOLS = T;
+})();

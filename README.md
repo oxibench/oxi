@@ -76,8 +76,18 @@ open dist/Oxibench.app
 
 The static web app in [`site/`](site/) deploys straight to GitHub Pages (`.github/workflows/pages.yml`) with **zero external requests, zero ads, and zero tracking**:
 
-- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file` or `Paste ⌘V`), and 120+ working local tools (PDF, Images, Office, Data, Archives, Privacy/Encryption, Text, Dev Encoders, Color/Design, QR Generator, and Apple Vision Pro).
+- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file`, `Paste ⌘V`, or `Try sample`), and **122 working local tools** across 11 categories (PDF, Images, Documents, Data & Sheets, Archives, Privacy & AES-256-GCM Encryption, Text, Developer Encoders, Design & WCAG Color, QR Code Generator, and Apple Vision Pro).
 - **Advanced Mode (One-Click Toggle):** Live CLI & YAML pipeline builder, interactive `--explain` Format Route Explorer, measured benchmarks, Desktop App interactive preview, MCP token comparison, and SDK install tabs.
+
+<p align="center">
+  <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 122 Local Tools and Universal Dropzone" width="100%">
+</p>
+<p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 122 tools across 11 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
+
+<p align="center">
+  <img src="docs/assets/website-advanced.png" alt="Oxibench Web Workbench — Advanced Developer Mode" width="100%">
+</p>
+<p align="center"><sub><strong>Web Workbench (Advanced Mode — One-Click Toggle):</strong> Developer view with measured benchmarks, live CLI route explainer, Desktop Studio preview, MCP breakdown, and SDK install tabs.</sub></p>
 
 Run locally with any static file server (for example `python3 -m http.server -d site 8080`).
 

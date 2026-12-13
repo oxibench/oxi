@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxibench · One local engine for every file format</title>
+<meta name="description" content="Oxibench is one memory-safe Rust engine that reads, transforms and writes PDFs, images, Office files, spreadsheets, archives and data on your machine. No uploads. CLI, desktop app, MCP server, and Rust, C, Python, Node and WebAssembly bindings.">
+<meta name="theme-color" content="#0b0c0f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="simple.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Oxibench">
+<meta property="og:title" content="Oxibench · One local engine for every file format">
+<meta property="og:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads, 204 tools across 15 families.">
+<meta property="og:image" content="og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Oxibench bevel mark and wordmark on graphite">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Oxibench · One local engine for every file format">
+<meta name="twitter:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads.">
+<meta name="twitter:image" content="og-card.png">
+
+<script>
+  /* Apply the saved theme before first paint so there is no flash. */
+  (function () {
+    try {
+      var t = localStorage.getItem("oxi-theme");
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* storage blocked: keep dark */ }
+    /* Simple (default) or Advanced mode, from ?mode= first, then the saved choice. */
+    var m = null;
+    try { m = new URLSearchParams(location.search).get("mode"); } catch (e) { m = null; }
+    if (m !== "simple" && m !== "advanced") {
+      try { m = localStorage.getItem("oxi-mode"); } catch (e) { m = null; }
+    }
+    if (m !== "advanced") m = "simple";
+    document.documentElement.setAttribute("data-mode", m);
+    document.documentElement.classList.add("js");
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="mark" viewBox="0 0 16 16">
+      <path class="mark-o" fill-rule="evenodd" d="M5.5 1H10.5L13 3.5V8.5L10.5 11H5.5L3 8.5V3.5ZM6.33 3L5 4.33V7.67L6.33 9H9.67L11 7.67V4.33L9.67 3Z"/>
+      <path class="mark-bar" d="M3 13H13V15H3Z"/>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3.05 3.05l1.06 1.06M11.89 11.89l1.06 1.06M3.05 12.95l1.06-1.06M11.89 4.11l1.06-1.06" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path class="wave" d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.9a5.8 5.8 0 0 1 0 8.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="mute" d="M10.5 6l4 4M14.5 6l-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 3.2V3a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 2 3v6a1.5 1.5 0 0 0 1.5 1.5h.2" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-star" viewBox="0 0 16 16"><path d="M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M13 8H3.5M7 4.5 3.5 8 7 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3v10" stroke="currentColor" stroke-width="1.4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h9.5M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<header class="nav" id="top">
+  <div class="nav__inner">
+    <a class="brand" href="#top" aria-label="Oxibench home">
+      <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
+      <span class="brand__word">Oxibench</span>
+    </a>
+    <div class="mode-seg" role="group" aria-label="Interface mode">
+      <button type="button" data-set-mode="simple" aria-pressed="true">Simple</button>
+      <button type="button" data-set-mode="advanced" aria-pressed="false">Advanced</button>
+    </div>
+    <nav class="nav__links adv-only" aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#explorer">Explorer</a>
+      <a href="#apple">macOS Vision</a>
+      <a href="#mcp">MCP</a>
+      <a href="#bindings">Bindings</a>
+      <a href="#install">Install</a>
+    </nav>
+    <div class="nav__actions">
+      <button class="nav-search simple-only" id="nav-search" type="button" aria-label="Search tools" aria-keyshortcuts="Meta+K Control+K">
+        <svg aria-hidden="true"><use href="#i-search"/></svg><span class="nav-search__t">Search tools…</span><kbd>⌘K</kbd>
+      </button>
+      <span class="status-pill nav-local simple-only" title="Every tool runs in this tab. Nothing is uploaded."><span class="dot dot--ok"></span>Local only</span>
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Theme">
+        <svg class="i-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="i-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <button class="icon-btn" id="sound-toggle" type="button" aria-pressed="false" aria-label="Interface sounds off" title="Interface sounds">
+        <svg aria-hidden="true"><use href="#i-sound"/></svg>
+      </button>
+      <a class="btn btn--primary btn--sm nav-desktop simple-only" href="#app" data-goto-advanced="app">Desktop App</a>
+      <button class="icon-btn simple-only sx-drawer-btn" id="sx-drawer-btn" type="button" aria-expanded="false" aria-controls="sx-side" aria-label="Open tool list">
+        <svg aria-hidden="true"><use href="#i-sidebar"/></svg>
+      </button>
+      <a class="btn btn--ghost btn--sm nav__gh adv-only" href="https://github.com/oxibench/oxi">
+        <svg aria-hidden="true"><use href="#i-gh"/></svg><span>GitHub</span>
+      </a>
+      <button class="icon-btn nav__menu adv-only" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Open menu">
+        <span></span><span></span>
+      </button>
+    </div>
+  </div>
+  <nav class="mobile-nav adv-only" id="mobile-nav" aria-label="Sections" hidden>
+    <a href="#features">Features</a>
+    <a href="#explorer">Explorer</a>
+    <a href="#apple">macOS Vision</a>
+    <a href="#mcp">MCP</a>
+    <a href="#bindings">Bindings</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/oxibench/oxi">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<!-- ============ SIMPLE MODE (default) · built by simple.js ============ -->
+<div class="sx simple-only" id="sx">
+  <div class="sx-scrim" id="sx-scrim" hidden></div>
+  <aside class="sx-side" id="sx-side" aria-label="Tools">
+    <div class="sx-side__top">
+      <div class="sx-search">
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="sx-q" type="search" placeholder="Search 122 tools…" autocomplete="off" spellcheck="false" aria-label="Search tools by name, file type or task">
+        <kbd aria-hidden="true">⌘K</kbd>
+      </div>
+      <button class="icon-btn sx-side__close" id="sx-side-close" type="button" aria-label="Close tool list"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <nav class="sx-nav" id="sx-nav" aria-label="Tool views and categories"></nav>
+    <p class="sx-side__foot"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads.</p>
+  </aside>
+
+  <div class="sx-main" id="sx-view">
+    <section class="sx-page sx-home" id="sx-home" aria-labelledby="sx-title">
+      <div class="sx-hero">
+        <p class="eyebrow"><span class="dot dot--ok"></span>100% local · Zero uploads · Zero ads · Open source</p>
+        <h1 class="sx-hero__title" id="sx-title">Every file tool you need. Right on your&nbsp;device.</h1>
+        <p class="sx-hero__lede">Convert PDFs, compress photos, clean spreadsheets, generate QR codes, and lock sensitive files — right here with zero sign-up and zero watermarks.</p>
+
+        <div class="sx-drop" id="sx-drop" aria-labelledby="sx-drop-h">
+          <div class="sx-drop__icon" aria-hidden="true"><svg><use href="#i-upload"/></svg></div>
+          <h2 class="sx-drop__title" id="sx-drop-h">Drop anything — we'll figure out what it is.</h2>
+          <ul class="sx-chips" aria-label="Works with">
+            <li class="fmt fmt--pdf">PDF</li><li class="fmt fmt--image">Image</li><li class="fmt fmt--docs">Word</li><li class="fmt fmt--sheets">Excel</li><li class="fmt fmt--archive">ZIP</li><li class="fmt fmt--security">JSON</li><li class="fmt fmt--sheets">CSV</li><li class="fmt fmt--media">SVG</li><li class="fmt fmt--image">HEIC</li><li class="fmt">Text</li>
+          </ul>
+          <div class="sx-drop__actions">
+            <button class="btn btn--primary" type="button" id="sx-pick">Choose file</button>
+            <button class="btn btn--ghost" type="button" id="sx-paste">Paste <kbd>⌘V</kbd></button>
+            <button class="btn btn--ghost" type="button" id="sx-sample">Try sample</button>
+          </div>
+          <p class="sx-drop__safe"><span class="dot dot--ok"></span>Nothing leaves this device</p>
+          <input type="file" id="sx-file" hidden>
+        </div>
+        <div class="sx-result" id="sx-result" aria-live="polite" hidden></div>
+      </div>
+
+      <div class="sx-block">
+        <div class="sx-block__head"><h2>Popular right now</h2><button class="sx-link" type="button" data-view="all">All 122 tools →</button></div>
+        <div class="sx-grid" id="sx-popular"></div>
+      </div>
+
+      <div class="sx-block">
+        <div class="sx-block__head"><h2>Browse by category</h2></div>
+        <div class="sx-cats" id="sx-cats"></div>
+      </div>
+
+      <section class="sx-why" aria-labelledby="sx-why-h">
+        <h2 id="sx-why-h">Why Oxibench beats ad-filled tool sites</h2>
+        <div class="sx-why__grid">
+          <article><h3>Zero ads. Zero sponsors.</h3><p>No pop-ups, no "premium" walls, no watermarks, no daily limits. The tools are the whole page.</p></article>
+          <article><h3>Your files stay put</h3><p>Every tool here runs inside this browser tab. Nothing is uploaded, logged or kept on a server.</p></article>
+          <article><h3>Open-source Rust engine</h3><p>The same memory-safe engine powers the command line, the desktop app and the heavy tools on this page.</p></article>
+          <article><h3>Apple Vision, free</h3><p>The free Mac app adds on-device OCR, HEIC conversion and Lift Subject background removal.</p></article>
+        </div>
+        <div class="sx-why__cta">
+          <button class="btn btn--ghost" type="button" data-set-mode="advanced">Switch to Advanced / Developer mode <svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          <a class="btn btn--ghost" href="#app" data-goto-advanced="app">Get the Desktop App</a>
+        </div>
+      </section>
+    </section>
+
+    <section class="sx-page" id="sx-list" aria-labelledby="sx-list-title" hidden>
+      <header class="sx-list__head">
+        <h1 id="sx-list-title">All tools</h1>
+        <p id="sx-list-sub" class="muted"></p>
+      </header>
+      <div class="sx-grid" id="sx-grid"></div>
+      <div class="sx-empty" id="sx-empty" hidden></div>
+    </section>
+
+    <section class="sx-page" id="sx-tool" aria-live="polite" hidden></section>
+  </div>
+</div>
+
+<div class="adv-only" id="advanced">
+<!-- ============ HERO ============ -->
+<section class="hero">
+  <div class="hero__glow" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="hero__copy">
+      <p class="eyebrow reveal"><span class="dot dot--ok"></span>v0.1.0 · MIT OR Apache-2.0 · runs offline</p>
+      <h1 class="hero__title reveal">One local engine for every&nbsp;file&nbsp;format.</h1>
+      <p class="hero__lede reveal">Oxibench reads, transforms and writes PDFs, images, Office documents, spreadsheets, archives and data on your own machine. Nothing is uploaded. It is pure Rust under <code>#![forbid(unsafe_code)]</code>, and the CLI, desktop app, MCP server and every language binding call the same engine.</p>
+      <div class="hero__cta reveal">
+        <a class="btn btn--primary" href="#install">Install the CLI <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn--ghost" href="#explorer">Explore format routes</a>
+      </div>
+    </div>
+
+    <dl class="stats reveal" aria-label="Key numbers">
+      <div class="stat"><dt>Cross-platform tools</dt><dd><span class="num" data-count="204">204</span></dd></div>
+      <div class="stat"><dt>With macOS Apple Vision</dt><dd><span class="num" data-count="212">212</span></dd></div>
+      <div class="stat"><dt>Single binary</dt><dd><span class="num" data-count="30.1" data-decimals="1">30.1</span><small>MiB</small></dd></div>
+      <div class="stat"><dt>Cold start</dt><dd><span class="num" data-count="4.6" data-decimals="1">4.6</span><small>ms</small></dd></div>
+    </dl>
+
+    <div class="bench reveal" aria-label="Measured benchmarks">
+      <div class="bench__item">
+        <div class="bench__head"><b>PDF merge</b><span class="badge badge--ok">−89% time</span></div>
+        <div class="bench__bars">
+          <div class="bench__row"><span>oxi</span><i class="bench__bar bench__bar--oxi" style="--w:10.7%"></i><span class="num">16.9 ms</span></div>
+          <div class="bench__row"><span>Ghostscript</span><i class="bench__bar" style="--w:100%"></i><span class="num">157.7 ms</span></div>
+        </div>
+        <p class="bench__note">2× less peak RAM</p>
+      </div>
+      <div class="bench__item">
+        <div class="bench__head"><b>Markdown → HTML</b><span class="badge badge--ok">−51% time</span></div>
+        <div class="bench__bars">
+          <div class="bench__row"><span>oxi</span><i class="bench__bar bench__bar--oxi" style="--w:48.5%"></i><span class="num">14.6 ms</span></div>
+          <div class="bench__row"><span>Pandoc</span><i class="bench__bar" style="--w:100%"></i><span class="num">30.1 ms</span></div>
+        </div>
+        <p class="bench__note">3.1× less peak RAM</p>
+      </div>
+      <div class="bench__item">
+        <div class="bench__head"><b>BLAKE3 hash</b><span class="badge badge--info">crypto.hash</span></div>
+        <div class="bench__big"><span class="num">7.8</span><small>ms</small></div>
+        <p class="bench__note">Default algorithm of <code>oxi crypto hash</code></p>
+      </div>
+    </div>
+    <p class="fineprint bench__fine reveal">Median wall time from <code>bench/compare.py</code> with the slimmed 30.1 MiB CLI on macOS. 204 tools on every platform; the macOS build adds the Apple Vision and ImageIO tools for 212.</p>
+
+    <div class="showcase reveal" id="showcase">
+      <div class="showcase__tabs" role="tablist" aria-label="Example jobs">
+        <button role="tab" class="pill" data-scenario="pdf-svg" aria-selected="true">PDF → SVG</button>
+        <button role="tab" class="pill" data-scenario="ocr" aria-selected="false">Apple Vision OCR</button>
+        <button role="tab" class="pill" data-scenario="heic" aria-selected="false">HEIC → JPEG</button>
+        <button role="tab" class="pill" data-scenario="docx" aria-selected="false">Rich PDF → DOCX</button>
+        <button role="tab" class="pill" data-scenario="strip" aria-selected="false">Strip metadata</button>
+        <button role="tab" class="pill" data-scenario="mcp" aria-selected="false">MCP server</button>
+      </div>
+      <div class="showcase__body">
+        <div class="term" aria-label="Terminal">
+          <div class="term__bar">
+            <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term__title">~/work · zsh</span>
+            <button class="copy" type="button" data-copy-from="#term-cmd" aria-label="Copy command">
+              <svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span>
+            </button>
+          </div>
+          <pre class="term__screen" aria-live="polite"><code><span class="prompt">$</span> <span id="term-cmd"></span><span class="caret" aria-hidden="true"></span>
+<span id="term-out"></span></code></pre>
+        </div>
+        <div class="route" aria-label="Planner route">
+          <div class="route__head">
+            <span class="label">Planner route</span>
+            <span class="badge" id="route-badge">lossless</span>
+          </div>
+          <ol class="route__graph" id="route-graph"></ol>
+          <p class="route__note" id="route-note"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FEATURES / FAMILIES ============ -->
+<section class="section" id="features">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Features</p>
+      <h2 class="reveal">Fifteen families, one contract.</h2>
+      <p class="section__lede reveal">Format logic lives in family crates that never import each other. A planner picks the cheapest route between formats through shared intermediate representations, and marks every step that loses information. Shells hold no format logic.</p>
+    </header>
+
+    <div class="pillars">
+      <article class="pillar reveal" style="--i:0">
+        <h3>Local by construction</h3>
+        <p>Family crates have no file system, network, clock or async code. Inputs arrive as values; the engine never fetches remote resources, runs macros or executes JavaScript.</p>
+      </article>
+      <article class="pillar reveal" style="--i:1">
+        <h3>Honest routes</h3>
+        <p><code>--explain</code> prints the planner route and whether it is lossless before anything is written. <code>-n</code> plans and writes nothing.</p>
+      </article>
+      <article class="pillar reveal" style="--i:2">
+        <h3>Stable errors</h3>
+        <p>Every failure has a code such as <code>E-NO-ROUTE</code> or <code>E-LIMIT-RATIO</code>, a hint, and a fixed exit status: 3 unsupported, 4 corrupt, 5 limit, 6 password.</p>
+      </article>
+    </div>
+
+    <div class="families reveal" role="table" aria-label="Families and registered tools">
+      <div class="families__row families__row--head" role="row">
+        <span role="columnheader">Family</span><span role="columnheader">What it covers</span><span role="columnheader" class="r">Tools</span><span role="columnheader" aria-hidden="true"></span>
+      </div>
+      <!-- Counts from docs/src/tools/index.md (generated by `cargo run -p xtask -- docs`). Apple counted on a macOS build. -->
+      <div class="families__row" role="row" style="--n:35"><span role="cell"><b class="fmt fmt--pdf">pdf</b></span><span role="cell">merge, split, compress, extract text, to SVG, sign, redact</span><span role="cell" class="r num">35</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:34"><span role="cell"><b class="fmt fmt--image">image</b></span><span role="cell">convert, resize, crop across 11 raster and vector formats</span><span role="cell" class="r num">34</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:29"><span role="cell"><b class="fmt fmt--archive">archive</b></span><span role="cell">zip, tar, gzip, 7z and 8 more, with a path-traversal jail</span><span role="cell" class="r num">29</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:25"><span role="cell"><b class="fmt fmt--docs">office</b></span><span role="cell">documents through a shared IR; PDF via Typst</span><span role="cell" class="r num">25</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:20"><span role="cell"><b class="fmt fmt--sheets">sheet</b></span><span role="cell">XLSX, ODS, CSV; strip keeps cell values unchanged</span><span role="cell" class="r num">20</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:19"><span role="cell"><b class="fmt fmt--security">data</b></span><span role="cell">JSON, YAML, TOML, XML, NDJSON</span><span role="cell" class="r num">19</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:14"><span role="cell"><b class="fmt fmt--media">font</b></span><span role="cell">TTF, OTF, WOFF, WOFF2</span><span role="cell" class="r num">14</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:9"><span role="cell"><b class="fmt fmt--slides">slides</b></span><span role="cell">PPTX and ODP presentations</span><span role="cell" class="r num">9</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:7"><span role="cell"><b class="fmt">text</b></span><span role="cell">encoding, line endings, counts</span><span role="cell" class="r num">7</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt fmt--security">crypto</b></span><span role="cell"><code>crypto.hash</code>, age encryption</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt">render</b></span><span role="cell">shared page rasteriser used by other families</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt fmt--image">apple</b></span><span role="cell">macOS only: Vision OCR, Lift Subject, deskew, barcodes, ImageIO HEIC</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row families__row--muted" role="row" style="--n:0"><span role="cell"><b class="fmt">audio · video · ml</b></span><span role="cell">opt-in with <code>--features full</code>; formats registered, codecs kept out of the default build</span><span role="cell" class="r">opt-in</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+    </div>
+    <p class="fineprint reveal">Tool counts are from <code>docs/src/tools/index.md</code>, generated from <code>oxi::registry()</code>: 15 families, 204 tools. The apple row counts user tools on a macOS build.</p>
+  </div>
+</section>
+
+<!-- ============ EXPLORER ============ -->
+<section class="section section--alt" id="explorer">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Route explorer</p>
+      <h2 class="reveal">Pick a file. See where it can go.</h2>
+      <p class="section__lede reveal">Every route below was produced by the real planner with <code>oxi in.X out.Y --explain -n</code>. When there is no honest route, Oxibench refuses instead of writing an empty file.</p>
+    </header>
+
+    <div class="explorer reveal">
+      <div class="explorer__sources" role="radiogroup" aria-label="Source format" id="ex-sources"></div>
+      <div class="explorer__grid">
+        <div class="explorer__targets">
+          <div class="explorer__group">
+            <h3 class="label">Reachable <span class="count" id="ex-ok-count"></span></h3>
+            <div class="chips" id="ex-ok" role="radiogroup" aria-label="Reachable targets"></div>
+          </div>
+          <div class="explorer__group">
+            <h3 class="label">Refused <span class="count" id="ex-no-count"></span></h3>
+            <div class="chips chips--refused" id="ex-no" role="radiogroup" aria-label="Refused targets"></div>
+          </div>
+          <p class="legend"><span><b class="badge badge--ok">lossless</b> every step keeps all information</span><span><b class="badge badge--warn">lossy</b> a step is marked <code>Cost::LOSSY</code></span></p>
+        </div>
+        <div class="explorer__detail" id="ex-detail" aria-live="polite">
+          <div class="explorer__route">
+            <span class="label">Route</span>
+            <div class="route-line" id="ex-route"></div>
+          </div>
+          <div class="explorer__explain" id="ex-explain"></div>
+          <div class="codetabs codetabs--compact" data-codetabs>
+            <div class="codetabs__bar" role="tablist" aria-label="Snippet language">
+              <button role="tab" aria-selected="true" data-tab="cli">CLI</button>
+              <button role="tab" aria-selected="false" data-tab="py">Python</button>
+              <button role="tab" aria-selected="false" data-tab="node">Node</button>
+              <button class="copy" type="button" data-copy-active aria-label="Copy snippet"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+            </div>
+            <pre class="code" data-panel="cli"><code id="ex-cli"></code></pre>
+            <pre class="code" data-panel="py" hidden><code id="ex-py"></code></pre>
+            <pre class="code" data-panel="node" hidden><code id="ex-node"></code></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ DESKTOP APP ============ -->
+<section class="section" id="app">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Desktop workbench</p>
+      <h2 class="reveal">A calm workbench for the same engine.</h2>
+      <p class="section__lede reveal"><code>oxi-ui</code> is a Dioxus desktop and web app in the Graphite and Oxide Copper theme. Drop files, pick a tool, fill a form generated from the tool's options, and save. The preview below is interactive: try the tools on the right.</p>
+    </header>
+
+    <div class="wb-frame reveal" id="wb" data-theme="dark">
+      <div class="wb-top">
+        <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+        <svg class="wb-mark" aria-hidden="true"><use href="#mark"/></svg>
+        <span class="wb-brand">Oxibench</span>
+        <div class="seg" role="tablist" aria-label="Mode">
+          <button role="tab" aria-selected="true" data-mode="Studio">Studio</button>
+          <button role="tab" aria-selected="false" data-mode="Batch">Batch</button>
+          <button role="tab" aria-selected="false" data-mode="Watch">Watch</button>
+        </div>
+        <span class="spacer"></span>
+        <span class="status-pill"><span class="dot dot--ok"></span>Local only</span>
+        <button class="wb-theme" type="button" id="wb-theme" aria-label="Switch preview to light">Light</button>
+      </div>
+      <div class="wb-body">
+        <aside class="wb-rail" aria-label="Pages">
+          <div class="wb-file"><b class="fmt fmt--pdf">PDF</b><span>scan.pdf</span><small class="num">4 pages · 2.1 MB</small></div>
+          <div class="wb-pages" id="wb-pages" role="listbox" aria-label="Page">
+            <button role="option" aria-selected="true" data-page="1"><span class="thumb t1"></span><span class="num">1</span></button>
+            <button role="option" aria-selected="false" data-page="2"><span class="thumb t2"></span><span class="num">2</span></button>
+            <button role="option" aria-selected="false" data-page="3"><span class="thumb t3"></span><span class="num">3</span></button>
+            <button role="option" aria-selected="false" data-page="4"><span class="thumb t4"></span><span class="num">4</span></button>
+          </div>
+        </aside>
+        <div class="wb-canvas" id="wb-canvas">
+          <div class="wb-page" id="wb-page" data-page="1">
+            <div class="wb-doc">
+              <i class="ln ln--h"></i><i class="ln w90"></i><i class="ln w80"></i><i class="ln w95"></i><i class="ln w60"></i>
+              <i class="blk"></i>
+              <i class="ln w85"></i><i class="ln w92"></i><i class="ln w70"></i>
+            </div>
+            <div class="wb-ocr" aria-hidden="true">
+              <span style="top:9%;left:10%;width:52%;height:6%">Quarterly report</span>
+              <span style="top:19%;left:10%;width:78%;height:3.6%">Revenue grew in every region</span>
+              <span style="top:25%;left:10%;width:70%;height:3.6%">compared with the prior quarter.</span>
+              <span style="top:31%;left:10%;width:82%;height:3.6%">Margins held steady at 41 percent.</span>
+            </div>
+            <div class="wb-scan" aria-hidden="true"></div>
+            <div class="wb-photo" aria-hidden="true">
+              <svg viewBox="0 0 200 260" preserveAspectRatio="xMidYMid slice">
+                <rect class="bg" width="200" height="260"/>
+                <g class="subject">
+                  <ellipse cx="100" cy="228" rx="54" ry="10" class="shadow"/>
+                  <path d="M62 222c0-46 10-92 38-92s38 46 38 92z" class="body"/>
+                  <circle cx="100" cy="98" r="30" class="head"/>
+                  <path d="M100 52c-8 10-6 18 0 22 6-4 8-12 0-22z" class="leaf"/>
+                </g>
+              </svg>
+            </div>
+          </div>
+          <div class="wb-toast" id="wb-toast" role="status" aria-live="polite"></div>
+        </div>
+        <aside class="wb-tools" aria-label="Tools">
+          <div class="seg seg--full" role="tablist" aria-label="Tool group">
+            <button role="tab" aria-selected="true">Convert</button>
+            <button role="tab" aria-selected="false">Edit</button>
+            <button role="tab" aria-selected="false">Organize</button>
+            <button role="tab" aria-selected="false">Protect</button>
+          </div>
+          <button class="wb-tool" type="button" data-action="ocr"><span class="wb-tool__t">Apple Vision OCR</span><span class="wb-tool__d">Searchable PDF, on-device</span></button>
+          <button class="wb-tool" type="button" data-action="lift"><span class="wb-tool__t">Lift Subject</span><span class="wb-tool__d">Cut out the subject, macOS 14+</span></button>
+          <button class="wb-tool" type="button" data-action="svg"><span class="wb-tool__t">Export page as SVG</span><span class="wb-tool__d">Vector paths and outlined glyphs</span></button>
+          <div class="wb-save">
+            <button class="btn btn--primary btn--sm" type="button" data-action="save">Save As…</button>
+            <button class="btn btn--ghost btn--sm" type="button" data-action="reveal">Reveal in Finder</button>
+          </div>
+        </aside>
+      </div>
+      <div class="wb-drawer" id="wb-drawer" data-open="true">
+        <button class="wb-drawer__head" type="button" aria-expanded="true" aria-controls="wb-drawer-body" id="wb-drawer-toggle">
+          <span class="label">CLI equivalent</span><span class="chev" aria-hidden="true"></span>
+        </button>
+        <div class="wb-drawer__body" id="wb-drawer-body">
+          <pre><code><span class="prompt">$</span> <span id="wb-cmd">oxi probe scan.pdf --json</span></code></pre>
+          <button class="copy" type="button" data-copy-from="#wb-cmd" aria-label="Copy CLI command"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+        </div>
+      </div>
+    </div>
+    <p class="fineprint reveal">Illustrative preview built in HTML. Run the real app with <code>cargo run -p oxi-ui --features desktop</code>.</p>
+  </div>
+</section>
+
+<!-- ============ APPLE ============ -->
+<section class="section section--alt" id="apple">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">macOS native</p>
+      <h2 class="reveal">Apple Vision and ImageIO, no model downloads.</h2>
+      <p class="section__lede reveal">On macOS the CLI, desktop app, and Python and Node packages link <code>oxi-apple</code> automatically. It calls the Vision and ImageIO frameworks already on the machine, so there is no model to fetch and no network. On other systems every <code>apple.*</code> tool returns <code>E-APPLE-PLATFORM</code>.</p>
+    </header>
+    <div class="apple-grid">
+      <article class="tool-card reveal" style="--i:0"><code class="tool-id">apple.ocr</code><h3>Recognize text</h3><p>Text and bounding boxes as JSON. <code>--level accurate|fast</code>, <code>--languages en-US,fr-FR</code>.</p><pre><code>oxi apple ocr scan.png</code></pre></article>
+      <article class="tool-card reveal" style="--i:1"><code class="tool-id">apple.ocr-pdf</code><h3>Searchable PDF</h3><p>Adds an invisible, selectable text layer to scanned pages. <code>--dpi</code> and page selections.</p><pre><code>oxi apple ocr-pdf scan.pdf -o searchable.pdf</code></pre></article>
+      <article class="tool-card reveal" style="--i:2"><code class="tool-id">apple.ocr-doc</code><h3>Scan to document</h3><p>OCR straight into the document IR, then out as <code>.docx</code>, <code>.md</code>, <code>.html</code> and more.</p><pre><code>oxi apple ocr-doc scan.pdf -o scan.docx</code></pre></article>
+      <article class="tool-card reveal" style="--i:3"><code class="tool-id">apple.remove-bg</code><h3>Lift Subject</h3><p>Vision subject lifting, macOS 14 or newer. <code>--threshold</code>, <code>--background '#ffffff'</code>.</p><pre><code>oxi apple remove-bg photo.jpg -o cutout.png</code></pre></article>
+      <article class="tool-card reveal" style="--i:4"><code class="tool-id">apple.deskew</code><h3>Flatten documents</h3><p>Vision perspective correction for photographed pages. <code>--enhance</code> cleans up contrast.</p><pre><code>oxi apple deskew photo.jpg -o flat.png</code></pre></article>
+      <article class="tool-card reveal" style="--i:5"><code class="tool-id">apple.barcode</code><h3>QR and barcodes</h3><p>Detects QR codes and barcodes in an image and returns their payloads.</p><pre><code>oxi apple barcode label.png</code></pre></article>
+      <article class="tool-card tool-card--wide reveal" style="--i:6"><code class="tool-id">ImageIO</code><h3>HEIC, decoded and encoded by the OS</h3><p>On macOS, HEIC goes through ImageIO in both directions. Elsewhere, software HEIC decoding is an opt-in build feature because HEVC is patent-encumbered.</p><pre><code>oxi photo.heic photo.jpg
+oxi photo.png photo.heic</code></pre></article>
+    </div>
+  </div>
+</section>
+
+<!-- ============ MCP ============ -->
+<section class="section" id="mcp">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">AI agents</p>
+      <h2 class="reveal">An MCP server that respects the context window.</h2>
+      <p class="section__lede reveal"><code>oxi mcp</code> speaks newline-delimited JSON-RPC 2.0 over stdio. Compact mode, the default, lists five tools that can search for and run any of the others, so an agent pays for a handful of schemas instead of every tool.</p>
+    </header>
+
+    <div class="mcp">
+      <div class="mcp__compare reveal" id="mcp-compare">
+        <div class="mcp__row">
+          <div class="mcp__label"><b>Compact</b> <span class="muted">default · 5 tools</span></div>
+          <div class="mcp__bar"><i class="mcp__fill mcp__fill--compact" style="--w:2.89%"></i></div>
+          <div class="mcp__val num">4.7 KB</div>
+        </div>
+        <div class="mcp__row">
+          <div class="mcp__label"><b>Full</b> <span class="muted"><code>--mode full</code> · 117 tools</span></div>
+          <div class="mcp__bar"><i class="mcp__fill" style="--w:100%"></i></div>
+          <div class="mcp__val num">163 KB</div>
+        </div>
+        <div class="mcp__big">
+          <span class="mcp__pct"><span class="num" data-count="97.1" data-decimals="1">97.1</span>%</span>
+          <span class="mcp__pctlabel">smaller <code>tools/list</code> reply</span>
+        </div>
+        <p class="fineprint">Bytes of the <code>tools/list</code> reply from <code>oxi mcp</code> on a macOS build with the default families plus apple: 4,718 vs 163,007. Full-mode counts change with the linked families; a test holds compact mode under 8 KB and at least 5× smaller than full.</p>
+        <ul class="mcp__tools">
+          <li><code>oxi_probe</code><span>format, size, hash and flags, never the bytes</span></li>
+          <li><code>oxi_convert</code><span>convert, or <code>dry_run</code> to see the plan</span></li>
+          <li><code>oxi_search_tools</code><span>find tools by query or family</span></li>
+          <li><code>oxi_run_tool</code><span>run any registered tool by id</span></li>
+          <li><code>oxi_explain</code><span>preview route and cost, write nothing</span></li>
+        </ul>
+      </div>
+
+      <div class="mcp__side">
+        <div class="codetabs reveal" data-codetabs>
+          <div class="codetabs__bar" role="tablist" aria-label="MCP examples">
+            <button role="tab" aria-selected="true" data-tab="run">Run</button>
+            <button role="tab" aria-selected="false" data-tab="config">Client config</button>
+            <button role="tab" aria-selected="false" data-tab="rpc">JSON-RPC</button>
+            <button class="copy" type="button" data-copy-active aria-label="Copy example"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+          </div>
+<pre class="code" data-panel="run"><code><span class="c"># compact: 5 tools, paths jailed to the allow dirs</span>
+oxi mcp --allow-dir ~/Documents/inbox
+
+<span class="c"># one MCP tool per registered tool, limited to two families</span>
+oxi mcp --allow-dir . --mode full --families pdf,image</code></pre>
+<pre class="code" data-panel="config" hidden><code>{
+  "mcpServers": {
+    "oxibench": {
+      "command": "oxi",
+      "args": ["mcp", "--allow-dir", "/Users/you/Documents/inbox"]
+    }
+  }
+}</code></pre>
+<pre class="code" data-panel="rpc" hidden><code><span class="c">→ request</span>
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+  "name":"oxi_explain",
+  "arguments":{"input":"report.pdf","format":"docx"}}}
+
+<span class="c">← result.content[0].text (trimmed)</span>
+{
+  "ok": true,
+  "explain": [
+    "report.pdf: pdf",
+    "  convert  pdf -> &lt;doc&gt; -> docx  (cost 1000032, lossy)"
+  ],
+  "exit_code": 0
+}</code></pre>
+        </div>
+        <ul class="checks reveal">
+          <li><b>Allow-dir jail.</b> Every path is canonicalized and checked against <code>--allow-dir</code>. With none, every path is refused with <code>E-MCP-PATH-DENIED</code>.</li>
+          <li><b>No escape by symlink.</b> A symlink that leaves an allow directory is refused.</li>
+          <li><b>Clean protocol stream.</b> <code>-</code> as a path is refused, so output never lands on stdout.</li>
+          <li><b>JSON, not bytes.</b> Results are paths, sizes, probe reports and plans.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SECURITY ============ -->
+<section class="section section--alt" id="security">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Hostile input by default</p>
+      <h2 class="reveal">Built for the file you should not trust.</h2>
+      <p class="section__lede reveal">Every family treats input as hostile. No <code>unwrap</code> on input, no unchecked arithmetic, and limits enforced before allocation. Probe reports macros, JavaScript, external references and path traversal as flags; it never runs or follows them.</p>
+    </header>
+    <div class="sec-grid">
+      <article class="sec reveal" style="--i:0"><code class="code-chip">E-ARCHIVE-PATH-TRAVERSAL</code><h3>Zip-slip jail</h3><p>Entries like <code>../../.ssh/config</code> are refused before anything is extracted.</p></article>
+      <article class="sec reveal" style="--i:1"><code class="code-chip">E-LIMIT-RATIO</code><h3>Decompression bombs</h3><p>A 100:1 ratio cap and a 4 GiB decompressed ceiling stop a 42 KB zip from becoming petabytes.</p></article>
+      <article class="sec reveal" style="--i:2"><code class="code-chip">E-DATA-XML-ENTITY</code><h3>XXE and alias bombs</h3><p>XML external entities are never resolved. YAML alias expansion has a node budget.</p></article>
+      <article class="sec reveal" style="--i:3"><code class="code-chip">E-IO-SYMLINK</code><h3>Symlink exfiltration</h3><p>A symlinked input is refused instead of quietly reading the file it points at.</p></article>
+      <article class="sec reveal" style="--i:4"><code class="code-chip">cargo fuzz</code><h3>14 fuzz targets</h3><p>archive, audio, crypto, data, detect, font, image, office, pdf, pipeline, sheet, slides, text, video.</p></article>
+      <article class="sec reveal" style="--i:5"><code class="code-chip">--deterministic</code><h3>Byte-identical output</h3><p>No wall-clock timestamps, random ids or hash-map ordering: same input, same bytes.</p></article>
+      <article class="sec reveal" style="--i:6"><code class="code-chip">--strip-metadata</code><h3>Same-format stripping</h3><p><code>oxi in.pdf out.pdf --strip-metadata</code>, or dedicated <code>pdf</code>, <code>office</code>, <code>slides</code>, <code>sheet</code> and <code>archive</code> strip tools.</p></article>
+      <article class="sec reveal" style="--i:7"><code class="code-chip">#![forbid(unsafe_code)]</code><h3>Memory-safe, permissive</h3><p>Set workspace-wide. <code>cargo deny</code> and <code>xtask check-deps</code> reject non-permissive licences and cross-family dependencies.</p></article>
+    </div>
+    <div class="limits reveal" aria-label="Default limits">
+      <div><span class="label">Input</span><b class="num">2 GiB</b></div>
+      <div><span class="label">Decoded pixels</span><b class="num">268 M</b></div>
+      <div><span class="label">Pages</span><b class="num">10,000</b></div>
+      <div><span class="label">Ratio</span><b class="num">100:1</b></div>
+      <div><span class="label">Nesting</span><b class="num">64</b></div>
+      <div><span class="label">Archive entries</span><b class="num">100,000</b></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ BINDINGS ============ -->
+<section class="section" id="bindings">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Bindings</p>
+      <h2 class="reveal">The same engine in every language you ship.</h2>
+      <p class="section__lede reveal">Each shell is a thin wrapper over the <code>oxi</code> facade. Job JSON, events and probe JSON are specified once in <code>docs/engine-api.md</code>.</p>
+    </header>
+    <div class="codetabs codetabs--big reveal" data-codetabs>
+      <div class="codetabs__bar" role="tablist" aria-label="Language">
+        <button role="tab" aria-selected="true" data-tab="cli">CLI</button>
+        <button role="tab" aria-selected="false" data-tab="rust">Rust</button>
+        <button role="tab" aria-selected="false" data-tab="py">Python</button>
+        <button role="tab" aria-selected="false" data-tab="node">Node.js</button>
+        <button role="tab" aria-selected="false" data-tab="c">C ABI</button>
+        <button role="tab" aria-selected="false" data-tab="wasm">WebAssembly</button>
+        <button class="copy" type="button" data-copy-active aria-label="Copy snippet"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+      </div>
+<pre class="code" data-panel="cli"><code>oxi notes.json notes.yaml
+oxi pdf merge a.pdf b.pdf -o out.pdf
+oxi pdf compress scan.pdf --quality 70 -o small.pdf
+oxi report.pdf report.docx --explain
+oxi probe scan.pdf --json</code></pre>
+<pre class="code" data-panel="rust" hidden><code><span class="k">use</span> oxi::{Engine, Config, Job};
+
+<span class="k">let</span> engine = Engine::new(Config::default())?;
+<span class="k">let</span> summary = engine.run_json(job_json, reporter, cancel)?;
+
+<span class="c">// oxi::registry() builds the registry for the features you enabled.</span></code></pre>
+<pre class="code" data-panel="py" hidden><code><span class="k">import</span> oxi
+
+oxi.convert(<span class="s">"notes.json"</span>, <span class="s">"notes.yaml"</span>)
+oxi.Pipeline(<span class="s">b'{"a": 1}'</span>, name=<span class="s">"a.json"</span>).step(<span class="s">"data.format"</span>, indent=2).run()</code></pre>
+<pre class="code" data-panel="node" hidden><code><span class="k">import</span> { convert, probe } <span class="k">from</span> <span class="s">"@oxibench/oxi"</span>;
+
+<span class="k">await</span> convert(<span class="s">"notes.json"</span>, <span class="s">"notes.yaml"</span>);
+<span class="k">const</span> info = <span class="k">await</span> probe(<span class="s">"notes.json"</span>);</code></pre>
+<pre class="code" data-panel="c" hidden><code><span class="k">#include</span> <span class="s">"oxi.h"</span>  <span class="c">/* ABI 1 · liboxi.1.dylib / liboxi.so.1 */</span>
+
+oxi_engine *engine = oxi_engine_new(NULL);
+<span class="k">int</span> code = oxi_run(engine,
+    <span class="s">"{\"inputs\":[\"note.json\"],\"output\":\"note.yaml\",\"format\":\"yaml\"}"</span>,
+    NULL, NULL);
+oxi_engine_free(engine);   <span class="c">/* code is the CLI exit code */</span></code></pre>
+<pre class="code" data-panel="wasm" hidden><code><span class="k">import</span> { OxiClient } <span class="k">from</span> <span class="s">'@oxibench/wasm'</span>;
+
+<span class="k">const</span> client = <span class="k">new</span> OxiClient({ baseUrl: <span class="s">'/oxibench/'</span> });
+<span class="k">const</span> run = client.run({ format: <span class="s">'pdf'</span> }, [{ name: file.name, data }]);
+<span class="k">const</span> { outputs, exit_code } = <span class="k">await</span> run.result;  <span class="c">// runs in a Web Worker</span></code></pre>
+    </div>
+    <div class="shells reveal">
+      <div><b>Rust</b><code>oxi</code></div>
+      <div><b>C</b><code>oxi-capi</code></div>
+      <div><b>Python</b><code>oxibench</code></div>
+      <div><b>Node</b><code>@oxibench/oxi</code></div>
+      <div><b>WASM</b><code>@oxibench/wasm</code></div>
+      <div><b>MCP</b><code>oxi mcp</code></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ INSTALL ============ -->
+<section class="section section--alt" id="install">
+  <div class="wrap">
+    <header class="section__head">
+      <p class="kicker reveal">Install</p>
+      <h2 class="reveal">One binary. Checksummed. No sudo.</h2>
+      <p class="section__lede reveal">The installers download a release archive from GitHub Releases, verify SHA-256 against <code>SHA256SUMS</code>, and never elevate. They are meant to be read before they run.</p>
+    </header>
+    <div class="codetabs codetabs--big reveal" data-codetabs>
+      <div class="codetabs__bar" role="tablist" aria-label="Platform">
+        <button role="tab" aria-selected="true" data-tab="unix">macOS · Linux</button>
+        <button role="tab" aria-selected="false" data-tab="win">Windows</button>
+        <button role="tab" aria-selected="false" data-tab="brew">Homebrew</button>
+        <button role="tab" aria-selected="false" data-tab="docker">Docker</button>
+        <button role="tab" aria-selected="false" data-tab="src">From source</button>
+        <button class="copy" type="button" data-copy-active aria-label="Copy install commands"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+      </div>
+<pre class="code" data-panel="unix"><code>curl -fsSLO https://raw.githubusercontent.com/oxibench/oxi/main/install.sh
+less install.sh                          <span class="c"># read it first</span>
+sh install.sh --prefix "$HOME/.local"    <span class="c"># or --version 0.1.0</span></code></pre>
+<pre class="code" data-panel="win" hidden><code>Invoke-WebRequest https://raw.githubusercontent.com/oxibench/oxi/main/install.ps1 -OutFile install.ps1
+Get-Content install.ps1                  <span class="c"># read it first</span>
+.\install.ps1</code></pre>
+<pre class="code" data-panel="brew" hidden><code>brew install oxibench/tap/oxi</code></pre>
+<pre class="code" data-panel="docker" hidden><code>docker run --rm -v "$PWD:/work" -w /work ghcr.io/oxibench/oxi report.pdf report.docx</code></pre>
+<pre class="code" data-panel="src" hidden><code>git clone https://github.com/oxibench/oxi && cd oxi
+cargo build --profile cli -p oxi-cli     <span class="c"># binary: target/cli/oxi</span>
+cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio, video, ml</span></code></pre>
+    </div>
+    <div class="install-notes reveal">
+      <p><b>Python</b> <code>maturin develop</code> in <code>crates/oxi-py</code> (CPython 3.9+, import <code>oxi</code>)</p>
+      <p><b>Node</b> <code>npm run build</code> in <code>crates/oxi-node</code></p>
+      <p><b>WASM</b> <code>npm run build</code> in <code>crates/oxi-wasm</code></p>
+      <p><b>Desktop</b> <code>cargo run -p oxi-ui --features desktop</code></p>
+    </div>
+  </div>
+</section>
+</div>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer__inner">
+    <div class="footer__brand">
+      <a class="brand" href="#top" aria-label="Oxibench, back to top">
+        <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
+        <span class="brand__word">Oxibench</span>
+      </a>
+      <p>A precision workbench for every file. Dual-licensed MIT OR Apache-2.0.</p>
+    </div>
+    <nav class="footer__cols" aria-label="Footer">
+      <div>
+        <h4>Docs</h4>
+        <a href="https://github.com/oxibench/oxi/blob/main/docs/architecture.md">Architecture</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/docs/engine-api.md">Engine API</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/docs/src/cli.md">CLI reference</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/docs/src/mcp.md">MCP server</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/docs/oxisuite-roadmap.md">OxiSuite roadmap</a>
+      </div>
+      <div>
+        <h4>Project</h4>
+        <a href="https://github.com/oxibench/oxi">Source</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/SECURITY.md">Security policy</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/oxibench/oxi/releases">Releases</a>
+      </div>
+      <div>
+        <h4>License</h4>
+        <a href="https://github.com/oxibench/oxi/blob/main/LICENSE-MIT">MIT</a>
+        <a href="https://github.com/oxibench/oxi/blob/main/LICENSE-APACHE">Apache-2.0</a>
+      </div>
+    </nav>
+  </div>
+  <div class="wrap footer__base">
+    <span>This page loads no fonts, scripts or trackers from anywhere else.</span>
+    <a href="#top">Back to top ↑</a>
+  </div>
+</footer>
+
+<script src="app.js" defer></script>
+<script src="simple-catalog.js" defer></script>
+<script src="simple-engines-media.js" defer></script>
+<script src="simple-engines-text.js" defer></script>
+<script src="simple.js" defer></script>
+</body>
+</html>
