@@ -38,6 +38,9 @@ interface WasmGlue {
   default(init: { module_or_path: unknown }): Promise<unknown>;
   Engine: new (config?: string | null) => WasmEngine;
   protocolVersion(): number;
+  /** Absent in modules built before fonts were split out. */
+  installFonts?(pack: Uint8Array): void;
+  fontsInstalled?(): boolean;
 }
 
 export interface Host {
@@ -48,6 +51,9 @@ export interface Host {
   /** Import a module's JS glue. Default: dynamic `import()`. */
   importModule?(url: string): Promise<unknown>;
 }
+
+/** Thrown by a module asked to render text before its fonts are installed. */
+const FONTS_MISSING = 'E-RENDER-FONTS-MISSING';
 
 /** Codes after which a larger module may still succeed. */
 const TRY_LARGER = new Set(['E-NO-ROUTE', 'E-TOOL-UNKNOWN']);
@@ -107,6 +113,7 @@ async function writeOpfs(dirPath: string, name: string, data: Uint8Array): Promi
 
 interface Loaded {
   module: ManifestModule;
+  glue: WasmGlue;
   engine: WasmEngine;
 }
 
@@ -116,6 +123,12 @@ export function createHandler(host: Host): (req: Request) => void {
   let config: Record<string, unknown> = {};
   let manifest: Manifest | null = null;
   const loaded = new Map<string, Promise<Loaded>>();
+  // Compiled modules, kept so a fresh instance (after a trap, or to install
+  // fonts) costs an instantiation, not a download and compile.
+  const compiled = new Map<string, Promise<WebAssembly.Module>>();
+  // The font pack: fetched once, on the first job that needs fonts.
+  let fontPack: Promise<Uint8Array> | null = null;
+  let fontBytes: Uint8Array | null = null;
   // Bumped when a module traps, so the next import gets a fresh instance.
   const generation = new Map<string, number>();
   const cancelled = new Set<number>();
@@ -140,18 +153,111 @@ export function createHandler(host: Host): (req: Request) => void {
     return m;
   }
 
+  async function readUrl(url: URL): Promise<ArrayBuffer | Uint8Array> {
+    if (host.readBytes) return host.readBytes(url);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url.pathname}: HTTP ${res.status}`);
+    return res.arrayBuffer();
+  }
+
+  function compile(module: ManifestModule, base: URL): Promise<WebAssembly.Module> {
+    let p = compiled.get(module.name);
+    if (!p) {
+      const url = new URL(module.wasm, base);
+      p = (async () => {
+        if (!host.readBytes && typeof WebAssembly.compileStreaming === 'function') {
+          try {
+            return await WebAssembly.compileStreaming(fetch(url));
+          } catch {
+            // Served without `application/wasm`: compile from the bytes.
+          }
+        }
+        return WebAssembly.compile((await readUrl(url)) as BufferSource);
+      })();
+      p.catch(() => compiled.delete(module.name));
+      compiled.set(module.name, p);
+    }
+    return p;
+  }
+
+  /** Whether `module` was built without fonts but has code that needs them. */
+  const needsFontPack = (module: ManifestModule) => Boolean(module.fonts?.external && module.fonts?.used);
+
   async function instantiate(module: ManifestModule): Promise<Loaded> {
     if (!baseUrl) throw oxiError('E-WASM-INIT', 'the worker is not initialised', 2, 'send `init` first');
     const gen = generation.get(module.name) ?? 0;
     const jsUrl = new URL(module.js, baseUrl);
     if (gen > 0) jsUrl.searchParams.set('instance', String(gen));
     const glue = (await (host.importModule ? host.importModule(jsUrl.href) : import(/* @vite-ignore */ jsUrl.href))) as WasmGlue;
-    const wasmUrl = new URL(module.wasm, baseUrl);
-    await glue.default({ module_or_path: host.readBytes ? await host.readBytes(wasmUrl) : fetch(wasmUrl) });
+    await glue.default({ module_or_path: await compile(module, baseUrl) });
     if (glue.protocolVersion() !== PROTOCOL_VERSION) {
       throw oxiError('E-WASM-PROTOCOL', `module ${module.name} speaks protocol ${glue.protocolVersion()}`, 2);
     }
-    return { module, engine: new glue.Engine(JSON.stringify(config)) };
+    // Once the worker has the font pack, every new instance that may need it
+    // gets it before its first job (modules without font code ignore it).
+    if (fontBytes && glue.installFonts && !glue.fontsInstalled?.()) {
+      try {
+        glue.installFonts?.(fontBytes);
+      } catch (e) {
+        // Bytes that are not a pack: forget them so the next try downloads again.
+        fontPack = null;
+        fontBytes = null;
+        throw e;
+      }
+    }
+    return { module, glue, engine: new glue.Engine(JSON.stringify(config)) };
+  }
+
+  /** The font pack's bytes, fetched on first call (and again only after a failure). */
+  function fonts(): Promise<Uint8Array> {
+    if (!fontPack) {
+      const info = manifest?.fonts;
+      const base = baseUrl;
+      if (!info || !base) {
+        return Promise.reject(
+          oxiError(FONTS_MISSING, 'the job needs fonts and this build has no font pack', 1, 'rebuild with scripts/build.mjs'),
+        );
+      }
+      fontPack = (async () => {
+        let bytes: Uint8Array;
+        try {
+          bytes = new Uint8Array(await readUrl(new URL(info.file, base)));
+        } catch (e) {
+          throw oxiError(
+            'E-WASM-FONTS',
+            `could not download the font pack (${e instanceof Error ? e.message : String(e)})`,
+            1,
+            'check the connection and that dist/fonts/ is served next to manifest.json',
+          );
+        }
+        if (bytes.byteLength !== info.bytes) {
+          throw oxiError(
+            'E-RENDER-FONTS-CORRUPT',
+            `the font pack has ${bytes.byteLength} bytes, the manifest says ${info.bytes}`,
+            4,
+            'the font pack and manifest.json come from different builds; deploy them together',
+          );
+        }
+        return bytes;
+      })();
+      fontPack.catch(() => {
+        fontPack = null;
+      });
+    }
+    return fontPack;
+  }
+
+  /** A fresh instance of `name` with the font pack installed. */
+  async function reloadWithFonts(name: string): Promise<Loaded> {
+    const bytes = await fonts();
+    fontBytes = bytes;
+    // A new instance, not the old one: code that looked for fonts while they
+    // were missing may have cached that answer.
+    const old = loaded.get(name);
+    loaded.delete(name);
+    generation.set(name, (generation.get(name) ?? 0) + 1);
+    old?.then((l) => l.engine.free()).catch(() => {});
+    return load(name);
   }
 
   function load(name: string): Promise<Loaded> {
@@ -223,6 +329,9 @@ export function createHandler(host: Host): (req: Request) => void {
         config = req.config ?? {};
         manifest = await readManifest(new URL('manifest.json', baseUrl));
         loaded.clear();
+        compiled.clear();
+        fontPack = null;
+        fontBytes = null;
         if (req.preload) await load(req.preload);
         post({
           type: 'result',
@@ -283,11 +392,30 @@ export function createHandler(host: Host): (req: Request) => void {
         started.add(req.id);
         const inputs = wasmInputs(req.files);
         const jobJson = JSON.stringify(req.job);
-        const { loaded: l } = await choose(jobJson, req.job, inputs, req.module);
+        let { loaded: l } = await choose(jobJson, req.job, inputs, req.module);
         if (isCancelled()) throw oxiError('E-CANCELLED', 'the run was cancelled', 130);
         const onEvent = (event: EngineEvent) =>
           post({ type: 'event', id: req.id, protocol_version: PROTOCOL_VERSION, event });
-        const r = call(l, (e) => e.run(jobJson, inputs, onEvent, req.cancel_flag ?? null));
+        // A module without its fonts may find out mid-run that it needs them:
+        // hold its events until the run ends, so a run that is repeated with
+        // fonts does not show the page a false start.
+        const held: EngineEvent[] | null =
+          needsFontPack(l.module) && !l.glue.fontsInstalled?.() ? [] : null;
+        const release = () => held?.splice(0).forEach(onEvent);
+        let r: ReturnType<WasmEngine['run']>;
+        try {
+          r = call(l, (e) => e.run(jobJson, inputs, held ? (ev) => held.push(ev) : onEvent, req.cancel_flag ?? null));
+          release();
+        } catch (e) {
+          if (!(isOxiError(e) && e.code === FONTS_MISSING)) {
+            release();
+            throw e;
+          }
+          held?.splice(0);
+          l = await reloadWithFonts(l.module.name);
+          if (isCancelled()) throw oxiError('E-CANCELLED', 'the run was cancelled', 130);
+          r = call(l, (en) => en.run(jobJson, inputs, onEvent, req.cancel_flag ?? null));
+        }
         const sink: OutputSink = req.outputs ?? 'memory';
         const outputs: OutputFile[] = [];
         const transfer: ArrayBuffer[] = [];

@@ -36,8 +36,17 @@ if (!chrome) {
 }
 
 const port = 8000 + Math.floor(Math.random() * 1000);
-const server = spawn(process.execPath, [path.join(crateDir, 'scripts/serve.mjs')], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const server = spawn(process.execPath, [path.join(crateDir, 'scripts/serve.mjs')], { env: { ...process.env, PORT: String(port), OXI_SERVE_LOG: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
 await new Promise((r) => server.stdout.once('data', r));
+// Requests the page and its worker make, in order (font pack downloads are counted).
+const requests = [];
+let pending = '';
+server.stdout.on('data', (d) => {
+  pending += d;
+  const lines = pending.split('\n');
+  pending = lines.pop() ?? '';
+  for (const l of lines) if (l.startsWith('GET ')) requests.push(l.slice(4));
+});
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-chrome-'));
 const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -90,6 +99,15 @@ try {
   const r = await send('Runtime.evaluate', { expression: script, awaitPromise: true, returnByValue: true, timeout: 240000 }, sessionId);
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
   const { checks, info } = r.result.value;
+  if (info.fontPack) {
+    // The page marks the end of its font-free jobs with a request to /__mark/.
+    const fonts = requests.filter((u) => u === '/' + info.fontPack);
+    const mark = requests.indexOf('/__mark/no-render-done');
+    const firstFonts = requests.indexOf('/' + info.fontPack);
+    info.fontPackDownloads = fonts.length;
+    checks['font pack: not downloaded for font-free jobs, then exactly once'] =
+      mark >= 0 && fonts.length === 1 && firstFonts > mark;
+  }
   console.log(JSON.stringify(info, null, 2));
   for (const [name, ok] of Object.entries(checks)) {
     console.log(`${ok ? 'ok    ' : 'FAILED'} ${name}`);

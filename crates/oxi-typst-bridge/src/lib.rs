@@ -162,6 +162,9 @@ pub type Prepared = (String, Vec<(String, Bytes)>, FontSet);
 pub fn to_markup(ctx: &Ctx, doc: &Doc) -> Result<Prepared> {
     ctx.check_cancelled()?;
     let fonts = FontSet::load(ctx);
+    if fonts.fonts.is_empty() && !oxi_render::fonts::fonts_installed() {
+        return Err(oxi_render::fonts::fonts_missing_error());
+    }
     let (files, refs) = prepare_images(ctx, doc);
     let markup = {
         let resolver = Resolver::new(&fonts);

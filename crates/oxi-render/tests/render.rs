@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+// These tests need the fonts compiled in; `tests/font_pack.rs` covers the
+// `external-fonts` build.
+#![cfg(not(feature = "external-fonts"))]
 
 use oxi_core::ir::{
     Color, FontSpec, Frame, Meta, Page, Pages, Paint, PathSeg, PixelFormat, Raster, Stroke,

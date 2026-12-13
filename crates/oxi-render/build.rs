@@ -2,6 +2,9 @@
 //! (`$OUT_DIR/fonts.pack.br`) with a simple length-prefixed header so all
 //! weights of a family share dictionary context. `src/fonts.rs` inflates the
 //! bundle lazily on first use. The `.ttf` files stay unmodified in `assets/fonts/`.
+//! With the `external-fonts` feature the pack is still written here but not
+//! compiled in: the WebAssembly build script copies it from `OUT_DIR` to
+//! `dist/fonts/` and the host installs it with `fonts::install_font_pack`.
 
 use std::io::Write;
 use std::path::PathBuf;

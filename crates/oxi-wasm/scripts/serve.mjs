@@ -14,6 +14,9 @@ const types = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
   '.wasm': 'application/wasm',
+  '.pack': 'application/octet-stream',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
 };
 const headers = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -27,6 +30,8 @@ const headers = {
 http
   .createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    // The browser test counts font pack downloads from this log.
+    if (process.env.OXI_SERVE_LOG) console.log(`GET ${url.pathname}${url.search}`);
     const file = path.normalize(path.join(dist, decodeURIComponent(url.pathname)));
     const target = file.endsWith(path.sep) ? path.join(file, 'index.html') : file;
     if (!target.startsWith(dist) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {

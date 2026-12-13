@@ -219,6 +219,22 @@ export interface ManifestModule {
   tools: string[];
   reads: string[];
   writes: string[];
+  /**
+   * `external`: built without the font pack compiled in. `used`: has code that
+   * renders text with the bundled fonts. Both true: the worker installs
+   * `Manifest.fonts` into the module before a job that needs fonts.
+   */
+  fonts?: { external: boolean; used: boolean };
+}
+
+/** The font pack shared by every module built with external fonts. */
+export interface ManifestFonts {
+  /** Path relative to the manifest, such as `fonts/fonts-0123abcd.pack`. */
+  file: string;
+  bytes: number;
+  sha256: string;
+  /** Licence texts that travel with the fonts (SIL OFL 1.1). */
+  licenses: string[];
 }
 
 export interface Manifest {
@@ -227,6 +243,8 @@ export interface Manifest {
   /** Format id to its extensions (first preferred). */
   formats: Record<string, string[]>;
   modules: ManifestModule[];
+  /** Absent when no module needs a separate font pack. */
+  fonts?: ManifestFonts;
 }
 
 /** Build an error object in the protocol's shape. */

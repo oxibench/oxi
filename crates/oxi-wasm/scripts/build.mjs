@@ -5,6 +5,12 @@
 //   node scripts/build.mjs                    every module
 //   node scripts/build.mjs --modules core,pdf only these
 //   node scripts/build.mjs --js-only          TypeScript and demo only
+//   node scripts/build.mjs --embedded-fonts --out dist-embedded --modules office
+//                                             fonts compiled in (for comparisons)
+//
+// Modules are built with `external-fonts`: the font pack is not compiled in
+// but written once to dist/fonts/fonts-<hash>.pack (with the font licences),
+// listed in manifest.json, and fetched by the worker only for jobs that need it.
 //
 // Needs: cargo with the wasm32-unknown-unknown target, wasm-bindgen (same
 // version as the crate's wasm-bindgen), and optionally wasm-opt (binaryen).
@@ -12,6 +18,7 @@
 // then wasm-bindgen --target web, then wasm-opt -Oz, then measured gzipped.
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,12 +26,20 @@ import zlib from 'node:zlib';
 
 const crateDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.resolve(crateDir, '../..');
-const dist = path.join(crateDir, 'dist');
+const args = process.argv.slice(2);
+const opt = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const dist = path.resolve(crateDir, opt('--out') ?? 'dist');
+const embeddedFonts = args.includes('--embedded-fonts');
+const fontsSrc = path.join(root, 'crates', 'oxi-render', 'assets', 'fonts');
+const FONT_LICENSES = ['LICENSES.md', 'Liberation-LICENSE.txt', 'Carlito-OFL.txt', 'Caladea-OFL.txt'];
 const modulesDir = path.join(dist, 'modules');
 
 const MB = 1_000_000;
 const BUDGET = { core: 2 * MB }; // every other module: 3 MB gzipped (architecture.md, "Budgets")
-const ALL_MODULES = ['core', 'image', 'pdf', 'office', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
+const ALL_MODULES = ['core', 'image', 'pdf', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
 const WASM_FEATURES = [
   '--enable-simd', // some dependencies use simd128 (UTF-8 validation, Adler-32)
   '--enable-bulk-memory',
@@ -35,11 +50,6 @@ const WASM_FEATURES = [
   '--enable-multivalue',
 ];
 
-const args = process.argv.slice(2);
-const opt = (name) => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
 const jsOnly = args.includes('--js-only');
 const wanted = (opt('--modules') ?? ALL_MODULES.join(',')).split(',').filter(Boolean);
 for (const m of wanted) {
@@ -77,7 +87,9 @@ function buildModule(name) {
       'build', '-p', 'oxi-wasm', '--target', 'wasm32-unknown-unknown', '--profile', 'wasm',
       // Keep the `target_features` section for wasm-bindgen; wasm-opt strips the rest.
       '--config', 'profile.wasm.strip=false',
-      '--no-default-features', '--features', name,
+      '--no-default-features', '--features', embeddedFonts ? name : `${name},external-fonts`,
+      // JSON messages on stdout carry oxi-render's OUT_DIR (the font pack).
+      '--message-format', 'json-render-diagnostics',
     ],
     { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * MB },
   );
@@ -85,8 +97,16 @@ function buildModule(name) {
     const errors = cargo.stderr.split('\n').filter((l) => /^error|^\s+-->|could not compile/.test(l));
     return { error: errors.slice(0, 12).join('\n') || cargo.stderr.slice(-2000) };
   }
+  let fontPack = null;
+  for (const line of cargo.stdout.split('\n')) {
+    if (!line.includes('build-script-executed') || !line.includes('oxi-render')) continue;
+    const msg = JSON.parse(line);
+    if (msg.reason === 'build-script-executed' && /[/#]oxi-render[#@]/.test(msg.package_id)) {
+      fontPack = path.join(msg.out_dir, 'fonts.pack.br');
+    }
+  }
   const raw = path.join(root, 'target', 'wasm32-unknown-unknown', 'wasm', 'oxi_wasm.wasm');
-  const out = `oxi_${name}`;
+  const out = `oxi_${name.replace(/-/g, '_')}`;
   execFileSync('wasm-bindgen', [raw, '--out-dir', modulesDir, '--target', 'web', '--out-name', out], { env, stdio: 'inherit' });
   const wasm = path.join(modulesDir, `${out}_bg.wasm`);
   const before = fs.statSync(wasm).size;
@@ -97,7 +117,31 @@ function buildModule(name) {
   }
   const bytes = fs.readFileSync(wasm);
   const gzip = zlib.gzipSync(bytes, { level: 9 }).length;
-  return { js: `modules/${out}.js`, wasm: `modules/${out}_bg.wasm`, bytes: bytes.length, before, gzip, optimized };
+  return { js: `modules/${out}.js`, wasm: `modules/${out}_bg.wasm`, bytes: bytes.length, before, gzip, optimized, fontPack };
+}
+
+/**
+ * Copy the font pack (identical for every module: build.rs packs the same
+ * files) to fonts/fonts-<sha256 prefix>.pack with the font licences beside it.
+ * The name carries no `.br`: servers must not treat it as Content-Encoding.
+ */
+function writeFonts(packPath) {
+  const bytes = fs.readFileSync(packPath);
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  const dir = path.join(dist, 'fonts');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = `fonts-${sha256.slice(0, 16)}.pack`;
+  for (const f of fs.readdirSync(dir)) {
+    if (/^fonts-[0-9a-f]+\.pack$/.test(f) && f !== file) fs.rmSync(path.join(dir, f));
+  }
+  fs.writeFileSync(path.join(dir, file), bytes);
+  for (const f of FONT_LICENSES) fs.copyFileSync(path.join(fontsSrc, f), path.join(dir, f));
+  return {
+    file: `fonts/${file}`,
+    bytes: bytes.length,
+    sha256,
+    licenses: FONT_LICENSES.map((f) => `fonts/${f}`),
+  };
 }
 
 async function inspect(name, built) {
@@ -126,6 +170,7 @@ async function main() {
   const failed = new Map(Object.entries(previous.failed ?? {}));
   let formats = previous.formats ?? {};
   let version = previous.version ?? '0.0.0';
+  let fonts = embeddedFonts ? null : previous.fonts ?? null;
 
   for (const name of wanted) {
     const free = freeBytes();
@@ -149,6 +194,9 @@ async function main() {
     }
     const info = await inspect(name, built);
     failed.delete(name);
+    if (!embeddedFonts && info.fonts?.external && built.fontPack && fs.existsSync(built.fontPack)) {
+      fonts = writeFonts(built.fontPack);
+    }
     formats = info.formats;
     version = info.version;
     modules.set(name, {
@@ -160,6 +208,8 @@ async function main() {
       budget_gzip_bytes: BUDGET[name] ?? 3 * MB,
       optimized: built.optimized,
       families: info.families,
+      // {external, used}: built without the font pack / has code that needs it.
+      fonts: info.fonts,
       tools: info.tools,
       reads: info.reads,
       writes: info.writes,
@@ -169,6 +219,7 @@ async function main() {
 
   const ordered = ALL_MODULES.filter((m) => modules.has(m)).map((m) => modules.get(m));
   const manifest = { protocol_version: 1, version, formats, modules: ordered };
+  if (fonts && ordered.some((m) => m.fonts?.external && m.fonts?.used)) manifest.fonts = fonts;
   if (failed.size) manifest.failed = Object.fromEntries(failed);
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 
@@ -179,6 +230,10 @@ async function main() {
     console.log(
       `${m.name.padEnd(9)} ${fam.padEnd(45)} ${fmt(m.bytes)} ${fmt(m.gzip_bytes)} ${fmt(m.budget_gzip_bytes)}  ${ok ? 'within' : 'OVER'}`,
     );
+  }
+  if (manifest.fonts) {
+    const gz = zlib.gzipSync(fs.readFileSync(path.join(dist, manifest.fonts.file)), { level: 9 }).length;
+    console.log(`${'fonts'.padEnd(9)} ${'font pack, fetched on demand'.padEnd(45)} ${fmt(manifest.fonts.bytes)} ${fmt(gz)}`);
   }
   for (const [name, err] of failed) console.log(`${name.padEnd(9)} build failed: ${err.split('\n')[0]}`);
   console.log(`\nmanifest: ${path.relative(process.cwd(), manifestPath)}`);

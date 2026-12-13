@@ -48,6 +48,8 @@ class Engine {
   run(job: string, inputs: {name?, data}[], onEvent?: (e) => void, cancelFlag?: Int32Array):
     { summary: RunSummary, exit_code: number, outputs: { name, input, format, size, data: Uint8Array }[] };
 }
+function installFonts(pack: Uint8Array): void;  // the font pack, see "Fonts"
+function fontsInstalled(): boolean;
 ```
 
 `job` is the job JSON of `docs/engine-api.md` §3. Inputs are passed as the
@@ -121,31 +123,110 @@ the input formats (from file names) and the target format. It confirms the
 choice with `explain`; when a module has no route or tool for the job it moves
 on to the next larger one, ending with `all`.
 
-`oxi::registry()` always registers `oxi-render`, which embeds 7.2 MB of fonts,
-so this crate builds its own registry (`shell::registry`) per module and
+`oxi::registry()` registers every family it was built with, so this crate
+builds its own registry (`shell::registry`) per module and
 `Engine::with_registry` takes it; LTO then drops the families a module does not
-register. Render (rasterize, pages to PDF and SVG) is in `pdf`, `office`,
+register. Render (rasterize, pages to PDF and SVG) is in `pdf`, `office-pdf`,
 `slides` and `all` only.
+
+Office documents come in two modules. `office` converts between DOCX, ODT,
+RTF, EPUB, HTML, Markdown and text and runs the `office.*` tools. `office-pdf`
+adds Typst layout and page rendering, for DOCX (or any document) to PDF. Typst
+and its built-in data (hyphenation patterns, ICU segmentation, CSL citation
+styles, syntax highlighting, the plugin runtime) cost about 7 MB gzipped, and
+Typst has no cargo features to leave any of it out. A job whose target is PDF
+skips `office`, which writes no PDF, and the worker picks `office-pdf`. That
+module plans the same Typst route as the native engine.
+
+### Fonts
+
+The 20 bundled faces (Liberation Sans, Serif and Mono, Carlito, Caladea: 7.1 MiB
+of TTF, one solid Brotli-11 stream of 2.32 MB) are **not compiled into the
+modules**. Every module is built with the `external-fonts` feature
+(`oxi-render/external-fonts`), and the build script writes the pack once to
+`dist/fonts/fonts-<sha256 prefix>.pack`, with the font licences beside it
+(`LICENSES.md`, the SIL OFL 1.1 texts), and lists it in `manifest.json`
+(`fonts: {file, bytes, sha256, licenses}`). Each module's manifest entry says
+whether it was built without the pack and has code that uses it
+(`fonts: {external, used}`: `image`, `pdf`, `office-pdf`, `slides`, `all`).
+
+- A job that renders no text never downloads the pack (most conversions,
+  probe, explain, `pdf.rotate`, Markdown to DOCX, ...). Nothing decides this
+  ahead of time: the module notices when code first asks for the bundled
+  fonts (`oxi_render::fonts::bundled()`).
+- When a run asks for fonts that are not installed, the module cancels the
+  run at its next event and throws `E-RENDER-FONTS-MISSING`. The worker then
+  fetches the pack (once per worker), starts a fresh instance of the module
+  from the already compiled `WebAssembly.Module`, installs the pack with
+  `installFonts`, and runs the job again. It uses a fresh instance because
+  code that looked for fonts while they were missing may have cached the
+  empty answer (`oxi-image` caches its SVG font database, for one). Every
+  instance created after that gets the pack before its first job.
+- Until a module instance has its fonts, the worker holds that run's events
+  and sends them just before the result. A repeated run therefore never shows
+  the page a false start, and the page never sees `E-RENDER-FONTS-MISSING`.
+- `installFonts` inflates the pack (about 7.4 MB of memory per module
+  instance) and checks it: the face count, every length, every face parses
+  as a font, no trailing bytes. A truncated or damaged pack throws
+  `E-RENDER-FONTS-CORRUPT` (kind `corrupt`) and leaves the module usable. The
+  worker also checks the size against the manifest and forgets a bad
+  download, so the next job fetches it again. A download that fails is
+  `E-WASM-FONTS`.
+- The output is byte-identical to a module built with the fonts compiled in
+  (`tests/node/fonts.test.mjs` compares DOCX to PDF from both builds).
+- The file name has no `.br`, so servers that map `.br` to
+  `Content-Encoding: br` do not decompress it on the way.
+
+`node scripts/build.mjs --embedded-fonts --out <dir>` builds modules with the
+fonts compiled in, for comparisons. Native builds of `oxi-render` (the CLI, the
+C ABI, Python, Node) are unchanged and keep the pack compiled in.
 
 ### Sizes
 
-Measured with `node scripts/build.mjs` (wasm profile, wasm-bindgen 0.2.130, `wasm-opt -Oz`, gzip -9). MB = 10^6 bytes. Budgets from `docs/architecture.md`: core under 2 MB gzipped, each family module under 3 MB gzipped.
+Measured on 2026-12-14 with `node scripts/build.mjs` (wasm profile, `external-fonts`, wasm-bindgen 0.2.130, `wasm-opt -Oz`, gzip -9). MB = 10^6 bytes. Budgets from `docs/architecture.md`: core under 2 MB gzipped, each family module under 3 MB gzipped.
 
 | Module | Families (besides detection) | `.wasm` | gzipped | Budget | | Main weight |
 | --- | --- | ---: | ---: | ---: | --- | --- |
-| `core` | data, text, crypto | 4.05 MB | 1.62 MB | 2 MB | within |  |
-| `image` | data, text, crypto, image | 9.20 MB | 3.69 MB | 3 MB | **over** | AVIF/HEIF codecs (ravif, heifer), resvg |
-| `pdf` | render, data, text, crypto, pdf | 17.91 MB | 8.25 MB | 3 MB | **over** | render's 7.2 MB of fonts, hayro, lopdf |
-| `office` | render, data, text, crypto, office | 41.24 MB | 19.84 MB | 3 MB | **over** | typst with typst-assets fonts, plus render |
-| `slides` | render, data, text, crypto, slides | 13.57 MB | 6.27 MB | 3 MB | **over** | render's fonts |
-| `sheet` | data, text, crypto, sheet | 4.45 MB | 1.81 MB | 3 MB | within |  |
-| `archive` | data, text, crypto, archive | 5.38 MB | 2.19 MB | 3 MB | within |  |
-| `font` | data, text, crypto, font | 5.21 MB | 2.25 MB | 3 MB | within |  |
-| `audio` | data, text, crypto, audio | 6.60 MB | 2.63 MB | 3 MB | within |  |
-| `video` | data, text, crypto, video | 6.38 MB | 2.54 MB | 3 MB | within |  |
-| `all` | render, data, text, crypto, image, pdf, office, slides, sheet, archive, font, audio, video | 56.92 MB | 26.31 MB | 3 MB | **over** | every family |
+| `core` | data, text, crypto | 4.06 MB | 1.63 MB | 2 MB | within | jsonschema, similar, regex, encoding tables |
+| `image` | data, text, crypto, image | 10.13 MB | 4.09 MB | 3 MB | **over** | rav1e (AVIF encoder), AVIF decoder, zune-jpeg, resvg and its text stack, fast_image_resize |
+| `pdf` | render, data, text, crypto, pdf | 10.81 MB | 4.54 MB | 3 MB | **over** | lopdf, hayro (with its built-in standard-14 fonts and CMaps, about 0.55 MB), krilla, skrifa |
+| `office` | data, text, crypto, office | 4.82 MB | 1.97 MB | 3 MB | within |  |
+| `office-pdf` | render, data, text, crypto, office, typst | 24.61 MB | 9.79 MB | 3 MB | **over** | Typst: 10.5 MB of static data in the module (core's 1.6 MB, the rest Typst's), plus wasmi, hayagriva, citationberg code |
+| `slides` | render, data, text, crypto, slides | 6.58 MB | 2.63 MB | 3 MB | within |  |
+| `sheet` | data, text, crypto, sheet | 4.46 MB | 1.82 MB | 3 MB | within |  |
+| `archive` | data, text, crypto, archive | 4.81 MB | 1.95 MB | 3 MB | within |  |
+| `font` | data, text, crypto, font | 5.18 MB | 2.24 MB | 3 MB | within |  |
+| `audio` | data, text, crypto, audio | 6.61 MB | 2.63 MB | 3 MB | within |  |
+| `video` | data, text, crypto, video | 6.39 MB | 2.55 MB | 3 MB | within |  |
+| `all` | every family above | 39.92 MB | 16.09 MB | 3 MB | **over** | every family |
+| font pack | `fonts/fonts-<hash>.pack`, fetched only by jobs that need fonts | 2.32 MB | 2.32 MB | | | 20 faces, Brotli-11 (gzip adds nothing) |
 
-Every family module includes the core (about 1.6 MB of the gzipped size), so e.g. `image` adds about 2.1 MB over `core`. `all` is the fallback for cross-family jobs and is far over any budget. The five modules over budget miss it because of what their family crates link (fonts embedded with `include_bytes!`, typst, AVIF encoding), not because of the shell; meeting the budget needs fonts loaded on demand instead of embedded, which is a change in `oxi-render` and `oxi-typst-bridge`.
+Before the font pack was split out (same day, same build settings, fonts
+compiled in): `image` 12.45 MB / 6.41 MB gzipped, `pdf` 13.13 / 6.87, `office`
+(then with Typst) 26.94 / 12.11, `slides` 8.90 / 4.95.
+
+Every family module includes the core (about 1.6 MB of the gzipped size). `all`
+is the fallback for cross-family jobs and is far over any budget. What keeps
+the three remaining modules over budget is linked by their family crates, not
+by the shell or the fonts, and the shell cannot leave it out: a family
+registers all its tools with one `register` call, so LTO keeps everything
+those tools reach.
+
+- `pdf`: hayro is used with its default features, so it embeds the Foxit
+  standard-14 fonts and the Adobe CMaps. Turning those off and resolving
+  standard fonts from this font pack (Liberation is metric-compatible) would
+  save about 0.55 MB. Even then the module would be near 4 MB. To get under
+  3 MB, `oxi-pdf` would need separate registration for structure tools
+  (lopdf: merge, split, rotate, protect, ...) and rendering tools (hayro:
+  render, to-svg, ocr), so they could go in two modules.
+- `image`: AVIF encoding (rav1e and its scene detection) and the AVIF decoder
+  are about 0.8 MB of code before compression. If `oxi-image` registered AVIF,
+  SVG and tracing apart from the common raster codecs, they could move to a
+  second module.
+- `office-pdf`: Typst has no cargo features. Its standard library reaches
+  hyphenation, ICU segmentation data, CSL styles and locales, syntax
+  definitions and the wasmi plugin runtime, so all of it is linked. The
+  module is downloaded only for document-to-PDF jobs.
 
 ## Threads
 
@@ -196,6 +277,16 @@ support it).
   probe, tools, explain, a JSON to YAML conversion, an inspect tool, error paths
   (thrown and per input), event order and a pre-set cancel flag.
 - `tests/node/select.test.mjs`: module selection against a synthetic manifest.
+- `tests/node/fonts.test.mjs`: the font pack. A worker core in the test
+  process with a counting `readBytes` checks that JSON to YAML, Markdown to
+  DOCX, `pdf.rotate` and probe never fetch the pack. DOCX to PDF fetches it
+  once, shows one `started` event and no error, and later render jobs in the
+  same and in another module (`pdf.watermark`) do not fetch it again. Empty,
+  truncated, bit-flipped and wrong-content packs throw
+  `E-RENDER-FONTS-CORRUPT`, both from `installFonts` and through the worker,
+  and the instance stays usable. DOCX to PDF is byte-identical to an
+  `office-pdf` module built with `--embedded-fonts --out dist/embedded`
+  (skipped when that build is absent).
 - `tests/node/protocol.test.mjs`: the worker protocol, with a Node
   `worker_threads` worker standing in for a Web Worker (same worker code and
   transfer semantics, not a browser): init, probe, tools, explain, a run that
@@ -207,5 +298,7 @@ support it).
   and drives `OxiClient` with a real module Web Worker: cross-origin isolation,
   probe, a run with detached input and event order, OPFS outputs, both cancel
   modes, errors, and a PNG (drawn on an `OffscreenCanvas`) to JPEG run that
-  loads the `image` module on first use. Firefox and Safari were not tested.
+  loads the `image` module on first use. It also checks the font pack: from
+  the server's request log, the pack is not downloaded for Markdown to DOCX
+  and is downloaded exactly once for two DOCX to PDF runs in `office-pdf`. Firefox and Safari were not tested.
   The demo's own drop-and-convert UI was loaded but not clicked through.

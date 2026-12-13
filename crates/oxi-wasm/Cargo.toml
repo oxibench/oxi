@@ -20,11 +20,16 @@ crate-type = ["cdylib", "rlib"]
 default = ["core"]
 # Smallest module: detection and probe for every format, plus data, text and crypto.
 core = ["dep:oxi-data", "dep:oxi-text", "dep:oxi-crypto"]
-# Page rendering (rasterize, pages to PDF and SVG) and its 7 MB of bundled fonts.
-render = ["dep:oxi-render"]
+# Page rendering (rasterize, pages to PDF and SVG).
+render = []
 image = ["core", "dep:oxi-image"]
 pdf = ["core", "render", "dep:oxi-pdf"]
-office = ["core", "render", "dep:oxi-office", "dep:oxi-typst-bridge"]
+# Office documents among themselves (DOCX, ODT, RTF, EPUB, HTML, Markdown, text).
+office = ["core", "dep:oxi-office"]
+# Office documents to PDF: `office` plus Typst layout and page rendering. Typst
+# and its built-in data (hyphenation, ICU, CSL styles, syntax highlighting,
+# the plugin runtime) are about 7 MB gzipped, so they get their own module.
+office-pdf = ["office", "render", "dep:oxi-typst-bridge"]
 slides = ["core", "render", "dep:oxi-slides"]
 sheet = ["core", "dep:oxi-sheet"]
 archive = ["core", "dep:oxi-archive"]
@@ -33,16 +38,22 @@ audio = ["core", "dep:oxi-audio"]
 video = ["core", "dep:oxi-video"]
 # Every family that compiles to wasm32, in one module: the fallback when a job
 # spans families (a PDF rasterised to PNG needs pdf and image).
-all = ["image", "pdf", "office", "slides", "sheet", "archive", "font", "audio", "video"]
+all = ["image", "pdf", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
 # Multi-threaded build with wasm-bindgen-rayon. UNBUILT AND UNTESTED: needs a
 # nightly toolchain (`-Z build-std`, `+atomics,+bulk-memory`), which this
 # workspace does not use. See README.md, "Threads".
 threads = []
+# Leave the 2.3 MB font pack out of the module: the worker fetches
+# `fonts-<hash>.pack` once, only for a job that needs fonts, and installs it
+# with `installFonts`. `scripts/build.mjs` builds every module with it.
+external-fonts = ["oxi-render/external-fonts"]
 
 [dependencies]
 oxi.workspace = true
 oxi-detect.workspace = true
-oxi-render = { workspace = true, optional = true }
+# Always linked (the `oxi` facade links it anyway); the `render` feature only
+# registers its tools. Font installation lives here.
+oxi-render.workspace = true
 oxi-data = { workspace = true, optional = true }
 oxi-text = { workspace = true, optional = true }
 oxi-crypto = { workspace = true, optional = true }

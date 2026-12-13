@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Do not compile the font pack in: the host installs it at run time with
+# `fonts::install_font_pack` (the WebAssembly build fetches it on demand).
+external-fonts = []
+
 [dependencies]
 base64 = "0.22.1"
 brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
@@ -21,6 +26,7 @@ unicode-linebreak = "0.1.5"
 workspace = true
 
 [dev-dependencies]
+brotli = { version = "8", default-features = false, features = ["std"] }
 lopdf = { version = "0.48.0", default-features = false }
 serde_json = "1"
 

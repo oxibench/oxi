@@ -92,6 +92,37 @@
     });
   }
 
+  if (manifest.fonts && manifest.modules.some((m) => m.name === 'office-pdf')) {
+    // A shared client so the font pack is fetched by one worker; chrome-cdp.mjs
+    // counts the downloads in the server log.
+    info.fontPack = manifest.fonts.file;
+    const md = enc.encode('# Report\n\nBody text in **Calibri**, which becomes Carlito.\n').buffer;
+    let docx = null;
+    await attempt('Markdown to DOCX in the office module, without fonts', async () => {
+      const r = await client.run({ format: 'docx' }, [{ name: 'r.md', data: md }]).result;
+      docx = r.outputs[0].data;
+      info.mdToDocx = { module: r.module, size: docx.byteLength };
+      await fetch('/__mark/no-render-done').catch(() => {});
+      return r.module === 'office' && r.exit_code === 0;
+    });
+    await attempt('DOCX to PDF fetches the fonts and shows no false start', async () => {
+      const events = [];
+      const r = await client.run({ format: 'pdf' }, [{ name: 'r.docx', data: docx.slice(0) }], { onEvent: (e) => events.push(e) }).result;
+      const pdf = new Uint8Array(r.outputs[0].data);
+      const text = new TextDecoder('latin1').decode(pdf);
+      const names = events.map((e) => e.event);
+      info.docxToPdf = { module: r.module, size: pdf.length, events: names };
+      return (
+        r.module === 'office-pdf' && r.exit_code === 0 && text.startsWith('%PDF-') && text.includes('Carlito') &&
+        names.filter((n) => n === 'started').length === 1 && !names.includes('error')
+      );
+    });
+    await attempt('a second DOCX to PDF reuses the fonts', async () => {
+      const r = await client.run({ format: 'pdf' }, [{ name: 'r.docx', data: docx.slice(0) }]).result;
+      return r.exit_code === 0;
+    });
+  }
+
   await attempt('terminate-and-restart cancel when not using the shared flag', async () => {
     const plain = new OxiClient({ baseUrl: location.origin + '/', sharedCancel: false });
     await plain.init();

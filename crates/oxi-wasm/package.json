@@ -16,11 +16,13 @@
       "default": "./dist/js/worker.js"
     },
     "./manifest.json": "./dist/manifest.json",
-    "./modules/*": "./dist/modules/*"
+    "./modules/*": "./dist/modules/*",
+    "./fonts/*": "./dist/fonts/*"
   },
   "files": [
     "dist/js",
     "dist/modules",
+    "dist/fonts",
     "dist/manifest.json",
     "README.md"
   ],

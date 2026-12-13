@@ -5,6 +5,12 @@
 //! page counts match documents made with Microsoft Office. Fonts come only from
 //! the bundled files and from `Ctx::font_dirs`.
 //!
+//! The bundled files are compiled in as one Brotli pack. With the
+//! `external-fonts` feature (the WebAssembly modules) they are not: the host
+//! passes the same pack to [`install_font_pack`] at run time, [`bundled`] is
+//! empty until then, and asking for it sets [`fonts_missing`] so the caller
+//! can install the pack and repeat the job.
+//!
 //! Other crates may rely on this API.
 
 use oxi_core::ir::FontSpec;
@@ -137,10 +143,22 @@ static PACKED: &[FaceMeta] = &[
 ];
 
 /// Solid Brotli-11 archive of all 20 bundled TTF faces built by `build.rs`.
+/// With the `external-fonts` feature it is not compiled in: the host hands the
+/// same bytes to [`install_font_pack`] at run time (the WebAssembly build
+/// downloads them only for jobs that render text).
+#[cfg(not(feature = "external-fonts"))]
 static PACKED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts.pack.br"));
 
 /// Maximum inflated size for the entire bundled font pack (real total is ~7.4 MiB).
 const MAX_BUNDLED_PACK: usize = 32 << 20;
+
+/// Error code for a font pack that does not inflate or does not hold the
+/// expected faces.
+pub const E_FONTS_CORRUPT: &str = "E-RENDER-FONTS-CORRUPT";
+
+/// Error code for a job that needed the bundled fonts before they were
+/// installed (`external-fonts` builds only).
+pub const E_FONTS_MISSING: &str = "E-RENDER-FONTS-MISSING";
 
 /// Inflated pack buffer plus `(offset, len)` slices in `PACKED` order. Built on
 /// first use so commands that never touch fonts pay zero decompression cost.
@@ -149,92 +167,211 @@ struct InflatedPack {
     ranges: Vec<(usize, usize)>,
 }
 
-fn inflated() -> &'static InflatedPack {
-    static DATA: OnceLock<InflatedPack> = OnceLock::new();
-    DATA.get_or_init(|| {
-        use std::io::Read;
-        let mut reader = brotli_decompressor::Decompressor::new(PACKED_BLOB, 64 * 1024);
-        let mut buf = Vec::with_capacity(8 << 20);
-        let mut chunk = [0u8; 32 * 1024];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if buf.len().saturating_add(n) > MAX_BUNDLED_PACK {
-                        return InflatedPack {
-                            buf: Vec::new(),
-                            ranges: Vec::new(),
-                        };
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
+fn corrupt(why: &str) -> oxi_core::OxiError {
+    oxi_core::OxiError::corrupt(E_FONTS_CORRUPT, format!("the font pack is damaged: {why}"))
+        .with_hint("reload the page or rebuild the font pack; it must come from the same build")
+}
+
+fn read_u32(buf: &[u8], at: usize) -> Option<usize> {
+    let b = buf.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+
+/// Inflate and check a font pack in the format `build.rs` writes: a solid
+/// Brotli stream of `u32 count, count * u32 len, faces...` (little endian),
+/// with exactly the faces of `PACKED`, each one a font `ttf-parser` reads.
+fn inflate_pack(blob: &[u8]) -> Result<InflatedPack> {
+    use std::io::Read;
+    let mut reader = brotli_decompressor::Decompressor::new(blob, 64 * 1024);
+    let mut buf = Vec::with_capacity(8 << 20);
+    let mut chunk = vec![0u8; 32 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > MAX_BUNDLED_PACK {
+                    return Err(corrupt("it inflates to more than 32 MiB"));
                 }
-                Err(_) => {
-                    return InflatedPack {
-                        buf: Vec::new(),
-                        ranges: Vec::new(),
-                    };
-                }
+                buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
             }
+            Err(e) => return Err(corrupt(&format!("Brotli stream: {e}"))),
         }
-        if buf.len() < 4 {
-            return InflatedPack {
+    }
+    let count = read_u32(&buf, 0).ok_or_else(|| corrupt("no header"))?;
+    if count != PACKED.len() {
+        return Err(corrupt(&format!(
+            "{count} faces, expected {}",
+            PACKED.len()
+        )));
+    }
+    let header_end = 4usize.saturating_add(count.saturating_mul(4));
+    if header_end > buf.len() {
+        return Err(corrupt("truncated header"));
+    }
+    let mut ranges = Vec::with_capacity(count);
+    let mut cursor = header_end;
+    for i in 0..count {
+        let len = read_u32(&buf, 4 + i * 4).ok_or_else(|| corrupt("truncated header"))?;
+        let end = cursor
+            .checked_add(len)
+            .filter(|&e| e <= buf.len())
+            .ok_or_else(|| corrupt("truncated face data"))?;
+        let face = buf.get(cursor..end).unwrap_or_default();
+        if ttf_parser::Face::parse(face, 0).is_err() {
+            return Err(corrupt(&format!("face {i} is not a font")));
+        }
+        ranges.push((cursor, end));
+        cursor = end;
+    }
+    if cursor != buf.len() {
+        return Err(corrupt("trailing bytes after the last face"));
+    }
+    Ok(InflatedPack { buf, ranges })
+}
+
+/// Run-time installation of the font pack (`external-fonts`).
+#[cfg(feature = "external-fonts")]
+mod pack_state {
+    use super::{InflatedPack, Result, inflate_pack};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static INSTALLED: OnceLock<InflatedPack> = OnceLock::new();
+    /// Set when a caller asked for the bundled fonts before they were installed.
+    static MISSING: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn inflated() -> Option<&'static InflatedPack> {
+        let pack = INSTALLED.get();
+        if pack.is_none() {
+            MISSING.store(true, Ordering::Relaxed);
+        }
+        pack
+    }
+
+    pub(super) fn install(blob: &[u8]) -> Result<()> {
+        if INSTALLED.get().is_none() {
+            let pack = inflate_pack(blob)?;
+            let _ = INSTALLED.set(pack);
+        }
+        Ok(())
+    }
+
+    pub(super) fn installed() -> bool {
+        INSTALLED.get().is_some()
+    }
+
+    pub(super) fn take_missing() -> bool {
+        MISSING.swap(false, Ordering::Relaxed)
+    }
+
+    pub(super) fn missing() -> bool {
+        MISSING.load(Ordering::Relaxed)
+    }
+}
+
+/// The font pack compiled in (default).
+#[cfg(not(feature = "external-fonts"))]
+mod pack_state {
+    use super::{InflatedPack, PACKED_BLOB, Result, inflate_pack};
+    use std::sync::OnceLock;
+
+    pub(super) fn inflated() -> Option<&'static InflatedPack> {
+        static DATA: OnceLock<InflatedPack> = OnceLock::new();
+        Some(DATA.get_or_init(|| {
+            inflate_pack(PACKED_BLOB).unwrap_or(InflatedPack {
                 buf: Vec::new(),
                 ranges: Vec::new(),
-            };
-        }
-        let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-        let header_end = 4usize.saturating_add(count.saturating_mul(4));
-        if count != PACKED.len() || header_end > buf.len() {
-            return InflatedPack {
-                buf: Vec::new(),
-                ranges: Vec::new(),
-            };
-        }
-        let mut ranges = Vec::with_capacity(count);
-        let mut cursor = header_end;
-        for i in 0..count {
-            let off = 4 + i * 4;
-            let len =
-                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
-            let Some(end) = cursor.checked_add(len) else {
-                return InflatedPack {
-                    buf: Vec::new(),
-                    ranges: Vec::new(),
-                };
-            };
-            if end > buf.len() {
-                return InflatedPack {
-                    buf: Vec::new(),
-                    ranges: Vec::new(),
-                };
-            }
-            ranges.push((cursor, end));
-            cursor = end;
-        }
-        InflatedPack { buf, ranges }
-    })
+            })
+        }))
+    }
+
+    pub(super) fn install(blob: &[u8]) -> Result<()> {
+        inflate_pack(blob).map(|_| ())
+    }
+
+    pub(super) fn installed() -> bool {
+        true
+    }
+
+    pub(super) fn take_missing() -> bool {
+        false
+    }
+
+    pub(super) fn missing() -> bool {
+        false
+    }
+}
+
+/// Check a font pack (the bytes of `fonts.pack.br` from `build.rs`) without
+/// installing it. Fails with `E-RENDER-FONTS-CORRUPT` when it does not inflate
+/// to exactly the bundled faces.
+pub fn verify_font_pack(blob: &[u8]) -> Result<()> {
+    inflate_pack(blob).map(|_| ())
+}
+
+/// Install the bundled fonts from a font pack (the bytes of `fonts.pack.br`
+/// that `build.rs` writes). Only `external-fonts` builds need this; elsewhere
+/// the pack is compiled in, so the call only checks `blob`. Installing twice
+/// keeps the first pack. Fails with `E-RENDER-FONTS-CORRUPT` on a bad pack.
+pub fn install_font_pack(blob: &[u8]) -> Result<()> {
+    pack_state::install(blob)
+}
+
+/// Whether the bundled fonts are available: always with the pack compiled in,
+/// after [`install_font_pack`] with `external-fonts`.
+pub fn fonts_installed() -> bool {
+    pack_state::installed()
+}
+
+/// Whether anything asked for the bundled fonts while they were not installed
+/// since the last call, which clears the flag. A run that did so produced
+/// output without text and must be repeated after [`install_font_pack`].
+/// Always `false` with the pack compiled in.
+pub fn take_fonts_missing() -> bool {
+    pack_state::take_missing()
+}
+
+/// Whether the bundled fonts were asked for while missing, without clearing
+/// the flag (see [`take_fonts_missing`]).
+pub fn fonts_missing() -> bool {
+    pack_state::missing()
+}
+
+/// The error for a job that needs the bundled fonts before they are installed:
+/// `E-RENDER-FONTS-MISSING` (the WebAssembly worker installs them and retries).
+pub fn fonts_missing_error() -> oxi_core::OxiError {
+    oxi_core::OxiError::unsupported(E_FONTS_MISSING, "the bundled fonts are not loaded yet")
+        .with_hint("install the font pack (fonts::install_font_pack) and run the job again")
+}
+
+fn faces_of(pack: &'static InflatedPack) -> Vec<FontFile> {
+    PACKED
+        .iter()
+        .zip(pack.ranges.iter().copied())
+        .filter_map(|(p, (start, end))| {
+            let data = pack.buf.get(start..end)?;
+            (!data.is_empty()).then_some(FontFile {
+                family: p.family,
+                bold: p.bold,
+                italic: p.italic,
+                data,
+            })
+        })
+        .collect()
 }
 
 /// Every bundled face. The first call inflates the solid Brotli font pack
-/// (~7.4 MiB); later calls are free.
+/// (~7.4 MiB); later calls are free. With `external-fonts` it is empty until
+/// [`install_font_pack`] (and asking then sets [`fonts_missing`]).
 pub fn bundled() -> &'static [FontFile] {
     static FILES: OnceLock<Vec<FontFile>> = OnceLock::new();
-    FILES.get_or_init(|| {
-        let pack = inflated();
-        PACKED
-            .iter()
-            .zip(pack.ranges.iter().copied())
-            .filter_map(|(p, (start, end))| {
-                let data = pack.buf.get(start..end)?;
-                (!data.is_empty()).then_some(FontFile {
-                    family: p.family,
-                    bold: p.bold,
-                    italic: p.italic,
-                    data,
-                })
-            })
-            .collect()
-    })
+    if let Some(files) = FILES.get() {
+        return files;
+    }
+    match pack_state::inflated() {
+        Some(pack) => FILES.get_or_init(|| faces_of(pack)),
+        None => &[],
+    }
 }
 
 /// Family used when nothing better is known.
@@ -564,6 +701,14 @@ impl FontDb {
     /// Only the bundled faces. Shared and built once.
     pub fn bundled() -> &'static FontDb {
         static DB: OnceLock<FontDb> = OnceLock::new();
+        static EMPTY: FontDb = FontDb { faces: Vec::new() };
+        if let Some(db) = DB.get() {
+            return db;
+        }
+        // Not cached while the fonts are not installed (`external-fonts`).
+        if bundled().is_empty() {
+            return &EMPTY;
+        }
         DB.get_or_init(|| {
             let faces = bundled()
                 .iter()
@@ -604,6 +749,13 @@ impl FontDb {
         static BUNDLED_ARC: OnceLock<Arc<FontDb>> = OnceLock::new();
         static CACHE: OnceLock<Cache> = OnceLock::new();
         if ctx.font_dirs.is_empty() {
+            if let Some(db) = BUNDLED_ARC.get() {
+                return db.clone();
+            }
+            if Self::bundled().faces.is_empty() {
+                // Not cached while the fonts are not installed (`external-fonts`).
+                return Arc::new(FontDb::default());
+            }
             return BUNDLED_ARC
                 .get_or_init(|| {
                     Arc::new(FontDb {
@@ -619,6 +771,9 @@ impl FontDb {
             return db.clone();
         }
         let db = Arc::new(Self::with_dirs(&ctx.font_dirs));
+        if Self::bundled().faces.is_empty() {
+            return db;
+        }
         if let Ok(mut guard) = cache.lock() {
             if guard.len() >= 16 {
                 guard.remove(0);
@@ -792,6 +947,9 @@ pub fn resolve(spec: &FontSpec) -> Resolved {
 /// `E-FONT-NONE` only if no font at all is available.
 pub fn resolve_in(ctx: &Ctx, spec: &FontSpec) -> Result<Resolved> {
     FontDb::for_ctx(ctx).resolve(spec).ok_or_else(|| {
+        if !fonts_installed() {
+            return fonts_missing_error();
+        }
         oxi_core::OxiError::internal("no fonts are available")
             .with_hint("check the font directories")
     })

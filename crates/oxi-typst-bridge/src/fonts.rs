@@ -27,10 +27,20 @@ const BODY: &[&str] = &["Carlito", "Liberation Sans", "Libertinus Serif"];
 const MONO: &[&str] = &["Liberation Mono", "DejaVu Sans Mono"];
 
 /// The bundled faces from `oxi-render`, parsed once.
+/// The same bytes as `oxi-render`'s: there is no second copy of the fonts.
+/// Empty, and not cached, while `oxi-render` has no fonts installed (its
+/// `external-fonts` build before `install_font_pack`).
 fn bundled_fonts() -> &'static [Font] {
     static FONTS: OnceLock<Vec<Font>> = OnceLock::new();
+    if let Some(fonts) = FONTS.get() {
+        return fonts;
+    }
+    let faces = oxi_render::fonts::bundled();
+    if faces.is_empty() {
+        return &[];
+    }
     FONTS.get_or_init(|| {
-        oxi_render::fonts::bundled()
+        faces
             .iter()
             .flat_map(|f| Font::iter(Bytes::new(f.data)))
             .collect()

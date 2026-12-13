@@ -22,6 +22,23 @@ pub fn protocol_version() -> u32 {
     shell::PROTOCOL_VERSION
 }
 
+/// Install the bundled fonts from the font pack (`fonts-<hash>.pack` in
+/// `dist/fonts/`, listed in `manifest.json`). Needed once per module instance
+/// before a job that renders text; such a job throws `E-RENDER-FONTS-MISSING`
+/// until then. Throws `E-RENDER-FONTS-CORRUPT` for bytes that are not a
+/// complete pack, and leaves the module usable.
+#[wasm_bindgen(js_name = installFonts)]
+pub fn install_fonts(pack: &[u8]) -> Result<(), JsValue> {
+    shell::install_fonts(pack).map_err(|e| js_err(&e))
+}
+
+/// Whether the bundled fonts are available in this module instance (always,
+/// for a module built with the fonts compiled in).
+#[wasm_bindgen(js_name = fontsInstalled)]
+pub fn fonts_installed() -> bool {
+    shell::fonts_installed()
+}
+
 fn js_json(text: &str) -> JsValue {
     JSON::parse(text).unwrap_or_else(|_| JsValue::from_str(text))
 }
@@ -70,6 +87,11 @@ fn deliver(event: Event) {
         if let Some(flag) = &sink.cancel_flag
             && Atomics::load(flag, 0).unwrap_or(0) != 0
         {
+            sink.token.cancel();
+        }
+        // The run asked for fonts that are not installed: its result will be
+        // discarded (`E-RENDER-FONTS-MISSING`), so stop it at the next check.
+        if shell::fonts_missing() {
             sink.token.cancel();
         }
         if let Some(f) = &sink.on_event {
@@ -172,10 +194,8 @@ impl WasmEngine {
             Ok(())
         })?;
         let _guard = SinkGuard;
-        let summary = self
-            .engine
-            .run(&job, Arc::new(deliver), token)
-            .map_err(|e| js_err(&e))?;
+        let summary =
+            shell::run(&self.engine, &job, Arc::new(deliver), token).map_err(|e| js_err(&e))?;
 
         let outputs = Array::new();
         for o in &summary.outputs {

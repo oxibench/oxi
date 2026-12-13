@@ -2,7 +2,10 @@
 //! renderings of tools, errors and module metadata. Everything here builds and
 //! is unit-tested natively; `bindings` only moves values across the JS boundary.
 
-use oxi::{Arity, Engine, Input, Job, Kind, OxiError, Registry, Result, Role, Stability, Tool};
+use oxi::{
+    Arity, CancelToken, Engine, Input, Job, Kind, OxiError, Registry, Reporter, Result, Role,
+    RunSummary, Stability, Tool,
+};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,6 +23,8 @@ pub fn module_name() -> &'static str {
         "image"
     } else if cfg!(feature = "pdf") {
         "pdf"
+    } else if cfg!(feature = "office-pdf") {
+        "office-pdf"
     } else if cfg!(feature = "office") {
         "office"
     } else if cfg!(feature = "slides") {
@@ -53,10 +58,9 @@ pub fn registry() -> Arc<Registry> {
     #[cfg(feature = "image")]
     oxi_image::register(&mut reg);
     #[cfg(feature = "office")]
-    {
-        oxi_office::register(&mut reg);
-        oxi_typst_bridge::register(&mut reg);
-    }
+    oxi_office::register(&mut reg);
+    #[cfg(feature = "office-pdf")]
+    oxi_typst_bridge::register(&mut reg);
     #[cfg(feature = "slides")]
     oxi_slides::register(&mut reg);
     #[cfg(feature = "sheet")]
@@ -94,6 +98,7 @@ pub fn families() -> Vec<&'static str> {
         (cfg!(feature = "image"), "image"),
         (cfg!(feature = "pdf"), "pdf"),
         (cfg!(feature = "office"), "office"),
+        (cfg!(feature = "office-pdf"), "typst"),
         (cfg!(feature = "slides"), "slides"),
         (cfg!(feature = "sheet"), "sheet"),
         (cfg!(feature = "archive"), "archive"),
@@ -176,6 +181,7 @@ pub fn module_info(reg: &Registry) -> Json {
         "version": env!("CARGO_PKG_VERSION"),
         "families": families(),
         "threads": false,
+        "fonts": json!({"external": fonts_external(), "used": uses_fonts()}),
         "tools": tools,
         "reads": reads,
         "writes": writes,
@@ -248,6 +254,100 @@ pub fn probe_json(engine: &Engine, data: Vec<u8>, name: Option<&str>) -> Result<
 pub fn explain(engine: &Engine, job_json: &str, files: Vec<InputFile>) -> Result<Vec<String>> {
     let job = build_job(job_json, files)?;
     engine.explain(&job)
+}
+
+/// Whether this module was built without the font pack compiled in
+/// (`external-fonts`): render jobs then need [`install_fonts`] first.
+pub fn fonts_external() -> bool {
+    cfg!(feature = "external-fonts")
+}
+
+/// Whether this module has code that renders text with the bundled fonts
+/// (page rendering, Office layout, SVG text). The manifest records it so the
+/// worker knows which modules may need the font pack.
+pub fn uses_fonts() -> bool {
+    cfg!(any(feature = "render", feature = "image"))
+}
+
+/// Font handling in a module with font-using code (render, image).
+#[cfg(any(feature = "render", feature = "image"))]
+mod font_glue {
+    use oxi_render::fonts;
+
+    pub fn install(blob: &[u8]) -> oxi::Result<()> {
+        fonts::install_font_pack(blob)
+    }
+    pub fn installed() -> bool {
+        fonts::fonts_installed()
+    }
+    pub fn missing() -> bool {
+        fonts::fonts_missing()
+    }
+    pub fn take_missing() -> bool {
+        fonts::take_fonts_missing()
+    }
+    pub fn missing_error() -> oxi::OxiError {
+        fonts::fonts_missing_error()
+    }
+}
+
+/// A module without font-using code ignores the pack, so it does not carry
+/// the Brotli decoder and font parser that checking one takes.
+#[cfg(not(any(feature = "render", feature = "image")))]
+mod font_glue {
+    pub fn install(_blob: &[u8]) -> oxi::Result<()> {
+        Ok(())
+    }
+    pub fn installed() -> bool {
+        true
+    }
+    pub fn missing() -> bool {
+        false
+    }
+    pub fn take_missing() -> bool {
+        false
+    }
+    pub fn missing_error() -> oxi::OxiError {
+        oxi::OxiError::internal("fonts reported missing in a module without fonts")
+    }
+}
+
+/// Install the bundled fonts from the font pack (`fonts.pack.br` of
+/// `oxi-render`'s build). `E-RENDER-FONTS-CORRUPT` when the bytes are not a
+/// complete pack; the module stays usable and the call can be repeated. A
+/// module without font-using code accepts and ignores any bytes.
+pub fn install_fonts(blob: &[u8]) -> Result<()> {
+    font_glue::install(blob)
+}
+
+/// Whether the bundled fonts are available in this module (always true in a
+/// module without font-using code: it needs none).
+pub fn fonts_installed() -> bool {
+    font_glue::installed()
+}
+
+/// Whether the run in progress has asked for fonts that are not installed:
+/// it can stop early, its result is discarded (see [`run`]).
+pub fn fonts_missing() -> bool {
+    font_glue::missing()
+}
+
+/// Run a job. When anything in the run asked for the bundled fonts before they
+/// were installed (`external-fonts` builds), its outputs would lack text, so
+/// the whole run fails with `E-RENDER-FONTS-MISSING` instead, whatever the
+/// engine returned: install the pack with [`install_fonts`] and run again.
+pub fn run(
+    engine: &Engine,
+    job: &Job,
+    reporter: Arc<dyn Reporter>,
+    token: CancelToken,
+) -> Result<RunSummary> {
+    let _ = font_glue::take_missing();
+    let result = engine.run(job, reporter, token);
+    if font_glue::take_missing() {
+        return Err(font_glue::missing_error());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -394,6 +494,18 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(events.first().unwrap().contains("\"started\""));
         assert!(events.last().unwrap().contains("\"finished\""));
+    }
+
+    #[test]
+    #[cfg(not(any(feature = "render", feature = "image")))]
+    fn a_module_without_fonts_needs_no_font_pack() {
+        assert!(!uses_fonts());
+        assert!(fonts_installed());
+        install_fonts(b"anything").unwrap();
+        assert!(!fonts_missing());
+        let job = build_job(r#"{"format":"yaml"}"#, vec![file(b"{\"a\": 1}", "a.json")]).unwrap();
+        let summary = run(&engine(), &job, Arc::new(|_: Event| {}), CancelToken::new()).unwrap();
+        assert!(summary.ok(), "{}", summary.to_json());
     }
 
     #[test]
