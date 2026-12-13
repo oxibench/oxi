@@ -360,6 +360,13 @@ pub fn tool_help(tool: &dyn Tool) -> String {
             "office" => "docx".into(),
             "slides" => "pptx".into(),
             "archive" => "zip".into(),
+            "video" => "mp4".into(),
+            "audio" => "wav".into(),
+            "font" => "ttf".into(),
+            "data" => "json".into(),
+            "ml" if verb == "transcribe" => "wav".into(),
+            "ml" => "png".into(),
+            "crypto" => "pdf".into(),
             _ => "txt".into(),
         },
     };
