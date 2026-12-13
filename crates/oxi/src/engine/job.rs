@@ -25,6 +25,11 @@ pub struct Config {
     pub temp_dir: Option<PathBuf>,
     /// Extra font directories, searched before bundled fonts.
     pub font_dirs: Vec<PathBuf>,
+    /// Use the platform's system fonts as a fallback for characters no
+    /// bundled or `font_dirs` font covers (Arabic, CJK, Indic, ...). Nothing
+    /// is read unless layout needs it. `OXI_NO_SYSTEM_FONTS=1` also turns it
+    /// off.
+    pub system_fonts: bool,
     /// Byte-identical output for identical input: `now_epoch` becomes
     /// `SOURCE_DATE_EPOCH` (or 0) and tools fix ids and ordering.
     pub deterministic: bool,
@@ -41,6 +46,7 @@ impl Default for Config {
             mem_limit: DEFAULT_MEM_LIMIT,
             temp_dir: None,
             font_dirs: Vec::new(),
+            system_fonts: true,
             deterministic: false,
         }
     }

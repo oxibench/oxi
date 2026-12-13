@@ -668,6 +668,13 @@ fn config_from_json() {
     assert_eq!(c.limits.max_pages, 5);
     assert_eq!(c.limits.max_pixels, Limits::default().max_pixels);
     assert_eq!(c.mem_limit, DEFAULT_MEM_LIMIT);
+    // Every shell gets the system-font fallback unless it opts out.
+    assert!(c.system_fonts);
+    assert!(
+        !Config::from_json(r#"{"system_fonts": false}"#)
+            .unwrap()
+            .system_fonts
+    );
     assert_eq!(Config::from_json("").unwrap(), Config::default());
     assert_eq!(
         Config::from_json(r#"{"nope": 1}"#).unwrap_err().code,

@@ -281,9 +281,8 @@ fn settings(m: &ArgMatches) -> Result<Settings> {
     };
     // System fonts are a fallback for characters the bundled fonts lack. Only
     // the directory names go in; nothing is read unless layout needs them.
-    let system_fonts =
-        !flag(m, "no-system-fonts") && !oxi::io::system_fonts::system_fonts_disabled_by_env();
-    config.font_dirs = oxi::io::system_fonts::font_dirs_with_system(user_font_dirs, system_fonts);
+    config.system_fonts = !flag(m, "no-system-fonts");
+    config.font_dirs = user_font_dirs;
     let mut convert_opts = Map::new();
     if let Ok(Some(opts)) = m.try_get_many::<String>("opt") {
         for o in opts {

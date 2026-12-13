@@ -121,6 +121,7 @@ Every field is optional; `{}` and the empty string give the defaults.
   "mem_limit": 2147483648,
   "temp_dir": null,
   "font_dirs": [],
+  "system_fonts": true,
   "deterministic": false
 }
 ```
@@ -132,6 +133,7 @@ Every field is optional; `{}` and the empty string give the defaults.
 | `mem_limit` | integer, bytes | 2 GiB | Budget for inputs in flight in a batch. Each input reserves `max(3 × file size, 1 MiB)` (capped at the budget) before it is read and releases it when done. 0 = no budget. |
 | `temp_dir` | string or null | system temp | Parent of the per-run temp directory given to tools (`Ctx::temp_dir`), removed after the run. |
 | `font_dirs` | array of strings | `[]` | Extra font directories, searched before bundled fonts. |
+| `system_fonts` | bool | `true` | Use the platform fonts as a fallback for characters no bundled or `font_dirs` font covers (Arabic, CJK, Indic, Thai). Nothing is read unless layout needs it; `OXI_NO_SYSTEM_FONTS=1` also turns it off. |
 | `deterministic` | bool | false | Byte-identical output for identical input. Tools see `now_epoch = SOURCE_DATE_EPOCH` (or 0). |
 
 Unknown keys fail with `E-CONFIG-PARSE` (exit 2).

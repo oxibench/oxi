@@ -421,14 +421,14 @@ fn cancelling_keeps_nothing_and_says_so() {
     }));
 }
 
-/// A fake `curl` on disk that writes `abc` to its `--output`.
+/// A fake `curl` on disk that writes `abc` to stdout (oxi passes `--output -`).
 #[cfg(unix)]
 fn fake_curl(bin: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = bin.join("curl");
     std::fs::write(
         &path,
-        "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'abc' > \"$out\"\nexit 0\n",
+        "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\nprintf 'abc'\nexit 0\n",
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

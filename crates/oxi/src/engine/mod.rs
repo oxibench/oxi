@@ -271,7 +271,10 @@ impl Engine {
             now_epoch: self.now_epoch(),
             temp_dir: temp_dir.to_path_buf(),
             password: job.and_then(|j| j.password.clone()),
-            font_dirs: self.config.font_dirs.clone(),
+            font_dirs: oxi_io::system_fonts::font_dirs_with_system(
+                self.config.font_dirs.clone(),
+                self.config.system_fonts && !oxi_io::system_fonts::system_fonts_disabled_by_env(),
+            ),
             strip_metadata: job.is_some_and(|j| j.strip_metadata),
             deadline: None,
             depth: 0,
