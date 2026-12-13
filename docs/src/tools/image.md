@@ -4,7 +4,7 @@
 
 Catalog formats (11): PNG (`.png`), JPEG (`.jpg`, `.jpeg`, `.jpe`), WebP (`.webp`), AVIF (`.avif`), HEIC (`.heic`, `.heif`), GIF (`.gif`), TIFF (`.tiff`, `.tif`), BMP (`.bmp`), ICO (`.ico`), QOI (`.qoi`), SVG (`.svg`).
 
-36 tools in this build (15 user tools, 21 codecs).
+41 tools in this build (15 user tools, 26 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -178,6 +178,216 @@ oxi.Pipeline("a.png", "b.png").step("image.contact-sheet", columns=4).save("out.
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("a.png", "b.png").step("image.contact-sheet", { columns: 4 }).save("out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.convert.gif-avif`
+
+Convert the first frame of a GIF to AVIF without decoding the other frames
+
+| | |
+| --- | --- |
+| ID | `image.convert.gif-avif` |
+| Stability | stable |
+| Role | convert |
+| Input | `gif` (one) |
+| Output | `avif` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. Relative time 15, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--quality` (filter `q`) | `quality` | integer | `70` | 1..=100 | Quality, 1 (smallest) to 100 (best) |
+| `--speed` | `speed` | integer | `6` | 1..=10 | Encoder speed, 1 (slowest, smallest) to 10 (fastest) |
+
+### Examples
+
+`image.convert.gif-avif` is a planner edge (convert: `gif` -> `avif`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.gif out.avif
+```
+
+```python
+import oxi
+
+oxi.convert("in.gif", "out.avif")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.gif", "out.avif");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.convert.gif-bmp`
+
+Convert the first frame of a GIF to BMP without decoding the other frames
+
+| | |
+| --- | --- |
+| ID | `image.convert.gif-bmp` |
+| Stability | stable |
+| Role | convert |
+| Input | `gif` (one) |
+| Output | `bmp` (one) |
+| Lossy | Lossless at the default estimate. Relative time 15, estimated peak memory 0 bytes. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.convert.gif-bmp` is a planner edge (convert: `gif` -> `bmp`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.gif out.bmp
+```
+
+```python
+import oxi
+
+oxi.convert("in.gif", "out.bmp")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.gif", "out.bmp");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.convert.gif-ico`
+
+Convert the first frame of a GIF to an ICO icon without decoding the other frames
+
+| | |
+| --- | --- |
+| ID | `image.convert.gif-ico` |
+| Stability | stable |
+| Role | convert |
+| Input | `gif` (one) |
+| Output | `ico` (one) |
+| Lossy | Lossless at the default estimate. Relative time 15, estimated peak memory 0 bytes. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.convert.gif-ico` is a planner edge (convert: `gif` -> `ico`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.gif out.ico
+```
+
+```python
+import oxi
+
+oxi.convert("in.gif", "out.ico")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.gif", "out.ico");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.convert.gif-jpeg`
+
+Convert the first frame of a GIF to JPEG without decoding the other frames
+
+| | |
+| --- | --- |
+| ID | `image.convert.gif-jpeg` |
+| Stability | stable |
+| Role | convert |
+| Input | `gif` (one) |
+| Output | `jpeg` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. Relative time 15, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--quality` (filter `q`) | `quality` | integer | `85` | 1..=100 | Quality, 1 (smallest) to 100 (best) |
+
+### Examples
+
+`image.convert.gif-jpeg` is a planner edge (convert: `gif` -> `jpeg`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.gif out.jpg
+```
+
+```python
+import oxi
+
+oxi.convert("in.gif", "out.jpg")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.gif", "out.jpg");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.convert.gif-qoi`
+
+Convert the first frame of a GIF to QOI without decoding the other frames
+
+| | |
+| --- | --- |
+| ID | `image.convert.gif-qoi` |
+| Stability | stable |
+| Role | convert |
+| Input | `gif` (one) |
+| Output | `qoi` (one) |
+| Lossy | Lossless at the default estimate. Relative time 15, estimated peak memory 0 bytes. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.convert.gif-qoi` is a planner edge (convert: `gif` -> `qoi`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.gif out.qoi
+```
+
+```python
+import oxi
+
+oxi.convert("in.gif", "out.qoi")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.gif", "out.qoi");
 ```
 
 ### Limits

@@ -19,8 +19,16 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub fn module_name() -> &'static str {
     if cfg!(feature = "all") {
         "all"
+    } else if cfg!(feature = "image-avif") {
+        "image-avif"
+    } else if cfg!(feature = "image-svg") {
+        "image-svg"
+    } else if cfg!(feature = "image-trace") {
+        "image-trace"
     } else if cfg!(feature = "image") {
         "image"
+    } else if cfg!(feature = "pdf-render") {
+        "pdf-render"
     } else if cfg!(feature = "pdf") {
         "pdf"
     } else if cfg!(feature = "office-pdf") {
@@ -53,10 +61,47 @@ pub fn registry() -> Arc<Registry> {
     oxi_detect::register(&mut reg);
     #[cfg(feature = "render")]
     oxi_render::register(&mut reg);
+    // `pdf` has the structure tools, `pdf-render` the hayro tools; `all` both.
     #[cfg(feature = "pdf")]
-    oxi_pdf::register(&mut reg);
+    oxi_pdf::register_structure(&mut reg);
+    #[cfg(feature = "pdf-render")]
+    oxi_pdf::register_render(&mut reg);
+    #[cfg(all(feature = "pdf-render", not(feature = "pdf")))]
+    reg.add_prober(oxi_pdf::PdfProber);
+    // `image`: every codec compiled in plus the image tools; `all` has it with
+    // every codec feature on. The smaller image modules carry no tools and only
+    // the PNG, JPEG and WebP codecs their jobs need: `image-avif` converts both
+    // ways (decoders and encoders), `image-svg` reads SVG and writes the web
+    // formats (encoders), `image-trace` reads them and writes SVG (decoders).
     #[cfg(feature = "image")]
-    oxi_image::register(&mut reg);
+    {
+        oxi_image::register_codecs(&mut reg);
+        oxi_image::register_tools(&mut reg);
+    }
+    #[cfg(all(
+        not(feature = "image"),
+        any(feature = "image-avif", feature = "image-svg", feature = "image-trace")
+    ))]
+    oxi_image::register_prober(&mut reg);
+    #[cfg(all(
+        not(feature = "image"),
+        any(feature = "image-avif", feature = "image-trace")
+    ))]
+    oxi_image::register_web_decoders(&mut reg);
+    #[cfg(all(
+        not(feature = "image"),
+        any(feature = "image-avif", feature = "image-svg")
+    ))]
+    oxi_image::register_web_encoders(&mut reg);
+    #[cfg(all(not(feature = "image"), feature = "image-avif"))]
+    oxi_image::register_avif(&mut reg);
+    #[cfg(all(not(feature = "image"), feature = "image-svg"))]
+    oxi_image::register_svg(&mut reg);
+    #[cfg(all(not(feature = "image"), feature = "image-trace"))]
+    oxi_image::register_trace(&mut reg);
+    // PDF pages to PNG or JPEG in one module: those two encoders only.
+    #[cfg(all(feature = "pdf-render", not(feature = "image-codecs")))]
+    oxi_image::register_png_jpeg_encoders(&mut reg);
     #[cfg(feature = "office")]
     oxi_office::register(&mut reg);
     #[cfg(feature = "office-pdf")]
@@ -95,8 +140,11 @@ pub fn families() -> Vec<&'static str> {
         (cfg!(feature = "core"), "data"),
         (cfg!(feature = "core"), "text"),
         (cfg!(feature = "core"), "crypto"),
-        (cfg!(feature = "image"), "image"),
-        (cfg!(feature = "pdf"), "pdf"),
+        (
+            cfg!(any(feature = "image-codecs", feature = "pdf-render")),
+            "image",
+        ),
+        (cfg!(any(feature = "pdf", feature = "pdf-render")), "pdf"),
         (cfg!(feature = "office"), "office"),
         (cfg!(feature = "office-pdf"), "typst"),
         (cfg!(feature = "slides"), "slides"),
@@ -266,11 +314,11 @@ pub fn fonts_external() -> bool {
 /// (page rendering, Office layout, SVG text). The manifest records it so the
 /// worker knows which modules may need the font pack.
 pub fn uses_fonts() -> bool {
-    cfg!(any(feature = "render", feature = "image"))
+    cfg!(feature = "fonts")
 }
 
-/// Font handling in a module with font-using code (render, image).
-#[cfg(any(feature = "render", feature = "image"))]
+/// Font handling in a module with font-using code (render, pdf, image-svg).
+#[cfg(feature = "fonts")]
 mod font_glue {
     use oxi_render::fonts;
 
@@ -293,7 +341,7 @@ mod font_glue {
 
 /// A module without font-using code ignores the pack, so it does not carry
 /// the Brotli decoder and font parser that checking one takes.
-#[cfg(not(any(feature = "render", feature = "image")))]
+#[cfg(not(feature = "fonts"))]
 mod font_glue {
     pub fn install(_blob: &[u8]) -> oxi::Result<()> {
         Ok(())
@@ -374,6 +422,9 @@ mod tests {
     #[cfg(not(any(
         feature = "render",
         feature = "image",
+        feature = "pdf",
+        feature = "office",
+        feature = "slides",
         feature = "sheet",
         feature = "archive",
         feature = "font",
@@ -497,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(any(feature = "render", feature = "image")))]
+    #[cfg(not(feature = "fonts"))]
     fn a_module_without_fonts_needs_no_font_pack() {
         assert!(!uses_fonts());
         assert!(fonts_installed());

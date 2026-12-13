@@ -225,6 +225,12 @@ export interface ManifestModule {
    * `Manifest.fonts` into the module before a job that needs fonts.
    */
   fonts?: { external: boolean; used: boolean };
+  /**
+   * A module that adds one heavy codec or tool set (AVIF, SVG rendering,
+   * tracing, PDF page rendering) to a family's base module. Chosen only when
+   * no other module but `all` covers the job.
+   */
+  secondary?: boolean;
 }
 
 /** The font pack shared by every module built with external fonts. */

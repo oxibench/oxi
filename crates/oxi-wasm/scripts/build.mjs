@@ -39,7 +39,12 @@ const modulesDir = path.join(dist, 'modules');
 
 const MB = 1_000_000;
 const BUDGET = { core: 2 * MB }; // every other module: 3 MB gzipped (architecture.md, "Budgets")
-const ALL_MODULES = ['core', 'image', 'pdf', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
+const ALL_MODULES = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
+// Modules that add one heavy codec or tool set to a family's base module. The
+// worker picks them only when no base module covers the job (manifest
+// `secondary: true`), so PNG to JPEG loads `image`, not the smaller
+// `image-trace` that also happens to cover it.
+const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render']);
 const WASM_FEATURES = [
   '--enable-simd', // some dependencies use simd128 (UTF-8 validation, Adler-32)
   '--enable-bulk-memory',
@@ -174,8 +179,8 @@ async function main() {
 
   for (const name of wanted) {
     const free = freeBytes();
-    if (free < 3_000_000_000) {
-      console.error(`stopping: only ${(free / 1e9).toFixed(1)} GB free (need 3 GB)`);
+    if (free < 2_000_000_000) {
+      console.error(`stopping: only ${(free / 1e9).toFixed(1)} GB free (need 2 GB, see CLAUDE.md)`);
       break;
     }
     console.log(`\n== ${name}`);
@@ -206,6 +211,7 @@ async function main() {
       bytes: built.bytes,
       gzip_bytes: built.gzip,
       budget_gzip_bytes: BUDGET[name] ?? 3 * MB,
+      secondary: SECONDARY.has(name),
       optimized: built.optimized,
       families: info.families,
       // {external, used}: built without the font pack / has code that needs it.

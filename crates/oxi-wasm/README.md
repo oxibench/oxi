@@ -119,15 +119,42 @@ the core** (engine, planner, detection for every format, and the data, text and
 crypto families). Loading two modules downloads the core twice. The worker loads
 the smallest module that covers a job, chosen from `dist/manifest.json` (module
 name, tool ids, formats read and written, sizes): tools named in the pipeline,
-the input formats (from file names) and the target format. It confirms the
-choice with `explain`; when a module has no route or tool for the job it moves
-on to the next larger one, ending with `all`.
+the input formats (from file names) and the target format. Modules marked
+`secondary` in the manifest (`image-avif`, `image-svg`, `image-trace`,
+`pdf-render`) come after every base module that covers the job, whatever their
+size: they carry one heavy codec and only the few common codecs that go with it,
+so a PNG to JPEG job takes `image` and a PDF merge takes `pdf`, while PNG to
+AVIF has no base module and takes `image-avif`. The worker confirms the choice
+with `explain`; when a module has no route or tool for the job it moves on to
+the next candidate, ending with `all`.
 
 `oxi::registry()` registers every family it was built with, so this crate
 builds its own registry (`shell::registry`) per module and
 `Engine::with_registry` takes it; LTO then drops the families a module does not
-register. Render (rasterize, pages to PDF and SVG) is in `pdf`, `office-pdf`,
-`slides` and `all` only.
+register. `oxi-image` and `oxi-pdf` also register in parts (`register_codecs`,
+`register_web_codecs`, `register_avif`, `register_svg`, `register_trace`,
+`register_tools`; `register_structure`, `register_render`), and each image
+codec tool holds its own codec function, so a module links only the codecs it
+registers. The split was checked by building each module and measuring it, not
+assumed.
+
+| Module | What it registers |
+| --- | --- |
+| `image` | every image tool; PNG, JPEG, GIF, WebP, TIFF, BMP, ICO, QOI codecs (no AVIF, SVG or tracing) |
+| `image-avif` | AVIF decoder and encoder; PNG, JPEG, WebP decoders and encoders |
+| `image-svg` | SVG to raster; PNG, JPEG, WebP encoders |
+| `image-trace` | `image.trace` and raster to SVG; PNG, JPEG, WebP decoders |
+| `pdf` | the `pdf.*` tools that need no rasterizer (merge, split, rotate, protect, extract-text, ...) |
+| `pdf-render` | `pdf.render`, `pdf.to-svg`, `pdf.ocr` and PDF to PNG/JPEG; hayro without its embedded standard-14 fonts and CMaps (standard fonts come from the font pack) |
+
+The render family (vector pages to raster, PDF and SVG through `oxi-render`)
+is in `office-pdf`, `slides` and `all` only. With hayro's embedded fonts off,
+`pdf-render` maps the standard 14 fonts (and non-embedded fonts, through the
+standard font hayro picks for them) to Liberation Sans, Serif and Mono. The
+resolver returns no font for Symbol and ZapfDingbats, and hayro's predefined
+CJK CMaps are not compiled in, so text in those fonts, or in non-embedded CJK
+fonts, can render differently from the native build. Only Helvetica text is
+tested (`tests/node/modules.test.mjs`).
 
 Office documents come in two modules. `office` converts between DOCX, ODT,
 RTF, EPUB, HTML, Markdown and text and runs the `office.*` tools. `office-pdf`
@@ -148,7 +175,8 @@ modules**. Every module is built with the `external-fonts` feature
 (`LICENSES.md`, the SIL OFL 1.1 texts), and lists it in `manifest.json`
 (`fonts: {file, bytes, sha256, licenses}`). Each module's manifest entry says
 whether it was built without the pack and has code that uses it
-(`fonts: {external, used}`: `image`, `pdf`, `office-pdf`, `slides`, `all`).
+(`fonts: {external, used}`: `image-svg`, `pdf`, `pdf-render`, `office-pdf`,
+`slides`, `all`).
 
 - A job that renders no text never downloads the pack (most conversions,
   probe, explain, `pdf.rotate`, Markdown to DOCX, ...). Nothing decides this
@@ -185,44 +213,40 @@ C ABI, Python, Node) are unchanged and keep the pack compiled in.
 
 Measured on 2026-12-14 with `node scripts/build.mjs` (wasm profile, `external-fonts`, wasm-bindgen 0.2.130, `wasm-opt -Oz`, gzip -9). MB = 10^6 bytes. Budgets from `docs/architecture.md`: core under 2 MB gzipped, each family module under 3 MB gzipped.
 
-| Module | Families (besides detection) | `.wasm` | gzipped | Budget | | Main weight |
-| --- | --- | ---: | ---: | ---: | --- | --- |
-| `core` | data, text, crypto | 4.06 MB | 1.63 MB | 2 MB | within | jsonschema, similar, regex, encoding tables |
-| `image` | data, text, crypto, image | 10.13 MB | 4.09 MB | 3 MB | **over** | rav1e (AVIF encoder), AVIF decoder, zune-jpeg, resvg and its text stack, fast_image_resize |
-| `pdf` | render, data, text, crypto, pdf | 10.81 MB | 4.54 MB | 3 MB | **over** | lopdf, hayro (with its built-in standard-14 fonts and CMaps, about 0.55 MB), krilla, skrifa |
-| `office` | data, text, crypto, office | 4.82 MB | 1.97 MB | 3 MB | within |  |
-| `office-pdf` | render, data, text, crypto, office, typst | 24.61 MB | 9.79 MB | 3 MB | **over** | Typst: 10.5 MB of static data in the module (core's 1.6 MB, the rest Typst's), plus wasmi, hayagriva, citationberg code |
-| `slides` | render, data, text, crypto, slides | 6.58 MB | 2.63 MB | 3 MB | within |  |
-| `sheet` | data, text, crypto, sheet | 4.46 MB | 1.82 MB | 3 MB | within |  |
-| `archive` | data, text, crypto, archive | 4.81 MB | 1.95 MB | 3 MB | within |  |
-| `font` | data, text, crypto, font | 5.18 MB | 2.24 MB | 3 MB | within |  |
-| `audio` | data, text, crypto, audio | 6.61 MB | 2.63 MB | 3 MB | within |  |
-| `video` | data, text, crypto, video | 6.39 MB | 2.55 MB | 3 MB | within |  |
-| `all` | every family above | 39.92 MB | 16.09 MB | 3 MB | **over** | every family |
-| font pack | `fonts/fonts-<hash>.pack`, fetched only by jobs that need fonts | 2.32 MB | 2.32 MB | | | 20 faces, Brotli-11 (gzip adds nothing) |
+| Module | Families (besides detection) | `.wasm` | gzipped | Budget | | Before this split | Main weight |
+| --- | --- | ---: | ---: | ---: | --- | ---: | --- |
+| `core` | data, text, crypto | 4.06 MB | 1.63 MB | 2 MB | within | 1.63 MB | jsonschema, similar, regex, encoding tables |
+| `image` | data, text, crypto, image (no AVIF, SVG, tracing) | 6.33 MB | 2.56 MB | 3 MB | within | 4.09 MB | image codecs, zune-jpeg, fast_image_resize |
+| `image-avif` | data, text, crypto, image (AVIF + web formats) | 6.74 MB | 2.73 MB | 3 MB | within | | rav1e, the AVIF decoder |
+| `image-svg` | data, text, crypto, image (SVG to raster) | 6.95 MB | 2.86 MB | 3 MB | within | | resvg, usvg and its text stack |
+| `image-trace` | data, text, crypto, image (raster to SVG) | 5.11 MB | 2.07 MB | 3 MB | within | | vtracer |
+| `pdf` | data, text, crypto, pdf (no rasterizer) | 5.58 MB | 2.22 MB | 3 MB | within | 4.54 MB | lopdf, krilla, skrifa |
+| `pdf-render` | data, text, crypto, pdf (render tools), PNG/JPEG encoders | 8.25 MB | 3.29 MB | 3 MB | **over** | | hayro (without its embedded fonts), lopdf |
+| `office` | data, text, crypto, office | 4.83 MB | 1.97 MB | 3 MB | within | 1.97 MB |  |
+| `office-pdf` | render, data, text, crypto, office, typst | 24.62 MB | 9.79 MB | 3 MB | **over** | 9.79 MB | Typst: 10.5 MB of static data in the module (core's 1.6 MB, the rest Typst's), plus wasmi, hayagriva, citationberg code |
+| `slides` | render, data, text, crypto, slides | 6.58 MB | 2.63 MB | 3 MB | within | 2.63 MB |  |
+| `sheet` | data, text, crypto, sheet | 4.46 MB | 1.82 MB | 3 MB | within | 1.82 MB |  |
+| `archive` | data, text, crypto, archive | 4.81 MB | 1.95 MB | 3 MB | within | 1.95 MB |  |
+| `font` | data, text, crypto, font | 5.19 MB | 2.24 MB | 3 MB | within | 2.24 MB |  |
+| `audio` | data, text, crypto, audio | 6.61 MB | 2.64 MB | 3 MB | within | 2.63 MB |  |
+| `video` | data, text, crypto, video | 6.39 MB | 2.55 MB | 3 MB | within | 2.55 MB |  |
+| `all` | every family above | 39.38 MB | 15.61 MB | 3 MB | **over** | 16.09 MB | every family |
+| font pack | `fonts/fonts-<hash>.pack`, fetched only by jobs that need fonts | 2.32 MB | 2.32 MB | | | 2.32 MB | 20 faces, Brotli-11 (gzip adds nothing) |
 
 Before the font pack was split out (same day, same build settings, fonts
 compiled in): `image` 12.45 MB / 6.41 MB gzipped, `pdf` 13.13 / 6.87, `office`
 (then with Typst) 26.94 / 12.11, `slides` 8.90 / 4.95.
 
 Every family module includes the core (about 1.6 MB of the gzipped size). `all`
-is the fallback for cross-family jobs and is far over any budget. What keeps
-the three remaining modules over budget is linked by their family crates, not
-by the shell or the fonts, and the shell cannot leave it out: a family
-registers all its tools with one `register` call, so LTO keeps everything
-those tools reach.
+is the fallback for cross-family jobs and is far over any budget. Two modules
+remain over budget:
 
-- `pdf`: hayro is used with its default features, so it embeds the Foxit
-  standard-14 fonts and the Adobe CMaps. Turning those off and resolving
-  standard fonts from this font pack (Liberation is metric-compatible) would
-  save about 0.55 MB. Even then the module would be near 4 MB. To get under
-  3 MB, `oxi-pdf` would need separate registration for structure tools
-  (lopdf: merge, split, rotate, protect, ...) and rendering tools (hayro:
-  render, to-svg, ocr), so they could go in two modules.
-- `image`: AVIF encoding (rav1e and its scene detection) and the AVIF decoder
-  are about 0.8 MB of code before compression. If `oxi-image` registered AVIF,
-  SVG and tracing apart from the common raster codecs, they could move to a
-  second module.
+- `pdf-render` (3.29 MB): built without hayro's embedded standard-14 fonts
+  and CMaps (they were about 0.5 MB gzipped; the standard fonts come from the
+  font pack instead) and without the render family. Leaving out the PNG and
+  JPEG encoders too still leaves about 3.2 MB, so they stay. What is left is
+  the core, hayro and lopdf, which loads the document before hayro renders it
+  and is shared with the prober.
 - `office-pdf`: Typst has no cargo features. Its standard library reaches
   hyphenation, ICU segmentation data, CSL styles and locales, syntax
   definitions and the wasmi plugin runtime, so all of it is linked. The
@@ -266,7 +290,7 @@ npm test                                           # Node tests (need the core m
 node scripts/serve.mjs                             # demo on http://localhost:8080/
 ```
 
-The build script stops when less than 3 GB of disk is free. `wasm-opt` runs
+The build script stops when less than 2 GB of disk is free. `wasm-opt` runs
 with SIMD enabled because some dependencies use `simd128` (all current browsers
 support it).
 
@@ -277,6 +301,12 @@ support it).
   probe, tools, explain, a JSON to YAML conversion, an inspect tool, error paths
   (thrown and per input), event order and a pre-set cancel flag.
 - `tests/node/select.test.mjs`: module selection against a synthetic manifest.
+- `tests/node/modules.test.mjs`: module selection against the built manifest,
+  and the job run in the chosen module: PDF merge (`pdf`), PDF to PNG with and
+  without text (`pdf-render`; the text page fetches the font pack once and
+  draws dark pixels), PNG to JPEG (`image`), PNG to AVIF and back
+  (`image-avif`), SVG to PNG (`image-svg`), PNG to SVG and `image.trace`
+  (`image-trace`).
 - `tests/node/fonts.test.mjs`: the font pack. A worker core in the test
   process with a counting `readBytes` checks that JSON to YAML, Markdown to
   DOCX, `pdf.rotate` and probe never fetch the pack. DOCX to PDF fetches it

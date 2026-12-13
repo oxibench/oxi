@@ -92,6 +92,33 @@
     });
   }
 
+  if (manifest.modules.some((m) => m.name === 'image-avif')) {
+    await attempt('PNG to AVIF loads the image-avif module', async () => {
+      const canvas = new OffscreenCanvas(32, 24);
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#36c';
+      g.fillRect(0, 0, 32, 24);
+      const png = await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+      const r = await client.run({ format: 'avif' }, [{ name: 'blue.png', data: png }]).result;
+      const out = new Uint8Array(r.outputs[0].data);
+      const brand = new TextDecoder().decode(out.subarray(4, 12));
+      info.pngToAvif = { module: r.module, size: out.length, brand };
+      return r.module === 'image-avif' && brand === 'ftypavif';
+    });
+  }
+
+  if (manifest.modules.some((m) => m.name === 'image-svg')) {
+    await attempt('SVG to PNG loads the image-svg module', async () => {
+      const svg = new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#0a0"/></svg>',
+      );
+      const r = await client.run({ format: 'png' }, [{ name: 'green.svg', data: svg.buffer }]).result;
+      const out = new Uint8Array(r.outputs[0].data);
+      info.svgToPng = { module: r.module, size: out.length };
+      return r.module === 'image-svg' && out[1] === 0x50 && out[2] === 0x4e && out[3] === 0x47;
+    });
+  }
+
   if (manifest.fonts && manifest.modules.some((m) => m.name === 'office-pdf')) {
     // A shared client so the font pack is fetched by one worker; chrome-cdp.mjs
     // counts the downloads in the server log.

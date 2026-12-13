@@ -1,7 +1,8 @@
 //! Oxibench: PDF family.
 //!
 //! Every tool reads PDF bytes with `lopdf`, works on the object graph, and
-//! writes PDF bytes back. Rendering uses `hayro`. Image codecs and OCR come
+//! writes PDF bytes back. Rendering uses `hayro`, behind the `render`
+//! feature (on by default; see [`register_render`]). Image codecs and OCR come
 //! from other families through the registry, never by import.
 //!
 //! Security: JavaScript, launch actions and links are never executed or
@@ -67,29 +68,48 @@ mod image;
 mod interp;
 mod layout;
 mod linearize;
+#[cfg(feature = "render")]
 mod ocr;
 mod pngbytes;
 mod probe;
+#[cfg(feature = "render")]
+mod rasterize;
 mod render;
 mod security;
 mod standards;
 mod structure;
+#[cfg(feature = "render")]
 mod svgout;
 mod util;
 
 pub use content::{Annotate, FillForm, Flatten, PageNumbers, Redact, SignVisual, Watermark};
 pub use doc::DecodeDoc;
 pub use extract::{DecodeTable, ExtractAttachments, ExtractImages, ExtractTables, ExtractText};
+#[cfg(feature = "render")]
 pub use ocr::Ocr;
 pub use probe::PdfProber;
-pub use render::{ConvertPdfRaster, EncodeRaster, FromImages, Render};
+#[cfg(feature = "render")]
+pub use rasterize::{ConvertPdfRaster, Render};
+pub use render::{EncodeRaster, FromImages};
 pub use security::{Metadata, Protect, SetMetadata, Strip, Unlock};
 pub use standards::{ToPdfa, Validate};
 pub use structure::{Compress, Crop, ExtractPages, Linearize, Merge, Reorder, Rotate, Split};
+#[cfg(feature = "render")]
 pub use svgout::{ConvertPdfSvg, ToSvg};
 
-/// Register this crate's tools, probers and detectors.
+/// Register this crate's tools, probers and detectors: [`register_structure`]
+/// plus, with the `render` feature (on by default), [`register_render`].
 pub fn register(reg: &mut Registry) {
+    register_structure(reg);
+    #[cfg(feature = "render")]
+    register_render(reg);
+}
+
+/// Tools that work on the object graph with `lopdf` and never rasterize:
+/// merge, split, rotate, watermark, metadata, text and image extraction,
+/// compress, protect, validate, images to PDF, and the prober. Needs no
+/// `hayro`, so a build without the `render` feature stays small.
+pub fn register_structure(reg: &mut Registry) {
     reg.add(Merge);
     reg.add(Split);
     reg.add(Reorder);
@@ -115,15 +135,22 @@ pub fn register(reg: &mut Registry) {
     reg.add(ExtractTables);
     reg.add(DecodeTable);
     reg.add(ExtractAttachments);
-    reg.add(Render);
     reg.add(FromImages);
     reg.add(EncodeRaster);
-    reg.add(ConvertPdfRaster);
-    reg.add(ConvertPdfSvg);
-    reg.add(ToSvg);
     reg.add(DecodeDoc);
     reg.add(Validate);
     reg.add(ToPdfa);
-    reg.add(Ocr);
     reg.add_prober(PdfProber);
+}
+
+/// Tools that render pages with `hayro` (the `render` feature): pages to
+/// images and to SVG, the PDF-to-raster and PDF-to-SVG planner edges, and OCR
+/// (which renders the pages it recognises).
+#[cfg(feature = "render")]
+pub fn register_render(reg: &mut Registry) {
+    reg.add(Render);
+    reg.add(ConvertPdfRaster);
+    reg.add(ConvertPdfSvg);
+    reg.add(ToSvg);
+    reg.add(Ocr);
 }

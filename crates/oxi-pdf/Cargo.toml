@@ -7,12 +7,22 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["render", "embedded-std-fonts"]
+# Page rendering with hayro: `pdf.render`, `pdf.to-svg`, `pdf.ocr` and the
+# PDF-to-raster and PDF-to-SVG planner edges. Off, only the lopdf tools remain.
+render = ["dep:hayro"]
+# hayro's built-in substitutes for the 14 standard fonts and its Adobe CMaps
+# (about 0.5 MB). Off, standard fonts are rendered with the bundled Liberation
+# faces from oxi-render (the WebAssembly build fetches them on demand).
+embedded-std-fonts = ["render", "hayro/embed-fonts", "hayro/embed-cmaps"]
+
 [dependencies]
 oxi-core.workspace = true
 oxi-render.workspace = true
 serde_json.workspace = true
 getrandom = "0.4"
-hayro = "0.10.0"
+hayro = { version = "0.10.0", optional = true, default-features = false }
 lopdf = { version = "0.48.0", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 

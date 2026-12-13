@@ -10,8 +10,7 @@ use crate::util::{self, load_input, pages, parse_pages};
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageData,
-    ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData, Paint, StrokeProps,
-    TransformExt, interpret_page,
+    ImageDrawProps, InterpreterCache, LumaData, Paint, StrokeProps, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::{Affine, BezPath, Cap, Join};
@@ -493,7 +492,7 @@ fn page_svg<'a>(
         target,
         cache,
         page.xref(),
-        InterpreterSettings::default(),
+        crate::rasterize::interpreter_settings(),
     );
     let mut device = SvgDevice::new(ctx);
     util::guarded("converting a page to SVG", || {

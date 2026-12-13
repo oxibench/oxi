@@ -25,66 +25,72 @@ pub(crate) fn decode_with(
     data: &[u8],
     svg: &crate::svg::SvgOpts,
 ) -> Result<Raster> {
-    ctx.limits.check_input(data.len() as u64)?;
     if format == SVG {
-        return crate::svg::render(ctx, data, svg);
+        return decode_svg(ctx, data, svg);
     }
+    let dec = decoder_for(format).ok_or_else(|| {
+        if format == AVIF || format == HEIC {
+            crate::util::not_built(format, "avif")
+        } else {
+            OxiError::unsupported("E-IMAGE-FORMAT", format!("no image decoder for `{format}`"))
+        }
+    })?;
+    decode_using(ctx, format, data, dec)
+}
+
+/// SVG to raster (the `svg` feature).
+fn decode_svg(ctx: &Ctx, data: &[u8], svg: &crate::svg::SvgOpts) -> Result<Raster> {
+    ctx.limits.check_input(data.len() as u64)?;
+    #[cfg(feature = "svg")]
+    return crate::svg::render(ctx, data, svg);
+    #[cfg(not(feature = "svg"))]
+    {
+        let _ = svg;
+        Err(crate::util::not_built(SVG, "svg"))
+    }
+}
+
+/// One format's decoder, called by [`decode_using`] after the header checks.
+pub(crate) type DecodeFn = fn(&Ctx, &[u8], &HeaderInfo) -> Result<Raster>;
+
+/// The decoder for a raster format compiled into this build (not SVG).
+fn decoder_for(format: FormatId) -> Option<DecodeFn> {
+    Some(match format {
+        f if f == PNG => dec_png,
+        f if f == JPEG => dec_jpeg,
+        f if f == GIF => dec_gif,
+        f if f == WEBP => dec_webp,
+        f if f == TIFF => dec_tiff,
+        f if f == BMP => dec_bmp,
+        f if f == ICO => dec_ico,
+        f if f == QOI => dec_qoi,
+        #[cfg(feature = "avif")]
+        f if f == AVIF => dec_avif,
+        #[cfg(feature = "avif")]
+        f if f == HEIC => dec_heic,
+        _ => return None,
+    })
+}
+
+/// Decode with a given decoder: header scan and pixel limit first, then the
+/// common clean-up (DPI from the header, grey colour space, EXIF prefix).
+pub(crate) fn decode_using(
+    ctx: &Ctx,
+    format: FormatId,
+    data: &[u8],
+    dec: DecodeFn,
+) -> Result<Raster> {
+    ctx.limits.check_input(data.len() as u64)?;
     let info = header::scan(format, data)?;
     ctx.limits
         .check_pixels(info.width, info.height, info.frames)?;
-    let mut raster = match format {
-        f if f == PNG => decode_png(ctx, data, &info)?,
-        f if f == JPEG => {
-            // The JPEG decoder fills a cut-off scan with grey; a missing EOI
-            // marker after the scan is the reliable sign of truncation.
-            let sos = data.windows(2).position(|w| w == [0xFF, 0xDA]);
-            let eoi = data.windows(2).rposition(|w| w == [0xFF, 0xD9]);
-            if !matches!((sos, eoi), (Some(s), Some(e)) if e > s) {
-                return Err(crate::util::truncated(JPEG));
-            }
-            let dec = image::codecs::jpeg::JpegDecoder::new(Cursor::new(data))
-                .map_err(|e| image_err(JPEG, e))?;
-            still(ctx, JPEG, dec)?
-        }
-        f if f == GIF => decode_gif(ctx, data)?,
-        f if f == WEBP => decode_webp(ctx, data)?,
-        f if f == TIFF => {
-            let dec = image::codecs::tiff::TiffDecoder::new(Cursor::new(data))
-                .map_err(|e| image_err(TIFF, e))?;
-            if info.frames > 1 {
-                ctx.warn(
-                    "W-IMAGE-PAGES-SKIPPED",
-                    format!(
-                        "the TIFF has {} pages; only the first is decoded",
-                        info.frames
-                    ),
-                );
-            }
-            still(ctx, TIFF, dec)?
-        }
-        f if f == BMP => {
-            let dec = image::codecs::bmp::BmpDecoder::new(Cursor::new(data))
-                .map_err(|e| image_err(BMP, e))?;
-            still(ctx, BMP, dec)?
-        }
-        f if f == ICO => {
-            let dec = image::codecs::ico::IcoDecoder::new(Cursor::new(data))
-                .map_err(|e| image_err(ICO, e))?;
-            still(ctx, ICO, dec)?
-        }
-        f if f == QOI => {
-            let dec = image::codecs::qoi::QoiDecoder::new(Cursor::new(data))
-                .map_err(|e| image_err(QOI, e))?;
-            still(ctx, QOI, dec)?
-        }
-        f if f == AVIF || f == HEIC => decode_heif(ctx, format, data)?,
-        other => {
-            return Err(OxiError::unsupported(
-                "E-IMAGE-FORMAT",
-                format!("no image decoder for `{other}`"),
-            ));
-        }
-    };
+    let raster = dec(ctx, data, &info)?;
+    finish(raster, &info)
+}
+
+/// The common clean-up after a decoder: DPI from the header, grey colour
+/// space, EXIF without its `Exif\0\0` prefix, and a final validation.
+fn finish(mut raster: Raster, info: &HeaderInfo) -> Result<Raster> {
     if raster.dpi.is_none() {
         raster.dpi = info.dpi;
     }
@@ -97,6 +103,74 @@ pub(crate) fn decode_with(
         .map(|e| Bytes::copy_from_slice(crate::exifutil::without_prefix(&e)));
     crate::raster::validate(&raster)?;
     Ok(raster)
+}
+
+fn dec_png(ctx: &Ctx, data: &[u8], info: &HeaderInfo) -> Result<Raster> {
+    decode_png(ctx, data, info)
+}
+
+fn dec_jpeg(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    // The JPEG decoder fills a cut-off scan with grey; a missing EOI
+    // marker after the scan is the reliable sign of truncation.
+    let sos = data.windows(2).position(|w| w == [0xFF, 0xDA]);
+    let eoi = data.windows(2).rposition(|w| w == [0xFF, 0xD9]);
+    if !matches!((sos, eoi), (Some(s), Some(e)) if e > s) {
+        return Err(crate::util::truncated(JPEG));
+    }
+    let dec =
+        image::codecs::jpeg::JpegDecoder::new(Cursor::new(data)).map_err(|e| image_err(JPEG, e))?;
+    still(ctx, JPEG, dec)
+}
+
+fn dec_gif(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    decode_gif(ctx, data)
+}
+
+fn dec_webp(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    decode_webp(ctx, data)
+}
+
+fn dec_tiff(ctx: &Ctx, data: &[u8], info: &HeaderInfo) -> Result<Raster> {
+    let dec =
+        image::codecs::tiff::TiffDecoder::new(Cursor::new(data)).map_err(|e| image_err(TIFF, e))?;
+    if info.frames > 1 {
+        ctx.warn(
+            "W-IMAGE-PAGES-SKIPPED",
+            format!(
+                "the TIFF has {} pages; only the first is decoded",
+                info.frames
+            ),
+        );
+    }
+    still(ctx, TIFF, dec)
+}
+
+fn dec_bmp(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    let dec =
+        image::codecs::bmp::BmpDecoder::new(Cursor::new(data)).map_err(|e| image_err(BMP, e))?;
+    still(ctx, BMP, dec)
+}
+
+fn dec_ico(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    let dec =
+        image::codecs::ico::IcoDecoder::new(Cursor::new(data)).map_err(|e| image_err(ICO, e))?;
+    still(ctx, ICO, dec)
+}
+
+fn dec_qoi(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    let dec =
+        image::codecs::qoi::QoiDecoder::new(Cursor::new(data)).map_err(|e| image_err(QOI, e))?;
+    still(ctx, QOI, dec)
+}
+
+#[cfg(feature = "avif")]
+fn dec_avif(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    decode_heif(ctx, AVIF, data)
+}
+
+#[cfg(feature = "avif")]
+fn dec_heic(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    decode_heif(ctx, HEIC, data)
 }
 
 fn image_limits(ctx: &Ctx, w: u32, h: u32) -> image::Limits {
@@ -207,13 +281,13 @@ fn delay_ms(d: image::Delay) -> u32 {
 }
 
 /// Collect composited RGBA8 frames from an animation decoder.
-fn collect_frames<'a>(
+fn collect_frames(
     ctx: &Ctx,
     format: FormatId,
     w: u32,
     h: u32,
     expected: u32,
-    frames: image::Frames<'a>,
+    frames: impl Iterator<Item = image::ImageResult<image::Frame>>,
 ) -> Result<Vec<Frame>> {
     let mut out = Vec::new();
     for (i, frame) in frames.enumerate() {
@@ -269,6 +343,25 @@ fn decode_png(ctx: &Ctx, data: &[u8], info: &HeaderInfo) -> Result<Raster> {
     still(ctx, PNG, dec)
 }
 
+/// Only the first frame of a GIF, for a still target: the pixel limit applies
+/// to that one frame, not to the whole animation, and later frames are never
+/// decoded. Returns the frame count from the header too.
+pub(crate) fn decode_gif_first_frame(ctx: &Ctx, data: &[u8]) -> Result<(Raster, u32)> {
+    ctx.limits.check_input(data.len() as u64)?;
+    let info = header::scan(GIF, data)?;
+    ctx.limits.check_pixels(info.width, info.height, 1)?;
+    let mut dec =
+        image::codecs::gif::GifDecoder::new(Cursor::new(data)).map_err(|e| image_err(GIF, e))?;
+    let (w, h) = dec.dimensions();
+    ctx.limits.check_pixels(w, h, 1)?;
+    dec.set_limits(image_limits(ctx, w, h))
+        .map_err(|e| image_err(GIF, e))?;
+    let meta = read_meta(ctx, &mut dec);
+    let frames = collect_frames(ctx, GIF, w, h, 1, dec.into_frames().take(1))?;
+    let raster = raster_from(w, h, PixelFormat::Rgba8, frames, meta, 0);
+    Ok((finish(raster, &info)?, info.frames))
+}
+
 fn decode_gif(ctx: &Ctx, data: &[u8]) -> Result<Raster> {
     let mut dec =
         image::codecs::gif::GifDecoder::new(Cursor::new(data)).map_err(|e| image_err(GIF, e))?;
@@ -299,6 +392,7 @@ fn decode_webp(ctx: &Ctx, data: &[u8]) -> Result<Raster> {
     Ok(raster_from(w, h, PixelFormat::Rgba8, frames, meta, loops))
 }
 
+#[cfg(feature = "avif")]
 fn heif_err(format: FormatId, e: heifer::Error) -> OxiError {
     match e {
         heifer::Error::Unsupported(what) if format == HEIC => OxiError::unsupported(
@@ -316,6 +410,7 @@ fn heif_err(format: FormatId, e: heifer::Error) -> OxiError {
     }
 }
 
+#[cfg(feature = "avif")]
 fn decode_heif(ctx: &Ctx, format: FormatId, data: &[u8]) -> Result<Raster> {
     #[cfg(not(feature = "heic"))]
     if format == HEIC {
@@ -394,71 +489,105 @@ fn decode_heif(ctx: &Ctx, format: FormatId, data: &[u8]) -> Result<Raster> {
 
 // ---------------------------------------------------------------- tools
 
-/// `image.decode.<format>`.
+/// `image.decode.<format>`. Each raster decoder holds its own function, so
+/// a build that registers only some decoders links only those; SVG has none
+/// (`dec: None`) and is rendered by [`decode_with`].
+#[derive(Clone, Copy)]
 pub(crate) struct DecodeTool {
     pub id: &'static str,
     pub format: FormatId,
     pub summary: &'static str,
+    pub dec: Option<DecodeFn>,
 }
+
+/// The PNG decoder tool.
+pub(crate) const PNG_DECODER: DecodeTool = DecodeTool {
+    id: "image.decode.png",
+    format: PNG,
+    summary: "Decode PNG and APNG to a raster",
+    dec: Some(dec_png),
+};
+
+/// The JPEG decoder tool.
+pub(crate) const JPEG_DECODER: DecodeTool = DecodeTool {
+    id: "image.decode.jpeg",
+    format: JPEG,
+    summary: "Decode JPEG to a raster",
+    dec: Some(dec_jpeg),
+};
+
+/// The WEBP decoder tool.
+pub(crate) const WEBP_DECODER: DecodeTool = DecodeTool {
+    id: "image.decode.webp",
+    format: WEBP,
+    summary: "Decode still and animated WebP to a raster",
+    dec: Some(dec_webp),
+};
+
+/// The AVIF decoder tool.
+#[cfg(feature = "avif")]
+pub(crate) const AVIF_DECODER: DecodeTool = DecodeTool {
+    id: "image.decode.avif",
+    format: AVIF,
+    summary: "Decode AVIF to a raster (pure-Rust AV1)",
+    dec: Some(dec_avif),
+};
+
+/// The SVG decoder tool.
+#[cfg(feature = "svg")]
+pub(crate) const SVG_DECODER: DecodeTool = DecodeTool {
+    id: "image.decode.svg",
+    format: SVG,
+    summary: "Render SVG to a raster; never fetches external resources",
+    dec: None,
+};
 
 /// All decoders.
 pub(crate) const DECODERS: &[DecodeTool] = &[
-    DecodeTool {
-        id: "image.decode.png",
-        format: PNG,
-        summary: "Decode PNG and APNG to a raster",
-    },
-    DecodeTool {
-        id: "image.decode.jpeg",
-        format: JPEG,
-        summary: "Decode JPEG to a raster",
-    },
-    DecodeTool {
-        id: "image.decode.webp",
-        format: WEBP,
-        summary: "Decode still and animated WebP to a raster",
-    },
+    PNG_DECODER,
+    JPEG_DECODER,
+    WEBP_DECODER,
     DecodeTool {
         id: "image.decode.gif",
         format: GIF,
         summary: "Decode still and animated GIF to a raster",
+        dec: Some(dec_gif),
     },
     DecodeTool {
         id: "image.decode.tiff",
         format: TIFF,
         summary: "Decode the first page of a TIFF to a raster",
+        dec: Some(dec_tiff),
     },
     DecodeTool {
         id: "image.decode.bmp",
         format: BMP,
         summary: "Decode BMP to a raster",
+        dec: Some(dec_bmp),
     },
     DecodeTool {
         id: "image.decode.ico",
         format: ICO,
         summary: "Decode the largest icon of an ICO to a raster",
+        dec: Some(dec_ico),
     },
     DecodeTool {
         id: "image.decode.qoi",
         format: QOI,
         summary: "Decode QOI to a raster",
+        dec: Some(dec_qoi),
     },
-    DecodeTool {
-        id: "image.decode.avif",
-        format: AVIF,
-        summary: "Decode AVIF to a raster (pure-Rust AV1)",
-    },
+    #[cfg(feature = "avif")]
+    AVIF_DECODER,
     #[cfg(feature = "heic")]
     DecodeTool {
         id: "image.decode.heic",
         format: HEIC,
         summary: "Decode HEIC/HEIF to a raster (pure-Rust HEVC)",
+        dec: Some(dec_heic),
     },
-    DecodeTool {
-        id: "image.decode.svg",
-        format: SVG,
-        summary: "Render SVG to a raster; never fetches external resources",
-    },
+    #[cfg(feature = "svg")]
+    SVG_DECODER,
 ];
 
 impl Tool for DecodeTool {
@@ -493,8 +622,10 @@ impl Tool for DecodeTool {
         } else {
             crate::svg::SvgOpts::default()
         };
-        Ok(vec![
-            decode_with(ctx, self.format, &blob.data, &svg)?.into(),
-        ])
+        let raster = match self.dec {
+            Some(dec) => decode_using(ctx, self.format, &blob.data, dec)?,
+            None => decode_svg(ctx, &blob.data, &svg)?,
+        };
+        Ok(vec![raster.into()])
     }
 }

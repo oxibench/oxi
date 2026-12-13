@@ -31,11 +31,23 @@ pub(crate) struct Params {
     pub quality: Option<u8>,
     pub effort: Effort,
     /// AVIF speed, 1 (slow) to 10 (fast).
+    #[cfg_attr(not(feature = "avif"), allow(dead_code))]
     pub speed: Option<u8>,
 }
 
 /// Formats this crate can write.
-pub(crate) const WRITABLE: &[FormatId] = &[PNG, JPEG, WEBP, GIF, TIFF, BMP, ICO, QOI, AVIF];
+pub(crate) const WRITABLE: &[FormatId] = &[
+    PNG,
+    JPEG,
+    WEBP,
+    GIF,
+    TIFF,
+    BMP,
+    ICO,
+    QOI,
+    #[cfg(feature = "avif")]
+    AVIF,
+];
 
 /// Whether the format's encoder is lossy at any setting.
 pub(crate) fn is_lossy(format: FormatId) -> bool {
@@ -158,7 +170,10 @@ pub(crate) fn encode(ctx: &Ctx, r: &Raster, format: FormatId, p: &Params) -> Res
         f if f == BMP => encode_bmp(ctx, r),
         f if f == ICO => encode_ico(ctx, std::slice::from_ref(r)),
         f if f == QOI => encode_qoi(ctx, r),
+        #[cfg(feature = "avif")]
         f if f == AVIF => encode_avif(ctx, r, p),
+        #[cfg(not(feature = "avif"))]
+        f if f == AVIF => Err(crate::util::not_built(AVIF, "avif")),
         other => Err(OxiError::unsupported(
             "E-IMAGE-NO-ENCODER",
             format!("this build cannot write `{other}` images"),
@@ -730,6 +745,7 @@ fn encode_qoi(ctx: &Ctx, r: &Raster) -> Result<Vec<u8>> {
 
 // ---------------------------------------------------------------- AVIF
 
+#[cfg(feature = "avif")]
 fn encode_avif(ctx: &Ctx, r: &Raster, p: &Params) -> Result<Vec<u8>> {
     let mut r = first_frame_only(ctx, r, AVIF);
     if !crate::color::is_srgb(&r) {
@@ -822,6 +838,7 @@ pub(crate) struct JpegOpts {
 }
 
 /// AVIF encoder options.
+#[cfg(feature = "avif")]
 #[derive(ToolOptions)]
 pub(crate) struct AvifOpts {
     /// Quality, 1 (smallest) to 100 (best)
@@ -840,63 +857,122 @@ fn effort(s: &str) -> Effort {
     }
 }
 
-/// `image.encode.<format>`.
+/// One format's encoder, called after [`prepare`].
+pub(crate) type EncodeFn = fn(&Ctx, &Raster, &Params) -> Result<Vec<u8>>;
+
+/// `image.encode.<format>`. Each tool holds its own encoder function rather
+/// than going through [`encode`], so a build that registers only some
+/// encoders (see `register_png_jpeg_encoders`) links only those.
+#[derive(Clone, Copy)]
 pub(crate) struct EncodeTool {
     pub id: &'static str,
     pub format: FormatId,
     pub summary: &'static str,
+    pub enc: EncodeFn,
 }
+
+fn encode_gif_p(ctx: &Ctx, r: &Raster, _: &Params) -> Result<Vec<u8>> {
+    encode_gif(ctx, r)
+}
+fn encode_bmp_p(ctx: &Ctx, r: &Raster, _: &Params) -> Result<Vec<u8>> {
+    encode_bmp(ctx, r)
+}
+fn encode_ico_p(ctx: &Ctx, r: &Raster, _: &Params) -> Result<Vec<u8>> {
+    encode_ico(ctx, std::slice::from_ref(r))
+}
+fn encode_qoi_p(ctx: &Ctx, r: &Raster, _: &Params) -> Result<Vec<u8>> {
+    encode_qoi(ctx, r)
+}
+
+/// The BMP encoder tool.
+pub(crate) const BMP_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.bmp",
+    format: BMP,
+    summary: "Encode a raster as BMP",
+    enc: encode_bmp_p,
+};
+
+/// The ICO encoder tool.
+pub(crate) const ICO_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.ico",
+    format: ICO,
+    summary: "Encode a raster as an ICO icon (at most 256x256)",
+    enc: encode_ico_p,
+};
+
+/// The QOI encoder tool.
+pub(crate) const QOI_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.qoi",
+    format: QOI,
+    summary: "Encode a raster as QOI",
+    enc: encode_qoi_p,
+};
+
+/// The PNG encoder tool.
+pub(crate) const PNG_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.png",
+    format: PNG,
+    summary: "Encode a raster as PNG (APNG for animations), keeping 16-bit, alpha, ICC, EXIF, XMP and DPI",
+    enc: encode_png,
+};
+
+/// The JPEG encoder tool.
+pub(crate) const JPEG_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.jpeg",
+    format: JPEG,
+    summary: "Encode a raster as JPEG, keeping ICC, EXIF, XMP and DPI",
+    enc: encode_jpeg,
+};
+
+/// The WebP encoder tool.
+pub(crate) const WEBP_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.webp",
+    format: WEBP,
+    summary: "Encode a raster as lossless WebP (animated for several frames)",
+    enc: encode_webp,
+};
+
+/// The AVIF encoder tool.
+#[cfg(feature = "avif")]
+pub(crate) const AVIF_ENCODER: EncodeTool = EncodeTool {
+    id: "image.encode.avif",
+    format: AVIF,
+    summary: "Encode a raster as AVIF with ravif",
+    enc: encode_avif,
+};
 
 /// All encoders.
 pub(crate) const ENCODERS: &[EncodeTool] = &[
-    EncodeTool {
-        id: "image.encode.png",
-        format: PNG,
-        summary: "Encode a raster as PNG (APNG for animations), keeping 16-bit, alpha, ICC, EXIF, XMP and DPI",
-    },
-    EncodeTool {
-        id: "image.encode.jpeg",
-        format: JPEG,
-        summary: "Encode a raster as JPEG, keeping ICC, EXIF, XMP and DPI",
-    },
-    EncodeTool {
-        id: "image.encode.webp",
-        format: WEBP,
-        summary: "Encode a raster as lossless WebP (animated for several frames)",
-    },
+    PNG_ENCODER,
+    JPEG_ENCODER,
+    WEBP_ENCODER,
     EncodeTool {
         id: "image.encode.gif",
         format: GIF,
         summary: "Encode a raster as GIF (animated for several frames)",
+        enc: encode_gif_p,
     },
     EncodeTool {
         id: "image.encode.tiff",
         format: TIFF,
         summary: "Encode a raster as Deflate TIFF, one page per frame, keeping 16-bit, ICC, XMP and DPI",
+        enc: encode_tiff,
     },
-    EncodeTool {
-        id: "image.encode.bmp",
-        format: BMP,
-        summary: "Encode a raster as BMP",
-    },
-    EncodeTool {
-        id: "image.encode.ico",
-        format: ICO,
-        summary: "Encode a raster as an ICO icon (at most 256x256)",
-    },
-    EncodeTool {
-        id: "image.encode.qoi",
-        format: QOI,
-        summary: "Encode a raster as QOI",
-    },
-    EncodeTool {
-        id: "image.encode.avif",
-        format: AVIF,
-        summary: "Encode a raster as AVIF with ravif",
-    },
+    BMP_ENCODER,
+    ICO_ENCODER,
+    QOI_ENCODER,
+    #[cfg(feature = "avif")]
+    AVIF_ENCODER,
 ];
 
 impl EncodeTool {
+    /// Encode one raster with this tool's options.
+    pub(crate) fn encode_raster(&self, ctx: &Ctx, r: &Raster, opts: &Options) -> Result<Vec<u8>> {
+        let p = self.params(opts)?;
+        let prepared = prepare(ctx, r)?;
+        (self.enc)(ctx, prepared.as_ref(), &p)
+    }
+
     fn params(&self, opts: &Options) -> Result<Params> {
         let f = self.format;
         Ok(if f == JPEG {
@@ -905,12 +981,7 @@ impl EncodeTool {
                 ..Params::default()
             }
         } else if f == AVIF {
-            let o = AvifOpts::from_options(opts)?;
-            Params {
-                quality: Some(o.quality),
-                speed: Some(o.speed),
-                ..Params::default()
-            }
+            avif_params(opts)?
         } else if f == PNG {
             Params {
                 effort: effort(&PngOpts::from_options(opts)?.compression),
@@ -925,6 +996,21 @@ impl EncodeTool {
             Params::default()
         })
     }
+}
+
+#[cfg(feature = "avif")]
+fn avif_params(opts: &Options) -> Result<Params> {
+    let o = AvifOpts::from_options(opts)?;
+    Ok(Params {
+        quality: Some(o.quality),
+        speed: Some(o.speed),
+        ..Params::default()
+    })
+}
+
+#[cfg(not(feature = "avif"))]
+fn avif_params(_: &Options) -> Result<Params> {
+    Err(crate::util::not_built(AVIF, "avif"))
 }
 
 fn probe_u64(probe: Option<&ProbeReport>, key: &str) -> Option<u64> {
@@ -943,10 +1029,12 @@ impl Tool for EncodeTool {
     }
     fn options(&self) -> &'static OptionSchema {
         let f = self.format;
+        #[cfg(feature = "avif")]
+        if f == AVIF {
+            return AvifOpts::schema();
+        }
         if f == JPEG {
             JpegOpts::schema()
-        } else if f == AVIF {
-            AvifOpts::schema()
         } else if f == PNG {
             PngOpts::schema()
         } else if f == TIFF {
@@ -975,8 +1063,7 @@ impl Tool for EncodeTool {
     }
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         let r = crate::single(inputs)?.into_raster()?;
-        let p = self.params(opts)?;
-        let bytes = encode(ctx, &r, self.format, &p)?;
+        let bytes = self.encode_raster(ctx, &r, opts)?;
         Ok(vec![Blob::new(bytes, self.format).into()])
     }
 }

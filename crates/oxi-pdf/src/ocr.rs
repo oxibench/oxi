@@ -3,7 +3,7 @@
 
 use crate::content::{cm, display_matrix};
 use crate::fonts;
-use crate::render::render_pages;
+use crate::rasterize::render_pages;
 use crate::util::{self, fmt_num, load_input, output, pages, parse_pages};
 use oxi_core::format::PDF;
 use oxi_core::ir::Data;

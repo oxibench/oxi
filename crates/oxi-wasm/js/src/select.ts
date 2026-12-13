@@ -66,11 +66,13 @@ export function needsOf(manifest: Manifest, job: Job, names: (string | undefined
 }
 
 /**
- * Modules that may cover `needs`, smallest download first. A module qualifies
- * when it has every named tool, and decodes every input format and encodes the
- * target format (a format with no codec anywhere, such as one only a tool reads,
- * is not held against any module). The list always ends with the largest
- * module, so the worker can fall back to it when the plan fails on a smaller one.
+ * Modules that may cover `needs`: base modules smallest download first, then
+ * secondary modules (`ManifestModule.secondary`: a family's base plus one heavy
+ * codec, such as `image-avif`) smallest first. A module qualifies when it has
+ * every named tool, and decodes every input format and encodes the target
+ * format (a format with no codec anywhere, such as one only a tool reads, is
+ * not held against any module). The list always ends with the largest module,
+ * so the worker can fall back to it when the plan fails on a smaller one.
  */
 export function candidates(manifest: Manifest, needs: Needs): ManifestModule[] {
   const anyReads = new Set(manifest.modules.flatMap((m) => m.reads));
@@ -82,8 +84,10 @@ export function candidates(manifest: Manifest, needs: Needs): ManifestModule[] {
       needs.writes.every((f) => !anyWrites.has(f) || m.writes.includes(f)),
   );
   const bySize = (a: ManifestModule, b: ManifestModule) => a.gzip_bytes - b.gzip_bytes;
-  ok.sort(bySize);
   const largest = [...manifest.modules].sort(bySize).at(-1);
+  // The largest module (`all`) is the fallback: last, even after secondary modules.
+  const rank = (m: ManifestModule) => (m === largest ? 2 : m.secondary ? 1 : 0);
+  ok.sort((a, b) => rank(a) - rank(b) || bySize(a, b));
   if (largest && !ok.includes(largest)) ok.push(largest);
   return ok;
 }

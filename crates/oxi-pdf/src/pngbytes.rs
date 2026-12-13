@@ -29,6 +29,7 @@ pub(crate) fn encode(raster: &Raster) -> Result<Vec<u8>> {
 }
 
 /// Encode straight RGBA8 pixels.
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub(crate) fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     encode_rows(width, height, 4, 6, rgba)
 }

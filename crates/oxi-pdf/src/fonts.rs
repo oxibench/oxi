@@ -87,6 +87,7 @@ pub(crate) fn helvetica_dict(bold: bool) -> Dictionary {
 
 /// A Type0 font that maps 2-byte codes straight to Unicode (UCS-2) and has no
 /// glyphs: for invisible, searchable text such as an OCR layer.
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub(crate) fn glyphless_font(doc: &mut Document) -> Object {
     let mut cmap = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
@@ -146,6 +147,7 @@ pub(crate) fn glyphless_font(doc: &mut Document) -> Object {
 }
 
 /// UTF-16 code units of `text` as 2-byte codes for [`glyphless_font`].
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub(crate) fn ucs2(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_be_bytes).collect()
 }

@@ -16,7 +16,7 @@ the planner inserts.
 | [Crypto](crypto.md) | 1 | 6 | 6 | 0 |
 | [Data](data.md) | 5 | 19 | 7 | 12 |
 | [Font](font.md) | 4 | 14 | 6 | 8 |
-| [Image](image.md) | 11 | 36 | 15 | 21 |
+| [Image](image.md) | 11 | 41 | 15 | 26 |
 | [ML](ml.md) | 0 | 0 | 0 | 0 |
 | [Office](office.md) | 7 | 25 | 9 | 16 |
 | [PDF](pdf.md) | 1 | 35 | 30 | 5 |
@@ -26,6 +26,6 @@ the planner inserts.
 | [Text](text.md) | 1 | 7 | 7 | 0 |
 | [Video](video.md) | 4 | 0 | 0 | 0 |
 
-15 families, 206 tools.
+15 families, 211 tools.
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.

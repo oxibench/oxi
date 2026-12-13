@@ -21,9 +21,33 @@ default = ["core"]
 # Smallest module: detection and probe for every format, plus data, text and crypto.
 core = ["dep:oxi-data", "dep:oxi-text", "dep:oxi-crypto"]
 # Page rendering (rasterize, pages to PDF and SVG).
-render = []
-image = ["core", "dep:oxi-image"]
-pdf = ["core", "render", "dep:oxi-pdf"]
+render = ["fonts"]
+# Internal: the module has code that renders text with the bundled fonts, so
+# it installs the on-demand font pack. Set by the features that need it.
+fonts = []
+# Internal: oxi-image with its default features off, so AVIF, SVG and
+# tracing are left out unless a module below turns them on.
+image-codecs = ["core", "dep:oxi-image"]
+# Every raster codec (PNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI) and the image
+# tools (resize, crop, rotate, compress, strip, montage, ...).
+image = ["image-codecs"]
+# PNG, JPEG and WebP plus AVIF read and write (rav1e and the AV1 decoder), for
+# conversions to and from AVIF. No other codecs or tools, to stay small.
+image-avif = ["image-codecs", "oxi-image/avif"]
+# SVG rendering to raster and vector (resvg; text needs the font pack), with
+# the PNG, JPEG and WebP encoders. No other codecs or tools.
+image-svg = ["image-codecs", "fonts", "oxi-image/svg"]
+# Raster-to-SVG tracing (vtracer: `image.trace` and `image.encode.svg`), with
+# the PNG, JPEG and WebP decoders. No other codecs or tools.
+image-trace = ["image-codecs", "oxi-image/trace"]
+# PDF structure tools (lopdf: merge, split, rotate, watermark, metadata,
+# extract-text, compress, protect, ...). No page rendering, so no hayro.
+pdf = ["core", "fonts", "dep:oxi-pdf"]
+# PDF page rendering (hayro: render, to-svg, OCR) and the common raster codecs
+# (not the image tools), so PDF to PNG or JPEG stays in one module. Without the
+# structure tools of `pdf`, and hayro's own standard fonts are left out: they
+# come from the font pack.
+pdf-render = ["core", "fonts", "dep:oxi-pdf", "oxi-pdf/render", "dep:oxi-image"]
 # Office documents among themselves (DOCX, ODT, RTF, EPUB, HTML, Markdown, text).
 office = ["core", "dep:oxi-office"]
 # Office documents to PDF: `office` plus Typst layout and page rendering. Typst
@@ -38,7 +62,7 @@ audio = ["core", "dep:oxi-audio"]
 video = ["core", "dep:oxi-video"]
 # Every family that compiles to wasm32, in one module: the fallback when a job
 # spans families (a PDF rasterised to PNG needs pdf and image).
-all = ["image", "pdf", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
+all = ["image", "image-avif", "image-svg", "image-trace", "pdf", "pdf-render", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
 # Multi-threaded build with wasm-bindgen-rayon. UNBUILT AND UNTESTED: needs a
 # nightly toolchain (`-Z build-std`, `+atomics,+bulk-memory`), which this
 # workspace does not use. See README.md, "Threads".
@@ -57,8 +81,10 @@ oxi-render.workspace = true
 oxi-data = { workspace = true, optional = true }
 oxi-text = { workspace = true, optional = true }
 oxi-crypto = { workspace = true, optional = true }
-oxi-image = { workspace = true, optional = true }
-oxi-pdf = { workspace = true, optional = true }
+# Path dependencies (not `workspace = true`) so that default features can be
+# turned off: each module enables only the codecs it ships.
+oxi-image = { path = "../oxi-image", optional = true, default-features = false }
+oxi-pdf = { path = "../oxi-pdf", optional = true, default-features = false }
 oxi-office = { workspace = true, optional = true }
 oxi-typst-bridge = { workspace = true, optional = true }
 oxi-slides = { workspace = true, optional = true }

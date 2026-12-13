@@ -70,6 +70,20 @@ pub(crate) fn crc32(parts: &[&[u8]]) -> u32 {
     c ^ 0xFFFF_FFFF
 }
 
+/// The format's codec was left out of this build (a cargo feature of this
+/// crate is off, as in the smaller WebAssembly modules).
+#[cfg_attr(all(feature = "avif", feature = "svg"), allow(dead_code))]
+pub(crate) fn not_built(format: FormatId, feature: &str) -> OxiError {
+    OxiError::unsupported(
+        "E-IMAGE-NOT-BUILT",
+        format!(
+            "this build has no {} codec (the `{feature}` feature of oxi-image is off)",
+            format.as_str().to_uppercase()
+        ),
+    )
+    .with_hint("use a build that includes it; in the browser the worker picks such a module itself")
+}
+
 /// Corrupt-input error for a format.
 pub(crate) fn corrupt(format: FormatId, msg: impl std::fmt::Display) -> OxiError {
     OxiError::corrupt(

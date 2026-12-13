@@ -45,3 +45,23 @@ test('the smallest covering module comes first; the largest is always last', () 
   // engine reports the real error.
   assert.deepEqual(names(candidates(manifest, needsOf(manifest, { pipeline: 'nope' }, ['a.json']))), ['all']);
 });
+
+test('secondary modules come after every base module that covers the job', () => {
+  const m = {
+    ...manifest,
+    formats: { ...manifest.formats, avif: ['avif'], svg: ['svg'] },
+    modules: [
+      mod('core', 1, [], ['json'], ['json']),
+      // Smaller than `image` and covers PNG to JPEG too, but secondary.
+      { ...mod('image-trace', 2, ['image.trace'], ['png', 'jpeg'], ['svg']), secondary: true },
+      { ...mod('image-avif', 3, [], ['png', 'jpeg', 'avif'], ['png', 'jpeg', 'avif']), secondary: true },
+      mod('image', 4, ['image.resize'], ['png', 'jpeg'], ['png', 'jpeg']),
+      mod('all', 9, ['image.resize', 'image.trace'], ['png', 'jpeg', 'avif'], ['png', 'jpeg', 'avif', 'svg']),
+    ],
+  };
+  const order = (job, files) => names(candidates(m, needsOf(m, job, files)));
+  assert.deepEqual(order({ format: 'jpeg' }, ['a.png']), ['image', 'image-avif', 'all']);
+  assert.deepEqual(order({ format: 'avif' }, ['a.png']), ['image-avif', 'all']);
+  assert.deepEqual(order({ format: 'svg' }, ['a.png']), ['image-trace', 'all']);
+  assert.deepEqual(order({ pipeline: 'image.trace' }, ['a.png']), ['image-trace', 'all']);
+});
