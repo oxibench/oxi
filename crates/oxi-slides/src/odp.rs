@@ -252,6 +252,7 @@ struct ParProps {
 
 struct Doc<'c> {
     ctx: &'c Ctx,
+    measurer: std::cell::OnceCell<oxi_render::text::Measurer<'c>>,
     zip: Zip,
     styles: Styles,
     rasters: RefCell<BTreeMap<String, Option<Arc<Raster>>>>,
@@ -341,6 +342,12 @@ fn meta(ctx: &Ctx, zip: &Zip) -> Result<Meta> {
 }
 
 impl<'c> Doc<'c> {
+    /// Text measurement with the fonts the renderer will draw with.
+    fn measurer(&self) -> &oxi_render::text::Measurer<'c> {
+        self.measurer
+            .get_or_init(|| oxi_render::text::Measurer::new(self.ctx))
+    }
+
     fn warn_once(&self, code: &str, key: &str, msg: impl Into<String>) {
         if self.warned.borrow_mut().insert(format!("{code}:{key}")) {
             self.ctx.warn(code, msg);
@@ -1154,7 +1161,12 @@ impl<'a, 'c> Pg<'a, 'c> {
         }
         if el.elements().any(|c| c.is("p") || c.is("list")) {
             let body = self.text_body(el, &refs, BlockKind::Other);
-            out.extend(tl::layout_body(&body, (0.0, 0.0, w, h), t));
+            out.extend(tl::layout_body(
+                self.doc.measurer(),
+                &body,
+                (0.0, 0.0, w, h),
+                t,
+            ));
         }
     }
 
@@ -1188,7 +1200,12 @@ impl<'a, 'c> Pg<'a, 'c> {
                 });
             }
             let body = self.text_body(tb, &refs, kind);
-            out.extend(tl::layout_body(&body, (0.0, 0.0, w, h), t));
+            out.extend(tl::layout_body(
+                self.doc.measurer(),
+                &body,
+                (0.0, 0.0, w, h),
+                t,
+            ));
             if self.record {
                 self.info.shapes += 1;
             }
@@ -1249,7 +1266,12 @@ impl<'a, 'c> Pg<'a, 'c> {
             }
             if img.elements().any(|c| c.is("p")) {
                 let body = self.text_body(img, &refs, kind);
-                out.extend(tl::layout_body(&body, (0.0, 0.0, w, h), t));
+                out.extend(tl::layout_body(
+                    self.doc.measurer(),
+                    &body,
+                    (0.0, 0.0, w, h),
+                    t,
+                ));
             }
         }
         Ok(())
@@ -1356,7 +1378,7 @@ impl<'a, 'c> Pg<'a, 'c> {
                 );
                 let cw = col_x.get(c + cs).copied().unwrap_or(0.0)
                     - col_x.get(c).copied().unwrap_or(0.0);
-                rh = rh.max(tl::body_height(&body, cw));
+                rh = rh.max(tl::body_height(self.doc.measurer(), &body, cw));
                 let fill = style.as_ref().and_then(|(f, n)| {
                     st.prop(
                         f,
@@ -1413,7 +1435,12 @@ impl<'a, 'c> Pg<'a, 'c> {
                 }),
                 transform: t,
             });
-            out.extend(tl::layout_body(&body, (x, y, cw, ch), t));
+            out.extend(tl::layout_body(
+                self.doc.measurer(),
+                &body,
+                (x, y, cw, ch),
+                t,
+            ));
         }
     }
 
@@ -1549,6 +1576,7 @@ pub(crate) fn decode(ctx: &Ctx, data: Bytes, render_images: bool) -> Result<Deco
     ctx.limits.check_pages(pages_xml.len() as u64)?;
     let doc = Doc {
         ctx,
+        measurer: std::cell::OnceCell::new(),
         styles: Styles::load(styles_xml.as_ref(), &content),
         rasters: RefCell::new(BTreeMap::new()),
         warned: RefCell::new(BTreeSet::new()),

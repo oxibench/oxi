@@ -4,6 +4,7 @@
 //! Placeholders inherit geometry, body properties and text styles from their
 //! layout and master; colors resolve through the master's theme and color map.
 
+use crate::chart;
 use crate::color::{self, ColorCtx};
 use crate::geom;
 use crate::model::{BlockKind, Decoded, Media, OutPara, SlideInfo, TextBlock};
@@ -143,6 +144,7 @@ impl Chain {
 /// An opened PPTX package.
 pub(crate) struct Deck<'c> {
     ctx: &'c Ctx,
+    measurer: std::cell::OnceCell<oxi_render::text::Measurer<'c>>,
     pkg: Package,
     pub width: f32,
     pub height: f32,
@@ -255,6 +257,7 @@ impl<'c> Deck<'c> {
         };
         Ok(Self {
             ctx,
+            measurer: std::cell::OnceCell::new(),
             pkg,
             width,
             height,
@@ -269,6 +272,12 @@ impl<'c> Deck<'c> {
             presets: RefCell::new(BTreeSet::new()),
             render_images,
         })
+    }
+
+    /// Text measurement with the fonts the renderer will draw with.
+    fn measurer(&self) -> &oxi_render::text::Measurer<'c> {
+        self.measurer
+            .get_or_init(|| oxi_render::text::Measurer::new(self.ctx))
     }
 
     fn warn_once(&self, code: &str, key: &str, msg: impl Into<String>) {
@@ -626,11 +635,18 @@ enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         linear: bool,
+        /// Path gradients: `circle`, `rect` or `shape`, and the focus rectangle
+        /// `(l, t, r, b)` as fractions of the box.
+        path: Option<(String, [f32; 4])>,
     },
     Blip {
         target: Option<String>,
         external: bool,
         crop: [f32; 4],
+        /// `(tx, ty, sx, sy)`: tile offset in points and scale, when tiled.
+        tile: Option<[f32; 4]>,
+        /// Opacity from `a:alphaModFix`.
+        alpha: f32,
     },
     Group,
 }
@@ -667,16 +683,37 @@ fn fill_el(el: &XNode, cc: &ColorCtx<'_>, rels: &Rels) -> Option<Fill> {
                     .and_then(|l| l.attr_f("ang"))
                     .map_or(90.0, |a| (a / 60_000.0) as f32),
                 linear: lin.is_some() || el.child("path").is_none(),
+                path: el.child("path").filter(|_| lin.is_none()).map(|p| {
+                    (
+                        p.attr("path").unwrap_or("circle").to_string(),
+                        src_rect(p.child("fillToRect")),
+                    )
+                }),
             }
         }
         "blipFill" => {
             let blip = el.child("blip");
             let embed = blip.and_then(|b| b.attr("embed"));
             let link = blip.and_then(|b| b.attr("link"));
+            let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
             Fill::Blip {
                 target: embed.and_then(|id| rels.target(id)).map(str::to_string),
                 external: embed.is_none() && link.is_some(),
                 crop: src_rect(el.child("srcRect")),
+                tile: el.child("tile").map(|t| {
+                    let scale =
+                        |k: &str| fin(t.attr_f(k).map_or(1.0, |v| (v / 100_000.0) as f32)).abs();
+                    [
+                        fin(emu_attr(t, "tx").unwrap_or(0.0)),
+                        fin(emu_attr(t, "ty").unwrap_or(0.0)),
+                        scale("sx"),
+                        scale("sy"),
+                    ]
+                }),
+                alpha: blip
+                    .and_then(|b| b.child("alphaModFix"))
+                    .and_then(|a| a.attr_f("amt"))
+                    .map_or(1.0, |v| fin((v / 100_000.0) as f32).clamp(0.0, 1.0)),
             }
         }
         "pattFill" => Fill::Solid(
@@ -700,6 +737,7 @@ fn paint(fill: &Fill, w: f32, h: f32) -> Option<Paint> {
             stops,
             angle,
             linear,
+            ..
         } => {
             if stops.len() == 1 {
                 return stops.first().map(|s| Paint::Solid(s.1));
@@ -727,6 +765,8 @@ struct LnSpec {
     fill: Option<Fill>,
     width: Option<f32>,
     dash: Option<Vec<f32>>,
+    head: Option<Option<geom::LineEnd>>,
+    tail: Option<Option<geom::LineEnd>>,
 }
 
 impl LnSpec {
@@ -750,6 +790,8 @@ impl LnSpec {
             fill: fill_in(ln, cc, rels),
             width: emu_attr(ln, "w"),
             dash,
+            head: ln.child("headEnd").map(geom::LineEnd::parse),
+            tail: ln.child("tailEnd").map(geom::LineEnd::parse),
         }
     }
 
@@ -758,7 +800,32 @@ impl LnSpec {
             fill: self.fill.or_else(|| lower.fill.clone()),
             width: self.width.or(lower.width),
             dash: self.dash.or_else(|| lower.dash.clone()),
+            head: self.head.or(lower.head),
+            tail: self.tail.or(lower.tail),
         }
+    }
+
+    /// Arrowheads and other line-end decorations of an open path.
+    fn ends(&self, segs: &[PathSeg], stroke: &Stroke, t: Transform) -> Vec<VecItem> {
+        let mut out = Vec::new();
+        let Some(ends) = geom::open_ends(segs) else {
+            return out;
+        };
+        let decos = [self.head.flatten(), self.tail.flatten()];
+        for (end, (tip, dir)) in decos.into_iter().zip(ends) {
+            let Some(end) = end else { continue };
+            let (path, filled) = geom::line_end(end, tip, dir, stroke.width);
+            out.push(VecItem::Path {
+                segs: path,
+                fill: filled.then(|| stroke.paint.clone()),
+                stroke: (!filled).then(|| Stroke {
+                    dash: Vec::new(),
+                    ..stroke.clone()
+                }),
+                transform: t,
+            });
+        }
+        out
     }
 
     fn stroke(&self) -> Option<Stroke> {
@@ -871,6 +938,8 @@ struct ParaProps {
     bu_font: Option<String>,
     bu_color: Option<Color>,
     bu_size: Option<f32>,
+    /// Bullet size in points (`a:buSzPts`), which wins over `bu_size`.
+    bu_pts: Option<f32>,
     run: RunProps,
 }
 
@@ -921,8 +990,21 @@ impl ParaProps {
                 "buFontTx" => self.bu_font = None,
                 "buClr" => self.bu_color = color::color_in(c, cc),
                 "buClrTx" => self.bu_color = None,
-                "buSzPct" => self.bu_size = c.attr_f("val").map(|v| (v / 100_000.0) as f32),
-                "buSzTx" => self.bu_size = None,
+                "buSzPct" => {
+                    self.bu_size = c.attr_f("val").map(|v| (v / 100_000.0) as f32);
+                    self.bu_pts = None;
+                }
+                "buSzPts" => {
+                    self.bu_pts = c
+                        .attr_f("val")
+                        .map(|v| ((v / 100.0) as f32).clamp(1.0, 4000.0))
+                        .filter(|v| v.is_finite());
+                    self.bu_size = None;
+                }
+                "buSzTx" => {
+                    self.bu_size = None;
+                    self.bu_pts = None;
+                }
                 "defRPr" => self.run.read(c, cc),
                 _ => {}
             }
@@ -994,6 +1076,149 @@ struct Painter<'a, 'c> {
     chain: &'a Chain,
     slide_no: usize,
     info: SlideInfo,
+}
+
+/// Colour of a gradient at `pos` (0 to 1), `stops` sorted by position.
+fn sample(stops: &[(f32, Color)], pos: f32) -> Color {
+    let Some(first) = stops.first() else {
+        return Color::BLACK;
+    };
+    if pos <= first.0 {
+        return first.1;
+    }
+    for pair in stops.windows(2) {
+        if let [(p0, c0), (p1, c1)] = pair
+            && pos <= *p1
+        {
+            let f = if p1 - p0 > 1e-6 {
+                (pos - p0) / (p1 - p0)
+            } else {
+                1.0
+            };
+            return Color {
+                r: c0.r + (c1.r - c0.r) * f,
+                g: c0.g + (c1.g - c0.g) * f,
+                b: c0.b + (c1.b - c0.b) * f,
+                a: c0.a + (c1.a - c0.a) * f,
+            };
+        }
+    }
+    stops.last().map_or(Color::BLACK, |s| s.1)
+}
+
+/// A path (radial) gradient as concentric rings, outermost first: stop 0 is
+/// at the focus and the last stop at the edge. `circle` rings are ellipses
+/// clipped to the box; `rect` and `shape` rings are scaled copies of `outline`.
+fn path_gradient(
+    outline: &[PathSeg],
+    stops: &[(f32, Color)],
+    kind: &str,
+    focus: [f32; 4],
+    w: f32,
+    h: f32,
+    t: Transform,
+) -> VecItem {
+    const RINGS: usize = 32;
+    let [l, tp, r, b] = focus;
+    let cx = w * (l + (1.0 - l - r) / 2.0);
+    let cy = h * (tp + (1.0 - tp - b) / 2.0);
+    let rect = outline == geom::rect(0.0, 0.0, w, h).as_slice();
+    let mut items = Vec::with_capacity(RINGS + 1);
+    for i in 0..=RINGS {
+        let f = 1.0 - i as f32 / RINGS as f32;
+        if f <= 0.0 {
+            break;
+        }
+        let color = sample(stops, f);
+        let segs = if kind == "circle" && rect {
+            // Reach the farthest corner from the focus.
+            let rx = cx.max(w - cx) * std::f32::consts::SQRT_2 * f;
+            let ry = cy.max(h - cy) * std::f32::consts::SQRT_2 * f;
+            geom::ellipse(cx - rx, cy - ry, rx * 2.0, ry * 2.0)
+        } else {
+            let s = |x: f32, y: f32| (cx + (x - cx) * f, cy + (y - cy) * f);
+            outline
+                .iter()
+                .map(|seg| match *seg {
+                    PathSeg::MoveTo(x, y) => {
+                        let (x, y) = s(x, y);
+                        PathSeg::MoveTo(x, y)
+                    }
+                    PathSeg::LineTo(x, y) => {
+                        let (x, y) = s(x, y);
+                        PathSeg::LineTo(x, y)
+                    }
+                    PathSeg::QuadTo(a, b2, x, y) => {
+                        let ((a, b2), (x, y)) = (s(a, b2), s(x, y));
+                        PathSeg::QuadTo(a, b2, x, y)
+                    }
+                    PathSeg::CubicTo(a, b2, c, d, x, y) => {
+                        let ((a, b2), (c, d), (x, y)) = (s(a, b2), s(c, d), s(x, y));
+                        PathSeg::CubicTo(a, b2, c, d, x, y)
+                    }
+                    PathSeg::Close => PathSeg::Close,
+                })
+                .collect()
+        };
+        items.push(VecItem::Path {
+            segs,
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
+            transform: Transform::IDENTITY,
+        });
+    }
+    VecItem::Group {
+        items,
+        transform: t,
+        opacity: 1.0,
+        clip: (kind == "circle" && rect).then_some((0.0, 0.0, w, h)),
+    }
+}
+
+/// A picture repeated over `(0, 0, w, h)`. `tile` is `(tx, ty, sx, sy)`: the
+/// offset of the first tile in points and the scale of the picture's own size.
+fn tiled(raster: Arc<Raster>, tile: [f32; 4], w: f32, h: f32, t: Transform, alpha: f32) -> VecItem {
+    let [tx, ty, sx, sy] = tile;
+    let dpi = raster
+        .dpi
+        .map(|d| d.0)
+        .filter(|d| d.is_finite() && *d > 1.0)
+        .unwrap_or(96.0);
+    let mut tw = (raster.width as f32 * 72.0 / dpi * sx).max(0.5);
+    let mut th = (raster.height as f32 * 72.0 / dpi * sy).max(0.5);
+    // Bound the number of tiles; larger tiles beyond that.
+    const MAX_TILES: f32 = 2500.0;
+    let count = (w / tw + 2.0) * (h / th + 2.0);
+    if count > MAX_TILES {
+        let k = (count / MAX_TILES).sqrt();
+        tw *= k;
+        th *= k;
+    }
+    let x0 = tx.rem_euclid(tw) - tw;
+    let y0 = ty.rem_euclid(th) - th;
+    let mut items = Vec::new();
+    let mut y = y0;
+    while y < h && items.len() < 10_000 {
+        let mut x = x0;
+        while x < w && items.len() < 10_000 {
+            items.push(VecItem::Image {
+                raster: raster.clone(),
+                x,
+                y,
+                w: tw,
+                h: th,
+                transform: Transform::IDENTITY,
+            });
+            x += tw;
+        }
+        y += th;
+    }
+    VecItem::Group {
+        items,
+        transform: t,
+        opacity: alpha,
+        clip: Some((0.0, 0.0, w, h)),
+    }
 }
 
 fn placeholder_box(label: &str, t: Transform, w: f32, h: f32) -> Vec<VecItem> {
@@ -1151,7 +1376,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                     stroke: None,
                     transform: Transform::IDENTITY,
                 });
-                self.blip_items(&fill, Transform::IDENTITY, w, h, &mut out);
+                self.blip_items(&fill, Transform::IDENTITY, w, h, None, &mut out);
             }
             other => {
                 if let Some(p) = paint(other, w, h) {
@@ -1168,11 +1393,22 @@ impl<'a, 'c> Painter<'a, 'c> {
     }
 
     /// An image clipped to `(0, 0, w, h)` with `srcRect` cropping applied.
-    fn blip_items(&mut self, fill: &Fill, t: Transform, w: f32, h: f32, out: &mut Vec<VecItem>) {
+    /// `outline`, when the shape is not a rectangle, cuts the picture to it.
+    fn blip_items(
+        &mut self,
+        fill: &Fill,
+        t: Transform,
+        w: f32,
+        h: f32,
+        outline: Option<&[PathSeg]>,
+        out: &mut Vec<VecItem>,
+    ) {
         let Fill::Blip {
             target,
             external,
             crop,
+            tile,
+            alpha,
         } = fill
         else {
             return;
@@ -1194,6 +1430,29 @@ impl<'a, 'c> Painter<'a, 'c> {
             out.extend(placeholder_box("Picture", t, w, h));
             return;
         };
+        if let Some(tile) = tile {
+            out.push(tiled(raster, *tile, w, h, t, *alpha));
+            return;
+        }
+        if let Some(segs) = outline
+            && let Some(clipped) =
+                oxi_render::raster::clip_raster(self.deck.ctx, &raster, *crop, segs, w, h)
+        {
+            out.push(VecItem::Group {
+                items: vec![VecItem::Image {
+                    raster: Arc::new(clipped),
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                    transform: Transform::IDENTITY,
+                }],
+                transform: t,
+                opacity: *alpha,
+                clip: None,
+            });
+            return;
+        }
         let [l, tp, r, b] = *crop;
         let fw = 1.0 - l - r;
         let fh = 1.0 - tp - b;
@@ -1213,7 +1472,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         out.push(VecItem::Group {
             items: vec![image],
             transform: t,
-            opacity: 1.0,
+            opacity: *alpha,
             clip: cropped.then_some((0.0, 0.0, w, h)),
         });
     }
@@ -1368,7 +1627,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             None => LnSpec {
                 fill: ph.map(Fill::Solid),
                 width: Some(0.75 * idx as f32),
-                dash: None,
+                ..LnSpec::default()
             },
         })
     }
@@ -1478,14 +1737,30 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         let t = xf.transform();
         let stroke = ln.stroke();
-        let fill_paint = if fillable {
+        let mut fill_paint = if fillable {
             fill.as_ref().and_then(|f| paint(f, xf.w, xf.h))
         } else {
             None
         };
-        if let (true, Some(f @ Fill::Blip { .. })) = (fillable, &fill) {
-            self.blip_items(f, t, xf.w, xf.h, out);
+        if fillable
+            && let Some(Fill::Grad {
+                stops,
+                path: Some((kind, focus)),
+                ..
+            }) = &fill
+            && stops.len() > 1
+        {
+            out.push(path_gradient(&segs, stops, kind, *focus, xf.w, xf.h, t));
+            fill_paint = None;
         }
+        if let (true, Some(f @ Fill::Blip { .. })) = (fillable, &fill) {
+            let outline = (segs != geom::rect(0.0, 0.0, xf.w, xf.h)).then_some(segs.as_slice());
+            self.blip_items(f, t, xf.w, xf.h, outline, out);
+        }
+        let ends = stroke
+            .as_ref()
+            .map(|st| ln.ends(&segs, st, t))
+            .unwrap_or_default();
         if fill_paint.is_some() || stroke.is_some() {
             out.push(VecItem::Path {
                 segs,
@@ -1494,6 +1769,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 transform: t,
             });
         }
+        out.extend(ends);
         if layer == Layer::Slide {
             self.info.shapes += 1;
         }
@@ -1515,6 +1791,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 .filter_map(|n| n.child("txBody").and_then(|t| t.child("bodyPr")))
                 .collect();
             body_prs.extend(tx.child("bodyPr"));
+            let vert = body_prs.iter().rev().find_map(|b| b.attr("vert"));
             let src = TextSrc {
                 lists,
                 body_prs,
@@ -1527,10 +1804,25 @@ impl<'a, 'c> Painter<'a, 'c> {
             // SmartArt drawings carry a separate text rectangle.
             let txf = el.child("txXfrm").and_then(Xfrm::parse).unwrap_or(xf);
             let body = self.text_body(&src, tx, layer == Layer::Slide);
+            // Vertical text is laid out in the rotated frame, then turned into place.
+            let (bw, bh, turn) = match vert {
+                Some("vert" | "eaVert" | "mongolianVert" | "wordArtVert") => (
+                    txf.h,
+                    txf.w,
+                    Transform::translate(txf.w, 0.0).then(geom::rotate(90.0)),
+                ),
+                Some("vert270") => (
+                    txf.h,
+                    txf.w,
+                    Transform::translate(0.0, txf.h).then(geom::rotate(270.0)),
+                ),
+                _ => (txf.w, txf.h, Transform::IDENTITY),
+            };
             out.extend(tl::layout_body(
+                self.deck.measurer(),
                 &body,
-                (0.0, 0.0, txf.w, txf.h),
-                txf.text_transform(),
+                (0.0, 0.0, bw, bh),
+                txf.text_transform().then(turn),
             ));
         }
         Ok(())
@@ -1675,7 +1967,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                             family: runs
                                 .first()
                                 .map_or_else(|| theme.minor.clone(), |r| r.font.family.clone()),
-                            size: first_size * props.bu_size.unwrap_or(1.0).clamp(0.25, 4.0),
+                            size: props.bu_pts.unwrap_or_else(|| {
+                                first_size * props.bu_size.unwrap_or(1.0).clamp(0.25, 4.0)
+                            }),
                             weight: 400,
                             italic: false,
                         },
@@ -1697,7 +1991,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                     Some(TBullet {
                         text: tl::autonum(scheme, n),
                         font: FontSpec {
-                            size: first_size * props.bu_size.unwrap_or(1.0).clamp(0.25, 4.0),
+                            size: props.bu_pts.unwrap_or_else(|| {
+                                first_size * props.bu_size.unwrap_or(1.0).clamp(0.25, 4.0)
+                            }),
                             ..runs.first().map(|r| r.font.clone()).unwrap_or_default()
                         },
                         color: props.bu_color.unwrap_or(first_color),
@@ -1783,7 +2079,10 @@ impl<'a, 'c> Painter<'a, 'c> {
                 if layer == Layer::Slide {
                     self.info.images += 1;
                 }
-                self.blip_items(f, t, xf.w, xf.h, out);
+                let sppr: Vec<&XNode> = sppr_own.into_iter().collect();
+                let (segs, _, _) = self.geometry(&sppr, xf.w, xf.h);
+                let outline = (segs != geom::rect(0.0, 0.0, xf.w, xf.h)).then_some(segs.as_slice());
+                self.blip_items(f, t, xf.w, xf.h, outline, out);
             }
             _ => {
                 self.deck.warn_once(
@@ -1851,15 +2150,66 @@ impl<'a, 'c> Painter<'a, 'c> {
             if let Some(pic) = data.find("pic") {
                 return self.draw_pic(part, layer, pic, Some(xf), out);
             }
+            let cc = self.chain.cc();
+            let target = data
+                .child("chart")
+                .and_then(|c| c.attr_ns("id"))
+                .and_then(|id| part.rels.target(id))
+                .map(str::to_string);
+            let parsed = match target.map(|t| self.deck.pkg.xml(&t)) {
+                Some(Ok(x)) => x.map(|x| chart::Chart::parse(&x, &cc)),
+                Some(Err(e)) => {
+                    // A damaged chart part costs the chart, not the deck.
+                    self.deck.warn_once(
+                        "W-SLIDES-CHART",
+                        &format!("{}#{}#err", part.name, xf.x),
+                        format!(
+                            "slide {}: chart part unreadable: {}",
+                            self.slide_no, e.message
+                        ),
+                    );
+                    None
+                }
+                None => None,
+            };
+            if record && let Some(title) = parsed.as_ref().and_then(|c| c.title.clone()) {
+                self.info.blocks.push(TextBlock {
+                    kind: BlockKind::Other,
+                    paras: vec![OutPara {
+                        level: 0,
+                        text: title,
+                        bullet: false,
+                    }],
+                });
+            }
+            if let Some(ch) = parsed.as_ref().filter(|c| c.drawable()) {
+                if ch.truncated {
+                    self.deck.warn_once(
+                        "W-SLIDES-CHART",
+                        &format!("{}#{}", part.name, xf.x),
+                        format!(
+                            "slide {}: a chart has more than {} series or {} points; the rest are not drawn",
+                            self.slide_no,
+                            chart::MAX_SERIES,
+                            chart::MAX_POINTS
+                        ),
+                    );
+                }
+                out.extend(ch.draw(self.deck.measurer(), &cc, xf.transform(), xf.w, xf.h));
+                return Ok(());
+            }
             self.deck.warn_once(
                 "W-SLIDES-CHART",
                 &format!("{}#{}", part.name, xf.x),
                 format!(
-                    "slide {}: a chart has no cached image and is drawn as a placeholder",
+                    "slide {}: a chart of a kind that is not drawn (or without cached values) is shown as a placeholder",
                     self.slide_no
                 ),
             );
-            out.extend(placeholder_box("Chart", xf.transform(), xf.w, xf.h));
+            let label = parsed
+                .and_then(|c| c.title)
+                .map_or_else(|| "Chart".to_string(), |t| format!("Chart: {t}"));
+            out.extend(placeholder_box(&label, xf.transform(), xf.w, xf.h));
             return Ok(());
         }
         if record {
@@ -2035,11 +2385,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                     if let Some(i) = t.attr("i") {
                         rp.italic = Some(i == "on");
                     }
-                    if let Some(c) = color::color_in(t, &cc) {
-                        rp.color = Some(c);
-                    }
-                    if let Some(f) = t.child("fontRef")
-                        && let Some(c) = color::color_in(f, &cc)
+                    // A colour of its own wins over the font reference's colour.
+                    if let Some(c) = color::color_in(t, &cc)
+                        .or_else(|| t.child("fontRef").and_then(|f| color::color_in(f, &cc)))
                     {
                         rp.color = Some(c);
                     }
@@ -2168,7 +2516,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             col_x.get(c + cs).copied().unwrap_or(0.0) - col_x.get(c).copied().unwrap_or(0.0)
         };
         for p in plans.iter().filter(|p| p.rs == 1) {
-            let need = tl::body_height(&p.body, span_w(p.c, p.cs));
+            let need = tl::body_height(self.deck.measurer(), &p.body, span_w(p.c, p.cs));
             if let Some(h) = heights.get_mut(p.r) {
                 *h = h.max(need);
             }
@@ -2200,7 +2548,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                     transform: Transform::IDENTITY,
                 });
             }
-            items.extend(tl::layout_body(&p.body, (x, y, w, h), Transform::IDENTITY));
+            items.extend(tl::layout_body(
+                self.deck.measurer(),
+                &p.body,
+                (x, y, w, h),
+                Transform::IDENTITY,
+            ));
             let whole: Vec<&XNode> = style
                 .and_then(|s| s.child("wholeTbl"))
                 .into_iter()

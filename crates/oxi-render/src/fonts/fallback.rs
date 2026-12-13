@@ -927,6 +927,8 @@ pub struct Fallback {
     db: Arc<FontDb>,
     chosen: Vec<(Group, Vec<usize>)>,
     warned: Vec<Group>,
+    /// Emit no warnings (measurement ahead of drawing, which warns itself).
+    quiet: bool,
     cache: HashMap<(char, u16, bool), Option<Arc<Face>>>,
 }
 
@@ -937,7 +939,17 @@ impl Fallback {
             db,
             chosen: Vec::new(),
             warned: Vec::new(),
+            quiet: false,
             cache: HashMap::new(),
+        }
+    }
+
+    /// A chooser that picks the same faces as [`Fallback::new`] but emits no
+    /// warnings: for measuring text that a renderer draws (and reports) later.
+    pub fn quiet(db: Arc<FontDb>) -> Self {
+        Self {
+            quiet: true,
+            ..Self::new(db)
         }
     }
 
@@ -1034,7 +1046,9 @@ impl Fallback {
         // 2. System fonts, chosen per script.
         let system = self.db.system().cloned();
         if let Some(sys) = &system {
-            sys.report_unreadable(ctx);
+            if !self.quiet {
+                sys.report_unreadable(ctx);
+            }
             let mut groups: Vec<Group> = Vec::new();
             for (_, g) in &left {
                 if !groups.contains(g) {
@@ -1072,7 +1086,9 @@ impl Fallback {
             });
             if face.is_none() && !self.warned.contains(&g) {
                 self.warned.push(g);
-                ctx.warn(W_MISSING_GLYPHS, missing_message(g, system.is_some()));
+                if !self.quiet {
+                    ctx.warn(W_MISSING_GLYPHS, missing_message(g, system.is_some()));
+                }
             }
             self.cache.insert((c, weight, italic), face);
         }

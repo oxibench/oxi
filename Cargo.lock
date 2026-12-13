@@ -6526,11 +6526,14 @@ dependencies = [
 name = "oxi-slides"
 version = "0.1.0"
 dependencies = [
+ "lopdf",
  "miniz_oxide 0.9.1",
  "oxi-core",
  "oxi-render",
+ "png 0.18.1",
  "quick-xml 0.42.0",
  "serde_json",
+ "unicode-linebreak",
 ]
 
 [[package]]

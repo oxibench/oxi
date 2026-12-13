@@ -385,3 +385,101 @@ impl Renderer<'_> {
         Ok(())
     }
 }
+
+/// Crop a raster and cut it to a shape, for pictures drawn inside a non-rectangular
+/// outline (a picture-filled ellipse, a rounded picture frame).
+///
+/// `crop` is the `(left, top, right, bottom)` fraction of the image to cut off
+/// (negative values are treated as zero). The remaining image is stretched over
+/// a `w` x `h` box (points); `segs` is the outline in that box. Pixels outside
+/// the outline become transparent, with anti-aliased edges. The result is
+/// straight-alpha RGBA8 at the cropped image's resolution, raised to at least
+/// three pixels per point so the edge stays smooth, and within `ctx.limits`.
+/// `None` when the raster or the outline is unusable.
+pub fn clip_raster(
+    ctx: &Ctx,
+    r: &Raster,
+    crop: [f32; 4],
+    segs: &[PathSeg],
+    w: f32,
+    h: f32,
+) -> Option<Raster> {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let rgba = pixels::to_rgba8(r)?;
+    let frac = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let [l, t, rr, b] = crop.map(frac);
+    let (iw, ih) = (r.width as f32, r.height as f32);
+    let x0 = (l * iw).floor() as u32;
+    let y0 = (t * ih).floor() as u32;
+    let x1 = ((1.0 - rr) * iw).ceil().min(iw) as u32;
+    let y1 = ((1.0 - b) * ih).ceil().min(ih) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    let mut src = Vec::with_capacity((cw as usize).checked_mul(ch as usize)?.checked_mul(4)?);
+    for y in y0..y1 {
+        let start = (y as usize * r.width as usize + x0 as usize) * 4;
+        src.extend_from_slice(rgba.get(start..start + cw as usize * 4)?);
+    }
+    pixels::premultiply(&mut src);
+    let src = sk::Pixmap::from_vec(src, sk::IntSize::from_wh(cw, ch)?)?;
+    // Output size: the image's own pixels, at least 3 per point (so the edge stays
+    // smooth when drawn smaller), at most 4096 a side.
+    const MAX_SIDE: f32 = 4096.0;
+    let tw = (cw as f32).max((w * 3.0).ceil()).clamp(1.0, MAX_SIDE) as u32;
+    let th = (ch as f32).max((h * 3.0).ceil()).clamp(1.0, MAX_SIDE) as u32;
+    ctx.limits.check_pixels(tw, th, 1).ok()?;
+    let (sx, sy) = (tw as f32 / w, th as f32 / h);
+    let scaled: Vec<PathSeg> = segs
+        .iter()
+        .map(|s| match *s {
+            PathSeg::MoveTo(x, y) => PathSeg::MoveTo(x * sx, y * sy),
+            PathSeg::LineTo(x, y) => PathSeg::LineTo(x * sx, y * sy),
+            PathSeg::QuadTo(a, b, x, y) => PathSeg::QuadTo(a * sx, b * sy, x * sx, y * sy),
+            PathSeg::CubicTo(a, b, c, d, x, y) => {
+                PathSeg::CubicTo(a * sx, b * sy, c * sx, d * sy, x * sx, y * sy)
+            }
+            PathSeg::Close => PathSeg::Close,
+        })
+        .collect();
+    let path = sk_path(&scaled)?;
+    let mut pm = sk::Pixmap::new(tw, th)?;
+    let paint = sk::Paint {
+        shader: sk::Pattern::new(
+            src.as_ref(),
+            sk::SpreadMode::Pad,
+            sk::FilterQuality::Bilinear,
+            1.0,
+            sk::Transform::from_scale(tw as f32 / cw as f32, th as f32 / ch as f32),
+        ),
+        anti_alias: true,
+        ..sk::Paint::default()
+    };
+    pm.fill_path(
+        &path,
+        &paint,
+        sk::FillRule::Winding,
+        sk::Transform::identity(),
+        None,
+    );
+    let mut out = pm.take();
+    // Back to straight alpha.
+    for px in out.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            for c in px.iter_mut().take(3) {
+                *c = ((u16::from(*c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8;
+            }
+        }
+    }
+    Some(Raster::still(tw, th, PixelFormat::Rgba8, out))
+}

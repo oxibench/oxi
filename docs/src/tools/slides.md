@@ -23,7 +23,9 @@ Decode an OpenDocument presentation into fixed-layout pages
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--hidden` | `hidden` | bool | none |  | Include slides hidden in the slide show (they are left out by default, as PowerPoint prints) |
 
 ### Examples
 
@@ -64,7 +66,9 @@ Decode a PowerPoint deck into fixed-layout pages
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--hidden` | `hidden` | bool | none |  | Include slides hidden in the slide show (they are left out by default, as PowerPoint prints) |
 
 ### Examples
 

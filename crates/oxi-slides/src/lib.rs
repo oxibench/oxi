@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod chart;
 mod color;
 mod geom;
 mod merge;
@@ -32,7 +33,7 @@ use oxi_core::format::{MARKDOWN, ODP, PPTX, TXT};
 use oxi_core::ir::Data;
 use oxi_core::{
     Blob, Bytes, Cost, Ctx, FormatId, IrKind, Kind, Options, OxiError, ProbeReport, Registry,
-    Result, Role, Signature, Tool, Value,
+    Result, Role, Signature, Tool, ToolOptions, Value,
 };
 
 /// Register this crate's tools, probers and detectors.
@@ -85,6 +86,46 @@ fn txt(s: String) -> Value {
 
 // ------------------------------------------------------------------ codecs
 
+/// Options of the deck decoders.
+#[derive(ToolOptions, Debug)]
+pub(crate) struct DecodeOpts {
+    /// Include slides hidden in the slide show (they are left out by default, as PowerPoint prints)
+    pub hidden: bool,
+}
+
+/// The drawn pages of a decoded deck: hidden slides are left out unless asked for.
+fn shown_pages(ctx: &Ctx, decoded: Decoded, opts: &Options) -> Result<Value> {
+    let include = DecodeOpts::from_options(opts)?.hidden;
+    let Decoded { mut pages, slides } = decoded;
+    if include || !slides.iter().any(|s| s.hidden) {
+        return Ok(pages.into());
+    }
+    let hidden: Vec<String> = slides
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.hidden)
+        .map(|(i, _)| (i + 1).to_string())
+        .collect();
+    if hidden.len() == pages.pages.len() {
+        // Every slide is hidden: print them all rather than nothing.
+        ctx.warn(
+            "W-SLIDES-HIDDEN",
+            "every slide is hidden; all of them were drawn",
+        );
+        return Ok(pages.into());
+    }
+    let mut flags = slides.iter().map(|s| s.hidden);
+    pages.pages.retain(|_| !flags.next().unwrap_or(false));
+    ctx.warn(
+        "W-SLIDES-HIDDEN",
+        format!(
+            "hidden slide(s) {} left out; pass hidden=true to include them",
+            hidden.join(", ")
+        ),
+    );
+    Ok(pages.into())
+}
+
 /// `slides.decode.pptx`: PPTX to pages.
 pub struct DecodePptx;
 
@@ -105,9 +146,16 @@ impl Tool for DecodePptx {
             ..Cost::LOSSY
         }
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static oxi_core::OptionSchema {
+        <DecodeOpts as oxi_core::options::ToolOptions>::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         let blob = one_blob(ctx, inputs)?;
-        Ok(vec![pptx::decode(ctx, blob.data, true)?.pages.into()])
+        Ok(vec![shown_pages(
+            ctx,
+            pptx::decode(ctx, blob.data, true)?,
+            opts,
+        )?])
     }
 }
 
@@ -130,9 +178,16 @@ impl Tool for DecodeOdp {
             ..Cost::LOSSY
         }
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static oxi_core::OptionSchema {
+        <DecodeOpts as oxi_core::options::ToolOptions>::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         let blob = one_blob(ctx, inputs)?;
-        Ok(vec![odp::decode(ctx, blob.data, true)?.pages.into()])
+        Ok(vec![shown_pages(
+            ctx,
+            odp::decode(ctx, blob.data, true)?,
+            opts,
+        )?])
     }
 }
 

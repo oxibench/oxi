@@ -501,6 +501,139 @@ pub(crate) fn svg_path(
     (!segs.is_empty()).then_some(segs)
 }
 
+/// A line end decoration (`a:headEnd` / `a:tailEnd`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LineEnd {
+    /// `triangle`, `stealth`, `arrow`, `diamond` or `oval`.
+    pub kind: EndKind,
+    /// Width and length as multiples of the line width.
+    pub w: f32,
+    pub len: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndKind {
+    Triangle,
+    Stealth,
+    Arrow,
+    Diamond,
+    Oval,
+}
+
+impl LineEnd {
+    pub fn parse(n: &XNode) -> Option<Self> {
+        let kind = match n.attr("type")? {
+            "triangle" => EndKind::Triangle,
+            "stealth" => EndKind::Stealth,
+            "arrow" => EndKind::Arrow,
+            "diamond" => EndKind::Diamond,
+            "oval" => EndKind::Oval,
+            _ => return None,
+        };
+        let size = |k: &str| match n.attr(k) {
+            Some("sm") => 2.0,
+            Some("lg") => 5.0,
+            _ => 3.0,
+        };
+        Some(Self {
+            kind,
+            w: size("w"),
+            len: size("len"),
+        })
+    }
+}
+
+/// An end of an open path: its tip and the unit direction towards the tip.
+pub(crate) type End = ((f32, f32), (f32, f32));
+
+/// The two ends of an open path: `(tip, direction towards the tip)` for its
+/// start and its end. `None` for closed or empty paths.
+pub(crate) fn open_ends(segs: &[PathSeg]) -> Option<[End; 2]> {
+    if segs.iter().any(|s| matches!(s, PathSeg::Close)) {
+        return None;
+    }
+    let first = match segs.first()? {
+        PathSeg::MoveTo(x, y) => (*x, *y),
+        _ => return None,
+    };
+    let next = segs.get(1).map(|s| match *s {
+        PathSeg::LineTo(x, y) | PathSeg::MoveTo(x, y) => (x, y),
+        PathSeg::QuadTo(x, y, ..) | PathSeg::CubicTo(x, y, ..) => (x, y),
+        PathSeg::Close => first,
+    })?;
+    let mut prev = first;
+    let mut last = first;
+    for s in segs.iter().skip(1) {
+        match *s {
+            PathSeg::MoveTo(x, y) | PathSeg::LineTo(x, y) => {
+                prev = last;
+                last = (x, y);
+            }
+            PathSeg::QuadTo(cx, cy, x, y) => {
+                prev = (cx, cy);
+                last = (x, y);
+            }
+            PathSeg::CubicTo(_, _, cx, cy, x, y) => {
+                prev = (cx, cy);
+                last = (x, y);
+            }
+            PathSeg::Close => {}
+        }
+    }
+    let dir = |from: (f32, f32), to: (f32, f32)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let l = (dx * dx + dy * dy).sqrt();
+        if l > 1e-6 {
+            Some((dx / l, dy / l))
+        } else {
+            None
+        }
+    };
+    Some([(first, dir(next, first)?), (last, dir(prev, last)?)])
+}
+
+/// The decoration at `tip`, pointing along `d`, for a line `width` wide.
+/// Returns the path and whether it is filled (an open `arrow` is stroked).
+pub(crate) fn line_end(
+    end: LineEnd,
+    tip: (f32, f32),
+    d: (f32, f32),
+    width: f32,
+) -> (Vec<PathSeg>, bool) {
+    let lw = width.max(1.0);
+    let (hw, len) = (end.w * lw / 2.0, end.len * lw);
+    // Perpendicular.
+    let n = (-d.1, d.0);
+    let at = |along: f32, across: f32| {
+        (
+            tip.0 - d.0 * along + n.0 * across,
+            tip.1 - d.1 * along + n.1 * across,
+        )
+    };
+    let poly_of = |pts: &[(f32, f32)], close: bool| poly(pts, close);
+    match end.kind {
+        EndKind::Triangle => (poly_of(&[tip, at(len, hw), at(len, -hw)], true), true),
+        EndKind::Stealth => (
+            poly_of(&[tip, at(len, hw), at(len * 0.6, 0.0), at(len, -hw)], true),
+            true,
+        ),
+        EndKind::Arrow => (poly_of(&[at(len, hw), tip, at(len, -hw)], false), false),
+        EndKind::Diamond => (
+            poly_of(
+                &[
+                    at(-len / 2.0, 0.0),
+                    at(0.0, hw),
+                    at(len / 2.0, 0.0),
+                    at(0.0, -hw),
+                ],
+                true,
+            ),
+            true,
+        ),
+        EndKind::Oval => (ellipse(tip.0 - len / 2.0, tip.1 - hw, len, hw * 2.0), true),
+    }
+}
+
 /// Rotation by `deg` degrees, clockwise on screen (y grows downward).
 pub(crate) fn rotate(deg: f32) -> Transform {
     let (s, c) = deg.to_radians().sin_cos();
@@ -576,5 +709,90 @@ mod tests {
         .unwrap();
         let (segs, _) = cust_geom(&x, 200.0, 20.0).unwrap();
         assert_eq!(segs[1], PathSeg::LineTo(200.0, 10.0));
+    }
+
+    #[test]
+    fn open_ends_point_outward() {
+        let segs = [PathSeg::MoveTo(0.0, 0.0), PathSeg::LineTo(10.0, 0.0)];
+        let [(start, sd), (end, ed)] = open_ends(&segs).unwrap();
+        assert_eq!((start, end), ((0.0, 0.0), (10.0, 0.0)));
+        assert_eq!((sd, ed), ((-1.0, 0.0), (1.0, 0.0)));
+        // A curve ends along its last control point.
+        let c = [
+            PathSeg::MoveTo(0.0, 0.0),
+            PathSeg::CubicTo(0.0, 10.0, 10.0, 10.0, 10.0, 20.0),
+        ];
+        let [(_, sd), (_, ed)] = open_ends(&c).unwrap();
+        assert_eq!(sd, (0.0, -1.0));
+        assert_eq!(ed, (0.0, 1.0));
+    }
+
+    #[test]
+    fn open_ends_reject_closed_empty_and_degenerate_paths() {
+        assert!(open_ends(&[]).is_none());
+        assert!(open_ends(&[PathSeg::MoveTo(1.0, 1.0)]).is_none());
+        assert!(open_ends(&[PathSeg::LineTo(1.0, 1.0)]).is_none());
+        assert!(
+            open_ends(&[
+                PathSeg::MoveTo(0.0, 0.0),
+                PathSeg::LineTo(5.0, 5.0),
+                PathSeg::Close
+            ])
+            .is_none()
+        );
+        assert!(open_ends(&[PathSeg::MoveTo(2.0, 2.0), PathSeg::LineTo(2.0, 2.0)]).is_none());
+    }
+
+    #[test]
+    fn line_ends_sit_behind_the_tip() {
+        let end = |kind| LineEnd {
+            kind,
+            w: 3.0,
+            len: 3.0,
+        };
+        // A triangle 3 line widths long and wide, pointing right at (100, 50).
+        let (segs, filled) = line_end(end(EndKind::Triangle), (100.0, 50.0), (1.0, 0.0), 2.0);
+        assert!(filled);
+        assert_eq!(segs[0], PathSeg::MoveTo(100.0, 50.0));
+        let xs: Vec<f32> = segs
+            .iter()
+            .filter_map(|s| match *s {
+                PathSeg::MoveTo(x, _) | PathSeg::LineTo(x, _) => Some(x),
+                _ => None,
+            })
+            .collect();
+        assert!(xs.iter().all(|&x| (94.0..=100.0).contains(&x)), "{xs:?}");
+        // An open arrow is stroked, every other kind filled.
+        assert!(!line_end(end(EndKind::Arrow), (0.0, 0.0), (1.0, 0.0), 1.0).1);
+        for k in [EndKind::Stealth, EndKind::Diamond, EndKind::Oval] {
+            let (segs, filled) = line_end(end(k), (0.0, 0.0), (0.0, 1.0), 1.0);
+            assert!(filled && !segs.is_empty(), "{k:?}");
+        }
+        // Hostile widths stay finite.
+        let (segs, _) = line_end(end(EndKind::Triangle), (0.0, 0.0), (1.0, 0.0), f32::NAN);
+        assert!(segs.iter().all(|s| match *s {
+            PathSeg::MoveTo(x, y) | PathSeg::LineTo(x, y) => x.is_finite() && y.is_finite(),
+            _ => true,
+        }));
+    }
+
+    #[test]
+    fn line_end_sizes_parse() {
+        let x = crate::xml::parse(
+            br#"<tailEnd type="stealth" w="lg" len="sm"/>"#,
+            "e",
+            &oxi_core::Limits::default(),
+        )
+        .unwrap();
+        let e = LineEnd::parse(&x).unwrap();
+        assert_eq!((e.kind, e.w, e.len), (EndKind::Stealth, 5.0, 2.0));
+        for bad in [
+            &br#"<tailEnd type="none"/>"#[..],
+            br#"<tailEnd/>"#,
+            br#"<tailEnd type="x"/>"#,
+        ] {
+            let x = crate::xml::parse(bad, "e", &oxi_core::Limits::default()).unwrap();
+            assert!(LineEnd::parse(&x).is_none());
+        }
     }
 }

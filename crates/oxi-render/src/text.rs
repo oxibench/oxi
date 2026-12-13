@@ -374,6 +374,107 @@ fn wrap_paragraph(
     }
 }
 
+// ---------------------------------------------------------------- measurer
+
+/// Measures text exactly as the renderers draw it: fonts resolve through
+/// [`FontDb::for_ctx`](crate::fonts::FontDb::for_ctx) (bundled faces plus
+/// `ctx.font_dirs`) and characters the resolved face lacks are measured in the
+/// fallback face that [`Fallback`](crate::fonts::Fallback) picks for them.
+///
+/// Use it to lay out text that `oxi-render` draws later, so lines wrap where
+/// the drawn glyphs end. It emits no warnings; the renderer reports missing
+/// glyphs and substitutions when it draws. Widths are cached per string and font.
+pub struct Measurer<'c> {
+    ctx: &'c oxi_core::Ctx,
+    db: Arc<fonts::FontDb>,
+    fb: std::cell::RefCell<fonts::Fallback>,
+    cache: std::cell::RefCell<std::collections::HashMap<MeasureKey, f32>>,
+}
+
+/// Cache key: text, family, size bits, weight and italic.
+type MeasureKey = (String, String, u32, u16, bool);
+
+impl<'c> Measurer<'c> {
+    /// A measurer for the fonts `ctx` can use.
+    pub fn new(ctx: &'c oxi_core::Ctx) -> Self {
+        let db = fonts::FontDb::for_ctx(ctx);
+        Self {
+            ctx,
+            fb: std::cell::RefCell::new(fonts::Fallback::quiet(db.clone())),
+            db,
+            cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn face(&self, font: &FontSpec) -> Option<Arc<Face>> {
+        self.db
+            .resolve(font)
+            .map(|r| r.face)
+            .or_else(|| Some(fonts::resolve(font).face))
+    }
+
+    /// Advance width of `text` in points.
+    pub fn measure(&self, text: &str, font: &FontSpec) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let key = (
+            text.to_string(),
+            font.family.clone(),
+            clean_size(font.size).to_bits(),
+            font.weight,
+            font.italic,
+        );
+        if let Some(w) = self.cache.borrow().get(&key) {
+            return *w;
+        }
+        let Some(face) = self.face(font) else {
+            return 0.0;
+        };
+        let segments =
+            self.fb
+                .borrow_mut()
+                .segments(self.ctx, &face, text, font.weight, font.italic);
+        let w = match segments {
+            None => measure_with(&face, text, font.size),
+            Some(segs) => shape_pieces(text, &segs, font.size)
+                .iter()
+                .map(|p| p.run.width)
+                .sum(),
+        };
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() > 50_000 {
+            cache.clear();
+        }
+        cache.insert(key, w);
+        w
+    }
+
+    /// Distance between baselines in points for single-spaced text.
+    pub fn line_height(&self, font: &FontSpec) -> f32 {
+        match self.face(font) {
+            Some(f) => f.line_height(clean_size(font.size)),
+            None => line_height(font),
+        }
+    }
+
+    /// [`wrap`] with fallback-aware widths.
+    pub fn wrap(&self, text: &str, font: &FontSpec, max_width: f32) -> Vec<Line> {
+        let max_width = if max_width.is_nan() {
+            f32::INFINITY
+        } else {
+            max_width
+        };
+        let measure = |s: &str| self.measure(s, font);
+        let mut lines = Vec::new();
+        for para in text.split('\n') {
+            let para = para.strip_suffix('\r').unwrap_or(para);
+            wrap_paragraph(para, max_width, clean_size(font.size), &measure, &mut lines);
+        }
+        lines
+    }
+}
+
 // ---------------------------------------------------------------- outlines
 
 struct SegBuilder<'a> {

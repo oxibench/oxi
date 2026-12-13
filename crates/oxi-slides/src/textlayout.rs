@@ -5,7 +5,7 @@
 //! and shrinks text to fit when the frame asks for it.
 
 use oxi_core::ir::{Align, Color, FontSpec, Paint, PathSeg, Stroke, Transform, VecItem};
-use oxi_render::text;
+use oxi_render::text::Measurer;
 
 /// One run of uniformly styled text. A run whose text is `"\n"` is a line break.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,12 +122,15 @@ fn spacing_pts(sp: Spacing, size: f32) -> f32 {
     }
 }
 
-/// A piece of a run: a word with its trailing whitespace.
+/// A piece of a run: the text up to a line-break opportunity, split into the
+/// word and its trailing whitespace.
 struct Piece {
     word: String,
     space: String,
     run: usize,
     brk: bool,
+    /// A line may end before this piece.
+    can_break: bool,
 }
 
 fn pieces(runs: &[TRun]) -> Vec<Piece> {
@@ -139,33 +142,36 @@ fn pieces(runs: &[TRun]) -> Vec<Piece> {
                 space: String::new(),
                 run: i,
                 brk: true,
+                can_break: true,
             });
             continue;
         }
-        let mut word = String::new();
-        let mut space = String::new();
-        for ch in r.text.chars() {
-            let ch = if ch == '\t' { ' ' } else { ch };
-            if ch.is_whitespace() {
-                space.push(ch);
-            } else {
-                if !space.is_empty() {
-                    out.push(Piece {
-                        word: std::mem::take(&mut word),
-                        space: std::mem::take(&mut space),
-                        run: i,
-                        brk: false,
-                    });
-                }
-                word.push(ch);
+        let text = r.text.replace('\t', " ");
+        // Between runs only whitespace allows a break.
+        let mut first = true;
+        let mut last = 0;
+        // Opportunities follow UAX #14, so ideographs break between characters.
+        for (idx, _) in unicode_linebreak::linebreaks(&text) {
+            let Some(seg) = text.get(last..idx) else {
+                continue;
+            };
+            last = idx;
+            if seg.is_empty() {
+                continue;
             }
-        }
-        if !word.is_empty() || !space.is_empty() {
+            let word = seg.trim_end();
+            let can_break = if first {
+                out.last().is_none_or(|p| p.brk || !p.space.is_empty())
+            } else {
+                true
+            };
+            first = false;
             out.push(Piece {
-                word,
-                space,
+                word: word.to_string(),
+                space: seg.get(word.len()..).unwrap_or("").to_string(),
                 run: i,
                 brk: false,
+                can_break,
             });
         }
     }
@@ -174,7 +180,13 @@ fn pieces(runs: &[TRun]) -> Vec<Piece> {
 
 /// Break a paragraph's runs into lines of segments. `first` and `rest` are the
 /// available widths of the first and following lines.
-fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>> {
+fn break_lines(
+    m: &Measurer<'_>,
+    runs: &[TRun],
+    first: f32,
+    rest: f32,
+    wrap: bool,
+) -> Vec<Vec<Seg>> {
     // Uniform paragraphs go through the shared line breaker.
     if let Some(r0) = runs.first()
         && wrap
@@ -182,7 +194,8 @@ fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>
         && runs.iter().all(|r| r.text == "\n" || r.same_style(r0))
     {
         let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
-        return text::wrap(&joined, &r0.font, first.max(1.0))
+        return m
+            .wrap(&joined, &r0.font, first.max(1.0))
             .into_iter()
             .map(|l| {
                 if l.text.is_empty() {
@@ -208,7 +221,7 @@ fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>
         if let Some(last) = cur.last_mut() {
             let trimmed = last.text.trim_end().to_string();
             if trimmed.len() != last.text.len() {
-                last.width = text::measure(&trimmed, &last.run.font);
+                last.width = m.measure(&trimmed, &last.run.font);
                 last.text = trimmed;
             }
         }
@@ -223,9 +236,9 @@ fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>
             limit = rest;
             continue;
         }
-        let ww = text::measure(&p.word, &run.font);
-        let sw = text::measure(&p.space, &run.font);
-        if wrap && !cur.is_empty() && width + pending_space + ww > limit {
+        let ww = m.measure(&p.word, &run.font);
+        let sw = m.measure(&p.space, &run.font);
+        if wrap && p.can_break && !cur.is_empty() && width + pending_space + ww > limit {
             flush(&mut lines, &mut cur);
             width = 0.0;
             pending_space = 0.0;
@@ -254,14 +267,14 @@ fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>
         let mut x = 0.0;
         for s in line.iter_mut() {
             s.x = x;
-            s.width = text::measure(&s.text, &s.run.font);
+            s.width = m.measure(&s.text, &s.run.font);
             x += s.width;
         }
         if let Some(last) = line.last_mut() {
             let t = last.text.trim_end();
             if t.len() != last.text.len() {
                 last.text = t.to_string();
-                last.width = text::measure(&last.text, &last.run.font);
+                last.width = m.measure(&last.text, &last.run.font);
             }
         }
     }
@@ -269,7 +282,7 @@ fn break_lines(runs: &[TRun], first: f32, rest: f32, wrap: bool) -> Vec<Vec<Seg>
 }
 
 /// Lay out every paragraph at font scale `s` and line-spacing reduction `red`.
-fn lay(body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
+fn lay(m: &Measurer<'_>, body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
     let avail = (width - body.insets[0] - body.insets[2]).max(1.0);
     let mut lines = Vec::new();
     let mut y = 0.0f32;
@@ -299,7 +312,7 @@ fn lay(body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
         let text_first = match (&para.bullet, has_text) {
             (Some(b), true) => {
                 let bf = scaled(&b.font, s);
-                let bw = text::measure(&b.text, &bf);
+                let bw = m.measure(&b.text, &bf);
                 bullet = Some((
                     TBullet {
                         font: bf.clone(),
@@ -317,6 +330,7 @@ fn lay(body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
         };
         let broken = if has_text || runs.iter().any(|r| r.text == "\n") {
             break_lines(
+                m,
                 &runs,
                 (avail - text_first).max(1.0),
                 (avail - para.mar_l).max(1.0),
@@ -328,12 +342,12 @@ fn lay(body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
         for (i, segs) in broken.into_iter().enumerate() {
             let font_lh = segs
                 .iter()
-                .map(|s| text::line_height(&s.run.font))
+                .map(|s| m.line_height(&s.run.font))
                 .fold(0.0f32, f32::max);
             let base_lh = if font_lh > 0.0 {
                 font_lh
             } else {
-                text::line_height(&FontSpec {
+                m.line_height(&FontSpec {
                     size: size0.max(1.0),
                     ..FontSpec::default()
                 })
@@ -375,13 +389,14 @@ fn lay(body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Line>, f32) {
 }
 
 /// Height of the laid-out text, insets included.
-pub(crate) fn body_height(body: &TBody, width: f32) -> f32 {
-    let (_, h) = lay(body, width, 1.0, 0.0);
+pub(crate) fn body_height(m: &Measurer<'_>, body: &TBody, width: f32) -> f32 {
+    let (_, h) = lay(m, body, width, 1.0, 0.0);
     h + body.insets[1] + body.insets[3]
 }
 
 /// Lay out `body` inside the box `(x, y, w, h)` and emit drawing items.
 pub(crate) fn layout_body(
+    m: &Measurer<'_>,
     body: &TBody,
     bx: (f32, f32, f32, f32),
     transform: Transform,
@@ -392,7 +407,7 @@ pub(crate) fn layout_body(
         Autofit::Shrink {
             font_scale: Some(fs),
             line_reduction,
-        } => lay(body, w, fs.clamp(0.05, 1.0), line_reduction),
+        } => lay(m, body, w, fs.clamp(0.05, 1.0), line_reduction),
         Autofit::Shrink {
             font_scale: None,
             line_reduction,
@@ -400,7 +415,7 @@ pub(crate) fn layout_body(
             let mut scale = 1.0f32;
             let mut red = line_reduction;
             loop {
-                let (lines, total) = lay(body, w, scale, red);
+                let (lines, total) = lay(m, body, w, scale, red);
                 if total <= avail_h + 0.01 || scale <= 0.25 {
                     break (lines, total);
                 }
@@ -408,7 +423,7 @@ pub(crate) fn layout_body(
                 red = (red + 0.02).min(0.2);
             }
         }
-        Autofit::None => lay(body, w, 1.0, 0.0),
+        Autofit::None => lay(m, body, w, 1.0, 0.0),
     };
     let top = match body.anchor {
         Anchor::Top => body.insets[1],
@@ -532,6 +547,10 @@ pub(crate) fn autonum(scheme: &str, n: u32) -> String {
 mod tests {
     use super::*;
 
+    fn ctx() -> oxi_core::Ctx {
+        oxi_core::Ctx::new(std::sync::Arc::new(oxi_core::Registry::new()))
+    }
+
     fn run(t: &str, size: f32) -> TRun {
         TRun {
             text: t.into(),
@@ -576,7 +595,9 @@ mod tests {
             run("alpha beta gamma delta ", 18.0),
             run("epsilon zeta eta theta iota kappa", 12.0),
         ])]);
-        let items = layout_body(&b, (0.0, 0.0, 150.0, 300.0), Transform::IDENTITY);
+        let c = ctx();
+        let m = Measurer::new(&c);
+        let items = layout_body(&m, &b, (0.0, 0.0, 150.0, 300.0), Transform::IDENTITY);
         let mut lines = std::collections::BTreeSet::new();
         for it in &items {
             if let VecItem::Text {
@@ -588,7 +609,7 @@ mod tests {
             } = it
             {
                 assert!(*x >= 7.2 - 1e-3);
-                assert!(x + text::measure(t, font) <= 150.0 - 7.2 + 1e-3, "{t}");
+                assert!(x + m.measure(t, font) <= 150.0 - 7.2 + 1e-3, "{t}");
                 lines.insert((*y * 10.0) as i64);
             }
         }
@@ -602,7 +623,9 @@ mod tests {
             font_scale: None,
             line_reduction: 0.0,
         };
-        let items = layout_body(&b, (0.0, 0.0, 200.0, 100.0), Transform::IDENTITY);
+        let c = ctx();
+        let m = Measurer::new(&c);
+        let items = layout_body(&m, &b, (0.0, 0.0, 200.0, 100.0), Transform::IDENTITY);
         let max_y = items
             .iter()
             .filter_map(|i| match i {
