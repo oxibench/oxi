@@ -89,7 +89,7 @@ struct StyleSet {
     auto_content: HashMap<(String, String), OStyle>,
     auto_styles: HashMap<(String, String), OStyle>,
     defaults: HashMap<String, OStyle>,
-    lists: HashMap<String, BTreeMap<u32, (bool, u32)>>,
+    lists: HashMap<String, BTreeMap<u32, ListLevel>>,
     fonts: HashMap<String, String>,
 }
 
@@ -186,19 +186,79 @@ fn parse_style(e: &Element, fonts: &HashMap<String, String>, automatic: bool) ->
     s
 }
 
-fn parse_list_style(e: &Element) -> BTreeMap<u32, (bool, u32)> {
+/// One level of a `text:list-style`.
+#[derive(Debug, Clone, Default)]
+struct ListLevel {
+    ordered: bool,
+    start: u32,
+    style: oxi_core::ir::ListStyle,
+}
+
+fn parse_list_style(e: &Element) -> BTreeMap<u32, ListLevel> {
+    use oxi_core::ir::{ListStyle, NumberFormat};
     let mut levels = BTreeMap::new();
     for l in e.elems() {
-        let Some(level) = l.attr("text:level").and_then(|v| v.parse::<u32>().ok()) else {
+        let Some(level) = l
+            .attr("text:level")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| (1..=10).contains(v))
+        else {
             continue;
         };
-        let ordered = l.local() == "list-level-style-number"
-            && l.attr("style:num-format").is_some_and(|f| !f.is_empty());
+        let format = l.attr("style:num-format").unwrap_or_default();
+        let ordered = l.local() == "list-level-style-number" && !format.is_empty();
         let start = l
             .attr("text:start-value")
             .and_then(|v| v.parse().ok())
             .unwrap_or(1);
-        levels.insert(level, (ordered, start));
+        let mut style = ListStyle::default();
+        if ordered {
+            style.format = match format {
+                "a" => NumberFormat::LowerLetter,
+                "A" => NumberFormat::UpperLetter,
+                "i" => NumberFormat::LowerRoman,
+                "I" => NumberFormat::UpperRoman,
+                _ => NumberFormat::Decimal,
+            };
+            let clean = |k: &str| -> String {
+                l.attr(k)
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| *c != '%')
+                    .take(16)
+                    .collect()
+            };
+            let prefix = clean("style:num-prefix");
+            let suffix = clean("style:num-suffix");
+            // `text:display-levels` shows the outer counters too ("1.2.").
+            let shown = l
+                .attr("text:display-levels")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(1)
+                .clamp(1, level.min(9));
+            let first = level.min(9) + 1 - shown;
+            let counters: Vec<String> = (first..=level.min(9)).map(|k| format!("%{k}")).collect();
+            let label = format!("{prefix}{}{suffix}", counters.join("."));
+            // A plain "N." label is the renderer's own numbering.
+            if label != format!("%{}.", level.min(9)) {
+                style.label = label;
+            }
+        } else if let Some(b) = l.attr("text:bullet-char") {
+            // The renderer's own bullets stay default; symbol-font private
+            // use characters have no glyph outside that font.
+            let private = b.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+            if !private && !matches!(b, "" | "\u{2022}" | "\u{25E6}" | "\u{25AA}" | "\u{25CF}") {
+                style.bullet = b.chars().take(4).collect();
+            }
+        }
+        levels.insert(
+            level,
+            ListLevel {
+                ordered,
+                start,
+                style,
+            },
+        );
     }
     levels
 }
@@ -570,11 +630,17 @@ impl OdtReader<'_> {
     fn list(&mut self, e: &Element, inherited: Option<String>, depth: u32) -> Result<Block> {
         self.ctx.limits.check_depth(depth)?;
         let style = e.attr("text:style-name").map(str::to_string).or(inherited);
-        let (ordered, mut start) = style
+        let level = style
             .as_deref()
             .and_then(|s| self.styles.lists.get(s))
-            .and_then(|l| l.get(&depth).copied())
-            .unwrap_or((false, 1));
+            .and_then(|l| l.get(&depth).cloned())
+            .unwrap_or(ListLevel {
+                ordered: false,
+                start: 1,
+                ..ListLevel::default()
+            });
+        let ordered = level.ordered;
+        let mut start = level.start;
         let mut items = Vec::new();
         for (n, li) in e
             .elems()
@@ -610,7 +676,7 @@ impl OdtReader<'_> {
             ordered,
             start,
             items,
-            style: oxi_core::ir::ListStyle::default(),
+            style: level.style,
         })
     }
 
@@ -1857,3 +1923,58 @@ const STYLES: &str = concat!(
     "<style:style style:name=\"Source_20_Text\" style:display-name=\"Source Text\" style:family=\"text\"><style:text-properties style:font-name=\"Liberation Mono\"/></style:style>",
     "</office:styles>"
 );
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use oxi_core::Registry;
+    use oxi_core::ir::NumberFormat;
+    use std::sync::Arc;
+
+    fn levels(xml: &str) -> BTreeMap<u32, ListLevel> {
+        let ctx = Ctx::new(Arc::new(Registry::new()));
+        let root = crate::xml::parse(&ctx, xml.as_bytes(), "styles").unwrap();
+        parse_list_style(&root)
+    }
+
+    const NS: &str = r#"xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#;
+
+    #[test]
+    fn list_levels_keep_formats_and_labels() {
+        let l = levels(&format!(
+            r#"<text:list-style {NS} style:name="L1">
+<text:list-level-style-number text:level="1" style:num-format="I" style:num-prefix="(" style:num-suffix=")"/>
+<text:list-level-style-number text:level="2" style:num-format="1" style:num-suffix="." text:display-levels="2"/>
+<text:list-level-style-number text:level="3" style:num-format="1" style:num-suffix="."/>
+<text:list-level-style-bullet text:level="4" text:bullet-char="–"/>
+<text:list-level-style-bullet text:level="5" text:bullet-char="&#xE00A;"/>
+<text:list-level-style-bullet text:level="6" text:bullet-char="•"/>
+</text:list-style>"#
+        ));
+        assert!(l[&1].ordered);
+        assert_eq!(l[&1].style.format, NumberFormat::UpperRoman);
+        assert_eq!(l[&1].style.label, "(%1)");
+        assert_eq!(l[&2].style.label, "%1.%2.");
+        // A plain "3." is the renderer's own numbering.
+        assert_eq!(l[&3].style, oxi_core::ir::ListStyle::default());
+        assert!(!l[&4].ordered);
+        assert_eq!(l[&4].style.bullet, "–");
+        // Symbol-font bullets and the default bullet stay default.
+        assert!(l[&5].style.bullet.is_empty());
+        assert!(l[&6].style.bullet.is_empty());
+    }
+
+    #[test]
+    fn hostile_list_levels_are_bounded() {
+        let l = levels(&format!(
+            r#"<text:list-style {NS} style:name="L1">
+<text:list-level-style-number text:level="99999999999" style:num-format="1"/>
+<text:list-level-style-number text:level="0" style:num-format="1"/>
+<text:list-level-style-number text:level="10" style:num-format="a" text:display-levels="500" style:num-prefix="%9%9%9"/>
+</text:list-style>"#
+        ));
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[&10].style.label, "999%1.%2.%3.%4.%5.%6.%7.%8.%9");
+    }
+}

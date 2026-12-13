@@ -404,6 +404,23 @@ pub struct Doc {
     /// Paragraph formatting of headings by level (1 to 6), from the source's
     /// heading styles. A level that is not listed uses the renderer's default.
     pub heading_styles: Vec<(u8, ParaStyle)>,
+    /// The kind of source, which picks the renderer's defaults for headings,
+    /// quotes, code and tables. Explicit formatting in the blocks always wins.
+    pub flavor: Flavor,
+}
+
+/// How a document expects to look when nothing in it says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Flavor {
+    /// A word-processor document: the renderer's print defaults.
+    #[default]
+    Print,
+    /// A Markdown file: printed as a code host renders a README (heading
+    /// rules, shaded code, quote bars, shaded table headers).
+    Markdown,
+    /// A web page: printed as a browser's print view (browser heading sizes,
+    /// bold table headers).
+    Web,
 }
 
 /// An embedded binary referenced from the document.

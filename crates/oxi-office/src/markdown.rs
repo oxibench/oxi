@@ -6,14 +6,22 @@
 //! embedded as `data:` URIs; reading never fetches remote images.
 
 use crate::util;
-use oxi_core::ir::{Align, Block, Cell, Doc, DocTable, Inline, ParaStyle, Resource, TextStyle};
+use oxi_core::ir::{
+    Align, Block, Cell, Color, Doc, DocTable, Flavor, Inline, ParaStyle, Resource, TextStyle,
+};
 use oxi_core::{Bytes, Ctx, Result};
 use pulldown_cmark::{
-    Alignment, CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd,
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options,
+    Parser, Tag, TagEnd,
 };
 use std::collections::HashMap;
 
 const NOTE_MARK: &str = "\u{0}oxi-footnote";
+
+/// Checkbox of an open task-list item (`- [ ]`).
+pub(crate) const TASK_OPEN: &str = "\u{2610} ";
+/// Checkbox of a done task-list item (`- [x]`).
+pub(crate) const TASK_DONE: &str = "\u{2611} ";
 
 enum Frame {
     Blocks(Vec<Block>),
@@ -24,6 +32,8 @@ enum Frame {
         ordered: bool,
         start: u32,
         items: Vec<Vec<Block>>,
+        /// Items that start with a task checkbox.
+        tasks: usize,
     },
     Item(Vec<Block>, Vec<Inline>),
     Code(Option<String>, String),
@@ -38,7 +48,17 @@ enum Frame {
     Link(String, Vec<Inline>),
     Image(String, String),
     Meta(String),
+    /// Raw HTML of a block, parsed when the block ends.
+    Html(String),
     Skip,
+}
+
+/// Inline HTML elements opened in the current block: the tag name, the
+/// style-stack depth before it and whether it opened a link frame.
+struct HtmlOpen {
+    name: String,
+    depth: usize,
+    link: bool,
 }
 
 /// Markdown to `Doc`.
@@ -51,9 +71,16 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
     opts.insert(Options::ENABLE_SUPERSCRIPT);
     opts.insert(Options::ENABLE_SUBSCRIPT);
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    opts.insert(Options::ENABLE_GFM);
     let parser = Parser::new_ext(&text, opts);
 
-    let mut doc = Doc::default();
+    let mut doc = Doc {
+        flavor: Flavor::Markdown,
+        ..Doc::default()
+    };
+    let mut html_open: Vec<HtmlOpen> = Vec::new();
+    let mut warned_local = false;
     let mut stack: Vec<Frame> = vec![Frame::Blocks(Vec::new())];
     let mut style_stack: Vec<TextStyle> = vec![TextStyle::default()];
     let mut notes: HashMap<String, Vec<Block>> = HashMap::new();
@@ -73,7 +100,10 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                 let frame = match tag {
                     Tag::Paragraph => Frame::Para(Vec::new()),
                     Tag::Heading { level, .. } => Frame::Heading(heading_level(level), Vec::new()),
-                    Tag::BlockQuote(_) => Frame::Quote(Vec::new()),
+                    Tag::BlockQuote(kind) => {
+                        Frame::Quote(kind.map(alert_title).into_iter().collect())
+                    }
+                    Tag::HtmlBlock => Frame::Html(String::new()),
                     Tag::CodeBlock(kind) => Frame::Code(
                         match kind {
                             CodeBlockKind::Fenced(l) if !l.trim().is_empty() => {
@@ -87,6 +117,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                         ordered: start.is_some(),
                         start: start.and_then(|s| u32::try_from(s).ok()).unwrap_or(1),
                         items: Vec::new(),
+                        tasks: 0,
                     },
                     Tag::Item => Frame::Item(Vec::new(), Vec::new()),
                     Tag::Table(aligns) => Frame::Table {
@@ -158,6 +189,10 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                     }
                     _ => {}
                 }
+                // Inline HTML left open closes with the block around it.
+                if !matches!(end, TagEnd::Link | TagEnd::Image) {
+                    close_html(&mut html_open, &mut stack, &mut style_stack, None);
+                }
                 let Some(frame) = stack.pop() else {
                     continue;
                 };
@@ -194,15 +229,23 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                         ordered,
                         start,
                         items,
-                    } => push_block(
-                        &mut stack,
-                        Block::List {
-                            ordered,
-                            start,
-                            items,
-                            style: oxi_core::ir::ListStyle::default(),
-                        },
-                    ),
+                        tasks,
+                    } => {
+                        let mut style = oxi_core::ir::ListStyle::default();
+                        // A task list shows its checkboxes instead of bullets.
+                        if !ordered && tasks > 0 && tasks == items.len() {
+                            style.bullet = "\u{200B}".into();
+                        }
+                        push_block(
+                            &mut stack,
+                            Block::List {
+                                ordered,
+                                start,
+                                items,
+                                style,
+                            },
+                        )
+                    }
                     Frame::Item(mut blocks, mut inl) => {
                         trim_ends(&mut inl);
                         if !inl.is_empty() {
@@ -245,6 +288,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                             for (c, a) in cells.iter_mut().zip(aligns.iter()) {
                                 c.align = *a;
                             }
+
                             rows.push(cells);
                             if head {
                                 *header_rows += 1;
@@ -270,33 +314,34 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                         push_inline(&mut stack, Inline::Link { url, inlines: inl })
                     }
                     Frame::Image(url, alt) => {
-                        if let Some((mime, data)) = util::decode_data_uri(&url)
-                            && mime.starts_with("image/")
-                        {
-                            let index = doc.resources.len();
-                            doc.resources.push(Resource {
-                                name: format!("image{}.{}", index + 1, util::ext_for(&mime)),
-                                mime,
-                                data: Bytes::from(data),
-                            });
-                            push_inline(
-                                &mut stack,
-                                Inline::Image {
-                                    resource: index,
-                                    alt,
-                                    width: None,
-                                    height: None,
-                                },
-                            );
-                        } else if !warned_remote {
-                            warned_remote = true;
-                            ctx.warn(
-                                "W-OFFICE-REMOTE-RESOURCE",
-                                "the document references images by URL; they were not fetched",
-                            );
+                        let mut images = Images {
+                            ctx,
+                            resources: &mut doc.resources,
+                            warned_remote: &mut warned_remote,
+                            warned_local: &mut warned_local,
+                        };
+                        let inline = images.inline(&url, alt, None, None, &style);
+                        if let Some(i) = inline {
+                            push_inline(&mut stack, i);
                         }
                     }
                     Frame::Meta(text) => read_front_matter(&text, &mut doc),
+                    Frame::Html(html) => {
+                        let lower = html.to_ascii_lowercase();
+                        if lower.contains("page-break") || lower.contains("break-after: page") {
+                            push_block(&mut stack, Block::PageBreak);
+                        } else {
+                            let mut images = Images {
+                                ctx,
+                                resources: &mut doc.resources,
+                                warned_remote: &mut warned_remote,
+                                warned_local: &mut warned_local,
+                            };
+                            for b in html_blocks(&mut images, &html)? {
+                                push_block(&mut stack, b);
+                            }
+                        }
+                    }
                     Frame::Blocks(b) => {
                         // Unbalanced input: keep what was read.
                         stack.push(Frame::Blocks(b));
@@ -343,12 +388,29 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                     text: label.to_string(),
                 }]),
             ),
+            Event::Html(h) if matches!(stack.last(), Some(Frame::Html(_))) => {
+                if let Some(Frame::Html(buf)) = stack.last_mut() {
+                    buf.push_str(&h);
+                }
+            }
             Event::Html(h) | Event::InlineHtml(h) => {
                 let lower = h.to_ascii_lowercase();
                 if lower.contains("page-break") || lower.contains("break-after: page") {
                     push_block(&mut stack, Block::PageBreak);
-                } else if lower.trim_start().starts_with("<br") {
-                    push_inline(&mut stack, Inline::LineBreak);
+                } else {
+                    let mut images = Images {
+                        ctx,
+                        resources: &mut doc.resources,
+                        warned_remote: &mut warned_remote,
+                        warned_local: &mut warned_local,
+                    };
+                    inline_html(
+                        &h,
+                        &mut images,
+                        &mut stack,
+                        &mut style_stack,
+                        &mut html_open,
+                    );
                 }
             }
             Event::InlineMath(t) | Event::DisplayMath(t) => push_inline(
@@ -358,7 +420,20 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                     style,
                 },
             ),
-            Event::TaskListMarker(_) => {}
+            Event::TaskListMarker(done) => {
+                // The checkbox opens the item's text; the list counts it.
+                if let Some(Frame::List { tasks, .. }) = stack
+                    .iter_mut()
+                    .rev()
+                    .find(|f| matches!(f, Frame::List { .. }))
+                {
+                    *tasks += 1;
+                }
+                push_inline(
+                    &mut stack,
+                    Inline::plain(if done { TASK_DONE } else { TASK_OPEN }),
+                );
+            }
         }
     }
     let mut blocks = Vec::new();
@@ -370,7 +445,348 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
     resolve_notes(&mut blocks, &notes, 0);
     doc.blocks = blocks;
     util::normalize_doc(&mut doc);
+    // GitHub links bare `https://` and `www.` addresses; text runs are merged
+    // by now, so an address split by `_` or `*` reads whole.
+    linkify_blocks(&mut doc.blocks, 0);
     Ok(doc)
+}
+
+fn linkify_blocks(blocks: &mut [Block], depth: u32) {
+    if depth > 256 {
+        return;
+    }
+    for b in blocks {
+        match b {
+            Block::Para { inlines, .. } | Block::Heading { inlines, .. } => {
+                let old = std::mem::take(inlines);
+                for i in old {
+                    match i {
+                        Inline::Text { text, style } if !style.code => {
+                            inlines.extend(linkify(&text, &style));
+                        }
+                        Inline::Footnote(mut inner) => {
+                            linkify_blocks(&mut inner, depth + 1);
+                            inlines.push(Inline::Footnote(inner));
+                        }
+                        other => inlines.push(other),
+                    }
+                }
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    linkify_blocks(item, depth + 1);
+                }
+            }
+            Block::Table(t) => {
+                for c in t.rows.iter_mut().flatten() {
+                    linkify_blocks(&mut c.blocks, depth + 1);
+                }
+            }
+            Block::Quote(inner) => linkify_blocks(inner, depth + 1),
+            Block::Code { .. } | Block::Rule | Block::PageBreak => {}
+        }
+    }
+}
+
+/// Image sources of one document: `data:` URIs become resources; nothing
+/// else is read, and the image's alt text stands in for it.
+struct Images<'a, 'b> {
+    ctx: &'a Ctx,
+    resources: &'b mut Vec<Resource>,
+    warned_remote: &'b mut bool,
+    warned_local: &'b mut bool,
+}
+
+impl Images<'_, '_> {
+    fn resource(&mut self, src: &str) -> Option<usize> {
+        if let Some((mime, data)) = util::decode_data_uri(src)
+            && mime.starts_with("image/")
+        {
+            let index = self.resources.len();
+            self.resources.push(Resource {
+                name: format!("image{}.{}", index + 1, util::ext_for(&mime)),
+                mime,
+                data: Bytes::from(data),
+            });
+            return Some(index);
+        }
+        let l = src.trim().to_ascii_lowercase();
+        let remote = ["http:", "https:", "ftp:", "//"]
+            .iter()
+            .any(|p| l.starts_with(p));
+        if remote && !*self.warned_remote {
+            *self.warned_remote = true;
+            self.ctx.warn(
+                "W-OFFICE-REMOTE-RESOURCE",
+                "the document references images by URL; they were not fetched and their alt text is shown",
+            );
+        } else if !remote && !l.is_empty() && !l.starts_with("data:") && !*self.warned_local {
+            *self.warned_local = true;
+            self.ctx.warn(
+                "W-OFFICE-LOCAL-IMAGE",
+                "images given by a file path were not read (only data: URIs are embedded); their alt text is shown",
+            );
+        }
+        None
+    }
+
+    /// The image, or its alt text when it cannot be embedded.
+    fn inline(
+        &mut self,
+        src: &str,
+        alt: String,
+        width: Option<f32>,
+        height: Option<f32>,
+        style: &TextStyle,
+    ) -> Option<Inline> {
+        match self.resource(src) {
+            Some(resource) => Some(Inline::Image {
+                resource,
+                alt,
+                width,
+                height,
+            }),
+            None => (!alt.trim().is_empty()).then(|| Inline::Text {
+                text: alt,
+                style: style.clone(),
+            }),
+        }
+    }
+}
+
+/// Blocks of a raw HTML block (`<details>`, `<p align="center">`, `<div>`
+/// around a logo), read by the HTML reader.
+fn html_blocks(images: &mut Images, html: &str) -> Result<Vec<Block>> {
+    let ctx = images.ctx;
+    let root = crate::html::parse_html(ctx, html)?;
+    let mut resolve =
+        |src: &str, _name: &str| -> Result<Option<usize>> { Ok(images.resource(src)) };
+    let mut conv = crate::html::Converter::new(ctx, &mut resolve);
+    conv.body_blocks(&root)
+}
+
+/// Most inline HTML elements open at once.
+const MAX_INLINE_HTML: usize = 32;
+
+/// One inline HTML tag inside Markdown text: formatting tags style the text
+/// up to their closing tag, `<a href>` links it, `<br>` and `<img>` insert.
+fn inline_html(
+    tag: &str,
+    images: &mut Images,
+    stack: &mut Vec<Frame>,
+    style_stack: &mut Vec<TextStyle>,
+    open: &mut Vec<HtmlOpen>,
+) {
+    let t = tag.trim();
+    if t.starts_with("<!") || t.starts_with("<?") {
+        return;
+    }
+    if let Some(rest) = t.strip_prefix("</") {
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        close_html(open, stack, style_stack, Some(&name));
+        return;
+    }
+    // Unclosed formatting tags stop nesting at a small depth.
+    if open.len() >= MAX_INLINE_HTML {
+        return;
+    }
+    let Ok(root) = crate::html::parse_html(images.ctx, t) else {
+        return;
+    };
+    let Some(e) = root.elems().next() else {
+        return;
+    };
+    let mut style = style_stack.last().cloned().unwrap_or_default();
+    match e.name.as_str() {
+        "br" => push_inline(stack, Inline::LineBreak),
+        "img" => {
+            let src = e.attr("src").unwrap_or_default();
+            let alt = e.attr("alt").unwrap_or_default().to_string();
+            let px = |k: &str| {
+                e.attr(k)
+                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| v * 0.75)
+            };
+            if let Some(i) = images.inline(src, alt, px("width"), px("height"), &style) {
+                push_inline(stack, i);
+            }
+        }
+        "a" => {
+            if let Some(href) = e.attr("href") {
+                // Links do not nest: a new one closes the open one, as in browsers.
+                close_html(open, stack, style_stack, Some("a"));
+                open.push(HtmlOpen {
+                    name: "a".into(),
+                    depth: style_stack.len(),
+                    link: true,
+                });
+                stack.push(Frame::Link(href.to_string(), Vec::new()));
+            }
+        }
+        name => {
+            match name {
+                "b" | "strong" => style.bold = true,
+                "i" | "em" | "cite" | "var" => style.italic = true,
+                "u" | "ins" => style.underline = true,
+                "s" | "del" | "strike" => style.strike = true,
+                "sup" => style.superscript = true,
+                "sub" => style.subscript = true,
+                "code" | "kbd" | "samp" | "tt" => style.code = true,
+                "mark" => style.highlight = Some(Color::rgba8(255, 240, 130, 255)),
+                _ => return,
+            }
+            open.push(HtmlOpen {
+                name: name.to_string(),
+                depth: style_stack.len(),
+                link: false,
+            });
+            style_stack.push(style);
+        }
+    }
+}
+
+/// Close the inline HTML element `name` (with everything opened after it),
+/// or all of them.
+fn close_html(
+    open: &mut Vec<HtmlOpen>,
+    stack: &mut Vec<Frame>,
+    style_stack: &mut Vec<TextStyle>,
+    name: Option<&str>,
+) {
+    let from = match name {
+        Some(n) => match open.iter().rposition(|o| o.name == n) {
+            Some(i) => i,
+            None => return,
+        },
+        None => 0,
+    };
+    let closed: Vec<HtmlOpen> = open.drain(from..).collect();
+    for o in closed.iter().rev() {
+        if o.link
+            && matches!(stack.last(), Some(Frame::Link(..)))
+            && let Some(Frame::Link(url, inlines)) = stack.pop()
+        {
+            push_inline(stack, Inline::Link { url, inlines });
+        }
+    }
+    if let Some(first) = closed.first() {
+        style_stack.truncate(first.depth.max(1));
+    }
+}
+
+/// The bold, coloured title of a GitHub alert (`> [!NOTE]`).
+fn alert_title(kind: BlockQuoteKind) -> Block {
+    let (label, rgb) = match kind {
+        BlockQuoteKind::Note => ("Note", (0x09, 0x69, 0xda)),
+        BlockQuoteKind::Tip => ("Tip", (0x1a, 0x7f, 0x37)),
+        BlockQuoteKind::Important => ("Important", (0x82, 0x50, 0xdf)),
+        BlockQuoteKind::Warning => ("Warning", (0x9a, 0x67, 0x00)),
+        BlockQuoteKind::Caution => ("Caution", (0xd1, 0x24, 0x2f)),
+    };
+    Block::Para {
+        style: ParaStyle::default(),
+        inlines: vec![Inline::Text {
+            text: label.into(),
+            style: TextStyle {
+                bold: true,
+                color: Some(Color::rgba8(rgb.0, rgb.1, rgb.2, 255)),
+                ..TextStyle::default()
+            },
+        }],
+    }
+}
+
+fn starts_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
+/// Text with bare `http://`, `https://` and `www.` addresses made links, as
+/// GitHub's autolink extension does. Linear in the text length.
+fn linkify(text: &str, style: &TextStyle) -> Vec<Inline> {
+    let mut out = Vec::new();
+    let mut plain = 0usize;
+    let mut i = 0usize;
+    let mut prev: Option<char> = None;
+    while let Some(rest) = text.get(i..) {
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        let boundary = prev.is_none_or(|p| p.is_whitespace() || "(*_~".contains(p));
+        let prefix = if !boundary {
+            None
+        } else if starts_ci(rest, "https://") {
+            Some(8)
+        } else if starts_ci(rest, "http://") {
+            Some(7)
+        } else if starts_ci(rest, "www.") {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(skip) = prefix {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '<')
+                .unwrap_or(rest.len());
+            let mut url = rest.get(..end).unwrap_or_default();
+            let opens = url.matches('(').count();
+            let mut closes = url.matches(')').count();
+            while let Some(last) = url.chars().last() {
+                let cut = if ".,:;!?\"'*_~".contains(last) {
+                    true
+                } else if last == ')' && closes > opens {
+                    closes -= 1;
+                    true
+                } else {
+                    false
+                };
+                if !cut {
+                    break;
+                }
+                url = url.get(..url.len() - last.len_utf8()).unwrap_or_default();
+            }
+            let host = url.get(skip..).unwrap_or_default();
+            let host_ok = host.contains('.') || (skip > 0 && !host.is_empty());
+            if host_ok && url.len() > skip.max(4) {
+                if let Some(before) = text.get(plain..i).filter(|b| !b.is_empty()) {
+                    out.push(Inline::Text {
+                        text: before.to_string(),
+                        style: style.clone(),
+                    });
+                }
+                let target = if skip == 0 {
+                    format!("http://{url}")
+                } else {
+                    url.to_string()
+                };
+                out.push(Inline::Link {
+                    url: target,
+                    inlines: vec![Inline::Text {
+                        text: url.to_string(),
+                        style: style.clone(),
+                    }],
+                });
+                i += url.len();
+                plain = i;
+                prev = url.chars().last();
+                continue;
+            }
+        }
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    if let Some(rest) = text.get(plain..).filter(|r| !r.is_empty()) {
+        out.push(Inline::Text {
+            text: rest.to_string(),
+            style: style.clone(),
+        });
+    }
+    out
 }
 
 fn read_front_matter(text: &str, doc: &mut Doc) {
@@ -580,6 +996,15 @@ impl Md<'_> {
                     let pad = " ".repeat(marker.len());
                     let body = self.blocks(item);
                     let body = body.trim_end();
+                    // A task checkbox reads back as `[ ]` / `[x]`.
+                    let body = if let Some(rest) = body.strip_prefix(TASK_OPEN) {
+                        format!("[ ] {rest}")
+                    } else if let Some(rest) = body.strip_prefix(TASK_DONE) {
+                        format!("[x] {rest}")
+                    } else {
+                        body.to_string()
+                    };
+                    let body = body.as_str();
                     let tight = item.len() <= 1;
                     for (li, line) in body.split('\n').enumerate() {
                         if li == 0 {
@@ -865,6 +1290,211 @@ mod tests {
         let md = encode(&ctx(), &doc).unwrap();
         let back = decode(&ctx(), &Bytes::from(md)).unwrap();
         assert_eq!(back.blocks, doc.blocks);
+    }
+
+    fn md(text: &str) -> Doc {
+        decode(&ctx(), &Bytes::from(text.to_string())).unwrap()
+    }
+
+    fn texts(list: &[Inline]) -> String {
+        let mut s = String::new();
+        for i in list {
+            match i {
+                Inline::Text { text, .. } => s.push_str(text),
+                Inline::Link { inlines, .. } => s.push_str(&texts(inlines)),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn para(b: &Block) -> &[Inline] {
+        match b {
+            Block::Para { inlines, .. } => inlines,
+            other => panic!("not a paragraph: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn markdown_is_flagged_for_readme_printing() {
+        assert_eq!(md("x").flavor, Flavor::Markdown);
+    }
+
+    #[test]
+    fn task_lists_show_checkboxes_and_read_back() {
+        let d = md("- [x] done\n- [ ] open\n");
+        let Block::List { items, style, .. } = &d.blocks[0] else {
+            panic!("{:?}", d.blocks)
+        };
+        assert_eq!(style.bullet, "\u{200B}", "bullets give way to checkboxes");
+        assert_eq!(texts(para(&items[0][0])), format!("{TASK_DONE}done"));
+        assert_eq!(texts(para(&items[1][0])), format!("{TASK_OPEN}open"));
+        let back = String::from_utf8(encode(&ctx(), &d).unwrap()).unwrap();
+        assert!(
+            back.contains("- [x] done") && back.contains("- [ ] open"),
+            "{back}"
+        );
+        // A list with one task keeps its bullets.
+        let d = md("- [x] done\n- plain\n");
+        let Block::List { style, .. } = &d.blocks[0] else {
+            panic!()
+        };
+        assert!(style.bullet.is_empty());
+    }
+
+    #[test]
+    fn ordered_lists_keep_their_start() {
+        let d = md("7. seven\n8. eight\n");
+        assert!(matches!(
+            d.blocks[0],
+            Block::List {
+                ordered: true,
+                start: 7,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn html_blocks_keep_their_content() {
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let text = format!(
+            "<details>\n<summary>Click me</summary>\n\nHidden **text**.\n\n</details>\n\n<p align=\"center\">Centred <b>bold</b></p>\n\n<div align=\"center\">\n  <img src=\"{png}\" alt=\"logo\">\n</div>\n"
+        );
+        let d = md(&text);
+        let all = d.plain_text();
+        assert!(all.contains("Click me"), "{all}");
+        assert!(all.contains("Hidden text."), "{all}");
+        assert!(all.contains("Centred bold"), "{all}");
+        let centred = d
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Para { style, .. } if style.align == Align::Center))
+            .count();
+        assert_eq!(centred, 2, "{:#?}", d.blocks);
+        assert_eq!(d.resources.len(), 1);
+    }
+
+    #[test]
+    fn inline_html_styles_text() {
+        let d = md(
+            "a <b>bold</b> <kbd>Ctrl</kbd> <a href=\"https://x.org\">site</a><br>next <sup>2</sup>",
+        );
+        let inl = para(&d.blocks[0]);
+        let styled = |want: &str| {
+            inl.iter().find_map(|i| match i {
+                Inline::Text { text, style } if text == want => Some(style.clone()),
+                _ => None,
+            })
+        };
+        assert!(styled("bold").unwrap().bold);
+        assert!(styled("Ctrl").unwrap().code);
+        assert!(styled("2").unwrap().superscript);
+        assert!(inl.iter().any(|i| matches!(i, Inline::LineBreak)));
+        assert!(inl.iter().any(
+            |i| matches!(i, Inline::Link { url, inlines } if url == "https://x.org" && texts(inlines) == "site")
+        ));
+    }
+
+    #[test]
+    fn unclosed_inline_html_ends_with_its_paragraph() {
+        let d = md("<b>never <a href=\"https://x.org\">closed\n\nplain\n");
+        let second = para(&d.blocks[1]);
+        assert!(
+            matches!(&second[0], Inline::Text { style, .. } if !style.bold),
+            "{second:?}"
+        );
+        assert_eq!(d.plain_text(), "never closed\nplain\n");
+    }
+
+    #[test]
+    fn bare_addresses_become_links() {
+        let d = md("See https://example.com/a_(b). Or www.example.org, not foo.bar.");
+        let links: Vec<&str> = para(&d.blocks[0])
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Link { url, .. } => Some(url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            ["https://example.com/a_(b)", "http://www.example.org"]
+        );
+        assert_eq!(
+            d.plain_text(),
+            "See https://example.com/a_(b). Or www.example.org, not foo.bar.\n"
+        );
+        // Code spans and existing links are left alone.
+        let d = md("`https://x.org` [https://y.org](https://z.org)");
+        let n = para(&d.blocks[0])
+            .iter()
+            .filter(|i| matches!(i, Inline::Link { .. }))
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn images_that_cannot_be_read_show_their_alt_text() {
+        let d = md("![Project logo](docs/logo.png) [![build](https://ci/badge.svg)](https://ci)");
+        assert!(d.resources.is_empty());
+        let inl = para(&d.blocks[0]);
+        assert_eq!(texts(inl), "Project logo build");
+        assert!(
+            inl.iter()
+                .any(|i| matches!(i, Inline::Link { url, .. } if url == "https://ci"))
+        );
+    }
+
+    #[test]
+    fn alerts_get_a_title() {
+        let d = md("> [!WARNING]\n> Mind the gap.\n");
+        let Block::Quote(inner) = &d.blocks[0] else {
+            panic!("{:?}", d.blocks)
+        };
+        assert_eq!(texts(para(&inner[0])), "Warning");
+        assert_eq!(texts(para(&inner[1])), "Mind the gap.");
+    }
+
+    #[test]
+    fn front_matter_stays_out_of_the_body() {
+        let d = md("---\ntitle: Demo\nauthor: Ann\n---\n\n# Heading\n");
+        assert_eq!(d.meta.title.as_deref(), Some("Demo"));
+        assert_eq!(d.blocks.len(), 1);
+        assert!(matches!(d.blocks[0], Block::Heading { level: 1, .. }));
+    }
+
+    #[test]
+    fn hostile_shapes_stay_within_limits() {
+        // Ten thousand columns.
+        let row = "|a".repeat(10_000) + "|\n";
+        let sep = "|-".repeat(10_000) + "|\n";
+        let d = md(&format!("{row}{sep}{row}"));
+        let Block::Table(t) = &d.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(t.rows[0].len(), 10_000);
+        // A malformed table: rows longer and shorter than the header.
+        let d = md("| a | b |\n|---|\n| 1 | 2 | 3 |\n| x\n");
+        assert!(!d.blocks.is_empty());
+        // One huge line, and a bare address that is all closing brackets.
+        let d = md(&"word ".repeat(200_000));
+        assert_eq!(d.blocks.len(), 1);
+        let d = md(&format!("https://x.org/{}", ")".repeat(200_000)));
+        assert!(matches!(&para(&d.blocks[0])[0], Inline::Link { .. }));
+        // An unterminated fence keeps its code.
+        let d = md("```rust\nfn main() {\n");
+        assert!(
+            matches!(&d.blocks[0], Block::Code { lang: Some(l), text } if l == "rust" && text.contains("fn main"))
+        );
+        // Inline HTML that never closes, nested many times.
+        let d = md(&"<b><i><a href=\"https://x\">".repeat(5_000));
+        assert!(d.blocks.len() <= 1);
+        // Deeply nested lists: refused or read, never a panic.
+        let nested: String = (0..5_000)
+            .map(|i| format!("{}- x\n", "  ".repeat(i)))
+            .collect();
+        let _ = decode(&ctx(), &Bytes::from(nested));
     }
 
     #[test]

@@ -18,11 +18,12 @@
 use crate::fonts::Resolver;
 use oxi_core::Ctx;
 use oxi_core::ir::{
-    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Inline, Insets, ListStyle,
+    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Flavor, Inline, Insets, ListStyle,
     NumberFormat, PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders, TextStyle,
     VAlign,
 };
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 /// A Typst string literal holding `s`, quotes included.
@@ -405,6 +406,157 @@ pub struct Gen<'a> {
     tab_index: usize,
     /// Index of the paragraph's last tab when no text follows it.
     trailing_tab: Option<usize>,
+    /// Label of each body heading, keyed by the heading's address.
+    anchors: HashMap<usize, String>,
+    /// Every label in `anchors`: the targets of `#name` links.
+    labels: BTreeSet<String>,
+    /// The cell being emitted is in a header row.
+    head_cell: bool,
+}
+
+/// GitHub's anchor of a heading: lower case, spaces as `-`, punctuation
+/// dropped. `None` unless it is a plain ASCII Typst label.
+fn slug(inlines: &[Inline]) -> Option<String> {
+    fn text(list: &[Inline], out: &mut String) {
+        for i in list {
+            match i {
+                Inline::Text { text: t, .. } => out.push_str(t),
+                Inline::Link { inlines, .. } => text(inlines, out),
+                _ => {}
+            }
+            if out.len() > 512 {
+                return;
+            }
+        }
+    }
+    let mut raw = String::new();
+    text(inlines, &mut raw);
+    let mut s = String::new();
+    for c in raw.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            s.push(c);
+        } else if c == ' ' {
+            s.push('-');
+        } else if c.is_alphanumeric() {
+            return None;
+        }
+    }
+    (!s.is_empty() && s.len() <= 200).then_some(s)
+}
+
+/// Targets of in-document links (`#name`), lower case.
+fn link_targets(blocks: &[Block], out: &mut BTreeSet<String>, depth: u32) {
+    fn inl(list: &[Inline], out: &mut BTreeSet<String>, depth: u32) {
+        for i in list {
+            match i {
+                Inline::Link { url, inlines } => {
+                    if let Some(t) = url.trim().strip_prefix('#') {
+                        out.insert(t.to_ascii_lowercase());
+                    }
+                    inl(inlines, out, depth);
+                }
+                Inline::Footnote(b) => link_targets(b, out, depth + 1),
+                _ => {}
+            }
+        }
+    }
+    if depth > 64 {
+        return;
+    }
+    for b in blocks {
+        match b {
+            Block::Para { inlines, .. } | Block::Heading { inlines, .. } => {
+                inl(inlines, out, depth);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    link_targets(item, out, depth + 1);
+                }
+            }
+            Block::Quote(inner) => link_targets(inner, out, depth + 1),
+            Block::Table(t) => {
+                for c in t.rows.iter().flatten() {
+                    link_targets(&c.blocks, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Names for the headings in `blocks` (lists, quotes and cells included),
+/// made unique as GitHub does (`name`, `name-1`, ...). Only headings that a
+/// link targets get a label in `anchors`.
+fn collect_anchors(
+    blocks: &[Block],
+    targets: &BTreeSet<String>,
+    anchors: &mut HashMap<usize, String>,
+    labels: &mut BTreeSet<String>,
+    depth: u32,
+) {
+    if depth > 64 {
+        return;
+    }
+    for b in blocks {
+        match b {
+            Block::Heading { inlines, .. } => {
+                if let Some(base) = slug(inlines) {
+                    let mut name = base.clone();
+                    let mut n = 0u32;
+                    while labels.contains(&name) && n < 10_000 {
+                        n += 1;
+                        name = format!("{base}-{n}");
+                    }
+                    if labels.insert(name.clone()) && targets.contains(&name) {
+                        anchors.insert(std::ptr::from_ref(b) as usize, name);
+                    }
+                }
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    collect_anchors(item, targets, anchors, labels, depth + 1);
+                }
+            }
+            Block::Quote(inner) => collect_anchors(inner, targets, anchors, labels, depth + 1),
+            Block::Table(t) => {
+                for c in t.rows.iter().flatten() {
+                    collect_anchors(&c.blocks, targets, anchors, labels, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Longest run of characters without a break opportunity before a
+/// zero-width space is inserted, so a long word or URL wraps instead of
+/// running off the page.
+const MAX_UNBROKEN: usize = 64;
+
+/// `text` with zero-width spaces in words longer than [`MAX_UNBROKEN`]
+/// characters that have nowhere to break.
+fn soft_breaks(text: &str) -> Cow<'_, str> {
+    if text.len() <= MAX_UNBROKEN {
+        return Cow::Borrowed(text);
+    }
+    let mut run = 0usize;
+    let mut out: Option<String> = None;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() || "/-?&=_.,;:\u{200B}".contains(c) {
+            run = 0;
+        } else {
+            run += 1;
+            if run > MAX_UNBROKEN {
+                let o = out.get_or_insert_with(|| text.get(..i).unwrap_or_default().to_string());
+                o.push('\u{200B}');
+                run = 1;
+            }
+        }
+        if let Some(o) = out.as_mut() {
+            o.push(c);
+        }
+    }
+    out.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// Number of tab characters in `inlines`, and whether visible text follows
@@ -460,6 +612,34 @@ fn is_section_start(b: &Block) -> bool {
     matches!(b, Block::Para { style, .. } if style.section_start.is_some())
 }
 
+/// Show rules for the document's flavor: a README as a code host renders
+/// it, a web page as a browser prints it. Print documents get none.
+fn flavor_rules(flavor: Flavor) -> &'static str {
+    match flavor {
+        Flavor::Print => "",
+        Flavor::Markdown => concat!(
+            "#show heading.where(level: 1): set text(size: 22pt)\n",
+            "#show heading.where(level: 2): set text(size: 16.5pt)\n",
+            "#show heading.where(level: 3): set text(size: 13.75pt)\n",
+            "#show heading.where(level: 4): set text(size: 11pt)\n",
+            "#show heading.where(level: 5): set text(size: 9.6pt)\n",
+            "#show heading.where(level: 6): set text(size: 9.4pt, fill: luma(89))\n",
+            "#show heading: set block(above: 18pt, below: 9pt)\n",
+            "#show heading.where(level: 1): set block(width: 100%, stroke: (bottom: 0.75pt + luma(216)), inset: (bottom: 5pt))\n",
+            "#show heading.where(level: 2): set block(width: 100%, stroke: (bottom: 0.75pt + luma(216)), inset: (bottom: 4pt))\n",
+            "#show quote.where(block: true): it => block(width: 100%, stroke: (left: 3pt + luma(208)), inset: (left: 11pt, top: 2pt, bottom: 2pt), text(fill: luma(89), it.body))\n",
+        ),
+        Flavor::Web => concat!(
+            "#show heading.where(level: 1): set text(size: 24pt)\n",
+            "#show heading.where(level: 2): set text(size: 18pt)\n",
+            "#show heading.where(level: 3): set text(size: 14pt)\n",
+            "#show heading.where(level: 4): set text(size: 12pt)\n",
+            "#show heading.where(level: 5): set text(size: 10pt)\n",
+            "#show heading.where(level: 6): set text(size: 8pt)\n",
+        ),
+    }
+}
+
 /// Options that change the output.
 pub struct Settings {
     /// Leave out title, author, keywords and the date.
@@ -512,7 +692,14 @@ impl<'a> Gen<'a> {
             tabs: Vec::new(),
             tab_index: 0,
             trailing_tab: None,
+            anchors: HashMap::new(),
+            labels: BTreeSet::new(),
+            head_cell: false,
         }
+    }
+
+    fn flavor(&self) -> Flavor {
+        self.doc.flavor
     }
 
     fn warn_once(&mut self, code: &'static str, msg: &str) {
@@ -547,7 +734,8 @@ impl<'a> Gen<'a> {
         }
         let body = lit(body_family);
         let mono = lit(mono_family);
-        let mut text_args = format!("font: ({body},), size: 11pt");
+        let base_size = if doc.flavor == Flavor::Web { 12 } else { 11 };
+        let mut text_args = format!("font: ({body},), size: {base_size}pt");
         if let Some((lang, region)) = doc.meta.language.as_deref().and_then(lang_code) {
             let _ = write!(text_args, ", lang: {}", lit(&lang));
             if let Some(r) = region {
@@ -571,6 +759,7 @@ impl<'a> Gen<'a> {
         );
         let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
         let _ = writeln!(head, "#show heading: set block(above: 14pt, below: 7pt)");
+        head.push_str(flavor_rules(doc.flavor));
         let mut seen = BTreeSet::new();
         for (level, ps) in &doc.heading_styles {
             let level = (*level).clamp(1, 6);
@@ -636,6 +825,11 @@ impl<'a> Gen<'a> {
         head.push_str(&page);
 
         self.out.clear();
+        let mut targets = BTreeSet::new();
+        link_targets(&doc.blocks, &mut targets, 0);
+        let mut names = BTreeSet::new();
+        collect_anchors(&doc.blocks, &targets, &mut self.anchors, &mut names, 0);
+        self.labels = self.anchors.values().cloned().collect();
         self.blocks(&doc.blocks);
         head.push('\n');
         head.push_str(&self.out);
@@ -750,6 +944,9 @@ impl<'a> Gen<'a> {
                 let _ = write!(self.out, "#heading(level: {})[", (*level).clamp(1, 6));
                 self.inlines(inlines);
                 self.out.push(']');
+                if let Some(name) = self.anchors.get(&(std::ptr::from_ref(b) as usize)) {
+                    let _ = write!(self.out, "<{name}>");
+                }
                 if fill.is_some() {
                     self.out.push(']');
                 }
@@ -763,8 +960,11 @@ impl<'a> Gen<'a> {
             } => self.list(*ordered, *start, items, style),
             Block::Table(t) => self.table(t),
             Block::Code { lang, text } => {
-                self.out
-                    .push_str("#block(fill: luma(244), inset: 6pt, radius: 2pt, width: 100%)[#raw(block: true, ");
+                self.out.push_str(if self.flavor() == Flavor::Markdown {
+                    "#block(fill: rgb(\"#f6f8fa\"), inset: 10pt, radius: 4pt, width: 100%)[#raw(block: true, "
+                } else {
+                    "#block(fill: luma(244), inset: 6pt, radius: 2pt, width: 100%)[#raw(block: true, "
+                });
                 if let Some(l) = lang.as_deref().filter(|l| {
                     !l.is_empty()
                         && l.len() <= 32
@@ -773,7 +973,9 @@ impl<'a> Gen<'a> {
                 }) {
                     let _ = write!(self.out, "lang: {}, ", lit(l));
                 }
-                self.out.push_str(&lit(text));
+                // A very long token (a minified line, a hash dump) wraps
+                // instead of running off the page.
+                self.out.push_str(&lit(&soft_breaks(text)));
                 self.out.push_str(")]");
             }
             Block::Quote(inner) => {
@@ -786,9 +988,11 @@ impl<'a> Gen<'a> {
                 self.out.push_str(&content);
                 self.out.push(']');
             }
-            Block::Rule => self.out.push_str(
-                "#block(above: 6pt, below: 6pt)[#line(length: 100%, stroke: 0.5pt + luma(128))]",
-            ),
+            Block::Rule => self.out.push_str(if self.flavor() == Flavor::Markdown {
+                "#block(above: 12pt, below: 12pt)[#line(length: 100%, stroke: 2pt + luma(222))]"
+            } else {
+                "#block(above: 6pt, below: 6pt)[#line(length: 100%, stroke: 0.5pt + luma(128))]"
+            }),
             Block::PageBreak => {
                 if self.container == 0 {
                     self.out.push_str("#pagebreak()");
@@ -901,10 +1105,14 @@ impl<'a> Gen<'a> {
         } else {
             (gap(lead, before), gap(lead, after))
         };
-        let _ = write!(
-            self.out,
-            "#block(width: 100%, above: {above}, below: {below}"
-        );
+        // In a web table a paragraph is as wide as its text, so `auto`
+        // columns fit their content.
+        let width = if self.in_cell > 0 && self.flavor() != Flavor::Print {
+            ""
+        } else {
+            "width: 100%, "
+        };
+        let _ = write!(self.out, "#block({width}above: {above}, below: {below}");
         if style.keep_with_next {
             self.out.push_str(", sticky: true");
         }
@@ -992,7 +1200,16 @@ impl<'a> Gen<'a> {
                 }
             }
             Inline::Link { url, inlines } => {
-                if safe_url(url) {
+                let target = url
+                    .trim()
+                    .strip_prefix('#')
+                    .map(str::to_ascii_lowercase)
+                    .filter(|t| self.labels.contains(t));
+                if let Some(t) = target {
+                    let _ = write!(self.out, "#link(label({}))[", lit(&t));
+                    self.inlines(inlines);
+                    self.out.push(']');
+                } else if safe_url(url) {
                     let _ = write!(self.out, "#link({})[", lit(url.trim()));
                     self.inlines(inlines);
                     self.out.push(']');
@@ -1048,10 +1265,11 @@ impl<'a> Gen<'a> {
             if part.is_empty() {
                 continue;
             }
+            let part = soft_breaks(part);
             if s.small_caps {
-                body.push_str(&small_caps(part));
+                body.push_str(&small_caps(&part));
             } else {
-                let _ = write!(body, "#{};", lit(part));
+                let _ = write!(body, "#{};", lit(&part));
             }
         }
         if s.superscript {
@@ -1108,8 +1326,15 @@ impl<'a> Gen<'a> {
             };
             args.push(format!("fill: {}", color(&ink)));
         }
+        if s.code && self.flavor() != Flavor::Print && s.size.is_none() {
+            args.push("size: 0.88em".to_string());
+        }
         if !args.is_empty() {
             body = format!("#text({})[{body}]", args.join(", "));
+        }
+        if s.code && self.flavor() == Flavor::Markdown && s.highlight.is_none() {
+            body =
+                format!("#highlight(fill: rgb(\"#eff1f3\"), radius: 2pt, extent: 1.5pt)[{body}]");
         }
         self.out.push_str(&body);
     }
@@ -1210,11 +1435,18 @@ impl<'a> Gen<'a> {
         }
         let ncols = ncols.clamp(1, 1000);
         let total: f32 = t.widths.iter().take(ncols).filter(|w| **w > 0.0).sum();
+        // A web table is as wide as its content, as browsers draw it; a
+        // very wide one shares the line equally.
+        let free = if self.flavor() != Flavor::Print && ncols <= 12 {
+            "auto"
+        } else {
+            "1fr"
+        };
         let cols: Vec<String> = (0..ncols)
             .map(|i| match t.widths.get(i).copied().filter(|w| *w > 0.0) {
                 Some(w) if total <= self.text_width + 0.5 => pt(w),
                 Some(w) => format!("{:.3}fr", w / total.max(0.01)),
-                None => "1fr".to_string(),
+                None => free.to_string(),
             })
             .collect();
         let _ = write!(self.out, "#table(columns: ({},)", cols.join(", "));
@@ -1257,6 +1489,12 @@ impl<'a> Gen<'a> {
         let base = t.borders.unwrap_or_else(default_grid);
         if bordered {
             self.out.push_str(", stroke: none");
+        } else if self.flavor() == Flavor::Markdown {
+            // GitHub's table: light grid, roomy cells, banded body rows.
+            self.out.push_str(", stroke: 0.5pt + rgb(\"#d1d9e0\"), fill: (_, y) => if y > 0 and calc.even(y) { rgb(\"#f6f8fa\") }");
+            if inset.is_none() {
+                self.out.push_str(", inset: (x: 7pt, y: 4.5pt)");
+            }
         }
         let edges = |c: Option<&Cell>, r: usize, rspan: usize, col: usize, span: usize| {
             let cb = c.map(|c| c.borders).unwrap_or_default();
@@ -1312,7 +1550,9 @@ impl<'a> Gen<'a> {
                             .get(r..r + rspan as usize)
                             .is_some_and(|f| f.iter().all(|f| *f))
                             .then_some(pad);
+                        self.head_cell = r < header && self.flavor() != Flavor::Print;
                         self.cell(c, span, rspan, e, clip);
+                        self.head_cell = false;
                         for k in col..col + span {
                             if let Some(v) = covered.get_mut(k) {
                                 *v = rspan;
@@ -1413,6 +1653,10 @@ impl<'a> Gen<'a> {
             if let Some(v) = v {
                 let _ = write!(self.out, "#place({v})[");
             }
+        }
+        if self.head_cell {
+            // Web table headers print bold.
+            self.out.push_str("#set text(weight: \"bold\");");
         }
         let saved = std::mem::take(&mut self.out);
         let saved_behind = self.behind;

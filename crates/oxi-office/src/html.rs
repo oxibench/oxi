@@ -10,7 +10,8 @@
 use crate::util::{self, num};
 use crate::xml::{Element, Node, html_entity};
 use oxi_core::ir::{
-    Align, Block, Cell, Color, Doc, DocTable, Field, Inline, Meta, ParaStyle, Resource, TextStyle,
+    Align, Block, Cell, Color, Doc, DocTable, Field, Flavor, Inline, Meta, ParaStyle, Resource,
+    TextStyle,
 };
 use oxi_core::{Bytes, Ctx, OxiError, Result};
 use std::collections::{BTreeSet, HashMap};
@@ -370,6 +371,9 @@ pub struct Converter<'a> {
     /// Alignment inherited from an ancestor (`div { text-align }`, `<center>`).
     align_base: Align,
     steps: u64,
+    /// Leave out `<nav>`: the page has a `<main>` or `<article>`, so its
+    /// navigation is site chrome, as a browser's reader view treats it.
+    drop_nav: bool,
 }
 
 /// HTML to `Doc`.
@@ -409,6 +413,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
     let mut doc = conv.document(&root)?;
     drop(conv);
     doc.resources = resources;
+    doc.flavor = Flavor::Web;
     util::normalize_doc(&mut doc);
     Ok(doc)
 }
@@ -555,6 +560,7 @@ impl<'a> Converter<'a> {
             text_base: TextStyle::default(),
             align_base: Align::Left,
             steps: 0,
+            drop_nav: false,
         }
     }
 
@@ -567,6 +573,10 @@ impl<'a> Converter<'a> {
     /// Convert a whole parsed page: head metadata, body, footnotes, header and footer.
     pub fn document(&mut self, root: &Element) -> Result<Doc> {
         self.sheet = load_sheet(root);
+        self.drop_nav = root
+            .descendants()
+            .iter()
+            .any(|e| matches!(e.name.as_str(), "main" | "article"));
         let mut doc = Doc::default();
         read_head(root, &mut doc);
         self.collect_notes(root);
@@ -642,6 +652,7 @@ impl<'a> Converter<'a> {
         ) || has_class(e, "footnotes")
             || e.attr("epub:type").is_some_and(|t| t.contains("footnotes"))
             || e.attr("hidden").is_some()
+            || (self.drop_nav && e.name == "nav")
     }
 
     /// Convert children of a block container into blocks.
@@ -755,10 +766,24 @@ impl<'a> Converter<'a> {
         match e.name.as_str() {
             "p" | "dt" | "dd" | "address" | "figcaption" | "summary" | "caption" => {
                 let decls = self.merged_decls(e);
-                let style = self.para_style(e, &decls);
+                let mut style = self.para_style(e, &decls);
+                if e.name == "dd" && style.indent_left == 0.0 {
+                    // Browsers indent a definition by 40px.
+                    style.indent_left = 30.0;
+                }
                 let mut text = self.text_base.clone();
                 apply_css_decls(&mut text, &decls);
                 let mut inl = Vec::new();
+                if e.name == "summary" {
+                    // The disclosure marker, shown open: the content prints.
+                    inl.push(Inline::Text {
+                        text: "\u{25BC} ".into(),
+                        style: TextStyle {
+                            size: Some(7.0),
+                            ..text.clone()
+                        },
+                    });
+                }
                 for c in &e.children {
                     match c {
                         Node::Text(t) => push_text(&mut inl, t, &text, false),
@@ -850,6 +875,19 @@ impl<'a> Converter<'a> {
             }
             "dl" => self.blocks(e, out)?,
             "table" => {
+                if let Some(cap) = e.child("caption") {
+                    let mut caption = Vec::new();
+                    self.block(cap, &mut caption)?;
+                    for b in &mut caption {
+                        if let Block::Para { style, .. } = b {
+                            if style.align == Align::Left {
+                                style.align = Align::Center;
+                            }
+                            style.keep_with_next = true;
+                        }
+                    }
+                    out.extend(caption);
+                }
                 let t = self.table(e)?;
                 out.push(Block::Table(t));
             }
@@ -945,7 +983,16 @@ impl<'a> Converter<'a> {
                 let mut row = Vec::new();
                 for td in tr.elems().filter(|e| e.name == "td" || e.name == "th") {
                     let mut blocks = Vec::new();
-                    this.blocks(td, &mut blocks)?;
+                    // A header cell outside the header rows (a row label) is
+                    // bold, as browsers draw it; header rows print bold anyway.
+                    let th = td.name == "th" && !(is_head && header_open);
+                    let saved = this.text_base.clone();
+                    if th {
+                        this.text_base.bold = true;
+                    }
+                    let read = this.blocks(td, &mut blocks);
+                    this.text_base = saved;
+                    read?;
                     let decls = this.merged_decls(td);
                     let get = |k: &str| {
                         decls
@@ -1063,6 +1110,9 @@ impl<'a> Converter<'a> {
                         width: dim("width"),
                         height: dim("height"),
                     });
+                } else if let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty()) {
+                    // A browser shows the alt text of an image it cannot load.
+                    push_text(out, alt, style, false);
                 }
                 return Ok(());
             }
@@ -2245,7 +2295,82 @@ mod tests {
             r#"<p><img src="http://example.com/x.png" alt="x">hi<script>alert(1)</script></p>"#;
         let d = decode(&ctx(), &Bytes::from(html)).unwrap();
         assert!(d.resources.is_empty());
-        assert_eq!(d.plain_text(), "hi\n");
+        // The alt text stands in for the image, as a browser shows it.
+        assert_eq!(d.plain_text(), "xhi\n");
+    }
+
+    #[test]
+    fn pages_are_flagged_for_browser_printing() {
+        let d = decode(&ctx(), &Bytes::from("<p>x</p>")).unwrap();
+        assert_eq!(d.flavor, Flavor::Web);
+    }
+
+    #[test]
+    fn table_captions_print_above_the_table() {
+        let html = "<table><caption>Prices</caption><tr><td>a</td></tr></table>";
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        let Block::Para { style, inlines } = &d.blocks[0] else {
+            panic!("{:?}", d.blocks)
+        };
+        assert_eq!(style.align, Align::Center);
+        assert!(style.keep_with_next);
+        assert!(matches!(&inlines[0], Inline::Text { text, .. } if text == "Prices"));
+        assert!(matches!(d.blocks[1], Block::Table(_)));
+        assert_eq!(d.plain_text(), "Prices\na\n");
+    }
+
+    #[test]
+    fn navigation_is_left_out_of_articles() {
+        let article =
+            "<nav><a href='/'>Home</a></nav><main><p>Body</p></main><footer><p>Foot</p></footer>";
+        let d = decode(&ctx(), &Bytes::from(article)).unwrap();
+        assert_eq!(d.plain_text(), "Body\nFoot\n");
+        // A page that is only navigation keeps it.
+        let d = decode(&ctx(), &Bytes::from("<nav><a href='/'>Home</a></nav>")).unwrap();
+        assert_eq!(d.plain_text(), "Home\n");
+    }
+
+    #[test]
+    fn row_header_cells_are_bold() {
+        let html = "<table><thead><tr><th>Name</th><th>Qty</th></tr></thead><tbody><tr><th>Apples</th><td>3</td></tr></tbody></table>";
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        let Block::Table(t) = &d.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(t.header_rows, 1);
+        let bold = |c: &Cell| {
+            matches!(&c.blocks[0], Block::Para { inlines, .. }
+                if matches!(&inlines[0], Inline::Text { style, .. } if style.bold))
+        };
+        // Header rows print bold through the renderer; the model stays plain.
+        assert!(!bold(&t.rows[0][0]));
+        assert!(bold(&t.rows[1][0]));
+        assert!(!bold(&t.rows[1][1]));
+    }
+
+    #[test]
+    fn details_and_definitions_print_open_and_indented() {
+        let html = "<details><summary>More</summary><p>Inside</p></details><dl><dt>Term</dt><dd>Meaning</dd></dl>";
+        let d = decode(&ctx(), &Bytes::from(html)).unwrap();
+        assert_eq!(d.plain_text(), "\u{25BC} More\nInside\nTerm\nMeaning\n");
+        let dd = d.blocks.last().unwrap();
+        assert!(matches!(dd, Block::Para { style, .. } if style.indent_left > 0.0));
+    }
+
+    #[test]
+    fn hostile_tables_stay_bounded() {
+        let wide = format!(
+            "<table><tr>{}</tr></table>",
+            "<td colspan=99999>x".repeat(10_000)
+        );
+        let d = decode(&ctx(), &Bytes::from(wide)).unwrap();
+        let Block::Table(t) = &d.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(t.rows[0].len(), 10_000);
+        assert!(t.rows[0].iter().all(|c| c.col_span <= 1000));
+        let broken = "<table><caption><table><caption>x";
+        assert!(decode(&ctx(), &Bytes::from(broken)).is_ok());
     }
 
     #[test]
