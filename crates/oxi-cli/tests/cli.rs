@@ -950,3 +950,21 @@ mod models_ml {
         assert!(err.contains("oxi models download u2netp"), "{err}");
     }
 }
+
+#[test]
+fn any_file_tools_accept_undetectable_bytes() {
+    let d = Dir::new();
+    // Bytes no detector recognises: tools that take any file still work.
+    d.write("blob.bin", b"\x00\x9f\x13\x88 opaque \xfe\xfd");
+    let o = d.oxi(&["crypto", "hash", "blob.bin", "--algorithm", "sha256"]);
+    assert_eq!(code(&o), 0, "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("\"sha256\""),
+        "no digest: {}",
+        stdout(&o)
+    );
+    // Conversions still say the format is unknown.
+    let o = d.oxi(&["blob.bin", "blob.png"]);
+    assert_eq!(code(&o), 3);
+    assert!(!d.exists("blob.png"));
+}

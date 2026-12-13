@@ -508,7 +508,12 @@ fn print_results(summary: &RunSummary, s: &Settings) {
             report::extra_line("plan", body);
             out = std::io::stdout().lock();
         } else {
-            let _ = writeln!(out, "{} ({})", p.input, p.format);
+            let format = if p.format.is_empty() {
+                "unknown format"
+            } else {
+                p.format.as_str()
+            };
+            let _ = writeln!(out, "{} ({format})", p.input);
             for step in &p.steps {
                 let _ = writeln!(out, "  {step}");
             }

@@ -805,12 +805,21 @@ impl Engine {
         let mut values = Vec::with_capacity(inputs.len());
         let mut input_format = None;
         let mut modes = Vec::with_capacity(inputs.len());
+        let mut unknown: Option<OxiError> = None;
         for input in &inputs {
             ctx.check_cancelled()?;
             let (mut blob, mode) = self.load(input, &p.limits, p.job)?;
-            let f = ctx.format_of(&blob)?;
-            blob.format = Some(f);
-            input_format.get_or_insert(f);
+            match ctx.format_of(&blob) {
+                Ok(f) => {
+                    blob.format = Some(f);
+                    input_format.get_or_insert(f);
+                }
+                // Kept for tools that take any file; reported below otherwise.
+                Err(e) if e.code == "E-DETECT-UNKNOWN" => {
+                    unknown.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
             modes.push(mode);
             values.push(Value::Bytes(blob));
         }
@@ -818,7 +827,15 @@ impl Engine {
             Some(format) => Kind::Format(format),
             None => Kind::Any,
         };
-        let pipeline = self.effective_pipeline(p.job, input_format, p.target)?;
+        let pipeline = match self.effective_pipeline(p.job, input_format, p.target) {
+            Ok(pipeline) => pipeline,
+            Err(e) => return Err(unknown.unwrap_or(e)),
+        };
+        if let Some(e) = unknown
+            && !self.any_file_first(&pipeline)
+        {
+            return Err(e);
+        }
         let tools = self.walk(p.job, &pipeline, start_kind)?;
         let inspect = tools
             .last()
@@ -1069,6 +1086,15 @@ impl Engine {
         Ok((lines, tools))
     }
 
+    /// Whether undetectable input may go on: only when the pipeline's first
+    /// step is a tool that takes any file (hashing, encryption).
+    fn any_file_first(&self, pipeline: &Pipeline) -> bool {
+        pipeline.steps.first().is_some_and(|step| {
+            pipeline::resolve_tool(&self.registry, &step.tool, None)
+                .is_ok_and(|tool| tool.signature().input == Kind::Any)
+        })
+    }
+
     fn plan_unit(&self, p: &Prepared<'_>, unit: &Unit, ctx: &Ctx) -> Result<UnitOut> {
         let inputs = Self::inputs_of(p, unit);
         let generated;
@@ -1079,13 +1105,28 @@ impl Engine {
             &generated
         };
         let mut formats = Vec::new();
+        let mut unknown: Option<OxiError> = None;
         for input in &inputs {
             let (blob, _) = self.load(input, &p.limits, p.job)?;
-            formats.push(ctx.format_of(&blob)?);
+            match ctx.format_of(&blob) {
+                Ok(f) => formats.push(f),
+                Err(e) if e.code == "E-DETECT-UNKNOWN" => {
+                    unknown.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
         }
         let format = formats.first().copied();
         let kind = format.map(Kind::Format).unwrap_or(Kind::Any);
-        let pipeline = self.effective_pipeline(p.job, format, p.target)?;
+        let pipeline = match self.effective_pipeline(p.job, format, p.target) {
+            Ok(pipeline) => pipeline,
+            Err(e) => return Err(unknown.unwrap_or(e)),
+        };
+        if let Some(e) = unknown
+            && !self.any_file_first(&pipeline)
+        {
+            return Err(e);
+        }
         let (steps, tools) = self.explain_kind(p, kind, &pipeline)?;
         let last = tools.last().map(|t| t.signature());
         let inspect = last.is_some_and(|s| s.role == Role::Inspect);

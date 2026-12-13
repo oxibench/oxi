@@ -444,10 +444,15 @@ pub fn execute(
     let mut current: Vec<Item> = Vec::with_capacity(inputs.len());
     for value in inputs {
         let stem = stem_of(&value);
-        // Fix the format of undetected blobs up front so every step sees a kind.
+        // Fix the format of undetected blobs up front so every step sees a
+        // kind. Bytes no detector recognises stay unknown: a tool that takes
+        // any file (hashing, encryption) can still use them, and every other
+        // step reports E-DETECT-UNKNOWN when it asks for their kind.
         let value = match value {
             Value::Bytes(mut blob) if blob.format.is_none() => {
-                blob.format = Some(ctx.format_of(&blob)?);
+                if let Ok(format) = ctx.format_of(&blob) {
+                    blob.format = Some(format);
+                }
                 Value::Bytes(blob)
             }
             other => other,
@@ -523,8 +528,18 @@ pub fn execute(
             continue;
         }
         ctx.limits.check_entries(ins.len() as u64)?;
-        let first_kind = ctx.kind_of(&ins[0].value)?;
-        let tool = resolve_tool(&ctx.registry, &step.tool, Some(first_kind))?;
+        let first_kind = match ctx.kind_of(&ins[0].value) {
+            Ok(kind) => Some(kind),
+            // Undetectable bytes can still go to a tool that takes any file.
+            Err(e) if e.code == "E-DETECT-UNKNOWN" => {
+                match resolve_tool(&ctx.registry, &step.tool, None) {
+                    Ok(tool) if tool.signature().input == Kind::Any => None,
+                    _ => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        };
+        let tool = resolve_tool(&ctx.registry, &step.tool, first_kind)?;
         let sig = tool.signature();
         let schema = tool.options();
 
@@ -916,6 +931,51 @@ mod tests {
                 .code,
             "E-TOOL-UNKNOWN"
         );
+    }
+
+    /// Takes any file and reports its length, like `crypto.hash`.
+    struct Len;
+    impl Tool for Len {
+        fn id(&self) -> &'static str {
+            "crypto.hash"
+        }
+        fn summary(&self) -> &'static str {
+            "length of any file"
+        }
+        fn signature(&self) -> Signature {
+            Signature::new(Kind::Any, Kind::Format(TXT), Role::Inspect)
+        }
+        fn run(&self, _: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+            let n = inputs[0].as_blob()?.data.len();
+            Ok(vec![Blob::new(n.to_string().into_bytes(), TXT).into()])
+        }
+    }
+
+    #[test]
+    fn undetectable_bytes_reach_any_file_tools_only() {
+        let mut reg = Registry::new();
+        reg.add(Len);
+        reg.add(Resize);
+        let ctx = Ctx::new(Arc::new(reg));
+        let exec = ExecOptions::default();
+        // No detector is installed, so these bytes have no known format.
+        let unknown = || Value::Bytes(Blob::unknown(&b"\x00\x9f\x13 opaque"[..]));
+        let out = execute(
+            &ctx,
+            &Pipeline::from_filter("hash").unwrap(),
+            vec![unknown()],
+            &exec,
+        )
+        .unwrap();
+        assert_eq!(out[0].as_blob().unwrap().data.as_ref(), b"10");
+        let err = execute(
+            &ctx,
+            &Pipeline::from_filter("resize:8").unwrap(),
+            vec![unknown()],
+            &exec,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-DETECT-UNKNOWN");
     }
 
     #[test]
