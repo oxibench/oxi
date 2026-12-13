@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Families in the format table, even when this build registered no tools.
 const CATALOG: &[&str] = &[
-    "archive", "audio", "crypto", "data", "font", "image", "ml", "office", "pdf", "sheet",
+    "apple", "archive", "audio", "crypto", "data", "font", "image", "ml", "office", "pdf", "sheet",
     "slides", "text", "video",
 ];
 
@@ -234,7 +234,12 @@ fn family_page(family: &str, tools: &[&dyn Tool], limits: &str) -> String {
 }
 
 fn empty_note(family: &str) -> String {
-    if matches!(family, "audio" | "video" | "ml") {
+    if family == "apple" {
+        "This registry build has no `apple` tools. Native macOS Apple Vision (OCR, Lift Subject, \
+         barcodes) and ImageIO HEIC codecs are behind the `apple` feature of the `oxi` crate \
+         (enabled automatically on macOS CLI and desktop UI builds).\n"
+            .to_string()
+    } else if matches!(family, "audio" | "video" | "ml") {
         format!(
             "This registry build has no `{family}` tools. Those families are behind the \
              `full` feature of the `oxi` crate. `xtask docs` links the default features.\n"
@@ -729,7 +734,7 @@ fn partner_ext(family: &str, ext: &str) -> String {
 fn sample_ext(family: &str) -> &'static str {
     match family {
         "pdf" => "pdf",
-        "image" | "ml" => "png",
+        "image" | "ml" | "apple" => "png",
         "office" => "docx",
         "slides" => "pptx",
         "sheet" => "xlsx",

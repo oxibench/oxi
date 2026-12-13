@@ -33,8 +33,11 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], o
 
 # The facade's workspace entry turns default features off. Name the `default`
 # feature so native and WASM builds link the families the workbench drives.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))'.dependencies]
 oxi = { workspace = true, features = ["default"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 oxi = { workspace = true, features = ["default"] }

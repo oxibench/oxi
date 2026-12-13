@@ -1227,6 +1227,19 @@ fn sort_actions(actions: &mut [Action]) {
 }
 
 fn applies(from: Kind, format: FormatId, tool: &dyn oxi::Tool) -> bool {
+    let family = oxi::tool::family_of(tool.id());
+    if family == "apple" {
+        let is_image = format
+            .info()
+            .is_some_and(|info| info.family == oxi::format::Family::Image);
+        let is_pdf = format == oxi::format::PDF;
+        return match tool.signature().input {
+            Kind::Any => is_image || is_pdf,
+            Kind::Ir(oxi::IrKind::Raster) => is_image,
+            Kind::Format(id) => Kind::Format(id) == from,
+            _ => false,
+        };
+    }
     match tool.signature().input {
         Kind::Any => true,
         Kind::Format(id) => Kind::Format(id) == from,
@@ -1234,7 +1247,7 @@ fn applies(from: Kind, format: FormatId, tool: &dyn oxi::Tool) -> bool {
         // route is real, but sheet.sort is not a PDF action.
         Kind::Ir(_) => format
             .info()
-            .is_some_and(|info| oxi::tool::family_of(tool.id()) == info.family.as_str()),
+            .is_some_and(|info| family == info.family.as_str()),
     }
 }
 
@@ -1296,5 +1309,6 @@ fn convert_verb(verb: &str) -> bool {
         || verb.starts_with("convert.")
         || verb.starts_with("to-")
         || verb.starts_with("from-")
+        || verb.starts_with("ocr-")
         || verb == "encoding-convert"
 }

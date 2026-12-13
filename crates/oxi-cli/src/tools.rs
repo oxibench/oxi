@@ -355,7 +355,7 @@ pub fn tool_help(tool: &dyn Tool) -> String {
         oxi::Kind::Format(f) => f.extension().to_string(),
         _ => match family {
             "pdf" => "pdf".into(),
-            "image" => "png".into(),
+            "image" | "apple" => "png".into(),
             "sheet" => "xlsx".into(),
             "office" => "docx".into(),
             "slides" => "pptx".into(),

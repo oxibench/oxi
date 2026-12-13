@@ -20,6 +20,7 @@
 # Tools
 
 - [Overview](tools/index.md)
+  - [Apple](tools/apple.md)
   - [Archive](tools/archive.md)
   - [Audio](tools/audio.md)
   - [Crypto](tools/crypto.md)

@@ -1,0 +1,1119 @@
+//! Tool implementations for `oxi-apple`: Apple Vision OCR, searchable PDFs,
+//! OCR-to-Doc, Lift Subject background removal, barcode detection, and native
+//! ImageIO HEIC decode/encode.
+
+use crate::ffi::{self, VisionTextBlock};
+use oxi_core::format::{HEIC, PDF};
+use oxi_core::ir::{
+    Block, Color, Data, Doc, FontSpec, Inline, Meta, Page, PageSetup, Pages, Paint, ParaStyle,
+    PixelFormat, Raster, TextStyle, Transform, VecItem, Vector,
+};
+use oxi_core::{
+    Blob, Cost, Ctx, IrKind, Kind, OptionSchema, Options, OxiError, ProbeReport, Registry, Result,
+    Role, Signature, Stability, Tool, ToolOptions, Value,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+/// Register all `apple.*` tools and native macOS ImageIO HEIC codecs.
+pub(crate) fn register(reg: &mut Registry) {
+    reg.add(OcrInspectTool);
+    reg.add(OcrPdfTool);
+    reg.add(OcrDocTool);
+    reg.add(RemoveBgTool);
+    reg.add(BarcodeTool);
+    reg.add(DecodeHeicTool);
+    reg.add(EncodeHeicTool);
+}
+
+// ---------------------------------------------------------------- Options
+
+#[derive(ToolOptions, Debug)]
+struct OcrOpts {
+    /// Recognition accuracy: `accurate` (neural engine, best quality) or `fast`.
+    #[opt(default = "accurate", choices = ["accurate", "fast"])]
+    level: String,
+    /// Comma-separated BCP-47 language tags, e.g. `en-US,fr-FR` (empty = automatic).
+    #[opt(default = "")]
+    languages: String,
+    /// Use Apple's language model for spell/context correction.
+    #[opt(default = true)]
+    correction: bool,
+    /// Rasterization DPI when the input is a PDF (72..=300).
+    #[opt(default = 200, range = 72..=300)]
+    dpi: u32,
+    /// 1-based page selection for PDFs, e.g. `1-3,5` (empty = all pages).
+    #[opt(default = "")]
+    pages: String,
+}
+
+#[derive(ToolOptions, Debug)]
+struct RemoveBgOpts {
+    /// Optional hard alpha cutoff in 0.0..=1.0 (default: soft anti-aliased matte).
+    #[opt(range = 0.0..=1.0)]
+    threshold: Option<f64>,
+    /// Optional hex background color to composite onto, e.g. `#ffffff` (empty = transparent).
+    #[opt(default = "")]
+    background: String,
+}
+
+#[derive(ToolOptions, Debug)]
+struct HeicEncodeOpts {
+    /// HEIC compression quality (1..=100).
+    #[opt(default = 85, range = 1..=100)]
+    quality: u32,
+}
+
+// ---------------------------------------------------------------- Helpers
+
+struct PageRaster {
+    page_num: u32,
+    raster: Raster,
+    width_pt: f32,
+    height_pt: f32,
+}
+
+fn check_raster_limits(ctx: &Ctx, raster: &Raster) -> Result<()> {
+    if raster.width == 0 || raster.height == 0 || raster.frames.is_empty() {
+        return Err(OxiError::corrupt("E-APPLE-EMPTY", "image has no pixels"));
+    }
+    ctx.limits
+        .check_pixels(raster.width, raster.height, raster.frames.len() as u32)?;
+    let expected = raster.frame_len();
+    let got = raster.frames[0].data.len();
+    if got < expected {
+        return Err(OxiError::corrupt(
+            "E-APPLE-RASTER",
+            format!("raster frame is short: expected {expected} bytes, got {got}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Convert the first frame of any `Raster` into straight `RGBA8`.
+fn raster_to_rgba8(raster: &Raster) -> Result<Vec<u8>> {
+    let n = (raster.width as usize)
+        .checked_mul(raster.height as usize)
+        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image dimensions overflow"))?;
+    let src = raster
+        .frames
+        .first()
+        .ok_or_else(|| OxiError::corrupt("E-APPLE-EMPTY", "image has no frames"))?
+        .data
+        .as_slice();
+    let bpp = raster.format.bytes_per_pixel();
+    let need = n
+        .checked_mul(bpp)
+        .ok_or_else(|| OxiError::limit("E-APPLE-SIZE", "image byte count overflows"))?;
+    if src.len() < need {
+        return Err(OxiError::corrupt(
+            "E-APPLE-RASTER",
+            "raster buffer is smaller than width * height * bpp",
+        ));
+    }
+    let mut out = Vec::with_capacity(n.saturating_mul(4));
+    match raster.format {
+        PixelFormat::Rgba8 => out.extend_from_slice(&src[..need]),
+        PixelFormat::Rgb8 => {
+            for px in src[..need].as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        PixelFormat::L8 => {
+            for &g in &src[..need] {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        PixelFormat::La8 => {
+            for px in src[..need].as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+        PixelFormat::L16 => {
+            for px in src[..need].as_chunks::<2>().0 {
+                let g = (u16::from_ne_bytes([px[0], px[1]]) >> 8) as u8;
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        PixelFormat::La16 => {
+            for px in src[..need].as_chunks::<4>().0 {
+                let g = (u16::from_ne_bytes([px[0], px[1]]) >> 8) as u8;
+                let a = (u16::from_ne_bytes([px[2], px[3]]) >> 8) as u8;
+                out.extend_from_slice(&[g, g, g, a]);
+            }
+        }
+        PixelFormat::Rgb16 => {
+            for px in src[..need].as_chunks::<6>().0 {
+                let r = (u16::from_ne_bytes([px[0], px[1]]) >> 8) as u8;
+                let g = (u16::from_ne_bytes([px[2], px[3]]) >> 8) as u8;
+                let b = (u16::from_ne_bytes([px[4], px[5]]) >> 8) as u8;
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        PixelFormat::Rgba16 => {
+            for px in src[..need].as_chunks::<8>().0 {
+                let r = (u16::from_ne_bytes([px[0], px[1]]) >> 8) as u8;
+                let g = (u16::from_ne_bytes([px[2], px[3]]) >> 8) as u8;
+                let b = (u16::from_ne_bytes([px[4], px[5]]) >> 8) as u8;
+                let a = (u16::from_ne_bytes([px[6], px[7]]) >> 8) as u8;
+                out.extend_from_slice(&[r, g, b, a]);
+            }
+        }
+        PixelFormat::RgbF32 => {
+            let f = |b: &[u8]| -> u8 {
+                let v = f32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            for px in src[..need].as_chunks::<12>().0 {
+                out.extend_from_slice(&[f(&px[0..4]), f(&px[4..8]), f(&px[8..12]), 255]);
+            }
+        }
+        PixelFormat::RgbaF32 => {
+            let f = |b: &[u8]| -> u8 {
+                let v = f32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            for px in src[..need].as_chunks::<16>().0 {
+                out.extend_from_slice(&[f(&px[0..4]), f(&px[4..8]), f(&px[8..12]), f(&px[12..16])]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_pages(spec: &str, total: u32) -> Result<Vec<u32>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Ok((1..=total).collect());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = p.split_once('-') {
+            let start: u32 = a.trim().parse().map_err(|_| {
+                OxiError::usage("E-APPLE-PAGES", format!("invalid page range `{p}`"))
+            })?;
+            let end: u32 = b.trim().parse().map_err(|_| {
+                OxiError::usage("E-APPLE-PAGES", format!("invalid page range `{p}`"))
+            })?;
+            if start == 0 || end == 0 || start > end || end > total {
+                return Err(OxiError::usage(
+                    "E-APPLE-PAGES",
+                    format!("page range `{p}` is outside 1..={total}"),
+                ));
+            }
+            for page in start..=end {
+                if !out.contains(&page) {
+                    out.push(page);
+                }
+            }
+        } else {
+            let page: u32 = p.parse().map_err(|_| {
+                OxiError::usage("E-APPLE-PAGES", format!("invalid page number `{p}`"))
+            })?;
+            if page == 0 || page > total {
+                return Err(OxiError::usage(
+                    "E-APPLE-PAGES",
+                    format!("page {page} is outside 1..={total}"),
+                ));
+            }
+            if !out.contains(&page) {
+                out.push(page);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(OxiError::usage(
+            "E-APPLE-PAGES",
+            "page selection matched no pages",
+        ));
+    }
+    Ok(out)
+}
+
+fn parse_hex_rgb(s: &str) -> Result<Option<[u8; 3]>> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(OxiError::usage(
+            "E-APPLE-COLOR",
+            format!("invalid hex color `{trimmed}`; expected `#rrggbb`"),
+        ));
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16)
+        .map_err(|_| OxiError::usage("E-APPLE-COLOR", "invalid red channel"))?;
+    let g = u8::from_str_radix(&hex[2..4], 16)
+        .map_err(|_| OxiError::usage("E-APPLE-COLOR", "invalid green channel"))?;
+    let b = u8::from_str_radix(&hex[4..6], 16)
+        .map_err(|_| OxiError::usage("E-APPLE-COLOR", "invalid blue channel"))?;
+    Ok(Some([r, g, b]))
+}
+
+/// Extract one or more RGBA8 page rasters from either a PDF blob or any image value.
+fn input_to_pages(ctx: &Ctx, input: Value, dpi: u32, pages_spec: &str) -> Result<Vec<PageRaster>> {
+    let is_pdf = match &input {
+        Value::Bytes(blob) => blob.format == Some(PDF) || blob.data.starts_with(b"%PDF-"),
+        _ => false,
+    };
+
+    if is_pdf {
+        let Value::Bytes(blob) = input else {
+            return Err(OxiError::internal("expected PDF bytes"));
+        };
+        ctx.limits.check_input(blob.data.len() as u64)?;
+        let count = ffi::pdf_page_count(&blob.data)?;
+        if count == 0 {
+            return Err(OxiError::corrupt("E-APPLE-PDF", "PDF has 0 pages"));
+        }
+        let selected = parse_pages(pages_spec, count)?;
+        ctx.limits.check_pages(selected.len() as u64)?;
+
+        let mut pages = Vec::with_capacity(selected.len());
+        let total = selected.len() as u64;
+        for (idx, &page_num) in selected.iter().enumerate() {
+            ctx.check_cancelled()?;
+            let rendered =
+                ffi::render_pdf_page(&blob.data, page_num, dpi as f32, ctx.limits.max_pixels)?;
+            let mut raster = Raster::still(
+                rendered.width,
+                rendered.height,
+                PixelFormat::Rgba8,
+                rendered.rgba,
+            );
+            raster.dpi = Some((dpi as f32, dpi as f32));
+            pages.push(PageRaster {
+                page_num,
+                raster,
+                width_pt: rendered.width_pt,
+                height_pt: rendered.height_pt,
+            });
+            ctx.progress((idx + 1) as u64, total, "pages");
+        }
+        return Ok(pages);
+    }
+
+    // Any image format or already-decoded Raster.
+    let raster_val = match input {
+        Value::Raster(_) => input,
+        other => ctx.to_ir(other, IrKind::Raster)?,
+    };
+    let Value::Raster(raster) = raster_val else {
+        return Err(OxiError::unsupported(
+            "E-APPLE-INPUT",
+            "expected a raster image or PDF document",
+        ));
+    };
+    check_raster_limits(ctx, &raster)?;
+    let rgba = raster_to_rgba8(&raster)?;
+    let (dx, dy) = raster.dpi.unwrap_or((144.0, 144.0));
+    let dx = if dx > 1.0 { dx } else { 144.0 };
+    let dy = if dy > 1.0 { dy } else { 144.0 };
+    let width_pt = (raster.width as f32) * 72.0 / dx;
+    let height_pt = (raster.height as f32) * 72.0 / dy;
+    let rgba_raster = Raster::still(raster.width, raster.height, PixelFormat::Rgba8, rgba);
+    Ok(vec![PageRaster {
+        page_num: 1,
+        raster: rgba_raster,
+        width_pt,
+        height_pt,
+    }])
+}
+
+struct OcrPageResult {
+    page: PageRaster,
+    blocks: Vec<VisionTextBlock>,
+}
+
+fn run_ocr_pages(ctx: &Ctx, input: Value, opts: &OcrOpts) -> Result<Vec<OcrPageResult>> {
+    let pages = input_to_pages(ctx, input, opts.dpi, &opts.pages)?;
+    let accurate = opts.level == "accurate";
+    let langs = (!opts.languages.trim().is_empty()).then_some(opts.languages.as_str());
+    let total = pages.len() as u64;
+    let mut results = Vec::with_capacity(pages.len());
+
+    for (idx, page) in pages.into_iter().enumerate() {
+        ctx.check_cancelled()?;
+        let blocks = ffi::ocr_rgba(
+            &page.raster.frames[0].data,
+            page.raster.width,
+            page.raster.height,
+            accurate,
+            opts.correction,
+            langs,
+        )?;
+        results.push(OcrPageResult { page, blocks });
+        ctx.progress((idx + 1) as u64, total, "pages");
+    }
+    Ok(results)
+}
+
+fn join_blocks_text(blocks: &[VisionTextBlock]) -> String {
+    blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Group Vision lines on one page into `Doc` headings and paragraphs.
+fn blocks_to_doc_blocks(obs: &[VisionTextBlock]) -> Vec<Block> {
+    if obs.is_empty() {
+        return Vec::new();
+    }
+    let mut heights: Vec<f64> = obs
+        .iter()
+        .map(|b| b.h)
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .collect();
+    heights.sort_by(|a, b| a.total_cmp(b));
+    let median_h = heights
+        .get(heights.len() / 2)
+        .copied()
+        .unwrap_or(0.025)
+        .max(0.008);
+
+    let mut out = Vec::new();
+    let mut para_buf = String::new();
+    let mut prev_bottom: Option<f64> = None;
+
+    let flush_para = |buf: &mut String, out: &mut Vec<Block>| {
+        let text = buf.trim();
+        if !text.is_empty() {
+            out.push(Block::Para {
+                style: ParaStyle::default(),
+                inlines: vec![Inline::Text {
+                    text: text.to_string(),
+                    style: TextStyle::default(),
+                }],
+            });
+        }
+        buf.clear();
+    };
+
+    for b in obs {
+        let text = b.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let is_h1 = b.h >= median_h * 1.75 && text.len() <= 120;
+        let is_h2 = !is_h1 && b.h >= median_h * 1.35 && text.len() <= 120;
+
+        if is_h1 || is_h2 {
+            flush_para(&mut para_buf, &mut out);
+            out.push(Block::Heading {
+                level: if is_h1 { 1 } else { 2 },
+                inlines: vec![Inline::Text {
+                    text: text.to_string(),
+                    style: TextStyle {
+                        bold: true,
+                        ..TextStyle::default()
+                    },
+                }],
+            });
+            prev_bottom = Some(b.y + b.h);
+            continue;
+        }
+
+        if let Some(prev_b) = prev_bottom {
+            let gap = b.y - prev_b;
+            if gap > median_h * 0.9 {
+                flush_para(&mut para_buf, &mut out);
+            } else if !para_buf.is_empty() {
+                para_buf.push(' ');
+            }
+        }
+        para_buf.push_str(text);
+        prev_bottom = Some(b.y + b.h);
+    }
+    flush_para(&mut para_buf, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------- Tools
+
+struct OcrInspectTool;
+
+impl Tool for OcrInspectTool {
+    fn id(&self) -> &'static str {
+        "apple.ocr"
+    }
+    fn summary(&self) -> &'static str {
+        "Recognise text in an image or PDF using macOS Apple Vision (local Neural Engine)"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Ir(IrKind::Data), Role::Inspect)
+    }
+    fn options(&self) -> &'static OptionSchema {
+        OcrOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: false,
+            time: 35,
+            memory: 64 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = OcrOpts::from_options(opts)?;
+        let input = inputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr requires one input"))?;
+        let results = run_ocr_pages(ctx, input, &opts)?;
+
+        let full_text = results
+            .iter()
+            .map(|r| join_blocks_text(&r.blocks))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        let pages_json: Vec<serde_json::Value> = results
+            .iter()
+            .map(|r| {
+                let blocks: Vec<serde_json::Value> = r
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        json!({
+                            "text": b.text,
+                            "confidence": b.confidence,
+                            "bbox": [b.x, b.y, b.w, b.h],
+                        })
+                    })
+                    .collect();
+                json!({
+                    "page": r.page.page_num,
+                    "width": r.page.raster.width,
+                    "height": r.page.raster.height,
+                    "text": join_blocks_text(&r.blocks),
+                    "blocks": blocks,
+                })
+            })
+            .collect();
+
+        let body = json!({
+            "engine": "apple-vision",
+            "level": opts.level,
+            "page_count": results.len(),
+            "text": full_text,
+            "pages": pages_json,
+        });
+        Ok(vec![Value::from(Data::from(body))])
+    }
+}
+
+struct OcrPdfTool;
+
+impl Tool for OcrPdfTool {
+    fn id(&self) -> &'static str {
+        "apple.ocr-pdf"
+    }
+    fn summary(&self) -> &'static str {
+        "Make a scanned PDF or image searchable by overlaying an invisible Apple Vision OCR text layer"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Format(PDF), Role::Transform)
+    }
+    fn options(&self) -> &'static OptionSchema {
+        OcrOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: false,
+            time: 45,
+            memory: 128 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = OcrOpts::from_options(opts)?;
+        let input = inputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr-pdf requires one input"))?;
+        let results = run_ocr_pages(ctx, input, &opts)?;
+
+        let mut pages = Pages {
+            pages: Vec::with_capacity(results.len()),
+            meta: Meta::default(),
+        };
+        let invisible = Paint::Solid(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        });
+
+        for r in results {
+            let w_pt = r.page.width_pt.max(1.0);
+            let h_pt = r.page.height_pt.max(1.0);
+            let mut items = Vec::with_capacity(1 + r.blocks.len());
+            items.push(VecItem::Image {
+                raster: Arc::new(r.page.raster),
+                x: 0.0,
+                y: 0.0,
+                w: w_pt,
+                h: h_pt,
+                transform: Transform::IDENTITY,
+            });
+            for b in &r.blocks {
+                if b.text.trim().is_empty() {
+                    continue;
+                }
+                let x = (b.x as f32) * w_pt;
+                let y = ((b.y + b.h * 0.82) as f32) * h_pt;
+                let size = ((b.h as f32) * h_pt * 0.85).clamp(4.0, 144.0);
+                items.push(VecItem::Text {
+                    text: b.text.clone(),
+                    x,
+                    y,
+                    font: FontSpec {
+                        size,
+                        ..FontSpec::default()
+                    },
+                    fill: invisible.clone(),
+                    transform: Transform::IDENTITY,
+                });
+            }
+            pages.pages.push(Page {
+                content: Vector {
+                    width: w_pt,
+                    height: h_pt,
+                    items,
+                },
+                notes: None,
+            });
+        }
+
+        let pdf_val = ctx.to_format(Value::Pages(Arc::new(pages)), PDF)?;
+        Ok(vec![Value::Bytes(pdf_val)])
+    }
+}
+
+struct OcrDocTool;
+
+impl Tool for OcrDocTool {
+    fn id(&self) -> &'static str {
+        "apple.ocr-doc"
+    }
+    fn summary(&self) -> &'static str {
+        "OCR an image or scanned PDF with Apple Vision into a flowing document (DOCX, Markdown, HTML, TXT, PDF)"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Ir(IrKind::Doc), Role::Transform)
+    }
+    fn options(&self) -> &'static OptionSchema {
+        OcrOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: true,
+            time: 40,
+            memory: 64 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = OcrOpts::from_options(opts)?;
+        let input = inputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| OxiError::usage("E-APPLE-INPUT", "apple.ocr-doc requires one input"))?;
+        let results = run_ocr_pages(ctx, input, &opts)?;
+
+        let mut blocks = Vec::new();
+        for (i, r) in results.iter().enumerate() {
+            if i > 0 {
+                blocks.push(Block::PageBreak);
+            }
+            blocks.extend(blocks_to_doc_blocks(&r.blocks));
+        }
+
+        let doc = Doc {
+            meta: Meta::default(),
+            page: PageSetup::default(),
+            blocks,
+            header: Vec::new(),
+            footer: Vec::new(),
+            resources: Vec::new(),
+        };
+        Ok(vec![Value::Doc(Arc::new(doc))])
+    }
+}
+
+struct RemoveBgTool;
+
+impl Tool for RemoveBgTool {
+    fn id(&self) -> &'static str {
+        "apple.remove-bg"
+    }
+    fn summary(&self) -> &'static str {
+        "Remove the background from an image using macOS Apple Vision Lift Subject (macOS 14+)"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(
+            Kind::Ir(IrKind::Raster),
+            Kind::Ir(IrKind::Raster),
+            Role::Transform,
+        )
+    }
+    fn options(&self) -> &'static OptionSchema {
+        RemoveBgOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: false,
+            time: 40,
+            memory: 64 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = RemoveBgOpts::from_options(opts)?;
+        let bg_rgb = parse_hex_rgb(&opts.background)?;
+        let input = inputs.into_iter().next().ok_or_else(|| {
+            OxiError::usage("E-APPLE-INPUT", "apple.remove-bg requires one image input")
+        })?;
+        let Value::Raster(raster) = input else {
+            return Err(OxiError::unsupported(
+                "E-APPLE-INPUT",
+                "apple.remove-bg requires a raster image",
+            ));
+        };
+        check_raster_limits(ctx, &raster)?;
+        let mut rgba = raster_to_rgba8(&raster)?;
+        let mask = ffi::foreground_mask_rgba(&rgba, raster.width, raster.height)?;
+        let pixels = (raster.width as usize).saturating_mul(raster.height as usize);
+        if mask.len() < pixels {
+            return Err(OxiError::internal("foreground mask size mismatch"));
+        }
+
+        let max_mask = mask.iter().copied().max().unwrap_or(0);
+        if max_mask == 0 {
+            ctx.warn(
+                "W-APPLE-NO-SUBJECT",
+                "Apple Vision did not detect a foreground subject in this image",
+            );
+        }
+
+        let cutoff = opts
+            .threshold
+            .map(|t| (t.clamp(0.0, 1.0) * 255.0).round() as u8);
+
+        for (i, &m_raw) in mask.iter().take(pixels).enumerate() {
+            let m = match cutoff {
+                Some(th) => {
+                    if m_raw >= th {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                None => m_raw,
+            };
+            let base = i * 4;
+            let orig_a = rgba[base + 3];
+            let alpha = ((u16::from(orig_a) * u16::from(m) + 127) / 255) as u8;
+            if let Some([br, bg, bb]) = bg_rgb {
+                let inv = 255u16 - u16::from(alpha);
+                let a16 = u16::from(alpha);
+                rgba[base] =
+                    ((u16::from(rgba[base]) * a16 + u16::from(br) * inv + 127) / 255) as u8;
+                rgba[base + 1] =
+                    ((u16::from(rgba[base + 1]) * a16 + u16::from(bg) * inv + 127) / 255) as u8;
+                rgba[base + 2] =
+                    ((u16::from(rgba[base + 2]) * a16 + u16::from(bb) * inv + 127) / 255) as u8;
+                rgba[base + 3] = 255;
+            } else {
+                rgba[base + 3] = alpha;
+            }
+        }
+
+        let mut out = Raster::still(raster.width, raster.height, PixelFormat::Rgba8, rgba);
+        out.dpi = raster.dpi;
+        if !ctx.strip_metadata {
+            out.icc = raster.icc.clone();
+            out.exif = raster.exif.clone();
+            out.xmp = raster.xmp.clone();
+        }
+        Ok(vec![Value::Raster(Arc::new(out))])
+    }
+}
+
+struct BarcodeTool;
+
+impl Tool for BarcodeTool {
+    fn id(&self) -> &'static str {
+        "apple.barcode"
+    }
+    fn summary(&self) -> &'static str {
+        "Detect QR codes and barcodes in an image using macOS Apple Vision"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(
+            Kind::Ir(IrKind::Raster),
+            Kind::Ir(IrKind::Data),
+            Role::Inspect,
+        )
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: false,
+            time: 20,
+            memory: 32 << 20,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let input = inputs.into_iter().next().ok_or_else(|| {
+            OxiError::usage("E-APPLE-INPUT", "apple.barcode requires one image input")
+        })?;
+        let Value::Raster(raster) = input else {
+            return Err(OxiError::unsupported(
+                "E-APPLE-INPUT",
+                "apple.barcode requires a raster image",
+            ));
+        };
+        check_raster_limits(ctx, &raster)?;
+        let rgba = raster_to_rgba8(&raster)?;
+        let found = ffi::detect_barcodes_rgba(&rgba, raster.width, raster.height)?;
+        let items: Vec<serde_json::Value> = found
+            .iter()
+            .map(|b| {
+                json!({
+                    "symbology": b.symbology,
+                    "payload": b.payload,
+                    "confidence": b.confidence,
+                    "bbox": [b.x, b.y, b.w, b.h],
+                })
+            })
+            .collect();
+        let body = json!({
+            "engine": "apple-vision",
+            "count": items.len(),
+            "barcodes": items,
+        });
+        Ok(vec![Value::from(Data::from(body))])
+    }
+}
+
+struct DecodeHeicTool;
+
+impl Tool for DecodeHeicTool {
+    fn id(&self) -> &'static str {
+        "apple.decode.heic"
+    }
+    fn summary(&self) -> &'static str {
+        "Decode HEIC/HEIF images using macOS native ImageIO hardware acceleration"
+    }
+    fn signature(&self) -> Signature {
+        Signature::decode(HEIC, IrKind::Raster)
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: false,
+            time: 4,
+            memory: 0,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let input = inputs.into_iter().next().ok_or_else(|| {
+            OxiError::usage("E-APPLE-INPUT", "apple.decode.heic requires one HEIC input")
+        })?;
+        let Value::Bytes(blob) = input else {
+            return Err(OxiError::unsupported(
+                "E-APPLE-HEIC",
+                "expected raw HEIC bytes",
+            ));
+        };
+        ctx.limits.check_input(blob.data.len() as u64)?;
+        let decoded = ffi::heic_decode(&blob.data, ctx.limits.max_pixels)?;
+        let raster = Raster::still(
+            decoded.width,
+            decoded.height,
+            PixelFormat::Rgba8,
+            decoded.rgba,
+        );
+        check_raster_limits(ctx, &raster)?;
+        Ok(vec![Value::Raster(Arc::new(raster))])
+    }
+}
+
+struct EncodeHeicTool;
+
+impl Tool for EncodeHeicTool {
+    fn id(&self) -> &'static str {
+        "apple.encode.heic"
+    }
+    fn summary(&self) -> &'static str {
+        "Encode raster images to HEIC using macOS native ImageIO hardware acceleration"
+    }
+    fn signature(&self) -> Signature {
+        Signature::encode(IrKind::Raster, HEIC)
+    }
+    fn options(&self) -> &'static OptionSchema {
+        HeicEncodeOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Stable
+    }
+    fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
+        Cost {
+            lossy: true,
+            time: 8,
+            memory: 0,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = HeicEncodeOpts::from_options(opts)?;
+        let input = inputs.into_iter().next().ok_or_else(|| {
+            OxiError::usage(
+                "E-APPLE-INPUT",
+                "apple.encode.heic requires one raster input",
+            )
+        })?;
+        let Value::Raster(raster) = input else {
+            return Err(OxiError::unsupported(
+                "E-APPLE-HEIC",
+                "expected a raster image",
+            ));
+        };
+        check_raster_limits(ctx, &raster)?;
+        let rgba = raster_to_rgba8(&raster)?;
+        let quality = (opts.quality as f32) / 100.0;
+        let bytes = ffi::heic_encode(
+            &rgba,
+            raster.width,
+            raster.height,
+            quality,
+            ctx.strip_metadata,
+        )?;
+        Ok(vec![Value::Bytes(Blob::new(bytes, HEIC))])
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_pages_handles_ranges_and_rejects_out_of_bounds() {
+        assert_eq!(parse_pages("", 4).unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(parse_pages("1,3-4", 4).unwrap(), vec![1, 3, 4]);
+        assert!(parse_pages("0", 4).is_err());
+        assert!(parse_pages("5", 4).is_err());
+        assert!(parse_pages("3-1", 4).is_err());
+        assert!(parse_pages("abc", 4).is_err());
+    }
+
+    #[test]
+    fn parse_hex_rgb_validates_colors() {
+        assert_eq!(parse_hex_rgb("").unwrap(), None);
+        assert_eq!(parse_hex_rgb("#f27842").unwrap(), Some([0xf2, 0x78, 0x42]));
+        assert_eq!(parse_hex_rgb("112233").unwrap(), Some([0x11, 0x22, 0x33]));
+        assert!(parse_hex_rgb("#fff").is_err());
+        assert!(parse_hex_rgb("#gggggg").is_err());
+    }
+
+    #[test]
+    fn blocks_to_doc_groups_headings_and_paragraphs() {
+        let obs = vec![
+            VisionTextBlock {
+                text: "Quarterly Report".into(),
+                confidence: 0.99,
+                x: 0.1,
+                y: 0.05,
+                w: 0.5,
+                h: 0.08,
+            },
+            VisionTextBlock {
+                text: "First line of body".into(),
+                confidence: 0.98,
+                x: 0.1,
+                y: 0.20,
+                w: 0.6,
+                h: 0.03,
+            },
+            VisionTextBlock {
+                text: "continued on next line.".into(),
+                confidence: 0.97,
+                x: 0.1,
+                y: 0.24,
+                w: 0.6,
+                h: 0.03,
+            },
+            VisionTextBlock {
+                text: "Second paragraph.".into(),
+                confidence: 0.99,
+                x: 0.1,
+                y: 0.35,
+                w: 0.4,
+                h: 0.03,
+            },
+        ];
+        let doc_blocks = blocks_to_doc_blocks(&obs);
+        assert_eq!(doc_blocks.len(), 3);
+        assert!(matches!(doc_blocks[0], Block::Heading { level: 1, .. }));
+        assert!(matches!(doc_blocks[1], Block::Para { .. }));
+        assert!(matches!(doc_blocks[2], Block::Para { .. }));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn default_opts(tool: &dyn Tool) -> Options {
+        tool.options().resolve(&serde_json::Map::new()).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_heic_encode_decode_round_trip_and_hostile_rejection() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let ctx = Ctx::new(Arc::new(reg));
+
+        // 32x24 gradient RGBA image
+        let w = 32u32;
+        let h = 24u32;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 8) as u8, (y * 10) as u8, 180, 255]);
+            }
+        }
+        let raster = Raster::still(w, h, PixelFormat::Rgba8, rgba);
+        let encoded = EncodeHeicTool
+            .run(
+                &ctx,
+                vec![Value::Raster(Arc::new(raster))],
+                &default_opts(&EncodeHeicTool),
+            )
+            .unwrap();
+        let Value::Bytes(blob) = &encoded[0] else {
+            panic!("expected HEIC bytes");
+        };
+        assert_eq!(blob.format, Some(HEIC));
+        assert!(blob.data.len() > 64);
+        assert_eq!(&blob.data[4..8], b"ftyp");
+
+        let decoded = DecodeHeicTool
+            .run(&ctx, encoded, &Options::default())
+            .unwrap();
+        let Value::Raster(out) = &decoded[0] else {
+            panic!("expected Raster");
+        };
+        assert_eq!((out.width, out.height), (w, h));
+        assert_eq!(out.format, PixelFormat::Rgba8);
+
+        // Hostile / garbage bytes must error cleanly without panicking
+        let err = DecodeHeicTool
+            .run(
+                &ctx,
+                vec![Value::Bytes(Blob::new(b"not a heic file".to_vec(), HEIC))],
+                &Options::default(),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "E-APPLE-HEIC-CORRUPT");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_vision_remove_bg_and_barcode_do_not_panic_on_blank_or_synthetic() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let ctx = Ctx::new(Arc::new(reg));
+
+        // 128x128 synthetic image: light background with a dark centered square
+        let w = 128u32;
+        let h = 128u32;
+        let mut rgba = vec![245u8; (w * h * 4) as usize];
+        for y in 32..96 {
+            for x in 32..96 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx] = 30;
+                rgba[idx + 1] = 40;
+                rgba[idx + 2] = 60;
+                rgba[idx + 3] = 255;
+            }
+        }
+        let raster = Arc::new(Raster::still(w, h, PixelFormat::Rgba8, rgba));
+
+        // Remove background executes cleanly and preserves dimensions
+        let matted = RemoveBgTool
+            .run(
+                &ctx,
+                vec![Value::Raster(raster.clone())],
+                &default_opts(&RemoveBgTool),
+            )
+            .unwrap();
+        let Value::Raster(out) = &matted[0] else {
+            panic!("expected Raster");
+        };
+        assert_eq!((out.width, out.height), (w, h));
+        assert_eq!(out.format, PixelFormat::Rgba8);
+
+        // Barcode detector runs cleanly and returns valid JSON
+        let bc = BarcodeTool
+            .run(&ctx, vec![Value::Raster(raster)], &Options::default())
+            .unwrap();
+        let Value::Data(data) = &bc[0] else {
+            panic!("expected Data");
+        };
+        let Data::Object(fields) = data.as_ref() else {
+            panic!("expected Data::Object");
+        };
+        assert!(
+            fields
+                .iter()
+                .any(|(k, v)| k == "engine" && *v == Data::String("apple-vision".into()))
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|(k, v)| k == "barcodes" && matches!(v, Data::Array(_)))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_hostile_pdf_returns_error_not_panic() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let ctx = Ctx::new(Arc::new(reg));
+        let err = OcrInspectTool
+            .run(
+                &ctx,
+                vec![Value::Bytes(Blob::new(b"%PDF-1.7\ngarbage".to_vec(), PDF))],
+                &default_opts(&OcrInspectTool),
+            )
+            .unwrap_err();
+        assert!(err.code.starts_with("E-APPLE-PDF"), "{err:?}");
+    }
+}

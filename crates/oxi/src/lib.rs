@@ -48,5 +48,7 @@ pub fn registry() -> Arc<Registry> {
     oxi_video::register(&mut reg);
     #[cfg(feature = "ml")]
     oxi_ml::register(&mut reg);
+    #[cfg(feature = "apple")]
+    oxi_apple::register(&mut reg);
     Arc::new(reg)
 }

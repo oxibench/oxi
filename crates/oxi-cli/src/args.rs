@@ -18,7 +18,7 @@ pub const COMMANDS: &[&str] = &[
 /// Every family name, in the order `oxi --help` lists them.
 pub const FAMILIES: &[&str] = &[
     "pdf", "image", "office", "slides", "sheet", "archive", "data", "font", "crypto", "text",
-    "audio", "video", "ml", "render",
+    "audio", "video", "ml", "apple", "render",
 ];
 
 /// Global flags that take a value, for the pre-scan.
@@ -232,6 +232,7 @@ pub fn advertised_families() -> Vec<&'static str> {
         .copied()
         .filter(|name| match *name {
             "audio" | "video" | "ml" => cfg!(feature = "full"),
+            "apple" => cfg!(target_os = "macos") || cfg!(feature = "apple"),
             "render" => true,
             _ => cfg!(feature = "families"),
         })

@@ -6138,6 +6138,7 @@ dependencies = [
  "blake3",
  "bytes",
  "js-sys",
+ "oxi-apple",
  "oxi-archive",
  "oxi-audio",
  "oxi-core",
@@ -6157,6 +6158,17 @@ dependencies = [
  "oxi-typst-bridge",
  "oxi-video",
  "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxi-apple"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "cc",
+ "oxi-core",
  "serde",
  "serde_json",
 ]

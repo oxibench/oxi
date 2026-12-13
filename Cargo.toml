@@ -36,6 +36,7 @@ oxi-font = { path = "crates/oxi-font", version = "0.1.0" }
 oxi-crypto = { path = "crates/oxi-crypto", version = "0.1.0" }
 oxi-text = { path = "crates/oxi-text", version = "0.1.0" }
 oxi-ml = { path = "crates/oxi-ml", version = "0.1.0" }
+oxi-apple = { path = "crates/oxi-apple", version = "0.1.0" }
 oxi-typst-bridge = { path = "crates/oxi-typst-bridge", version = "0.1.0" }
 oxi = { path = "crates/oxi", version = "0.1.0", default-features = false }
 

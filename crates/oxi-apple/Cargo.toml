@@ -1,0 +1,30 @@
+[package]
+name = "oxi-apple"
+description = "Oxibench: native macOS Vision OCR, Lift Subject background removal, barcode detection, and ImageIO HEIC codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+oxi-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.14"
+
+# Same lints as the workspace, except `unsafe_code` is `deny` so the audited
+# FFI wrapper in `src/ffi.rs` can call the Objective-C bridge explicitly.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"

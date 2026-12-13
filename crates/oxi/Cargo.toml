@@ -23,6 +23,8 @@ text = ["dep:oxi-text"]
 audio = ["dep:oxi-audio"]
 video = ["dep:oxi-video"]
 ml = ["dep:oxi-ml"]
+# Native macOS Apple Vision (OCR, Lift Subject, barcodes) & ImageIO HEIC codecs.
+apple = ["dep:oxi-apple"]
 # Opt-in codecs kept out of the default build:
 # - heic: patent-encumbered HEVC decoding
 # - rar: uses unsafe SIMD / libc via `rars`
@@ -48,6 +50,7 @@ oxi-text = { workspace = true, optional = true }
 oxi-audio = { workspace = true, optional = true }
 oxi-video = { workspace = true, optional = true }
 oxi-ml = { workspace = true, optional = true }
+oxi-apple = { workspace = true, optional = true }
 # The engine: one rayon pool, JSON jobs, BLAKE3 in probe reports.
 # `pure` keeps BLAKE3 in Rust: no C or assembly SIMD kernels.
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }

@@ -23,6 +23,8 @@ full = ["oxi/full"]
 # Opt-in codecs kept out of the default build (HEVC patent risk / unsafe RAR).
 heic = ["oxi/heic"]
 rar = ["oxi/rar"]
+# Native macOS Apple Vision (OCR, Lift Subject, barcodes) & ImageIO HEIC codecs.
+apple = ["oxi/apple"]
 # mimalloc is a C allocator: off by default so the default build stays pure Rust.
 mimalloc = ["dep:mimalloc"]
 
@@ -37,6 +39,10 @@ oxi.workspace = true
 oxi-mcp = { path = "../oxi-mcp", version = "0.1.0", optional = true }
 rpassword = "7"
 serde_json = "1"
+
+# On macOS, enable native Apple Vision OCR, Lift Subject, barcodes, and ImageIO HEIC.
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["apple"] }
 
 [lints]
 workspace = true

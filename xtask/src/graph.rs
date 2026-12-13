@@ -19,6 +19,7 @@ pub(crate) const FAMILIES: &[&str] = &[
     "oxi-crypto",
     "oxi-text",
     "oxi-ml",
+    "oxi-apple",
 ];
 
 /// Engine and family crates. Shells (`oxi-cli`, bindings, `xtask`, …) are absent.
@@ -43,6 +44,7 @@ const NON_SHELL: &[&str] = &[
     "oxi-crypto",
     "oxi-text",
     "oxi-ml",
+    "oxi-apple",
 ];
 
 /// One package in a resolved graph. `id` is unique (`name` is enough in tests).
