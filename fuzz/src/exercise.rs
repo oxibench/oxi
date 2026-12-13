@@ -180,10 +180,11 @@ pub fn pdf(data: &[u8]) {
     );
 }
 
-/// Image probe and decode for every raster and SVG codec in the family.
+/// Image probe, decode, and raster-to-SVG trace for every codec in the family.
 pub fn image(data: &[u8]) {
+    let reg = image_reg();
     codecs(
-        image_reg(),
+        reg,
         data,
         &[
             ("image.decode.png", PNG, "a.png"),
@@ -198,6 +199,21 @@ pub fn image(data: &[u8]) {
         ],
         &[],
     );
+    // Also exercise `image.trace` (VTracer) on decoded small rasters so
+    // degenerate pixel buffers (1x1, all-transparent, sparse) are fuzzed.
+    let capped = cap(data);
+    if let (Some(dec), Some(trace)) = (reg.get("image.decode.png"), reg.get("image.trace")) {
+        let ctx = fresh(reg);
+        let blob = Blob::new(Bytes::copy_from_slice(capped), PNG).named("a.png");
+        if let Ok(dec_opts) = dec.options().resolve_lenient(&Map::new())
+            && let Ok(vals) = dec.run(&ctx, vec![oxi_core::Value::Bytes(blob)], &dec_opts)
+            && let Some(oxi_core::Value::Raster(r)) = vals.first()
+            && u64::from(r.width).saturating_mul(u64::from(r.height)) <= 16_384
+            && let Ok(trace_opts) = trace.options().resolve_lenient(&Map::new())
+        {
+            let _ = std::hint::black_box(trace.run(&ctx, vals, &trace_opts));
+        }
+    }
 }
 
 /// Office document probe and decode.

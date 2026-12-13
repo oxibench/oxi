@@ -11,6 +11,11 @@ repository.workspace = true
 name = "_oxi"
 crate-type = ["cdylib"]
 
+[features]
+default = []
+# Cross-platform pure-Rust local ML (OCR, background removal, model checks).
+ml = ["oxi/ml"]
+
 [dependencies]
 pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
 serde_json = { version = "1", features = ["preserve_order"] }

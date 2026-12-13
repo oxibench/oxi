@@ -53,6 +53,8 @@ A tool option whose name clashes with a global flag is renamed `--opt-<name>` on
 ```sh
 oxi report.pdf out.svg                 # first page as vector SVG (pdf.convert.pdf-svg)
 oxi pdf to-svg report.pdf -o pages/    # every page: page-001.svg, page-002.svg, ...
+oxi logo.png logo.svg                  # raster -> vector SVG via pure-Rust VTracer 1.0
+oxi image trace logo.png -o logo.svg --preset poster --curve spline
 oxi logo.svg logo.pdf                  # svg -> <vector> -> pdf, lossless
 oxi report.pdf report.docx             # text, headings, tables, colors and images
 oxi logo.svg logo.pdf --explain        # print the route and whether it is lossless
@@ -60,7 +62,9 @@ oxi logo.svg logo.pdf --explain        # print the route and whether it is lossl
 
 `PDF → SVG` outlines text and keeps paths and images as vectors. Patterns, soft masks and non-normal blend modes are approximated and reported as `W-PDF-SVG-LOSSY`. A multi-page PDF converted by extension keeps the first page and warns `W-PDF-FIRST-PAGE-ONLY`; `pdf to-svg` takes a page selection such as `1-3,7`.
 
-An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that.
+Raster-to-SVG (`oxi logo.png logo.svg` or `oxi image trace`) traces PNG, JPEG, WebP, GIF, BMP, TIFF, QOI, AVIF or HEIC images into scalable SVG paths locally with VTracer 1.0 (`--preset poster|bw|photo`, `--mode color|binary|watershed`, `--hierarchical stacked|cutout`, `--curve spline|polygon|pixel`).
+
+An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml` and pass `--engine ml --model-dir <dir>` to `oxi pdf ocr` or run `oxi ml ocr`.
 
 ## Metadata stripping
 

@@ -1,0 +1,11 @@
+# Sanitize a PDF before external sharing: strip author, XMP, JavaScript,
+# embedded attachments, and thumbnails, then compress streams and images.
+#
+# Run: oxi run examples/recipes/privacy-clean-pdf.yaml draft.pdf -o clean.pdf
+version: 1
+steps:
+  - tool: pdf.strip
+  - tool: pdf.compress
+    opts:
+      quality: 75
+output: pdf

@@ -8,7 +8,7 @@ use oxi_core::{Ctx, OxiError, Result};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// A file to load. Tests build these; the manifest converts into them.
 pub(crate) struct FileSpec<'a> {
@@ -59,56 +59,10 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
         ))
     })?;
 
-    match fs::metadata(dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(OxiError::usage(
-                "E-ML-MODEL-PATH",
-                format!("model directory `{}` is not a directory", dir.display()),
-            )
-            .with_hint("pass a directory as model_dir"));
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(missing_file(dir, file.name, file.bytes, file.url));
-        }
-        Err(err) => {
-            return Err(OxiError::io(
-                format!("model directory {}", dir.display()),
-                err,
-            ));
-        }
-    }
-
-    let canon_dir = fs::canonicalize(dir).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            missing_file(dir, file.name, file.bytes, file.url)
-        } else {
-            OxiError::io(format!("model directory {}", dir.display()), err)
-        }
-    })?;
-    let candidate = dir.join(file.name);
-    let canon_file = match fs::canonicalize(&candidate) {
-        Ok(path) => path,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(missing_file(dir, file.name, file.bytes, file.url));
-        }
-        Err(err) => {
-            return Err(OxiError::io(
-                format!("model file {}", candidate.display()),
-                err,
-            ));
-        }
-    };
-    if !canon_file.starts_with(&canon_dir) {
-        return Err(escaped(file.name));
-    }
-    let meta = fs::metadata(&canon_file)
-        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
-    if !meta.is_file() {
-        return Err(escaped(file.name));
-    }
-    if meta.len() != file.bytes {
-        return Err(size_mismatch(file.name, meta.len(), file.bytes));
+    let missing = || missing_file(dir, file.name, file.bytes, file.url);
+    let (canon_file, len) = resolve_jailed(dir, file.name, &missing)?;
+    if len != file.bytes {
+        return Err(size_mismatch(file.name, len, file.bytes));
     }
 
     let mut handle = File::open(&canon_file)
@@ -156,6 +110,144 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
         .with_hint("replace it with the exact file listed in MODELS.md"));
     }
     Ok(got)
+}
+
+/// Read a user-supplied model file `name` from `dir` with no manifest hash.
+///
+/// The same jail applies as for manifest files: a relative name with no `..`,
+/// no absolute path, and no symlink whose target leaves `dir`. The size on
+/// disk is checked against `ctx.limits` before any byte is read.
+pub(crate) fn read_jailed(ctx: &Ctx, dir: &Path, name: &str) -> Result<Vec<u8>> {
+    ctx.check_cancelled()?;
+    check_relative(name)?;
+    let missing = || {
+        OxiError::usage(
+            "E-ML-MODEL-MISSING",
+            format!("model file `{name}` is not in `{}`", dir.display()),
+        )
+        .with_hint(format!(
+            "place `{name}` in `{}`, or pass a path relative to model_dir",
+            dir.display()
+        ))
+    };
+    let (canon_file, len) = resolve_jailed(dir, name, &missing)?;
+    if len == 0 {
+        return Err(OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{name}` is empty"),
+        ));
+    }
+    ctx.limits.check_input(len)?;
+    let cap = usize::try_from(len).map_err(|_| {
+        OxiError::limit("input", "model file does not fit in memory")
+            .with_hint("raise --limit-input, or use a smaller model")
+    })?;
+    let mut handle = File::open(&canon_file)
+        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
+    let mut got = Vec::new();
+    got.try_reserve(cap).map_err(|_| {
+        OxiError::limit("input", "model file does not fit in memory")
+            .with_hint("raise --limit-input, or use a smaller model")
+    })?;
+    let mut buf = [0u8; 65_536];
+    let mut read_n = 0u64;
+    loop {
+        ctx.check_cancelled()?;
+        let n = handle
+            .read(&mut buf)
+            .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
+        if n == 0 {
+            break;
+        }
+        read_n = read_n.saturating_add(n as u64);
+        // The file grew after it was measured: refuse rather than read past the limit.
+        if read_n > len {
+            return Err(OxiError::corrupt(
+                "E-ML-MODEL-SIZE",
+                format!("model file `{name}` changed size while it was read"),
+            ));
+        }
+        let chunk = buf
+            .get(..n)
+            .ok_or_else(|| OxiError::internal("read returned more bytes than the buffer holds"))?;
+        got.extend_from_slice(chunk);
+        ctx.progress(read_n, len, "byte");
+    }
+    if read_n != len {
+        return Err(OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{name}` changed size while it was read"),
+        ));
+    }
+    Ok(got)
+}
+
+/// True when `name` is a regular file inside `dir` (after the same jail as
+/// [`read_jailed`]). Errors and escapes count as absent.
+pub(crate) fn exists_jailed(dir: &Path, name: &str) -> bool {
+    if check_relative(name).is_err() {
+        return false;
+    }
+    let missing = || OxiError::usage("E-ML-MODEL-MISSING", "absent");
+    resolve_jailed(dir, name, &missing).is_ok()
+}
+
+/// Canonicalise `dir/name`, refuse it when it leaves `dir` or is not a
+/// regular file, and return the canonical path and its length.
+fn resolve_jailed(
+    dir: &Path,
+    name: &str,
+    missing: &dyn Fn() -> OxiError,
+) -> Result<(PathBuf, u64)> {
+    match fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(OxiError::usage(
+                "E-ML-MODEL-PATH",
+                format!("model directory `{}` is not a directory", dir.display()),
+            )
+            .with_hint("pass a directory as model_dir"));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(missing());
+        }
+        Err(err) => {
+            return Err(OxiError::io(
+                format!("model directory {}", dir.display()),
+                err,
+            ));
+        }
+    }
+
+    let canon_dir = fs::canonicalize(dir).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            missing()
+        } else {
+            OxiError::io(format!("model directory {}", dir.display()), err)
+        }
+    })?;
+    let candidate = dir.join(name);
+    let canon_file = match fs::canonicalize(&candidate) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(missing());
+        }
+        Err(err) => {
+            return Err(OxiError::io(
+                format!("model file {}", candidate.display()),
+                err,
+            ));
+        }
+    };
+    if !canon_file.starts_with(&canon_dir) {
+        return Err(escaped(name));
+    }
+    let meta = fs::metadata(&canon_file)
+        .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
+    if !meta.is_file() {
+        return Err(escaped(name));
+    }
+    Ok((canon_file, meta.len()))
 }
 
 fn check_relative(name: &str) -> Result<()> {

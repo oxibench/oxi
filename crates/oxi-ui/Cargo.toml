@@ -18,6 +18,8 @@ desktop = ["dioxus/desktop", "rfd"]
 web = ["dioxus/web"]
 # Native save / open dialogs. Enabled by `desktop`.
 rfd = ["dep:rfd"]
+# Cross-platform pure-Rust local ML (OCR, background removal, model checks).
+ml = ["oxi/ml"]
 
 [dependencies]
 serde_json.workspace = true

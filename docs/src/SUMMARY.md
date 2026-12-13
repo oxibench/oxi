@@ -16,6 +16,7 @@
 
 - [Architecture](architecture.md)
 - [Engine API](engine-api.md)
+- [Comparison](comparison.md)
 - [OxiSuite roadmap](oxisuite-roadmap.md)
 
 # Tools

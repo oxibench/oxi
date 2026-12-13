@@ -618,7 +618,7 @@ fn truncated_png_does_not_panic() {
 
 #[test]
 fn routes_preselect_tools_and_targets() {
-    assert_eq!(routes::landings().len(), 12);
+    assert_eq!(routes::landings().len(), 13);
     assert_eq!(parse_route("/").unwrap().path, "/");
     assert_eq!(parse_route("/probe/").unwrap().focus, Focus::Probe);
     assert_eq!(parse_route("/batch?x=1").unwrap().focus, Focus::Batch);
@@ -1174,8 +1174,11 @@ fn ocr_and_remove_bg_routes_arm_a_registered_tool_or_fall_back() {
         .iter()
         .map(|landing| landing.path)
         .collect();
-    let apple = registry.get("apple.ocr-pdf").is_some();
-    assert_eq!(vision.is_empty(), !apple, "{vision:?}");
+    let has_vision = registry.get("apple.ocr-pdf").is_some() || registry.get("ml.ocr").is_some();
+    assert_eq!(vision.is_empty(), !has_vision, "{vision:?}");
+    let vec_landing = parse_route("/vectorize").expect("/vectorize route");
+    assert_eq!(vec_landing.tool_id, Some("image.trace"));
+    assert_eq!(vec_landing.target_format, Some("svg"));
 }
 
 #[test]

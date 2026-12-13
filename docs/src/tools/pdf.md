@@ -838,6 +838,8 @@ Recognise text on scanned pages and add it as an invisible, searchable layer (us
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
 | `--lang` | `lang` | string | `eng` |  | Language passed to the OCR engine (`eng` lets Apple Vision detect the language) |
+| `--engine` | `engine` | string | `auto` | auto, apple, ml | OCR backend: `auto` (Apple Vision on macOS, else `ml.ocr`), `apple`, or `ml` |
+| `--model-dir` | `model_dir` | path | none |  | Directory of verified model files for `ml.ocr` |
 | `--dpi` | `dpi` | integer | `300` | 50..=1200 | Resolution pages are rendered at for recognition |
 | `--pages` | `pages` | string | none |  | Pages to recognise, such as `1-3` (default all) |
 | `--force` | `force` | bool | none |  | Also recognise pages that already have text |

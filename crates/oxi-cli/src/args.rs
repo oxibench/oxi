@@ -231,7 +231,8 @@ pub fn advertised_families() -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|name| match *name {
-            "audio" | "video" | "ml" => cfg!(feature = "full"),
+            "audio" | "video" => cfg!(feature = "full"),
+            "ml" => cfg!(any(feature = "full", feature = "ml")),
             "apple" => cfg!(target_os = "macos") || cfg!(feature = "apple"),
             "render" => true,
             _ => cfg!(feature = "families"),

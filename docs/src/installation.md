@@ -38,6 +38,7 @@ Other CLI features:
 | Feature | Adds |
 | --- | --- |
 | `mcp` (default) | the built-in `oxi mcp` server |
+| `ml` | cross-platform pure-Rust local ML (`ml.ocr`, `ml.remove-background`, `ml.models`) on Windows, Linux and macOS |
 | `apple` | native macOS Vision and ImageIO tools. Turned on automatically when building on macOS |
 | `heic` | software HEIC decoding (patent-encumbered HEVC), for systems without ImageIO |
 | `rar` | RAR extraction via `rars`, which uses `unsafe` SIMD and `libc` |
@@ -96,6 +97,16 @@ cargo run -p oxi-ui --features desktop
 ```
 
 The Dioxus desktop app links the default families, plus `apple` on macOS. `--features web` with `--target wasm32-unknown-unknown` builds the browser version.
+
+Per-platform packagers, each producing a launchable app from the same `oxi-ui --features desktop` build:
+
+| Platform | Command | Output | Notes |
+| --- | --- | --- | --- |
+| macOS | `packaging/macos/bundle.sh` | `dist/Oxibench.app` | ad-hoc signed |
+| Linux | `packaging/linux/bundle.sh` | `dist/oxibench-linux/` and `.tar.gz` | needs GTK 3 and WebKit2GTK 4.1; `--install-desktop` adds a launcher entry and icon under `~/.local` |
+| Windows | `packaging\windows\bundle.ps1` | `dist\Oxibench-windows-<arch>.zip` | needs the WebView2 runtime (preinstalled on Windows 11) |
+
+The `apple` family exists only on macOS; the other families behave the same on all three platforms.
 
 ## C library and MCP server
 

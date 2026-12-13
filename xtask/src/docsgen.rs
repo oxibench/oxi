@@ -61,6 +61,7 @@ const GUIDE: &[(&str, &str)] = &[
 const ENGINE_CHAPTERS: &[(&str, &str)] = &[
     ("architecture.md", "Architecture"),
     ("engine-api.md", "Engine API"),
+    ("comparison.md", "Comparison"),
     ("oxisuite-roadmap.md", "OxiSuite roadmap"),
 ];
 

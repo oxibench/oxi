@@ -1,14 +1,17 @@
-//! The `ml.*` tools. Inference returns `E-ML-NOT-IMPLEMENTED`.
+//! The `ml.*` tools. `ml.remove-background` and `ml.ocr` run ONNX / `.rten`
+//! models through `rten`; `ml.upscale` and `ml.transcribe` verify their
+//! PyTorch checkpoints and return `E-ML-NOT-IMPLEMENTED`.
 
 use crate::error::not_implemented;
 use crate::manifest::{manifest, model};
 use crate::store::{self, FileSpec};
+use crate::{infer, preprocess};
 use oxi_core::ir::{Audio, PixelFormat, Raster};
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, Options, OxiError, Registry, Result, Role, Signature, Stability, Tool,
     ToolOptions, Value,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) fn register(reg: &mut Registry) {
@@ -27,17 +30,29 @@ struct ModelsOpts {
 
 #[derive(ToolOptions, Debug)]
 struct OcrOpts {
-    /// Directory of model files listed in MODELS.md.
+    /// Directory of model files: MODELS.md entries and your own ONNX / .rten models.
     model_dir: Option<PathBuf>,
-    /// Recognition language. Only English weights are shipped.
+    /// Recognition language. Without `alphabet`, only English (Latin) is accepted.
     #[opt(default = "eng")]
     lang: String,
+    /// Text-detection model (.onnx or .rten), relative to model_dir.
+    det_model: Option<String>,
+    /// Text-recognition model (.onnx or .rten), relative to model_dir.
+    rec_model: Option<String>,
+    /// Characters of a custom recognition model, in class order after the CTC blank.
+    alphabet: Option<String>,
 }
 
 #[derive(ToolOptions, Debug)]
 struct BackgroundOpts {
     /// Directory of model files listed in MODELS.md.
     model_dir: Option<PathBuf>,
+    /// Your own ONNX / .rten matting model, relative to model_dir. Default: the
+    /// hash-checked matting/u2netp.onnx.
+    model: Option<String>,
+    /// Hard alpha cut-off from 0 to 1. Omit to keep the soft matte.
+    #[opt(range = 0.0..=1.0)]
+    threshold: Option<f32>,
 }
 
 #[derive(ToolOptions, Debug)]
@@ -169,7 +184,7 @@ impl Tool for OcrTool {
         "ml.ocr"
     }
     fn summary(&self) -> &'static str {
-        "Recognise words on a raster. This build verifies the English model, then returns E-ML-NOT-IMPLEMENTED"
+        "Recognise words and their pixel boxes on a raster with local ONNX / .rten detection and recognition models (ocrs) run in pure Rust by rten"
     }
     fn signature(&self) -> Signature {
         Signature::new(
@@ -194,11 +209,30 @@ impl Tool for OcrTool {
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         ctx.check_cancelled()?;
         let opts = OcrOpts::from_options(opts)?;
-        require_english(&opts.lang)?;
+        if opts.alphabet.is_some() {
+            require_language(&opts.lang)?;
+        } else {
+            require_english(&opts.lang)?;
+        }
+        if opts.alphabet.as_deref().is_some_and(str::is_empty) {
+            return Err(
+                OxiError::usage("E-ML-ALPHABET", "alphabet is empty").with_hint(
+                    "omit alphabet to use the ocrs default, or list the model's characters",
+                ),
+            );
+        }
         let raster = raster_from(inputs)?;
         validate_raster(ctx, &raster)?;
-        load_model(ctx, "ml.ocr", opts.model_dir.as_deref(), "pp-ocr-en")?;
-        Err(not_implemented("ml.ocr"))
+        let dir = opts.model_dir.as_deref();
+        let Some((det, rec)) = ocr_model_paths(dir, &opts)? else {
+            return Err(legacy_ocr(ctx, dir));
+        };
+        let dir = dir.ok_or_else(|| OxiError::internal("OCR model paths without model_dir"))?;
+        let det_model = read_byo(ctx, dir, &det)?;
+        let rec_model = read_byo(ctx, dir, &rec)?;
+        ctx.check_cancelled()?;
+        let words = infer::ocr(ctx, &raster, det_model, rec_model, opts.alphabet)?;
+        Ok(vec![Value::from(preprocess::ocr_data(&words))])
     }
 }
 
@@ -207,7 +241,7 @@ impl Tool for RemoveBackgroundTool {
         "ml.remove-background"
     }
     fn summary(&self) -> &'static str {
-        "Matte a raster with U²-Net. This build verifies the weights, then returns E-ML-NOT-IMPLEMENTED"
+        "Cut out the foreground of a raster with a local U²-Net ONNX matte (u2netp) run in pure Rust by rten"
     }
     fn signature(&self) -> Signature {
         Signature::transform(Kind::Ir(IrKind::Raster))
@@ -228,15 +262,29 @@ impl Tool for RemoveBackgroundTool {
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         ctx.check_cancelled()?;
         let opts = BackgroundOpts::from_options(opts)?;
+        if let Some(t) = opts.threshold
+            && !(0.0..=1.0).contains(&t)
+        {
+            return Err(OxiError::usage(
+                "E-OPT-RANGE",
+                format!("threshold {t} is not between 0 and 1"),
+            ));
+        }
         let raster = raster_from(inputs)?;
         validate_raster(ctx, &raster)?;
-        load_model(
-            ctx,
-            "ml.remove-background",
-            opts.model_dir.as_deref(),
-            "u2netp",
-        )?;
-        Err(not_implemented("ml.remove-background"))
+        let dir = opts.model_dir.as_deref();
+        let model = match &opts.model {
+            Some(name) => {
+                let dir = dir.ok_or_else(|| byo_needs_dir("ml.remove-background", "model"))?;
+                read_byo(ctx, dir, name)?
+            }
+            None => {
+                let bytes = read_manifest_file(ctx, "ml.remove-background", dir, "u2netp")?;
+                infer::load_model("matting/u2netp.onnx", bytes)?
+            }
+        };
+        let out = infer::remove_background(ctx, &model, &raster, opts.threshold)?;
+        Ok(vec![Value::from(out)])
     }
 }
 
@@ -346,10 +394,108 @@ impl Tool for TranscribeTool {
     }
 }
 
-fn load_model(ctx: &Ctx, tool: &str, dir: Option<&std::path::Path>, name: &str) -> Result<()> {
+fn load_model(ctx: &Ctx, tool: &str, dir: Option<&Path>, name: &str) -> Result<()> {
     let entry =
         model(name).ok_or_else(|| OxiError::internal(format!("manifest has no `{name}`")))?;
     store::require_model(ctx, tool, dir, entry)
+}
+
+/// Read and hash-check the single file of manifest model `name`.
+fn read_manifest_file(ctx: &Ctx, tool: &str, dir: Option<&Path>, name: &str) -> Result<Vec<u8>> {
+    let entry =
+        model(name).ok_or_else(|| OxiError::internal(format!("manifest has no `{name}`")))?;
+    let file = entry
+        .files
+        .first()
+        .ok_or_else(|| OxiError::internal(format!("model `{name}` has no files")))?;
+    let Some(dir) = dir else {
+        return Err(crate::error::missing_dir(
+            tool, entry.name, file.name, file.bytes, file.url,
+        ));
+    };
+    store::read_verified(
+        ctx,
+        dir,
+        &FileSpec {
+            name: file.name,
+            bytes: file.bytes,
+            sha256: file.sha256,
+            url: file.url,
+        },
+    )
+}
+
+/// Default ocrs file names looked for in model_dir, `.rten` first.
+const OCR_DEFAULTS: [(&str, &str); 2] = [
+    ("ocr/text-detection.rten", "ocr/text-recognition.rten"),
+    ("ocr/text-detection.onnx", "ocr/text-recognition.onnx"),
+];
+
+/// The detection and recognition model paths to run, or `None` to fall back
+/// to the PaddleOCR manifest check.
+fn ocr_model_paths(dir: Option<&Path>, opts: &OcrOpts) -> Result<Option<(String, String)>> {
+    match (&opts.det_model, &opts.rec_model) {
+        (Some(det), Some(rec)) => {
+            if dir.is_none() {
+                return Err(byo_needs_dir("ml.ocr", "det_model and rec_model"));
+            }
+            Ok(Some((det.clone(), rec.clone())))
+        }
+        (Some(_), None) | (None, Some(_)) => Err(OxiError::usage(
+            "E-ML-MODEL-PAIR",
+            "ml.ocr needs both det_model and rec_model",
+        )
+        .with_hint(
+            "pass a text-detection and a text-recognition model, both relative to model_dir",
+        )),
+        (None, None) => Ok(dir.and_then(|dir| {
+            OCR_DEFAULTS
+                .iter()
+                .find(|(det, rec)| store::exists_jailed(dir, det) && store::exists_jailed(dir, rec))
+                .map(|(det, rec)| ((*det).to_string(), (*rec).to_string()))
+        })),
+    }
+}
+
+const OCR_BYO_HINT: &str = "place ocrs models at ocr/text-detection.rten and ocr/text-recognition.rten (or .onnx) in model_dir, or pass det_model and rec_model; see MODELS.md";
+
+/// No ONNX / .rten OCR models: check the PaddleOCR archives as before and
+/// explain that they are not executable.
+fn legacy_ocr(ctx: &Ctx, dir: Option<&Path>) -> OxiError {
+    match load_model(ctx, "ml.ocr", dir, "pp-ocr-en") {
+        Ok(()) => OxiError::unsupported(
+            "E-ML-MODEL-FORMAT",
+            "the pp-ocr-en files are PaddlePaddle inference archives, which this build cannot execute",
+        )
+        .with_hint(OCR_BYO_HINT),
+        Err(err) if err.code == "E-ML-MODEL-MISSING" && dir.is_some() => {
+            let hint = err.hint.clone().unwrap_or_default();
+            err.with_hint(format!("{hint}; or {OCR_BYO_HINT}"))
+        }
+        Err(err) => err,
+    }
+}
+
+fn byo_needs_dir(tool: &str, what: &str) -> OxiError {
+    OxiError::usage(
+        "E-ML-MODEL-MISSING",
+        format!("{tool}: {what} are paths inside model_dir, and model_dir was not set"),
+    )
+    .with_hint("pass model_dir as well")
+}
+
+/// Load a user-supplied `.onnx` / `.rten` model jailed inside `dir`.
+fn read_byo(ctx: &Ctx, dir: &Path, name: &str) -> Result<rten::Model> {
+    let lower = name.to_ascii_lowercase();
+    if !(lower.ends_with(".onnx") || lower.ends_with(".rten")) {
+        return Err(OxiError::unsupported(
+            "E-ML-MODEL-FORMAT",
+            format!("model `{name}` is not an .onnx or .rten file"),
+        )
+        .with_hint("export the model to ONNX, or convert it with rten-convert"));
+    }
+    let bytes = store::read_jailed(ctx, dir, name)?;
+    infer::load_model(name, bytes)
 }
 
 fn require_english(lang: &str) -> Result<()> {
@@ -748,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn real_weights_are_accepted_then_inference_is_refused() {
+    fn real_weights_are_accepted_then_matting_runs_and_pytorch_is_refused() {
         let Ok(dir) = std::env::var("OXI_ML_MODEL_DIR") else {
             return;
         };
@@ -759,17 +905,25 @@ mod tests {
             assert_eq!(entry["valid"].as_bool(), Some(true), "{entry}");
         }
         let image = solid(8, 8);
+        let out = run_on(
+            &c,
+            "ml.remove-background",
+            vec![image.clone()],
+            json!({"model_dir": &dir}),
+        )
+        .unwrap();
+        let matte = out.into_iter().next().unwrap().into_raster().unwrap();
+        assert_eq!((matte.width, matte.height), (8, 8));
+        assert_eq!(matte.format, PixelFormat::Rgba8);
+        let err = run_on(
+            &c,
+            "ml.ocr",
+            vec![image.clone()],
+            json!({"model_dir": &dir, "lang": "eng"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-FORMAT", "{err}");
         let cases = [
-            (
-                "ml.ocr",
-                image.clone(),
-                json!({"model_dir": &dir, "lang": "eng"}),
-            ),
-            (
-                "ml.remove-background",
-                image.clone(),
-                json!({"model_dir": &dir}),
-            ),
             ("ml.upscale", image, json!({"model_dir": &dir, "scale": 2})),
             (
                 "ml.transcribe",
@@ -781,5 +935,374 @@ mod tests {
             let err = run_on(&c, id, vec![input], raw).unwrap_err();
             assert_eq!(err.code, "E-ML-NOT-IMPLEMENTED", "{id}: {err}");
         }
+    }
+
+    // ------------------------------------------------ real rten inference
+
+    struct Tmp {
+        path: std::path::PathBuf,
+    }
+
+    impl Tmp {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("oxi-ml-tools-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(path.join("models")).unwrap();
+            Self { path }
+        }
+        fn models(&self) -> std::path::PathBuf {
+            self.path.join("models")
+        }
+        fn put(&self, name: &str, bytes: &[u8]) {
+            let p = self.models().join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        fn dir(&self) -> String {
+            self.models().to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// 4×2 RGB: two white columns, then two black columns.
+    fn half_white() -> Vec<u8> {
+        let mut data = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 255 } else { 0 };
+                data.extend_from_slice(&[v, v, v]);
+            }
+        }
+        data
+    }
+
+    fn raster_of(out: Vec<Value>) -> Raster {
+        out.into_iter().next().unwrap().into_raster().unwrap()
+    }
+
+    #[test]
+    fn remove_background_runs_an_onnx_matte_through_rten() {
+        let tmp = Tmp::new();
+        tmp.put("my/matte.onnx", &crate::onnx_fixture::mean_matte());
+        let input = half_white();
+        let out = run(
+            "ml.remove-background",
+            vec![rgb(4, 2, input.clone())],
+            json!({"model_dir": tmp.dir(), "model": "my/matte.onnx"}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        assert_eq!((r.width, r.height, r.format), (4, 2, PixelFormat::Rgba8));
+        let data = &r.frames[0].data;
+        assert_eq!(data.len(), 4 * 2 * 4);
+        for (i, px) in data.chunks(4).enumerate() {
+            // Colour is copied unchanged.
+            assert_eq!(&px[..3], &input[i * 3..i * 3 + 3], "pixel {i}");
+            let x = i % 4;
+            if x == 0 {
+                assert!(px[3] >= 250, "white edge kept: {px:?}");
+            }
+            if x == 3 {
+                assert!(px[3] <= 5, "black edge removed: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn threshold_makes_a_hard_matte_and_source_alpha_is_multiplied() {
+        let tmp = Tmp::new();
+        tmp.put("m.onnx", &crate::onnx_fixture::mean_matte());
+        let out = run(
+            "ml.remove-background",
+            vec![rgb(4, 2, half_white())],
+            json!({"model_dir": tmp.dir(), "model": "m.onnx", "threshold": 0.5}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        for px in r.frames[0].data.chunks(4) {
+            assert!(px[3] == 0 || px[3] == 255, "{px:?}");
+        }
+        // Grey + alpha 128 input: alpha out is matte × 128.
+        let mut la = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                la.extend_from_slice(&[if x < 2 { 255 } else { 0 }, 128]);
+            }
+        }
+        let out = run(
+            "ml.remove-background",
+            vec![Value::from(Raster::still(4, 2, PixelFormat::La8, la))],
+            json!({"model_dir": tmp.dir(), "model": "m.onnx", "threshold": 0.5}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        assert_eq!(r.format, PixelFormat::Rgba8);
+        let first = &r.frames[0].data[..4];
+        assert_eq!(first, &[255, 255, 255, 128]);
+        let last = &r.frames[0].data[28..32];
+        assert_eq!(last, &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn sixteen_bit_and_float_inputs_keep_their_depth() {
+        let tmp = Tmp::new();
+        tmp.put("m.onnx", &crate::onnx_fixture::mean_matte());
+        let mut f = Vec::new();
+        for x in 0..4 {
+            let v: f32 = if x < 2 { 1.0 } else { 0.0 };
+            for _ in 0..3 {
+                f.extend_from_slice(&v.to_ne_bytes());
+            }
+        }
+        let out = run(
+            "ml.remove-background",
+            vec![Value::from(Raster::still(4, 1, PixelFormat::RgbF32, f))],
+            json!({"model_dir": tmp.dir(), "model": "m.onnx"}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        assert_eq!(r.format, PixelFormat::RgbaF32);
+        assert_eq!(r.frames[0].data.len(), 4 * 4 * 4);
+        let mut g = Vec::new();
+        for x in 0..4u16 {
+            g.extend_from_slice(&(if x < 2 { 65_535u16 } else { 0 }).to_ne_bytes());
+        }
+        let out = run(
+            "ml.remove-background",
+            vec![Value::from(Raster::still(4, 1, PixelFormat::L16, g))],
+            json!({"model_dir": tmp.dir(), "model": "m.onnx"}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        assert_eq!(r.format, PixelFormat::Rgba16);
+        assert_eq!(r.frames[0].data.len(), 4 * 4 * 2);
+    }
+
+    #[test]
+    fn corrupt_and_wrong_architecture_models_are_e_ml_infer() {
+        let tmp = Tmp::new();
+        tmp.put(
+            "bad.onnx",
+            b"\x08\x07\xff\xff\xff this is not a protobuf graph",
+        );
+        let err = run(
+            "ml.remove-background",
+            vec![solid(4, 4)],
+            json!({"model_dir": tmp.dir(), "model": "bad.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        tmp.put(
+            "random.rten",
+            &[0x52, 0x54, 0x45, 0x4e, 1, 0, 0, 0, 9, 9, 9, 9],
+        );
+        let err = run(
+            "ml.remove-background",
+            vec![solid(4, 4)],
+            json!({"model_dir": tmp.dir(), "model": "random.rten"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        tmp.put("empty.onnx", b"");
+        let err = run(
+            "ml.remove-background",
+            vec![solid(4, 4)],
+            json!({"model_dir": tmp.dir(), "model": "empty.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-SIZE", "{err}");
+        // A matte model is not an OCR model: refused by the shape check.
+        tmp.put("ocr/det.onnx", &crate::onnx_fixture::mean_matte());
+        tmp.put("ocr/rec.onnx", &crate::onnx_fixture::mean_matte());
+        let err = run(
+            "ml.ocr",
+            vec![solid(4, 4)],
+            json!({"model_dir": tmp.dir(), "det_model": "ocr/det.onnx", "rec_model": "ocr/rec.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+        // Garbage bytes for OCR are E-ML-INFER too.
+        tmp.put("ocr/bad.rten", b"garbage");
+        let err = run(
+            "ml.ocr",
+            vec![solid(4, 4)],
+            json!({"model_dir": tmp.dir(), "det_model": "ocr/bad.rten", "rec_model": "ocr/rec.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
+    }
+
+    #[test]
+    fn custom_model_paths_are_jailed_in_model_dir() {
+        let tmp = Tmp::new();
+        std::fs::write(
+            tmp.path.join("outside.onnx"),
+            crate::onnx_fixture::mean_matte(),
+        )
+        .unwrap();
+        tmp.put("ok.onnx", &crate::onnx_fixture::mean_matte());
+        let abs = tmp.path.join("outside.onnx").to_string_lossy().into_owned();
+        let mut names = vec![
+            "../outside.onnx".to_string(),
+            "a/../../outside.onnx".into(),
+            abs,
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                tmp.path.join("outside.onnx"),
+                tmp.models().join("link.onnx"),
+            )
+            .unwrap();
+            names.push("link.onnx".into());
+        }
+        for name in &names {
+            let err = run(
+                "ml.remove-background",
+                vec![solid(2, 2)],
+                json!({"model_dir": tmp.dir(), "model": name}),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "E-ML-MODEL-PATH", "model {name}: {err}");
+            for (det, rec) in [(name.as_str(), "ok.onnx"), ("ok.onnx", name.as_str())] {
+                let err = run(
+                    "ml.ocr",
+                    vec![solid(2, 2)],
+                    json!({"model_dir": tmp.dir(), "det_model": det, "rec_model": rec}),
+                )
+                .unwrap_err();
+                assert_eq!(err.code, "E-ML-MODEL-PATH", "{det} {rec}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn custom_model_options_are_checked() {
+        let tmp = Tmp::new();
+        tmp.put("weights.pth", b"not onnx");
+        let err = run(
+            "ml.remove-background",
+            vec![solid(2, 2)],
+            json!({"model_dir": tmp.dir(), "model": "weights.pth"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-FORMAT");
+        let err = run(
+            "ml.remove-background",
+            vec![solid(2, 2)],
+            json!({"model": "m.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        let err = run(
+            "ml.remove-background",
+            vec![solid(2, 2)],
+            json!({"model_dir": tmp.dir(), "model": "absent.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        let err = run(
+            "ml.ocr",
+            vec![solid(2, 2)],
+            json!({"model_dir": tmp.dir(), "det_model": "d.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-PAIR");
+        // model_dir without OCR models: the manifest hint also names the BYO route.
+        let err = run("ml.ocr", vec![solid(2, 2)], json!({"model_dir": tmp.dir()})).unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        let hint = err.hint.clone().unwrap_or_default();
+        assert!(hint.contains("ocr/en_PP-OCRv3_det_infer.tar"), "{hint}");
+        assert!(hint.contains("det_model"), "{hint}");
+        let mut c = ctx();
+        c.limits.max_input_bytes = 8;
+        tmp.put("big.onnx", &[0u8; 64]);
+        let err = run_on(
+            &c,
+            "ml.remove-background",
+            vec![solid(2, 2)],
+            json!({"model_dir": tmp.dir(), "model": "big.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-INPUT");
+    }
+
+    /// 200×64 white page with two black 40×24 blocks on one line.
+    fn two_blocks() -> Value {
+        let (w, h) = (200usize, 64usize);
+        let mut data = vec![255u8; w * h * 3];
+        for y in 20..44 {
+            for x in (20..60).chain(100..140) {
+                let i = (y * w + x) * 3;
+                data[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        rgb(w as u32, h as u32, data)
+    }
+
+    #[test]
+    fn ocr_runs_detection_and_recognition_models_end_to_end() {
+        let tmp = Tmp::new();
+        tmp.put("ocr/det.onnx", &crate::onnx_fixture::dark_detector(200, 64));
+        tmp.put("ocr/rec.onnx", &crate::onnx_fixture::dark_recogniser());
+        let out = run(
+            "ml.ocr",
+            vec![two_blocks()],
+            json!({
+                "model_dir": tmp.dir(),
+                "det_model": "ocr/det.onnx",
+                "rec_model": "ocr/rec.onnx",
+                "alphabet": " X",
+            }),
+        )
+        .unwrap();
+        let data = Json::from(out.into_iter().next().unwrap().into_data().unwrap());
+        assert_eq!(data["text"].as_str(), Some("X X"), "{data}");
+        let words = data["words"].as_array().unwrap();
+        assert_eq!(words.len(), 2, "{data}");
+        let x0 = words[0]["x"].as_f64().unwrap();
+        let x1 = words[1]["x"].as_f64().unwrap();
+        assert!((10.0..=30.0).contains(&x0), "{data}");
+        assert!((90.0..=110.0).contains(&x1), "{data}");
+        for w in words {
+            let y = w["y"].as_f64().unwrap();
+            let h = w["h"].as_f64().unwrap();
+            assert!((10.0..=24.0).contains(&y), "{w}");
+            assert!((20.0..=40.0).contains(&h), "{w}");
+            assert!(w["w"].as_f64().unwrap() > 0.0, "{w}");
+        }
+        // The default ocrs file names in model_dir are picked up without options.
+        tmp.put(
+            "ocr/text-detection.onnx",
+            &crate::onnx_fixture::dark_detector(200, 64),
+        );
+        tmp.put(
+            "ocr/text-recognition.onnx",
+            &crate::onnx_fixture::dark_recogniser(),
+        );
+        let out = run(
+            "ml.ocr",
+            vec![two_blocks()],
+            json!({"model_dir": tmp.dir(), "alphabet": " X"}),
+        )
+        .unwrap();
+        let data = Json::from(out.into_iter().next().unwrap().into_data().unwrap());
+        assert_eq!(data["text"].as_str(), Some("X X"), "{data}");
+        // Without the custom alphabet the 3-class model does not fit ocrs's default.
+        let err = run(
+            "ml.ocr",
+            vec![two_blocks()],
+            json!({"model_dir": tmp.dir()}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-INFER", "{err}");
     }
 }

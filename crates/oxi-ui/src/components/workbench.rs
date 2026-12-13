@@ -63,8 +63,19 @@ pub fn app() -> Element {
     let mut sound_on = use_signal(|| true);
     let mut heard = use_signal(|| 0u64);
 
-    // Restore the stored sound preference once.
+    // Restore the stored sound preference once, and open any files passed on the command line.
     use_hook(move || {
+        #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+        {
+            let initial_paths: Vec<PathBuf> = std::env::args_os()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .collect();
+            if !initial_paths.is_empty() {
+                on_background(move || open_paths(session, initial_paths, true));
+            }
+        }
         spawn(async move {
             let stored = dioxus::document::eval(&sound::load_pref_js())
                 .join::<serde_json::Value>()
@@ -322,27 +333,45 @@ fn empty_state(
                     span { "Combine files, in order" }
                 }
             }
-            if !vision.is_empty() {
-                div { class: "ob-tiles ob-tiles--vision", aria_label: "Apple Vision, on this Mac",
-                    {vision.into_iter().map(|landing| {
-                        let path = landing.path;
-                        let (title, hint) = if path == "/ocr" {
+            div { class: "ob-tiles ob-tiles--vision", aria_label: "On-device vectorize, vision and ML",
+                button {
+                    class: "ob-tile ob-tile--vision",
+                    onclick: move |_| click_path(session, "/vectorize"),
+                    span { class: "ob-eyebrow", "Pure Rust · VTracer" }
+                    strong { "Image → SVG" }
+                    span { "Trace PNG/JPG into crisp vector SVG" }
+                }
+                {vision.into_iter().map(|landing| {
+                    let path = landing.path;
+                    let is_apple = crate::routes::resolve_tool(engine.registry(), landing)
+                        .is_some_and(|id| id.starts_with("apple."));
+                    let badge = if is_apple {
+                        "Apple Vision · on-device"
+                    } else {
+                        "Local ML · on-device"
+                    };
+                    let (title, hint) = if path == "/ocr" {
+                        if is_apple {
                             ("Scan OCR", "Vision OCR · searchable PDF, Word, text")
                         } else {
-                            ("Lift Subject", "Remove background · PNG, JPEG, HEIC")
-                        };
-                        rsx! {
-                            button {
-                                key: "{path}",
-                                class: "ob-tile ob-tile--vision",
-                                onclick: move |_| click_path(session, path),
-                                span { class: "ob-eyebrow", "Apple Vision · on-device" }
-                                strong { "{title}" }
-                                span { "{hint}" }
-                            }
+                            ("Scan OCR", "Local ONNX OCR · searchable PDF, text")
                         }
-                    })}
-                }
+                    } else if is_apple {
+                        ("Lift Subject", "Remove background · PNG, JPEG, HEIC")
+                    } else {
+                        ("Remove Background", "Local U²-Net matte · PNG, JPEG, WebP")
+                    };
+                    rsx! {
+                        button {
+                            key: "{path}",
+                            class: "ob-tile ob-tile--vision",
+                            onclick: move |_| click_path(session, path),
+                            span { class: "ob-eyebrow", "{badge}" }
+                            strong { "{title}" }
+                            span { "{hint}" }
+                        }
+                    }
+                })}
             }
         }
     }

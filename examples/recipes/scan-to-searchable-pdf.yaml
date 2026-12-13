@@ -1,0 +1,16 @@
+# Make a scanned PDF searchable with an invisible text layer (uses Apple Vision
+# on macOS or pure-Rust local ML on Windows/Linux), then compress.
+# Pass `--opt engine=ml` or edit `engine: ml` + `model_dir` to force local ONNX.
+#
+# Run: oxi run examples/recipes/scan-to-searchable-pdf.yaml scan.pdf -o searchable.pdf
+version: 1
+steps:
+  - tool: pdf.ocr
+    opts:
+      engine: auto
+      lang: eng
+      dpi: 300
+  - tool: pdf.compress
+    opts:
+      quality: 75
+output: pdf

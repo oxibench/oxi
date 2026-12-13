@@ -34,9 +34,21 @@ Pull requests are squash-merged. The squash commit should itself be a convention
 - One approval for an ordinary change.
 - Two approvals for `unsafe`, the C ABI, security limits, or the CLI stable tier.
 
-Design changes to the core, the CLI grammar, or the ABI start as a short RFC in `docs/rfcs/` before code.
+Design changes to the core, the CLI grammar, or the ABI start as a short RFC in `docs/rfcs/` (create the directory with the first RFC) before code.
 
 Branch protection should require the CI workflow. That setting lives in the GitHub repository, not in the workflow file.
+
+## Build and check
+
+The toolchain is pinned in `rust-toolchain.toml` (Rust 1.99.1 with `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target); `rustup` installs it on first use. Before opening a pull request run, for each crate you changed:
+
+```sh
+cargo fmt -p <crate>
+cargo clippy -p <crate> --all-targets -- -D warnings
+cargo test -p <crate>
+```
+
+CI also runs `cargo run -p xtask -- check-deps` (family isolation, async/network/UI bans, licences) and `cargo run -p xtask -- docs --check` (generated docs are current; run `cargo run -p xtask -- docs` to regenerate them).
 
 ## Adding a tool
 
@@ -60,7 +72,7 @@ A pull request that adds a crate notes:
 - Binary size added, measured with `cargo bloat`.
 - Whether a smaller crate, or about 200 lines of our own code, would do.
 
-Audited crates are recorded with `cargo vet`.
+`cargo vet` is planned in `docs/architecture.md`, but this repository has no audit set yet, so there is nothing to record. `cargo deny check` and `cargo run -p xtask -- check-deps` are the enforced gates.
 
 ## Security
 

@@ -1,0 +1,8 @@
+# Remove Office document properties (author, revision history, company)
+# and render a clean, self-contained PDF using built-in Typst + bundled fonts.
+#
+# Run: oxi run examples/recipes/contract-to-clean-pdf.yaml contract.docx -o contract.pdf
+version: 1
+steps:
+  - tool: office.strip
+output: pdf

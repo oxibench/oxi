@@ -16,6 +16,11 @@ pub struct OcrOpts {
     /// Language passed to the OCR engine (`eng` lets Apple Vision detect the language)
     #[opt(default = "eng")]
     lang: String,
+    /// OCR backend: `auto` (Apple Vision on macOS, else `ml.ocr`), `apple`, or `ml`
+    #[opt(default = "auto", choices = ["auto", "apple", "ml"])]
+    engine: String,
+    /// Directory of verified model files for `ml.ocr`
+    model_dir: Option<std::path::PathBuf>,
     /// Resolution pages are rendered at for recognition
     #[opt(default = 300, range = 50..=1200)]
     dpi: u32,
@@ -165,22 +170,43 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
-    let (engine, is_apple) = match ctx.registry.get("apple.ocr") {
-        Some(engine) => (engine, true),
-        None => match ctx.registry.get("ml.ocr") {
-            Some(engine) => (engine, false),
-            None => {
-                return Err(OxiError::unsupported(
+fn select_engine<'a>(
+    reg: &'a oxi_core::Registry,
+    choice: &str,
+) -> Result<(&'a dyn oxi_core::Tool, bool)> {
+    match choice {
+        "apple" => reg.get("apple.ocr").map(|t| (t, true)).ok_or_else(|| {
+            OxiError::unsupported(
+                "E-PDF-OCR-UNAVAILABLE",
+                "OCR engine `apple` requires the macOS `apple.ocr` tool, which is not in this build",
+            )
+            .with_hint("use `--engine ml` on Windows/Linux, or a macOS build with the `apple` feature")
+        }),
+        "ml" => reg.get("ml.ocr").map(|t| (t, false)).ok_or_else(|| {
+            OxiError::unsupported(
+                "E-PDF-OCR-UNAVAILABLE",
+                "OCR engine `ml` requires the `ml.ocr` tool, which is not in this build",
+            )
+            .with_hint("build oxi with the `ml` feature (or `--features full`), or omit `--engine ml` on macOS")
+        }),
+        _ => match reg.get("apple.ocr") {
+            Some(engine) => Ok((engine, true)),
+            None => match reg.get("ml.ocr") {
+                Some(engine) => Ok((engine, false)),
+                None => Err(OxiError::unsupported(
                     "E-PDF-OCR-UNAVAILABLE",
                     "OCR needs the `apple.ocr` (macOS) or `ml.ocr` tool, and this build has neither",
                 )
                 .with_hint(
                     "use a macOS build of oxi with the `apple` feature, or a build with the `ml` feature",
-                ));
-            }
+                )),
+            },
         },
-    };
+    }
+}
+
+fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
+    let (engine, is_apple) = select_engine(&ctx.registry, &o.engine)?;
     let (mut doc, name) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
     let picks = parse_pages(o.pages.as_deref(), all.len())?;
@@ -192,6 +218,12 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
         );
     } else {
         raw.insert("lang".into(), serde_json::Value::String(o.lang.clone()));
+        if let Some(dir) = &o.model_dir {
+            raw.insert(
+                "model_dir".into(),
+                serde_json::Value::String(dir.display().to_string()),
+            );
+        }
     }
     let engine_opts = engine.options().resolve_lenient(&raw)?;
     let font = fonts::glyphless_font(&mut doc);
@@ -363,5 +395,14 @@ mod tests {
         assert_eq!(apple_languages("eng"), "");
         assert_eq!(apple_languages("deu"), "de-DE");
         assert_eq!(apple_languages("fr-CA"), "fr-CA");
+    }
+
+    #[test]
+    fn select_engine_respects_explicit_choice() {
+        let reg = oxi_core::Registry::new();
+        for choice in ["auto", "apple", "ml"] {
+            let err = select_engine(&reg, choice).err().unwrap();
+            assert_eq!(err.code, "E-PDF-OCR-UNAVAILABLE", "choice={choice}");
+        }
     }
 }

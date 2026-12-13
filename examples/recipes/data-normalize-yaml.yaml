@@ -1,0 +1,10 @@
+# Normalize structured data (JSON, TOML, XML, YAML, CSV) into cleanly
+# formatted YAML with sorted keys.
+#
+# Run: oxi run examples/recipes/data-normalize-yaml.yaml config.json -o config.yaml
+version: 1
+steps:
+  - tool: data.format
+    opts:
+      sort_keys: true
+output: yaml

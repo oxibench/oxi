@@ -1,0 +1,283 @@
+//! Hand-encoded ONNX protobufs for tests. No network, no binary fixtures.
+//!
+//! Field numbers follow `onnx.proto` (ModelProto, GraphProto, NodeProto,
+//! AttributeProto, TensorProto, ValueInfoProto, TypeProto).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+fn varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn int(out: &mut Vec<u8>, field: u32, v: i64) {
+    varint(out, u64::from(field) << 3);
+    varint(out, v as u64);
+}
+
+fn bytes(out: &mut Vec<u8>, field: u32, data: &[u8]) {
+    varint(out, (u64::from(field) << 3) | 2);
+    varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn string(out: &mut Vec<u8>, field: u32, s: &str) {
+    bytes(out, field, s.as_bytes());
+}
+
+/// A dimension: a fixed size or a symbolic name.
+pub(crate) enum Dim {
+    Fixed(i64),
+    Sym(&'static str),
+}
+
+fn value_info(name: &str, dims: &[Dim]) -> Vec<u8> {
+    let mut shape = Vec::new();
+    for d in dims {
+        let mut dim = Vec::new();
+        match d {
+            Dim::Fixed(n) => int(&mut dim, 1, *n),
+            Dim::Sym(s) => string(&mut dim, 2, s),
+        }
+        bytes(&mut shape, 1, &dim);
+    }
+    let mut tensor = Vec::new();
+    int(&mut tensor, 1, 1); // FLOAT
+    bytes(&mut tensor, 2, &shape);
+    let mut ty = Vec::new();
+    bytes(&mut ty, 1, &tensor);
+    let mut vi = Vec::new();
+    string(&mut vi, 1, name);
+    bytes(&mut vi, 2, &ty);
+    vi
+}
+
+/// An attribute value.
+pub(crate) enum Attr {
+    Int(i64),
+    Ints(Vec<i64>),
+}
+
+/// One graph node.
+pub(crate) struct Node {
+    pub op: &'static str,
+    pub inputs: Vec<&'static str>,
+    pub output: &'static str,
+    pub attrs: Vec<(&'static str, Attr)>,
+}
+
+fn node(n: &Node) -> Vec<u8> {
+    let mut out = Vec::new();
+    for i in &n.inputs {
+        string(&mut out, 1, i);
+    }
+    string(&mut out, 2, n.output);
+    string(&mut out, 3, n.output);
+    string(&mut out, 4, n.op);
+    for (name, attr) in &n.attrs {
+        let mut a = Vec::new();
+        string(&mut a, 1, name);
+        match attr {
+            Attr::Int(v) => {
+                int(&mut a, 3, *v);
+                int(&mut a, 20, 2);
+            }
+            Attr::Ints(vs) => {
+                for v in vs {
+                    int(&mut a, 8, *v);
+                }
+                int(&mut a, 20, 7);
+            }
+        }
+        bytes(&mut out, 5, &a);
+    }
+    out
+}
+
+/// A constant tensor.
+pub(crate) enum Init {
+    F32(&'static str, Vec<i64>, Vec<f32>),
+    I64(&'static str, Vec<i64>, Vec<i64>),
+}
+
+fn initializer(init: &Init) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (name, dims, ty, raw) = match init {
+        Init::F32(name, dims, data) => (
+            name,
+            dims,
+            1,
+            data.iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        ),
+        Init::I64(name, dims, data) => (
+            name,
+            dims,
+            7,
+            data.iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        ),
+    };
+    for d in dims {
+        int(&mut out, 1, *d);
+    }
+    int(&mut out, 2, ty);
+    string(&mut out, 8, name);
+    bytes(&mut out, 9, &raw);
+    out
+}
+
+/// Encode a single-input, single-output opset-13 model.
+pub(crate) fn model(
+    input: (&str, &[Dim]),
+    output: (&str, &[Dim]),
+    nodes: &[Node],
+    inits: &[Init],
+) -> Vec<u8> {
+    let mut graph = Vec::new();
+    for n in nodes {
+        bytes(&mut graph, 1, &node(n));
+    }
+    string(&mut graph, 2, "test");
+    for i in inits {
+        bytes(&mut graph, 5, &initializer(i));
+    }
+    bytes(&mut graph, 11, &value_info(input.0, input.1));
+    bytes(&mut graph, 12, &value_info(output.0, output.1));
+
+    let mut opset = Vec::new();
+    string(&mut opset, 1, "");
+    int(&mut opset, 2, 13);
+
+    let mut m = Vec::new();
+    int(&mut m, 1, 8); // ir_version
+    string(&mut m, 2, "oxi-ml-test");
+    bytes(&mut m, 7, &graph);
+    bytes(&mut m, 8, &opset);
+    m
+}
+
+/// `[1, 3, 320, 320]` image → channel mean → `[1, 1, 320, 320]` matte.
+/// Bright pixels give a high matte, dark pixels a low one.
+pub(crate) fn mean_matte() -> Vec<u8> {
+    model(
+        (
+            "input",
+            &[
+                Dim::Fixed(1),
+                Dim::Fixed(3),
+                Dim::Fixed(320),
+                Dim::Fixed(320),
+            ],
+        ),
+        (
+            "matte",
+            &[
+                Dim::Fixed(1),
+                Dim::Fixed(1),
+                Dim::Fixed(320),
+                Dim::Fixed(320),
+            ],
+        ),
+        &[Node {
+            op: "ReduceMean",
+            inputs: vec!["input"],
+            output: "matte",
+            attrs: vec![("axes", Attr::Ints(vec![1])), ("keepdims", Attr::Int(1))],
+        }],
+        &[],
+    )
+}
+
+/// ocrs-shaped detector for an exactly `w × h` page: dark pixels are text.
+/// `[1, 1, h, w]` greyscale in `[-0.5, 0.5]` → `sigmoid(-20 x)`.
+pub(crate) fn dark_detector(w: i64, h: i64) -> Vec<u8> {
+    model(
+        (
+            "image",
+            &[Dim::Fixed(1), Dim::Fixed(1), Dim::Fixed(h), Dim::Fixed(w)],
+        ),
+        (
+            "prob",
+            &[Dim::Fixed(1), Dim::Fixed(1), Dim::Fixed(h), Dim::Fixed(w)],
+        ),
+        &[
+            Node {
+                op: "Mul",
+                inputs: vec!["image", "gain"],
+                output: "scaled",
+                attrs: vec![],
+            },
+            Node {
+                op: "Sigmoid",
+                inputs: vec!["scaled"],
+                output: "prob",
+                attrs: vec![],
+            },
+        ],
+        &[Init::F32("gain", vec![], vec![-20.0])],
+    )
+}
+
+/// ocrs-shaped recogniser for the alphabet `" X"`: `[N, 1, 64, W]` line
+/// images → `[W/4, N, 3]` scores. A dark 4-column strip reads `X`, a light one
+/// a space; class 0 is the CTC blank.
+pub(crate) fn dark_recogniser() -> Vec<u8> {
+    model(
+        (
+            "line",
+            &[
+                Dim::Sym("batch"),
+                Dim::Fixed(1),
+                Dim::Fixed(64),
+                Dim::Sym("width"),
+            ],
+        ),
+        (
+            "scores",
+            &[Dim::Sym("seq"), Dim::Sym("batch"), Dim::Fixed(3)],
+        ),
+        &[
+            Node {
+                op: "AveragePool",
+                inputs: vec!["line"],
+                output: "pooled",
+                attrs: vec![
+                    ("kernel_shape", Attr::Ints(vec![64, 4])),
+                    ("strides", Attr::Ints(vec![64, 4])),
+                ],
+            },
+            Node {
+                op: "Transpose",
+                inputs: vec!["pooled"],
+                output: "seq_first",
+                attrs: vec![("perm", Attr::Ints(vec![3, 0, 1, 2]))],
+            },
+            Node {
+                op: "Reshape",
+                inputs: vec!["seq_first", "shape"],
+                output: "column",
+                attrs: vec![],
+            },
+            Node {
+                op: "Mul",
+                inputs: vec!["column", "weights"],
+                output: "scores",
+                attrs: vec![],
+            },
+        ],
+        &[
+            Init::I64("shape", vec![3], vec![0, 0, 1]),
+            Init::F32("weights", vec![3], vec![0.0, 10.0, -10.0]),
+        ],
+    )
+}

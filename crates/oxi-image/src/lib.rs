@@ -1,7 +1,7 @@
 //! Oxibench: Image family.
 //!
 //! Codecs for PNG/APNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI and AVIF (read
-//! and write), HEIC (read) and SVG (read, rendered with resvg), user tools for
+//! and write), HEIC (read), SVG (read, rendered with resvg; write by tracing with vtracer), user tools for
 //! geometry, colour, metadata and composition, and one prober for every
 //! image format. Everything is pure Rust.
 
@@ -17,6 +17,7 @@ mod header;
 mod probe;
 mod raster;
 mod svg;
+mod trace;
 mod transform;
 mod util;
 
@@ -53,6 +54,8 @@ pub fn register(reg: &mut Registry) {
     reg.add(compose::FramesJoin);
     reg.add(compose::FramesSplit);
     reg.add(svg::DecodeSvgVector);
+    reg.add(trace::Trace);
+    reg.add(trace::EncodeSvg);
     reg.add_prober(probe::ImageProber);
 }
 

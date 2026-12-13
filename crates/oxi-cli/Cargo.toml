@@ -20,6 +20,8 @@ families = ["oxi/default"]
 mcp = ["families", "dep:oxi-mcp"]
 # Every family, including audio, video and ML.
 full = ["oxi/full"]
+# Cross-platform pure-Rust local ML (OCR, background removal, model checks).
+ml = ["oxi/ml"]
 # Opt-in codecs kept out of the default build (HEVC patent risk / unsafe RAR).
 heic = ["oxi/heic"]
 rar = ["oxi/rar"]

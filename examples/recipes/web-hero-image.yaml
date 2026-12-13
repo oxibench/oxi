@@ -1,0 +1,15 @@
+# Optimize a camera photo for the web: apply EXIF orientation, cap width at
+# 1600 px without upscaling, strip EXIF/GPS metadata, and write WebP.
+#
+# Run: oxi run examples/recipes/web-hero-image.yaml photo.jpg -o hero.webp
+version: 1
+steps:
+  - tool: image.strip
+    opts:
+      keep_orientation: true
+  - tool: image.auto-orient
+  - tool: image.resize
+    opts:
+      width: 1600
+      no_upscale: true
+output: webp

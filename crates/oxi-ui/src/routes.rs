@@ -86,6 +86,14 @@ const LANDINGS: &[Landing] = &[
         focus: Focus::Workbench,
     },
     Landing {
+        path: "/vectorize",
+        title: "Image to SVG",
+        alternates: &[],
+        tool_id: Some("image.trace"),
+        target_format: Some("svg"),
+        focus: Focus::Workbench,
+    },
+    Landing {
         path: "/xlsx-to-csv",
         title: "XLSX to CSV",
         tool_id: None,
@@ -160,14 +168,13 @@ pub fn resolve_tool(registry: &oxi::Registry, landing: &Landing) -> Option<&'sta
         .find(|id| registry.get(id).is_some())
 }
 
-/// On-device vision pages (`/ocr`, `/remove-bg`) whose own tool is registered.
-///
-/// Empty unless the build links the macOS Apple Vision family.
+/// On-device vision / ML pages (`/ocr`, `/remove-bg`) whose primary or alternate
+/// tool is registered in this build (macOS Apple Vision or cross-platform `ml.*`).
 pub fn vision_landings(registry: &oxi::Registry) -> Vec<&'static Landing> {
     LANDINGS
         .iter()
         .filter(|landing| matches!(landing.path, "/ocr" | "/remove-bg"))
-        .filter(|landing| landing.tool_id.is_some_and(|id| registry.get(id).is_some()))
+        .filter(|landing| resolve_tool(registry, landing).is_some())
         .collect()
 }
 

@@ -76,7 +76,7 @@ def find_oxi(explicit: str | None) -> Path | None:
     on_path = which("oxi")
     if on_path:
         return executable(Path(on_path))
-    for rel in ("target/release/oxi", "target/debug/oxi"):
+    for rel in ("target/cli/oxi", "target/release/oxi", "target/debug/oxi"):
         found = executable(ROOT / rel)
         if found:
             return found
@@ -273,6 +273,11 @@ def jobs(oxi: Path) -> list[Job]:
             "DOCX to PDF",
             [*base, "note.docx", "out/note.pdf"],
             "out/note.pdf",
+        ),
+        Job(
+            "PNG to SVG (VTracer)",
+            [*base, "sample.png", "out/sample.svg"],
+            "out/sample.svg",
         ),
     ]
     magick = which("magick") or which("convert")

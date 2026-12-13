@@ -88,6 +88,15 @@ fn search(registry: &Registry, from: Kind) -> Best {
             if node.from_raster && matches!(sig.output, Kind::Ir(IrKind::Doc | IrKind::Table)) {
                 continue;
             }
+            // Wrapping a raster in PDF and exporting PDF -> SVG only produces
+            // a bitmap wrapper instead of vector geometry; let the direct
+            // raster -> SVG tracer (`image.encode.svg`) handle raster -> SVG.
+            if node.from_raster
+                && node.kind == Kind::Format(crate::format::PDF)
+                && sig.output == Kind::Format(crate::format::SVG)
+            {
+                continue;
+            }
             let next_node = Node {
                 kind: sig.output,
                 from_raster: node.from_raster || sig.output == Kind::Ir(IrKind::Raster),
@@ -368,5 +377,55 @@ mod tests {
         assert_eq!(to_docx.steps, vec!["pdf.decode.pdf", "office.encode.docx"]);
         let to_jpeg = plan(&reg, Kind::Format(PNG), Kind::Format(JPEG)).unwrap();
         assert_eq!(to_jpeg.steps, vec!["image.decode.png", "image.encode.jpeg"]);
+        let pdf_to_svg = plan(&reg, Kind::Format(PDF), Kind::Format(SVG)).unwrap();
+        assert_eq!(pdf_to_svg.steps, vec!["pdf.convert.pdf-svg"]);
+        assert!(!pdf_to_svg.lossy);
+    }
+
+    #[test]
+    fn raster_to_svg_uses_direct_tracer_not_pdf_wrapper() {
+        struct LossyEdge {
+            id: &'static str,
+            input: Kind,
+            output: Kind,
+        }
+        impl Tool for LossyEdge {
+            fn id(&self) -> &'static str {
+                self.id
+            }
+            fn summary(&self) -> &'static str {
+                "lossy edge"
+            }
+            fn signature(&self) -> Signature {
+                Signature::new(self.input, self.output, Role::Encode)
+            }
+            fn estimate(&self, _: Option<&crate::ProbeReport>) -> crate::Cost {
+                crate::Cost {
+                    lossy: true,
+                    time: 60,
+                    memory: 0,
+                }
+            }
+            fn run(&self, _: &crate::Ctx, _: Vec<Value>, _: &Options) -> crate::Result<Vec<Value>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let mut reg = registry();
+        reg.add(LossyEdge {
+            id: "image.encode.svg",
+            input: Kind::Ir(IrKind::Raster),
+            output: Kind::Format(SVG),
+        });
+        let png_to_svg = plan(&reg, Kind::Format(PNG), Kind::Format(SVG)).unwrap();
+        assert_eq!(
+            png_to_svg.steps,
+            vec!["image.decode.png", "image.encode.svg"]
+        );
+        assert!(png_to_svg.lossy);
+        // Direct PDF -> SVG remains lossless.
+        let pdf_to_svg = plan(&reg, Kind::Format(PDF), Kind::Format(SVG)).unwrap();
+        assert_eq!(pdf_to_svg.steps, vec!["pdf.convert.pdf-svg"]);
+        assert!(!pdf_to_svg.lossy);
     }
 }

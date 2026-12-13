@@ -394,7 +394,13 @@ fn every_codec_is_registered_with_the_right_signature() {
         );
     }
     assert!(reg.get("image.encode.heic").is_none());
-    assert!(reg.get("image.encode.svg").is_none());
+    // SVG is written by tracing, which loses information.
+    let svg = reg.get("image.encode.svg").unwrap();
+    assert_eq!(
+        svg.signature(),
+        oxi_core::Signature::encode(oxi_core::IrKind::Raster, fmt("svg"))
+    );
+    assert!(svg.estimate(None).lossy);
 }
 
 #[test]

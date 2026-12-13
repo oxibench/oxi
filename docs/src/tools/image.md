@@ -4,7 +4,7 @@
 
 Catalog formats (11): PNG (`.png`), JPEG (`.jpg`, `.jpeg`, `.jpe`), WebP (`.webp`), AVIF (`.avif`), HEIC (`.heic`, `.heif`), GIF (`.gif`), TIFF (`.tiff`, `.tif`), BMP (`.bmp`), ICO (`.ico`), QOI (`.qoi`), SVG (`.svg`).
 
-34 tools in this build (14 user tools, 20 codecs).
+36 tools in this build (15 user tools, 21 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -1025,6 +1025,58 @@ await convert("in.png", "out.qoi");
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
+## `image.encode.svg`
+
+Encode a raster as SVG by tracing it into vector paths (lossy)
+
+| | |
+| --- | --- |
+| ID | `image.encode.svg` |
+| Stability | stable |
+| Role | encode |
+| Input | `<raster>` (one) |
+| Output | `svg` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. Relative time 60, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--preset` | `preset` | string | `poster` | poster, bw, photo | Starting point: poster (flat colour), bw (black-and-white line art) or photo |
+| `--mode` | `mode` | string | none | color, binary, watershed | Region clustering, overriding the preset: color, binary or watershed |
+| `--hierarchical` | `hierarchical` | string | none | stacked, cutout | Layering, overriding the preset: stacked layers or a gapless cutout mosaic |
+| `--curve` | `curve` | string | none | spline, polygon, pixel | Curve fitting, overriding the preset: spline, polygon or pixel |
+| `--filter-speckle` | `filter_speckle` | integer | none | 0..=128 | Discard patches smaller than this side length in pixels |
+| `--color-precision` | `color_precision` | integer | none | 1..=8 | Significant bits per colour channel |
+| `--corner-threshold` | `corner_threshold` | integer | none | 0..=180 | Minimum angle in degrees that counts as a corner |
+| `--path-precision` | `path_precision` | integer | none | 0..=8 | Decimal places in path coordinates |
+| `--max-colors` | `max_colors` | integer | none | 2..=256 | Quantize to at most this many colours |
+| `--simplify` | `simplify` | number | none | 0..=20 | Curve simplification tolerance in pixels (0 = off) |
+
+### Examples
+
+`image.encode.svg` is a planner edge (encode: `<raster>` -> `svg`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.png out.svg
+```
+
+```python
+import oxi
+
+oxi.convert("in.png", "out.svg")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.png", "out.svg");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
 ## `image.encode.tiff`
 
 Encode a raster as Deflate TIFF, one page per frame, keeping 16-bit, ICC, XMP and DPI
@@ -1459,6 +1511,58 @@ oxi.Pipeline("in.png").step("image.strip", keep_orientation=True).save("out.png"
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.png").step("image.strip", { keep_orientation: true }).save("out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.trace`
+
+Trace a raster image into SVG vector paths (poster, bw or photo; spline, polygon or pixel curves)
+
+| | |
+| --- | --- |
+| ID | `image.trace` |
+| Stability | stable |
+| Role | transform |
+| Input | `<raster>` (one) |
+| Output | `svg` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. Relative time 60, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--preset` | `preset` | string | `poster` | poster, bw, photo | Starting point: poster (flat colour), bw (black-and-white line art) or photo |
+| `--mode` | `mode` | string | none | color, binary, watershed | Region clustering, overriding the preset: color, binary or watershed |
+| `--hierarchical` | `hierarchical` | string | none | stacked, cutout | Layering, overriding the preset: stacked layers or a gapless cutout mosaic |
+| `--curve` | `curve` | string | none | spline, polygon, pixel | Curve fitting, overriding the preset: spline, polygon or pixel |
+| `--filter-speckle` | `filter_speckle` | integer | none | 0..=128 | Discard patches smaller than this side length in pixels |
+| `--color-precision` | `color_precision` | integer | none | 1..=8 | Significant bits per colour channel |
+| `--corner-threshold` | `corner_threshold` | integer | none | 0..=180 | Minimum angle in degrees that counts as a corner |
+| `--path-precision` | `path_precision` | integer | none | 0..=8 | Decimal places in path coordinates |
+| `--max-colors` | `max_colors` | integer | none | 2..=256 | Quantize to at most this many colours |
+| `--simplify` | `simplify` | number | none | 0..=20 | Curve simplification tolerance in pixels (0 = off) |
+
+### Examples
+
+```sh
+oxi image trace in.png --preset poster -o out.svg
+oxi in.png -f "trace:preset=poster" out.svg
+oxi image trace '*.png' -o 'out/{stem}.svg'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.png").step("image.trace", preset="poster").save("out.svg")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.png").step("image.trace", { preset: "poster" }).save("out.svg");
 ```
 
 ### Limits

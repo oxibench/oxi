@@ -257,7 +257,7 @@ if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 | **`crypto`** | `age` X25519 / passphrase encryption & decryption, BLAKE3, SHA-256/384/512, checksum verify, universal `crypto.strip` |
 | **`text`** | Encoding detect & convert, line endings, Unicode NFC/NFKC normalize, diff, word/grapheme counts |
 | **`apple`** *(macOS)* | Vision OCR (`apple.ocr`, `ocr-pdf`, `ocr-doc`), Lift Subject (`remove-bg`), `deskew`, `barcode`, hardware ImageIO HEIC |
-| **`audio` / `video` / `ml`** *(opt-in `--features full`)* | WAV, FLAC, OGG, MP3, AAC, MP4, WebM, MKV, GIF import, ONNX OCR / background removal |
+| **`audio` / `video` / `ml`** *(opt-in `--features full`)* | WAV, FLAC, OGG, MP3, AAC, MP4, WebM, MKV, GIF import, experimental pure-Rust background removal (u2netp) and OCR (ocrs models) |
 
 ---
 

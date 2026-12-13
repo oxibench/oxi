@@ -1,0 +1,13 @@
+# Trace a raster image (PNG, JPG, WebP, GIF, BMP, HEIC) into scalable vector SVG
+# using pure-Rust VTracer 1.0. Unlimited resolution, 100% offline.
+#
+# Run: oxi run examples/recipes/logo-to-svg.yaml logo.png -o logo.svg
+version: 1
+steps:
+  - tool: image.trace
+    opts:
+      preset: poster
+      curve: spline
+      filter_speckle: 4
+      color_precision: 6
+output: svg

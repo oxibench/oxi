@@ -11,6 +11,11 @@ repository.workspace = true
 name = "oxi-mcp"
 path = "src/main.rs"
 
+[features]
+default = []
+# Cross-platform pure-Rust local ML (OCR, background removal, model checks).
+ml = ["oxi/ml"]
+
 [dependencies]
 serde_json.workspace = true
 

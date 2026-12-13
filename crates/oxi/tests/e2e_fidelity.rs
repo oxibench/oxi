@@ -564,6 +564,45 @@ fn zip_slip_extraction_stays_in_jail() {
     );
 }
 
+#[test]
+fn png_to_svg_uses_vtracer_directly_and_round_trips_to_png() {
+    let engine = engine();
+    let route = oxi::planner::plan(
+        engine.registry(),
+        oxi::Kind::Format(oxi::format::PNG),
+        oxi::Kind::Format(oxi::format::SVG),
+    )
+    .expect("png -> svg route");
+    assert_eq!(route.steps, vec!["image.decode.png", "image.encode.svg"]);
+    assert!(route.lossy);
+
+    // Build a clean two-tone geometric PNG via SVG -> PNG first, then trace back to SVG.
+    let src_svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <rect width="96" height="96" fill="#ffffff"/>
+      <rect x="16" y="16" width="64" height="64" rx="12" fill="#e86830"/>
+    </svg>"##;
+    let png = convert_ok(&engine, src_svg, "badge.svg", "png");
+    let traced = convert_ok(&engine, &png, "badge.png", "svg");
+    let text = String::from_utf8_lossy(&traced);
+    assert!(
+        text.contains("<svg"),
+        "not SVG: {}",
+        &text[..text.len().min(200)]
+    );
+    assert!(text.contains("<path"), "no traced vector paths: {text}");
+    assert!(
+        !text.contains("<image"),
+        "wrapped bitmap instead of tracing: {text}"
+    );
+
+    let roundtrip = convert_ok(&engine, &traced, "traced.svg", "png");
+    assert!(
+        roundtrip.starts_with(b"\x89PNG"),
+        "traced SVG failed to re-rasterize"
+    );
+}
+
 // ------------------------------------------------------------ 5. macOS Apple pipelines
 
 #[cfg(all(target_os = "macos", feature = "apple"))]

@@ -72,7 +72,7 @@ Phase 0 is real and measured. Everything else in this document is not.
 
 | Area | State today | What the suite needs |
 | --- | --- | --- |
-| Local ML | `oxi-ml` verifies manifest, size and SHA-256 of model files, then returns `E-ML-NOT-IMPLEMENTED` for `ml.ocr`, `ml.remove-background`, `ml.upscale`, `ml.transcribe`. No forward pass is shipped. Apple Vision OCR and Lift Subject do work on macOS through `oxi-apple`. | A real inference runtime (`oxi-inference`) with checked forward passes |
+| Local ML | `oxi-ml` verifies manifest, size and SHA-256 of model files. `ml.remove-background` (u2netp) and `ml.ocr` (ocrs models) run in pure Rust through `rten`; `ml.upscale` and `ml.transcribe` still return `E-ML-NOT-IMPLEMENTED`. Apple Vision OCR and Lift Subject do work on macOS through `oxi-apple`. | A real inference runtime (`oxi-inference`) with checked forward passes |
 | Video | MP4/MOV/WebM/Matroska containers, stream-copy, AV1 encode (`rav1e`), AV1/VP8/VP9/H.264 decode in pure Rust. HEVC decode and H.264/HEVC/AAC encode are refused with `E-VIDEO-CODEC-UNSUPPORTED`. | Hardware codecs behind a platform layer, a timeline model |
 | Audio | WAV, FLAC, OGG/Vorbis, MP3, AAC, ALAC decode and FLAC/Vorbis/Opus encode via `symphonia`, `flacenc`, `opus-pure`, `vorbis-enc`. Offline only. | A real-time graph, device I/O, DSP |
 | Raster | CPU decode/encode and `tiny-skia` rasterization (`oxi-render`). 8-bit centric. | Tiled 16/32-bit float canvases, GPU compositing, ICC pipeline |

@@ -27,3 +27,5 @@ Delete this section when this pull request adds no crate.
 - [ ] `cargo fmt -p <crate>`
 - [ ] `cargo clippy -p <crate> --all-targets -- -D warnings`
 - [ ] `cargo test -p <crate>`
+- [ ] `cargo run -p xtask -- check-deps`
+- [ ] `cargo run -p xtask -- docs --check` (run `cargo run -p xtask -- docs` if it reports drift)

@@ -2,11 +2,20 @@
 
 The engine does not download models. The shell fetches each file from its source URL, places it at the relative path below inside one directory, and passes that directory as `model_dir`. Before use, `oxi-ml` checks that the path stays inside that directory and that the size and SHA-256 match this table. The same rows are compiled into `oxi_ml::manifest`; `cargo test -p oxi-ml` fails when the two differ.
 
-Only permissive weight licences are listed. These were not: the `ocrs` detection and recognition weights (CC-BY-SA-4.0, inherited from HierText) and the MODNet and BRIA RMBG weights (non-commercial). `ocrs` the library is MIT OR Apache-2.0, which would have been acceptable for the code alone.
+Only permissive weight licences are listed. These were not: the `ocrs` detection and recognition weights (CC-BY-SA-4.0, inherited from HierText), the `OCRia-nano-1` weights (Open RAIL) and the MODNet and BRIA RMBG weights (non-commercial). The `ocrs` and `rten` libraries are MIT OR Apache-2.0 and are compiled in; only those weights are left out.
 
-`ml.ocr`, `ml.remove-background`, `ml.upscale` and `ml.transcribe` verify these files and then return `E-ML-NOT-IMPLEMENTED`. This build has no neural forward pass that has been checked against the weights, so it does not guess text or return an empty matte. `ml.models` reports whether each file is present and whether the hash matches.
+## What runs
 
-The `.pth` files are PyTorch checkpoints. This crate hashes them and does not unpickle them. SHA-256 values below were computed from the URLs on 13 Dec 2026.
+Inference uses `rten`, a pure-Rust ONNX and `.rten` runtime, so it works the same on Windows, Linux, macOS and WebAssembly with no native library.
+
+- `ml.remove-background` runs `matting/u2netp.onnx` (U²-Net small, Apache-2.0, 4574861 bytes) after the size and SHA-256 check. The image is resized to 320×320, normalised with the ImageNet mean and standard deviation, and the first output is min-max scaled into a soft matte, resized back and multiplied into the alpha channel. `threshold` (0 to 1) makes the matte hard. `model` names your own ONNX or `.rten` matting model inside `model_dir` instead; it takes `[1, 3, H, W]` and returns `[1, 1, H, W]`.
+- `ml.ocr` runs text-detection and text-recognition models you supply, because no permissively licensed weights for the `ocrs` architecture exist. Place them at `ocr/text-detection.rten` and `ocr/text-recognition.rten` (or the `.onnx` names) inside `model_dir`, or pass `det_model` and `rec_model` as paths relative to `model_dir`. The models follow the `ocrs` layout: detection takes greyscale `[1, 1, H, W]` with a fixed H and W and returns a text probability map of the same shape; recognition takes `[N, 1, 64, W]` line images and returns `[W/4, N, classes]` CTC scores. Pass `alphabet` when the recognition model's classes differ from the `ocrs` default. The result is `{"words": [{"text", "x", "y", "w", "h", "confidence"}], "text"}` in pixel coordinates; `confidence` is `null` because `ocrs` does not report per-word scores. Check the licence of any model you supply: the official `ocrs` weights are CC-BY-SA-4.0 and `OCRia-nano-1` is Open RAIL. PaddleOCR inference archives and ONNX exports of PP-OCR do not fit the `ocrs` layout and are refused with `E-ML-INFER` or `E-ML-MODEL-FORMAT`.
+- `ml.ocr` with none of these files still verifies the `pp-ocr-en` archives below, then returns `E-ML-MODEL-FORMAT`: the archives are PaddlePaddle programs, which this build cannot execute.
+- `ml.upscale` and `ml.transcribe` verify their files and then return `E-ML-NOT-IMPLEMENTED`. The `.pth` and `.pt` files are PyTorch checkpoints. This crate hashes them and does not unpickle them.
+
+Files you supply have no manifest hash. They get the same path checks as manifest files: a relative name with no `..`, no absolute path, no symlink whose target leaves `model_dir`, and a size within the input limit. A model that fails to parse or run returns `E-ML-INFER`. `ml.models` reports whether each manifest file below is present and whether the hash matches.
+
+SHA-256 values below were computed from the URLs on 13 Dec 2026.
 
 | Model | Version | File | Bytes | SHA-256 | Licence | Source |
 | --- | --- | --- | --- | --- | --- | --- |
