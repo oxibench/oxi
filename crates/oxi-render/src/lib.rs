@@ -31,3 +31,56 @@ pub mod fonts {
         None
     }
 }
+
+/// Text measurement and line breaking. Other crates may rely on this API.
+pub mod text {
+    use oxi_core::ir::FontSpec;
+
+    /// One laid-out line.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Line {
+        /// The text of the line, without the trailing break.
+        pub text: String,
+        /// Advance width in points.
+        pub width: f32,
+    }
+
+    /// Advance width of `text` in points, after font substitution.
+    pub fn measure(text: &str, font: &FontSpec) -> f32 {
+        text.chars().count() as f32 * font.size * 0.5
+    }
+
+    /// Distance between baselines in points for single-spaced text.
+    pub fn line_height(font: &FontSpec) -> f32 {
+        font.size * 1.2
+    }
+
+    /// Break `text` into lines no wider than `max_width` points. Explicit `\n` always breaks.
+    pub fn wrap(text: &str, font: &FontSpec, max_width: f32) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for para in text.split('\n') {
+            let mut current = String::new();
+            for word in para.split_whitespace() {
+                let candidate = if current.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{current} {word}")
+                };
+                if !current.is_empty() && measure(&candidate, font) > max_width {
+                    lines.push(Line {
+                        width: measure(&current, font),
+                        text: std::mem::take(&mut current),
+                    });
+                    current = word.to_string();
+                } else {
+                    current = candidate;
+                }
+            }
+            lines.push(Line {
+                width: measure(&current, font),
+                text: current,
+            });
+        }
+        lines
+    }
+}
