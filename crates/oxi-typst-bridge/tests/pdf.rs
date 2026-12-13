@@ -70,6 +70,7 @@ fn cell(s: &str) -> Cell {
         fill: None,
         align: Align::Left,
         borders: oxi_core::ir::CellBorders::default(),
+        ..Cell::default()
     }
 }
 
@@ -212,6 +213,7 @@ fn rich() -> Doc {
                     vec![cell("CellA"), cell("CellB")],
                 ],
                 borders: None,
+                ..DocTable::default()
             }),
             Block::Code {
                 lang: Some("rust".into()),
@@ -525,6 +527,7 @@ fn empty_and_degenerate_documents() {
                     ..cell("x")
                 }]],
                 borders: None,
+                ..DocTable::default()
             }),
             Block::List {
                 ordered: true,

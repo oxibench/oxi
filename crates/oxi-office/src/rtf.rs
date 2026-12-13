@@ -1484,6 +1484,7 @@ fn build_table(rows: Vec<(Vec<RawCell>, bool)>, color: &dyn Fn(i32) -> Option<Co
                 },
                 align: Align::Left,
                 borders: oxi_core::ir::CellBorders::default(),
+                ..Cell::default()
             };
             util::lift_cell_align(&mut cell);
             row.push(G {
@@ -1528,6 +1529,7 @@ fn build_table(rows: Vec<(Vec<RawCell>, bool)>, color: &dyn Fn(i32) -> Option<Co
         header_rows,
         rows: out_rows,
         borders: None,
+        ..DocTable::default()
     }
 }
 

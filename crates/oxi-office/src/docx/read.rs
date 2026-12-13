@@ -2370,6 +2370,7 @@ impl Walker<'_> {
                         bottom: sides.bottom,
                         left: sides.left,
                     },
+                    ..Cell::default()
                 };
                 util::lift_cell_align(&mut cell);
                 row.push(Raw { col, vmerge, cell });
@@ -2439,6 +2440,7 @@ impl Walker<'_> {
             header_rows: header_rows.min(out_rows.len()),
             rows: out_rows,
             borders: None,
+            ..DocTable::default()
         })
     }
 

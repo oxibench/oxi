@@ -105,6 +105,7 @@ fn cell(text: &str) -> Cell {
         fill: None,
         align: Align::Left,
         borders: oxi_core::ir::CellBorders::default(),
+        ..Cell::default()
     }
 }
 
@@ -244,6 +245,7 @@ fn rich() -> Doc {
                     vec![cell("a"), cell("b")],
                 ],
                 borders: None,
+                ..DocTable::default()
             }),
             p(vec![
                 t("A "),
@@ -373,6 +375,7 @@ fn markdown_doc() -> Doc {
                     vec![cell("pear"), right2],
                 ],
                 borders: None,
+                ..DocTable::default()
             }),
             p(vec![
                 Inline::Link {
@@ -608,6 +611,7 @@ fn layout_doc() -> Doc {
                 header_rows: 0,
                 rows: vec![vec![ruled, cell("Value")], vec![cell("a"), cell("b")]],
                 borders: Some(TableBorders::default()),
+                ..DocTable::default()
             }),
             Block::Table(DocTable {
                 widths: vec![100.0],
@@ -621,6 +625,7 @@ fn layout_doc() -> Doc {
                     },
                     ..TableBorders::default()
                 }),
+                ..DocTable::default()
             }),
         ],
         ..Doc::default()

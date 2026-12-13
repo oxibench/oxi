@@ -7,10 +7,14 @@
 //! scaling and fit to page, margins, centring, gridlines, page breaks, page
 //! order, headers and footers). Hidden sheets are not printed.
 //!
+//! Rows keep Excel's heights (`<row ht>`, else the sheet's default row
+//! height, grown to fit wrapped or larger text as Excel's auto-fit does) and
+//! clip what does not fit; cells keep their vertical alignment (bottom by
+//! default) and Excel's narrow padding.
+//!
 //! What the document model cannot express is approximated and reported:
-//! row heights and vertical alignment follow the text, rotated text prints
-//! horizontally (stacked text prints one character per line), and one
-//! header and footer serves the whole workbook.
+//! rotated text prints horizontally (stacked text prints one character per
+//! line), and one header and footer serves the whole workbook.
 
 use crate::numfmt::{self, Shown, rgb};
 use crate::table::{ms_to_serial, parse_datetime};
@@ -20,8 +24,8 @@ use crate::zipio::Package;
 use crate::{cell_cap, check_cells, one_blob};
 use oxi_core::format::XLSX;
 use oxi_core::ir::{
-    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, PageSetup,
-    ParaStyle, TableBorders, TextStyle,
+    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, Insets,
+    PageSetup, ParaStyle, TableBorders, TextStyle, VAlign,
 };
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, OxiError, ProbeReport, Result, Role, Signature, Tool, Value,
@@ -38,10 +42,18 @@ const GRID: Border = Border {
     width: 0.25,
     color: None,
 };
-/// Height of a single-line row in the layout: cap height plus cell insets.
-fn row_height_pt(size: f32) -> f32 {
-    size * 0.75 + 8.0
-}
+/// Excel's default row height for Calibri 11.
+const DEFAULT_ROW_PT: f32 = 15.0;
+/// Cell padding at 100 %, in points. Excel pads about 2 pt left and right;
+/// the vertical values place a single line where Excel draws it, with the
+/// text's descenders inside the bottom padding (the layout's line box runs
+/// from cap height to baseline).
+const PAD: Insets = Insets {
+    top: 2.0,
+    right: 2.0,
+    bottom: 3.5,
+    left: 2.0,
+};
 
 // ---------------------------------------------------------------- styles
 
@@ -90,6 +102,8 @@ struct Xf {
     fill: usize,
     border: usize,
     h: HAlign,
+    /// `None` is Excel's default, bottom.
+    v: Option<VAlign>,
     wrap: bool,
     indent: u32,
     rotation: u32,
@@ -616,6 +630,11 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                             Some("distributed") => HAlign::Distributed,
                             _ => HAlign::General,
                         };
+                        v.v = match attr(&e, "vertical", what)?.as_deref() {
+                            Some("top" | "justify" | "distributed") => Some(VAlign::Top),
+                            Some("center") => Some(VAlign::Middle),
+                            _ => None,
+                        };
                         v.wrap =
                             attr(&e, "wrapText", what)?.is_some_and(|w| w == "1" || w == "true");
                         v.indent = attr(&e, "indent", what)?
@@ -853,6 +872,8 @@ struct Ws {
     cols: Vec<ColDef>,
     rows: BTreeMap<u32, RowDef>,
     default_width_px: Option<f32>,
+    /// `sheetFormatPr defaultRowHeight`, else 15 pt.
+    default_row_pt: Option<f32>,
     default_row_hidden: bool,
     merges: Vec<Rect>,
     page: PageX,
@@ -1061,13 +1082,14 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                     .and_then(|v| v.trim().parse::<f32>().ok())
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .map(|v| v.min(409.0));
-                let custom = flag(attr(&e, "customHeight", what)?);
-                if hidden || custom || height == Some(0.0) {
+                // Excel stores the height of every row it has measured, custom
+                // or auto-fitted; either is what it prints.
+                if hidden || height.is_some() {
                     ws.rows.insert(
                         row - 1,
                         RowDef {
                             hidden: hidden || height == Some(0.0),
-                            height: if custom { height } else { None },
+                            height,
                         },
                     );
                 } else if ws.default_row_hidden {
@@ -1124,6 +1146,10 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                     ws.default_width_px = Some((px / 8.0).ceil() * 8.0);
                 }
                 ws.default_row_hidden = flag(attr(&e, "zeroHeight", what)?);
+                ws.default_row_pt = attr(&e, "defaultRowHeight", what)?
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| v.min(409.0));
             }
             b"col" => {
                 let num = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
@@ -1278,6 +1304,15 @@ impl Ws {
         };
         px * 0.75
     }
+    fn default_row(&self) -> f32 {
+        self.default_row_pt.unwrap_or(DEFAULT_ROW_PT)
+    }
+
+    /// Height of row `r` at 100 %, when the file states one.
+    fn row_pt(&self, r: u32) -> Option<f32> {
+        self.rows.get(&r).and_then(|d| d.height)
+    }
+
     fn row_hidden(&self, r: u32) -> bool {
         match self.rows.get(&r) {
             Some(d) => d.hidden,
@@ -1488,6 +1523,7 @@ fn furniture(parts: [Vec<Inline>; 3]) -> Vec<Block> {
             cell(r, Align::Right),
         ]],
         borders: Some(TableBorders::default()),
+        ..DocTable::default()
     })]
 }
 
@@ -1545,6 +1581,8 @@ struct Pre {
     cell: Cell,
     /// Text that may spill into empty neighbours to the right.
     spill: Option<f32>,
+    /// Row height in points at 100 % that Excel's auto-fit gives this cell.
+    need: f32,
     empty: bool,
     sides: Sides,
 }
@@ -1681,6 +1719,28 @@ impl Prep<'_> {
             && matches!(data.map(|d| &d.v), Some(CellV::Str(_) | CellV::Text(_))))
         .then(|| text_width(&plain, font.size * self.scale, font.bold) + indent)
         .filter(|w| *w > width - 6.0);
+        // Auto-fit height: one line per line of text, wrapped lines as they
+        // break in the column.
+        let lines: usize = if empty {
+            0
+        } else if xf.rotation == 255 {
+            plain.chars().filter(|c| !c.is_whitespace()).count()
+        } else if xf.wrap {
+            let room = (width - (PAD.left + PAD.right) * self.scale - indent).max(1.0);
+            plain
+                .split('\n')
+                .map(|l| {
+                    let w = text_width(l, font.size * self.scale, font.bold);
+                    ((w / room).ceil() as usize).max(1)
+                })
+                .sum()
+        } else {
+            1
+        };
+        // The default row height fits one line of the workbook's default
+        // font; larger text needs proportionally more.
+        let base = self.styles.font(0).size.max(1.0);
+        let need = lines.min(1000) as f32 * self.ws.default_row() * font.size / base;
         Pre {
             cell: Cell {
                 blocks: if empty {
@@ -1693,9 +1753,11 @@ impl Prep<'_> {
                 },
                 fill,
                 align,
+                valign: xf.v.unwrap_or(VAlign::Bottom),
                 ..Cell::default()
             },
             spill,
+            need,
             empty,
             sides: Sides {
                 left: sides.left.map(|b| self.scaled(b)),
@@ -1996,6 +2058,25 @@ fn build_table(
             ci += span;
         }
     }
+    // Row heights: the file's, else the default grown to fit single-row
+    // cells, as Excel's auto-fit (merged cells do not grow rows).
+    let row_heights: Vec<f32> = rows
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            let h = prep.ws.row_pt(*r).unwrap_or_else(|| {
+                (0..nc)
+                    .filter(|ci| {
+                        !covered.get(at(ri, *ci)).copied().unwrap_or(true)
+                            && spans.get(at(ri, *ci)).is_some_and(|s| s.0 == 1)
+                    })
+                    .filter_map(|ci| grid.get(at(ri, ci)).and_then(Option::as_ref))
+                    .map(|p| p.need)
+                    .fold(prep.ws.default_row(), f32::max)
+            });
+            (h.min(409.0) * prep.scale).max(0.5)
+        })
+        .collect();
     // Resolve every edge so neighbouring cells agree.
     let all_sides: Vec<Option<Sides>> = grid.iter().map(|p| p.as_ref().map(|p| p.sides)).collect();
     let side_of = |ri: usize, ci: usize| -> Option<Sides> {
@@ -2048,6 +2129,13 @@ fn build_table(
         header_rows: title_rows.len(),
         rows: out_rows,
         borders: Some(TableBorders::default()),
+        row_heights,
+        inset: Some(Insets {
+            top: PAD.top * prep.scale,
+            right: PAD.right * prep.scale,
+            bottom: PAD.bottom * prep.scale,
+            left: PAD.left * prep.scale,
+        }),
     })
 }
 
@@ -2230,13 +2318,7 @@ fn layout_sheet(
             .collect();
         // Scale: fit to page, or the explicit percentage.
         let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum();
-        let row_pt = |r: u32| -> f32 {
-            ws.rows
-                .get(&r)
-                .and_then(|d| d.height)
-                .unwrap_or(15.0)
-                .max(row_height_pt(DEFAULT_SIZE))
-        };
+        let row_pt = |r: u32| -> f32 { ws.row_pt(r).unwrap_or_else(|| ws.default_row()) };
         let natural_h: f32 = rows.iter().map(|r| row_pt(*r)).sum();
         let scale = if ws.fit_to_page {
             let sw = if ws.page.fit_w > 0 {
@@ -2286,7 +2368,7 @@ fn layout_sheet(
         }
         if ws.page.over_then_down && bands.len() > 1 {
             let title_h: f32 = title_rows.iter().map(|r| row_pt(*r) * scale).sum();
-            let avail = (usable_h - title_h).max(row_height_pt(DEFAULT_SIZE));
+            let avail = (usable_h - title_h).max(ws.default_row());
             let mut paged = Vec::new();
             for s in segments {
                 let mut cur = Vec::new();
@@ -2308,7 +2390,7 @@ fn layout_sheet(
         }
         // Page budget, from an estimate of rows per page.
         let est_pages = {
-            let per_page = (usable_h / (row_height_pt(DEFAULT_SIZE) * scale).max(1.0)).max(1.0);
+            let per_page = (usable_h / (ws.default_row() * scale).max(1.0)).max(1.0);
             let rows_pages = (body_rows.len() as f32 / per_page).ceil().max(1.0) as u64;
             rows_pages
                 .saturating_add(segments.len() as u64)
@@ -2366,7 +2448,7 @@ fn layout_sheet(
                 ctx,
             )?;
             if ws.headings {
-                add_headings(&mut t, &title_rows, seg, &cols, scale);
+                add_headings(&mut t, &title_rows, seg, &cols, scale, ws.default_row());
             }
             emit(&mut blocks, t);
             if n.is_multiple_of(16) {
@@ -2388,7 +2470,14 @@ fn layout_sheet(
 }
 
 /// Row numbers and column letters, as `printOptions headings` prints them.
-fn add_headings(t: &mut DocTable, title_rows: &[u32], body: &[u32], cols: &[u32], scale: f32) {
+fn add_headings(
+    t: &mut DocTable,
+    title_rows: &[u32],
+    body: &[u32],
+    cols: &[u32],
+    scale: f32,
+    row_pt: f32,
+) {
     let gray = Some(Color::rgba8(0xF2, 0xF2, 0xF2, 255));
     let line = Some(Border {
         width: 0.25,
@@ -2411,6 +2500,7 @@ fn add_headings(t: &mut DocTable, title_rows: &[u32], body: &[u32], cols: &[u32]
         }],
         fill: gray,
         align: Align::Center,
+        valign: VAlign::Middle,
         borders: CellBorders {
             top: line,
             right: line,
@@ -2429,6 +2519,9 @@ fn add_headings(t: &mut DocTable, title_rows: &[u32], body: &[u32], cols: &[u32]
             .map(|c| label(crate::table::column_letters(*c as usize))),
     );
     t.rows.insert(0, head);
+    if !t.row_heights.is_empty() {
+        t.row_heights.insert(0, row_pt * scale);
+    }
     t.header_rows += 1;
     t.widths.insert(0, 28.0 * scale.max(0.5));
 }

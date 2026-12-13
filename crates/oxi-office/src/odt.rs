@@ -1034,6 +1034,7 @@ impl OdtReader<'_> {
                         fill,
                         align: Align::Left,
                         borders: oxi_core::ir::CellBorders::default(),
+                        ..Cell::default()
                     };
                     util::lift_cell_align(&mut cell);
                     row.push(cell);
@@ -1062,6 +1063,7 @@ impl OdtReader<'_> {
             header_rows,
             rows,
             borders: None,
+            ..DocTable::default()
         })
     }
 }

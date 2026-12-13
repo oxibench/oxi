@@ -456,6 +456,16 @@ pub enum Align {
     Justify,
 }
 
+/// Vertical alignment of a table cell's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// Alignment of the text at a tab stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(missing_docs)]
@@ -715,6 +725,23 @@ pub struct DocTable {
     /// Table borders. `None` means the renderer's default (a light grid);
     /// `Some` with every side `Border::NONE` is a borderless table.
     pub borders: Option<TableBorders>,
+    /// Exact row heights in points, one per row; zero or missing means the
+    /// row fits its content. A row with a height does not grow: content
+    /// taller than the row is clipped at its edges, as spreadsheets and
+    /// Word's "exactly" rows print it. Spreadsheets set every row.
+    pub row_heights: Vec<f32>,
+    /// Cell padding; `None` is the renderer's default.
+    pub inset: Option<Insets>,
+}
+
+/// Padding inside a table cell, in points.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(missing_docs)]
+pub struct Insets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
 }
 
 /// One table cell. A cell covered by a span is omitted from its row.
@@ -728,6 +755,8 @@ pub struct Cell {
     pub align: Align,
     /// Borders that override the table's on this cell.
     pub borders: CellBorders,
+    /// Vertical alignment of the content.
+    pub valign: VAlign,
 }
 
 impl Default for Cell {
@@ -739,6 +768,7 @@ impl Default for Cell {
             fill: None,
             align: Align::Left,
             borders: CellBorders::default(),
+            valign: VAlign::Top,
         }
     }
 }

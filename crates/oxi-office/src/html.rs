@@ -975,6 +975,7 @@ impl<'a> Converter<'a> {
                         fill,
                         align,
                         borders: oxi_core::ir::CellBorders::default(),
+                        ..Cell::default()
                     });
                 }
                 rows.push(row);
@@ -1006,6 +1007,7 @@ impl<'a> Converter<'a> {
             header_rows,
             rows,
             borders: None,
+            ..DocTable::default()
         })
     }
 

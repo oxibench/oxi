@@ -18,8 +18,9 @@
 use crate::fonts::Resolver;
 use oxi_core::Ctx;
 use oxi_core::ir::{
-    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Inline, ListStyle, NumberFormat,
-    PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders, TextStyle,
+    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Inline, Insets, ListStyle,
+    NumberFormat, PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders, TextStyle,
+    VAlign,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -1217,6 +1218,35 @@ impl<'a> Gen<'a> {
             })
             .collect();
         let _ = write!(self.out, "#table(columns: ({},)", cols.join(", "));
+        // Rows with an exact height (spreadsheets, Word's "exactly"): Typst
+        // keeps the height and clips nothing, so their cells clip below.
+        let fixed: Vec<bool> = (0..nrows)
+            .map(|i| {
+                t.row_heights
+                    .get(i)
+                    .is_some_and(|h| h.is_finite() && *h > 0.0)
+            })
+            .collect();
+        if fixed.iter().any(|f| *f) {
+            let rows: Vec<String> = (0..nrows)
+                .map(|i| match t.row_heights.get(i).copied() {
+                    Some(h) if h.is_finite() && h > 0.0 => pt(h.min(2000.0)),
+                    _ => "auto".to_string(),
+                })
+                .collect();
+            let _ = write!(self.out, ", rows: ({},)", rows.join(", "));
+        }
+        let inset = t.inset.map(clean_insets);
+        if let Some(i) = inset {
+            let _ = write!(self.out, ", inset: {}", insets(&i));
+        }
+        // Padding of a clipped cell, which moves inside its clip box.
+        let pad = inset.unwrap_or(Insets {
+            top: DEFAULT_INSET,
+            right: DEFAULT_INSET,
+            bottom: DEFAULT_INSET,
+            left: DEFAULT_INSET,
+        });
         // Borders from the source are drawn per cell; with none, the
         // renderer's light grid is used.
         let bordered = t.borders.is_some()
@@ -1278,7 +1308,11 @@ impl<'a> Gen<'a> {
                         let rows_left = u32::try_from(limit - r).unwrap_or(1).max(1);
                         let rspan = c.row_span.clamp(1, rows_left);
                         let e = bordered.then(|| edges(Some(c), r, rspan as usize, col, span));
-                        self.cell(c, span, rspan, e);
+                        let clip = fixed
+                            .get(r..r + rspan as usize)
+                            .is_some_and(|f| f.iter().all(|f| *f))
+                            .then_some(pad);
+                        self.cell(c, span, rspan, e, clip);
                         for k in col..col + span {
                             if let Some(v) = covered.get_mut(k) {
                                 *v = rspan;
@@ -1319,7 +1353,17 @@ impl<'a> Gen<'a> {
         self.out.push(')');
     }
 
-    fn cell(&mut self, c: &Cell, colspan: usize, rowspan: u32, edges: Option<String>) {
+    /// One cell. With `clip`, the cell sits in a row of exact height: its
+    /// vertical padding moves inside a box that clips at the cell's edges,
+    /// so descenders still show but taller content is cut.
+    fn cell(
+        &mut self,
+        c: &Cell,
+        colspan: usize,
+        rowspan: u32,
+        edges: Option<String>,
+        clip: Option<Insets>,
+    ) {
         self.out.push_str(", table.cell(");
         let mut args = Vec::new();
         if let Some(e) = edges {
@@ -1334,11 +1378,42 @@ impl<'a> Gen<'a> {
         if let Some(f) = &c.fill {
             args.push(format!("fill: {}", color(f)));
         }
-        if c.align != Align::Left {
-            args.push(format!("align: {}", align(c.align)));
+        let v = match c.valign {
+            VAlign::Top => None,
+            VAlign::Middle => Some("horizon"),
+            VAlign::Bottom => Some("bottom"),
+        };
+        match (c.align != Align::Left, v) {
+            (true, Some(v)) => args.push(format!("align: {} + {v}", align(c.align))),
+            (true, None) => args.push(format!("align: {}", align(c.align))),
+            (false, Some(v)) => args.push(format!("align: {v}")),
+            (false, None) => {}
+        }
+        if let Some(p) = clip {
+            args.push(format!(
+                "inset: {}",
+                insets(&Insets {
+                    top: 0.0,
+                    bottom: 0.0,
+                    ..p
+                })
+            ));
         }
         self.out.push_str(&args.join(", "));
         self.out.push_str(")[");
+        if let Some(p) = clip {
+            let _ = write!(
+                self.out,
+                "#block(width: 100%, height: 100%, clip: true, inset: (top: {}, bottom: {}))[",
+                pt(p.top),
+                pt(p.bottom)
+            );
+            // Placed content keeps its alignment when it overflows: a
+            // bottom-aligned cell loses its top, as Excel prints it.
+            if let Some(v) = v {
+                let _ = write!(self.out, "#place({v})[");
+            }
+        }
         let saved = std::mem::take(&mut self.out);
         let saved_behind = self.behind;
         if c.fill.is_some() {
@@ -1351,14 +1426,65 @@ impl<'a> Gen<'a> {
         self.behind = saved_behind;
         let content = std::mem::replace(&mut self.out, saved);
         self.out.push_str(&content);
+        if clip.is_some() {
+            if v.is_some() {
+                self.out.push(']');
+            }
+            self.out.push(']');
+        }
         self.out.push(']');
     }
+}
+
+/// The renderer's cell padding (`#set table(inset: ..)`), in points.
+const DEFAULT_INSET: f32 = 4.0;
+
+/// Padding with every side finite and within 0..=72 pt.
+fn clean_insets(i: Insets) -> Insets {
+    let c = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 72.0)
+        } else {
+            0.0
+        }
+    };
+    Insets {
+        top: c(i.top),
+        right: c(i.right),
+        bottom: c(i.bottom),
+        left: c(i.left),
+    }
+}
+
+/// A Typst inset dictionary.
+fn insets(i: &Insets) -> String {
+    format!(
+        "(top: {}, right: {}, bottom: {}, left: {})",
+        pt(i.top),
+        pt(i.right),
+        pt(i.bottom),
+        pt(i.left)
+    )
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insets_are_clamped() {
+        let i = clean_insets(Insets {
+            top: f32::NAN,
+            right: -3.0,
+            bottom: 500.0,
+            left: 2.0,
+        });
+        assert_eq!(
+            insets(&i),
+            "(top: 0pt, right: 0pt, bottom: 72pt, left: 2pt)"
+        );
+    }
 
     #[test]
     fn literals_escape_everything_special() {

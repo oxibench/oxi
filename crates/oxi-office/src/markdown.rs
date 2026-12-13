@@ -260,6 +260,7 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                             header_rows,
                             rows,
                             borders: None,
+                            ..DocTable::default()
                         }),
                     ),
                     Frame::Note(label, blocks) => {

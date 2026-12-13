@@ -14,7 +14,7 @@ fn write_book_when_asked() {
 
 use common::*;
 use oxi_core::format::XLSX;
-use oxi_core::ir::{Block, Doc, DocTable, Inline};
+use oxi_core::ir::{Block, Doc, DocTable, Inline, Insets, VAlign};
 use oxi_core::{Blob, ErrorKind, Kind, Value};
 use print_book::{book, one_sheet, worksheet};
 use serde_json::json;
@@ -418,4 +418,122 @@ fn replace_part(zip_bytes: Vec<u8>, name: &str, data: &[u8]) -> Vec<u8> {
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
     print_book::zip(&refs)
+}
+
+// Styles in the test book: 0 default (no alignment), 2 centred header
+// (vertical centre, wrap), 14 top-aligned wrapping text.
+const PLAIN: u32 = 0;
+const MIDDLE_WRAP: u32 = 2;
+const TOP_WRAP: u32 = 14;
+
+fn height_sheet(format_pr: &str) -> Vec<u8> {
+    let long = "a long label that wraps onto several lines in its narrow column";
+    let data = format!(
+        concat!(
+            r#"<sheetData>"#,
+            r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#,
+            r#"<row r="2" ht="30" customHeight="1"><c r="A2" t="s" s="{mid}"><v>0</v></c></row>"#,
+            r#"<row r="3" hidden="1"><c r="A3" t="s"><v>0</v></c></row>"#,
+            r#"<row r="4" ht="20"><c r="A4" t="s" s="{top}"><v>0</v></c></row>"#,
+            r#"<row r="5"><c r="A5" t="inlineStr" s="{top}"><is><t>{long}</t></is></c></row>"#,
+            r#"<row r="6"><c r="A6" s="{plain}"><v>7</v></c></row>"#,
+            r#"</sheetData>"#,
+        ),
+        mid = MIDDLE_WRAP,
+        top = TOP_WRAP,
+        plain = PLAIN,
+        long = long,
+    );
+    let pre =
+        format!(r#"{format_pr}<cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#);
+    one_sheet(&worksheet(&pre, &data, ""), "", &["x"], false)
+}
+
+#[test]
+fn rows_keep_excel_heights() {
+    // An older file: 12.75 pt default rows.
+    let doc = to_doc(height_sheet(r#"<sheetFormatPr defaultRowHeight="12.75"/>"#)).unwrap();
+    let t = tables(&doc)[0];
+    // Row 3 is hidden; row 4's stored (auto-fit) height counts like a custom one.
+    assert_eq!(t.rows.len(), 5);
+    let h = &t.row_heights;
+    assert_eq!(h.len(), 5);
+    assert_eq!(&h[..3], &[12.75, 30.0, 20.0]);
+    // A wrapping cell with no stored height grows as Excel's auto-fit does.
+    assert!(h[3] >= 45.0 && h[3] <= 120.0, "{h:?}");
+    assert_eq!(h[4], 12.75);
+    // Without a stated default, Excel's 15 pt.
+    let doc = to_doc(height_sheet("")).unwrap();
+    let h = &tables(&doc)[0].row_heights;
+    assert_eq!((h[0], h[4]), (15.0, 15.0));
+}
+
+#[test]
+fn vertical_alignment_defaults_to_bottom() {
+    let doc = to_doc(height_sheet("")).unwrap();
+    let t = tables(&doc)[0];
+    let v: Vec<VAlign> = t.rows.iter().map(|r| r[0].valign).collect();
+    assert_eq!(
+        v,
+        [
+            VAlign::Bottom,
+            VAlign::Middle,
+            VAlign::Top,
+            VAlign::Top,
+            VAlign::Bottom
+        ]
+    );
+    // The book's title and headers are centred vertically.
+    let doc = to_doc(book()).unwrap();
+    let summary = tables(&doc)[0];
+    assert_eq!(summary.rows[0][0].valign, VAlign::Middle);
+    assert_eq!(summary.rows[2][0].valign, VAlign::Middle);
+    assert_eq!(summary.rows[3][1].valign, VAlign::Bottom);
+}
+
+#[test]
+fn cells_use_excel_padding_and_scale_with_the_page() {
+    let doc = to_doc(book()).unwrap();
+    let ts = tables(&doc);
+    let pad = Insets {
+        top: 2.0,
+        right: 2.0,
+        bottom: 3.5,
+        left: 2.0,
+    };
+    let ledger = ts.iter().find(|t| cell_text(t, 0, 1) == "Invoice").unwrap();
+    assert_eq!(ledger.inset, Some(pad));
+    assert!(ledger.row_heights.iter().all(|h| *h == 15.0));
+    // Wide Fit prints 26 columns on one landscape page: everything scales.
+    let fit = ts.iter().find(|t| t.widths.len() == 26).unwrap();
+    let scale = fit.row_heights[0] / 15.0;
+    assert!(scale > 0.2 && scale < 0.6, "{scale}");
+    let inset = fit.inset.unwrap();
+    assert!((inset.left - 2.0 * scale).abs() < 1e-4, "{inset:?}");
+    assert!((inset.bottom - 3.5 * scale).abs() < 1e-4, "{inset:?}");
+    assert!(
+        fit.row_heights
+            .iter()
+            .all(|h| (*h - 15.0 * scale).abs() < 1e-4)
+    );
+}
+
+#[test]
+fn hostile_row_heights_are_bounded() {
+    let ws = worksheet(
+        r#"<sheetFormatPr defaultRowHeight="1e39"/>"#,
+        r#"<sheetData><row r="1" ht="NaN"><c r="A1"><v>1</v></c></row><row r="2" ht="-4" customHeight="1"><c r="A2"><v>2</v></c></row><row r="3" ht="99999"><c r="A3"><v>3</v></c></row><row r="4" ht="0"><c r="A4"><v>4</v></c></row></sheetData>"#,
+        "",
+    );
+    let doc = to_doc(one_sheet(&ws, "", &[], false)).unwrap();
+    let t = tables(&doc)[0];
+    // Row 4 (zero height) is hidden; the rest stay finite and within Excel's 409 pt.
+    assert_eq!(t.rows.len(), 3);
+    assert!(
+        t.row_heights
+            .iter()
+            .all(|h| h.is_finite() && *h > 0.0 && *h <= 409.0),
+        "{:?}",
+        t.row_heights
+    );
 }
