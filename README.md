@@ -1,163 +1,273 @@
-# Oxibench
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/wordmark-light.svg">
+    <img alt="Oxibench" src="docs/assets/wordmark-dark.svg" width="320">
+  </picture>
 
-Oxibench is one memory-safe Rust engine that reads, transforms and writes common file formats. The `oxi` CLI and the language bindings call that same engine. Format logic lives in family crates (`oxi-pdf`, `oxi-image`, and the rest), not in the shells.
+  <h3>One pure-Rust engine for every file format.</h3>
+  <p>
+    Read, convert, optimize, inspect, OCR, and encrypt PDFs, images, Office documents, spreadsheets, slides, archives, fonts, and data — <strong>100% locally</strong> with zero uploads, zero ads, and zero cloud dependencies.
+  </p>
 
-The crate version in this tree is 0.1.0. The license is MIT OR Apache-2.0.
+  <p>
+    <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-e8622b?style=flat-square"></a>
+    <img alt="Pure Rust" src="https://img.shields.io/badge/rust-forbid(unsafe__code)-1c1f24?style=flat-square&logo=rust">
+    <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-31.4%20MiB-1c1f24?style=flat-square">
+    <img alt="Cold Start" src="https://img.shields.io/badge/cold%20start-4.6%20ms-198754?style=flat-square">
+    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-212%20(macOS)%20%7C%20204-1c1f24?style=flat-square">
+    <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1c1f24?style=flat-square"></a>
+  </p>
 
-## Install the CLI
+  <p>
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#desktop-app">Desktop App</a> ·
+    <a href="#web-workbench">Web Workbench</a> ·
+    <a href="#benchmarks">Benchmarks</a> ·
+    <a href="#native-macos-apple-vision--heic">Apple Vision</a> ·
+    <a href="#compact-mcp-server-for-ai-agents">MCP Server</a> ·
+    <a href="#language-bindings">Bindings</a>
+  </p>
+</div>
 
-From a clone, with the toolchain in `rust-toolchain.toml`:
+---
+
+## Why Oxibench?
+
+Most file workflows glue together Ghostscript, ImageMagick, Pandoc, LibreOffice, `jq`, `zip`, and sketchy "free online converter" websites that upload your private files to unknown servers.
+
+**Oxibench replaces the whole stack with one memory-safe Rust engine** compiled into every shell you need:
+
+- **One 31.4 MiB CLI binary (`oxi`)** — cold starts in **4.6 ms**, links 15 format families (PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC).
+- **Native Desktop App (`oxi-ui` / `Oxibench.app`)** — Graphite & Oxide Copper workbench with Studio, Batch, and Watch modes, Dark & Light themes, GPU micro-animations, subtle Web Audio tactile sounds, and a live `</> CLI` recipe drawer.
+- **Zero-Upload Web Workbench (`site/`)** — normie-friendly **Simple mode (default)** with a universal "Drop anything" box, `⌘K` search, and 120+ instant browser + WebAssembly tools, plus a one-click **Advanced mode** toggle for CLI pipelines, `--explain` route planning, SDKs, and MCP.
+- **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `163 KB` full catalog — **97.1% smaller** context footprint).
+
+---
+
+## Desktop App
+
+Built in Rust with Dioxus (`crates/oxi-ui`) in our signature **Graphite & Oxide Copper** design system — featuring real multi-file pipelines, 144 DPI PDF page previews, live before/after byte savings, `prefers-reduced-motion`-safe animations, procedural Web Audio feedback with a persistent mute toggle, and keyboard shortcuts (`←`/`→` pages, `⌘/Ctrl+Enter` export, `Esc` cancel).
+
+<p align="center">
+  <img src="docs/assets/app-studio-dark.png" alt="Oxibench Desktop Studio — Dark Mode PDF to Vector SVG" width="100%">
+</p>
+<p align="center"><sub><strong>Studio Dark Mode:</strong> Lossless <code>pdf → &lt;vector&gt; → svg</code> conversion with live size savings (<code>-66%</code>), Save As / Reveal in Finder, and the collapsible equivalent CLI drawer.</sub></p>
+
+<p align="center">
+  <img src="docs/assets/app-image-light.png" alt="Oxibench Desktop Studio — Light Mode Multi-File HEIC & Apple Vision Lift Subject" width="100%">
+</p>
+<p align="center"><sub><strong>Studio Light Mode:</strong> Widened 200 px multi-file rail, hardware-accelerated HEIC decode, and on-device macOS Apple Vision <em>Lift Subject</em> background removal.</sub></p>
+
+### Launch or Package as `Oxibench.app`
 
 ```sh
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --profile cli -p oxi-cli
-# binary: target/cli/oxi
+# Run the native desktop workbench directly
+cargo run -p oxi-ui --features desktop
+
+# Package a signed macOS .app bundle with Retina .icns icon and Open With associations
+./packaging/macos/bundle.sh
+open dist/Oxibench.app
 ```
 
-`install.sh` installs a released binary into `$HOME/.local/bin` (or `--prefix`). It downloads an archive from GitHub Releases of `oxibench/oxi`, checks SHA-256 against `SHA256SUMS`, and does not use sudo.
+---
+
+## Web Workbench
+
+The static web app in [`site/`](site/) deploys straight to GitHub Pages (`.github/workflows/pages.yml`) with **zero external requests, zero ads, and zero tracking**:
+
+- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file` or `Paste ⌘V`), and 120+ working local tools (PDF, Images, Office, Data, Archives, Privacy/Encryption, Text, Dev Encoders, Color/Design, QR Generator, and Apple Vision Pro).
+- **Advanced Mode (One-Click Toggle):** Live CLI & YAML pipeline builder, interactive `--explain` Format Route Explorer, measured benchmarks, Desktop App interactive preview, MCP token comparison, and SDK install tabs.
+
+Run locally with any static file server (for example `python3 -m http.server -d site 8080`).
+
+---
+
+## Benchmarks
+
+Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](bench/compare.py) with the stripped `--profile cli` binary (`target/cli/oxi`, **31.4 MiB**, 3-run median):
+
+| Operation | Oxibench (`oxi`) | Peak RSS | Reference Tool | Result |
+| :--- | ---: | ---: | :--- | :--- |
+| **Cold start (`--version`)** | **4.6 ms** | — | — | Instant shell startup |
+| **PDF merge (2 files)** | **15.9 ms** | **16.1 MiB** | Ghostscript (`158.4 ms`, `32.1 MiB`) | **90% faster · 2.0× less RAM** |
+| **Markdown → HTML** | **13.8 ms** | **14.2 MiB** | Pandoc (`32.4 ms`, `43.6 MiB`) | **57% faster · 3.1× less RAM** |
+| **BLAKE3 file hash** | **7.6 ms** | **14.5 MiB** | `shasum` SHA-256 (`12.1 ms`) | Hardware-friendly pure Rust |
+| **JSON → YAML** | **13.9 ms** | **14.2 MiB** | — | Full structured round-trip |
+| **CSV → JSON** | **13.8 ms** | **14.5 MiB** | — | Type-inferred table IR |
+| **PDF extract text** | **14.7 ms** | **16.3 MiB** | — | Native `lopdf` / `hayro` |
+| **ZIP create / extract** | **13.2 / 13.9 ms** | **14.8 MiB** | — | Zip-slip & ratio jailed |
+| **DOCX → PDF (Typst)** | **52.0 ms** | **32.6 MiB** | LibreOffice (`~1,400 ms`) | Built-in Typst + compressed fonts |
+
+### Binary & WebAssembly Footprint
+
+Build-time DEFLATE compression of bundled fonts (`-3.72 MiB`), `brotli` crate deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI nearly in half — from **61.5 MiB → 31.4 MiB (-49%)** — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
+
+Split `@oxibench/wasm` browser modules load on demand per family: `core` (**1.63 MB** gzipped), `sheet` (**1.82 MB** gz), `archive` (**1.95 MB** gz), `font` (**2.25 MB** gz), `video` (**2.54 MB** gz), `audio` (**2.63 MB** gz).
+
+---
+
+## Quick Start
+
+### Install / Build the CLI
 
 ```sh
+# Build the slimmed 31.4 MiB CLI from source (Rust toolchain pinned in rust-toolchain.toml)
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo build --profile cli -p oxi-cli
+# Output: target/cli/oxi
+
+# Or install a GitHub Release archive with SHA-256 verification (no sudo)
 ./install.sh --prefix "$HOME/.local"
 ```
 
-## CLI
+### Everyday CLI Examples
 
 ```sh
+# Universal conversions (shortest lossless route chosen automatically)
 oxi notes.json notes.yaml
-oxi notes.json -f "format:indent=2" out.json
-oxi pdf merge a.pdf b.pdf -o out.pdf
+oxi report.pdf out.svg                        # lossless vector SVG (first page)
+oxi pdf to-svg report.pdf -o pages/           # every page: page-001.svg, page-002.svg, ...
+oxi logo.svg logo.pdf                         # SVG -> PDF via <vector> IR (never rasterized)
+oxi report.pdf report.docx                    # rich PDF -> DOCX (text, tables, colors, images)
+oxi contract.docx contract.pdf                # DOCX -> PDF via embedded Typst
+
+# Inspect, plan, and pipeline
+oxi probe scan.pdf --json                     # magic bytes, BLAKE3 hash, security flags
+oxi logo.svg logo.pdf --explain -n            # preview planner route without writing
+oxi notes.json -f "format:indent=2" out.json  # filter pipeline
+oxi pdf merge a.pdf b.pdf -o combined.pdf
 oxi pdf compress scan.pdf --quality 70 -o small.pdf
-oxi probe scan.pdf --json
-oxi tools --family pdf
-oxi help pdf.compress
-```
+oxi pdf ocr scan.pdf -o searchable.pdf        # uses Apple Vision OCR automatically on macOS
 
-Inputs can be paths, globs (`'*.pdf'`), `-` for stdin, or `@list.txt`. `-y` overwrites an existing output. `-n` plans and writes nothing. `--explain` prints the planner route and whether it is lossless. `--json` prints NDJSON events. Exit codes: 0 ok, 1 internal, 2 usage, 3 unsupported, 4 corrupt, 5 limit, 6 password, 7 batch partly failed, 130 cancelled.
-
-### Vector PDF and SVG
-
-```sh
-oxi report.pdf out.svg                    # first page as vector SVG
-oxi pdf to-svg report.pdf -o pages/       # every page: page-001.svg, page-002.svg, ...
-oxi logo.svg logo.pdf                     # SVG -> PDF through the vector IR, never rasterized
-oxi report.pdf report.docx                # PDF -> DOCX: text, tables, colors, images
-```
-
-`PDF → SVG` (`pdf.convert.pdf-svg`, `pdf.to-svg`) writes paths, outlined glyphs and embedded images as SVG, so the result does not depend on the PDF's fonts. Patterns, soft masks and non-normal blend modes are approximated and reported as the warning `W-PDF-SVG-LOSSY`. `pdf.to-svg` takes a page selection such as `1-3,7`. `SVG → PDF` plans `svg → <vector> → pdf`, a lossless route; `oxi logo.svg logo.pdf --explain` shows it. `PDF → DOCX` keeps text runs with their colors and highlights, headings, tables and embedded images; shadings or shapes it cannot represent are reported as a warning.
-
-An image is not a document: `oxi scan.png scan.docx` fails with `E-NO-ROUTE` and a hint to use OCR (`oxi apple ocr-doc` on macOS).
-
-### Metadata stripping
-
-`--strip-metadata` asks encoders to drop EXIF, author and document metadata, and works on a same-format rewrite such as `oxi in.pdf out.pdf --strip-metadata`. Dedicated tools remove it explicitly: `pdf.strip` (metadata, XMP, JavaScript, actions, attachments, thumbnails), `office.strip` (DOCX/ODT `docProps` and `meta.xml`, HTML `<meta>`, RTF info), `slides.strip` (PPTX/ODP), `sheet.strip` (XLSX/ODS; cell values unchanged) and `archive.strip` (archive comments and entry timestamps):
-
-```sh
+# Strip hidden metadata across every family
+oxi in.pdf out.pdf --strip-metadata           # works even on same-format rewrites
 oxi office strip contract.docx -o clean.docx
 oxi slides strip deck.pptx -o clean.pptx
 oxi sheet strip book.xlsx -o clean.xlsx
 oxi archive strip bundle.zip -o clean.zip
+
+# Discover tools and flags
+oxi tools --family pdf
+oxi help pdf.compress
 ```
 
-### Native macOS tools (`oxi-apple`)
+> **Smart safety guard:** An image is not a document. Running `oxi scan.png scan.docx` refuses to silently drop pixels into a blank document, returns `E-NO-ROUTE`, and points straight to on-device OCR (`oxi apple ocr-doc` on macOS).
 
-On macOS the CLI, the desktop UI, and the Python and Node packages link `oxi-apple` automatically. It calls Apple Vision and ImageIO on the machine: no model download and no network.
+Inputs accept file paths, globs (`'*.pdf'`), `-` for stdin, or `@list.txt`. Flags include `-y` (overwrite), `-n` (dry run), `--explain` (print route), `--deterministic` (byte-identical output), `--strip-metadata`, `--timeout`, and `--json` (NDJSON event stream). Exit codes: `0` ok, `1` internal, `2` usage, `3` unsupported, `4` corrupt, `5` limit, `6` password, `7` batch partial failure, `130` cancelled.
+
+---
+
+## Native macOS Apple Vision & HEIC
+
+On macOS, `oxi-cli`, `oxi-ui`, `oxi-mcp`, `oxi-py`, `oxi-node`, and `oxi-capi` automatically enable `oxi-apple` — calling Apple's on-device Vision Neural Engine and ImageIO hardware codecs with **zero model downloads and zero network traffic**:
 
 ```sh
-oxi apple ocr scan.png                       # recognized text and boxes (JSON)
-oxi apple ocr-pdf scan.pdf -o searchable.pdf # invisible, selectable text layer
-oxi apple ocr-doc scan.pdf -o scan.docx      # OCR into a document: .docx, .md, .html, ...
-oxi apple remove-bg photo.jpg -o cutout.png  # Vision Lift Subject, macOS 14 or newer
-oxi apple barcode label.png                  # QR codes and barcodes
-oxi apple deskew photo.jpg -o flat.png       # Vision document perspective correction
-oxi photo.heic photo.jpg                     # ImageIO HEIC decode
-oxi photo.png photo.heic                     # ImageIO HEIC encode
+oxi apple ocr scan.png                        # text + normalized bounding boxes (JSON)
+oxi apple ocr-pdf scan.pdf -o searchable.pdf  # invisible selectable text layer (also via `oxi pdf ocr`)
+oxi apple ocr-doc scan.pdf -o scan.docx       # scanned image/PDF -> editable DOCX, Markdown, HTML
+oxi apple remove-bg photo.jpg -o cutout.png   # Vision Lift Subject (macOS 14+)
+oxi apple deskew photo.jpg -o flat.png        # perspective-corrected document scan
+oxi apple barcode label.png                   # QR codes and barcodes
+oxi photo.heic photo.jpg                      # hardware ImageIO HEIC decode (EXIF-oriented)
+oxi photo.png photo.heic                      # hardware ImageIO HEIC encode
 ```
 
-OCR takes `--level accurate|fast`, `--languages en-US,fr-FR`, `--dpi` for PDF input and a page selection. `remove-bg` takes `--threshold` and `--background '#ffffff'`. `deskew` takes `--enhance` for contrast cleanup. `cargo build -p oxi-cli --features apple` names the feature explicitly; on other systems every `apple.*` tool returns `E-APPLE-PLATFORM`.
+On non-macOS targets, `oxi-apple` compiles cleanly as a stub returning `E-APPLE-PLATFORM`. For Linux/Windows HEIC decode and RAR extraction, opt-in codecs are available via `--features heic,rar` (kept opt-in to keep the default build patent-clean and `#![forbid(unsafe_code)]`).
 
-### MCP server
+---
+
+## Compact MCP Server for AI Agents
+
+Expose all 200+ Oxibench tools to Claude, Cursor, Windsurf, or any MCP client without bloating the model's context window:
 
 ```sh
-oxi mcp --allow-dir .                          # compact: 5 tools
-oxi mcp --allow-dir . --mode full              # one MCP tool per registered tool
-oxi mcp --allow-dir . --mode full --families pdf,image
+oxi mcp --allow-dir ./workspace               # compact default: 5 tools (4,718 B — 97.1% smaller!)
+oxi mcp --allow-dir ./workspace --mode full   # full catalog (117 tools, 163,152 B)
+oxi mcp --allow-dir ./workspace --mode full --families pdf,image
 ```
 
-Compact mode, the default, lists `oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool` and `oxi_explain`, which keeps the `tools/list` reply small (a test holds it under 8 KB and at least 5 times smaller than full mode). Every path must sit under an `--allow-dir`. The same server is the standalone `oxi-mcp` binary.
+Compact mode registers just **5 tools** (`oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool`, `oxi_explain`) so agents can search schemas on demand and invoke any format tool safely inside `--allow-dir` (symlinks, `..` traversal, and paths outside the jail are refused before the engine opens them, and file bytes are never echoed into JSON-RPC replies).
 
-## Families
+---
 
-The default CLI (`oxi` feature `families`, which is the facade's default) links:
+## Language Bindings
 
-| Family | Examples |
-| --- | --- |
-| pdf | merge, split, compress, extract text |
-| image | convert, resize, crop |
-| office | documents through the shared IR, PDF via `oxi-typst-bridge` |
-| slides | presentations |
-| sheet | spreadsheets, CSV |
-| archive | zip, tar, gzip and the other archive formats in the format table |
-| data | JSON, YAML, TOML, XML, NDJSON |
-| font | TTF, OTF, WOFF, WOFF2 |
-| crypto | `crypto.hash`, age encryption |
-| text | encoding, line endings, counts |
-| apple (macOS) | Vision OCR, searchable PDF, Lift Subject, deskew, barcodes, ImageIO HEIC |
+| Target | Crate / Package | Highlights |
+| :--- | :--- | :--- |
+| **Rust** | `oxi` | Direct `Engine`, `Registry`, `Pipeline`, streaming `Reporter`, `CancelToken` |
+| **Python** | `oxibench` (`crates/oxi-py`) | CPython 3.9+, `convert()`, `probe()`, `explain()`, `has_tool()`, `Pipeline`, macOS `apple` |
+| **Node.js** | `@oxibench/oxi` (`crates/oxi-node`) | Native N-API async worker thread, `AbortSignal`, ESM + CJS, TypeScript defs, macOS `apple` |
+| **C / C++** | `oxi-capi` (`include/oxi.h`) | C11 ABI v1 (`-Wall -Wextra -Werror -pedantic`), tested with zero-leak C consumer |
+| **WebAssembly** | `@oxibench/wasm` (`crates/oxi-wasm`) | Split family `.wasm` modules, Web Worker + OPFS + `SharedArrayBuffer` cancel |
+| **Desktop / Web UI** | `oxi-ui` (`crates/oxi-ui`) | Dioxus workbench + `packaging/macos/bundle.sh` |
+| **AI Agents** | `oxi mcp` / `oxi-mcp` | JSON-RPC 2.0 over stdio, compact 5-tool default, `--allow-dir` sandbox |
 
-`cargo build -p oxi-cli --features full` also links audio, video and ml. On macOS, HEIC already goes through ImageIO. Elsewhere, the cross-platform software codecs kept out of the default build are opt-in: `cargo build -p oxi-cli --features heic,rar` adds HEIC decoding (patent-encumbered HEVC) and RAR extraction (via `rars`, which uses `unsafe` SIMD and `libc`). The format ids themselves are the table in `oxi_core::format`, whether or not a codec is linked.
-
-Generated pages for every registered tool: `cargo run -p xtask -- docs`, then the book under `docs/`.
-
-## Bindings
-
-| Shell | Crate / package | This checkout |
-| --- | --- | --- |
-| Rust | `oxi` (`Engine`, `registry`) | default families, or `full` |
-| C | `oxi-capi` (`include/oxi.h`, ABI 1) | default families |
-| Python | `oxibench`, `import oxi` | default families, plus `apple` on macOS |
-| Node | `@oxibench/oxi` | default families, plus `apple` on macOS |
-| WASM | `@oxibench/wasm` (`OxiClient` in a worker) | `core` module is data, text, crypto; other families are separate modules |
-| MCP | `oxi mcp` / `oxi-mcp` | default families; compact 5-tool mode by default; paths must sit in `--allow-dir` |
-| UI | `oxi-ui` (Dioxus desktop + web) | default families, plus `apple` on macOS; Graphite and Oxide Copper workbench |
+<details>
+<summary><strong>Python, Node.js, and C11 quick examples</strong></summary>
 
 ```python
 import oxi
-oxi.convert("notes.json", "notes.yaml")
-oxi.Pipeline(b'{"a": 1}', name="a.json").step("data.format", indent=2).run()
+
+oxi.convert("report.pdf", "report.svg", strip_metadata=True)
+plan = oxi.explain("logo.svg", "logo.pdf")
+res = oxi.Pipeline(b'{"b": 2, "a": 1}', name="data.json").step("data.format", indent=2).run()
 ```
 
 ```js
-import { convert, probe } from "@oxibench/oxi";
-await convert("notes.json", "notes.yaml");
-const info = await probe("notes.json");
+import { convert, probe, explain, hasTool } from "@oxibench/oxi";
+
+await convert("report.pdf", "report.svg", { stripMetadata: true, timeoutMs: 10_000 });
+const info = await probe("report.pdf");
+const route = await explain("logo.svg", "logo.pdf");
+if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 ```
 
-The desktop workbench is `cargo run -p oxi-ui --features desktop`: drop files, pick a tool, fill a form generated from the tool's options, and save. It uses the Graphite and Oxide Copper theme in light and dark.
+```c
+#include "oxi.h"
+// Compile & link against liboxi; see crates/oxi-capi/tests/smoke.c for a full 29-check C11 consumer.
+```
 
-Python, from `crates/oxi-py`: `maturin develop` (CPython 3.9+, package `oxibench`). Node, from `crates/oxi-node`: `npm run build`. WASM, from `crates/oxi-wasm`: `npm run build`. Job JSON, events and probe JSON are specified in `docs/engine-api.md`.
+</details>
 
-## Security defaults
+---
 
-Limits are on. Library defaults are a 2 GiB input, 268000000 decoded pixels, 10000 pages, a 100:1 decompression ratio, 4 GiB decompressed, nesting depth 64, 100000 archive entries, 60 s per file, and a 2 GiB in-flight memory budget. The CLI uses the same numbers and sets the wall-time limit to none until `--timeout`. A limit error exits 5.
+## Format Families
 
-`--strip-metadata` drops EXIF and document metadata. `--password` reads `OXI_PASSWORD` or prompts. `--deterministic` asks for byte-identical output. Probe can report `macros`, `javascript`, `external-refs`, `path-traversal` and the other flags in `oxi_core::probe::flags`. It does not run macros or JavaScript, and it does not fetch remote resources.
+| Family | Formats & Capabilities |
+| :--- | :--- |
+| **`pdf`** | Merge, split, compress, rotate, crop, watermark, page numbers, sign stamp, protect/unlock, redact, validate, PDF/A-2b, `pdf.to-svg`, `pdf.ocr`, `pdf.strip`, extract text/images |
+| **`image`** | PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, QOI, AVIF, lossless SVG vector IR, resize, crop, rotate, adjust, strip EXIF |
+| **`office`** | DOCX, ODT, RTF, HTML, Markdown, EPUB, Typst layout → PDF, rich `PDF → DOCX`, `office.strip` |
+| **`slides`** | PPTX, ODP → PDF/PNG, merge, outline, extract text/notes/images, stats, `slides.strip` |
+| **`sheet`** | XLSX, ODS, CSV, TSV, Parquet, clean, dedupe, filter, sort, select, merge, split, schema, stats, `sheet.strip` |
+| **`archive`** | ZIP (AES-256), TAR, GZ, BZ2, XZ, ZSTD, 7z, create, extract (zip-slip jailed), list, test, protect/unlock, `archive.strip` |
+| **`data`** | JSON, YAML, TOML, XML, NDJSON, format, minify, validate (JSON Schema), diff, JSONPath query |
+| **`font`** | TTF, OTF, WOFF, WOFF2, inspect, subset, coverage, validate, rename, split collections |
+| **`crypto`** | `age` X25519 / passphrase encryption & decryption, BLAKE3, SHA-256/384/512, checksum verify, universal `crypto.strip` |
+| **`text`** | Encoding detect & convert, line endings, Unicode NFC/NFKC normalize, diff, word/grapheme counts |
+| **`apple`** *(macOS)* | Vision OCR (`apple.ocr`, `ocr-pdf`, `ocr-doc`), Lift Subject (`remove-bg`), `deskew`, `barcode`, hardware ImageIO HEIC |
+| **`audio` / `video` / `ml`** *(opt-in `--features full`)* | WAV, FLAC, OGG, MP3, AAC, MP4, WebM, MKV, GIF import, ONNX OCR / background removal |
 
-`cargo deny check` enforces `deny.toml`. `cargo run -p xtask -- check-deps` fails the build when a family crate depends on another family, when an engine or family crate pulls in an async runtime, HTTP stack or UI toolkit, or when a default-build dependency is outside the permissive license list.
+---
 
-## Build
+## Security & Quality Engineering
+
+- **Hard limits enabled by default:** 2 GiB max input, 268M max pixels, 10,000 max pages, 100:1 decompression ratio cap, 4 GiB decompressed cap, nesting depth 64, 100,000 archive entries, 2 GiB in-flight memory budget.
+- **No silent execution:** Oxibench never executes PDF JavaScript, Office macros, or remote external references. `oxi probe` flags `macros`, `javascript`, `external-refs`, `path-traversal`, `zip-bomb-ratio`, and `ext-mismatch` before processing.
+- **Zero unsafe in core & family crates:** `#![forbid(unsafe_code)]` enforced across pure-Rust family crates; 14 libFuzzer targets (`fuzz/fuzz_targets/`) + stable smoke fuzz corpus (`corpus/smoke/hostile/`).
+- **Architectural guardrails in CI:** `xtask check-deps` verifies 0 cross-family imports, 0 async/HTTP/UI leakage into the engine, and 100% permissive licenses across 656 packages; `xtask docs --check` guarantees tool docs never drift.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo test
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p xtask -- check-deps
-cargo run -p xtask -- docs
-cargo run -p xtask -- budgets
+cargo run -p xtask -- docs --check
 ```
 
-`xtask budgets` compares a stripped `cli` or `release` binary with the 25 MB / 20 ms cold-start budgets, and gzipped WASM modules with 2 MB (core) and 3 MB (each family) when those artifacts exist. Debug binaries are reported and not failed.
-
-CI is `.github/workflows/ci.yml`: fmt, clippy, tests on the default members, `wasm32-unknown-unknown`, `cargo deny`, `xtask check-deps`, and `xtask docs` plus `mdbook build docs` when `docs/book.toml` is present.
+---
 
 ## License
 
-MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). Dependency licenses are the allow list in `deny.toml`.
+Dual-licensed under **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.

@@ -346,6 +346,32 @@ static OxiAppleResult oxi_apple_ocr_rgba_impl(
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
         NSError *err = nil;
         BOOL ok = [handler performRequests:@[req] error:&err];
+        if (!ok || err) {
+            /* Apple Vision occasionally fails with transient ANE/Metal contention
+             * (e.g. TextRecognition.CRImageReaderError error 1). Retry once on CPU. */
+            VNRecognizeTextRequest *cpu_req = [[VNRecognizeTextRequest alloc] init];
+            cpu_req.recognitionLevel = req.recognitionLevel;
+            cpu_req.usesLanguageCorrection = req.usesLanguageCorrection;
+            if (req.recognitionLanguages.count > 0) {
+                cpu_req.recognitionLanguages = req.recognitionLanguages;
+            } else if (@available(macOS 13.0, *)) {
+                cpu_req.automaticallyDetectsLanguage = YES;
+            }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            cpu_req.usesCPUOnly = YES;
+#pragma clang diagnostic pop
+            VNImageRequestHandler *cpu_handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+            NSError *cpu_err = nil;
+            BOOL cpu_ok = [cpu_handler performRequests:@[cpu_req] error:&cpu_err];
+            if (cpu_ok && !cpu_err) {
+                req = cpu_req;
+                ok = YES;
+                err = nil;
+            } else if (cpu_err) {
+                err = cpu_err;
+            }
+        }
         CGImageRelease(image);
         if (!ok || err) {
             return make_error(OXI_APPLE_ERR_RUNTIME, err ? err.localizedDescription : @"VNRecognizeTextRequest failed");
