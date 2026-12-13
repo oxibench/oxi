@@ -166,9 +166,36 @@ fn percent(phase: Phase, fraction: f32) -> u64 {
     (start + span * f).round().clamp(0.0, 100.0) as u64
 }
 
+/// Longest side vtracer handles: its path simplifier squares coordinates in
+/// `i32`, which overflows past 46,340 (silently dropping every path in
+/// release builds).
+pub(crate) const MAX_TRACE_SIDE: u32 = 46_340;
+
+/// Most pixels traced at once. vtracer peaks at roughly 250 bytes per pixel,
+/// so the general pixel limit (hundreds of megapixels) would allow tens of
+/// gigabytes; 16.7 MP (4096 x 4096) keeps the peak near 4 GB.
+pub(crate) const MAX_TRACE_PIXELS: u64 = 4096 * 4096;
+
+/// Refuse images vtracer cannot trace correctly or within bounded memory.
+fn check_trace_size(width: u32, height: u32) -> Result<()> {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width.max(height) > MAX_TRACE_SIDE || pixels > MAX_TRACE_PIXELS {
+        return Err(OxiError::limit(
+            "trace",
+            format!(
+                "the image is {width}x{height}; tracing supports up to {MAX_TRACE_PIXELS} pixels \
+                 and {MAX_TRACE_SIDE} pixels per side"
+            ),
+        )
+        .with_hint("downscale first, e.g. `oxi in.png -f \"resize:width=2048 | trace\" out.svg`"));
+    }
+    Ok(())
+}
+
 /// Trace a raster into SVG bytes.
 pub(crate) fn trace(ctx: &Ctx, r: &Raster, o: &TraceOpts) -> Result<Vec<u8>> {
     ctx.check_cancelled()?;
+    check_trace_size(r.width, r.height)?;
     let cfg = config(o)?;
     let rgba = rgba_first_frame(ctx, r)?;
     ctx.check_cancelled()?;

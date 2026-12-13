@@ -451,3 +451,39 @@ fn deadline_mid_run_reports_time_limit() {
     assert_eq!(err.code, "E-LIMIT-TIME", "{err:?}");
     assert!(calls.load(std::sync::atomic::Ordering::Relaxed) >= 3);
 }
+
+/// Two-colour stripes, `w` x `h`, as RGB8.
+fn stripes(w: u32, h: u32) -> Raster {
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(if (x / 8) % 2 == 0 { &RED } else { &WHITE });
+        }
+    }
+    Raster::still(w, h, PixelFormat::Rgb8, data)
+}
+
+#[test]
+fn sides_past_vtracer_overflow_are_refused_not_emptied() {
+    let c = ctx();
+    // vtracer squares coordinates in i32: 46,342 px overflowed and, in
+    // release builds, silently produced an SVG with no paths.
+    for (w, h) in [(46_342, 2), (2, 46_342)] {
+        let err = trace(&c, &stripes(w, h), json!({})).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit, "{w}x{h}: {err}");
+        assert_eq!(err.code, "E-LIMIT-TRACE", "{w}x{h}");
+        assert!(err.hint.as_deref().unwrap_or("").contains("resize"));
+    }
+    // The largest safe side still traces.
+    let svg = trace(&c, &stripes(46_340, 2), json!({})).unwrap();
+    assert!(svg.contains("<path"), "46340x2 lost its paths");
+}
+
+#[test]
+fn megapixel_cap_bounds_tracing_memory() {
+    let c = ctx();
+    // 4097 x 4096 is one row over the 16.7 MP tracing cap; refused before
+    // any conversion or allocation by vtracer.
+    let err = trace(&c, &stripes(4097, 4096), json!({})).unwrap_err();
+    assert_eq!(err.code, "E-LIMIT-TRACE");
+}

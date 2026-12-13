@@ -173,6 +173,7 @@ fn hex(bytes: &[u8]) -> String {
 fn select_engine<'a>(
     reg: &'a oxi_core::Registry,
     choice: &str,
+    prefer_ml: bool,
 ) -> Result<(&'a dyn oxi_core::Tool, bool)> {
     match choice {
         "apple" => reg.get("apple.ocr").map(|t| (t, true)).ok_or_else(|| {
@@ -189,6 +190,9 @@ fn select_engine<'a>(
             )
             .with_hint("build oxi with the `ml` feature (or `--features full`), or omit `--engine ml` on macOS")
         }),
+        // An explicit model directory only means something to `ml.ocr`, so
+        // `auto` honours it instead of silently picking Apple Vision.
+        _ if prefer_ml && let Some(engine) = reg.get("ml.ocr") => Ok((engine, false)),
         _ => match reg.get("apple.ocr") {
             Some(engine) => Ok((engine, true)),
             None => match reg.get("ml.ocr") {
@@ -206,7 +210,13 @@ fn select_engine<'a>(
 }
 
 fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
-    let (engine, is_apple) = select_engine(&ctx.registry, &o.engine)?;
+    let (engine, is_apple) = select_engine(&ctx.registry, &o.engine, o.model_dir.is_some())?;
+    if is_apple && o.model_dir.is_some() {
+        ctx.warn(
+            "W-PDF-OCR-MODEL-DIR-IGNORED",
+            "--model-dir is ignored by the Apple Vision engine; pass `--engine ml` to use local models",
+        );
+    }
     let (mut doc, name) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
     let picks = parse_pages(o.pages.as_deref(), all.len())?;
@@ -219,9 +229,16 @@ fn ocr(ctx: &Ctx, inputs: Vec<Value>, o: OcrOpts) -> Result<Vec<Value>> {
     } else {
         raw.insert("lang".into(), serde_json::Value::String(o.lang.clone()));
         if let Some(dir) = &o.model_dir {
+            let dir = dir.to_str().ok_or_else(|| {
+                OxiError::usage(
+                    "E-PDF-OCR-MODEL-DIR",
+                    "the model directory path is not valid UTF-8",
+                )
+                .with_hint("move the models to a directory whose path is valid UTF-8")
+            })?;
             raw.insert(
                 "model_dir".into(),
-                serde_json::Value::String(dir.display().to_string()),
+                serde_json::Value::String(dir.to_owned()),
             );
         }
     }
@@ -401,8 +418,41 @@ mod tests {
     fn select_engine_respects_explicit_choice() {
         let reg = oxi_core::Registry::new();
         for choice in ["auto", "apple", "ml"] {
-            let err = select_engine(&reg, choice).err().unwrap();
+            let err = select_engine(&reg, choice, false).err().unwrap();
             assert_eq!(err.code, "E-PDF-OCR-UNAVAILABLE", "choice={choice}");
         }
+    }
+
+    struct Fake(&'static str);
+    impl oxi_core::Tool for Fake {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn summary(&self) -> &'static str {
+            "fake OCR engine"
+        }
+        fn signature(&self) -> oxi_core::Signature {
+            oxi_core::Signature::new(
+                Kind::Ir(oxi_core::IrKind::Raster),
+                Kind::Ir(oxi_core::IrKind::Data),
+                oxi_core::Role::Inspect,
+            )
+        }
+        fn run(&self, _: &Ctx, _: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn auto_prefers_ml_only_when_a_model_dir_is_given() {
+        let mut reg = oxi_core::Registry::new();
+        reg.add(Fake("apple.ocr"));
+        reg.add(Fake("ml.ocr"));
+        let pick = |choice, prefer_ml| select_engine(&reg, choice, prefer_ml).unwrap().0.id();
+        assert_eq!(pick("auto", false), "apple.ocr");
+        assert_eq!(pick("auto", true), "ml.ocr");
+        // An explicit engine always wins over the model-dir hint.
+        assert_eq!(pick("apple", true), "apple.ocr");
+        assert_eq!(pick("ml", false), "ml.ocr");
     }
 }
