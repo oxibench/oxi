@@ -39,6 +39,7 @@ Inputs are paths, globs expanded by oxi (`'*.pdf'`), `-` for stdin, and `@list.t
 | `--deterministic` | Byte-identical output for identical input |
 | `--in-place` | Allow an output to replace its input |
 | `--font-dir DIR` | Extra font directory. Repeatable |
+| `--no-system-fonts` | Do not fall back to system fonts for scripts the bundled fonts lack. Same as `OXI_NO_SYSTEM_FONTS=1` |
 | `-X, --experimental` | Allow experimental tools |
 | `-q, --quiet` | Errors only |
 | `-v, --verbose` | More output. `-vv` shows progress |
@@ -66,6 +67,26 @@ oxi logo.svg logo.pdf --explain        # print the route and whether it is lossl
 Raster-to-SVG (`oxi logo.png logo.svg` or `oxi image trace`) traces PNG, JPEG, WebP, GIF, BMP, TIFF, QOI, AVIF or HEIC images into scalable SVG paths locally with VTracer 1.0 (`--preset poster|bw|photo`, `--mode color|binary|watershed`, `--hierarchical stacked|cutout`, `--curve spline|polygon|pixel`).
 
 An image has no route to an editable document: `oxi scan.png scan.docx` exits 3 with `E-NO-ROUTE` and a hint to use OCR. On macOS, `oxi apple ocr-doc scan.png -o scan.docx` does that; on Windows, Linux or macOS without Apple Vision, build with `--features ml`, run `oxi models download ocrs-en --accept-licence` once, then pass `--engine ml -X` to `oxi pdf ocr` or run `oxi ml ocr -X` (the `ml.*` tools are experimental, so both need `-X`). See [Local models](#local-models).
+
+## Fonts and non-Latin text
+
+Layout uses the bundled fonts (Liberation, Carlito, Caladea and others), which cover Latin, Greek and Cyrillic. Fonts in a `--font-dir` directory win over them, so a document that asks for a family you have gets it.
+
+For any other script (Arabic, Chinese, Japanese, Korean, Devanagari, Thai and so on), `oxi` falls back to the system's fonts, but only for the characters the bundled and `--font-dir` fonts cannot draw. A Latin document therefore renders with exactly the bundled fonts, and stays byte-identical with `--deterministic`, whatever fonts the machine has. The font for each script is chosen by the characters it covers (its `cmap`), preferring the usual system font for that script: PingFang, Hiragino, Apple SD Gothic Neo, Geeza Pro or Kohinoor on macOS; Microsoft YaHei, Yu Gothic, Malgun Gothic or Segoe UI on Windows; Noto on Linux. Font collections (`.ttc`) work.
+
+System font directories:
+
+| Platform | Directories |
+| --- | --- |
+| macOS | `/System/Library/Fonts`, `/Library/Fonts`, `~/Library/Fonts` |
+| Windows | `%WINDIR%\Fonts`, `%LOCALAPPDATA%\Microsoft\Windows\Fonts` |
+| Linux | `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`, `~/.fonts`, `$XDG_DATA_HOME/fonts` |
+
+They are read only when a document has such characters, and then only the font tables needed to check coverage; other commands never scan them. Font files over 64 MB are not used, which leaves out Apple Color Emoji on macOS: emoji then draw as boxes with a warning.
+
+When a character still has no font, the run warns once per script with `W-FONT-MISSING-GLYPHS`, for example `Arabic text has no font; install one or pass --font-dir`. Font files that cannot be read are skipped with `W-FONT-UNREADABLE`.
+
+For reproducible builds that must not depend on the machine's fonts, pass `--no-system-fonts` or set `OXI_NO_SYSTEM_FONTS=1`. Non-Latin text then needs a `--font-dir`.
 
 ## Metadata stripping
 

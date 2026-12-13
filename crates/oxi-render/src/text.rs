@@ -10,6 +10,8 @@
 use crate::fonts::{self, Face};
 use oxi_core::ir::{FontSpec, PathSeg};
 use rustybuzz::ttf_parser;
+use std::ops::Range;
+use std::sync::Arc;
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 /// One laid-out line.
@@ -61,6 +63,12 @@ fn clean_size(size: f32) -> f32 {
 
 /// Shape `text` with `face` at `size` points.
 pub fn shape_with(face: &Face, text: &str, size: f32) -> ShapedRun {
+    shape_dir(face, text, size, None)
+}
+
+/// [`shape_with`] in a given direction: `Some(true)` right to left,
+/// `Some(false)` left to right, `None` guessed from the text.
+pub fn shape_dir(face: &Face, text: &str, size: f32, rtl: Option<bool>) -> ShapedRun {
     let size = clean_size(size);
     let upem = face.units_per_em.max(1);
     let empty = ShapedRun {
@@ -79,6 +87,11 @@ pub fn shape_with(face: &Face, text: &str, size: f32) -> ShapedRun {
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
+    match rtl {
+        Some(true) => buffer.set_direction(rustybuzz::Direction::RightToLeft),
+        Some(false) => buffer.set_direction(rustybuzz::Direction::LeftToRight),
+        None => {}
+    }
     let out = rustybuzz::shape(&rb, &[], buffer);
     let scale = size / f32::from(upem);
     let infos = out.glyph_infos();
@@ -119,6 +132,105 @@ pub fn shape_with(face: &Face, text: &str, size: f32) -> ShapedRun {
         units_per_em: upem,
         missing,
     }
+}
+
+/// A run of text in one face and direction, placed on a line.
+#[derive(Debug, Clone)]
+pub struct Piece {
+    /// The face that draws it.
+    pub face: Arc<Face>,
+    /// Byte range of the line's text; glyph `text_range`s are relative to it.
+    pub range: Range<usize>,
+    /// The shaped glyphs, in visual order.
+    pub run: ShapedRun,
+    /// Pen position of the first glyph, from the start of the line, in points.
+    pub x: f32,
+}
+
+/// Shape one line drawn by several faces (`segments` in logical order, from
+/// [`Fallback::segments`](crate::fonts::Fallback::segments)) into pieces in
+/// visual order. Bidirectional text follows the Unicode Bidirectional
+/// Algorithm: the paragraph direction comes from the first strong character,
+/// right-to-left runs are shaped right to left (so Arabic letters join) and
+/// runs are reordered on the line.
+pub fn shape_pieces(text: &str, segments: &[(Range<usize>, Arc<Face>)], size: f32) -> Vec<Piece> {
+    let bidi = unicode_bidi::BidiInfo::new(text, None);
+    let level_at = |i: usize| bidi.levels.get(i).map_or(0, |l| l.number());
+    // Logical pieces: split segments where the embedding level changes.
+    let mut logical: Vec<(Range<usize>, &Arc<Face>, u8)> = Vec::new();
+    for (range, face) in segments {
+        let mut start = range.start;
+        let mut level = level_at(start);
+        for (off, _) in text.get(range.clone()).unwrap_or("").char_indices() {
+            let i = range.start + off;
+            let l = level_at(i);
+            if l != level {
+                if i > start {
+                    logical.push((start..i, face, level));
+                }
+                start = i;
+                level = l;
+            }
+        }
+        if range.end > start {
+            logical.push((start..range.end, face, level));
+        }
+    }
+    // Rule L2: from the highest level down to the lowest odd level, reverse
+    // every sequence of pieces at that level or higher.
+    let mut order: Vec<usize> = (0..logical.len()).collect();
+    let max = logical.iter().map(|p| p.2).max().unwrap_or(0);
+    let min_odd = logical
+        .iter()
+        .map(|p| p.2)
+        .filter(|l| l % 2 == 1)
+        .min()
+        .unwrap_or(max.saturating_add(1));
+    let mut level = max;
+    while level >= min_odd && level > 0 {
+        let mut i = 0;
+        while i < order.len() {
+            let at = |k: usize| {
+                order
+                    .get(k)
+                    .and_then(|&o| logical.get(o))
+                    .map_or(0, |p| p.2)
+            };
+            if at(i) >= level {
+                let mut j = i;
+                while j < order.len() && at(j) >= level {
+                    j += 1;
+                }
+                if let Some(s) = order.get_mut(i..j) {
+                    s.reverse();
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        level -= 1;
+    }
+    let mut x = 0.0;
+    let mut out = Vec::with_capacity(order.len());
+    for o in order {
+        let Some((range, face, level)) = logical.get(o) else {
+            continue;
+        };
+        let Some(t) = text.get(range.clone()) else {
+            continue;
+        };
+        let run = shape_dir(face, t, size, Some(level % 2 == 1));
+        let w = run.width;
+        out.push(Piece {
+            face: (*face).clone(),
+            range: range.clone(),
+            run,
+            x,
+        });
+        x += w;
+    }
+    out
 }
 
 /// Shape `text` in the bundled font that `font` resolves to.

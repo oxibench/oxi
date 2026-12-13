@@ -3,7 +3,9 @@
 //! Oxibench bundles metric-compatible open fonts (Liberation, Carlito, Caladea)
 //! and substitutes them for common proprietary families, so line breaks and
 //! page counts match documents made with Microsoft Office. Fonts come only from
-//! the bundled files and from `Ctx::font_dirs`.
+//! the bundled files and from `Ctx::font_dirs`. Directories after
+//! [`fallback::SYSTEM_FONTS_MARKER`] in that list are system font directories,
+//! used only for characters no other font can draw (see [`fallback`]).
 //!
 //! The bundled files are compiled in as one Brotli pack. With the
 //! `external-fonts` feature (the WebAssembly modules) they are not: the host
@@ -18,6 +20,9 @@ use oxi_core::{Ctx, Result};
 use rustybuzz::ttf_parser;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+
+pub mod fallback;
+pub use fallback::{Fallback, FallbackFaces, SYSTEM_FONTS_MARKER, fallback_for_chars};
 
 /// One bundled font face.
 #[derive(Debug, Clone, Copy)]
@@ -556,6 +561,12 @@ impl FontBytes {
     }
 }
 
+impl AsRef<[u8]> for FontBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 impl std::fmt::Debug for FontBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "FontBytes({} bytes)", self.as_slice().len())
@@ -696,21 +707,53 @@ impl Face {
 }
 
 fn family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
-    let names = face.names();
-    let pick = |id: u16| {
-        let mut fallback = None;
-        for name in names.into_iter().filter(|n| n.name_id == id) {
-            if let Some(s) = name.to_string().filter(|s| !s.trim().is_empty()) {
-                // Prefer English (US) names; the low byte 0x09 is English.
-                if name.language_id == 0x0409 || name.language_id & 0xff == 0x09 {
-                    return Some(s);
-                }
-                fallback.get_or_insert(s);
-            }
-        }
-        fallback
+    family_from_names(face.names())
+}
+
+/// The family name: English (US) Unicode names first, then English
+/// Macintosh Roman ones (Geeza Pro has only localized Unicode names), then
+/// any. The typographic family wins over the legacy family at each step.
+fn family_from_names(names: ttf_parser::name::Names<'_>) -> Option<String> {
+    use ttf_parser::name_id::{FAMILY, TYPOGRAPHIC_FAMILY};
+    let english = |id: u16| {
+        names
+            .into_iter()
+            .filter(|n| n.name_id == id && n.is_unicode())
+            // The low byte 0x09 is English.
+            .filter(|n| {
+                n.language_id & 0xff == 0x09 || n.platform_id == ttf_parser::PlatformId::Unicode
+            })
+            .find_map(|n| n.to_string().filter(|s| !s.trim().is_empty()))
     };
-    pick(ttf_parser::name_id::TYPOGRAPHIC_FAMILY).or_else(|| pick(ttf_parser::name_id::FAMILY))
+    let mac = |id: u16| {
+        names
+            .into_iter()
+            .find(|n| {
+                n.name_id == id
+                    && n.platform_id == ttf_parser::PlatformId::Macintosh
+                    && n.language_id == 0
+            })
+            .map(|n| {
+                n.name
+                    .iter()
+                    .filter(|b| b.is_ascii() && !b.is_ascii_control())
+                    .map(|&b| char::from(b))
+                    .collect::<String>()
+            })
+            .filter(|s| !s.trim().is_empty())
+    };
+    let any = |id: u16| {
+        names
+            .into_iter()
+            .filter(|n| n.name_id == id)
+            .find_map(|n| n.to_string().filter(|s| !s.trim().is_empty()))
+    };
+    english(TYPOGRAPHIC_FAMILY)
+        .or_else(|| english(FAMILY))
+        .or_else(|| mac(TYPOGRAPHIC_FAMILY))
+        .or_else(|| mac(FAMILY))
+        .or_else(|| any(TYPOGRAPHIC_FAMILY))
+        .or_else(|| any(FAMILY))
 }
 
 /// Why a different family was used.
@@ -767,10 +810,15 @@ pub struct Resolved {
     pub substitution: Option<Substitution>,
 }
 
-/// Faces available for one run: font directories first, then bundled fonts.
+/// Faces available for one run: font directories first, then bundled fonts,
+/// plus fallback-only system fonts (see [`fallback`]).
 #[derive(Debug, Default)]
 pub struct FontDb {
     faces: Vec<Arc<Face>>,
+    /// System font directories, read only for characters no face covers.
+    system: Option<Arc<fallback::SystemFonts>>,
+    /// Font files in the font directories that could not be read.
+    skipped: Vec<PathBuf>,
 }
 
 /// Largest font file read from a font directory.
@@ -786,7 +834,11 @@ impl FontDb {
     /// Only the bundled faces. Shared and built once.
     pub fn bundled() -> &'static FontDb {
         static DB: OnceLock<FontDb> = OnceLock::new();
-        static EMPTY: FontDb = FontDb { faces: Vec::new() };
+        static EMPTY: FontDb = FontDb {
+            faces: Vec::new(),
+            system: None,
+            skipped: Vec::new(),
+        };
         if let Some(db) = DB.get() {
             return db;
         }
@@ -805,26 +857,50 @@ impl FontDb {
                     Some(Arc::new(face))
                 })
                 .collect();
-            FontDb { faces }
+            FontDb {
+                faces,
+                system: None,
+                skipped: Vec::new(),
+            }
         })
     }
 
     /// Bundled faces plus every font found in `dirs`. Faces from `dirs` win over
-    /// bundled ones of the same family. Unreadable files are skipped.
+    /// bundled ones of the same family. Unreadable files are skipped (see
+    /// [`FontDb::skipped`]). Directories after [`SYSTEM_FONTS_MARKER`] are not
+    /// read here: they become the lazy fallback of [`FontDb::system`].
     pub fn with_dirs(dirs: &[PathBuf]) -> FontDb {
+        let (user, system) = fallback::split_dirs(dirs);
         let mut faces = Vec::new();
+        let mut skipped = Vec::new();
         let mut files = Vec::new();
-        for dir in dirs {
+        for dir in user {
             collect_font_files(dir, 0, &mut files);
         }
         // Sorted for a deterministic order whatever the file system returns.
         files.sort();
         files.dedup();
         for path in files.into_iter().take(MAX_FONT_FILES) {
-            load_file(&path, &mut faces);
+            if !load_file(&path, &mut faces) {
+                skipped.push(path);
+            }
         }
         faces.extend(Self::bundled().faces.iter().cloned());
-        FontDb { faces }
+        FontDb {
+            faces,
+            system: fallback::SystemFonts::get(system),
+            skipped,
+        }
+    }
+
+    /// The fallback-only system fonts, when `Ctx::font_dirs` has any.
+    pub fn system(&self) -> Option<&Arc<fallback::SystemFonts>> {
+        self.system.as_ref()
+    }
+
+    /// Font files in the font directories that could not be read.
+    pub fn skipped(&self) -> &[PathBuf] {
+        &self.skipped
     }
 
     /// The database for `ctx`: bundled faces, plus `ctx.font_dirs` when set.
@@ -845,6 +921,8 @@ impl FontDb {
                 .get_or_init(|| {
                     Arc::new(FontDb {
                         faces: Self::bundled().faces.clone(),
+                        system: None,
+                        skipped: Vec::new(),
                     })
                 })
                 .clone();
@@ -856,6 +934,7 @@ impl FontDb {
             return db.clone();
         }
         let db = Arc::new(Self::with_dirs(&ctx.font_dirs));
+        fallback::report_unreadable(ctx, &db.skipped);
         if Self::bundled().faces.is_empty() {
             return db;
         }
@@ -986,22 +1065,39 @@ fn collect_font_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn load_file(path: &Path, faces: &mut Vec<Arc<Face>>) {
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
+/// Whether a font file's collection header (if any) fits in the file. Check
+/// this before giving file bytes to `ttf-parser`: a `ttcf` header with a huge
+/// font count trips a debug assertion in `ttf-parser` instead of an error.
+pub fn collection_is_sane(data: &[u8]) -> bool {
+    if data.get(0..4) != Some(b"ttcf".as_slice()) {
+        return true;
+    }
+    let Some(n) = data.get(8..12) else {
+        return false;
     };
-    if bytes.len() as u64 > MAX_FONT_FILE {
-        return;
+    let n = u64::from(u32::from_be_bytes([n[0], n[1], n[2], n[3]]));
+    n.saturating_mul(4).saturating_add(12) <= data.len() as u64
+}
+
+/// Load every face of one font file. `false` when none could be read.
+fn load_file(path: &Path, faces: &mut Vec<Arc<Face>>) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if bytes.len() as u64 > MAX_FONT_FILE || !collection_is_sane(&bytes) {
+        return false;
     }
     let data = Arc::new(bytes);
     let count = ttf_parser::fonts_in_collection(&data)
         .unwrap_or(1)
         .min(MAX_COLLECTION_FACES);
+    let before = faces.len();
     for index in 0..count {
         if let Some(face) = Face::parse(FontBytes::Shared(data.clone()), index, false, None) {
             faces.push(Arc::new(face));
         }
     }
+    faces.len() > before
 }
 
 /// Resolve `spec` against the bundled fonts only.

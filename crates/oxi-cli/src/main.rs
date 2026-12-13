@@ -275,9 +275,15 @@ fn settings(m: &ArgMatches) -> Result<Settings> {
     if let Some(v) = size("mem-limit")? {
         config.mem_limit = v;
     }
-    if let Ok(Some(dirs)) = m.try_get_many::<String>("font-dir") {
-        config.font_dirs = dirs.map(Into::into).collect();
-    }
+    let user_font_dirs: Vec<std::path::PathBuf> = match m.try_get_many::<String>("font-dir") {
+        Ok(Some(dirs)) => dirs.map(Into::into).collect(),
+        _ => Vec::new(),
+    };
+    // System fonts are a fallback for characters the bundled fonts lack. Only
+    // the directory names go in; nothing is read unless layout needs them.
+    let system_fonts =
+        !flag(m, "no-system-fonts") && !oxi::io::system_fonts::system_fonts_disabled_by_env();
+    config.font_dirs = oxi::io::system_fonts::font_dirs_with_system(user_font_dirs, system_fonts);
     let mut convert_opts = Map::new();
     if let Ok(Some(opts)) = m.try_get_many::<String>("opt") {
         for o in opts {

@@ -2,13 +2,18 @@
 //! `ctx.font_dirs`. Typst's own font bundle is not linked; those files repeat
 //! the metric-compatible faces `oxi-render` already ships.
 //!
+//! Directories after `oxi_render::fonts::SYSTEM_FONTS_MARKER` are system font
+//! directories: they are not read here. When the document has characters no
+//! loaded font covers, [`FontSet::add_fallbacks`] asks `oxi-render` for system
+//! faces that cover them, so Latin documents never touch system fonts.
+//!
 //! Reading `ctx.font_dirs` is the one file-system access in this crate; the
 //! brief requires it. Only regular files with font extensions are read, the
 //! walk is depth- and count-limited, and nothing outside the given directories
 //! is touched.
 
 use oxi_core::Ctx;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 use typst::foundations::Bytes;
@@ -62,12 +67,29 @@ pub struct FontSet {
 }
 
 impl FontSet {
-    /// Bundled faces plus those in `ctx.font_dirs`.
+    /// Bundled faces plus those in `ctx.font_dirs` (before the system font marker).
     pub fn load(ctx: &Ctx) -> Self {
         let mut fonts: Vec<Font> = bundled_fonts().to_vec();
         let mut read = 0usize;
-        for dir in &ctx.font_dirs {
-            scan_dir(dir, 0, &mut read, &mut fonts);
+        let (user, _) = oxi_render::fonts::fallback::split_dirs(&ctx.font_dirs);
+        let mut skipped = Vec::new();
+        for dir in user {
+            scan_dir(dir, 0, &mut read, &mut fonts, &mut skipped);
+        }
+        if !skipped.is_empty() {
+            let shown: Vec<String> = skipped
+                .iter()
+                .take(5)
+                .map(|p| p.display().to_string())
+                .collect();
+            ctx.warn(
+                oxi_render::fonts::fallback::W_UNREADABLE,
+                format!(
+                    "{} font file(s) could not be read and were skipped: {}",
+                    skipped.len(),
+                    shown.join(", ")
+                ),
+            );
         }
         Self::from_fonts(fonts)
     }
@@ -96,6 +118,46 @@ impl FontSet {
             body,
             mono,
         }
+    }
+
+    /// Characters of `text` that no font of the set covers, in order of first
+    /// appearance. Whitespace, controls and joiners are left out.
+    pub fn uncovered(&self, text: &str) -> Vec<char> {
+        let mut seen: HashSet<char> = HashSet::new();
+        let mut out = Vec::new();
+        for c in text.chars() {
+            if !seen.insert(c) || !oxi_render::fonts::fallback::needs_font(c) {
+                continue;
+            }
+            if !self
+                .fonts
+                .iter()
+                .any(|f| f.info().coverage.contains(c as u32))
+            {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Add system fallback faces for the characters of `text` that no font
+    /// covers. Nothing is read when every character is covered. Emits
+    /// `W-FONT-MISSING-GLYPHS` once per script that still has no font.
+    pub fn add_fallbacks(&mut self, ctx: &Ctx, text: &str) {
+        let chars = self.uncovered(text);
+        if chars.is_empty() {
+            return;
+        }
+        let found = oxi_render::fonts::fallback_for_chars(ctx, &chars, &[400, 700]);
+        if found.faces.is_empty() {
+            return;
+        }
+        for face in found.faces {
+            if let Some(font) = Font::new(Bytes::new(face.data.clone()), face.index) {
+                self.fonts.push(font);
+            }
+        }
+        self.book = FontBook::from_fonts(self.fonts.iter());
     }
 
     /// Whether a family is available, ignoring case.
@@ -175,7 +237,13 @@ fn is_font_file(path: &Path) -> bool {
 }
 
 /// Read font files below `dir`. Errors (missing directory, unreadable file) skip the entry.
-fn scan_dir(dir: &Path, depth: u32, read: &mut usize, fonts: &mut Vec<Font>) {
+fn scan_dir(
+    dir: &Path,
+    depth: u32,
+    read: &mut usize,
+    fonts: &mut Vec<Font>,
+    skipped: &mut Vec<std::path::PathBuf>,
+) {
     if depth > MAX_DIR_DEPTH || *read >= MAX_FONT_FILES {
         return;
     }
@@ -193,14 +261,22 @@ fn scan_dir(dir: &Path, depth: u32, read: &mut usize, fonts: &mut Vec<Font>) {
             continue;
         };
         if meta.is_dir() {
-            scan_dir(&path, depth + 1, read, fonts);
+            scan_dir(&path, depth + 1, read, fonts, skipped);
         } else if meta.is_file()
             && is_font_file(&path)
             && meta.len() <= MAX_FONT_BYTES
             && let Ok(data) = std::fs::read(&path)
         {
+            if !oxi_render::fonts::collection_is_sane(&data) {
+                skipped.push(path);
+                continue;
+            }
             *read += 1;
+            let before = fonts.len();
             fonts.extend(Font::iter(Bytes::new(data)));
+            if fonts.len() == before {
+                skipped.push(path);
+            }
         }
     }
 }

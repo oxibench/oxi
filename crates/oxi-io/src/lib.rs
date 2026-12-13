@@ -7,6 +7,8 @@
 //! - [`expand`]: input arguments: globs, `@list.txt` files and `-` for stdin.
 //! - [`output`]: output paths, directories and templates such as `out/{stem}-p{page:03}.png`.
 //! - [`temp`]: a scoped temporary directory removed on drop.
+//! - [`system_fonts`]: the platform's font directories, passed to layout as a
+//!   fallback for characters the bundled fonts cannot draw.
 //! - [`model_dir`]: the per-user ML model directory and how `ml.*` tools get it.
 //! - `models` (not on wasm32): list, verify, download (system curl) and delete
 //!   the local ML weights.
@@ -19,6 +21,7 @@ pub mod model_dir;
 pub mod models;
 pub mod output;
 pub mod read;
+pub mod system_fonts;
 pub mod temp;
 pub mod write;
 

@@ -18,4 +18,6 @@ typst-pdf = { version = "0.15.1", default-features = false }
 workspace = true
 
 [dev-dependencies]
+# The platform's system font directories, as the shells pass them.
+oxi-io.workspace = true
 lopdf = { version = "0.48.0", default-features = false }

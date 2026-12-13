@@ -2,7 +2,7 @@
 //! everywhere) with the original string in `aria-label`; images are embedded
 //! as PNG data URIs. Ids are sequential, so output is deterministic.
 
-use crate::fonts::{FontDb, SubstitutionLog};
+use crate::fonts::{Fallback, FontDb, SubstitutionLog};
 use crate::pixels;
 use crate::sanitize;
 use crate::text;
@@ -15,9 +15,11 @@ use std::sync::Arc;
 /// Encode a drawing as an SVG document.
 pub fn encode(ctx: &Ctx, v: &Vector) -> Result<String> {
     let v = sanitize::vector(ctx, v)?;
+    let db = FontDb::for_ctx(ctx);
     let mut w = SvgWriter {
         ctx,
-        db: FontDb::for_ctx(ctx),
+        fb: Fallback::new(db.clone()),
+        db,
         log: SubstitutionLog::new(),
         defs: String::new(),
         body: String::new(),
@@ -147,6 +149,7 @@ fn png_data_uri(r: &Raster) -> Option<String> {
 struct SvgWriter<'a> {
     ctx: &'a Ctx,
     db: Arc<FontDb>,
+    fb: Fallback,
     log: SubstitutionLog,
     defs: String,
     body: String,
@@ -250,8 +253,20 @@ impl SvgWriter<'_> {
                     return Ok(());
                 };
                 self.log.report(self.ctx, resolved.substitution.as_ref());
-                let run = text::shape_with(&resolved.face, t, font.size);
-                let segs = text::run_outline(&resolved.face, &run, *x, *y);
+                let segs =
+                    match self
+                        .fb
+                        .segments(self.ctx, &resolved.face, t, font.weight, font.italic)
+                    {
+                        None => {
+                            let run = text::shape_with(&resolved.face, t, font.size);
+                            text::run_outline(&resolved.face, &run, *x, *y)
+                        }
+                        Some(segments) => text::shape_pieces(t, &segments, font.size)
+                            .iter()
+                            .flat_map(|p| text::run_outline(&p.face, &p.run, *x + p.x, *y))
+                            .collect(),
+                    };
                 let fill = self.paint_attrs("fill", fill);
                 let _ = writeln!(
                     self.body,

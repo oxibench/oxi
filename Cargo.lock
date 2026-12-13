@@ -6488,6 +6488,7 @@ dependencies = [
  "krilla",
  "lopdf",
  "oxi-core",
+ "oxi-io",
  "png 0.18.1",
  "rustybuzz",
  "serde_json",
@@ -6552,6 +6553,7 @@ version = "0.1.0"
 dependencies = [
  "lopdf",
  "oxi-core",
+ "oxi-io",
  "oxi-render",
  "typst",
  "typst-layout",

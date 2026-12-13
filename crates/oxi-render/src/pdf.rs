@@ -1,7 +1,7 @@
 //! `Pages` to PDF with krilla: real, selectable text in subset embedded fonts,
 //! vector paths, images and document metadata.
 
-use crate::fonts::{Face, FontBytes, FontDb, SubstitutionLog};
+use crate::fonts::{Face, Fallback, FontBytes, FontDb, SubstitutionLog};
 use crate::pixels;
 use crate::sanitize;
 use crate::text;
@@ -35,9 +35,11 @@ pub fn encode(ctx: &Ctx, pages: &Pages) -> Result<Vec<u8>> {
         ..SerializeSettings::default()
     };
     let mut doc = Document::new_with(settings);
+    let db = FontDb::for_ctx(ctx);
     let mut w = Writer {
         ctx,
-        db: FontDb::for_ctx(ctx),
+        fb: Fallback::new(db.clone()),
+        db,
         log: SubstitutionLog::new(),
         fonts: Vec::new(),
     };
@@ -246,9 +248,30 @@ fn k_path(segs: &[PathSeg]) -> Option<krilla::geom::Path> {
     b.finish()
 }
 
+/// Draw one shaped run with its baseline starting at `(x, y)`.
+fn draw_run(s: &mut Surface<'_>, run: &text::ShapedRun, font: Font, t: &str, x: f32, y: f32) {
+    let glyphs: Vec<KrillaGlyph> = run
+        .glyphs
+        .iter()
+        .map(|g| {
+            KrillaGlyph::new(
+                GlyphId::new(u32::from(g.id)),
+                g.x_advance / run.size,
+                g.x_offset / run.size,
+                g.y_offset / run.size,
+                0.0,
+                g.text_range.clone(),
+                None,
+            )
+        })
+        .collect();
+    s.draw_glyphs(Point::from_xy(x, y), &glyphs, font, t, run.size, false);
+}
+
 struct Writer<'a> {
     ctx: &'a Ctx,
     db: Arc<FontDb>,
+    fb: Fallback,
     log: SubstitutionLog,
     /// One krilla font per face, so each face is embedded once.
     fonts: Vec<(Arc<Face>, Option<Font>)>,
@@ -320,32 +343,41 @@ impl Writer<'_> {
                     return;
                 };
                 self.log.report(self.ctx, resolved.substitution.as_ref());
-                let Some(kfont) = self.font(&resolved.face) else {
+                let segments =
+                    self.fb
+                        .segments(self.ctx, &resolved.face, t, font.weight, font.italic);
+                let Some(segments) = segments else {
+                    // Every glyph is in the resolved face: one run.
+                    let Some(kfont) = self.font(&resolved.face) else {
+                        return;
+                    };
+                    let run = text::shape_with(&resolved.face, t, font.size);
+                    if run.size <= 0.0 || run.glyphs.is_empty() {
+                        return;
+                    }
+                    s.push_transform(&k_transform(transform));
+                    s.set_fill(k_fill(fill));
+                    s.set_stroke(None);
+                    draw_run(s, &run, kfont, t, *x, *y);
+                    s.pop();
                     return;
                 };
-                let run = text::shape_with(&resolved.face, t, font.size);
-                if run.size <= 0.0 || run.glyphs.is_empty() {
-                    return;
-                }
-                let glyphs: Vec<KrillaGlyph> = run
-                    .glyphs
-                    .iter()
-                    .map(|g| {
-                        KrillaGlyph::new(
-                            GlyphId::new(u32::from(g.id)),
-                            g.x_advance / run.size,
-                            g.x_offset / run.size,
-                            g.y_offset / run.size,
-                            0.0,
-                            g.text_range.clone(),
-                            None,
-                        )
-                    })
-                    .collect();
+                let pieces = text::shape_pieces(t, &segments, font.size);
                 s.push_transform(&k_transform(transform));
                 s.set_fill(k_fill(fill));
                 s.set_stroke(None);
-                s.draw_glyphs(Point::from_xy(*x, *y), &glyphs, kfont, t, run.size, false);
+                for p in pieces {
+                    let Some(kfont) = self.font(&p.face) else {
+                        continue;
+                    };
+                    let Some(pt) = t.get(p.range.clone()) else {
+                        continue;
+                    };
+                    if p.run.size <= 0.0 || p.run.glyphs.is_empty() {
+                        continue;
+                    }
+                    draw_run(s, &p.run, kfont, pt, *x + p.x, *y);
+                }
                 s.pop();
             }
             VecItem::Image {

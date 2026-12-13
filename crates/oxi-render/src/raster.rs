@@ -1,6 +1,6 @@
 //! `Vector` to `Raster` with tiny-skia.
 
-use crate::fonts::{FontDb, SubstitutionLog};
+use crate::fonts::{Fallback, FontDb, SubstitutionLog};
 use crate::pixels;
 use crate::sanitize;
 use crate::text;
@@ -66,9 +66,11 @@ pub fn rasterize(ctx: &Ctx, v: &Vector, opts: &RasterOptions) -> Result<Raster> 
         pixmap.fill(bg);
     }
     let scale = opts.dpi / 72.0;
+    let db = FontDb::for_ctx(ctx);
     let mut r = Renderer {
         ctx,
-        db: FontDb::for_ctx(ctx),
+        fb: Fallback::new(db.clone()),
+        db,
         log: SubstitutionLog::new(),
         layers: 1,
         width: w,
@@ -206,6 +208,7 @@ fn sk_stroke(s: &Stroke, path: &sk::Path, ts: sk::Transform) -> sk::Stroke {
 struct Renderer<'a> {
     ctx: &'a Ctx,
     db: Arc<FontDb>,
+    fb: Fallback,
     log: SubstitutionLog,
     /// Canvases alive at once, for the pixel limit.
     layers: u32,
@@ -267,19 +270,20 @@ impl Renderer<'_> {
                     return Ok(());
                 };
                 self.log.report(self.ctx, resolved.substitution.as_ref());
-                let run = text::shape_with(&resolved.face, s, font.size);
-                if run.missing > 0 {
-                    self.ctx.warn(
-                        "W-FONT-MISSING-GLYPH",
-                        format!(
-                            "font `{}` has no glyph for {} character(s) in `{}`",
-                            resolved.face.family,
-                            run.missing,
-                            s.chars().take(40).collect::<String>()
-                        ),
-                    );
-                }
-                let segs = text::run_outline(&resolved.face, &run, *x, *y);
+                let segs =
+                    match self
+                        .fb
+                        .segments(self.ctx, &resolved.face, s, font.weight, font.italic)
+                    {
+                        None => {
+                            let run = text::shape_with(&resolved.face, s, font.size);
+                            text::run_outline(&resolved.face, &run, *x, *y)
+                        }
+                        Some(segments) => text::shape_pieces(s, &segments, font.size)
+                            .iter()
+                            .flat_map(|p| text::run_outline(&p.face, &p.run, *x + p.x, *y))
+                            .collect(),
+                    };
                 if let (Some(path), Some(paint)) = (sk_path(&segs), sk_paint(fill)) {
                     let ts = ts.pre_concat(sk_transform(transform));
                     pm.fill_path(&path, &paint, sk::FillRule::Winding, ts, mask);

@@ -183,7 +183,9 @@ pub fn to_markup(ctx: &Ctx, doc: &Doc) -> Result<Prepared> {
 
 /// Lay out `doc` and return the PDF bytes and page count.
 pub fn to_pdf(ctx: &Ctx, doc: &Doc) -> Result<(Vec<u8>, usize)> {
-    let (markup, files, fonts) = to_markup(ctx, doc)?;
+    let (markup, files, mut fonts) = to_markup(ctx, doc)?;
+    // System fonts only for characters the loaded fonts cannot draw.
+    fonts.add_fallbacks(ctx, &markup);
     ctx.progress(1, 3, "step");
     let today = date(ctx.now_epoch);
     let world = OxiWorld::new(markup, files, fonts, today)
