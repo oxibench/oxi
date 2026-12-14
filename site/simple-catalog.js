@@ -84,7 +84,7 @@ window.OXI_CATS = [
    * FLAC, Ogg and Opus, and writes WAV, FLAC, Ogg Vorbis and Opus (no MP3 encoder). */
   const M = "wasm:media";
   add("video-trim", "media", "Trim video", "Cut a video to a start and end time without re-encoding. Works on iPhone HEVC videos.", "cut clip shorten mp4 mov webm mkv hevc iphone screen recording", M, "oxi video trim clip.mp4 --start 5 --end 20 -o short.mp4", { popular: true, badge: "NEW" });
-  add("video-convert", "media", "Convert video container", "MP4 ↔ MOV and WebM ↔ MKV in seconds, without re-encoding.", "remux mp4 mov webm mkv convert container quicktime", M, "oxi video remux clip.mov --format mp4 -o clip.mp4");
+  add("video-convert", "media", "Convert video container", "Switch between MP4, MOV, MKV and WebM in seconds, without re-encoding.", "remux mp4 mov webm mkv convert container quicktime", M, "oxi video remux clip.mov --format mp4 -o clip.mp4");
   add("video-extract-audio", "media", "Extract audio from video", "Save the sound track of a video as M4A, Opus or Ogg, untouched.", "audio soundtrack mp4 m4a opus rip demux", M, "oxi video extract-audio clip.mp4 -o clip.m4a", P);
   add("video-to-gif", "media", "Video to GIF", "Turn a few seconds of an H.264, VP9 or AV1 video into an animated GIF.", "gif animated meme clip convert", M, "oxi video to-gif clip.mp4 -o clip.gif");
   add("video-thumbnail", "media", "Grab a frame", "Save one frame of a video as a PNG or JPEG thumbnail.", "thumbnail screenshot still poster frame png jpeg", M, "oxi video thumbnail clip.mp4 --time 3 -o frame.png");

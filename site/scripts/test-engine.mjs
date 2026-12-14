@@ -171,9 +171,17 @@ const isMp4 = (b) => b.subarray(4, 8).toString('latin1') === 'ftyp';
 const isPng = (b) => b.readUInt32BE(0) === 0x89504e47;
 const wav = (b) => starts(b, 'RIFF') && b.subarray(8, 12).toString('latin1') === 'WAVE';
 const saved = (name, bytes) => { fs.writeFileSync(path.join(fx, name), bytes); return name; };
+/** Codec names and decoded video frame count, to compare a remux with its source. */
+const streamsOf = (name) => {
+  const bin = ffmpeg && ffmpeg.replace(/ffmpeg$/, 'ffprobe');
+  const codecs = ffprobe(name, 'stream=codec_name').match(/codec_name=\w+/g) || [];
+  const r = spawnSync(bin, ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', path.join(fx, name)], { encoding: 'utf8' });
+  return `${codecs.join(' ')} frames=${r.status === 0 ? r.stdout.trim() : '?'}`;
+};
 const MEDIA_CASES = [
   { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
-  { id: 'video-convert', label: 'video-convert (MP4 to MKV is refused in plain words)', files: ['clip.mp4'], opts: { format: 'mkv' }, expectErr: /This MP4 file can only become MOV or MP4/ },
+  { id: 'video-convert', label: 'video-convert (H.264 MP4 to MKV)', files: ['clip.mp4'], opts: { format: 'mkv' }, check: (o) => o.name === 'clip.mkv' && starts(o.bytes, '\x1aE\xdf\xa3') && streamsOf(saved('c.mkv', o.bytes)) === streamsOf('clip.mp4') && /h264 codec_name=aac/.test(streamsOf('c.mkv')) },
+  { id: 'video-convert', label: 'video-convert (VP9+Opus WebM to MP4)', files: ['clip.webm'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && streamsOf(saved('c.mp4', o.bytes)) === streamsOf('clip.webm') && /vp9 codec_name=opus/.test(streamsOf('c.mp4')) },
   { id: 'video-convert', label: 'video-convert (Automatic: MP4 becomes MOV)', files: ['clip.mp4'], opts: { format: 'auto' }, check: (o) => o.name === 'clip.mov' },
   { id: 'video-extract-audio', files: ['clip.mp4'], preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
   { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) },
@@ -201,6 +209,7 @@ const MEDIA_CASES = [
 ];
 const HEVC_CASES = [
   { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
+  { id: 'video-convert', label: 'video-convert (HEVC MOV to WebM is refused in plain words)', files: ['clip.mov'], opts: { format: 'webm' }, expectErr: /HEVC \(H\.265\), which WebM cannot hold[\s\S]*Pick MKV instead/ },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) },
   { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV)', files: ['clip.mov'], check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) },
   { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },

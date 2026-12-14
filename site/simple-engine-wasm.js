@@ -143,8 +143,20 @@
         hint: "Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.",
       };
     }
+    if (code === "E-VIDEO-REMUX-CODEC") {
+      const m = /^(.+?) (video|audio) cannot go into (\w+)/i.exec(message) || [];
+      const codec = m[1] || "This codec";
+      const target = (m[3] || "this format").toUpperCase().replace("WEBM", "WebM");
+      const holds = target === "WebM" ? "WebM holds only VP8, VP9 and AV1 video with Opus or Vorbis sound"
+        : target === "MOV" ? "MOV holds H.264, HEVC and AV1 video with AAC or Opus sound"
+        : "MP4 holds H.264, HEVC, AV1 and VP9 video with AAC or Opus sound";
+      return {
+        message: `This file's ${m[2] || "video"} is ${codec}, which ${target} cannot hold. Converting here copies the ${m[2] || "video"} as it is, without re-encoding.`,
+        hint: `${holds}. Pick MKV instead: it holds every codec this page reads${target === "WebM" ? ", and MP4 also holds H.264 and HEVC" : ""}.`,
+      };
+    }
     if (code === "E-VIDEO-REMUX-PAIR") {
-      return { hint: "Without re-encoding, MP4 and MOV convert into each other, and WebM and MKV into each other. Other pairs need a re-encode this engine cannot do yet." };
+      return { hint: "Pick MP4, MOV, MKV or WebM as the target." };
     }
     if (code === "E-NO-ROUTE" && /to mp3\b/.test(message)) {
       return { message: "This engine cannot write MP3 (there is no pure-Rust MP3 encoder yet).", hint: "Save as WAV, FLAC, Ogg Vorbis or Opus instead." };
@@ -300,29 +312,22 @@
     },
     "video-convert": {
       accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true,
-      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 \u2194 MOV, WebM \u2194 MKV"], ["mp4", "MP4 (from MOV)"], ["mov", "MOV (from MP4)"], ["webm", "WebM (from MKV)"], ["mkv", "MKV (from WebM)"]] }],
+      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 \u2194 MOV, WebM \u2194 MKV"], ["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"]] }],
       job: (v, files) => {
-        // Without re-encoding the engine converts only within a family: MP4/MOV share one
-        // container format, WebM/MKV the other. Pick the partner per file, and refuse an
-        // impossible pair here with a plain message instead of the engine's error.
-        const fam = (f) => {
-          const ext = String((f && f.name) || "").toLowerCase().split(".").pop();
-          if (["mp4", "m4v", "mov", "qt"].includes(ext)) return { family: "mp4", partner: ext === "mov" || ext === "qt" ? "mp4" : "mov", label: ext.toUpperCase() };
-          if (["webm", "mkv"].includes(ext)) return { family: "mkv", partner: ext === "webm" ? "mkv" : "webm", label: ext.toUpperCase() };
-          return null;
-        };
-        const infos = (files || []).map(fam);
+        // The engine copies the streams without re-encoding into any of the four
+        // containers. When the target cannot hold a codec (H.264 or HEVC in WebM, VP9 in
+        // MOV) it refuses, and friendlyMedia explains. Automatic picks the family partner.
         if (v.format === "auto") {
-          if (!infos.length || infos.some((i) => !i)) throw siteErr("E-SITE-REMUX", "Automatic needs .mp4, .mov, .webm or .mkv files. Choose the target format instead.");
-          const targets = new Set(infos.map((i) => i.partner));
-          if (targets.size > 1) throw siteErr("E-SITE-REMUX", "These files would go to different formats. Convert MP4/MOV files and WebM/MKV files separately.");
-          return { pipeline: { steps: [{ tool: "video.remux", opts: { format: [...targets][0] } }] } };
-        }
-        const want = ["mp4", "mov"].includes(v.format) ? "mp4" : "mkv";
-        const bad = infos.find((i) => i && i.family !== want);
-        if (bad) {
-          const ok = bad.family === "mp4" ? "MOV or MP4" : "MKV or WebM";
-          throw siteErr("E-SITE-REMUX", `This ${bad.label} file can only become ${ok} here: converting between the MP4/MOV family and the WebM/MKV family is not supported in the browser yet. Pick "Automatic" or ${ok}.`);
+          const partner = (f) => {
+            const ext = String((f && f.name) || "").toLowerCase().split(".").pop();
+            if (["mp4", "m4v", "mov", "qt"].includes(ext)) return ext === "mov" || ext === "qt" ? "mp4" : "mov";
+            if (["webm", "mkv"].includes(ext)) return ext === "webm" ? "mkv" : "webm";
+            return null;
+          };
+          const targets = (files || []).map(partner);
+          if (!targets.length || targets.some((t) => !t)) throw siteErr("E-SITE-REMUX", "Automatic needs .mp4, .mov, .webm or .mkv files. Choose the target format instead.");
+          if (new Set(targets).size > 1) throw siteErr("E-SITE-REMUX", "These files would go to different formats. Choose the target format instead.");
+          return { pipeline: { steps: [{ tool: "video.remux", opts: { format: targets[0] } }] } };
         }
         return { pipeline: { steps: [{ tool: "video.remux", opts: { format: v.format } }] } };
       },
