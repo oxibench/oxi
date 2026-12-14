@@ -15,4 +15,10 @@
   if (m !== "advanced") m = "simple";
   document.documentElement.setAttribute("data-mode", m);
   document.documentElement.classList.add("js");
+  /* Install as an app and work offline: coi-sw.js caches what the page has used. */
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("coi-sw.js", { scope: "./" }).catch(function () { /* optional */ });
+    });
+  }
 })();
