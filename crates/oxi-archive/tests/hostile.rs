@@ -306,11 +306,10 @@ fn symlink_then_file_through_it_is_refused() {
             code(extract(&ctx, tar.clone(), json!({"symlinks": "error"}))),
             "E-ARCHIVE-SYMLINK"
         );
+        // Everything skipped: nothing to write, said plainly.
         assert_eq!(
-            extract(&ctx, tar.clone(), json!({"skip_unsafe": true}))
-                .unwrap()
-                .len(),
-            0
+            code(extract(&ctx, tar.clone(), json!({"skip_unsafe": true}))),
+            "E-ARCHIVE-EMPTY"
         );
         assert!(
             probe(&ctx, &tar)
@@ -579,14 +578,7 @@ fn extracting_an_archive_without_files_is_a_clear_error() {
     for fmt in ["zip", "tar"] {
         // Nothing at all, and only a folder.
         for entries in [vec![], vec![dir("empty", 0o755, 1_600_000_000)]] {
-            let blob = encode(
-                &ctx,
-                fmt,
-                Archive {
-                    entries,
-                    ..Archive::default()
-                },
-            );
+            let blob = encode(&ctx, fmt, Archive { entries });
             let e = err(extract(&ctx, blob, json!({})));
             assert_eq!(e.code, "E-ARCHIVE-EMPTY", "{fmt}");
             assert!(e.hint.is_some());

@@ -523,7 +523,7 @@ impl Tool for Extract {
             let filtered = !o.include.is_empty() || !o.exclude.is_empty() || o.skip_unsafe;
             let (msg, hint) = if filtered {
                 (
-                    "no entry in the archive matched the filters",
+                    "nothing was extracted: the filters or --skip-unsafe left no files",
                     "check --include / --exclude, or run `oxi archive list` to see the entries",
                 )
             } else {
