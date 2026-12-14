@@ -597,6 +597,9 @@ No output is given, so the JPEG bytes come back in `RunSummary.outputs[0].data`
 | `E-FORMAT-UNKNOWN` | 3 | Unknown `format`/`via`/pipeline `output`. |
 | `E-DETECT-UNKNOWN` | 3 | Input format not recognised. |
 | `E-NO-ROUTE` | 3 | No conversion route; the hint lists reachable formats. |
+| `E-NO-OUTPUT` | 2 | A transform found nothing to produce for this input (for example a filter that excludes everything). |
+| `E-ARCHIVE-EMPTY` | 2 | `archive.extract` found no files: the archive holds only folders or links, or `--include` / `--exclude` / `--skip-unsafe` left nothing. |
+| `E-RESOURCE-OUTSIDE` | 2 | A local image named by a document resolves outside the input's folder, or changed while being read. |
 | `E-OUTPUT-FORMAT` | 2 | Empty pipeline and no output format. |
 | `E-OUTPUT-AMBIGUOUS` | 2 | Several independent inputs into one file or stdout. |
 | `E-OUTPUT-STDOUT` | 2 | Several outputs for stdout. |
