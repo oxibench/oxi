@@ -32,6 +32,16 @@ impl Shown {
 const FIGURE_SPACE: char = '\u{2007}';
 /// Longest output kept; Excel cells hold at most 32,767 characters.
 const MAX_OUT: usize = 32_767;
+/// Excel refuses number format codes longer than 255 characters.
+pub(crate) const MAX_CODE_CHARS: usize = 255;
+
+/// Whether `code` is within Excel's length limit. Longer codes print as
+/// General; the reader warns and replaces them, this is the backstop.
+fn code_ok(code: &str) -> bool {
+    // Four bytes per character at most: a cheap bound before counting.
+    code.len() <= MAX_CODE_CHARS
+        || (code.len() <= MAX_CODE_CHARS * 4 && code.chars().count() <= MAX_CODE_CHARS)
+}
 
 /// Format code of a built-in number format id (en-US).
 pub(crate) fn builtin(id: u32) -> Option<&'static str> {
@@ -571,6 +581,9 @@ pub(crate) fn format_number(code: &str, v: f64, date1904: bool) -> Shown {
     if !v.is_finite() {
         return Shown::plain("#NUM!".into());
     }
+    if !code_ok(code) {
+        return Shown::plain(general(v));
+    }
     let fmt = Format::parse(code);
     let Some((sec, unsigned)) = fmt.pick(v) else {
         return Shown::plain(general(v));
@@ -601,6 +614,9 @@ pub(crate) fn format_number(code: &str, v: f64, date1904: bool) -> Shown {
 
 /// Format text `s` with format `code`: the text section, or as is.
 pub(crate) fn format_text(code: &str, s: &str) -> Shown {
+    if !code_ok(code) {
+        return Shown::plain(s.to_string());
+    }
     let fmt = Format::parse(code);
     let sec = match fmt.sections.len() {
         4 => fmt.sections.get(3),
@@ -1246,19 +1262,55 @@ fn format_fraction(toks: &[Tok], slash: usize, a: f64) -> String {
     out
 }
 
-/// Closest fraction to `x` in `[0, 1)` with a denominator up to `max`.
+/// Closest fraction to `x` in `[0, 1)` with a denominator up to `max`,
+/// the smaller denominator on a tie. Continued fractions: the answer is the
+/// last convergent within `max` or the best semiconvergent after it.
 fn best_fraction(x: f64, max: u64) -> (u64, u64) {
-    let mut best = (0u64, 1u64);
-    let mut err = f64::INFINITY;
-    for d in 1..=max.max(1) {
-        let n = (x * d as f64).round();
-        let e = (x - n / d as f64).abs();
-        if e < err - 1e-12 {
-            err = e;
-            best = (n as u64, d);
-            if e == 0.0 {
-                break;
-            }
+    let max = max.max(1);
+    if !x.is_finite() || x <= 0.0 {
+        return (0, 1);
+    }
+    // (p0/q0, p1/q1): the two latest convergents.
+    let (mut p0, mut q0, mut p1, mut q1) = (0u64, 1u64, 1u64, 0u64);
+    let mut r = x;
+    for _ in 0..64 {
+        let a = r.floor();
+        if !(0.0..1e15).contains(&a) {
+            break;
+        }
+        let a = a as u64;
+        let (Some(q2), Some(p2)) = (
+            a.checked_mul(q1).and_then(|v| v.checked_add(q0)),
+            a.checked_mul(p1).and_then(|v| v.checked_add(p0)),
+        ) else {
+            break;
+        };
+        if q2 > max {
+            break;
+        }
+        (p0, q0, p1, q1) = (p1, q1, p2, q2);
+        let f = r - a as f64;
+        if f <= 1e-12 {
+            break;
+        }
+        r = 1.0 / f;
+    }
+    if q1 == 0 {
+        return ((x.round()) as u64, 1);
+    }
+    let err = |p: u64, q: u64| (x - p as f64 / q as f64).abs();
+    let mut best = (p1, q1);
+    // Semiconvergent: the largest k keeping the denominator within `max`.
+    let k = (max - q0.min(max)) / q1;
+    if k > 0
+        && let (Some(ps), Some(qs)) = (
+            k.checked_mul(p1).and_then(|v| v.checked_add(p0)),
+            k.checked_mul(q1).and_then(|v| v.checked_add(q0)),
+        )
+    {
+        let (es, eb) = (err(ps, qs), err(p1, q1));
+        if es < eb - 1e-12 || ((es - eb).abs() <= 1e-12 && qs < q1) {
+            best = (ps, qs);
         }
     }
     best
@@ -1434,6 +1486,68 @@ mod tests {
         format_number(code, v, false)
             .text
             .replace(FIGURE_SPACE, " ")
+    }
+
+    /// The old exhaustive search, as the reference for `best_fraction`.
+    fn brute_fraction(x: f64, max: u64) -> (u64, u64) {
+        let mut best = (0u64, 1u64);
+        let mut err = f64::INFINITY;
+        for d in 1..=max.max(1) {
+            let n = (x * d as f64).round();
+            let e = (x - n / d as f64).abs();
+            if e < err - 1e-12 {
+                err = e;
+                best = (n as u64, d);
+                if e == 0.0 {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn best_fraction_matches_exhaustive_search() {
+        for max in [1u64, 9, 99, 999] {
+            for i in 0..2000 {
+                let x = f64::from(i) / 2000.0 + 0.000_123_7 * f64::from(i % 7);
+                let x = x.fract();
+                let (n, d) = best_fraction(x, max);
+                let (bn, bd) = brute_fraction(x, max);
+                let (e, be) = (
+                    (x - n as f64 / d as f64).abs(),
+                    (x - bn as f64 / bd as f64).abs(),
+                );
+                assert!(
+                    d <= max && (e - be).abs() < 1e-9,
+                    "x={x} max={max}: {n}/{d} vs {bn}/{bd}"
+                );
+            }
+        }
+        assert_eq!(
+            best_fraction(std::f64::consts::PI.fract(), 99_999),
+            brute_fraction(std::f64::consts::PI.fract(), 99_999)
+        );
+        assert_eq!(best_fraction(0.0, 9), (0, 1));
+        assert_eq!(best_fraction(0.5, 9), (1, 2));
+    }
+
+    #[test]
+    fn hostile_codes_are_fast() {
+        let t = std::time::Instant::now();
+        // Five-digit denominators on many values: bounded work per cell.
+        for i in 0..20_000 {
+            let _ = f("# ?????/?????", f64::from(i) * 0.000_731 + 0.123_456_789);
+        }
+        // Over-long codes print as General.
+        let long = "0".repeat(1_000_000);
+        assert_eq!(f(&long, 12.5), "12.5");
+        let exp = format!("0E+{}", "0".repeat(1_000_000));
+        assert_eq!(f(&exp, 12.5), "12.5");
+        assert_eq!(format_text(&"@".repeat(300), "x").text, "x");
+        assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
+        // 255 characters is still a valid code.
+        assert_eq!(f(&"0".repeat(255), 1.0).len(), 255);
     }
 
     /// Known Excel output (en-US).

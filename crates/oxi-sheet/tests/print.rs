@@ -537,3 +537,145 @@ fn hostile_row_heights_are_bounded() {
         t.row_heights
     );
 }
+
+// ---------------------------------------------------------------- denial of service
+
+/// Fail a timing assertion only when the build is optimised: debug builds
+/// are many times slower, and the point is "seconds, not minutes".
+fn fast(t: std::time::Instant, secs: f64) {
+    let limit = if cfg!(debug_assertions) {
+        secs * 10.0
+    } else {
+        secs
+    };
+    assert!(t.elapsed().as_secs_f64() < limit, "took {:?}", t.elapsed());
+}
+
+#[test]
+fn tiny_default_rows_do_not_hide_tall_rows_from_the_page_limit() {
+    // Every row 409 pt tall, default 0.01 pt: one row per page.
+    let mut data = String::from("<sheetData>");
+    for r in 1..=100_000u32 {
+        data.push_str(&format!(
+            r#"<row r="{r}" ht="409" customHeight="1"><c r="A{r}"><v>1</v></c></row>"#
+        ));
+    }
+    data.push_str("</sheetData>");
+    let ws = worksheet(r#"<sheetFormatPr defaultRowHeight="0.01"/>"#, &data, "");
+    let bytes = one_sheet(&ws, "", &[], false);
+    let t = std::time::Instant::now();
+    let e = to_doc(bytes).unwrap_err();
+    assert_eq!(e.code, "E-LIMIT-PAGES", "{e:?}");
+    fast(t, 1.0);
+}
+
+#[test]
+fn the_page_limit_counts_every_print_area_together() {
+    // Four areas of 60 rows of 409 pt: about 60 pages each, 240 in all.
+    let mut data = String::from("<sheetData>");
+    for r in 1..=60u32 {
+        data.push_str(&format!(
+            r#"<row r="{r}" ht="409" customHeight="1"><c r="A{r}"><v>{r}</v></c></row>"#
+        ));
+    }
+    data.push_str("</sheetData>");
+    let ws = worksheet("", &data, "");
+    let names = r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Only!$A$1:$A$60,Only!$A$1:$A$60,Only!$A$1:$A$60,Only!$A$1:$A$60</definedName></definedNames>"#;
+    let mut ctx = ctx();
+    ctx.limits.max_pages = 100;
+    let e = to_doc_with(&ctx, one_sheet(&ws, names, &[], false)).unwrap_err();
+    assert_eq!(e.code, "E-LIMIT-PAGES", "{e:?}");
+    // Each area alone fits.
+    let one = r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Only!$A$1:$A$60</definedName></definedNames>"#;
+    assert!(to_doc_with(&ctx, one_sheet(&ws, one, &[], false)).is_ok());
+}
+
+#[test]
+fn empty_sized_rows_around_two_cells_print_small_and_fast() {
+    // Two cells at the ends, 100k empty rows with a height between them.
+    let mut data = String::from(r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row>"#);
+    for r in 2..100_000u32 {
+        data.push_str(&format!(r#"<row r="{r}" ht="20" customHeight="1"/>"#));
+    }
+    data.push_str(r#"<row r="100000"><c r="A100000"><v>2</v></c></row></sheetData>"#);
+    let ws = worksheet("", &data, "");
+    let t = std::time::Instant::now();
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(&ctx, one_sheet(&ws, "", &[], false)).unwrap();
+    fast(t, 1.0);
+    let rows: usize = tables(&doc).iter().map(|t| t.rows.len()).sum();
+    assert_eq!(rows, 2);
+    assert!(warnings(&events).contains(&"W-SHEET-PRINT-SPARSE".to_string()));
+    // Trailing sized rows after the last cell never print.
+    let mut data = String::from(
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#,
+    );
+    for r in 3..100_000u32 {
+        data.push_str(&format!(r#"<row r="{r}" ht="409" customHeight="1"/>"#));
+    }
+    data.push_str("</sheetData>");
+    let t = std::time::Instant::now();
+    let doc = to_doc(one_sheet(&worksheet("", &data, ""), "", &[], false)).unwrap();
+    fast(t, 1.0);
+    let rows: usize = tables(&doc).iter().map(|t| t.rows.len()).sum();
+    assert_eq!(rows, 2);
+}
+
+#[test]
+fn a_flood_of_page_breaks_is_capped_and_fast() {
+    let mut data = String::from("<sheetData>");
+    for r in 1..=3000u32 {
+        data.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+    }
+    data.push_str("</sheetData>");
+    let mut post = String::from(r#"<rowBreaks count="200000" manualBreakCount="200000">"#);
+    for i in 0..200_000u32 {
+        post.push_str(&format!(
+            r#"<brk id="{}" max="16383" man="1"/>"#,
+            i % 3000 + 1
+        ));
+    }
+    post.push_str(r#"</rowBreaks><colBreaks>"#);
+    for i in 0..200_000u32 {
+        post.push_str(&format!(r#"<brk id="{}" man="1"/>"#, i % 16_000 + 1));
+    }
+    post.push_str("</colBreaks>");
+    let ws = worksheet("", &data, &post);
+    let (ctx, events) = ctx_with_events();
+    let t = std::time::Instant::now();
+    let doc = to_doc_with(&ctx, one_sheet(&ws, "", &[], false)).unwrap();
+    fast(t, 2.0);
+    // Only the first 1,026 row breaks count: rows 1..=1026 each start a page.
+    let n = tables(&doc).len();
+    assert!((1000..=1100).contains(&n), "{n} tables");
+    assert!(warnings(&events).contains(&"W-SHEET-PRINT-BREAKS".to_string()));
+}
+
+#[test]
+fn a_flood_of_column_definitions_is_capped_and_fast() {
+    let mut pre = String::from("<cols>");
+    for i in 0..200_000u32 {
+        let c = i % 16_384 + 1;
+        pre.push_str(&format!(
+            r#"<col min="{c}" max="16384" width="{}" customWidth="1"/>"#,
+            i % 30 + 1
+        ));
+    }
+    // Later definitions win: column B is hidden by the last one read.
+    pre.push_str(r#"<col min="2" max="2" hidden="1"/></cols>"#);
+    let data = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row></sheetData>"#;
+    let ws = worksheet(&pre, data, "");
+    let (ctx, events) = ctx_with_events();
+    let t = std::time::Instant::now();
+    let doc = to_doc_with(&ctx, one_sheet(&ws, "", &[], false)).unwrap();
+    fast(t, 1.0);
+    assert!(warnings(&events).contains(&"W-SHEET-PRINT-COLS".to_string()));
+    // The extra hiding definition was past the cap, so B still prints.
+    assert!(text(&doc).contains('2'));
+    // Within the cap, the last definition wins.
+    let pre = r#"<cols><col min="1" max="5" width="20"/><col min="2" max="2" hidden="1"/></cols>"#;
+    let doc = to_doc(one_sheet(&worksheet(pre, data, ""), "", &[], false)).unwrap();
+    let t = tables(&doc)[0];
+    assert_eq!(t.widths.len(), 2);
+    assert!(!text(&doc).contains('2'));
+}

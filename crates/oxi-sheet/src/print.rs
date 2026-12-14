@@ -44,6 +44,13 @@ const GRID: Border = Border {
 };
 /// Excel's default row height for Calibri 11.
 const DEFAULT_ROW_PT: f32 = 15.0;
+/// Excel allows 1,026 manual page breaks in each direction.
+const MAX_BREAKS: usize = 1026;
+/// Column definitions read per sheet; Excel needs at most one per column.
+const MAX_COL_DEFS: usize = MAX_COLS as usize;
+/// The thinnest row the page estimate assumes, in points, so a file cannot
+/// shrink the estimate with near-zero row heights.
+const MIN_EST_ROW_PT: f32 = 2.0;
 /// Cell padding at 100 %, in points. Excel pads about 2 pt left and right;
 /// the vertical values place a single line where Excel draws it, with the
 /// text's descenders inside the bottom padding (the layout's line box runs
@@ -483,6 +490,19 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                         (attr(&e, "numFmtId", what)?, attr(&e, "formatCode", what)?)
                         && let Ok(id) = id.trim().parse::<u32>()
                     {
+                        // Excel caps format codes at 255 characters; a longer
+                        // one cannot come from Excel and prints as General.
+                        let code = if code.chars().take(numfmt::MAX_CODE_CHARS + 1).count()
+                            > numfmt::MAX_CODE_CHARS
+                        {
+                            ctx.warn(
+                                "W-SHEET-NUMFMT-LONG",
+                                format!("number format {id} is longer than 255 characters; General was used"),
+                            );
+                            "General".to_string()
+                        } else {
+                            code
+                        };
                         st.num_fmts.insert(id, code);
                         count += 1;
                         check_cells(ctx, count)?;
@@ -870,6 +890,9 @@ impl Default for Margins {
 struct Ws {
     cells: Vec<(u32, u32, CellData)>,
     cols: Vec<ColDef>,
+    /// For each column, the index in `cols` of the definition that applies
+    /// (the last one covering it), or `u32::MAX`. Built once after parsing.
+    col_owner: Vec<u32>,
     rows: BTreeMap<u32, RowDef>,
     default_width_px: Option<f32>,
     /// `sheetFormatPr defaultRowHeight`, else 15 pt.
@@ -973,6 +996,7 @@ fn flag(v: Option<String>) -> bool {
 
 fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
     let mut ws = Ws::default();
+    let (mut cols_capped, mut breaks_capped) = (false, false);
     let mut x = XmlReader::new(ctx, text, what);
     let mut row: u32 = 0;
     let mut next_col: u32 = 0;
@@ -1151,6 +1175,15 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .map(|v| v.min(409.0));
             }
+            b"col" if ws.cols.len() >= MAX_COL_DEFS => {
+                if !cols_capped {
+                    cols_capped = true;
+                    ctx.warn(
+                        "W-SHEET-PRINT-COLS",
+                        format!("`{what}` has more than {MAX_COL_DEFS} column definitions; the rest were ignored"),
+                    );
+                }
+            }
             b"col" => {
                 let num = |v: Option<String>| v.and_then(|v| v.trim().parse::<u32>().ok());
                 let min = num(attr(&e, "min", what)?).unwrap_or(1).clamp(1, MAX_COLS);
@@ -1214,19 +1247,75 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
             b"colBreaks" => breaks_rows = Some(false),
             b"brk" => {
                 if let Some(id) = attr(&e, "id", what)?.and_then(|v| v.trim().parse::<u32>().ok()) {
-                    match breaks_rows {
-                        Some(true) => ws.row_breaks.push(id.min(MAX_ROWS)),
-                        Some(false) => ws.col_breaks.push(id.min(MAX_COLS)),
-                        None => {}
+                    let list = match breaks_rows {
+                        Some(true) => Some((&mut ws.row_breaks, id.min(MAX_ROWS))),
+                        Some(false) => Some((&mut ws.col_breaks, id.min(MAX_COLS))),
+                        None => None,
+                    };
+                    if let Some((list, id)) = list {
+                        if list.len() < MAX_BREAKS {
+                            list.push(id);
+                        } else if !breaks_capped {
+                            breaks_capped = true;
+                            ctx.warn(
+                                "W-SHEET-PRINT-BREAKS",
+                                format!("`{what}` has more than {MAX_BREAKS} manual page breaks in one direction; the rest were ignored"),
+                            );
+                        }
                     }
-                    check_cells(ctx, (ws.row_breaks.len() + ws.col_breaks.len()) as u64)?;
                 }
             }
             b"drawing" | b"legacyDrawing" | b"picture" => ws.has_drawing = true,
             _ => {}
         }
     }
+    ws.row_breaks.sort_unstable();
+    ws.row_breaks.dedup();
+    ws.col_breaks.sort_unstable();
+    ws.col_breaks.dedup();
+    ws.col_owner = col_owners(&ws.cols);
     Ok(ws)
+}
+
+/// Which definition applies to each column: the last one covering it, as in
+/// Excel. Later definitions claim their columns first and each column is
+/// claimed once, skipping claimed runs, so the work is linear.
+fn col_owners(defs: &[ColDef]) -> Vec<u32> {
+    let n = MAX_COLS as usize;
+    let mut owner = vec![u32::MAX; n];
+    if defs.is_empty() {
+        return owner;
+    }
+    // next[i]: the first unclaimed column at or after i (n when none).
+    let mut next: Vec<usize> = (0..=n).collect();
+    fn find(next: &mut [usize], mut i: usize) -> usize {
+        while let Some(&j) = next.get(i) {
+            if j == i {
+                return i;
+            }
+            // Path halving.
+            let jj = next.get(j).copied().unwrap_or(j);
+            if let Some(slot) = next.get_mut(i) {
+                *slot = jj;
+            }
+            i = jj;
+        }
+        i
+    }
+    for (k, d) in defs.iter().enumerate().rev() {
+        let (lo, hi) = (d.min as usize, d.max as usize);
+        let mut c = find(&mut next, lo);
+        while c <= hi && c < n {
+            if let Some(o) = owner.get_mut(c) {
+                *o = k as u32;
+            }
+            if let Some(slot) = next.get_mut(c) {
+                *slot = c + 1;
+            }
+            c = find(&mut next, c + 1);
+        }
+    }
+    owner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1289,8 +1378,9 @@ fn width_px(chars: f64) -> f32 {
 
 impl Ws {
     fn col_def(&self, c: u32) -> Option<&ColDef> {
-        // Later definitions win, as in Excel.
-        self.cols.iter().rev().find(|d| d.min <= c && c <= d.max)
+        // Later definitions win, as in Excel; `col_owner` records the winner.
+        let k = *self.col_owner.get(c as usize)?;
+        self.cols.get(k as usize)
     }
     fn col_hidden(&self, c: u32) -> bool {
         self.col_def(c)
@@ -1320,35 +1410,10 @@ impl Ws {
         }
     }
     fn hidden_cols_in(&self, c0: u32, c1: u32) -> u64 {
-        // Columns are few in definitions; count by walking the range of each.
-        let mut n = 0u64;
-        let mut c = c0;
-        while c <= c1 {
-            match self.cols.iter().rev().find(|d| d.min <= c && c <= d.max) {
-                Some(d) => {
-                    let end = d.max.min(c1);
-                    if self.col_hidden(c) {
-                        n += u64::from(end - c + 1);
-                    }
-                    c = end + 1;
-                }
-                None => {
-                    // Skip to the next definition start.
-                    let next = self
-                        .cols
-                        .iter()
-                        .filter(|d| d.min > c)
-                        .map(|d| d.min)
-                        .min()
-                        .unwrap_or(c1.saturating_add(1));
-                    c = next.max(c + 1);
-                }
-            }
-            if c == 0 {
-                break;
-            }
-        }
-        n
+        // At most 16,384 columns, each an O(1) lookup.
+        (c0..=c1.min(MAX_COLS - 1))
+            .filter(|c| self.col_hidden(*c))
+            .count() as u64
     }
     fn hidden_rows_in(&self, r0: u32, r1: u32) -> u64 {
         if self.default_row_hidden {
@@ -1889,6 +1954,55 @@ fn edge(a: Option<Border>, b: Option<Border>, grid: bool) -> Border {
     }
 }
 
+/// `v` cut into strictly ascending runs.
+fn sorted_runs(v: &[u32]) -> Vec<&[u32]> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    for i in 1..v.len() {
+        if v.get(i) <= v.get(i - 1) {
+            runs.push(v.get(start..i).unwrap_or_default());
+            start = i;
+        }
+    }
+    if start < v.len() {
+        runs.push(v.get(start..).unwrap_or_default());
+    }
+    runs
+}
+
+/// The first index and count of the contiguous positions, across sorted
+/// `runs` laid end to end, whose values fall in `lo..=hi`. With `join`, a
+/// match that reaches the end of a run continues into the next run.
+fn first_run_in(runs: &[&[u32]], lo: u32, hi: u32, join: bool) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    let mut found: Option<(usize, usize)> = None;
+    let mut open_end = false;
+    for run in runs {
+        let a = run.partition_point(|v| *v < lo);
+        let b = run.partition_point(|v| *v <= hi).max(a);
+        match found.as_mut() {
+            None if a < b => {
+                found = Some((offset + a, b - a));
+                open_end = b == run.len();
+                if !join {
+                    break;
+                }
+            }
+            None => {}
+            Some((_, n)) => {
+                if open_end && a == 0 && b > 0 {
+                    *n += b;
+                    open_end = b == run.len();
+                } else {
+                    break;
+                }
+            }
+        }
+        offset += run.len();
+    }
+    found
+}
+
 /// One table on one or more pages: title rows plus a run of body rows, over a band of columns.
 fn build_table(
     prep: &Prep<'_>,
@@ -1919,43 +2033,25 @@ fn build_table(
     let mut spans: Vec<(u32, u32)> = vec![(1, 1); nr * nc];
     let mut covered = vec![false; nr * nc];
     // Merged cells. Title rows and body rows are separate runs for spans.
-    for m in &prep.ws.merges {
-        // Visible grid positions inside the merge.
-        let rr: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| (m.r0..=m.r1).contains(*r))
-            .map(|(i, _)| i)
-            .collect();
-        let cc: Vec<usize> = cols
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| (m.c0..=m.c1).contains(*c))
-            .map(|(i, _)| i)
-            .collect();
-        let (Some(&r_first), Some(&c_first)) = (rr.first(), cc.first()) else {
+    // Rows run as titles then body, columns as title columns then the band;
+    // each run is sorted, so a merge's positions are found by binary search.
+    let row_runs: [&[u32]; 2] = [title_rows, body_rows];
+    let col_runs = sorted_runs(cols);
+    for (k, m) in prep.ws.merges.iter().enumerate() {
+        if k.is_multiple_of(4096) {
+            ctx.check_cancelled()?;
+        }
+        // Visible row positions inside the merge, within one run (titles or
+        // body): spans never cross from one to the other.
+        let (Some((r_first, rs)), Some((c_first, cs))) = (
+            first_run_in(&row_runs, m.r0, m.r1, false),
+            first_run_in(&col_runs, m.c0, m.c1, true),
+        ) else {
             continue;
         };
-        // Keep the span within one contiguous run of rows (titles vs body).
-        let rr: Vec<usize> = rr
-            .iter()
-            .copied()
-            .take_while(|i| (*i < title_rows.len()) == (r_first < title_rows.len()))
-            .collect();
         if covered.get(at(r_first, c_first)).copied().unwrap_or(true) {
             continue;
         }
-        // Contiguous positions only.
-        let rs = rr
-            .iter()
-            .enumerate()
-            .take_while(|(k, i)| **i == r_first + k)
-            .count();
-        let cs = cc
-            .iter()
-            .enumerate()
-            .take_while(|(k, i)| **i == c_first + k)
-            .count();
         if rs * cs <= 1 {
             continue;
         }
@@ -2259,8 +2355,12 @@ fn layout_sheet(
     for area in areas {
         let rows_total = u64::from(area.r1 - area.r0 + 1) - ws.hidden_rows_in(area.r0, area.r1);
         let cols_total = u64::from(area.c1 - area.c0 + 1) - ws.hidden_cols_in(area.c0, area.c1);
+        // Sparse: far more grid than cells, or tens of thousands of rows
+        // around a handful of cells (empty rows that only set a height).
+        let cells_n = ws.cells.len() as u64;
         let sparse = rows_total.saturating_mul(cols_total)
-            > (ws.cells.len() as u64).saturating_mul(64).max(1_000_000);
+            > cells_n.saturating_mul(64).max(1_000_000)
+            || rows_total > cells_n.saturating_mul(64).max(10_000);
         let (rows, cols): (Vec<u32>, Vec<u32>) = if sparse {
             if !warned.sparse {
                 warned.sparse = true;
@@ -2306,15 +2406,16 @@ fn layout_sheet(
         let title_cols: Vec<u32> = title_cols_r
             .map(|(a, b)| visible(a, b, |c| ws.col_hidden(c), 100))
             .unwrap_or_default();
+        // Title runs come from `visible`, so they are sorted.
         let body_rows: Vec<u32> = rows
             .iter()
             .copied()
-            .filter(|r| !title_rows.contains(r))
+            .filter(|r| title_rows.binary_search(r).is_err())
             .collect();
         let body_cols: Vec<u32> = cols
             .iter()
             .copied()
-            .filter(|c| !title_cols.contains(c))
+            .filter(|c| title_cols.binary_search(c).is_err())
             .collect();
         // Scale: fit to page, or the explicit percentage.
         let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum();
@@ -2343,7 +2444,7 @@ fn layout_sheet(
         let mut w = title_w;
         for c in &body_cols {
             let cw = width_of(*c);
-            let forced = ws.col_breaks.contains(c) && !band.is_empty();
+            let forced = ws.col_breaks.binary_search(c).is_ok() && !band.is_empty();
             if (!band.is_empty() && w + cw > usable_w + 0.5) || forced {
                 bands.push(std::mem::take(&mut band));
                 w = title_w;
@@ -2357,8 +2458,11 @@ fn layout_sheet(
         // Row segments: manual breaks, then, for over-then-down order, pages.
         let mut segments: Vec<Vec<u32>> = Vec::new();
         let mut seg: Vec<u32> = Vec::new();
-        for r in &body_rows {
-            if ws.row_breaks.iter().any(|b| *b == *r && *b > 0) && !seg.is_empty() {
+        for (k, r) in body_rows.iter().enumerate() {
+            if k.is_multiple_of(4096) {
+                ctx.check_cancelled()?;
+            }
+            if *r > 0 && ws.row_breaks.binary_search(r).is_ok() && !seg.is_empty() {
                 segments.push(std::mem::take(&mut seg));
             }
             seg.push(*r);
@@ -2388,15 +2492,34 @@ fn layout_sheet(
             }
             segments = paged;
         }
-        // Page budget, from an estimate of rows per page.
+        // Page budget, before any table is built: fill pages with the real
+        // row heights (never thinner than MIN_EST_ROW_PT), once per column
+        // band, and add it to the running total over all areas and sheets.
         let est_pages = {
-            let per_page = (usable_h / (ws.default_row() * scale).max(1.0)).max(1.0);
-            let rows_pages = (body_rows.len() as f32 / per_page).ceil().max(1.0) as u64;
-            rows_pages
-                .saturating_add(segments.len() as u64)
-                .saturating_mul(bands.len() as u64)
+            let title_h: f32 = title_rows.iter().map(|r| row_pt(*r) * scale).sum();
+            let avail = (usable_h - title_h).max(MIN_EST_ROW_PT);
+            let mut pages = 0u64;
+            for s in &segments {
+                let mut h = 0.0f32;
+                let mut any = false;
+                for (k, r) in s.iter().enumerate() {
+                    if k.is_multiple_of(4096) {
+                        ctx.check_cancelled()?;
+                    }
+                    let rh = (row_pt(*r) * scale).max(MIN_EST_ROW_PT);
+                    if any && h + rh > avail {
+                        pages = pages.saturating_add(1);
+                        h = 0.0;
+                    }
+                    h += rh;
+                    any = true;
+                }
+                pages = pages.saturating_add(1);
+            }
+            pages.saturating_mul(bands.len() as u64)
         };
-        ctx.limits.check_pages(est_pages)?;
+        warned.pages = warned.pages.saturating_add(est_pages);
+        ctx.limits.check_pages(warned.pages)?;
         // Centre horizontally by widening the margins.
         if ws.h_center && first_area {
             let widest = bands
@@ -2530,6 +2653,8 @@ fn add_headings(
 struct Warned {
     sparse: bool,
     rotation: bool,
+    /// Estimated pages so far, over every print area of every sheet.
+    pages: u64,
 }
 
 // ---------------------------------------------------------------- workbook
