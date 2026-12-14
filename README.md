@@ -76,11 +76,11 @@ open dist/Oxibench.app
 
 The static web app in [`site/`](site/) deploys straight to GitHub Pages (`.github/workflows/pages.yml`) with **zero external requests, zero ads, and zero tracking**:
 
-- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file`, `Paste ⌘V`, or `Try sample`), and **124 working local tools** across 11 categories (PDF, Images, Documents, Data & Sheets, Archives, Privacy & AES-256-GCM Encryption, Text, Developer Encoders, Design & WCAG Color, QR Code Generator, and Apple Vision Pro).
+- **Simple Mode (Default):** Left category sidebar, `⌘K` instant search, Recent & Favorites, a universal **"Drop anything"** dropzone (`Choose file`, `Paste ⌘V`, or `Try sample`), and **144 working local tools** across 12 categories (PDF, Images, Documents, Data & Sheets, Archives, Audio & Video, Privacy & AES-256-GCM Encryption, Text, Developer Encoders, Design & WCAG Color, QR Code Generator, and AI, OCR & Vision).
 - **Advanced Mode (One-Click Toggle):** Live CLI & YAML pipeline builder, interactive `--explain` Format Route Explorer, measured benchmarks, Desktop App interactive preview, MCP token comparison, and SDK install tabs.
 
 <p align="center">
-  <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 124 Local Tools and Universal Dropzone" width="100%">
+  <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 144 Local Tools and Universal Dropzone" width="100%">
 </p>
 <p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 144 tools across 12 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
 
