@@ -10,6 +10,8 @@
 // through the Simple-mode UI: choose a file, fill the options, Run, press Download, and
 // checks the downloaded bytes. Inputs are generated here (Markdown, CSV, a PPTX built in
 // code) and with the oxi CLI (target/cli/oxi or target/debug/oxi) for PDF, DOCX, XLSX and 7z.
+// Audio and video inputs are made with a local ffmpeg (H.264, HEVC, VP9, a GIF, a ~49 MB MP4)
+// plus crates/oxi-audio/tests/fixtures; without ffmpeg the Audio & Video cases are skipped.
 // Chrome: CHROME_BIN, or Chrome for Testing from Playwright's cache. No npm packages.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -138,6 +140,73 @@ const CASES = [
   } },
 ];
 
+/* ------------------------------------------------------------ audio & video */
+const ffmpeg = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'].find((p) => fs.existsSync(p))
+  || (spawnSync('ffmpeg', ['-version']).status === 0 ? 'ffmpeg' : null);
+const ff = (args) => {
+  const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd: fx, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr}`);
+};
+const ffprobe = (name, entries) => {
+  const bin = ffmpeg && ffmpeg.replace(/ffmpeg$/, 'ffprobe');
+  const r = spawnSync(bin, ['-v', 'error', '-show_entries', entries, '-of', 'default=nw=1', path.join(fx, name)], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : '';
+};
+const media = { ok: false, hevc: false, why: 'no ffmpeg on PATH' };
+if (ffmpeg) {
+  try {
+    const src = (d, size = '320x240', rate = 25) => ['-f', 'lavfi', '-i', `testsrc=size=${size}:rate=${rate}:duration=${d}`, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${d}`];
+    ff([...src(4), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '25', '-c:a', 'aac', '-shortest', 'clip.mp4']);
+    ff([...src(2, '160x120', 10), '-c:v', 'libvpx-vp9', '-c:a', 'libopus', '-shortest', 'clip.webm']);
+    ff(['-f', 'lavfi', '-i', 'testsrc=size=120x90:rate=10:duration=1', 'anim.gif']);
+    ff(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ac', '2', 'tone.wav']);
+    media.ok = true;
+    try { ff([...src(3), '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch {
+      try { ff([...src(3), '-c:v', 'hevc_videotoolbox', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch { /* no HEVC encoder */ }
+    }
+  } catch (e) { media.why = e.message.split('\n')[0]; }
+}
+for (const f of ['sine.mp3', 'sine.m4a']) fs.copyFileSync(path.join(repo, 'crates/oxi-audio/tests/fixtures', f), path.join(fx, f));
+const isMp4 = (b) => b.subarray(4, 8).toString('latin1') === 'ftyp';
+const isPng = (b) => b.readUInt32BE(0) === 0x89504e47;
+const wav = (b) => starts(b, 'RIFF') && b.subarray(8, 12).toString('latin1') === 'WAVE';
+const saved = (name, bytes) => { fs.writeFileSync(path.join(fx, name), bytes); return name; };
+const MEDIA_CASES = [
+  { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
+  { id: 'video-convert', label: 'video-convert (MP4 to MKV is refused in plain words)', files: ['clip.mp4'], opts: { format: 'mkv' }, expectErr: /MP4 and MOV convert into each other/ },
+  { id: 'video-extract-audio', files: ['clip.mp4'], preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
+  { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) },
+  { id: 'video-info', files: ['clip.mp4'], text: /H\.264[\s\S]*320[\s\S]*AAC/ },
+  { id: 'video-to-gif', files: ['clip.webm'], opts: { start: '0', duration: '1' }, preview: 'img', check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
+  { id: 'video-thumbnail', files: ['clip.mp4'], opts: { time: '0' }, preview: 'img', check: (o) => o.name === 'clip.png' && isPng(o.bytes) },
+  { id: 'video-thumbnail', label: 'video-thumbnail (JPEG from VP9 at 1 s)', files: ['clip.webm'], opts: { time: '1', img: 'jpeg' }, check: (o) => /\.jpe?g$/.test(o.name) && o.bytes[0] === 0xff && o.bytes[1] === 0xd8 },
+  { id: 'video-frames', files: ['clip.webm'], opts: { step: '5' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 4 },
+  { id: 'gif-to-video', files: ['anim.gif'], opts: { format: 'mp4' }, check: (o) => o.name === 'anim.mp4' && isMp4(o.bytes) && /codec_name=av1/.test(ffprobe(saved('g.mp4', o.bytes), 'stream=codec_name')) },
+  { id: 'audio-convert', files: ['sine.mp3'], opts: { to: 'flac' }, preview: 'audio', check: (o) => o.name === 'sine.flac' && starts(o.bytes, 'fLaC') },
+  { id: 'audio-convert', label: 'audio-convert (M4A to Opus)', files: ['sine.m4a'], opts: { to: 'opus' }, check: (o) => o.name === 'sine.opus' && starts(o.bytes, 'OggS') && o.bytes.includes('OpusHead') },
+  { id: 'audio-trim', files: ['tone.wav'], opts: { start: '0.5', end: '0:01.5' }, preview: 'audio', check: (o) => o.name === 'tone.wav' && wav(o.bytes) && Math.abs(o.bytes.length - 176444) < 2000 },
+  { id: 'audio-trim', label: 'audio-trim (bad time is refused)', files: ['tone.wav'], opts: { start: 'abc' }, expectErr: /E-SITE-TIME/ },
+  { id: 'audio-fade', files: ['sine.mp3'], opts: { fade_in: '0.1', fade_out: '0.1' }, check: (o) => o.name === 'sine.wav' && wav(o.bytes) },
+  { id: 'audio-volume', files: ['tone.wav'], opts: { db: '-6' }, check: (o) => wav(o.bytes) && Math.abs(o.bytes.readInt16LE(44 + 2 * 200)) < Math.abs(fixture('tone.wav').readInt16LE(44 + 2 * 200)) + 1 },
+  { id: 'audio-normalize', files: ['tone.wav'], opts: { target: '-23' }, check: (o) => wav(o.bytes) },
+  { id: 'audio-silence', files: ['tone.wav'], check: (o) => wav(o.bytes) },
+  { id: 'audio-resample', files: ['tone.wav'], opts: { rate: '16000', channels: 'mono' }, check: (o) => wav(o.bytes) && o.bytes.readUInt32LE(24) === 16000 && o.bytes.readUInt16LE(22) === 1 },
+  { id: 'audio-tags', files: ['sine.mp3'], opts: { title: 'Oxibench tune', artist: 'Test' }, check: (o) => o.name === 'sine.mp3' && o.bytes.includes('Oxibench tune') },
+  { id: 'audio-strip', files: ['sine.mp3'], check: (o) => o.name === 'sine.mp3' && !starts(o.bytes, 'ID3') },
+  { id: 'audio-info', files: ['sine.mp3'], text: /LUFS[\s\S]*dBTP/ },
+  { id: 'audio-waveform', files: ['tone.wav'], opts: { size: '800x200' }, preview: 'img', check: (o) => isPng(o.bytes) && o.bytes.readUInt32BE(16) === 800 && o.bytes.readUInt32BE(20) === 200 },
+];
+const HEVC_CASES = [
+  { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
+  { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) },
+  { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV)', files: ['clip.mov'], check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) },
+  { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },
+  { id: 'video-to-gif', label: 'video-to-gif (HEVC explains, no raw error)', files: ['clip.mov'], opts: { duration: '1' }, expectErr: /iPhones record in by default[\s\S]*Most Compatible/ },
+  { id: 'video-thumbnail', label: 'video-thumbnail (HEVC explains)', files: ['clip.mov'], expectErr: /HEVC \(H\.265\)[\s\S]*cannot make a GIF, a thumbnail or frames/ },
+];
+if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES : []));
+const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
+
 /* ------------------------------------------------------------ CDP */
 async function withChrome(mode, fn) {
   const chrome = findChrome();
@@ -202,7 +271,8 @@ async function withChrome(mode, fn) {
       fs.writeFileSync(path.join(process.env.OXI_SHOTS, `${mode}-${name}.png`), Buffer.from(data, 'base64'));
     };
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
-    return await fn({ evaluate, load, problems, requests, shot });
+    const setWidth = (width, mobile = false) => send('Emulation.setDeviceMetricsOverride', { width, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile }, sessionId);
+    return await fn({ evaluate, load, problems, requests, shot, setWidth });
   } finally {
     ws.close();
     const exited = new Promise((r) => browser.once('exit', r));
@@ -266,6 +336,15 @@ async function runCase(evaluate, c) {
     const pws = [...root.querySelectorAll('input[type=password]')];
     const want = ${JSON.stringify(c.pw || [])};
     want.forEach((v, i) => { pws[i].value = v; });
+    for (const [k, v] of Object.entries(${JSON.stringify(c.opts || {})})) {
+      const f = root.querySelector('[name="' + k + '"]');
+      if (!f) return { ok: false, error: 'no option field ' + k, note: '', ms: 0 };
+      if (f.type === 'checkbox') f.checked = Boolean(v); else f.value = v;
+      f.dispatchEvent(new Event('input')); f.dispatchEvent(new Event('change'));
+    }
+    const statuses = new Set();
+    const obs = new MutationObserver(() => { const s = root.querySelector('[aria-live=polite]'); if (s && s.textContent) statuses.add(s.textContent); });
+    obs.observe(root, { subtree: true, childList: true, characterData: true });
     const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
     await __t.waitFor(() => !runBtn.disabled, 20000);
     const note = [...root.querySelectorAll('p.muted')].map((p) => p.textContent).find((t) => /engine module/i.test(t)) || note0;
@@ -274,8 +353,12 @@ async function runCase(evaluate, c) {
     await __t.sleep(30);
     await __t.waitFor(() => !runBtn.disabled && /Done\\.|Failed\\.|Cancelled\\.|failed\\./.test(root.textContent));
     const ms = Math.round(performance.now() - t0);
+    obs.disconnect();
     const err = root.querySelector('.sx-msg--err');
     if (err) return { ok: false, error: err.textContent, note, ms };
+    const preview = ${JSON.stringify(c.preview || null)};
+    if (preview && !root.querySelector(preview + '[src^="blob:"]')) return { ok: false, error: 'no ' + preview + ' preview', note, ms };
+    if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('.sx-kv')?.textContent || '', note, ms, statuses: [...statuses] };
     __t.downloads.length = 0;
     const btns = [...root.querySelectorAll('button')];
     const dl = ${c.zip ? "btns.find((b) => /as \\.zip$/.test(b.textContent))" : "btns.find((b) => /^Download /.test(b.textContent) && b.classList.contains('btn--primary'))"};
@@ -283,7 +366,7 @@ async function runCase(evaluate, c) {
     dl.click();
     await __t.waitFor(() => __t.downloads.length, 10000);
     const d = __t.downloads[0];
-    return { ok: true, name: d.name, b64: await __t.blobB64(d.url), note, ms };
+    return { ok: true, name: d.name, b64: await __t.blobB64(d.url), note, ms, statuses: [...statuses] };
   })()`);
 }
 
@@ -292,14 +375,16 @@ const report = (ok, what) => { console.log(`${ok ? 'ok    ' : 'FAILED'} ${what}`
 
 for (const mode of modes) {
   console.log(`\n=== mode: ${mode === 'headers' ? 'with site/_headers (COOP/COEP/CSP, like Cloudflare Pages)' : 'no headers (like GitHub Pages)'}`);
-  await withChrome(mode, async ({ evaluate, load, problems, requests, shot }) => {
+  await withChrome(mode, async ({ evaluate, load, problems, requests, shot, setWidth }) => {
     await load();
     const page = await evaluate(`({ isolated: crossOriginIsolated, tools: (window.OXI_TOOLS || []).length,
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 124 && page.missing.length === 0, `124 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
-    report(page.wasmTools === 15, `15 wasm tools (${page.wasmTools})`);
+    report(page.tools === 144 && page.missing.length === 0, `144 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.wasmTools === 35, `35 wasm tools (${page.wasmTools})`);
+    const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
+    report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);
     report(problems.length === 0, `no console errors on load${problems.length ? `: ${problems.join(' | ')}` : ''}`);
     report(!requests.some((r) => r.startsWith('/engine/')), 'page load fetches nothing from engine/');
     await evaluate(HELPERS);
@@ -316,13 +401,92 @@ for (const mode of modes) {
         const r = await runCase(evaluate, c);
         await shot(c.label ? `${c.id}-error` : c.id);
         if (c.expectErr) { report(!r.ok && c.expectErr.test(r.error), `${c.label}: shows the engine error: ${r.error}`); continue; }
-        if (!r.ok) { report(false, `${c.id}: ${r.error}`); continue; }
+        if (!r.ok) { report(false, `${c.label || c.id}: ${r.error}`); continue; }
+        if (c.text) { report(c.text.test(r.text), `${c.label || c.id}: ${r.text.replace(/\s+/g, ' ').slice(0, 140)} (${r.ms} ms)`); continue; }
         const bytes = Buffer.from(r.b64, 'base64');
         const ok = c.check({ name: r.name, bytes });
-        report(ok, `${c.id}: ${r.name} (${bytes.length} B, ${r.ms} ms) — ${r.note.replace(/ Your files.*| Files stay.*/, '')}`);
+        report(ok, `${c.label || c.id}: ${r.name} (${bytes.length} B, ${r.ms} ms) — ${r.note.replace(/ Your files.*| Files stay.*/, '')}`);
       } catch (e) {
         report(false, `${c.id}: ${e.message}`);
       }
+    }
+
+    if (!media.ok) console.log(`skip   Audio & Video cases: ${media.why}`);
+    else if (!media.hevc) console.log('skip   HEVC cases: ffmpeg has no HEVC encoder (libx265 or hevc_videotoolbox)');
+
+    // Audio & Video: the drop zone names the format and offers the new tools.
+    if (media.ok && (!only || only.has('dropzone'))) {
+      const drops = [['clip.mp4', 'MP4', 'Trim video', 'Video to GIF'], ['clip.webm', 'WEBM', 'Extract audio from video', 'Grab a frame'], ['sine.mp3', 'MP3', 'Convert audio', 'Normalize loudness'],
+        ['sine.m4a', 'M4A', 'Trim audio', 'Audio info & loudness'], ['tone.wav', 'WAV', 'Change volume', 'Cut silence'], ['anim.gif', 'GIF', 'GIF to MP4 / WebM', 'Convert image']];
+      if (media.hevc) drops.push(['clip.mov', 'MOV', 'Trim video', '!Video to GIF']);
+      for (const [name, fmt, want, want2] of drops) {
+        const r = await evaluate(`(async () => {
+          document.querySelector('[data-view="home"]')?.click();
+          await __t.sleep(50);
+          const input = document.querySelector('#sx-file');
+          const dt = new DataTransfer(); dt.items.add(__t.b64ToFile(${JSON.stringify(name)}, ${JSON.stringify(fixture(name).toString('base64'))}));
+          input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+          const res = document.querySelector('#sx-result');
+          await __t.waitFor(() => res.querySelector('.sx-actions'), 20000);
+          return { badge: res.querySelector('.sx-result__head .fmt')?.textContent, facts: res.querySelector('.sx-facts').textContent, actions: [...res.querySelectorAll('.sx-action')].map((b) => b.textContent) };
+        })()`);
+        const neg = want2.startsWith('!');
+        const ok = r.badge === fmt && r.actions.includes(want) && (neg ? !r.actions.includes(want2.slice(1)) : r.actions.includes(want2));
+        report(ok, `drop zone: ${name} is ${r.badge}; offers ${r.actions.slice(0, 4).join(', ')}…; ${r.facts.replace(/SHA-256.*/, '').replace(/\s+/g, ' ').slice(0, 120)}`);
+      }
+    }
+
+    // A ~49 MB screen-recording-sized MP4 through Trim video: read once, transferred, progress shown.
+    if (media.ok && (!only || only.has('big-video'))) {
+      ff(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30,noise=alls=30:allf=t', '-f', 'lavfi', '-i', 'sine=duration=12', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '32M', '-maxrate', '33M', '-bufsize', '33M', '-g', '30', '-c:a', 'aac', '-shortest', 'big.mp4']);
+      const big = fixture('big.mp4');
+      await evaluate('window.__big = []');
+      for (let i = 0; i < big.length; i += 8e6) await evaluate(`window.__big.push(Uint8Array.from(atob(${JSON.stringify(big.subarray(i, i + 8e6).toString('base64'))}), (c) => c.charCodeAt(0))); true`);
+      const r = await evaluate(`(async () => {
+        await __t.open('video-trim');
+        const root = document.querySelector('#sx-tool');
+        __t.setFiles([new File(window.__big, 'ScreenRecording.mp4', { type: 'video/mp4' })]);
+        window.__big = null;
+        for (const [k, v] of [['start', '2'], ['end', '0:06']]) { const f = root.querySelector('[name=' + k + ']'); f.value = v; f.dispatchEvent(new Event('input')); }
+        const statuses = new Set();
+        const obs = new MutationObserver(() => { const s = root.querySelector('[aria-live=polite]'); if (s && s.textContent) statuses.add(s.textContent); });
+        obs.observe(root, { subtree: true, childList: true, characterData: true });
+        const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
+        await __t.waitFor(() => !runBtn.disabled, 20000);
+        const t0 = performance.now();
+        runBtn.click();
+        await __t.sleep(30);
+        await __t.waitFor(() => !runBtn.disabled && /Done\.|Failed\./.test(root.textContent));
+        obs.disconnect();
+        const err = root.querySelector('.sx-msg--err');
+        __t.downloads.length = 0;
+        const dl = [...root.querySelectorAll('button')].find((b) => /^Download /.test(b.textContent) && b.classList.contains('btn--primary'));
+        if (err || !dl) return { ok: false, error: err ? err.textContent : 'no download', statuses: [...statuses] };
+        dl.click();
+        await __t.waitFor(() => __t.downloads.length, 10000);
+        const blob = __t.blobs.get(__t.downloads[0].url);
+        const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+        return { ok: true, ms: Math.round(performance.now() - t0), size: blob.size, ftyp: String.fromCharCode(...head.subarray(4, 8)), statuses: [...statuses] };
+      })()`, 600000);
+      report(r.ok && r.ftyp === 'ftyp' && r.size > 1e6 && r.size < big.length / 2, `big video: ${(big.length / 1e6).toFixed(1)} MB MP4 trimmed to ${r.size ? (r.size / 1e6).toFixed(1) + ' MB' : r.error} in ${r.ms} ms`);
+      report(r.statuses.some((t) => /^Reading 4\d\.\d MB/.test(t)) && r.statuses.some((t) => /Working on ScreenRecording\.mp4/.test(t)), `big video: progress shown (${r.statuses.join(' | ').slice(0, 200)})`);
+    }
+
+    // Phone width: no Audio & Video page is wider than a 390 px screen, with a result shown.
+    if (media.ok && (!only || only.has('narrow'))) {
+      await setWidth(390, true);
+      const wide = [];
+      for (const id of MEDIA_TOOL_IDS) {
+        const w = await evaluate(`(async () => { await __t.open(${JSON.stringify(id)}); await __t.sleep(100); return document.documentElement.scrollWidth; })()`);
+        if (w > 390) wide.push(`${id} ${w}px`);
+      }
+      const shown = await runCase(evaluate, MEDIA_CASES.find((c) => c.id === 'video-thumbnail'));
+      const w1 = await evaluate('document.documentElement.scrollWidth');
+      const info = await runCase(evaluate, MEDIA_CASES.find((c) => c.id === 'video-info'));
+      const w2 = await evaluate('document.documentElement.scrollWidth');
+      await shot('narrow-video-info');
+      report(wide.length === 0 && shown.ok && info.ok && w1 <= 390 && w2 <= 390, `390 px: ${MEDIA_TOOL_IDS.length} Audio & Video pages fit (${wide.join(', ') || 'all'}); with a frame preview ${w1}px, with video info ${w2}px`);
+      await setWidth(1280);
     }
 
     // Cancel: start DOCX to PDF and cancel at once, then run it again.

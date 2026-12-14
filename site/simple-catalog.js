@@ -1,6 +1,6 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
- * OXI_CATS: the 11 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: 124 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ * OXI_CATS: the 12 categories. icon = stroke path data on a 16×16 grid.
+ * OXI_TOOLS: 144 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
  *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only and show the CLI command.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
@@ -12,6 +12,8 @@ window.OXI_CATS = [
     icon: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13", "M6 9h5M6 11.5h3.5"] },
   { id: "image", name: "Images", cls: "c-image", desc: "Compress, convert, resize, crop and clean up photos",
     icon: ["M2 3.5h12v9H2Z", "M2 10.5l3.5-3.5 3 3 2-2 3.5 3.5", "M10.5 6.2a.7.7 0 1 0 0-.01"] },
+  { id: "media", name: "Audio & Video", cls: "c-media", desc: "Trim, convert and clean up videos and audio, make GIFs, grab frames",
+    icon: ["M2 3.5h12v9H2Z", "M6.5 6v4l3.5-2Z"] },
   { id: "docs", name: "Documents", cls: "c-docs", desc: "Word, Markdown and HTML conversions",
     icon: ["M3.5 1.5h9v13h-9Z", "M5.5 4.5h5M5.5 7h5M5.5 9.5h5M5.5 12h3"] },
   { id: "data", name: "Data & Sheets", cls: "c-data", desc: "JSON, CSV, YAML and TOML: format, convert, clean",
@@ -74,6 +76,33 @@ window.OXI_CATS = [
   add("image-base64", "image", "Image to Base64", "Turn an image into a data URI you can paste into HTML or CSS.", "data uri embed inline", "image:base64", null);
   add("svg-to-png", "image", "SVG to PNG", "Render an SVG to a sharp PNG at 1×, 2× or 4×.", "vector raster export png", "image:svgpng", "oxi logo.svg logo.png");
   add("image-icon", "image", "Favicon & ICO maker", "Build a multi-size .ico favicon from any image.", "favicon ico icon 16 32 48", "image:ico", "oxi image icon-set logo.png --ico-sizes 16 --ico-sizes 32 --ico-sizes 48 -o icons/");
+
+  /* ---------------- Audio & Video (20) ----------------
+   * All "wasm:media": the Rust engine in the browser. Container tools (trim, convert, extract
+   * audio, strip, info) copy the video without decoding it, so they work on HEVC too; the
+   * frame tools decode H.264, VP8, VP9 and AV1 only. The engine reads MP3, M4A, AAC, WAV,
+   * FLAC, Ogg and Opus, and writes WAV, FLAC, Ogg Vorbis and Opus (no MP3 encoder). */
+  const M = "wasm:media";
+  add("video-trim", "media", "Trim video", "Cut a video to a start and end time without re-encoding. Works on iPhone HEVC videos.", "cut clip shorten mp4 mov webm mkv hevc iphone screen recording", M, "oxi video trim clip.mp4 --start 5 --end 20 -o short.mp4", { popular: true, badge: "NEW" });
+  add("video-convert", "media", "Convert video container", "MP4 ↔ MOV and WebM ↔ MKV in seconds, without re-encoding.", "remux mp4 mov webm mkv convert container quicktime", M, "oxi video remux clip.mov --format mp4 -o clip.mp4");
+  add("video-extract-audio", "media", "Extract audio from video", "Save the sound track of a video as M4A, Opus or Ogg, untouched.", "audio soundtrack mp4 m4a opus rip demux", M, "oxi video extract-audio clip.mp4 -o clip.m4a", P);
+  add("video-to-gif", "media", "Video to GIF", "Turn a few seconds of an H.264, VP9 or AV1 video into an animated GIF.", "gif animated meme clip convert", M, "oxi video to-gif clip.mp4 -o clip.gif");
+  add("video-thumbnail", "media", "Grab a frame", "Save one frame of a video as a PNG or JPEG thumbnail.", "thumbnail screenshot still poster frame png jpeg", M, "oxi video thumbnail clip.mp4 --time 3 -o frame.png");
+  add("video-frames", "media", "Extract frames", "Save every Nth frame, or frames at chosen times, as images in a ZIP.", "frames images sequence png jpeg zip", M, "oxi video extract-frames clip.mp4 --step 30 -o frames/");
+  add("video-strip", "media", "Remove video metadata", "Drop GPS location, device tags, chapters and cover art from a video.", "privacy gps location metadata clean iphone", M, "oxi video strip clip.mov -o clean.mov");
+  add("video-info", "media", "Video info", "Duration, codecs, resolution, frame rate, audio and GPS of a video.", "metadata codec resolution fps duration probe inspect", M, "oxi video metadata clip.mp4");
+  add("gif-to-video", "media", "GIF to MP4 / WebM", "Turn an animated GIF into a much smaller AV1 video.", "gif mp4 webm av1 convert animation", M, "oxi video from-gif anim.gif --format mp4 -o anim.mp4");
+  add("audio-convert", "media", "Convert audio", "MP3, M4A, AAC, WAV, FLAC, Ogg or Opus to WAV, FLAC, Ogg Vorbis or Opus.", "mp3 m4a wav flac ogg opus convert voice memo", M, "oxi song.mp3 song.flac", P);
+  add("audio-trim", "media", "Trim audio", "Keep the part of a song or recording between two times.", "cut clip shorten ringtone mp3 m4a wav", M, "oxi audio trim song.mp3 --start 0:30 --end 1:00 -o clip.wav");
+  add("audio-fade", "media", "Fade in / fade out", "Fade the start and the end of a track, linear or equal-power.", "fade in out smooth ending", M, "oxi audio fade song.wav --fade-in 2 --fade-out 3 -o faded.wav");
+  add("audio-volume", "media", "Change volume", "Make audio louder or quieter by a number of decibels.", "volume louder quieter gain boost db", M, "oxi audio gain song.wav --db 6 -o louder.wav");
+  add("audio-normalize", "media", "Normalize loudness", "Set EBU R128 loudness for podcasts, streaming or broadcast.", "normalize loudness lufs podcast r128", M, "oxi audio normalize episode.wav --target -16 -o episode-16.wav");
+  add("audio-silence", "media", "Cut silence", "Remove the silence at the start and end of a recording.", "silence trim quiet dead air", M, "oxi audio silence-trim memo.wav -o tight.wav");
+  add("audio-resample", "media", "Sample rate & channels", "Change the sample rate, mix down to mono, or swap left and right.", "resample hz khz mono stereo channels downmix", M, "oxi audio resample song.wav --rate 48000 -o song-48k.wav");
+  add("audio-tags", "media", "Edit audio tags", "Set title, artist, album, year and genre without re-encoding.", "id3 tags title artist album metadata mp3", M, "oxi audio set-tags song.mp3 --title 'My song' -o tagged.mp3");
+  add("audio-strip", "media", "Remove audio metadata", "Remove every tag and the cover art, keeping the audio untouched.", "privacy tags id3 cover strip clean", M, "oxi audio strip song.mp3 -o clean.mp3");
+  add("audio-info", "media", "Audio info & loudness", "Loudness (LUFS), true peak and tags of any audio file.", "loudness lufs peak tags metadata inspect", M, "oxi audio loudness song.mp3");
+  add("audio-waveform", "media", "Audio waveform image", "Draw the waveform of a track as a PNG.", "waveform image png visual", M, "oxi audio waveform song.mp3 -o wave.png");
 
   /* ---------------- Documents (8) ---------------- */
   add("docx-to-pdf", "docs", "Word to PDF", "Convert a DOCX into a PDF that looks the same everywhere.", "docx word convert print", "wasm:docx", "oxi letter.docx letter.pdf", P);

@@ -203,6 +203,269 @@
     });
   }
 
+  /* ------------------------------------------------ audio & video headers
+   * Reads only what the container states up front: no decoding. Every read is bounds-checked;
+   * a malformed file gives fewer details, never an exception. */
+  const VIDEO_TOOLS = ["video-trim", "video-extract-audio", "video-convert", "video-to-gif", "video-thumbnail", "video-strip", "video-info", "video-frames"];
+  const VIDEO_CONTAINER_TOOLS = ["video-trim", "video-extract-audio", "video-convert", "video-strip", "video-info"];
+  const AUDIO_TOOLS = ["audio-convert", "audio-trim", "audio-volume", "audio-normalize", "audio-fade", "audio-silence", "audio-info", "audio-tags", "audio-strip", "audio-waveform"];
+  const CODEC_NAMES = {
+    avc1: "H.264", avc3: "H.264", hvc1: "HEVC (H.265)", hev1: "HEVC (H.265)", dvh1: "HEVC (Dolby Vision)", dvhe: "HEVC (Dolby Vision)",
+    av01: "AV1", vp08: "VP8", vp09: "VP9", mp4v: "MPEG-4 Part 2", apcn: "ProRes", apch: "ProRes", apcs: "ProRes", apco: "ProRes", ap4h: "ProRes 4444",
+    mp4a: "AAC", alac: "ALAC", Opus: "Opus", "ac-3": "AC-3", "ec-3": "E-AC-3", fLaC: "FLAC", ".mp3": "MP3", lpcm: "PCM", sowt: "PCM", twos: "PCM",
+  };
+  const DECODABLE = new Set(["H.264", "AV1", "VP8", "VP9"]);
+  function fmtDuration(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return null;
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const tenths = h === 0 && m === 0 && s < 10;
+    const ss = s.toFixed(tenths ? 1 : 0).padStart(tenths ? 4 : 2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  }
+  /** Index of a byte sequence in u8[from, to), or -1. */
+  function findBytes(u8, seq, from = 0, to = u8.length) {
+    const end = Math.min(to, u8.length) - seq.length;
+    outer: for (let i = Math.max(0, from); i <= end; i++) {
+      for (let j = 0; j < seq.length; j++) if (u8[i + j] !== seq[j]) continue outer;
+      return i;
+    }
+    return -1;
+  }
+  const str4 = (u8, o) => (o + 4 <= u8.length ? String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]) : "");
+  /** ISO BMFF boxes in [start, end): {type, start (content), end}. */
+  function boxes(u8, dv, start, end) {
+    const out = [];
+    let o = start;
+    while (o + 8 <= end && out.length < 4096) {
+      let size = dv.getUint32(o);
+      const type = str4(u8, o + 4);
+      let head = 8;
+      if (size === 1) {
+        if (o + 16 > end) break;
+        size = dv.getUint32(o + 8) * 2 ** 32 + dv.getUint32(o + 12);
+        head = 16;
+      } else if (size === 0) size = end - o;
+      if (size < head || o + size > end) { out.push({ type, start: o + head, end }); break; }
+      out.push({ type, start: o + head, end: o + size });
+      o += size;
+    }
+    return out;
+  }
+  const child = (u8, dv, box, type) => (box ? boxes(u8, dv, box.start, box.end).find((b) => b.type === type) : null);
+  function sniffIsoBmff(u8, ext) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const brand = str4(u8, 8);
+    const top = boxes(u8, dv, 0, u8.length);
+    const moov = top.find((b) => b.type === "moov");
+    let format = "MP4";
+    let mime = "video/mp4";
+    if (brand === "qt  " || ext === "mov") { format = "MOV"; mime = "video/quicktime"; }
+    else if (/^M4[AB] /.test(brand) || ext === "m4a") { format = "M4A"; mime = "audio/mp4"; }
+    else if (/^3g/.test(brand)) { format = "3GP"; mime = "video/3gpp"; }
+    const details = [["Container", `ISO BMFF, brand “${brand.trim()}”`]];
+    let video = null;
+    let audio = null;
+    let duration = 0;
+    if (moov) {
+      const mvhd = child(u8, dv, moov, "mvhd");
+      if (mvhd && mvhd.start + 32 <= mvhd.end) {
+        const v1 = u8[mvhd.start] === 1;
+        const scale = dv.getUint32(mvhd.start + (v1 ? 20 : 12));
+        const dur = v1 ? dv.getUint32(mvhd.start + 24) * 2 ** 32 + dv.getUint32(mvhd.start + 28) : dv.getUint32(mvhd.start + 16);
+        if (scale) duration = dur / scale;
+      }
+      for (const trak of boxes(u8, dv, moov.start, moov.end).filter((b) => b.type === "trak")) {
+        const mdia = child(u8, dv, trak, "mdia");
+        const hdlr = child(u8, dv, mdia, "hdlr");
+        const kind = hdlr ? str4(u8, hdlr.start + 8) : "";
+        const stsd = child(u8, dv, child(u8, dv, child(u8, dv, mdia, "minf"), "stbl"), "stsd");
+        const fourcc = stsd && stsd.start + 16 <= stsd.end ? str4(u8, stsd.start + 12) : "";
+        const codec = CODEC_NAMES[fourcc] || fourcc.trim() || "unknown";
+        if (kind === "vide" && !video) {
+          video = { codec };
+          const tkhd = child(u8, dv, trak, "tkhd");
+          if (tkhd) {
+            const at = tkhd.start + (u8[tkhd.start] === 1 ? 88 : 76);
+            if (at + 8 <= tkhd.end) { video.w = dv.getUint32(at) >>> 16; video.h = dv.getUint32(at + 4) >>> 16; }
+          }
+        } else if (kind === "soun" && !audio) audio = { codec };
+      }
+      if (video && format === "M4A") { format = "MP4"; mime = "video/mp4"; }
+      if (!video && audio && format === "MP4") { format = "M4A"; mime = "audio/mp4"; }
+    } else {
+      details.push(["Note", "No movie header (moov) found: the file may be cut off."]);
+    }
+    const d = fmtDuration(duration);
+    if (d) details.push(["Duration", d]);
+    if (video) details.push(["Video", `${video.codec}${video.w ? `, ${video.w} × ${video.h}` : ""}`]);
+    if (audio) details.push(["Audio", audio.codec]);
+    if (moov) {
+      const text = new TextDecoder("latin1").decode(u8.subarray(moov.start, Math.min(moov.end, moov.start + 4_000_000)));
+      if (/ISO6709|\xa9xyz/.test(text)) details.push(["Location", "GPS coordinates inside (Remove video metadata drops them)"]);
+    }
+    let suggestedIds;
+    if (video) {
+      suggestedIds = DECODABLE.has(video.codec) ? VIDEO_TOOLS : VIDEO_CONTAINER_TOOLS;
+      if (!DECODABLE.has(video.codec)) details.push(["Frames", `${video.codec} cannot be decoded in the browser engine: GIF, thumbnail and frame tools need H.264, VP8, VP9 or AV1`]);
+    } else {
+      suggestedIds = AUDIO_TOOLS;
+    }
+    return { format, mime, details, suggestedIds };
+  }
+  function sniffMatroska(u8, ext) {
+    const head = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(u8.length, 65536)));
+    const webm = /webm/.test(head.slice(0, 64)) || ext === "webm";
+    const details = [["Container", webm ? "WebM (Matroska)" : "Matroska"]];
+    const v = /V_(VP9|VP8|AV1|MPEG4\/ISO\/AVC|MPEGH\/ISO\/HEVC)/.exec(head);
+    const a = /A_(OPUS|VORBIS|AAC|FLAC|MPEG\/L3|AC3|PCM)/.exec(head);
+    const vname = v ? ({ "MPEG4/ISO/AVC": "H.264", "MPEGH/ISO/HEVC": "HEVC (H.265)" }[v[1]] || v[1]) : null;
+    // Segment Info: TimecodeScale (2AD7B1, default 1 ms) and Duration (4489, a float in those units).
+    let scale = 1e6;
+    const ts = findBytes(u8, [0x2a, 0xd7, 0xb1], 0, 65536);
+    if (ts >= 0 && ts + 4 < u8.length) {
+      const len = u8[ts + 3] & 0x7f;
+      if (u8[ts + 3] & 0x80 && len >= 1 && len <= 8 && ts + 4 + len <= u8.length) { let n = 0; for (let i = 0; i < len; i++) n = n * 256 + u8[ts + 4 + i]; if (n) scale = n; }
+    }
+    const di = findBytes(u8, [0x44, 0x89], 0, 65536);
+    if (di >= 0 && di + 3 < u8.length) {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const sz = u8[di + 2];
+      let dur = null;
+      if (sz === 0x84 && di + 7 <= u8.length) dur = dv.getFloat32(di + 3);
+      else if (sz === 0x88 && di + 11 <= u8.length) dur = dv.getFloat64(di + 3);
+      const d = dur != null ? fmtDuration((dur * scale) / 1e9) : null;
+      if (d) details.push(["Duration", d]);
+    }
+    if (vname) details.push(["Video", vname]);
+    if (a) details.push(["Audio", { "MPEG/L3": "MP3", OPUS: "Opus", VORBIS: "Vorbis" }[a[1]] || a[1]]);
+    const isVideo = Boolean(v) || !a;
+    return {
+      format: webm ? "WEBM" : "MKV",
+      mime: webm ? (isVideo ? "video/webm" : "audio/webm") : "video/x-matroska",
+      details,
+      suggestedIds: isVideo ? (!vname || DECODABLE.has(vname) ? VIDEO_TOOLS : VIDEO_CONTAINER_TOOLS) : ["video-extract-audio", "video-info", "video-convert", "video-strip"],
+    };
+  }
+  const MP3_RATES = [[11025, 12000, 8000], null, [22050, 24000, 16000], [44100, 48000, 32000]];
+  const MP3_KBPS_L3 = { 3: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], 2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
+  function sniffAudio(u8) {
+    const n = u8.length;
+    const latin = (a, b) => new TextDecoder("latin1").decode(u8.subarray(a, Math.min(n, b)));
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const ch = (c) => (c === 1 ? "mono" : c === 2 ? "stereo" : `${c} channels`);
+    // WAV
+    if (latin(0, 4) === "RIFF" && latin(8, 12) === "WAVE") {
+      const details = [];
+      let o = 12;
+      let rate = 0;
+      let byteRate = 0;
+      for (let i = 0; i < 64 && o + 8 <= n; i++) {
+        const id = latin(o, o + 4);
+        const size = dv.getUint32(o + 4, true);
+        if (id === "fmt " && o + 24 <= n) {
+          const fmt = dv.getUint16(o + 8, true);
+          const chans = dv.getUint16(o + 10, true);
+          rate = dv.getUint32(o + 12, true);
+          byteRate = dv.getUint32(o + 16, true);
+          const bits = dv.getUint16(o + 22, true);
+          details.push(["Audio", `${fmt === 3 ? "float" : "PCM"} ${bits}-bit, ${rate} Hz, ${ch(chans)}`]);
+        } else if (id === "data") {
+          const d = byteRate ? fmtDuration(Math.min(size, n - o - 8) / byteRate) : null;
+          if (d) details.push(["Duration", d]);
+          break;
+        }
+        o += 8 + size + (size & 1);
+      }
+      return { format: "WAV", mime: "audio/wav", details };
+    }
+    // FLAC: STREAMINFO is the first metadata block.
+    if (latin(0, 4) === "fLaC" && n >= 42) {
+      const rate = (u8[18] << 12) | (u8[19] << 4) | (u8[20] >> 4);
+      const chans = ((u8[20] >> 1) & 7) + 1;
+      const bits = (((u8[20] & 1) << 4) | (u8[21] >> 4)) + 1;
+      const samples = (u8[21] & 15) * 2 ** 32 + dv.getUint32(22);
+      const details = [["Audio", `FLAC ${bits}-bit, ${rate} Hz, ${ch(chans)}`]];
+      const d = rate ? fmtDuration(samples / rate) : null;
+      if (d) details.push(["Duration", d]);
+      return { format: "FLAC", mime: "audio/flac", details };
+    }
+    // Ogg: the first packet names the codec; the last page's granule position gives the length.
+    if (latin(0, 4) === "OggS" && n > 64) {
+      const segs = u8[26];
+      const p = 27 + segs;
+      const first = latin(p, p + 8);
+      let format = "OGG";
+      let codec = "Ogg";
+      let rate = 0;
+      let preskip = 0;
+      let mime = "audio/ogg";
+      if (first === "OpusHead" && p + 16 <= n) { format = "OPUS"; codec = "Opus"; rate = 48000; preskip = dv.getUint16(p + 10, true); }
+      else if (first.slice(1, 7) === "vorbis" && p + 16 <= n) { codec = "Vorbis"; rate = dv.getUint32(p + 12, true); }
+      else if (first.slice(1, 5) === "FLAC") codec = "FLAC";
+      else if (u8[p] === 0x80 && first.slice(1, 7) === "theora") { codec = "Theora video"; mime = "video/ogg"; }
+      const details = [["Audio", rate ? `${codec}, ${codec === "Opus" ? "48000 Hz (Opus)" : `${rate} Hz`}` : codec]];
+      const tail = latin(Math.max(0, n - 65536), n);
+      const last = tail.lastIndexOf("OggS");
+      if (rate && last >= 0) {
+        const at = Math.max(0, n - 65536) + last + 6;
+        if (at + 8 <= n) {
+          const g = dv.getUint32(at, true) + dv.getUint32(at + 4, true) * 2 ** 32;
+          const d = fmtDuration((g - preskip) / rate);
+          if (d) details.push(["Duration", d]);
+        }
+      }
+      return { format, mime, details };
+    }
+    // MP3 (optionally after an ID3v2 tag) and ADTS AAC.
+    let o = 0;
+    const details = [];
+    if (latin(0, 3) === "ID3" && n > 10) {
+      o = 10 + ((u8[6] & 0x7f) << 21 | (u8[7] & 0x7f) << 14 | (u8[8] & 0x7f) << 7 | (u8[9] & 0x7f));
+      details.push(["Tags", `ID3v2.${u8[3]}`]);
+    }
+    // Skip zero padding after the tag.
+    for (let i = 0; i < 4096 && o < n && u8[o] === 0; i++) o++;
+    if (o + 4 <= n && u8[o] === 0xff && (u8[o + 1] & 0xf6) === 0xf0) {
+      const sr = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350][(u8[o + 2] >> 2) & 15];
+      const chans = ((u8[o + 2] & 1) << 2) | (u8[o + 3] >> 6);
+      details.push(["Audio", `AAC (ADTS)${sr ? `, ${sr} Hz` : ""}${chans ? `, ${ch(chans)}` : ""}`]);
+      return { format: "AAC", mime: "audio/aac", details };
+    }
+    if (o + 4 <= n && u8[o] === 0xff && (u8[o + 1] & 0xe0) === 0xe0 && ((u8[o + 1] >> 1) & 3) === 1) {
+      const ver = (u8[o + 1] >> 3) & 3; // 3 = MPEG-1, 2 = MPEG-2, 0 = MPEG-2.5
+      const rates = MP3_RATES[ver];
+      const rate = rates ? rates[(u8[o + 2] >> 2) & 3] : 0;
+      const kbps = (MP3_KBPS_L3[ver === 3 ? 3 : 2] || [])[u8[o + 2] >> 4] || 0;
+      const chans = (u8[o + 3] >> 6) === 3 ? 1 : 2;
+      // A Xing ("Info" when CBR) header in the first frame may count the frames.
+      const win = latin(o, o + 200);
+      const xi = Math.max(win.indexOf("Xing"), win.indexOf("Info"));
+      const vbr = /Xing|VBRI/.test(win);
+      let dur = 0;
+      if (xi >= 0 && o + xi + 12 <= n && dv.getUint32(o + xi + 4) & 1 && rate) dur = (dv.getUint32(o + xi + 8) * (ver === 3 ? 1152 : 576)) / rate;
+      else if (kbps && !vbr) dur = ((n - o) * 8) / (kbps * 1000);
+      details.push(["Audio", `MP3${kbps && !vbr ? `, ${kbps} kbps` : vbr ? ", variable bitrate" : ""}${rate ? `, ${rate} Hz` : ""}, ${ch(chans)}`]);
+      const d = fmtDuration(dur);
+      if (d) details.push(["Duration", d]);
+      return { format: "MP3", mime: "audio/mpeg", details };
+    }
+    if (details.length) return { format: "MP3", mime: "audio/mpeg", details }; // ID3 tag, frames further on
+    return null;
+  }
+  /** Audio or video by its header, or null. */
+  function sniffMedia(u8, ext) {
+    try {
+      if (u8.length > 12 && str4(u8, 4) === "ftyp") return sniffIsoBmff(u8, ext);
+      if (u8.length > 4 && u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) return sniffMatroska(u8, ext);
+      const a = sniffAudio(u8);
+      if (a) return Object.assign(a, { suggestedIds: AUDIO_TOOLS });
+    } catch { /* malformed: fall through to the generic answer */ }
+    return null;
+  }
+  window.OXI_SNIFF_MEDIA = sniffMedia;
+
   window.OXI_INSPECT_FILE = async function inspectFile(file) {
     const buf = await file.arrayBuffer();
     const u8 = new Uint8Array(buf);
@@ -214,6 +477,8 @@
     let badgeClass = "fmt";
     let mime = file.type || "application/octet-stream";
     let suggestedIds = ["file-inspect", "hex-viewer", "checksum", "file-encrypt"];
+    let media = null;
+    let mediaDetails = [];
 
     if (u8.length === 0) {
       format = "EMPTY";
@@ -247,7 +512,7 @@
       suggestedIds = ["img-to-svg", "image-convert", "image-compress", "image-resize", "strip-exif", "image-palette"];
     } else if (head.startsWith("GIF8")) {
       format = "GIF"; badgeClass = "fmt fmt--image"; mime = "image/gif";
-      suggestedIds = ["img-to-svg", "image-convert", "image-resize", "image-base64", "hex-viewer"];
+      suggestedIds = ["gif-to-video", "img-to-svg", "image-convert", "image-resize", "image-base64", "hex-viewer"];
     } else if (head.startsWith("BM")) {
       format = "BMP"; badgeClass = "fmt fmt--image"; mime = "image/bmp";
       suggestedIds = ["img-to-svg", "image-convert", "image-compress", "image-resize"];
@@ -255,6 +520,10 @@
       format = "HEIC"; badgeClass = "fmt fmt--image"; mime = "image/heic";
       details.push(["Container", "ISO BMFF / HEIF"]);
       suggestedIds = ["apple-heic", "apple-lift", "file-inspect", "hex-viewer", "checksum"];
+    } else if ((media = sniffMedia(u8, ext))) {
+      ({ format, mime, details: mediaDetails, suggestedIds } = media);
+      details.push(...mediaDetails);
+      badgeClass = "fmt fmt--media";
     } else if (u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04) {
       const entries = parseZipEntries(u8);
       const names = new Set(entries.map((e) => e.name));

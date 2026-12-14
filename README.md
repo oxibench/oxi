@@ -82,7 +82,7 @@ The static web app in [`site/`](site/) deploys straight to GitHub Pages (`.githu
 <p align="center">
   <img src="docs/assets/website-simple.png" alt="Oxibench Web Workbench — Simple Mode with 124 Local Tools and Universal Dropzone" width="100%">
 </p>
-<p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 124 tools across 11 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
+<p align="center"><sub><strong>Web Workbench (Simple Mode — Default):</strong> Zero-ad, zero-upload local tool library with 144 tools across 12 categories, instant ⌘K search, and universal auto-detecting dropzone.</sub></p>
 
 <p align="center">
   <img src="docs/assets/website-advanced.png" alt="Oxibench Web Workbench — Advanced Developer Mode" width="100%">

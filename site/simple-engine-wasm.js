@@ -117,17 +117,46 @@
     markdown: "text/markdown", csv: "text/csv", txt: "text/plain", json: "application/json",
     zip: "application/zip", tar: "application/x-tar", tgz: "application/gzip", gz: "application/gzip",
     zstd: "application/zstd", "7z": "application/x-7z-compressed", age: "application/octet-stream",
+    gif: "image/gif", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska",
+    wav: "audio/wav", flac: "audio/flac", ogg: "audio/ogg", opus: "audio/ogg", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac",
   };
   const stemOf = (name) => String(name || "file").replace(/\.(tar\.(gz|zst|xz|bz2)|[^.]+)$/i, "") || "file";
   // Engine hints are written for the CLI; say the same thing for this page.
   const webHint = (h) => (h ? String(h)
     .replace(/pass --password,? or set OXI_PASSWORD/i, "check the password field above")
     .replace(/oxi models download ([\w-]+)(?: --accept-licence)?/i, "add the $1 model above") : null);
-  const errInfo = (e) => ({
-    code: (e && e.code) || "E-BROWSER",
-    message: (e && e.message) || String(e),
-    hint: webHint(e && e.hint),
-  });
+  const errInfo = (e) => {
+    const info = {
+      code: (e && e.code) || "E-BROWSER",
+      message: (e && e.message) || String(e),
+      hint: webHint(e && e.hint),
+    };
+    return Object.assign(info, friendlyMedia(info));
+  };
+  /** Plain words for the video errors people meet most (iPhone HEVC, H.264 frame loss). */
+  function friendlyMedia({ code, message }) {
+    if (code === "E-VIDEO-CODEC-UNSUPPORTED") {
+      const c = ((/decode ([\w.-]+)/i.exec(message) || [])[1] || "").toLowerCase();
+      const name = c === "hevc" ? "HEVC (H.265)" : c ? c.toUpperCase() : "a codec this engine cannot decode";
+      return {
+        message: `This video is ${name}${c === "hevc" ? ", the format iPhones record in by default" : ""}. The in-browser engine decodes only H.264, VP8, VP9 and AV1 pictures, so it cannot make a GIF, a thumbnail or frames from this file.`,
+        hint: "Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.",
+      };
+    }
+    if (code === "E-VIDEO-DECODE" && /decoded \d+ frames from \d+ samples/.test(message)) {
+      return {
+        message: "The in-browser H.264 decoder lost frames in this video: it does not yet handle the frame reordering (B-frames) most H.264 encoders use.",
+        hint: "A frame at a keyframe, such as time 0, usually works. VP8, VP9 and AV1 videos decode fully.",
+      };
+    }
+    if (code === "E-VIDEO-REMUX-PAIR") {
+      return { hint: "Without re-encoding, MP4 and MOV convert into each other, and WebM and MKV into each other. Other pairs need a re-encode this engine cannot do yet." };
+    }
+    if (code === "E-NO-ROUTE" && /to mp3\b/.test(message)) {
+      return { message: "This engine cannot write MP3 (there is no pure-Rust MP3 encoder yet).", hint: "Save as WAV, FLAC, Ogg Vorbis or Opus instead." };
+    }
+    return {};
+  }
   function shellQuote(s) {
     return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
   }
@@ -141,6 +170,38 @@
    * job(v, files) returns the job JSON (docs/engine-api.md §3); tools/outFmt describe it
    * for the size estimate. opts: UI fields. password: "new" | "open" | "age". */
   const PDF_IN = ".pdf,application/pdf";
+  const VIDEO_IN = ".mp4,.m4v,.mov,.webm,.mkv,video/*";
+  const AUDIO_IN = ".mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,audio/*";
+  const siteErr = (code, message) => Object.assign(new Error(message), { code });
+  /** "83.5", "1:23.5" or "1:02:03" to seconds as a string, or "" for blank. */
+  function parseTime(s) {
+    const t = String(s == null ? "" : s).trim();
+    if (!t) return "";
+    const parts = t.split(":");
+    const ok = parts.length <= 3 && parts.every((p, i) => (i === parts.length - 1 ? /^\d+(\.\d+)?$|^\.\d+$/ : /^\d+$/).test(p))
+      && parts.slice(1).every((p) => Number(p) < 60);
+    if (!ok) throw siteErr("E-SITE-TIME", `“${t}” is not a time. Use seconds (83.5) or minutes:seconds (1:23.5).`);
+    const sec = parts.reduce((acc, p) => acc * 60 + Number(p), 0);
+    return String(Math.round(sec * 1000) / 1000);
+  }
+  /** The named time fields that are filled in, as engine options (seconds). */
+  function timeOpts(v, keys) {
+    const o = {};
+    for (const k of keys) { const t = parseTime(v[k]); if (t !== "") o[k] = t; }
+    return o;
+  }
+  const TIME = (key, label, def) => ({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal" });
+  const IMG_OUT = { key: "img", label: "Image format", type: "select", def: "png", choices: [["png", "PNG (sharp)"], ["jpeg", "JPEG (smaller)"]] };
+  // The engine writes WAV, FLAC, Ogg Vorbis and Opus; MP3, M4A and AAC can be read but not written.
+  const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (WAV for MP3, M4A, AAC)"], ["wav", "WAV"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
+  const AUDIO_WRITES = new Set(["wav", "flac", "ogg", "oga", "opus"]);
+  function audioJob(v, files, steps) {
+    let format = v.out;
+    if (format === "auto") format = files.every((f) => AUDIO_WRITES.has(String(f.name).toLowerCase().split(".").pop())) ? null : "wav";
+    const job = { pipeline: { steps } };
+    if (format) job.format = format;
+    return job;
+  }
   const SPECS = {
     "pdf-compress": {
       accept: PDF_IN, multiple: true, tools: ["pdf.compress"],
@@ -226,6 +287,163 @@
         const job = { pipeline: { steps: [{ tool: "crypto.encrypt", opts }] } };
         if (!recipients.length) job.password = v.password;
         return job;
+      },
+    },
+    /* ---------------- Audio & Video. Option names are the engine's (Engine.tools() schemas).
+     * The `video` module rewrites containers only (trim, remux, extract-audio, strip,
+     * metadata): it has no image codecs, so every tool that decodes or encodes pictures
+     * (to-gif, thumbnail, extract-frames, from-gif) declares outFmt "png" and runs on a
+     * module that also has the image family (today `all`). Audio edits run on `audio`;
+     * the waveform image needs PNG too (the `ml` module has audio + PNG). */
+    "video-trim": {
+      accept: VIDEO_IN, tools: ["video.trim"], preview: true,
+      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
+      job: (v) => {
+        const opts = timeOpts(v, ["start", "end"]);
+        if (!opts.start && !opts.end) throw siteErr("E-SITE-TIME", "Enter a start or an end time.");
+        return { pipeline: { steps: [{ tool: "video.trim", opts }] } };
+      },
+    },
+    "video-convert": {
+      accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true,
+      opts: [{ key: "format", label: "Convert to", type: "select", def: "mp4", choices: [["mp4", "MP4 (from MOV)"], ["mov", "MOV (from MP4)"], ["webm", "WebM (from MKV)"], ["mkv", "MKV (from WebM)"]] }],
+      job: (v) => ({ pipeline: { steps: [{ tool: "video.remux", opts: { format: v.format } }] } }),
+    },
+    "video-extract-audio": {
+      accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true,
+      job: () => ({ pipeline: { steps: [{ tool: "video.extract-audio" }] } }),
+    },
+    "video-strip": {
+      accept: VIDEO_IN, multiple: true, tools: ["video.strip"],
+      job: () => ({ pipeline: { steps: [{ tool: "video.strip" }] } }),
+    },
+    "video-info": {
+      accept: VIDEO_IN, multiple: true, tools: ["video.metadata"], render: "inspect",
+      job: () => ({ pipeline: { steps: [{ tool: "video.metadata" }] } }),
+    },
+    "video-to-gif": {
+      accept: VIDEO_IN, tools: ["video.trim", "video.to-gif"], outFmt: "png", preview: true,
+      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("duration", "Length in seconds", "3")],
+      job: (v) => {
+        const opts = timeOpts(v, ["start", "duration"]);
+        if (!opts.duration) throw siteErr("E-SITE-TIME", "Enter a length: the GIF keeps every frame at full size, so keep it short.");
+        return { pipeline: { steps: [{ tool: "video.trim", opts }, { tool: "video.to-gif" }] } };
+      },
+    },
+    "video-thumbnail": {
+      accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true,
+      opts: [TIME("time", "Time (seconds or m:ss)", "0"), IMG_OUT],
+      job: (v) => ({ pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: Number(timeOpts(v, ["time"]).time || 0) } }] }, format: v.img }),
+    },
+    "video-frames": {
+      accept: VIDEO_IN, tools: ["video.extract-frames"], outFmt: "png",
+      opts: [
+        { key: "times", label: "At these times (blank = use the step)", type: "text", def: "", placeholder: "0, 1.5, 0:03" },
+        { key: "step", label: "Or every Nth frame", type: "text", def: "30", inputmode: "numeric" },
+        IMG_OUT,
+      ],
+      job: (v) => {
+        const times = String(v.times || "").split(/[,\s]+/).filter(Boolean).map((t) => Number(parseTime(t)));
+        const step = Number(v.step);
+        if (!times.length && !(Number.isInteger(step) && step >= 1)) throw siteErr("E-SITE-STEP", "Enter times, or a whole number of frames for the step.");
+        const opts = times.length ? { timestamps: times } : { step };
+        return { pipeline: { steps: [{ tool: "video.extract-frames", opts }] }, format: v.img };
+      },
+    },
+    "gif-to-video": {
+      accept: ".gif,image/gif", multiple: true, tools: ["video.from-gif"], outFmt: "png", preview: true,
+      opts: [{ key: "format", label: "Save as", type: "select", def: "mp4", choices: [["mp4", "MP4 (AV1)"], ["webm", "WebM (AV1)"], ["mov", "MOV (AV1)"], ["mkv", "MKV (AV1)"]] }],
+      job: (v) => ({ pipeline: { steps: [{ tool: "video.from-gif", opts: { format: v.format } }] } }),
+    },
+    "audio-convert": {
+      accept: AUDIO_IN, multiple: true, preview: true, tools: (v) => [`audio.encode.${v.to}`],
+      opts: [{ key: "to", label: "Convert to", type: "select", def: "wav", choices: [["wav", "WAV (lossless, plays everywhere)"], ["flac", "FLAC (lossless, smaller)"], ["ogg", "Ogg Vorbis"], ["opus", "Opus (smallest)"]] }],
+      job: (v) => ({ format: v.to }),
+    },
+    "audio-trim": {
+      accept: AUDIO_IN, tools: ["audio.trim"], preview: true,
+      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", ""), AUDIO_OUT],
+      job: (v, files) => {
+        const opts = timeOpts(v, ["start", "end"]);
+        if (!opts.start && !opts.end) throw siteErr("E-SITE-TIME", "Enter a start or an end time.");
+        return audioJob(v, files, [{ tool: "audio.trim", opts }]);
+      },
+    },
+    "audio-fade": {
+      accept: AUDIO_IN, multiple: true, tools: ["audio.fade"], preview: true,
+      opts: [TIME("fade_in", "Fade in (seconds)", "2"), TIME("fade_out", "Fade out (seconds)", "2"),
+        { key: "curve", label: "Curve", type: "select", def: "linear", choices: [["linear", "Linear"], ["equal-power", "Equal power (smoother)"]] }, AUDIO_OUT],
+      job: (v, files) => {
+        const opts = timeOpts(v, ["fade_in", "fade_out"]);
+        if (!opts.fade_in && !opts.fade_out) throw siteErr("E-SITE-TIME", "Enter a fade-in or a fade-out length.");
+        opts.curve = v.curve;
+        return audioJob(v, files, [{ tool: "audio.fade", opts }]);
+      },
+    },
+    "audio-volume": {
+      accept: AUDIO_IN, multiple: true, tools: ["audio.gain"], preview: true,
+      opts: [{ key: "db", label: "Change (dB; 6 dB is about twice as loud)", type: "range", min: -24, max: 24, def: 6 }, AUDIO_OUT],
+      job: (v, files) => audioJob(v, files, [{ tool: "audio.gain", opts: { db: Number(v.db) } }]),
+    },
+    "audio-normalize": {
+      accept: AUDIO_IN, multiple: true, tools: ["audio.normalize"], preview: true,
+      opts: [{ key: "target", label: "Loudness target", type: "select", def: "-16", choices: [["-14", "−14 LUFS (Spotify, YouTube)"], ["-16", "−16 LUFS (podcasts, Apple Music)"], ["-23", "−23 LUFS (EBU R128 broadcast)"]] }, AUDIO_OUT],
+      job: (v, files) => audioJob(v, files, [{ tool: "audio.normalize", opts: { target: Number(v.target), true_peak: -1 } }]),
+    },
+    "audio-silence": {
+      accept: AUDIO_IN, multiple: true, tools: ["audio.silence-trim"], preview: true,
+      opts: [{ key: "threshold", label: "Silence is quieter than (dBFS)", type: "range", min: -80, max: -20, def: -50 }, AUDIO_OUT],
+      job: (v, files) => audioJob(v, files, [{ tool: "audio.silence-trim", opts: { threshold: Number(v.threshold) } }]),
+    },
+    "audio-resample": {
+      accept: AUDIO_IN, multiple: true, preview: true,
+      tools: (v) => [...(v.rate !== "keep" ? ["audio.resample"] : []), ...(v.channels !== "keep" ? ["audio.channels"] : [])],
+      opts: [
+        { key: "rate", label: "Sample rate", type: "select", def: "44100", choices: [["keep", "Keep"], ["8000", "8 kHz (phone)"], ["16000", "16 kHz (speech)"], ["22050", "22.05 kHz"], ["44100", "44.1 kHz (CD)"], ["48000", "48 kHz (video)"], ["96000", "96 kHz"]] },
+        { key: "channels", label: "Channels", type: "select", def: "keep", choices: [["keep", "Keep"], ["mono", "Mono (mix down)"], ["stereo", "Stereo"], ["swap", "Swap left and right"]] },
+        AUDIO_OUT,
+      ],
+      job: (v, files) => {
+        const steps = [];
+        if (v.rate !== "keep") steps.push({ tool: "audio.resample", opts: { rate: Number(v.rate) } });
+        if (v.channels !== "keep") steps.push({ tool: "audio.channels", opts: { mode: v.channels } });
+        if (!steps.length) throw siteErr("E-SITE-NOTHING", "Choose a new sample rate or channel layout.");
+        return audioJob(v, files, steps);
+      },
+    },
+    "audio-tags": {
+      accept: AUDIO_IN, tools: ["audio.set-tags"],
+      opts: ["title", "artist", "album", "year", "track", "genre", "comment"].map((k) => ({ key: k, label: k[0].toUpperCase() + k.slice(1), type: "text", def: "" }))
+        .concat([{ key: "replace", label: "Remove every other tag first (cover art is kept)", type: "check" }]),
+      job: (v) => {
+        const opts = {};
+        for (const k of ["title", "artist", "album", "year", "track", "genre", "comment"]) if (String(v[k] || "").trim()) opts[k] = String(v[k]).trim();
+        if (v.replace) opts.replace = true;
+        if (!Object.keys(opts).length) throw siteErr("E-SITE-NOTHING", "Fill in at least one tag.");
+        return { pipeline: { steps: [{ tool: "audio.set-tags", opts }] } };
+      },
+    },
+    "audio-strip": {
+      accept: AUDIO_IN, multiple: true, tools: ["audio.strip"],
+      job: () => ({ pipeline: { steps: [{ tool: "audio.strip" }] } }),
+    },
+    "audio-info": {
+      accept: AUDIO_IN, tools: ["audio.loudness", "audio.tags"], render: "inspect",
+      job: () => ({ pipeline: { steps: [{ tool: "audio.loudness" }] } }),
+      // Inspect steps cannot be chained, so the tags are a second run.
+      more: [{ pipeline: { steps: [{ tool: "audio.tags" }] } }],
+    },
+    "audio-waveform": {
+      accept: AUDIO_IN, tools: ["audio.waveform"], outFmt: "png", preview: true,
+      opts: [
+        { key: "size", label: "Size", type: "select", def: "1200x300", choices: [["800x200", "800 × 200"], ["1200x300", "1200 × 300"], ["2000x400", "2000 × 400"], ["3000x600", "3000 × 600"]] },
+        { key: "color", label: "Wave color", type: "text", def: "#2563eb" },
+        { key: "background", label: "Background (#00000000 = transparent)", type: "text", def: "#ffffff" },
+      ],
+      job: (v) => {
+        const [width, height] = v.size.split("x").map(Number);
+        for (const k of ["color", "background"]) if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(String(v[k]).trim())) throw siteErr("E-SITE-COLOR", `${k === "color" ? "Wave color" : "Background"}: use #rrggbb or #rrggbbaa.`);
+        return { pipeline: { steps: [{ tool: "audio.waveform", opts: { width, height, color: v.color.trim(), background: v.background.trim() } }] } };
       },
     },
   };
@@ -365,23 +583,23 @@
       info.hint ? el("div", { style: { marginTop: "4px", color: "var(--text-secondary)" } }, "Hint: ", info.hint) : null);
     function field(o, values) {
       if (o.type === "check") {
-        const input = el("input", { type: "checkbox", checked: Boolean(o.def), onChange: () => { values[o.key] = input.checked; } });
+        const input = el("input", { type: "checkbox", name: o.key, checked: Boolean(o.def), onChange: () => { values[o.key] = input.checked; } });
         values[o.key] = Boolean(o.def);
         return el("label", { class: "sx-check" }, input, o.label);
       }
       if (o.type === "range") {
         const out = el("output", { text: String(o.def) });
-        const input = el("input", { type: "range", min: String(o.min), max: String(o.max), value: String(o.def), onInput: () => { values[o.key] = input.value; out.textContent = input.value; } });
+        const input = el("input", { type: "range", name: o.key, min: String(o.min), max: String(o.max), value: String(o.def), onInput: () => { values[o.key] = input.value; out.textContent = input.value; } });
         values[o.key] = String(o.def);
         return el("label", { class: "sx-field sx-field--grow" }, el("span", {}, `${o.label} `, out), input);
       }
       if (o.type === "select") {
-        const sel = el("select", { onChange: () => { values[o.key] = sel.value; } }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
+        const sel = el("select", { name: o.key, onChange: () => { values[o.key] = sel.value; } }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
         sel.value = o.def;
         values[o.key] = o.def;
         return el("label", { class: "sx-field" }, el("span", { text: o.label }), sel);
       }
-      const input = el("input", { type: "text", value: o.def || "", placeholder: o.placeholder || "", onInput: () => { values[o.key] = input.value; } });
+      const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, onInput: () => { values[o.key] = input.value; } });
       values[o.key] = o.def || "";
       return el("label", { class: "sx-field sx-field--grow" }, el("span", { text: o.label }), input);
     }
@@ -510,14 +728,93 @@
       files.length ? el("div", { class: "sx-msg sx-msg--ok", text: `Done in ${extra.elapsed} ms. ${files.length} file${files.length === 1 ? "" : "s"} ready.` }) : null,
       btns.length ? el("div", { class: "sx-btns" }, ...btns) : null,
       files.length > 1 || extra.alwaysList ? el("ul", { class: "sx-files" }, ...items) : null,
+      ...(extra.preview ? previews(ctx, files) : []),
       ...(extra.after || []),
       ...(extra.failures || []).map((f) => makeUi(ctx).errBox(errInfo(f))),
       extra.warnings && extra.warnings.length ? el("details", { class: "sx-cli" }, el("summary", { text: `${extra.warnings.length} warning${extra.warnings.length === 1 ? "" : "s"}` }), el("pre", { class: "sx-out", text: extra.warnings.join("\n") })) : null,
     ));
   }
 
+  /** Inline players for the first few results the browser can show (cheap: object URLs). */
+  function previews(ctx, files) {
+    const { el } = ctx;
+    const out = [];
+    for (const o of files.slice(0, 3)) {
+      const mime = MIME[o.format] || "";
+      const kind = mime.split("/")[0];
+      if (!["video", "audio", "image"].includes(kind)) continue;
+      if (kind !== "image" && !document.createElement(kind).canPlayType(o.format === "opus" ? "audio/ogg; codecs=opus" : mime)) continue;
+      const url = URL.createObjectURL(new Blob([o.data], { type: mime }));
+      const style = { display: "block", maxWidth: "100%", marginTop: "10px", borderRadius: "var(--radius-md)" };
+      out.push(kind === "image"
+        ? el("img", { src: url, alt: `Preview of ${o.name}`, style: Object.assign({ height: "auto", maxHeight: "360px", background: "var(--bg-sunken)" }, style) })
+        : el(kind, { src: url, controls: true, playsinline: true, preload: "metadata", "aria-label": `Preview of ${o.name}`, style: Object.assign({ width: kind === "audio" ? "100%" : null, maxHeight: "360px" }, style) }));
+    }
+    return out;
+  }
+
+  /** Inspect results (video.metadata, audio.loudness, audio.tags) as key/value tables. */
+  const LABELS = {
+    duration: "Duration", video_codec: "Video codec", audio_codec: "Audio codec", width: "Width", height: "Height",
+    frame_rate: "Frame rate", frame_count: "Frames", sample_rate: "Sample rate", channels: "Channels", gps: "GPS location",
+    integrated_lufs: "Integrated loudness", loudness_range_lu: "Loudness range", true_peak_dbtp: "True peak",
+    sample_peak_dbfs: "Sample peak", duration_secs: "Duration", cover_art: "Cover art",
+  };
+  const UNITS = { _lufs: "LUFS", _lu: "LU", _dbtp: "dBTP", _dbfs: "dBFS" };
+  function fmtSeconds(n) {
+    const t = Number(n);
+    if (!Number.isFinite(t)) return String(n);
+    const m = Math.floor(t / 60);
+    const sec = t - m * 60;
+    return `${m}:${sec.toFixed(sec % 1 ? 1 : 0).padStart(sec % 1 ? 4 : 2, "0")} (${Math.round(t * 1000) / 1000} s)`;
+  }
+  function flatPairs(obj, prefix = "") {
+    const rows = [];
+    for (const [k, val] of Object.entries(obj || {})) {
+      const key = prefix ? `${prefix} ${k}` : (LABELS[k] || k.replace(/_/g, " "));
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        if (!Object.keys(val).length) continue;
+        rows.push(...flatPairs(val, key));
+        continue;
+      }
+      if (val == null || val === "" || (k.endsWith("codec") && !val)) continue;
+      let text = Array.isArray(val) ? val.join(", ") : String(val);
+      const unit = Object.entries(UNITS).find(([suf]) => k.endsWith(suf));
+      if (k === "duration" || k === "duration_secs") text = fmtSeconds(val);
+      else if (unit && typeof val === "number") text = `${val.toFixed(1)} ${unit[1]}`;
+      else if (k === "sample_rate" && val) text = `${val} Hz`;
+      else if (k === "frame_rate" && val) text = `${Math.round(val * 1000) / 1000} fps`;
+      else if (k === "gps") text = val ? "Yes (Remove video metadata drops it)" : "No";
+      else if (/codec$/.test(k)) text = String(val).toUpperCase() === "HEVC" ? "HEVC (H.265)" : String(val).toUpperCase() === "H264" ? "H.264" : String(val).toUpperCase();
+      else if (typeof val === "boolean") text = val ? "Yes" : "No";
+      rows.push([key, text]);
+    }
+    return rows;
+  }
+  function showInspect(ctx, results, items, extra) {
+    const { el } = ctx;
+    results.textContent = "";
+    const byInput = new Map();
+    for (const it of items) {
+      const k = it.input || "file";
+      if (!byInput.has(k)) byInput.set(k, []);
+      byInput.get(k).push(...flatPairs(it.result));
+    }
+    const json = JSON.stringify(items.map((i) => ({ input: i.input, tool: i.tool, result: i.result })), null, 2);
+    results.append(ctx.panel("Result",
+      ...[...byInput].map(([name, rows]) => el("div", { style: { marginBottom: "12px" } },
+        byInput.size > 1 ? el("p", { class: "label", text: name }) : null,
+        rows.length ? el("dl", { class: "sx-kv" }, ...rows.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))))
+          : el("p", { class: "muted", text: "Nothing to report." }))),
+      ...(extra.failures || []).map((f) => makeUi(ctx).errBox(errInfo(f))),
+      items.length ? el("div", { class: "sx-btns" },
+        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Copy as JSON", onClick: () => ctx.copy(json) }),
+        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Download .json", onClick: () => ctx.download(new Blob([json], { type: MIME.json }), `${extra.zipName || "info"}.json`, MIME.json) })) : null,
+      extra.warnings && extra.warnings.length ? el("details", { class: "sx-cli" }, el("summary", { text: `${extra.warnings.length} warning${extra.warnings.length === 1 ? "" : "s"}` }), el("pre", { class: "sx-out", text: extra.warnings.join("\n") })) : null));
+  }
+
   /** Run one job: load the client, install models, run, show outputs or the engine's error. */
-  async function runJob(ctx, api, { manifest, module, job, files, models, results, zipName, onResult }) {
+  async function runJob(ctx, api, { manifest, module, job, files, models, results, zipName, onResult, preview, inspect, more }) {
     const { errBox } = makeUi(ctx);
     results.textContent = "";
     api.warnings = [];
@@ -532,19 +829,38 @@
         api.setStatus("Loading models into the engine…");
         await installModels(client, models);
       }
-      const inputs = await Promise.all(files.map(async (f) => ({ name: f.name, data: f.data ? f.data.slice(0) : await f.arrayBuffer() })));
-      // Tool jobs name their module (the tool lists in manifest.json are exact); plain
-      // conversions let the worker choose from the input and target formats.
-      const handle = client.run(job, inputs, module ? { onEvent: onEngineEvent(api), module } : { onEvent: onEngineEvent(api) });
-      api.setHandle(handle);
-      const res = await handle.result;
-      api.setHandle(null);
-      if (res.module) { loadedThisSession.add(res.module); markFetched(res.module); }
+      // Each input is read into one fresh ArrayBuffer that the client transfers (moves) to
+      // the worker, so a 50 MB video is not copied again on this side.
+      const total = files.reduce((n, f) => n + (f.size || (f.data && f.data.byteLength) || 0), 0);
+      const readInputs = () => {
+        if (total > 8e6) api.setStatus(`Reading ${(total / 1e6).toFixed(1)} MB…`);
+        return Promise.all(files.map(async (f) => ({ name: f.name, data: f.data ? f.data.slice(0) : await f.arrayBuffer() })));
+      };
+      const runOne = async (j) => {
+        // Tool jobs name their module (the tool lists in manifest.json are exact); plain
+        // conversions let the worker choose from the input and target formats.
+        const inputs = await readInputs();
+        const handle = client.run(j, inputs, module ? { onEvent: onEngineEvent(api), module } : { onEvent: onEngineEvent(api) });
+        api.setHandle(handle);
+        const r = await handle.result;
+        api.setHandle(null);
+        if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
+        return r;
+      };
+      const res = await runOne(job);
       const failures = (res.summary && res.summary.failures) || [];
-      if (onResult) {
+      if (inspect) {
+        const items = [...((res.summary && res.summary.inspect) || [])];
+        for (const j of more || []) {
+          const r2 = await runOne(j);
+          items.push(...((r2.summary && r2.summary.inspect) || []));
+          failures.push(...((r2.summary && r2.summary.failures) || []));
+        }
+        showInspect(ctx, results, items, { failures, warnings: api.warnings, zipName });
+      } else if (onResult) {
         await onResult(res, { failures, warnings: api.warnings });
       } else {
-        await showOutputs(ctx, results, res.outputs || [], { elapsed: res.summary ? res.summary.elapsed_ms : 0, failures, warnings: api.warnings, zipName });
+        await showOutputs(ctx, results, res.outputs || [], { elapsed: res.summary ? res.summary.elapsed_ms : 0, failures, warnings: api.warnings, zipName, preview });
       }
       api.setStatus(failures.length ? `${failures.length} file${failures.length === 1 ? "" : "s"} failed.` : "Done.");
       ctx.sound(failures.length ? "error" : "success");
@@ -613,6 +929,8 @@
     return { node: el("div", {}, drop, ul), files, add };
   }
 
+  const toolsOf = (spec, values) => (typeof spec.tools === "function" ? spec.tools(values) : spec.tools || []);
+
   /* ------------------------------------------------ E.wasm */
   E.wasm = function runWasm(mount, ctx) {
     const { el } = ctx;
@@ -670,7 +988,7 @@
       if (!manifest) return null;
       const names = picker.files.map((f) => f.name);
       const inFmts = spec.inFmt ? [spec.inFmt] : names.map((n) => formatOf(manifest, n));
-      let tools = spec.tools || [];
+      let tools = toolsOf(spec, values);
       if (ctx.tool.id === "age-encrypt" && values.mode === "decrypt") tools = ["crypto.decrypt"];
       return pickModule(manifest, { tools, inFmts: inFmts.length ? inFmts : [spec.inFmt || null], outFmt: spec.outFmt || null });
     }
@@ -680,7 +998,7 @@
         if (!manifest) { api.setEnabled(false); return; }
         mod = currentModule();
         if (!picker.files.length) {
-          const guess = mod || pickModule(manifest, { tools: spec.tools || [], inFmts: [spec.inFmt || formatOf(manifest, `x${(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
+          const guess = mod || pickModule(manifest, { tools: toolsOf(spec, values), inFmts: [spec.inFmt || formatOf(manifest, `x${(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
           api.note.textContent = guess ? sizeNote(ctx, manifest, guess, spec) : "Add a file to start.";
           api.setEnabled(false);
           return;
@@ -703,8 +1021,25 @@
         }
         values.password = pwd.value;
         values.recipients = recip.value;
-        const job = spec.job(values, picker.files);
-        await runJob(ctx, api, { manifest, module: spec.tools && mod ? mod.name : null, job, files: picker.files, results, zipName: `${stemOf(picker.files[0] && picker.files[0].name)}-${ctx.tool.id}` });
+        let job;
+        try { job = spec.job(values, picker.files); } catch (e) {
+          results.textContent = "";
+          results.append(errBox(errInfo(e)));
+          api.setStatus("Failed.");
+          return;
+        }
+        const tools = toolsOf(spec, values);
+        mod = currentModule(); // options such as "Convert to" can change the module
+        if (tools.length && !mod) {
+          results.textContent = "";
+          results.append(errBox({ code: "E-SITE-MODULE", message: "This engine build has no module for these options." }));
+          return;
+        }
+        await runJob(ctx, api, {
+          manifest, module: tools.length && mod ? mod.name : null, job, files: picker.files, results,
+          zipName: `${stemOf(picker.files[0] && picker.files[0].name)}-${ctx.tool.id}`,
+          preview: Boolean(spec.preview), inspect: spec.render === "inspect", more: spec.more,
+        });
       },
     });
 

@@ -93,6 +93,7 @@ kbd {
 .c-fav { --c-fg: var(--warning); }
 .c-pdf { --c-bg: var(--fmt-pdf-bg); --c-fg: var(--fmt-pdf-fg); }
 .c-image { --c-bg: var(--fmt-image-bg); --c-fg: var(--fmt-image-fg); }
+.c-media { --c-bg: var(--warning-surface); --c-fg: var(--warning); }
 .c-docs { --c-bg: var(--fmt-docs-bg); --c-fg: var(--fmt-docs-fg); }
 .c-data { --c-bg: var(--fmt-sheets-bg); --c-fg: var(--fmt-sheets-fg); }
 .c-archive { --c-bg: var(--fmt-archive-bg); --c-fg: var(--fmt-archive-fg); }
