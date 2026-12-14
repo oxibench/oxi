@@ -1,6 +1,8 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 11 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: 124 tools. kind = "<engine>:<mode>" picks the runner in simple-engines.js.
+ * OXI_TOOLS: 124 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
+ *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only and show the CLI command.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
  */
 "use strict";
@@ -26,7 +28,7 @@ window.OXI_CATS = [
     icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
   { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
     icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
-  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "On-device OCR and background removal on Windows, Linux and Mac, plus Apple Vision on the Mac app",
+  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "OCR and background removal in your browser with local models, plus Apple Vision tools for macOS",
     icon: ["M10.6 1.6c-.1 1.1-1 2.1-2.1 2.1-.1-1.1.9-2.1 2.1-2.1Z", "M12.8 10.9c-.5 1.2-1.4 2.9-2.5 2.9-.9 0-1.1-.5-2.2-.5s-1.4.5-2.2.5c-1.1 0-2.3-2-2.8-3.6-.7-2.4.1-4.7 2-5 .9-.1 1.6.5 2.2.5.6 0 1.4-.6 2.5-.5.5 0 1.8.2 2.6 1.4-2.2 1.3-1.7 4 .4 4.3Z"] },
 ];
 
@@ -37,7 +39,7 @@ window.OXI_CATS = [
   const P = { popular: true };
 
   /* ---------------- PDF (15) ---------------- */
-  // "pdf:*" kinds run instantly in the browser (simple-engines-pdf.js); "wasm:pdf" ones hand off to the Rust engine / CLI.
+  // "pdf:*" kinds run in plain JS (simple-engines-pdf.js); "wasm:pdf" ones run the Rust engine in the browser (simple-engine-wasm.js).
   add("pdf-merge", "pdf", "Merge PDFs", "Combine several PDFs into one file, in the order you choose.", "combine join append pages", "pdf:merge", "oxi pdf merge a.pdf b.pdf -o merged.pdf", P);
   add("pdf-split", "pdf", "Split PDF", "Split a PDF into single pages or page ranges.", "pages separate extract range", "pdf:split", "oxi pdf split report.pdf -o pages/");
   add("pdf-compress", "pdf", "Compress PDF", "Shrink a PDF by recompressing images and streams.", "smaller reduce size optimize", "wasm:pdf", "oxi pdf compress big.pdf -o small.pdf", P);
@@ -103,7 +105,7 @@ window.OXI_CATS = [
   add("file-inspect", "archive", "What is this file?", "Identify any file from its bytes, with size, type and SHA-256.", "identify magic type detect unknown", "inspect:file", "oxi probe mystery.bin");
   add("hex-viewer", "archive", "Hex viewer", "Look at the raw bytes of any file, 16 per row with ASCII.", "bytes binary dump raw", "hex:view", null);
   add("file-compare", "archive", "Are these files identical?", "Compare two files byte for byte with SHA-256.", "duplicate same compare checksum", "crypto:compare", "oxi crypto hash a.pdf b.pdf --algorithm sha256");
-  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a tarball on the Rust engine.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/* -o src.tar.gz");
+  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a .tar.gz, .tar.zst or .7z with the Rust engine, in your browser.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/* -o src.tar.gz");
   add("7z-extract", "archive", "Open 7z / RAR-free archives", "Unpack .7z, .tar.zst and .tar.gz archives.", "7zip 7z unpack", "wasm:archive", "oxi archive extract pack.7z -o out/");
   add("zstd-compress", "archive", "Zstandard compress", "Compress a file with fast, modern Zstandard.", "zst zstd compress", "wasm:archive", "oxi archive create big.log -o big.log.tar.zst");
 
@@ -175,17 +177,17 @@ window.OXI_CATS = [
   add("timer", "util", "Stopwatch & Pomodoro", "A stopwatch with laps and a 25/5 focus timer.", "timer stopwatch focus pomodoro", "calc:timer", null);
   add("random-picker", "util", "Random picker & dice", "Pick names from a list, roll dice or flip a coin.", "random dice coin raffle", "calc:random", null);
 
-  /* ---------------- Local ML (Windows · Linux · Mac) & Apple Vision (6) ---------------- */
+  /* ---------------- Local ML in the browser & Apple Vision (6) ---------------- */
   const A = { badge: "Mac" };
-  const ML = (cmds) => ({ badge: "All OS", cmds });
-  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Add a selectable text layer to scans, fully on-device: local ML OCR on Windows, Linux and Mac (models via `oxi models download ocrs-en`), Apple Vision on the Mac app.", "ocr scan searchable text windows linux ml ocrs", "apple:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
+  const ML = (cmds) => ({ badge: "In browser", cmds });
+  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Add a selectable text layer to scanned PDFs, right in your browser with the ocrs OCR model (added once, kept on this device). Apple Vision on macOS.", "ocr scan searchable text windows linux ml ocrs browser", "ml:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
     ML([["Windows · Linux · macOS — local ML OCR (ocrs models)", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi -X ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
-  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into editable text: ML OCR on Windows, Linux and Mac, plus Apple Vision DOCX / Markdown on the Mac app.", "ocr docx markdown photo windows linux ml", "apple:ocr-doc", "oxi -X ml ocr page.jpg",
+  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of a page into editable text, Markdown or DOCX, right in your browser with the ocrs OCR model. Apple Vision on macOS.", "ocr docx markdown photo windows linux ml browser", "ml:ocr-doc", "oxi -X ml ocr page.jpg",
     ML([["Windows · Linux · macOS — local ML OCR", "oxi -X ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
-  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects on-device: u2netp ML model on Windows, Linux and Mac, Apple Vision Lift Subject on the Mac app.", "remove background cutout subject windows linux ml u2netp", "apple:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
+  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects right in your browser with the u2netp model (added once, kept on this device). Apple Vision Lift Subject on macOS.", "remove background cutout subject windows linux ml u2netp browser", "ml:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
     ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
-  add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec.", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
-  add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents.", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
+  add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec (macOS: oxi CLI or desktop app).", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
+  add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents (macOS: oxi CLI or desktop app).", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
   add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);
 
   window.OXI_TOOLS = T;

@@ -1,0 +1,2 @@
+# Local copy of the browser engine (node site/scripts/stage-engine.mjs). CI builds it; never commit it.
+engine/

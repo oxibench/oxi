@@ -1,4 +1,4 @@
-/* Oxibench Simple mode · media, file inspection, QR, ZIP, Hex, WASM & Apple Vision engines.
+/* Oxibench Simple mode · media, file inspection, QR, ZIP, Hex & Apple Vision engines.
  * Pure vanilla ES2022, zero external dependencies, zero unsafe innerHTML.
  */
 "use strict";
@@ -1996,50 +1996,10 @@
     if (ctx.file) load(ctx.file);
   };
 
-  /* ------------------------------------------------ WASM & APPLE PRO BRIDGES */
-  E.wasm = function runWasm(mount, ctx) {
-    const { el } = ctx;
-    const statusBox = el("div", {});
-    const cmdPre = el("pre", { class: "sx-out", text: ctx.tool.cli || "oxi --help" });
-    let loadedFile = null;
-
-    async function handleFiles(files) {
-      loadedFile = files[0];
-      const info = await window.OXI_INSPECT_FILE(loadedFile);
-      // POSIX shell quoting so names with spaces, quotes or $ stay one argument.
-      const q = /^[\w@%+=:,./-]+$/.test(loadedFile.name) ? loadedFile.name : `'${loadedFile.name.replace(/'/g, "'\\''")}'`;
-      const customCmd = (ctx.tool.cli || `oxi probe ${q}`).replace(/\b(?:a\.pdf|big\.pdf|report\.pdf|scan\.pdf|in\.pdf|locked\.pdf|letter\.docx|notes\.md|deck\.pptx|book\.xlsx|pack\.7z|big\.log|in\.txt)\b/, () => q);
-      cmdPre.textContent = customCmd;
-      statusBox.textContent = "";
-      statusBox.append(ctx.panel("File ready",
-        el("dl", { class: "sx-kv" },
-          el("div", {}, el("dt", { text: "File" }), el("dd", { class: "is-small", text: loadedFile.name })),
-          el("div", {}, el("dt", { text: "Format" }), el("dd", { text: info.format })),
-          el("div", {}, el("dt", { text: "Size" }), el("dd", { text: ctx.fmtBytes(info.size) })),
-          ...info.details.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))),
-        ),
-        el("div", { class: "sx-msg", style: { marginTop: "12px" }, text: "Full pure-Rust PDF, Office, Typst, 7z and age codecs run via the free 30.1 MiB Oxibench Desktop App / CLI (or when hosted with @oxibench/wasm modules)." }),
-      ));
-    }
-
-    mount.append(
-      ctx.panel("Drop file to inspect & prepare command",
-        ctx.fileDrop({ multiple: true, label: "Drop file(s) here", hint: "Inspected locally; zero uploads", onFiles: handleFiles }),
-      ),
-      statusBox,
-      ctx.panel("Run locally with Oxibench CLI or Desktop App",
-        cmdPre,
-        el("div", { class: "sx-btns", style: { marginTop: "10px" } },
-          el("button", { type: "button", class: "btn btn--primary", text: "Copy CLI command", onClick: () => ctx.copy(cmdPre.textContent) }),
-          el("button", { type: "button", class: "btn btn--ghost", text: "Open Desktop App & Install →", onClick: () => ctx.gotoAdvanced("install") }),
-        ),
-        ctx.tool.cat === "pdf" ? el("p", { class: "muted", style: { marginTop: "12px", fontSize: "12.5px", lineHeight: "19px" } },
-          "Scanned PDF? ", el("code", { text: "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml" }),
-          " adds a searchable text layer with local ML OCR on Windows, Linux and macOS (Apple Vision is the macOS alternative).") : null,
-      ),
-    );
-    if (ctx.file) handleFiles([ctx.file]);
-  };
+  /* ------------------------------------------------ APPLE (macOS-only) BRIDGE
+   * The "wasm:*" tools run in the browser through simple-engine-wasm.js (E.wasm),
+   * as do the local-ML tools (E.ml). Only the Apple Vision / ImageIO tools stay here. */
+  window.OXI_BUILD_ZIP = buildZip;
 
   E.apple = function runApple(mount, ctx) {
     const { el } = ctx;
@@ -2056,7 +2016,7 @@
       ctx.panel(crossPlatform ? "Local ML on Windows, Linux & Mac — plus Apple Vision on macOS" : "On-device macOS Apple Vision & ImageIO",
         el("div", { class: "sx-msg sx-msg--ok", text: crossPlatform
           ? "Runs 100% on your own machine — zero cloud uploads, zero watermarks. The cross-platform ML engine (ocrs OCR, u2netp background removal, Whisper transcription) works the same on Windows, Linux and macOS; Mac users can also pick Apple Vision."
-          : "Runs 100% locally on your Mac's Apple Neural Engine & ImageIO hardware — zero cloud uploads, zero watermarks. On Windows and Linux use the ML tools (oxi ml ocr, oxi ml remove-background) instead." }),
+          : "Runs 100% locally on your Mac's Apple Neural Engine & ImageIO hardware — zero cloud uploads, zero watermarks. This one needs macOS (the oxi CLI or the desktop app). OCR and background removal run on any system: the Scan and Lift Subject tools in this category work right in your browser." }),
         ...blocks,
         el("div", { class: "sx-btns", style: { marginTop: "14px" } },
           el("button", { type: "button", class: "btn btn--primary", text: crossPlatform ? "Copy cross-platform command" : "Copy Mac CLI command", onClick: () => ctx.copy(cmds[0][1]) }),

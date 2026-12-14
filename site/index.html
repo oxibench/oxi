@@ -16,6 +16,7 @@
 <meta property="og:site_name" content="Oxibench">
 <meta property="og:title" content="Oxibench · One local engine for every file format">
 <meta property="og:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads, 206 tools across 15 families.">
+<!-- TODO(domain): og:image and twitter:image must be absolute URLs for most link previews. Set them to https://<final-domain>/og-card.png once the domain is decided. -->
 <meta property="og:image" content="og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
@@ -26,24 +27,7 @@
 <meta name="twitter:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads.">
 <meta name="twitter:image" content="og-card.png">
 
-<script>
-  /* Apply the saved theme before first paint so there is no flash. */
-  (function () {
-    try {
-      var t = localStorage.getItem("oxi-theme");
-      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
-    } catch (e) { /* storage blocked: keep dark */ }
-    /* Simple (default) or Advanced mode, from ?mode= first, then the saved choice. */
-    var m = null;
-    try { m = new URLSearchParams(location.search).get("mode"); } catch (e) { m = null; }
-    if (m !== "simple" && m !== "advanced") {
-      try { m = localStorage.getItem("oxi-mode"); } catch (e) { m = null; }
-    }
-    if (m !== "advanced") m = "simple";
-    document.documentElement.setAttribute("data-mode", m);
-    document.documentElement.classList.add("js");
-  })();
-</script>
+<script src="boot.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -181,8 +165,8 @@
         <div class="sx-why__grid">
           <article><h3>Zero ads. Zero sponsors.</h3><p>No pop-ups, no "premium" walls, no watermarks, no daily limits. The tools are the whole page.</p></article>
           <article><h3>Your files stay put</h3><p>Every tool here runs inside this browser tab. Nothing is uploaded, logged or kept on a server.</p></article>
-          <article><h3>Open-source Rust engine</h3><p>The same memory-safe engine powers the command line, the desktop app and the heavy tools on this page.</p></article>
-          <article><h3>Local ML, any OS</h3><p>Windows, Linux and Mac run on-device OCR and background removal with the ml engine. The free Mac app adds Apple Vision, HEIC and Lift Subject.</p></article>
+          <article><h3>Open-source Rust engine</h3><p>The same memory-safe engine powers the command line, the desktop app and the heavy tools on this page, compiled to WebAssembly and loaded only when a tool needs it.</p></article>
+          <article><h3>Local ML, in your browser</h3><p>OCR and background removal run in this tab with models you add once and keep on your device. On macOS the CLI and desktop app add Apple Vision, HEIC and deskew.</p></article>
         </div>
         <div class="sx-why__cta">
           <button class="btn btn--ghost" type="button" data-set-mode="advanced">Switch to Advanced / Developer mode <svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
@@ -746,6 +730,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
 <script src="simple-engines-media.js" defer></script>
 <script src="simple-engines-text.js" defer></script>
 <script src="simple-engines-pdf.js" defer></script>
+<script src="simple-engine-wasm.js" defer></script>
 <script src="simple.js" defer></script>
 </body>
 </html>

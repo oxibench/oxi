@@ -518,7 +518,8 @@
     }, svgUse("i-star"));
 
     const mount = el("div", { class: "sx-ws__body" });
-    const cliDisclosure = tool.cli ? el("details", { class: "sx-cli" },
+    // "ml:*" tools show their own list of commands (simple-engine-wasm.js).
+    const cliDisclosure = tool.cli && !String(tool.kind || "").startsWith("ml:") ? el("details", { class: "sx-cli" },
       el("summary", { text: "CLI equivalent" }),
       el("div", { class: "sx-cli__body" },
         el("pre", { text: tool.cli }),
