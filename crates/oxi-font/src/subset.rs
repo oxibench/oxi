@@ -5,6 +5,11 @@
 //! glyph ids stays valid and is kept. The kept set is closed over GSUB
 //! substitutions (ligatures, alternates, small caps and so on) and over
 //! composite glyph components, so layout features that still apply keep working.
+//!
+//! CFF-outline fonts are subset with the `subsetter` crate, which renumbers
+//! glyphs; the cmap is rebuilt for the new ids, name and OS/2 are carried over,
+//! and tables that refer to old glyph ids (GSUB, GPOS, kern, ...) are dropped
+//! with a warning. CFF2 (variable CFF) is refused.
 
 use crate::container;
 use crate::facts;
@@ -349,13 +354,6 @@ pub(crate) fn subset_sfnt(
     ignore_fstype: bool,
 ) -> Result<(Vec<u8>, usize)> {
     let s = Sfnt::parse(font)?;
-    if s.is_cff() {
-        return Err(OxiError::unsupported(
-            "E-FONT-SUBSET-CFF",
-            "subsetting fonts with CFF outlines is not supported yet",
-        )
-        .with_hint("only TrueType-outline fonts (glyf) can be subset"));
-    }
     if let Some(os2) = s.get(b"OS/2")
         && u16_at(os2, 8)? & 0x0100 != 0
         && !ignore_fstype
@@ -365,6 +363,16 @@ pub(crate) fn subset_sfnt(
             "the font's embedding permissions (fsType) forbid subsetting",
         )
         .with_hint("pass --ignore-fstype only if the font's licence allows it"));
+    }
+    if s.has(b"CFF2") {
+        return Err(OxiError::unsupported(
+            "E-FONT-SUBSET-CFF2",
+            "subsetting variable fonts with CFF2 outlines is not supported yet",
+        )
+        .with_hint("only TrueType (glyf) and CFF outlines can be subset"));
+    }
+    if s.is_cff() {
+        return subset_cff(ctx, font, &s, wanted);
     }
     let need = |tag: &Tag| {
         s.get(tag).ok_or_else(|| {
@@ -459,6 +467,145 @@ pub(crate) fn subset_sfnt(
     }
     let kept = keep.iter().filter(|k| **k).count();
     Ok((sfnt::build(s.flavor, tables)?, kept))
+}
+
+/// Tables copied from the source font into a CFF subset. Everything else
+/// either comes from the subsetter or refers to old glyph ids and is dropped.
+const CFF_KEEP: &[&Tag] = &[b"name", b"OS/2", b"gasp", b"meta"];
+
+/// Tables that only add layout or rendering data and refer to glyph ids.
+const CFF_DROPPED_LAYOUT: &[&Tag] = &[
+    b"GSUB", b"GPOS", b"GDEF", b"BASE", b"JSTF", b"MATH", b"kern", b"vhea", b"vmtx", b"VORG",
+    b"COLR", b"CPAL", b"SVG ", b"sbix", b"CBDT", b"CBLC", b"EBDT", b"EBLC", b"EBSC", b"hdmx",
+    b"LTSH", b"VDMX",
+];
+
+fn cff_corrupt(detail: &str) -> OxiError {
+    OxiError::corrupt(
+        "E-FONT-SUBSET-CFF",
+        format!("the font's CFF outlines could not be subset: {detail}"),
+    )
+    .with_hint("the CFF table is damaged or uses a feature the subsetter does not handle")
+}
+
+/// Subset a font with CFF outlines. Glyph ids are renumbered (CFF cannot hold
+/// empty slots cheaply), so the cmap is rebuilt for the new ids and tables
+/// that refer to old glyph ids (GSUB, GPOS, kern, ...) are dropped.
+fn subset_cff(
+    ctx: &Ctx,
+    font: &[u8],
+    s: &Sfnt<'_>,
+    wanted: &dyn Fn(u32) -> bool,
+) -> Result<(Vec<u8>, usize)> {
+    for tag in [b"CFF ", b"head", b"hhea", b"hmtx", b"maxp"] {
+        if !s.has(tag) {
+            return Err(OxiError::corrupt(
+                "E-FONT-TABLE-MISSING",
+                format!("the font has no `{}` table", sfnt::tag_str(tag)),
+            ));
+        }
+    }
+    let num_glyphs = usize::from(u16_at(s.get(b"maxp").unwrap_or_default(), 4)?);
+    // The subsetter indexes into these; reject what it cannot read safely.
+    let hhea = s.get(b"hhea").unwrap_or_default();
+    let num_h = usize::from(u16_at(hhea, 34)?);
+    let hmtx_len = s.get(b"hmtx").map_or(0, <[u8]>::len);
+    let hmtx_need = num_h
+        .checked_mul(4)
+        .and_then(|a| a.checked_add(num_glyphs.saturating_sub(num_h).checked_mul(2)?));
+    if num_h == 0 || num_glyphs == 0 || hmtx_need.is_none_or(|n| n > hmtx_len) {
+        return Err(OxiError::corrupt(
+            "E-FONT-HMTX",
+            "the font's horizontal metrics do not cover its glyphs",
+        ));
+    }
+    let face = facts::face(font)?;
+    if face.tables().cff.is_none() {
+        return Err(cff_corrupt("the CFF table does not parse"));
+    }
+    let cmap = facts::cmap_of(&face)?;
+    let old_map: BTreeMap<u32, u16> = cmap
+        .into_iter()
+        .filter(|(cp, g)| wanted(*cp) && usize::from(*g) < num_glyphs)
+        .collect();
+    let mut old_gids: Vec<u16> = old_map.values().copied().collect();
+    old_gids.sort_unstable();
+    old_gids.dedup();
+
+    let mut remapper = subsetter::GlyphRemapper::new();
+    remapper.remap(0); // .notdef stays glyph 0
+    for g in &old_gids {
+        remapper.remap(*g);
+    }
+    ctx.check_cancelled()?;
+    // The subsetter is a third-party parser of untrusted bytes: contain any
+    // panic it might hit on a damaged table and report it as corrupt input.
+    let sub = std::panic::catch_unwind(|| subsetter::subset(font, 0, &remapper))
+        .map_err(|_| cff_corrupt("the subsetter stopped on malformed data"))?
+        .map_err(|e| cff_corrupt(&e.to_string()))?;
+    ctx.progress(1, 1, "entry");
+
+    let new_map: BTreeMap<u32, u16> = old_map
+        .iter()
+        .filter_map(|(cp, g)| remapper.get(*g).map(|n| (*cp, n)))
+        .collect();
+    let produced = Sfnt::parse(&sub)?;
+    let mut tables: Vec<(Tag, Vec<u8>)> = Vec::new();
+    for t in &produced.tables {
+        tables.push((t.tag, t.data.to_vec()));
+    }
+    for t in &s.tables {
+        if !CFF_KEEP.contains(&&t.tag) || tables.iter().any(|(tag, _)| *tag == t.tag) {
+            continue;
+        }
+        let data = if &t.tag == b"OS/2" {
+            let mut o = t.data.to_vec();
+            let first = new_map.keys().next().copied().unwrap_or(0).min(0xFFFF) as u16;
+            let last = new_map.keys().next_back().copied().unwrap_or(0).min(0xFFFF) as u16;
+            if let Some(f) = o.get_mut(64..66) {
+                f.copy_from_slice(&first.to_be_bytes());
+            }
+            if let Some(f) = o.get_mut(66..68) {
+                f.copy_from_slice(&last.to_be_bytes());
+            }
+            o
+        } else {
+            t.data.to_vec()
+        };
+        tables.push((t.tag, data));
+    }
+    // Prefer the source's full name table over the subsetter's trimmed one.
+    if let Some(name) = s.get(b"name") {
+        for (tag, data) in &mut tables {
+            if tag == b"name" {
+                *data = name.to_vec();
+            }
+        }
+    }
+    tables.retain(|(tag, _)| tag != b"cmap");
+    tables.push((*b"cmap", build_cmap(&new_map)?));
+
+    let dropped: Vec<String> = CFF_DROPPED_LAYOUT
+        .iter()
+        .filter(|t| s.has(t))
+        .map(|t| sfnt::tag_str(t))
+        .collect();
+    if !dropped.is_empty() {
+        ctx.warn(
+            "W-FONT-SUBSET-CFF-LAYOUT",
+            format!(
+                "CFF subsets renumber glyphs, so these tables were dropped: {}",
+                dropped.join(", ")
+            ),
+        );
+    }
+    let out = sfnt::build(sfnt::OTTO, tables)?;
+    // The result must be a font we can read back.
+    let check = facts::face(&out).map_err(|_| cff_corrupt("the subset does not parse"))?;
+    if check.tables().cff.is_none() {
+        return Err(cff_corrupt("the subset's CFF table does not parse"));
+    }
+    Ok((out, usize::from(remapper.num_gids())))
 }
 
 /// `font.subset`.

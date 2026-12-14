@@ -262,3 +262,133 @@ pub(crate) fn liberation(name: &str) -> Option<Vec<u8>> {
         .join(name);
     std::fs::read(path).ok()
 }
+
+/// Characters of the CFF test font, in glyph order after .notdef.
+pub(crate) const CFF_CHARS: &str = "HeloABCDEF";
+
+fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(items.len() as u16).to_be_bytes());
+    if items.is_empty() {
+        return out;
+    }
+    out.push(4);
+    let mut off = 1u32;
+    out.extend_from_slice(&off.to_be_bytes());
+    for it in items {
+        off += it.len() as u32;
+        out.extend_from_slice(&off.to_be_bytes());
+    }
+    for it in items {
+        out.extend_from_slice(it);
+    }
+    out
+}
+
+fn cff_int(v: i32, out: &mut Vec<u8>) {
+    out.push(29);
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn cs_num(v: i16, out: &mut Vec<u8>) {
+    out.push(28);
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+/// A box outline whose size depends on `i`, so glyphs can be told apart.
+fn cff_box(i: i16) -> Vec<u8> {
+    let mut c = Vec::new();
+    cs_num(50 + i, &mut c);
+    cs_num(10 * i, &mut c);
+    c.push(21); // rmoveto
+    cs_num(100 + 10 * i, &mut c);
+    cs_num(0, &mut c);
+    c.push(5); // rlineto
+    cs_num(0, &mut c);
+    cs_num(300 + 20 * i, &mut c);
+    c.push(5);
+    cs_num(-(100 + 10 * i), &mut c);
+    cs_num(0, &mut c);
+    c.push(5);
+    c.push(14); // endchar
+    c
+}
+
+/// A bare CFF (version 1) table with `n` box glyphs.
+pub(crate) fn cff_table(n: u16) -> Vec<u8> {
+    let header = vec![1, 0, 4, 4];
+    let name = cff_index(&[b"OxiCFF-Regular".to_vec()]);
+    let strings = cff_index(&[]);
+    let gsubrs = cff_index(&[]);
+    let mut charset = vec![0u8];
+    for sid in 1..n {
+        charset.extend_from_slice(&sid.to_be_bytes());
+    }
+    let glyphs: Vec<Vec<u8>> = (0..n).map(|i| cff_box(i as i16)).collect();
+    let charstrings = cff_index(&glyphs);
+    let private = vec![139, 20]; // defaultWidthX 0
+    // The Top DICT has a fixed size (5-byte integers): 6 + 6 + 11 = 23 bytes.
+    let top_index_len = 2 + 1 + 8 + 23;
+    let charset_off =
+        (header.len() + name.len() + top_index_len + strings.len() + gsubrs.len()) as i32;
+    let cs_off = charset_off + charset.len() as i32;
+    let priv_off = cs_off + charstrings.len() as i32;
+    let mut top = Vec::new();
+    cff_int(charset_off, &mut top);
+    top.push(15);
+    cff_int(cs_off, &mut top);
+    top.push(17);
+    cff_int(private.len() as i32, &mut top);
+    cff_int(priv_off, &mut top);
+    top.push(18);
+    assert_eq!(top.len(), 23);
+    let top = cff_index(&[top]);
+    assert_eq!(top.len(), top_index_len);
+    [
+        header,
+        name,
+        top,
+        strings,
+        gsubrs,
+        charset,
+        charstrings,
+        private,
+    ]
+    .concat()
+}
+
+/// An OpenType font with CFF outlines: .notdef plus one box per `CFF_CHARS`.
+/// It keeps the TrueType test font's (now stale) GSUB, which subsetting drops.
+pub(crate) fn build_cff() -> Vec<u8> {
+    let n = CFF_CHARS.chars().count() as u16 + 1;
+    let base = build();
+    let s = sfnt::Sfnt::parse(&base).unwrap();
+    let mut tables: Vec<(sfnt::Tag, Vec<u8>)> = s
+        .owned_tables()
+        .into_iter()
+        .filter(|(t, _)| !matches!(t, b"glyf" | b"loca" | b"cmap" | b"maxp" | b"hmtx" | b"hhea"))
+        .collect();
+    let mut maxp = Vec::new();
+    maxp.extend_from_slice(&0x0000_5000u32.to_be_bytes());
+    maxp.extend_from_slice(&n.to_be_bytes());
+    let mut hmtx = Vec::new();
+    for i in 0..n {
+        hmtx.extend_from_slice(&(500 + i).to_be_bytes());
+        hmtx.extend_from_slice(&(50 + i as i16).to_be_bytes());
+    }
+    let mut hhea = s.get(b"hhea").unwrap().to_vec();
+    hhea[34..36].copy_from_slice(&n.to_be_bytes());
+    let map: BTreeMap<u32, u16> = CFF_CHARS
+        .chars()
+        .enumerate()
+        .map(|(i, c)| (u32::from(c), i as u16 + 1))
+        .collect();
+    tables.extend([
+        (*b"maxp", maxp),
+        (*b"hmtx", hmtx),
+        (*b"hhea", hhea),
+        (*b"cmap", build_cmap(&map).unwrap()),
+        (*b"CFF ", cff_table(n)),
+    ]);
+    sfnt::build(sfnt::OTTO, tables).unwrap()
+}

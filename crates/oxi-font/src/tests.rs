@@ -173,7 +173,7 @@ fn cff_flavored_sfnt_reports_otf() {
     let w2 = crate::woff2::encode(&ctx, &otf, 5).unwrap();
     let back = crate::woff2::decode(&ctx, &w2).unwrap();
     assert_eq!(back, otf);
-    // Subsetting CFF is reported as unsupported.
+    // Its CFF table is a bare header: subsetting reports corrupt input.
     let err = run_blob(
         &ctx,
         "font.subset",
@@ -181,7 +181,173 @@ fn cff_flavored_sfnt_reports_otf() {
         json!({ "text": "A" }),
     )
     .unwrap_err();
-    assert_eq!(err.code, "E-FONT-SUBSET-CFF");
+    assert_eq!(err.kind, ErrorKind::Corrupt);
+}
+
+fn outline_box(face: &ttf_parser::Face<'_>, gid: u16) -> ttf_parser::Rect {
+    struct Nop;
+    impl ttf_parser::OutlineBuilder for Nop {
+        fn move_to(&mut self, _: f32, _: f32) {}
+        fn line_to(&mut self, _: f32, _: f32) {}
+        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+        fn close(&mut self) {}
+    }
+    face.outline_glyph(ttf_parser::GlyphId(gid), &mut Nop)
+        .unwrap()
+}
+
+#[test]
+fn cff_fixture_parses() {
+    let font = testfont::build_cff();
+    let face = ttf_parser::Face::parse(&font, 0).unwrap();
+    assert!(face.tables().cff.is_some());
+    assert_eq!(face.number_of_glyphs(), 11);
+    assert_eq!(face.glyph_index('H').unwrap().0, 1);
+    outline_box(&face, 1);
+}
+
+#[test]
+fn subset_cff_keeps_requested_glyphs() {
+    let ctx = ctx();
+    let font = testfont::build_cff();
+    let src = ttf_parser::Face::parse(&font, 0).unwrap();
+    let out = run_blob(
+        &ctx,
+        "font.subset",
+        Blob::new(font.clone(), OTF).named("t.otf"),
+        json!({ "text": "Hello" }),
+    )
+    .unwrap();
+    assert_eq!(out.format, Some(OTF));
+    assert_eq!(out.name.as_deref(), Some("t.otf"));
+    assert!(out.data.len() < font.len());
+    let face = ttf_parser::Face::parse(&out.data, 0).unwrap();
+    assert!(face.tables().cff.is_some());
+    // .notdef + H e l o.
+    assert_eq!(face.number_of_glyphs(), 5);
+    for c in ['H', 'e', 'l', 'o'] {
+        let old = src.glyph_index(c).unwrap();
+        let new = face.glyph_index(c).unwrap();
+        assert_ne!(new.0, 0);
+        // Same outline and advance under the new glyph id.
+        assert_eq!(outline_box(&face, new.0), outline_box(&src, old.0), "{c}");
+        assert_eq!(
+            face.glyph_hor_advance(new),
+            src.glyph_hor_advance(old),
+            "{c}"
+        );
+    }
+    for c in ['A', 'F'] {
+        assert!(face.glyph_index(c).is_none());
+    }
+    // Tables needed for a usable font are present; stale layout is gone.
+    let s = Sfnt::parse(&out.data).unwrap();
+    for t in [
+        b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post",
+    ] {
+        assert!(s.has(t), "{}", sfnt::tag_str(t));
+    }
+    assert!(!s.has(b"GSUB"));
+    assert_eq!(
+        face.names()
+            .into_iter()
+            .find(|n| n.name_id == 1 && n.is_unicode())
+            .and_then(|n| n.to_string()),
+        Some("Oxi Test".to_string())
+    );
+    // Deterministic output.
+    let again = run_blob(
+        &ctx,
+        "font.subset",
+        Blob::new(font, OTF),
+        json!({ "text": "Hello" }),
+    )
+    .unwrap();
+    assert_eq!(again.data, out.data);
+}
+
+#[test]
+fn subset_cff_through_woff2() {
+    let ctx = ctx();
+    let w2 = crate::woff2::encode(&ctx, &testfont::build_cff(), 5).unwrap();
+    let out = run_blob(
+        &ctx,
+        "font.subset",
+        Blob::new(w2, WOFF2),
+        json!({ "text": "le" }),
+    )
+    .unwrap();
+    assert_eq!(out.format, Some(WOFF2));
+    let back = crate::woff2::decode(&ctx, &out.data).unwrap();
+    let face = ttf_parser::Face::parse(&back, 0).unwrap();
+    assert_eq!(face.number_of_glyphs(), 3);
+    assert!(face.glyph_index('l').is_some());
+}
+
+#[test]
+fn subset_cff_truncated_is_an_error() {
+    let ctx = ctx();
+    let font = testfont::build_cff();
+    let s = Sfnt::parse(&font).unwrap();
+    let full = s.get(b"CFF ").unwrap().to_vec();
+    let base: Vec<_> = s
+        .owned_tables()
+        .into_iter()
+        .filter(|(t, _)| t != b"CFF ")
+        .collect();
+    for cut in [0, 4, 10, 30, full.len() / 2, full.len() - 3] {
+        let mut tables = base.clone();
+        tables.push((*b"CFF ", full[..cut].to_vec()));
+        let bad = sfnt::build(sfnt::OTTO, tables).unwrap();
+        let err = run_blob(
+            &ctx,
+            "font.subset",
+            Blob::new(bad, OTF),
+            json!({ "text": "Hello" }),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Corrupt, "cut {cut}: {err:?}");
+    }
+    // Every byte flipped in turn: errors or a parseable font, never a panic.
+    for i in 0..full.len() {
+        let mut cff = full.clone();
+        cff[i] ^= 0xFF;
+        let mut tables = base.clone();
+        tables.push((*b"CFF ", cff));
+        let bad = sfnt::build(sfnt::OTTO, tables).unwrap();
+        if let Ok(out) = run_blob(
+            &ctx,
+            "font.subset",
+            Blob::new(bad, OTF),
+            json!({ "text": "Hello" }),
+        ) {
+            ttf_parser::Face::parse(&out.data, 0).unwrap();
+        }
+    }
+}
+
+#[test]
+fn subset_cff2_is_refused() {
+    let ctx = ctx();
+    let src = testfont::build_cff();
+    let s = Sfnt::parse(&src).unwrap();
+    let mut tables: Vec<_> = s
+        .owned_tables()
+        .into_iter()
+        .filter(|(t, _)| t != b"CFF ")
+        .collect();
+    tables.push((*b"CFF2", vec![2, 0, 5, 0, 0]));
+    let font = sfnt::build(sfnt::OTTO, tables).unwrap();
+    let err = run_blob(
+        &ctx,
+        "font.subset",
+        Blob::new(font, OTF),
+        json!({ "text": "H" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "E-FONT-SUBSET-CFF2");
+    assert_eq!(err.kind, ErrorKind::Unsupported);
 }
 
 #[test]
