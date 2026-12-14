@@ -170,6 +170,18 @@ fn fmt_fields(data: &[u8], body: usize) -> Option<(u16, u16, u16, u16)> {
 
 /// Turn an RF64/BW64 file into the equivalent RIFF file, or `None` when it is
 /// not one.
+/// The 64-bit size of chunk `id` from the ds64 table (EBU Tech 3306: a
+/// `tableLength` at ds64 offset 24, then 12-byte `{id, size}` entries).
+fn ds64_table_size(data: &[u8], ds_len: usize, id: &[u8]) -> Option<u64> {
+    let count = usize::try_from(le32(data, 44)?).ok()?;
+    let end = 20usize.checked_add(ds_len)?;
+    (0..count.min(1024))
+        .map(|i| 48 + i * 12)
+        .take_while(|at| at + 12 <= end)
+        .find(|&at| data.get(at..at + 4) == Some(id))
+        .and_then(|at| le64(data, at + 4))
+}
+
 fn rf64_to_riff(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
     let magic = data.get(..4);
     if !(magic == Some(b"RF64") || magic == Some(b"BW64")) || data.get(8..12) != Some(b"WAVE") {
@@ -196,7 +208,12 @@ fn rf64_to_riff(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut block_align: Option<u16> = None;
     let mut fmt_seen = false;
     let mut data_at = None;
-    while let (Some(id), Some(len)) = (data.get(pos..pos + 4), le32(data, pos + 4)) {
+    // Chunks whose 32-bit size said "see ds64", with their real size.
+    let mut table_sized: Vec<(usize, u64)> = Vec::new();
+    while let (Some(id), Some(len)) = (
+        pos.checked_add(4).and_then(|end| data.get(pos..end)),
+        pos.checked_add(4).and_then(|at| le32(data, at)),
+    ) {
         let body = pos + 8;
         if id == b"data" {
             data_at = Some(pos);
@@ -206,6 +223,15 @@ fn rf64_to_riff(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
             fmt_seen = true;
             block_align = fmt_fields(data, body).map(|f| f.2);
         }
+        // A size of 0xFFFFFFFF means "see the ds64 table".
+        let len = if len == u32::MAX {
+            let real = ds64_table_size(data, ds_len, id)
+                .ok_or_else(|| rf64_err("a chunk's 64-bit size is missing from the ds64 table"))?;
+            table_sized.push((pos, real));
+            real
+        } else {
+            u64::from(len)
+        };
         let len = usize::try_from(len).map_err(|_| rf64_err("a chunk is too large"))?;
         pos = body
             .checked_add(len)
@@ -284,6 +310,11 @@ fn rf64_to_riff(limits: &Limits, data: &[u8]) -> Result<Option<Vec<u8>>> {
     put(4, &riff_len.to_le_bytes());
     put(12, b"JUNK");
     put(data_at + 4, &data_size.to_le_bytes());
+    for (at, real) in table_sized {
+        // The whole file is under 4 GiB here, so each chunk fits 32 bits.
+        let real = u32::try_from(real).map_err(|_| rf64_err("a chunk is too large"))?;
+        put(at + 4, &real.to_le_bytes());
+    }
     Ok(Some(out))
 }
 

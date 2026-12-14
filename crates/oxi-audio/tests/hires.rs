@@ -664,3 +664,36 @@ fn hostile_aac_configs_return_errors() {
         let _ = probe(&ctx, file, "m4a");
     }
 }
+
+/// An RF64 file with a `JUNK` chunk before `fmt ` whose size is 0xFFFFFFFF;
+/// `listed` says whether the ds64 table gives its real size.
+fn rf64_with_table(fmt: &[u8], data: &[u8], listed: bool) -> Vec<u8> {
+    let junk = vec![0u8; 10];
+    let mut out = b"RF64".to_vec();
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    let mut body = Vec::new();
+    body.extend_from_slice(&(data.len() as u64 + 100).to_le_bytes());
+    body.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    body.extend_from_slice(&0u64.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(if listed { b"JUNK" } else { b"bext" });
+    body.extend_from_slice(&(junk.len() as u64).to_le_bytes());
+    chunk(&mut out, b"ds64", body.len() as u32, &body);
+    chunk(&mut out, b"JUNK", u32::MAX, &junk);
+    chunk(&mut out, b"fmt ", fmt.len() as u32, fmt);
+    chunk(&mut out, b"data", u32::MAX, data);
+    out
+}
+
+#[test]
+fn rf64_chunk_sizes_come_from_the_ds64_table() {
+    let ctx = ctx();
+    let (data, want) = pcm16(100);
+    let fmt = fmt_body(1, 2, 8_000, 16, 4, None);
+    let a = decode_bytes(&ctx, rf64_with_table(&fmt, &data, true), "wav").unwrap();
+    assert_eq!(a.samples, want);
+    // Not in the table: a clear error, not a walk off the end.
+    let err = decode_bytes(&ctx, rf64_with_table(&fmt, &data, false), "wav").unwrap_err();
+    assert!(err.message.contains("ds64 table"), "{err:?}");
+}

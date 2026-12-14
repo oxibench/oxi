@@ -19,7 +19,7 @@
 use super::{Face, FontBytes, FontDb, MAX_COLLECTION_FACES, MAX_FONT_FILE, collect_font_files};
 use oxi_core::Ctx;
 use rustybuzz::ttf_parser;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,13 @@ const MAX_CMAP: u32 = 16 << 20;
 const MAX_NAME: u32 = 1 << 20;
 /// Most fallback faces chosen for one script.
 const MAX_FACES_PER_GROUP: usize = 4;
+/// Most faces one `select` reads in full and tries to parse. Faces whose
+/// headers look fine but that do not parse are dropped for good, so a
+/// directory full of them costs at most this many parses per question.
+const MAX_PARSE_ATTEMPTS: usize = 64;
+/// Most bytes of `cmap` tables kept in memory per directory list. Tables
+/// past the budget are read again when needed instead of kept.
+const CMAP_CACHE_BUDGET: usize = 64 << 20;
 
 /// Split `Ctx::font_dirs` into the user's directories and the fallback-only
 /// system directories after [`SYSTEM_FONTS_MARKER`].
@@ -399,9 +406,28 @@ fn is_sfnt(tag: &[u8]) -> bool {
 /// font or its tables cannot be read; empty when it is a font no fallback
 /// may use (a last-resort font, a private system face).
 fn scan_file(path: &Path) -> Option<Vec<Entry>> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+    let (mut f, len) = open_font(path)?;
     scan_reader(&mut f, len, path)
+}
+
+/// Open a font file for reading and return it with its length. The file may
+/// have changed since the directory was listed, so the opened handle itself
+/// must be a regular file no larger than [`MAX_FONT_FILE`]. On Unix the open
+/// neither follows a symbolic link nor waits on a named pipe or device.
+fn open_font(path: &Path) -> Option<(std::fs::File, u64)> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let f = opts.open(path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FONT_FILE {
+        return None;
+    }
+    Some((f, meta.len()))
 }
 
 fn scan_reader<R: Read + Seek>(r: &mut R, len: u64, path: &Path) -> Option<Vec<Entry>> {
@@ -450,14 +476,33 @@ fn scan_face<R: Read + Seek>(
     let n = usize::from(be_u16(&hdr, 4)?).min(MAX_TABLES);
     let recs = read_at(r, len, offset.checked_add(12)?, n.checked_mul(16)?)?;
     let (mut cmap, mut name, mut os2) = (None, None, None);
+    // Tables `Face::parse` needs, with their least lengths: a face without
+    // them could claim characters but never be used.
+    let mut required = [
+        (*b"head", 54u32, false),
+        (*b"hhea", 36, false),
+        (*b"maxp", 6, false),
+    ];
     for rec in recs.as_chunks::<16>().0 {
         let at = (be_u32(rec, 8)?, be_u32(rec, 12)?);
-        match rec.get(0..4)? {
+        let tag = rec.get(0..4)?;
+        match tag {
             b"cmap" => cmap = Some(at),
             b"name" => name = Some(at),
             b"OS/2" => os2 = Some(at),
             _ => {}
         }
+        for (t, min, found) in required.iter_mut() {
+            if tag == t.as_slice()
+                && at.1 >= *min
+                && u64::from(at.0).checked_add(u64::from(at.1))? <= len
+            {
+                *found = true;
+            }
+        }
+    }
+    if required.iter().any(|(_, _, found)| !found) {
+        return None;
     }
     let (cmap_offset, cmap_len) = cmap?;
     if cmap_len == 0 || cmap_len > MAX_CMAP {
@@ -530,12 +575,24 @@ fn covers_table(table: &ttf_parser::cmap::Table<'_>, c: char) -> bool {
         .any(|s| s.glyph_index(c as u32).is_some_and(|g| g.0 != 0))
 }
 
+/// Where a `cmap` table lives: faces of a collection often share one.
+type CmapKey = (PathBuf, u64, u32);
+
+/// `cmap` tables read so far, each once however many faces share it, up to
+/// a byte budget.
+#[derive(Debug, Default)]
+struct CmapCache {
+    tables: HashMap<CmapKey, Option<Arc<Vec<u8>>>>,
+    bytes: usize,
+}
+
 /// Fallback fonts from a list of directories. Shared by every run with the
 /// same directories; nothing is read before the first question.
 pub struct SystemFonts {
     dirs: Vec<PathBuf>,
     index: OnceLock<Index>,
-    cmaps: Mutex<HashMap<usize, Option<Arc<Vec<u8>>>>>,
+    cmaps: Mutex<CmapCache>,
+    cmap_budget: usize,
     files: Mutex<HashMap<PathBuf, Option<Arc<Vec<u8>>>>>,
     faces: Mutex<HashMap<usize, Option<Arc<Face>>>>,
     order: Mutex<HashMap<Group, Arc<Vec<usize>>>>,
@@ -576,7 +633,8 @@ impl SystemFonts {
         Self {
             dirs,
             index: OnceLock::new(),
-            cmaps: Mutex::new(HashMap::new()),
+            cmaps: Mutex::new(CmapCache::default()),
+            cmap_budget: CMAP_CACHE_BUDGET,
             files: Mutex::new(HashMap::new()),
             faces: Mutex::new(HashMap::new()),
             order: Mutex::new(HashMap::new()),
@@ -614,23 +672,38 @@ impl SystemFonts {
     }
 
     fn cmap(&self, i: usize) -> Option<Arc<Vec<u8>>> {
+        let e = self.index().entries.get(i)?;
+        let key: CmapKey = (e.path.clone(), e.cmap_offset, e.cmap_len);
         if let Ok(guard) = self.cmaps.lock()
-            && let Some(c) = guard.get(&i)
+            && let Some(c) = guard.tables.get(&key)
         {
             return c.clone();
         }
-        let e = self.index().entries.get(i)?;
-        let data = std::fs::File::open(&e.path).ok().and_then(|mut f| {
-            let len = f.metadata().ok()?.len();
-            read_at(&mut f, len, e.cmap_offset, e.cmap_len as usize)
-        });
+        let data = open_font(&e.path)
+            .and_then(|(mut f, len)| read_at(&mut f, len, e.cmap_offset, e.cmap_len as usize));
         let data = data
             .filter(|d| ttf_parser::cmap::Table::parse(d).is_some())
             .map(Arc::new);
         if let Ok(mut guard) = self.cmaps.lock() {
-            guard.insert(i, data.clone());
+            let size = data.as_ref().map_or(0, |d| d.len());
+            let total = guard.bytes.saturating_add(size);
+            // Past the budget the table is used but not kept; failures cost
+            // nothing to keep.
+            if total <= self.cmap_budget && !guard.tables.contains_key(&key) {
+                guard.bytes = total;
+                guard.tables.insert(key, data.clone());
+            }
         }
         data
+    }
+
+    /// Bytes of `cmap` tables held in the cache.
+    #[cfg(test)]
+    fn cmap_cache_bytes(&self) -> (usize, usize) {
+        self.cmaps
+            .lock()
+            .map(|g| (g.tables.len(), g.bytes))
+            .unwrap_or_default()
     }
 
     /// How many of `chars` face `i` has glyphs for.
@@ -701,16 +774,25 @@ impl SystemFonts {
         {
             return d.clone();
         }
-        let data = std::fs::metadata(path)
-            .ok()
-            .filter(|m| m.len() <= MAX_FONT_FILE)
-            .and_then(|_| std::fs::read(path).ok())
+        let data = open_font(path)
+            .and_then(|(f, len)| {
+                let mut buf = Vec::with_capacity(usize::try_from(len).ok()?);
+                f.take(MAX_FONT_FILE.saturating_add(1))
+                    .read_to_end(&mut buf)
+                    .ok()?;
+                Some(buf)
+            })
             .filter(|d| d.len() as u64 <= MAX_FONT_FILE && super::collection_is_sane(d))
             .map(Arc::new);
         if let Ok(mut guard) = self.files.lock() {
             guard.insert(path.to_path_buf(), data.clone());
         }
         data
+    }
+
+    /// Whether face `i` was already read (and parsed, or found unparsable).
+    fn face_is_cached(&self, i: usize) -> bool {
+        self.faces.lock().is_ok_and(|g| g.contains_key(&i))
     }
 
     /// The parsed face `i`, read in full on first use.
@@ -759,11 +841,17 @@ impl SystemFonts {
         remaining.dedup();
         let order = self.order(group);
         let mut picked: Vec<usize> = Vec::new();
-        let mut dead: Vec<usize> = Vec::new();
+        // Faces already chosen elsewhere, and faces known not to parse (from
+        // this or an earlier question), are never candidates.
+        let mut skip: HashSet<usize> = exclude.iter().copied().collect();
+        if let Ok(guard) = self.faces.lock() {
+            skip.extend(guard.iter().filter(|(_, f)| f.is_none()).map(|(&i, _)| i));
+        }
+        let mut attempts = 0usize;
         while !remaining.is_empty() && picked.len() < MAX_FACES_PER_GROUP {
             let mut best: Option<(usize, usize)> = None;
             for &i in order.iter() {
-                if picked.contains(&i) || exclude.contains(&i) || dead.contains(&i) {
+                if skip.contains(&i) {
                     continue;
                 }
                 let n = self.count(i, &remaining);
@@ -777,8 +865,15 @@ impl SystemFonts {
             let Some((_, i)) = best else {
                 break;
             };
+            // `face` caches a failure, so a dead face is dropped for good.
+            if !self.face_is_cached(i) {
+                if attempts >= MAX_PARSE_ATTEMPTS {
+                    break;
+                }
+                attempts += 1;
+            }
+            skip.insert(i);
             if self.face(i).is_none() {
-                dead.push(i);
                 continue;
             }
             remaining.retain(|&c| !self.covers(i, c));
@@ -1186,7 +1281,6 @@ mod tests {
         assert!(e[0].cmap_len > 0);
     }
 
-    #[cfg(not(feature = "external-fonts"))]
     /// A fresh directory under the system temp dir.
     fn temp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oxi-fallback-{name}-{}", std::process::id()));
@@ -1204,7 +1298,6 @@ mod tests {
             .data
     }
 
-    #[cfg(not(feature = "external-fonts"))]
     /// A font collection of `fonts`, built by hand: each font is copied after
     /// the header with its table offsets moved to file offsets.
     fn make_ttc(fonts: &[&[u8]]) -> Vec<u8> {
@@ -1324,6 +1417,236 @@ mod tests {
         let picked = sys.select(Group::Script(Script::Hebrew), &['ש'], &[]);
         assert_eq!(sys.family(picked[0]), Some("Liberation Serif"));
         assert_eq!(sys.index().skipped.len(), 4, "{:?}", sys.index().skipped);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A `cmap` with one format 4 subtable mapping U+1200..=U+137F
+    /// (Ethiopic) to glyphs 1.., padded with `pad` zero bytes.
+    fn ethiopic_cmap(pad: usize) -> Vec<u8> {
+        let mut v = Vec::new();
+        for x in [0u16, 1, 3, 1] {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        v.extend_from_slice(&12u32.to_be_bytes());
+        let delta = 1u16.wrapping_sub(0x1200);
+        for x in [
+            4u16, 32, 0, 4, 0, 0, 0, // header, segCountX2 = 4
+            0x137F, 0xFFFF, // endCode
+            0,      // pad
+            0x1200, 0xFFFF, // startCode
+            delta, 1, // idDelta
+            0, 0, // idRangeOffset
+        ] {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        v.resize(v.len() + pad, 0);
+        v
+    }
+
+    /// A `name` table with family `family` (Windows, English).
+    fn name_table(family: &str) -> Vec<u8> {
+        let s: Vec<u8> = family
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        let mut v = Vec::new();
+        for x in [0u16, 1, 18, 3, 1, 0x409, 1, s.len() as u16, 0] {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        v.extend_from_slice(&s);
+        v
+    }
+
+    /// A collection of `faces` faces whose table directories all point at
+    /// the same `tables` (stored once).
+    fn shared_ttc(faces: usize, tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let header = 12 + 4 * faces;
+        let dir = 12 + 16 * tables.len();
+        let mut at = header + faces * dir;
+        let mut offs = Vec::new();
+        for (_, data) in tables {
+            at = at.next_multiple_of(4);
+            offs.push(at);
+            at += data.len();
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf\x00\x01\x00\x00");
+        out.extend_from_slice(&(faces as u32).to_be_bytes());
+        for f in 0..faces {
+            out.extend_from_slice(&((header + f * dir) as u32).to_be_bytes());
+        }
+        for _ in 0..faces {
+            out.extend_from_slice(&[0, 1, 0, 0]);
+            out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+            out.extend_from_slice(&[0; 6]);
+            for ((tag, data), off) in tables.iter().zip(&offs) {
+                out.extend_from_slice(tag);
+                out.extend_from_slice(&[0; 4]);
+                out.extend_from_slice(&(*off as u32).to_be_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            }
+        }
+        for ((_, data), off) in tables.iter().zip(&offs) {
+            out.resize(*off, 0);
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    /// Tables that pass the header scan but that `Face::parse` rejects
+    /// (`head` with zero units per em).
+    fn unparsable_tables(cmap_pad: usize) -> Vec<([u8; 4], Vec<u8>)> {
+        vec![
+            (*b"cmap", ethiopic_cmap(cmap_pad)),
+            (*b"head", vec![0; 54]),
+            (*b"hhea", vec![0; 36]),
+            (*b"maxp", vec![0; 6]),
+            (*b"name", name_table("Fake Ethiopic")),
+        ]
+    }
+
+    #[test]
+    fn faces_without_required_tables_are_not_candidates() {
+        let d = temp_dir("no-head");
+        let tables = vec![
+            (*b"cmap", ethiopic_cmap(0)),
+            (*b"name", name_table("Fake Ethiopic")),
+        ];
+        let ttc = shared_ttc(64, &tables);
+        for f in 0..20 {
+            std::fs::write(d.join(format!("f{f:02}.ttc")), &ttc).unwrap();
+        }
+        let sys = SystemFonts::new(vec![d.clone()]);
+        let start = std::time::Instant::now();
+        let picked = sys.select(Group::Script(Script::Ethiopic), &['ሀ', 'ለ'], &[]);
+        assert!(picked.is_empty());
+        assert_eq!(sys.face_count(), 0, "no face without head/hhea/maxp");
+        assert_eq!(sys.index().skipped.len(), 20);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unparsable_faces_cost_a_bounded_number_of_parses() {
+        let d = temp_dir("unparsable");
+        let ttc = shared_ttc(64, &unparsable_tables(0));
+        for f in 0..20 {
+            std::fs::write(d.join(format!("f{f:02}.ttc")), &ttc).unwrap();
+        }
+        let sys = SystemFonts::new(vec![d.clone()]);
+        assert_eq!(sys.face_count(), 20 * 64, "headers look fine");
+        let start = std::time::Instant::now();
+        let chars = ['ሀ', 'ለ'];
+        assert!(
+            sys.select(Group::Script(Script::Ethiopic), &chars, &[])
+                .is_empty()
+        );
+        let tried = sys.faces.lock().unwrap().len();
+        assert!(tried <= MAX_PARSE_ATTEMPTS, "{tried} parses");
+        // Faces that failed stay dropped: the next question tries new ones.
+        assert!(
+            sys.select(Group::Script(Script::Ethiopic), &chars, &[])
+                .is_empty()
+        );
+        let tried2 = sys.faces.lock().unwrap().len();
+        assert!(tried2 > tried && tried2 <= 2 * MAX_PARSE_ATTEMPTS);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(not(feature = "external-fonts"))]
+    fn good_face_found_behind_unparsable_ones() {
+        let d = temp_dir("behind");
+        std::fs::write(d.join("a-bad.ttc"), shared_ttc(8, &unparsable_tables(0))).unwrap();
+        std::fs::write(
+            d.join("b-good.ttf"),
+            bundled_face("Liberation Serif", false),
+        )
+        .unwrap();
+        let sys = SystemFonts::new(vec![d.clone()]);
+        // Ethiopic and Hebrew: the broken faces claim Ethiopic only.
+        let picked = sys.select(Group::Script(Script::Hebrew), &['ש', 'ሀ'], &[]);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(sys.family(picked[0]), Some("Liberation Serif"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn shared_cmap_is_read_once() {
+        let d = temp_dir("shared-cmap");
+        let tables = unparsable_tables(1 << 20);
+        let cmap_len = tables[0].1.len();
+        std::fs::write(d.join("shared.ttc"), shared_ttc(64, &tables)).unwrap();
+        let sys = SystemFonts::new(vec![d.clone()]);
+        assert_eq!(sys.face_count(), 64);
+        for i in 0..64 {
+            assert!(sys.covers(i, 'ሀ'));
+            assert!(!sys.covers(i, 'a'));
+        }
+        assert_eq!(sys.cmap_cache_bytes(), (1, cmap_len));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cmap_cache_keeps_to_its_budget() {
+        let d = temp_dir("cmap-budget");
+        for f in 0..4 {
+            let tables = unparsable_tables(1000 + f);
+            std::fs::write(d.join(format!("f{f}.ttc")), shared_ttc(2, &tables)).unwrap();
+        }
+        let mut sys = SystemFonts::new(vec![d.clone()]);
+        sys.cmap_budget = 2500;
+        assert_eq!(sys.face_count(), 8);
+        for _ in 0..2 {
+            for i in 0..8 {
+                // Tables past the budget still answer, read again each time.
+                assert!(sys.covers(i, 'ሀ'));
+            }
+        }
+        let (tables, bytes) = sys.cmap_cache_bytes();
+        assert!(bytes <= 2500, "{bytes}");
+        assert_eq!(tables, 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn named_pipes_and_links_are_not_opened() {
+        let d = temp_dir("fifo");
+        let fifo = d.join("pipe.ttf");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let real = d.join("real.ttc");
+        std::fs::write(&real, shared_ttc(1, &unparsable_tables(0))).unwrap();
+        let link = d.join("link.ttc");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (fifo2, link2, real2) = (fifo.clone(), link.clone(), real.clone());
+        std::thread::spawn(move || {
+            let sys = SystemFonts::new(Vec::new());
+            let res = (
+                ok.then(|| (scan_file(&fifo2).is_none(), sys.file(&fifo2).is_none())),
+                open_font(&link2).is_none(),
+                open_font(&real2).is_some(),
+            );
+            let _ = tx.send(res);
+        });
+        let (fifo_res, link_none, real_some) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a named pipe must not block");
+        if let Some((scan_none, file_none)) = fifo_res {
+            assert!(scan_none && file_none);
+        }
+        assert!(link_none, "symbolic links are not followed");
+        assert!(real_some);
         let _ = std::fs::remove_dir_all(&d);
     }
 
