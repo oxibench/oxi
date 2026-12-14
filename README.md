@@ -15,7 +15,7 @@
     <img alt="Pure Rust" src="https://img.shields.io/badge/rust-forbid(unsafe__code)-1c1f24?style=flat-square&logo=rust">
     <img alt="CLI Binary Size" src="https://img.shields.io/badge/CLI%20binary-~30%20MiB-1c1f24?style=flat-square">
     <img alt="Cold Start" src="https://img.shields.io/badge/cold%20start-4.6%20ms-198754?style=flat-square">
-    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-219%20total%20(112%20user--facing,%20macOS)-1c1f24?style=flat-square">
+    <img alt="Registered Tools" src="https://img.shields.io/badge/tools-220%20total%20(112%20user--facing,%20macOS)-1c1f24?style=flat-square">
     <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1c1f24?style=flat-square"></a>
   </p>
 
@@ -38,7 +38,7 @@ Most file workflows glue together Ghostscript, ImageMagick, Pandoc, LibreOffice,
 
 **Oxibench replaces the whole stack with one memory-safe Rust engine** compiled into every shell you need:
 
-- **One CLI binary (`oxi`, about 30 MiB stripped)** — cold starts in **4.6 ms** (measured, see [Benchmarks](#benchmarks)), and the default macOS build registers 219 tools in 12 families (15 with `--features full`) covering PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC.
+- **One CLI binary (`oxi`, about 30 MiB stripped)** — cold starts in **4.6 ms** (measured, see [Benchmarks](#benchmarks)), and the default macOS build registers 220 tools in 12 families (15 with `--features full`) covering PDF, Typst layout, images, SVG vector IR, DOCX/ODT/RTF/EPUB/HTML/Markdown, PPTX/ODP, XLSX/ODS/CSV/TSV, ZIP/TAR/GZ/BZ2/XZ/ZSTD/7z, JSON/YAML/TOML/XML/NDJSON, TTF/OTF/WOFF/WOFF2, `age` encryption, BLAKE3/SHA, and native macOS Apple Vision + ImageIO HEIC.
 - **Native Desktop App (`oxi-ui` / `Oxibench.app`)** — Graphite & Oxide Copper workbench with Studio, Batch, and Watch modes, Dark & Light themes, GPU micro-animations, subtle Web Audio tactile sounds, and a live `</> CLI` recipe drawer.
 - **Zero-Upload Web Workbench (`site/`)** — normie-friendly **Simple mode (default)** with a universal "Drop anything" box, `⌘K` search, and 120+ instant browser + WebAssembly tools, plus a one-click **Advanced mode** toggle for CLI pipelines, `--explain` route planning, SDKs, and MCP.
 - **Polyglot Bindings & Compact AI MCP Server** — Python (`oxibench`), Node (`@oxibench/oxi`), C11 (`liboxi` / `oxi.h`), lazy-loaded WebAssembly (`@oxibench/wasm`), and a 5-tool MCP server (`4.7 KB` vs `166 KB` full catalog — **97.2% smaller** context footprint).
