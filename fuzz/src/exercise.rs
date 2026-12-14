@@ -101,10 +101,21 @@ fn probe_as(ctx: &Ctx, data: &[u8], format: FormatId, name: &str) {
 }
 
 fn run_tool(ctx: &Ctx, data: &[u8], format: FormatId, name: &str, id: &str) {
+    run_tool_with(ctx, data, format, name, id, &Map::new());
+}
+
+fn run_tool_with(
+    ctx: &Ctx,
+    data: &[u8],
+    format: FormatId,
+    name: &str,
+    id: &str,
+    raw: &Map<String, serde_json::Value>,
+) {
     let Some(tool) = ctx.registry.get(id) else {
         return;
     };
-    let Ok(opts) = tool.options().resolve_lenient(&Map::new()) else {
+    let Ok(opts) = tool.options().resolve_lenient(raw) else {
         return;
     };
     let blob = Blob::new(Bytes::copy_from_slice(data), format).named(name);
@@ -308,6 +319,15 @@ pub fn font(data: &[u8]) {
         ],
         &["font.inspect"],
     );
+    // Subsetting walks glyph outlines (TrueType and CFF), so give it text.
+    let data = cap(data);
+    let mut raw = Map::new();
+    raw.insert("text".into(), serde_json::Value::from("Hello, fi 0"));
+    raw.insert("ignore_fstype".into(), serde_json::Value::from(true));
+    for (format, name) in [(TTF, "a.ttf"), (oxi_core::format::OTF, "a.otf")] {
+        let ctx = fresh(font_reg());
+        run_tool_with(&ctx, data, format, name, "font.subset", &raw);
+    }
 }
 
 /// Age header probe and decrypt (errors are expected without a key).
