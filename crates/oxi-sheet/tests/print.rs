@@ -679,3 +679,201 @@ fn a_flood_of_column_definitions_is_capped_and_fast() {
     assert_eq!(t.widths.len(), 2);
     assert!(!text(&doc).contains('2'));
 }
+
+// ---------------------------------------------------------------- headers and footers per sheet
+
+/// A workbook of sheets `(name, headerFooter xml)`, one inline-string cell each.
+fn hf_book(sheets: &[(&str, &str)]) -> Vec<u8> {
+    const MAIN: &str = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut types = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"#,
+    );
+    let mut list = String::new();
+    let mut rels = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for (i, (name, hf)) in sheets.iter().enumerate() {
+        let n = i + 1;
+        types.push_str(&format!(r#"<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#));
+        list.push_str(&format!(
+            r#"<sheet name="{name}" sheetId="{n}" r:id="rId{n}"/>"#
+        ));
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{n}" Type="{REL}/worksheet" Target="worksheets/sheet{n}.xml"/>"#
+        ));
+        let ws = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet {MAIN}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>cell {name}</t></is></c></row></sheetData>{hf}</worksheet>"#
+        );
+        parts.push((format!("xl/worksheets/sheet{n}.xml"), ws.into_bytes()));
+    }
+    types.push_str("</Types>");
+    rels.push_str("</Relationships>");
+    let wb = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><workbook {MAIN}><sheets>{list}</sheets></workbook>"#
+    );
+    let root = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root.as_bytes()),
+        ("xl/workbook.xml", wb.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+    ];
+    for (n, d) in &parts {
+        all.push((n.as_str(), d.as_slice()));
+    }
+    print_book::zip(&all)
+}
+
+fn blocks_text(blocks: &[Block]) -> String {
+    text(&Doc {
+        blocks: blocks.to_vec(),
+        ..Doc::default()
+    })
+}
+
+#[test]
+fn identical_headers_on_every_sheet_print_without_a_warning() {
+    let hf = "<headerFooter><oddHeader>&amp;CQuarterly report</oddHeader><oddFooter>&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter>";
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(&ctx, hf_book(&[("One", hf), ("Two", hf)])).unwrap();
+    assert!(blocks_text(&doc.header).contains("Quarterly report"));
+    let footer = format!("{:?}", doc.footer);
+    assert!(footer.contains("PageNumber") && footer.contains("PageCount"));
+    assert!(doc.header_first.is_none() && doc.header_even.is_none());
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| w == "W-SHEET-PRINT-HEADERS")
+    );
+}
+
+#[test]
+fn sheets_with_their_own_headers_fall_back_to_the_first_and_warn() {
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(
+        &ctx,
+        hf_book(&[
+            (
+                "Alpha",
+                "<headerFooter><oddHeader>&amp;LAlpha head</oddHeader></headerFooter>",
+            ),
+            (
+                "Beta",
+                "<headerFooter><oddHeader>&amp;LBeta head</oddHeader></headerFooter>",
+            ),
+        ]),
+    )
+    .unwrap();
+    // The document model holds one header: the first sheet's.
+    let head = blocks_text(&doc.header);
+    assert!(head.contains("Alpha head") && !head.contains("Beta"));
+    let w = warnings(&events);
+    assert_eq!(
+        w.iter().filter(|w| *w == "W-SHEET-PRINT-HEADERS").count(),
+        1,
+        "{w:?}"
+    );
+}
+
+#[test]
+fn the_same_sheet_name_header_on_two_sheets_differs_and_warns() {
+    let hf = "<headerFooter><oddHeader>&amp;C&amp;A</oddHeader></headerFooter>";
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(&ctx, hf_book(&[("North", hf), ("South", hf)])).unwrap();
+    assert!(blocks_text(&doc.header).contains("North"));
+    assert!(
+        warnings(&events)
+            .iter()
+            .any(|w| w == "W-SHEET-PRINT-HEADERS")
+    );
+    // One sheet: its own name, no warning.
+    let (ctx, events) = ctx_with_events();
+    let doc = to_doc_with(&ctx, hf_book(&[("South", hf)])).unwrap();
+    assert!(blocks_text(&doc.header).contains("South"));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| w == "W-SHEET-PRINT-HEADERS")
+    );
+}
+
+#[test]
+fn different_first_and_odd_even_pages_are_honoured() {
+    let hf = r#"<headerFooter differentFirst="1" differentOddEven="1"><oddHeader>&amp;COdd head</oddHeader><oddFooter>&amp;COdd foot</oddFooter><evenHeader>&amp;CEven head</evenHeader><firstHeader>&amp;CCover head</firstHeader></headerFooter>"#;
+    let doc = to_doc(hf_book(&[("Only", hf)])).unwrap();
+    assert!(blocks_text(&doc.header).contains("Odd head"));
+    assert!(blocks_text(doc.header_first.as_deref().unwrap()).contains("Cover head"));
+    // No firstFooter with differentFirst: the first page has no footer.
+    assert_eq!(doc.footer_first, Some(Vec::new()));
+    assert!(blocks_text(doc.header_even.as_deref().unwrap()).contains("Even head"));
+    assert_eq!(doc.footer_even, Some(Vec::new()));
+    // Without the flags, first and even strings are ignored, as Excel does.
+    let hf = "<headerFooter><oddHeader>&amp;COdd head</oddHeader><firstHeader>&amp;CCover</firstHeader><evenHeader>&amp;CEven</evenHeader></headerFooter>";
+    let doc = to_doc(hf_book(&[("Only", hf)])).unwrap();
+    assert!(doc.header_first.is_none() && doc.header_even.is_none());
+}
+
+#[test]
+fn the_file_name_field_never_prints_a_path() {
+    let ctx = ctx();
+    let bytes = hf_book(&[(
+        "Only",
+        "<headerFooter><oddHeader>&amp;L&amp;F</oddHeader></headerFooter>",
+    )]);
+    let blob = Blob::new(bytes, XLSX).named("/home/someone/private/q3.xlsx");
+    let doc = run1(&ctx, "sheet.convert.xlsx-doc", Value::from(blob), json!({}))
+        .unwrap()
+        .into_doc()
+        .unwrap();
+    let head = blocks_text(&doc.header);
+    assert!(
+        head.contains("q3.xlsx") && !head.contains("private"),
+        "{head}"
+    );
+}
+
+#[test]
+fn the_date_field_follows_the_context_clock() {
+    let mut ctx = ctx();
+    ctx.now_epoch = 86_400 * 365; // 1971-01-01
+    let bytes = hf_book(&[(
+        "Only",
+        "<headerFooter><oddHeader>&amp;D</oddHeader></headerFooter>",
+    )]);
+    let doc = to_doc_with(&ctx, bytes).unwrap();
+    assert!(blocks_text(&doc.header).contains("1/1/1971"));
+}
+
+#[test]
+fn hostile_header_strings_never_panic_and_stay_bounded() {
+    let long = "x".repeat(100_000);
+    let colours = "&amp;KFFFFFFFFFFFFFFFFFFFF".repeat(2_000);
+    let digits = format!("&amp;{}", "9".repeat(5_000));
+    let cases = [
+        "<headerFooter><oddHeader>abc&amp;</oddHeader></headerFooter>".to_string(),
+        "<headerFooter><oddHeader>&amp;\"Arial,Bold</oddHeader><oddFooter>&amp;K</oddFooter></headerFooter>".to_string(),
+        format!("<headerFooter><oddHeader>&amp;C{long}</oddHeader></headerFooter>"),
+        format!("<headerFooter><oddHeader>{colours}</oddHeader></headerFooter>"),
+        format!("<headerFooter><oddFooter>{digits}&amp;P+99999999999999999999</oddFooter></headerFooter>"),
+        format!("<headerFooter differentFirst=\"1\" differentOddEven=\"maybe\"><firstHeader>{}</firstHeader></headerFooter>", "é&amp;".repeat(30_000)),
+    ];
+    for hf in &cases {
+        let t = std::time::Instant::now();
+        let doc = to_doc(hf_book(&[("Only", hf)])).unwrap();
+        fast(t, 5.0);
+        let size: usize = [
+            Some(&doc.header),
+            Some(&doc.footer),
+            doc.header_first.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|b| blocks_text(b).len())
+        .sum();
+        assert!(size <= 3 * 4096 * 2, "header text grew to {size} bytes");
+    }
+}

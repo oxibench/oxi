@@ -14,7 +14,11 @@
 //!
 //! What the document model cannot express is approximated and reported:
 //! rotated text prints horizontally (stacked text prints one character per
-//! line), and one header and footer serves the whole workbook.
+//! line). The document model holds one set of headers and footers (default,
+//! first page, even pages) and document-wide page fields, so when sheets'
+//! headers or footers differ (or name the sheet with `&A`), the first printed
+//! sheet's serve every page and `W-SHEET-PRINT-HEADERS` says so; `&P` and `&N`
+//! count the whole printout, as Excel does when it prints a whole workbook.
 
 use crate::numfmt::{self, Shown, rgb};
 use crate::table::{ms_to_serial, parse_datetime};
@@ -35,6 +39,9 @@ use std::collections::{BTreeMap, HashMap};
 const PT_PER_INCH: f32 = 72.0;
 /// Excel's default font size.
 const DEFAULT_SIZE: f32 = 11.0;
+/// Most bytes kept of one header or footer string (Excel allows 255
+/// characters), so hostile strings stay cheap to lay out.
+const HF_CAP: usize = 4096;
 /// Points per indent level.
 const INDENT_PT: f32 = 9.0;
 /// Printed gridline.
@@ -909,6 +916,10 @@ struct Ws {
     footer: String,
     first_header: Option<String>,
     first_footer: Option<String>,
+    even_header: Option<String>,
+    even_footer: Option<String>,
+    different_first: bool,
+    different_odd_even: bool,
     row_breaks: Vec<u32>,
     col_breaks: Vec<u32>,
     has_drawing: bool,
@@ -1019,6 +1030,8 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
         Footer,
         FirstHeader,
         FirstFooter,
+        EvenHeader,
+        EvenFooter,
     }
     let mut mode = Mode::None;
     let mut breaks_rows = None::<bool>;
@@ -1046,9 +1059,19 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                             c.inline.push_str(&t);
                         }
                     }
-                    Mode::Header | Mode::Footer | Mode::FirstHeader | Mode::FirstFooter => {
-                        if hf_text.len() < 4096 {
-                            hf_text.push_str(&t);
+                    Mode::Header
+                    | Mode::Footer
+                    | Mode::FirstHeader
+                    | Mode::FirstFooter
+                    | Mode::EvenHeader
+                    | Mode::EvenFooter => {
+                        // Excel allows 255 characters; keep at most `HF_CAP`
+                        // bytes, cut on a character boundary.
+                        for ch in t.chars() {
+                            if hf_text.len() + ch.len_utf8() > HF_CAP {
+                                break;
+                            }
+                            hf_text.push(ch);
                         }
                     }
                     Mode::None => {}
@@ -1072,6 +1095,14 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                     }
                     Mode::FirstFooter => {
                         ws.first_footer = Some(std::mem::take(&mut hf_text));
+                        mode = Mode::None;
+                    }
+                    Mode::EvenHeader => {
+                        ws.even_header = Some(std::mem::take(&mut hf_text));
+                        mode = Mode::None;
+                    }
+                    Mode::EvenFooter => {
+                        ws.even_footer = Some(std::mem::take(&mut hf_text));
                         mode = Mode::None;
                     }
                     Mode::None => {
@@ -1243,6 +1274,12 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
             b"oddFooter" if !empty => mode = Mode::Footer,
             b"firstHeader" if !empty => mode = Mode::FirstHeader,
             b"firstFooter" if !empty => mode = Mode::FirstFooter,
+            b"evenHeader" if !empty => mode = Mode::EvenHeader,
+            b"evenFooter" if !empty => mode = Mode::EvenFooter,
+            b"headerFooter" => {
+                ws.different_first = flag(attr(&e, "differentFirst", what)?);
+                ws.different_odd_even = flag(attr(&e, "differentOddEven", what)?);
+            }
             b"rowBreaks" => breaks_rows = Some(true),
             b"colBreaks" => breaks_rows = Some(false),
             b"brk" => {
@@ -2254,8 +2291,58 @@ fn visible(lo: u32, hi: u32, hidden: impl Fn(u32) -> bool, cap: usize) -> Vec<u3
 struct SheetOut {
     page: PageSetup,
     blocks: Vec<Block>,
+    hf: HeadFoot,
+}
+
+/// A sheet's `<headerFooter>` strings as Excel uses them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HeadFoot {
     header: String,
     footer: String,
+    /// First-page header and footer, with `differentFirst`.
+    first: Option<(String, String)>,
+    /// Even-page header and footer, with `differentOddEven`.
+    even: Option<(String, String)>,
+}
+
+impl HeadFoot {
+    fn of(ws: &Ws) -> Self {
+        let pair = |h: &Option<String>, f: &Option<String>| {
+            (h.clone().unwrap_or_default(), f.clone().unwrap_or_default())
+        };
+        Self {
+            header: ws.header.clone(),
+            footer: ws.footer.clone(),
+            first: ws
+                .different_first
+                .then(|| pair(&ws.first_header, &ws.first_footer)),
+            even: ws
+                .different_odd_even
+                .then(|| pair(&ws.even_header, &ws.even_footer)),
+        }
+    }
+}
+
+/// A sheet's header and footer blocks, with its own `&A` sheet name.
+#[derive(Debug, Clone, PartialEq)]
+struct Furniture {
+    header: Vec<Block>,
+    footer: Vec<Block>,
+    first: Option<(Vec<Block>, Vec<Block>)>,
+    even: Option<(Vec<Block>, Vec<Block>)>,
+}
+
+impl Furniture {
+    fn new(hf: &HeadFoot, sheet: &str, file: &str, ctx: &Ctx, size: f32) -> Self {
+        let make = |src: &str| furniture(header_footer(src, sheet, file, ctx, size));
+        let pair = |(h, f): &(String, String)| (make(h), make(f));
+        Self {
+            header: make(&hf.header),
+            footer: make(&hf.footer),
+            first: hf.first.as_ref().map(pair),
+            even: hf.even.as_ref().map(pair),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2587,8 +2674,7 @@ fn layout_sheet(
     Ok(Some(SheetOut {
         page,
         blocks,
-        header: ws.header.clone(),
-        footer: ws.footer.clone(),
+        hf: HeadFoot::of(ws),
     }))
 }
 
@@ -2700,7 +2786,16 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
         None => Vec::new(),
     };
     drop(shared_text);
-    let file = blob.name.clone().unwrap_or_else(|| "Book1.xlsx".into());
+    // `&F` prints the file name only (`&Z`, the folder, is never printed), so
+    // a blob named with a path does not leak it.
+    let file = blob
+        .name
+        .as_deref()
+        .and_then(|n| n.rsplit(['/', '\\']).find(|p| !p.is_empty()))
+        .unwrap_or("Book1.xlsx")
+        .chars()
+        .take(255)
+        .collect::<String>();
     let base_size = styles.fonts.first().map_or(DEFAULT_SIZE, |f| f.size);
     let mut warned = Warned::default();
     let mut outs: Vec<(String, SheetOut)> = Vec::new();
@@ -2792,20 +2887,59 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
         return Ok(doc);
     };
     doc.page = first.page;
-    // One header and footer for the whole document: the first sheet's.
+    // The document model has one set of headers and footers for the whole
+    // document (first page, even pages, the rest), and its page fields count
+    // the whole document. Each sheet's own headers are used when they all
+    // print alike; otherwise the first printed sheet's serve every page.
     let size = base_size.min(DEFAULT_SIZE) * 0.9;
-    let hf_differs = outs
+    let furn: Vec<Furniture> = outs
         .iter()
-        .any(|(_, o)| o.header != first.header || o.footer != first.footer);
-    let uses_sheet_name = first.header.contains("&A") || first.footer.contains("&A");
-    if hf_differs || (uses_sheet_name && outs.len() > 1) {
+        .map(|(name, o)| Furniture::new(&o.hf, name, &file, ctx, size))
+        .collect();
+    let Some(main) = furn.first() else {
+        return Ok(doc);
+    };
+    let differing: Vec<&str> = outs
+        .iter()
+        .zip(&furn)
+        .skip(1)
+        .filter(|(_, f)| *f != main)
+        .map(|((n, _), _)| n.as_str())
+        .collect();
+    if !differing.is_empty() {
+        let mut list: Vec<String> = differing
+            .iter()
+            .take(5)
+            .map(|n| format!("`{}`", n.chars().take(64).collect::<String>()))
+            .collect();
+        if differing.len() > 5 {
+            list.push(format!("and {} more", differing.len() - 5));
+        }
         ctx.warn(
-            "W-SHEET-PRINT-HEADER",
-            "sheets have different headers or footers; the first printed sheet's are used on every page",
+            "W-SHEET-PRINT-HEADERS",
+            format!(
+                "sheets {} have their own headers or footers, which the document model cannot hold per sheet; \
+                 sheet `{}`'s are used on every page",
+                list.join(", "),
+                first_name.chars().take(64).collect::<String>()
+            ),
+        );
+    } else if outs.len() > 1 && main.first.is_some() {
+        ctx.warn(
+            "W-SHEET-PRINT-HEADERS",
+            "the first-page header and footer print on the document's first page only, not on each sheet's first page",
         );
     }
-    doc.header = furniture(header_footer(&first.header, first_name, &file, ctx, size));
-    doc.footer = furniture(header_footer(&first.footer, first_name, &file, ctx, size));
+    doc.header = main.header.clone();
+    doc.footer = main.footer.clone();
+    if let Some((h, f)) = &main.first {
+        doc.header_first = Some(h.clone());
+        doc.footer_first = Some(f.clone());
+    }
+    if let Some((h, f)) = &main.even {
+        doc.header_even = Some(h.clone());
+        doc.footer_even = Some(f.clone());
+    }
     for (k, (_, out)) in outs.into_iter().enumerate() {
         if k > 0 {
             doc.blocks.push(Block::Para {
