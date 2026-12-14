@@ -556,6 +556,9 @@ fn build_index(dirs: &[PathBuf]) -> Index {
     for path in files {
         match scan_file(&path) {
             Some(mut faces) => index.entries.append(&mut faces),
+            // Fonts the operating system ships (bitmap-only faces and the
+            // like) are skipped quietly: nobody can fix them.
+            None if os_owned(&path) => {}
             None => index.skipped.push(path),
         }
     }
@@ -886,6 +889,16 @@ impl SystemFonts {
     fn family(&self, i: usize) -> Option<&str> {
         self.index().entries.get(i).map(|e| e.family.as_str())
     }
+}
+
+/// Whether `path` lies in a font folder the operating system owns.
+fn os_owned(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("/System/Library/")
+        || s.starts_with("/usr/share/fonts/")
+        || s.to_ascii_lowercase()
+            .replace('\\', "/")
+            .contains(":/windows/fonts/")
 }
 
 fn warn_unreadable(ctx: &Ctx, paths: &[PathBuf]) {
@@ -1503,6 +1516,18 @@ mod tests {
             (*b"maxp", vec![0; 6]),
             (*b"name", name_table("Fake Ethiopic")),
         ]
+    }
+
+    #[test]
+    fn os_font_folders_are_not_reported() {
+        assert!(os_owned(Path::new(
+            "/System/Library/Fonts/Supplemental/x.ttf"
+        )));
+        assert!(os_owned(Path::new("/usr/share/fonts/truetype/x.ttf")));
+        assert!(os_owned(Path::new(r"C:\Windows\Fonts\x.ttf")));
+        assert!(!os_owned(Path::new("/Users/me/Library/Fonts/x.ttf")));
+        assert!(!os_owned(Path::new("/Library/Fonts/x.ttf")));
+        assert!(!os_owned(Path::new("/home/me/.local/share/fonts/x.ttf")));
     }
 
     #[test]
