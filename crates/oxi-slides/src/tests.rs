@@ -1581,3 +1581,264 @@ fn planner_routes_pptx_to_pages() {
     let route = oxi_core::planner::plan(&reg, Kind::Format(ODP), Kind::Ir(IrKind::Pages)).unwrap();
     assert_eq!(route.steps, vec!["slides.decode.odp".to_string()]);
 }
+
+// ------------------------------------------------------------------ shadows and scatter charts
+
+/// A red 100 pt square at (100, 100) pt with `effect` in its spPr.
+fn shadowed_square(effect: &str) -> Pages {
+    let sp = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>{effect}</p:spPr></p:sp>"#
+    );
+    decode_pptx(Fx::new(vec![sp]).build())
+}
+
+#[test]
+fn outer_shadow_is_drawn_under_the_shape_with_its_offset_and_alpha() {
+    let pages = shadowed_square(
+        r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="2700000" algn="tl" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#,
+    );
+    let fills = solid_fills(&pages, 0);
+    let red = fills
+        .iter()
+        .position(|(c, _)| rgb8(*c) == (255, 0, 0))
+        .expect("red square");
+    let shadow = fills
+        .iter()
+        .position(|(c, _)| rgb8(*c) == (0, 0, 0) && (c.a - 0.4).abs() < 1e-3)
+        .expect("shadow");
+    assert!(shadow < red, "shadow must be drawn first");
+    // 10 pt at 45 degrees.
+    let d = 10.0 * std::f32::consts::FRAC_1_SQRT_2;
+    let (_, b) = fills[shadow];
+    assert!(close(b.0, 100.0 + d) && close(b.1, 100.0 + d), "{b:?}");
+    assert!(close(b.2, 200.0 + d) && close(b.3, 200.0 + d), "{b:?}");
+}
+
+#[test]
+fn shape_without_shadow_draws_no_extra_path() {
+    let plain = solid_fills(&shadowed_square(""), 0).len();
+    let off = solid_fills(&shadowed_square("<a:effectLst/>"), 0).len();
+    let with = solid_fills(
+        &shadowed_square(
+            r#"<a:effectLst><a:outerShdw dist="38100" dir="5400000"><a:prstClr val="black"/></a:outerShdw></a:effectLst>"#,
+        ),
+        0,
+    );
+    assert_eq!(plain, off);
+    assert_eq!(with.len(), plain + 1);
+    // Straight down: 3 pt below, no sideways shift.
+    let (_, b) = with
+        .iter()
+        .find(|(c, _)| rgb8(*c) == (0, 0, 0))
+        .expect("shadow");
+    assert!(close(b.0, 100.0) && close(b.1, 103.0), "{b:?}");
+}
+
+#[test]
+fn malformed_shadow_values_do_not_panic() {
+    for attrs in [
+        r#"dist="abc" dir="xyz""#,
+        r#"dist="NaN" dir="inf""#,
+        r#"dist="-5000" dir="-99999999999""#,
+        r#"dist="1e300" dir="1e300""#,
+        r#"dist="99999999999999999999999""#,
+    ] {
+        let pages = shadowed_square(&format!(
+            r#"<a:effectLst><a:outerShdw {attrs}><a:srgbClr val="ZZZ"/></a:outerShdw></a:effectLst>"#
+        ));
+        for (_, b) in solid_fills(&pages, 0) {
+            assert!(b.0.is_finite() && b.1.is_finite() && b.2.is_finite() && b.3.is_finite());
+            // Huge distances are clamped.
+            assert!(b.2 < 3000.0, "{attrs}: {b:?}");
+        }
+    }
+}
+
+#[test]
+fn picture_shadow_is_drawn_before_the_image() {
+    let pic = r#"<p:pic><p:nvPicPr><p:cNvPr id="3" name="P"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId5"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:outerShdw dist="127000" dir="0"><a:srgbClr val="00FF00"/></a:outerShdw></a:effectLst></p:spPr></p:pic>"#;
+    let mut fx = Fx::new(vec![pic.to_string()]);
+    fx.slide_rels[0].push(("rId5".into(), "image".into(), "../media/image1.png".into()));
+    fx.parts
+        .push(("ppt/media/image1.png".into(), b"\x89PNG fake".to_vec()));
+    let pages = decode_pptx(fx.build());
+    let items = all_items(&pages, 0);
+    let shadow = items
+        .iter()
+        .position(|(i, _)| {
+            matches!(i, VecItem::Path { fill: Some(Paint::Solid(c)), .. } if rgb8(*c) == (0, 255, 0))
+        })
+        .expect("shadow");
+    let image = items
+        .iter()
+        .position(|(i, _)| matches!(i, VecItem::Image { .. }))
+        .expect("image");
+    assert!(shadow < image);
+    let VecItem::Path { segs, .. } = &items[shadow].0 else {
+        unreachable!()
+    };
+    let b = bbox(segs, &items[shadow].1);
+    assert!(close(b.0, 10.0) && close(b.1, 0.0), "{b:?}");
+}
+
+/// A deck with one chart frame (0, 0, 400 x 300 pt) whose part is `chart`.
+fn chart_deck(chart: &str) -> Pages {
+    let frame = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="C"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="5080000" cy="3810000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let mut fx = Fx::new(vec![frame.to_string()]);
+    fx.slide_rels[0].push(("rId9".into(), "chart".into(), "../charts/chart1.xml".into()));
+    fx.parts
+        .push(("ppt/charts/chart1.xml".into(), chart.as_bytes().to_vec()));
+    decode_pptx(fx.build())
+}
+
+fn scatter_xml(style: &str, ser_extra: &str, xval: &str, yvals: &[&str]) -> String {
+    let ys: String = yvals
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#))
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="{style}"/><c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr>{ser_extra}{xval}<c:yVal><c:numRef><c:numCache><c:ptCount val="{}"/>{ys}</c:numCache></c:numRef></c:yVal></c:ser></c:scatterChart><c:valAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>"#,
+        yvals.len()
+    )
+}
+
+fn xval(vals: &[&str]) -> String {
+    let pts: String = vals
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#))
+        .collect();
+    format!(r#"<c:xVal><c:numRef><c:numCache>{pts}</c:numCache></c:numRef></c:xVal>"#)
+}
+
+/// Centres of the series' marker squares, in point order.
+fn markers(pages: &Pages) -> Vec<(f32, f32)> {
+    all_items(pages, 0)
+        .into_iter()
+        .filter_map(|(it, t)| match it {
+            VecItem::Path {
+                segs,
+                fill: Some(Paint::Solid(c)),
+                ..
+            } if rgb8(c) == (0x12, 0x34, 0x56) => {
+                let b = bbox(&segs, &t);
+                Some(((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn series_line(pages: &Pages) -> Option<Vec<PathSeg>> {
+    all_items(pages, 0)
+        .into_iter()
+        .find_map(|(it, _)| match it {
+            VecItem::Path {
+                segs,
+                fill: None,
+                stroke: Some(s),
+                ..
+            } if matches!(s.paint, Paint::Solid(c) if rgb8(c) == (0x12, 0x34, 0x56)) => Some(segs),
+            _ => None,
+        })
+}
+
+#[test]
+fn scatter_points_are_placed_by_their_x_values() {
+    let pages = chart_deck(&scatter_xml(
+        "lineMarker",
+        "",
+        &xval(&["1", "10", "2"]),
+        &["5", "6", "7"],
+    ));
+    let m = markers(&pages);
+    assert_eq!(m.len(), 3, "{m:?}");
+    // Point order is kept, positions follow X: 1 < 2 < 10.
+    let (x1, x10, x2) = (m[0].0, m[1].0, m[2].0);
+    assert!(x1 < x2 && x2 < x10, "{m:?}");
+    // On a 0..10 axis, x = 2 is 1/9 of the way from x = 1 to x = 10.
+    let f = (x2 - x1) / (x10 - x1);
+    assert!((f - 1.0 / 9.0).abs() < 0.01, "{f}");
+    // The line joins the points in data order.
+    let line = series_line(&pages).expect("series line");
+    assert_eq!(line.len(), 3);
+    // X axis tick labels are numbers on the value scale.
+    assert!(texts(&pages, 0).iter().any(|t| t.0 == "10"));
+}
+
+#[test]
+fn scatter_without_numeric_x_falls_back_to_point_numbers() {
+    for xv in [String::new(), xval(&["a", "b", "c"])] {
+        let pages = chart_deck(&scatter_xml("lineMarker", "", &xv, &["5", "6", "7"]));
+        let m = markers(&pages);
+        assert_eq!(m.len(), 3, "{m:?}");
+        // 1, 2, 3: evenly spaced in order.
+        assert!(m[0].0 < m[1].0 && m[1].0 < m[2].0, "{m:?}");
+        assert!(
+            ((m[1].0 - m[0].0) - (m[2].0 - m[1].0)).abs() < 0.01,
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn scatter_style_and_series_markers_and_lines() {
+    let ys = ["1", "2", "3"];
+    let xs = xval(&["1", "2", "3"]);
+    // `line`: no markers by default, but a series symbol turns them on.
+    let p = chart_deck(&scatter_xml("line", "", &xs, &ys));
+    assert!(markers(&p).is_empty());
+    assert!(series_line(&p).is_some());
+    let p = chart_deck(&scatter_xml(
+        "line",
+        r#"<c:marker><c:symbol val="circle"/></c:marker>"#,
+        &xs,
+        &ys,
+    ));
+    assert_eq!(markers(&p).len(), 3);
+    // `lineMarker` with symbol none: no markers.
+    let p = chart_deck(&scatter_xml(
+        "lineMarker",
+        r#"<c:marker><c:symbol val="none"/></c:marker>"#,
+        &xs,
+        &ys,
+    ));
+    assert!(markers(&p).is_empty());
+    // A hidden line draws markers only.
+    let xml = scatter_xml("marker", "", &xs, &ys).replace(
+        r#"<a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln>"#,
+        r#"<a:solidFill><a:srgbClr val="123456"/></a:solidFill><a:ln><a:noFill/></a:ln>"#,
+    );
+    let p = chart_deck(&xml);
+    assert_eq!(markers(&p).len(), 3);
+    assert!(series_line(&p).is_none());
+}
+
+#[test]
+fn scatter_hostile_values_do_not_panic() {
+    // Huge counts and indices, NaN, infinities and extreme magnitudes.
+    let xs = r#"<c:xVal><c:numLit><c:ptCount val="18446744073709551615"/><c:pt idx="0"><c:v>1e308</c:v></c:pt><c:pt idx="1"><c:v>-1e308</c:v></c:pt><c:pt idx="99999999999"><c:v>3</c:v></c:pt></c:numLit></c:xVal>"#;
+    let pages = chart_deck(&scatter_xml(
+        "smoothMarker",
+        "",
+        xs,
+        &["NaN", "inf", "-1e308", "1e308"],
+    ));
+    for (x, y) in markers(&pages) {
+        assert!(x.is_finite() && y.is_finite());
+    }
+    let pages = chart_deck(&scatter_xml(
+        "lineMarker",
+        "",
+        &xval(&["NaN", "inf", "2"]),
+        &["1", "2", "3"],
+    ));
+    // Non-numeric X values fall back to 1..n.
+    assert_eq!(markers(&pages).len(), 3);
+    // Many points: capped, no panic.
+    let many: Vec<String> = (0..5000).map(|i| i.to_string()).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let pages = chart_deck(&scatter_xml("marker", "", &xval(&refs), &refs));
+    assert!(markers(&pages).len() <= chart::MAX_POINTS);
+}

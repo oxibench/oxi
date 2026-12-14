@@ -3,7 +3,7 @@
 //! PowerPoint stores the last computed values of every series (`c:numCache`,
 //! `c:strCache`) next to the formulas, so a chart can be drawn without the
 //! embedded workbook. This module draws the common kinds: clustered and
-//! stacked bars and columns, lines, areas, pies and doughnuts, with a title,
+//! stacked bars and columns, lines, XY scatters, areas, pies and doughnuts, with a title,
 //! a value axis with gridlines, category labels and a legend. Other kinds
 //! return `None`; the caller then draws a placeholder with the title.
 
@@ -33,6 +33,11 @@ enum Kind {
     Pie {
         hole: f32,
     },
+    /// XY scatter: points placed by their X values on a numeric axis.
+    Scatter {
+        /// `c:scatterStyle` includes markers (`lineMarker`, `marker`, `smoothMarker`).
+        markers: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +45,12 @@ struct Series {
     name: String,
     color: Color,
     values: Vec<Option<f64>>,
+    /// Scatter X values, one per point; `None` when absent or not numeric.
+    xs: Option<Vec<Option<f64>>>,
+    /// `c:marker/c:symbol`: `Some(false)` for `none`, `Some(true)` for a symbol.
+    marker: Option<bool>,
+    /// The series line is hidden (`c:spPr/a:ln/a:noFill`).
+    no_line: bool,
 }
 
 /// A parsed chart.
@@ -84,6 +95,24 @@ fn cache_points(n: &XNode) -> Vec<(usize, String)> {
         })
         .filter(|(i, _)| *i < MAX_POINTS)
         .collect()
+}
+
+/// Numeric points of a cache by index, or `None` when it is missing, empty or
+/// holds any value that is not a finite number (Excel then numbers the points 1..n).
+fn numeric_points(n: &XNode) -> Option<Vec<Option<f64>>> {
+    let pts = cache_points(n);
+    if pts.is_empty() {
+        return None;
+    }
+    let len = pts.iter().map(|p| p.0 + 1).max().unwrap_or(0);
+    let mut out = vec![None; len];
+    for (i, v) in pts {
+        let f = v.trim().parse::<f64>().ok().filter(|f| f.is_finite())?;
+        if let Some(slot) = out.get_mut(i) {
+            *slot = Some(f.clamp(-MAX_VALUE, MAX_VALUE));
+        }
+    }
+    Some(out)
 }
 
 fn accent(cc: &ColorCtx<'_>, i: usize) -> Color {
@@ -156,9 +185,15 @@ impl Chart {
                         stacked,
                         percent: grouping == "percentStacked",
                     }),
-                    "lineChart" | "line3DChart" | "scatterChart" | "radarChart" => {
-                        Some(Kind::Line { stacked })
-                    }
+                    "scatterChart" => Some(Kind::Scatter {
+                        markers: el
+                            .child("scatterStyle")
+                            .and_then(|s| s.attr("val"))
+                            .is_none_or(|v| {
+                                matches!(v, "lineMarker" | "marker" | "smoothMarker" | "none")
+                            }),
+                    }),
+                    "lineChart" | "line3DChart" | "radarChart" => Some(Kind::Line { stacked }),
                     "areaChart" | "area3DChart" => Some(Kind::Area { stacked }),
                     "pieChart" | "pie3DChart" | "ofPieChart" => Some(Kind::Pie { hole: 0.0 }),
                     "doughnutChart" => Some(Kind::Pie {
@@ -227,10 +262,19 @@ impl Chart {
                             *slot = Some(f.clamp(-MAX_VALUE, MAX_VALUE));
                         }
                     }
+                    let xs = ser.child("xVal").and_then(numeric_points);
+                    let marker = ser
+                        .path(&["marker", "symbol"])
+                        .and_then(|s| s.attr("val"))
+                        .map(|v| v != "none");
+                    let no_line = ser.path(&["spPr", "ln", "noFill"]).is_some();
                     series.push(Series {
                         name,
                         color: sp_color(Some(ser), cc).unwrap_or_else(|| accent(cc, idx)),
                         values,
+                        xs,
+                        marker,
+                        no_line,
                     });
                 }
             }
@@ -376,6 +420,17 @@ impl Chart {
         }
         if let Kind::Pie { hole } = kind {
             self.draw_pie(cc, t, (pad, top, right - pad, bottom - top), hole, &mut out);
+            return out;
+        }
+        if let Kind::Scatter { markers } = kind {
+            let style = AxisStyle {
+                font: &label_font,
+                text: text_color,
+                grid: grid_color,
+                pad,
+                base,
+            };
+            self.draw_scatter(m, t, (pad, top, right, bottom), &style, markers, &mut out);
             return out;
         }
 
@@ -659,7 +714,7 @@ impl Chart {
                     }
                 }
             }
-            Kind::Pie { .. } => {}
+            Kind::Pie { .. } | Kind::Scatter { .. } => {}
         }
         // The category axis line on top of the bars.
         let axis = Color::rgba8(0xBF, 0xBF, 0xBF, 255);
@@ -669,6 +724,129 @@ impl Chart {
             out.push(line(px, zero, px + pw, zero, axis, 0.75, t));
         }
         out
+    }
+
+    /// X positions of a series: its own X values, else 1..n.
+    fn scatter_xs(s: &Series) -> Vec<Option<f64>> {
+        match &s.xs {
+            Some(xs) => xs.clone(),
+            None => (1..=s.values.len()).map(|i| Some(i as f64)).collect(),
+        }
+    }
+
+    fn draw_scatter(
+        &self,
+        m: &Measurer<'_>,
+        t: Transform,
+        area: (f32, f32, f32, f32),
+        st: &AxisStyle<'_>,
+        style_markers: bool,
+        out: &mut Vec<VecItem>,
+    ) {
+        let (left, top, right, bottom) = area;
+        let pad = st.pad;
+        let font = st.font;
+        // Ranges include zero, as Excel's automatic axes do for most data.
+        let (mut xlo, mut xhi, mut ylo, mut yhi) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut pts_of: Vec<Vec<(f64, f64)>> = Vec::with_capacity(self.series.len());
+        for s in &self.series {
+            let xs = Self::scatter_xs(s);
+            let pts: Vec<(f64, f64)> = s
+                .values
+                .iter()
+                .zip(xs.iter())
+                .filter_map(|(y, x)| Some(((*x)?, (*y)?)))
+                .collect();
+            for (x, y) in &pts {
+                xlo = xlo.min(*x);
+                xhi = xhi.max(*x);
+                ylo = ylo.min(*y);
+                yhi = yhi.max(*y);
+            }
+            pts_of.push(pts);
+        }
+        let (xlo, xhi, xstep) = nice_scale(xlo, xhi);
+        let (ylo, yhi, ystep) = nice_scale(ylo, yhi);
+        let xticks = ticks(xlo, xhi, xstep);
+        let yticks = ticks(ylo, yhi, ystep);
+        let tick_w = yticks
+            .iter()
+            .map(|v| m.measure(&fmt_tick(*v, ystep), font))
+            .fold(0.0f32, f32::max);
+        let px = left + tick_w + pad * 0.5;
+        let py = top + pad * 0.5;
+        let pw = (right - px).max(1.0);
+        let ph = (bottom - font.size * 1.5 - py).max(1.0);
+        let xspan = (xhi - xlo).max(f64::EPSILON);
+        let yspan = (yhi - ylo).max(f64::EPSILON);
+        let xmap = |v: f64| px + ((v.clamp(xlo, xhi) - xlo) / xspan) as f32 * pw;
+        let ymap = |v: f64| py + ph - ((v.clamp(ylo, yhi) - ylo) / yspan) as f32 * ph;
+        let label = |s: String, x: f32, y: f32, out: &mut Vec<VecItem>| {
+            out.push(VecItem::Text {
+                text: s,
+                x,
+                y,
+                font: font.clone(),
+                fill: Paint::Solid(st.text),
+                transform: t,
+            });
+        };
+        for v in &yticks {
+            let c = ymap(*v);
+            if self.gridlines {
+                out.push(line(px, c, px + pw, c, st.grid, 0.75, t));
+            }
+            let s = fmt_tick(*v, ystep);
+            let lw = m.measure(&s, font);
+            label(s, px - lw - pad * 0.4, c + font.size * 0.35, out);
+        }
+        for v in &xticks {
+            let c = xmap(*v);
+            let s = fmt_tick(*v, xstep);
+            let lw = m.measure(&s, font);
+            label(s, c - lw / 2.0, py + ph + font.size * 1.2, out);
+        }
+        let axis = Color::rgba8(0xBF, 0xBF, 0xBF, 255);
+        let (x0, y0) = (xmap(0.0), ymap(0.0));
+        out.push(line(px, y0, px + pw, y0, axis, 0.75, t));
+        out.push(line(x0, py, x0, py + ph, axis, 0.75, t));
+        let size = (st.base * 0.6).max(3.0);
+        for (s, pts) in self.series.iter().zip(&pts_of) {
+            let xy: Vec<(f32, f32)> = pts.iter().map(|(x, y)| (xmap(*x), ymap(*y))).collect();
+            if !s.no_line && xy.len() > 1 {
+                let segs: Vec<PathSeg> = xy
+                    .iter()
+                    .enumerate()
+                    .map(|(j, (x, y))| {
+                        if j == 0 {
+                            PathSeg::MoveTo(*x, *y)
+                        } else {
+                            PathSeg::LineTo(*x, *y)
+                        }
+                    })
+                    .collect();
+                out.push(VecItem::Path {
+                    segs,
+                    fill: None,
+                    stroke: Some(Stroke {
+                        paint: Paint::Solid(s.color),
+                        width: (st.base / 4.5).max(1.0),
+                        dash: Vec::new(),
+                    }),
+                    transform: t,
+                });
+            }
+            if s.marker.unwrap_or(style_markers) {
+                for (x, y) in &xy {
+                    out.push(VecItem::Path {
+                        segs: geom::rect(x - size / 2.0, y - size / 2.0, size, size),
+                        fill: Some(Paint::Solid(s.color)),
+                        stroke: None,
+                        transform: t,
+                    });
+                }
+            }
+        }
     }
 
     fn draw_pie(
@@ -738,6 +916,35 @@ impl Chart {
             });
             start += sweep;
         }
+    }
+}
+
+/// Text and line style shared by axes.
+struct AxisStyle<'a> {
+    font: &'a FontSpec,
+    text: Color,
+    grid: Color,
+    pad: f32,
+    base: f32,
+}
+
+/// Tick values from `lo` to `hi`, at most 50.
+fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    let mut v = Vec::new();
+    let mut x = lo;
+    while x <= hi + step * 0.01 && v.len() < 50 {
+        v.push(x);
+        x += step;
+    }
+    v
+}
+
+fn fmt_tick(v: f64, step: f64) -> String {
+    if step.fract().abs() < 1e-9 && v.fract().abs() < 1e-9 {
+        format!("{v:.0}")
+    } else {
+        let digits = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
+        format!("{v:.digits$}")
     }
 }
 

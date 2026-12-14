@@ -52,6 +52,7 @@ struct Theme {
     fills: Vec<XNode>,
     bg_fills: Vec<XNode>,
     lines: Vec<XNode>,
+    effects: Vec<XNode>,
 }
 
 impl Theme {
@@ -63,6 +64,7 @@ impl Theme {
             fills: Vec::new(),
             bg_fills: Vec::new(),
             lines: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -108,6 +110,7 @@ impl Theme {
             t.fills = list("fillStyleLst");
             t.bg_fills = list("bgFillStyleLst");
             t.lines = list("lnStyleLst");
+            t.effects = list("effectStyleLst");
         }
         t
     }
@@ -1221,6 +1224,69 @@ fn tiled(raster: Arc<Raster>, tile: [f32; 4], w: f32, h: f32, t: Transform, alph
     }
 }
 
+/// An outer shadow (`a:outerShdw`): offset in points and colour with alpha.
+/// Blur is not drawn; the shadow is a hard-edged offset copy of the outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shadow {
+    dx: f32,
+    dy: f32,
+    color: Color,
+}
+
+/// Largest shadow offset kept, in points; hostile distances are clamped.
+const MAX_SHADOW: f32 = 2000.0;
+
+impl Shadow {
+    fn parse(sh: &XNode, cc: &ColorCtx<'_>) -> Option<Self> {
+        let dist = sh
+            .attr_f("dist")
+            .filter(|d| d.is_finite())
+            .map_or(0.0, |d| emu(d.max(0.0)))
+            .clamp(0.0, MAX_SHADOW);
+        let dir = sh
+            .attr_f("dir")
+            .filter(|d| d.is_finite())
+            .map_or(0.0, |d| (d / 60_000.0).rem_euclid(360.0)) as f32;
+        let color = color::color_in(sh, cc).unwrap_or(Color::rgba8(0, 0, 0, 255));
+        if color.a <= 0.0 {
+            return None;
+        }
+        let r = dir.to_radians();
+        let (dx, dy) = (dist * r.cos(), dist * r.sin());
+        (dx.is_finite() && dy.is_finite()).then_some(Self { dx, dy, color })
+    }
+
+    /// The shadow's own `effectLst`, if the shape property list has one. An
+    /// empty `effectLst` turns inherited shadows off.
+    fn in_sppr(sppr: &XNode, cc: &ColorCtx<'_>) -> Option<Option<Self>> {
+        let lst = sppr.child("effectLst")?;
+        Some(lst.child("outerShdw").and_then(|s| Self::parse(s, cc)))
+    }
+
+    /// An offset copy of `segs`, filled (or stroked, for outlines) with the shadow colour.
+    fn item(
+        &self,
+        segs: &[PathSeg],
+        filled: bool,
+        stroke: Option<&Stroke>,
+        t: Transform,
+    ) -> VecItem {
+        VecItem::Path {
+            segs: segs.to_vec(),
+            fill: filled.then_some(Paint::Solid(self.color)),
+            stroke: if filled {
+                None
+            } else {
+                stroke.map(|s| Stroke {
+                    paint: Paint::Solid(self.color),
+                    ..s.clone()
+                })
+            },
+            transform: Transform::translate(self.dx, self.dy).then(t),
+        }
+    }
+}
+
 fn placeholder_box(label: &str, t: Transform, w: f32, h: f32) -> Vec<VecItem> {
     let gray = Color::rgba8(0x99, 0x99, 0x99, 255);
     let mut out = vec![VecItem::Path {
@@ -1632,6 +1698,24 @@ impl<'a, 'c> Painter<'a, 'c> {
         })
     }
 
+    /// Shadow from the shape properties, then from the theme effect style.
+    fn shadow(&self, sppr: &[&XNode], style: Option<&XNode>) -> Option<Shadow> {
+        let cc = self.chain.cc();
+        if let Some(s) = sppr.iter().find_map(|p| Shadow::in_sppr(p, &cc)) {
+            return s;
+        }
+        let r = style?.child("effectRef")?;
+        let idx = usize::try_from(r.attr_i("idx")?).ok()?.checked_sub(1)?;
+        let ph = color::color_in(r, &cc);
+        let sh = self
+            .chain
+            .theme
+            .effects
+            .get(idx)?
+            .path(&["effectLst", "outerShdw"])?;
+        Shadow::parse(sh, &cc.with_ph(ph))
+    }
+
     fn geometry(&self, sppr: &[&XNode], w: f32, h: f32) -> (Vec<PathSeg>, bool, bool) {
         for pr in sppr {
             if let Some(p) = pr.child("prstGeom") {
@@ -1737,6 +1821,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         let t = xf.transform();
         let stroke = ln.stroke();
+        let shadow_at = out.len();
         let mut fill_paint = if fillable {
             fill.as_ref().and_then(|f| paint(f, xf.w, xf.h))
         } else {
@@ -1756,6 +1841,13 @@ impl<'a, 'c> Painter<'a, 'c> {
         if let (true, Some(f @ Fill::Blip { .. })) = (fillable, &fill) {
             let outline = (segs != geom::rect(0.0, 0.0, xf.w, xf.h)).then_some(segs.as_slice());
             self.blip_items(f, t, xf.w, xf.h, outline, out);
+        }
+        let filled = fillable && fill.as_ref().is_some_and(|f| *f != Fill::Empty);
+        if (filled || stroke.is_some())
+            && let Some(sh) = self.shadow(&sppr, style)
+        {
+            // The shadow sits under everything the shape draws.
+            out.insert(shadow_at, sh.item(&segs, filled, stroke.as_ref(), t));
         }
         let ends = stroke
             .as_ref()
@@ -2081,6 +2173,10 @@ impl<'a, 'c> Painter<'a, 'c> {
                 }
                 let sppr: Vec<&XNode> = sppr_own.into_iter().collect();
                 let (segs, _, _) = self.geometry(&sppr, xf.w, xf.h);
+                let style = el.child("style");
+                if let Some(sh) = self.shadow(&sppr, style) {
+                    out.push(sh.item(&segs, true, None, t));
+                }
                 let outline = (segs != geom::rect(0.0, 0.0, xf.w, xf.h)).then_some(segs.as_slice());
                 self.blip_items(f, t, xf.w, xf.h, outline, out);
             }
