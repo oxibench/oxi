@@ -347,6 +347,7 @@ fn walk_entry(ctx: &Ctx, file: &[u8], el: &El, depth: u32) -> Result<Track> {
         id: 1,
         kind: TrackKind::Other,
         codec: Codec::Other,
+        fourcc: [0; 4],
         config: Vec::new(),
         width: 0,
         height: 0,

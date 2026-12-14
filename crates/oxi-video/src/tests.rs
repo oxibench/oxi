@@ -5,7 +5,7 @@ use crate::encode::{Av1Job, encode_av1};
 use crate::model::{Codec, Container, Load, Movie, Sample, Track, TrackKind};
 use crate::movie::{self, facts};
 use crate::{ebml, isobmff};
-use oxi_core::format::{GIF, M4A, MP4, OPUS};
+use oxi_core::format::{GIF, M4A, MOV, MP4, OPUS};
 use oxi_core::ir::{ColorSpace, Data, Frame, PixelFormat, Raster};
 use oxi_core::{Blob, Ctx, IrKind, OxiError, Registry, Result, Signature, Tool, Value};
 use serde_json::json;
@@ -404,6 +404,7 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
         id: 2,
         kind: TrackKind::Audio,
         codec: Codec::Aac,
+        fourcc: *b"mp4a",
         config: vec![0, 0, 0, 0, 0x03, 0x80],
         width: 0,
         height: 0,
@@ -433,6 +434,7 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
         id: 2,
         kind: TrackKind::Audio,
         codec: Codec::Opus,
+        fourcc: *b"Opus",
         config: opus_head(),
         width: 0,
         height: 0,
@@ -958,4 +960,180 @@ fn long_video_probes_under_the_pixel_limit() {
     assert_eq!(movie.tracks[0].sample_count, 12);
     let movie = ebml::parse(&c, webm_clip(), Container::Webm, Load::Header).unwrap();
     assert_eq!(movie.tracks[0].sample_count, 8);
+}
+
+/// A `trak` with one sample, handler `handler` and a single sample entry
+/// `fourcc` whose body is `entry`. The sample points at `data_at`.
+fn side_trak(id: u32, handler: &[u8; 4], fourcc: &[u8; 4], entry: &[u8], data_at: u32) -> Vec<u8> {
+    let words = |w: &[u32]| w.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    stsd.extend_from_slice(&qt_box(fourcc, entry));
+    let stbl = [
+        qt_box(b"stsd", &stsd),
+        qt_box(b"stts", &words(&[0, 1, 1, 1])),
+        qt_box(b"stsc", &words(&[0, 1, 1, 1, 1])),
+        qt_box(b"stsz", &words(&[0, 4, 1])),
+        qt_box(b"stco", &words(&[0, 1, data_at])),
+    ]
+    .concat();
+    let minf = qt_box(b"minf", &qt_box(b"stbl", &stbl));
+    let mut hdlr = vec![0u8; 8];
+    hdlr.extend_from_slice(handler);
+    hdlr.extend_from_slice(&[0; 13]);
+    let mdia = [
+        qt_box(b"mdhd", &words(&[0, 0, 0, 1000, 1, 0])),
+        qt_box(b"hdlr", &hdlr),
+        minf,
+    ]
+    .concat();
+    let mut tkhd = vec![0u8; 84];
+    tkhd[12..16].copy_from_slice(&id.to_be_bytes());
+    qt_box(
+        b"trak",
+        &[qt_box(b"tkhd", &tkhd), qt_box(b"mdia", &mdia)].concat(),
+    )
+}
+
+/// A v0 sound description with 2 channels at 48 kHz and no children.
+fn sound_entry() -> Vec<u8> {
+    let mut e = vec![0u8; 6];
+    e.extend_from_slice(&1u16.to_be_bytes());
+    e.extend_from_slice(&[0; 8]); // version 0, revision, vendor
+    e.extend_from_slice(&2u16.to_be_bytes());
+    e.extend_from_slice(&16u16.to_be_bytes());
+    e.extend_from_slice(&[0; 4]);
+    e.extend_from_slice(&(48_000u32 << 16).to_be_bytes());
+    e
+}
+
+/// The AV1 test clip as a QuickTime file with extra tracks appended to `moov`.
+fn mov_with(extra: impl Fn(u32) -> Vec<Vec<u8>>) -> Vec<u8> {
+    let mut file = mp4_clip().to_vec();
+    file[8..12].copy_from_slice(b"qt  ");
+    let data_at = u32::try_from(find(&file, b"mdat").unwrap() + 4).unwrap();
+    let moov_at = find(&file, b"moov").unwrap() - 4;
+    let size = u32::from_be_bytes(file[moov_at..moov_at + 4].try_into().unwrap()) as usize;
+    assert_eq!(moov_at + size, file.len(), "moov is the last box");
+    let mut body = file[moov_at + 8..].to_vec();
+    for trak in extra(data_at) {
+        body.extend_from_slice(&trak);
+    }
+    file.truncate(moov_at);
+    file.extend_from_slice(&qt_box(b"moov", &body));
+    file
+}
+
+fn iphone_like_mov() -> Vec<u8> {
+    mov_with(|at| {
+        let keys = qt_box(b"keys", &[0; 8]);
+        let mut mebx = vec![0u8; 6];
+        mebx.extend_from_slice(&1u16.to_be_bytes());
+        mebx.extend_from_slice(&keys);
+        let mut tmcd = vec![0u8; 6];
+        tmcd.extend_from_slice(&1u16.to_be_bytes());
+        tmcd.extend_from_slice(&[0; 18]);
+        vec![
+            side_trak(2, b"soun", b"apac", &sound_entry(), at),
+            side_trak(3, b"meta", b"mebx", &mebx, at),
+            side_trak(4, b"meta", b"mebx", &mebx, at),
+            side_trak(5, b"tmcd", b"tmcd", &tmcd, at),
+        ]
+    })
+}
+
+type Warnings = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn collecting_ctx() -> (Ctx, Warnings) {
+    let mut c = ctx();
+    let seen: Warnings = Arc::default();
+    let sink = seen.clone();
+    c.reporter = Arc::new(move |event: oxi_core::Event| {
+        if let oxi_core::Event::Warning { code, message, .. } = event {
+            sink.lock().unwrap().push((code, message));
+        }
+    });
+    (c, seen)
+}
+
+#[test]
+fn remux_mov_drops_tracks_mp4_cannot_carry() {
+    let input = iphone_like_mov();
+    let parsed = isobmff::parse(&ctx(), &input, Container::Mov, Load::Header).unwrap();
+    assert_eq!(parsed.tracks.len(), 5);
+    assert_eq!(parsed.tracks[1].codec_label(), "apac");
+
+    let (c, seen) = collecting_ctx();
+    let tool = c.registry.get("video.remux").unwrap();
+    let opts = tool
+        .options()
+        .resolve(json!({"format": "mp4"}).as_object().unwrap())
+        .unwrap();
+    let out = tool.run(&c, vec![blob(&input, MOV)], &opts).unwrap();
+    let bytes = out[0].as_blob().unwrap().data.to_vec();
+    let movie = probe_movie(&bytes, MP4);
+    assert_eq!(movie.container, Container::Mp4);
+    assert_eq!(movie.tracks.len(), 1);
+    assert_eq!(movie.tracks[0].codec, Codec::Av1);
+    assert_eq!(movie.tracks[0].sample_count, 12);
+
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().all(|(code, _)| code == "W-VIDEO-TRACK-DROPPED"));
+    let messages: Vec<&str> = seen.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert!(messages[0].contains("1 apac track:"), "{messages:?}");
+    assert!(messages[1].contains("2 mebx tracks"), "{messages:?}");
+    assert!(messages[2].contains("1 tmcd track:"), "{messages:?}");
+}
+
+#[test]
+fn remux_to_mov_also_drops_unknown_audio() {
+    // mov -> mov keeps AV1; the unknown audio codec is still dropped since the
+    // muxer has no sample entry for it.
+    let input = mov_with(|at| vec![side_trak(2, b"soun", b"apac", &sound_entry(), at)]);
+    let (c, seen) = collecting_ctx();
+    let movie = movie::open(&c, &input, Some(MOV), Load::Samples).unwrap();
+    let out = movie::remux(&c, &movie, Container::Mov).unwrap();
+    assert_eq!(out.tracks.len(), 1);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let bytes = movie::mux(&c, &out).unwrap();
+    assert_eq!(probe_movie(&bytes, MOV).tracks.len(), 1);
+}
+
+#[test]
+fn remux_with_only_illegal_tracks_is_an_error() {
+    let mut file = mov_lpcm_v2();
+    let at = find(&file, b"lpcm").unwrap();
+    file[at..at + 4].copy_from_slice(b"apac");
+    let err = run(
+        "video.remux",
+        vec![blob(&file, MOV)],
+        json!({"format": "mp4"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-CODEC-ILLEGAL");
+    assert!(err.to_string().contains("apac"), "{err}");
+}
+
+#[test]
+fn malformed_side_track_sample_entries_are_errors() {
+    // An entry whose size runs past its stsd.
+    let overlong = mov_with(|at| {
+        let mut trak = side_trak(2, b"meta", b"mebx", &[0; 8], at);
+        let pos = find(&trak, b"mebx").unwrap() - 4;
+        trak[pos..pos + 4].copy_from_slice(&0xFFFFu32.to_be_bytes());
+        vec![trak]
+    });
+    // A sound entry too short to hold a sound description.
+    let short = mov_with(|at| vec![side_trak(2, b"soun", b"apac", &[0; 4], at)]);
+    for file in [overlong, short] {
+        assert!(isobmff::parse(&ctx(), &file, Container::Mov, Load::Samples).is_err());
+        assert!(
+            run(
+                "video.remux",
+                vec![blob(&file, MOV)],
+                json!({"format": "mp4"})
+            )
+            .is_err()
+        );
+    }
 }

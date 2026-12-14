@@ -140,6 +140,9 @@ pub struct Track {
     pub id: u32,
     pub kind: TrackKind,
     pub codec: Codec,
+    /// Sample-entry fourcc as read from an MP4/MOV file (`mebx`, `apac`,
+    /// `tmcd`); zeros when unknown or not from an ISO file.
+    pub fourcc: [u8; 4],
     /// Codec configuration (av1C, avcC, OpusHead, Vorbis private, esds).
     pub config: Vec<u8>,
     pub width: u32,
@@ -157,6 +160,21 @@ pub struct Track {
 }
 
 impl Track {
+    /// What to call the track's codec in messages: the fourcc when it is
+    /// printable, else the codec name.
+    pub fn codec_label(&self) -> String {
+        if self.fourcc != [0; 4]
+            && self
+                .fourcc
+                .iter()
+                .all(|b| b.is_ascii_graphic() || *b == b' ')
+        {
+            String::from_utf8_lossy(&self.fourcc).trim_end().to_string()
+        } else {
+            self.codec.name().to_string()
+        }
+    }
+
     pub fn frame_rate(&self) -> f64 {
         if self.default_duration > 0 && self.timescale > 0 {
             f64::from(self.timescale) / f64::from(self.default_duration)

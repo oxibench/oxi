@@ -251,7 +251,7 @@ pub fn strip(movie: &mut Movie) {
     movie.cover = None;
 }
 
-pub fn remux(movie: &Movie, target: Container) -> Result<Movie> {
+pub fn remux(ctx: &Ctx, movie: &Movie, target: Container) -> Result<Movie> {
     if movie.container.remux_group() != target.remux_group() {
         return Err(usage(
             "REMUX-PAIR",
@@ -263,24 +263,57 @@ pub fn remux(movie: &Movie, target: Container) -> Result<Movie> {
         )
         .with_hint("remux is only between mp4 and mov, or between mkv and webm"));
     }
-    for track in &movie.tracks {
-        if track.kind == TrackKind::Other {
-            continue;
-        }
-        if !track.codec.legal_in(target) {
-            return Err(unsupported(
-                "CODEC-ILLEGAL",
-                format!(
-                    "codec {} is not legal in {}",
-                    track.codec.name(),
-                    target.name()
-                ),
-            )
-            .with_hint("pick a container that allows this codec"));
-        }
-    }
     let mut out = movie.clone();
     out.container = target;
+    // (label, is a data track, count) in first-seen order, so warnings are
+    // deterministic.
+    let mut dropped: Vec<(String, bool, usize)> = Vec::new();
+    out.tracks.retain(|track| {
+        let data = track.kind == TrackKind::Other;
+        if !data && track.codec.legal_in(target) {
+            return true;
+        }
+        let label = track.codec_label();
+        match dropped
+            .iter_mut()
+            .find(|(l, d, _)| *l == label && *d == data)
+        {
+            Some(entry) => entry.2 += 1,
+            None => dropped.push((label, data, 1)),
+        }
+        false
+    });
+    if out.tracks.is_empty() {
+        let what = dropped
+            .iter()
+            .map(|(label, _, _)| label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let what = if what.is_empty() { "none" } else { &what };
+        return Err(unsupported(
+            "CODEC-ILLEGAL",
+            format!(
+                "no audio or video track can be carried in {} (codecs: {what})",
+                target.name()
+            ),
+        )
+        .with_hint("pick a container that allows this codec"));
+    }
+    for (label, data, count) in &dropped {
+        let plural = if *count == 1 { "" } else { "s" };
+        let reason = if *data {
+            format!(
+                "{} has no place for this metadata, timecode or text track",
+                target.name()
+            )
+        } else {
+            format!("codec {label} is not legal in {}", target.name())
+        };
+        ctx.warn(
+            "W-VIDEO-TRACK-DROPPED",
+            format!("dropped {count} {label} track{plural}: {reason}"),
+        );
+    }
     Ok(out)
 }
 

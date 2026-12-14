@@ -140,6 +140,7 @@ pub fn encode_av1(ctx: &Ctx, job: Av1Job<'_>) -> Result<Encoded> {
             id: 1,
             kind: TrackKind::Video,
             codec: Codec::Av1,
+            fourcc: *b"av01",
             config,
             width,
             height,

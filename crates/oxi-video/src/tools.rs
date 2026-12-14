@@ -229,7 +229,7 @@ impl Tool for Remux {
         let blob = one_blob(&inputs)?;
         let movie = open_in(ctx, blob, Load::Samples)?;
         let target = container_named(&o.format)?;
-        let remuxed = movie::remux(&movie, target)?;
+        let remuxed = movie::remux(ctx, &movie, target)?;
         let bytes = movie::mux(ctx, &remuxed)?;
         Ok(vec![output_blob(bytes, target, Some(blob))])
     }

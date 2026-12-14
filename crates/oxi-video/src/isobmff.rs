@@ -201,6 +201,7 @@ fn parse_trak(
         id: 1,
         kind: TrackKind::Other,
         codec: Codec::Other,
+        fourcc: [0; 4],
         config: Vec::new(),
         width: 0,
         height: 0,
@@ -436,6 +437,7 @@ fn parse_stsd(ctx: &Ctx, file: &[u8], b: &BoxRef, depth: u32, track: &mut Track)
         return Err(truncated(entry_at));
     };
     track.codec = codec_of(&entry.typ);
+    track.fourcc = entry.typ;
     if matches!(
         track.codec,
         Codec::Av1 | Codec::H264 | Codec::Hevc | Codec::Vp8 | Codec::Vp9
@@ -1060,7 +1062,7 @@ pub fn write(ctx: &Ctx, movie: &Movie) -> Result<Vec<u8>> {
     let data_at = w.data.len();
     let mut layouts = Vec::new();
     for track in &movie.tracks {
-        if track.kind == TrackKind::Other {
+        if !writable(track) {
             continue;
         }
         let mut offsets = Vec::with_capacity(track.samples.len());
@@ -1078,6 +1080,13 @@ pub fn write(ctx: &Ctx, movie: &Movie) -> Result<Vec<u8>> {
     let _ = data_at;
     w.with_box(b"moov", |w| write_moov(ctx, w, movie, &layouts))?;
     Ok(w.data)
+}
+
+/// Tracks the muxer can describe: audio or video with a codec it has a
+/// sample entry for. Metadata, timecode, text and unknown codecs are skipped
+/// rather than written under a wrong fourcc.
+fn writable(track: &Track) -> bool {
+    track.kind != TrackKind::Other && track.codec != Codec::Other
 }
 
 fn write_ftyp(w: &mut W, container: Container) -> Result<()> {
@@ -1124,7 +1133,7 @@ fn write_moov(ctx: &Ctx, w: &mut W, movie: &Movie, layouts: &[Vec<usize>]) -> Re
     })?;
     let mut layout_i = 0usize;
     for track in &movie.tracks {
-        if track.kind == TrackKind::Other {
+        if !writable(track) {
             continue;
         }
         let offsets = layouts.get(layout_i).cloned().unwrap_or_default();
