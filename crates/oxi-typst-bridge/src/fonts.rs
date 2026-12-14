@@ -14,8 +14,8 @@
 
 use oxi_core::Ctx;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use typst::foundations::Bytes;
 use typst::text::{Font, FontBook};
 
@@ -25,6 +25,22 @@ const MAX_FONT_FILES: usize = 2000;
 const MAX_FONT_BYTES: u64 = 64 << 20;
 /// Deepest directory level searched below each font directory.
 const MAX_DIR_DEPTH: u32 = 4;
+
+/// Colour emoji fonts, as paths relative to a system font directory, in
+/// order of preference. `oxi-render`'s system index skips files over its
+/// size cap, and Apple Color Emoji (about 190 MB) is one of them, so these
+/// known files are opened by name instead of by a directory walk.
+const EMOJI_FILES: &[&str] = &[
+    "Apple Color Emoji.ttc",
+    "NotoColorEmoji.ttf",
+    "noto/NotoColorEmoji.ttf",
+    "truetype/noto/NotoColorEmoji.ttf",
+    "google-noto-emoji/NotoColorEmoji.ttf",
+    "google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+    "seguiemj.ttf",
+];
+/// Largest emoji font file read.
+const MAX_EMOJI_BYTES: u64 = 256 << 20;
 
 /// Preferred body families, in order.
 const BODY: &[&str] = &["Carlito", "Liberation Sans", "Libertinus Serif"];
@@ -144,9 +160,24 @@ impl FontSet {
     /// covers. Nothing is read when every character is covered. Emits
     /// `W-FONT-MISSING-GLYPHS` once per script that still has no font.
     pub fn add_fallbacks(&mut self, ctx: &Ctx, text: &str) {
-        let chars = self.uncovered(text);
+        let mut chars = self.uncovered(text);
         if chars.is_empty() {
             return;
+        }
+        let groups = oxi_render::fonts::fallback::classify(&chars);
+        let has_emoji = groups
+            .iter()
+            .any(|g| matches!(g, Some(oxi_render::fonts::fallback::Group::Emoji)));
+        if has_emoji {
+            let (_, sys) = oxi_render::fonts::fallback::split_dirs(&ctx.font_dirs);
+            if let Some(font) = emoji_font(sys) {
+                chars.retain(|&c| !font.info().coverage.contains(c as u32));
+                self.fonts.push(font);
+                self.book = FontBook::from_fonts(self.fonts.iter());
+                if chars.is_empty() {
+                    return;
+                }
+            }
         }
         let found = oxi_render::fonts::fallback_for_chars(ctx, &chars, &[400, 700]);
         if found.faces.is_empty() {
@@ -225,6 +256,42 @@ impl<'a> Resolver<'a> {
         }
         used
     }
+}
+
+/// The first colour emoji font of [`EMOJI_FILES`] found in the system font
+/// directories `sys`, read once per process. `None` when there is none.
+fn emoji_font(sys: &[PathBuf]) -> Option<Font> {
+    static CACHE: OnceLock<Mutex<BTreeMap<Vec<PathBuf>, Option<Font>>>> = OnceLock::new();
+    if sys.is_empty() {
+        return None;
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    // A poisoned lock only means another thread panicked mid-insert; the map
+    // itself is still usable.
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = map.get(sys) {
+        return found.clone();
+    }
+    let found = sys
+        .iter()
+        .flat_map(|dir| EMOJI_FILES.iter().map(move |f| dir.join(f)))
+        .find_map(|path| read_emoji_font(&path));
+    map.insert(sys.to_vec(), found.clone());
+    found
+}
+
+/// The first face of the font file at `path` that has emoji glyphs.
+fn read_emoji_font(path: &Path) -> Option<Font> {
+    // Do not follow a symbolic link, and read regular files only.
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_EMOJI_BYTES {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.len() as u64 > MAX_EMOJI_BYTES || !oxi_render::fonts::collection_is_sane(&data) {
+        return None;
+    }
+    Font::iter(Bytes::new(data)).find(|f| f.info().coverage.contains(0x1F600))
 }
 
 fn is_font_file(path: &Path) -> bool {
