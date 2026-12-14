@@ -25,3 +25,12 @@ All notable changes to **Oxibench** are documented in this file.
 - **Security & Hardening**:
   - `#![forbid(unsafe_code)]` across format crates, zip-slip path jail, decompression ratio & pixel/page/depth limits, archive symlink exfiltration refusal (`E-IO-SYMLINK`), raster-to-document planner guard (`E-NO-ROUTE` + OCR hint), pre-scrypt cancellation in `oxi-crypto`, and 14 libFuzzer targets + smoke fuzz suite.
   - Opt-in `--features heic,rar` for cross-platform software HEIC/RAR outside macOS.
+- **Document fidelity**:
+  - DOCX: heading and table styles, list formats, sections, tab leaders, small caps, first-page and even-page headers, dashed/dotted/double borders; a cover section without headers borrows the next section's.
+  - XLSX printed like Excel: number formats, styles, page setup, row heights that grow for wrapped text and large fonts, `####` for numbers that do not fit, first/even headers.
+  - PPTX: charts from cached data (scatter charts by X value), arrowheads, picture fills, hidden slides, outer shadows.
+  - Markdown prints like GitHub and HTML like a browser; local images embed safely from the input's folder; colour emoji in PDFs; system font fallback for every script.
+  - `image.trace` traces large photos at a working size (`--max-pixels`); `font subset` handles CFF-outline OpenType fonts; video remux drops tracks the target cannot carry instead of failing.
+- **Hardening from a security review and a 2,330-job real-file sweep**:
+  - Local resources are opened once with `O_NOFOLLOW | O_NONBLOCK` and checked through the handle; font scanning likewise.
+  - Bounded font fallback (no cubic search, 64 MB cmap cache), XLSX page limit checked before layout, linear page breaks / column widths / merges / number formats, linear heading labels, RF64 ds64 chunk sizes, chart value clamping and a per-deck chart budget, `E-ARCHIVE-EMPTY` instead of an internal error.
