@@ -228,8 +228,9 @@ fn wide_sheets_split_down_then_over_or_fit_the_width() {
 
 #[test]
 fn the_1904_date_system_shifts_dates() {
+    // Wide enough for the date: in a default column it prints as `####`.
     let ws = worksheet(
-        "",
+        r#"<cols><col min="1" max="1" width="14" customWidth="1"/></cols>"#,
         r#"<sheetData><row r="1"><c r="A1" s="6"><v>43830</v></c></row></sheetData>"#,
         "",
     );
@@ -875,5 +876,98 @@ fn hostile_header_strings_never_panic_and_stay_bounded() {
         .map(|b| blocks_text(b).len())
         .sum();
         assert!(size <= 3 * 4096 * 2, "header text grew to {size} bytes");
+    }
+}
+
+#[test]
+fn auto_fit_rows_grow_for_wrapped_text_but_custom_rows_keep_their_height() {
+    let long = "a long label that wraps onto several lines in its narrow column";
+    let data = format!(
+        concat!(
+            r#"<sheetData>"#,
+            r#"<row r="1" ht="15"><c r="A1" t="inlineStr" s="{top}"><is><t>{long}</t></is></c></row>"#,
+            r#"<row r="2" ht="15" customHeight="1"><c r="A2" t="inlineStr" s="{top}"><is><t>{long}</t></is></c></row>"#,
+            r#"<row r="3" ht="15"><c r="A3" t="inlineStr" s="{top}"><is><t>one&#10;two&#10;three</t></is></c></row>"#,
+            r#"<row r="4" ht="15"><c r="A4" t="inlineStr" s="{top}"><is><t>short</t></is></c></row>"#,
+            r#"</sheetData>"#,
+        ),
+        top = TOP_WRAP,
+        long = long,
+    );
+    let pre = r#"<cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#;
+    let doc = to_doc(one_sheet(&worksheet(pre, &data, ""), "", &[], false)).unwrap();
+    let h = &tables(&doc)[0].row_heights;
+    assert!(h[0] >= 45.0, "{h:?}");
+    assert_eq!(h[1], 15.0);
+    // Explicit line breaks count as lines.
+    assert!(h[2] >= 44.0, "{h:?}");
+    assert_eq!(h[3], 15.0);
+}
+
+#[test]
+fn auto_fit_rows_grow_for_a_large_font() {
+    // Style 1 uses the book's 16 pt title font.
+    let data = concat!(
+        r#"<sheetData>"#,
+        r#"<row r="1" ht="15"><c r="A1" t="inlineStr" s="1"><is><t>Title</t></is></c></row>"#,
+        r#"<row r="2" ht="15" customHeight="1"><c r="A2" t="inlineStr" s="1"><is><t>Title</t></is></c></row>"#,
+        r#"</sheetData>"#,
+    );
+    let doc = to_doc(one_sheet(&worksheet("", data, ""), "", &[], false)).unwrap();
+    let h = &tables(&doc)[0].row_heights;
+    assert!(h[0] > 15.0, "{h:?}");
+    assert_eq!(h[1], 15.0);
+}
+
+#[test]
+fn numbers_too_wide_for_their_column_print_as_hashes() {
+    let data = concat!(
+        r#"<sheetData>"#,
+        // "$12,345,678.90" in a 4-character column.
+        r#"<row r="1"><c r="A1" s="3"><v>12345678.9</v></c></row>"#,
+        // A date (yyyy-mm-dd) does not fit either.
+        r#"<row r="2"><c r="A2" s="6"><v>45000</v></c></row>"#,
+        // Text never turns into hashes.
+        r#"<row r="3"><c r="A3" t="inlineStr"><is><t>1234567890 long text</t></is></c></row>"#,
+        // A General number drops decimals to fit.
+        r#"<row r="4"><c r="A4"><v>3.14159265</v></c></row>"#,
+        // A number that fits prints as is.
+        r#"<row r="5"><c r="A5"><v>7</v></c></row>"#,
+        r#"</sheetData>"#,
+    );
+    let pre = r#"<cols><col min="1" max="1" width="4" customWidth="1"/></cols>"#;
+    let doc = to_doc(one_sheet(&worksheet(pre, data, ""), "", &[], false)).unwrap();
+    let t = tables(&doc)[0];
+    let hashes = |s: &str| !s.is_empty() && s.chars().all(|c| c == '#');
+    assert!(hashes(&cell_text(t, 0, 0)), "{}", cell_text(t, 0, 0));
+    assert!(hashes(&cell_text(t, 1, 0)), "{}", cell_text(t, 1, 0));
+    assert_eq!(cell_text(t, 2, 0), "1234567890 long text");
+    let pi = cell_text(t, 3, 0);
+    assert!(pi.starts_with("3.1") && pi.len() < 10, "{pi}");
+    assert_eq!(cell_text(t, 4, 0), "7");
+    // The same number in a wide column prints in full.
+    let pre = r#"<cols><col min="1" max="1" width="20" customWidth="1"/></cols>"#;
+    let doc = to_doc(one_sheet(&worksheet(pre, data, ""), "", &[], false)).unwrap();
+    let t = text(&doc);
+    assert!(t.contains("$12,345,678.90"), "{t}");
+    assert!(t.contains("3.14159265"), "{t}");
+}
+
+/// Print `$OXI_PRINT_MEASURE` (an XLSX path) to a Doc, for memory and time
+/// measurements under `/usr/bin/time -l`.
+#[test]
+fn measure_when_asked() {
+    if let Ok(path) = std::env::var("OXI_PRINT_MEASURE") {
+        let start = std::time::Instant::now();
+        let doc = to_doc(std::fs::read(path).unwrap()).unwrap();
+        let cells: usize = tables(&doc)
+            .iter()
+            .map(|t| t.rows.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        eprintln!(
+            "tables {} cells {cells} in {:?}",
+            tables(&doc).len(),
+            start.elapsed()
+        );
     }
 }

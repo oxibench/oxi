@@ -874,6 +874,9 @@ struct ColDef {
 struct RowDef {
     hidden: bool,
     height: Option<f32>,
+    /// `customHeight`: the height is fixed; otherwise it is an auto-fit
+    /// height that grows to fit wrapped or larger text.
+    custom: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1163,13 +1166,16 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .map(|v| v.min(409.0));
                 // Excel stores the height of every row it has measured, custom
-                // or auto-fitted; either is what it prints.
+                // or auto-fitted; a custom one is kept, an auto-fitted one
+                // grows when the text needs more room.
+                let custom = flag(attr(&e, "customHeight", what)?);
                 if hidden || height.is_some() {
                     ws.rows.insert(
                         row - 1,
                         RowDef {
                             hidden: hidden || height == Some(0.0),
                             height,
+                            custom,
                         },
                     );
                 } else if ws.default_row_hidden {
@@ -1465,6 +1471,13 @@ impl Ws {
         self.rows.get(&r).and_then(|d| d.height)
     }
 
+    /// Whether row `r` has a custom (fixed) height.
+    fn row_custom(&self, r: u32) -> bool {
+        self.rows
+            .get(&r)
+            .is_some_and(|d| d.custom && d.height.is_some())
+    }
+
     fn row_hidden(&self, r: u32) -> bool {
         match self.rows.get(&r) {
             Some(d) => d.hidden,
@@ -1712,6 +1725,18 @@ struct Pre {
     need: f32,
     empty: bool,
     sides: Sides,
+    /// A number's text: its width, font size and boldness at print scale,
+    /// and the value when its format is General (decimals may be dropped
+    /// to fit). Numbers that do not fit their cell print as `#`s.
+    num: Option<NumFit>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NumFit {
+    width: f32,
+    size: f32,
+    bold: bool,
+    general: Option<f64>,
 }
 
 impl Prep<'_> {
@@ -1866,8 +1891,26 @@ impl Prep<'_> {
         };
         // The default row height fits one line of the workbook's default
         // font; larger text needs proportionally more.
+        // One line of default-size text needs no more than the row has.
         let base = self.styles.font(0).size.max(1.0);
-        let need = lines.min(1000) as f32 * self.ws.default_row() * font.size / base;
+        let need = if lines <= 1 && font.size <= base {
+            0.0
+        } else {
+            lines.min(1000) as f32 * self.ws.default_row() * font.size / base
+        };
+        let num = match data.map(|d| &d.v) {
+            Some(CellV::Num(n)) if !empty && xf.rotation == 0 => Some(NumFit {
+                width: natural_w,
+                size: font.size * self.scale,
+                bold: font.bold,
+                general: self
+                    .styles
+                    .code(xf.num_fmt)
+                    .eq_ignore_ascii_case("general")
+                    .then_some(*n),
+            }),
+            _ => None,
+        };
         Pre {
             cell: Cell {
                 blocks: if empty {
@@ -1886,6 +1929,7 @@ impl Prep<'_> {
             spill,
             need,
             empty,
+            num,
             sides: Sides {
                 left: sides.left.map(|b| self.scaled(b)),
                 right: sides.right.map(|b| self.scaled(b)),
@@ -1908,10 +1952,11 @@ impl Prep<'_> {
         0
     }
 
-    fn run(&self, shown: Shown, base: &TextStyle) -> Vec<Inline> {
+    fn run(&self, mut shown: Shown, base: &TextStyle) -> Vec<Inline> {
         if shown.text.is_empty() {
             return Vec::new();
         }
+        shown.text.shrink_to_fit();
         let mut style = base.clone();
         if let Some(c) = shown.color {
             style.color = Some(c).filter(|c| *c != Color::BLACK);
@@ -1923,8 +1968,47 @@ impl Prep<'_> {
     }
 }
 
+/// A number wider than its cell: General drops decimals to fit, as Excel
+/// does; anything else (or a General number that still does not fit)
+/// fills the cell with `#`.
+fn fit_number(cell: &mut Cell, num: NumFit, room: f32) {
+    if num.width <= room + 0.01 {
+        return;
+    }
+    let Some(Block::Para { inlines, .. }) = cell.blocks.first_mut() else {
+        return;
+    };
+    let Some(style) = inlines.iter().find_map(|i| match i {
+        Inline::Text { style, .. } => Some(style.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let shorter = num.general.filter(|n| n.is_finite()).and_then(|n| {
+        (0..=9usize).rev().find_map(|k| {
+            let s = format!("{n:.k$}");
+            let s = if s.contains('.') {
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                s
+            };
+            (s != "-0" && text_width(&s, num.size, num.bold) <= room).then_some(s)
+        })
+    });
+    let text = shorter.unwrap_or_else(|| {
+        let hash = text_width("#", num.size, num.bold).max(0.1);
+        let n = ((room / hash).floor().max(1.0) as usize).min(255);
+        "#".repeat(n)
+    });
+    *inlines = vec![Inline::Text { text, style }];
+}
+
 /// Turn newlines into line breaks (wrapping cells) or spaces.
 fn split_lines(inlines: Vec<Inline>, wrap: bool) -> Vec<Inline> {
+    let breaks = |i: &Inline| matches!(i, Inline::Text { text, .. } if text.contains(['\n', '\r']));
+    if !inlines.iter().any(breaks) {
+        return inlines;
+    }
     let mut out = Vec::new();
     for i in inlines {
         match i {
@@ -1952,6 +2036,7 @@ fn split_lines(inlines: Vec<Inline>, wrap: bool) -> Vec<Inline> {
             other => out.push(other),
         }
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -2217,13 +2302,17 @@ fn build_table(
             ci += span;
         }
     }
-    // Row heights: the file's, else the default grown to fit single-row
-    // cells, as Excel's auto-fit (merged cells do not grow rows).
+    // Row heights: a custom height as stored; otherwise the stored (or
+    // default) height grown to fit single-row cells, as Excel's auto-fit
+    // (merged cells do not grow rows).
     let row_heights: Vec<f32> = rows
         .iter()
         .enumerate()
         .map(|(ri, r)| {
-            let h = prep.ws.row_pt(*r).unwrap_or_else(|| {
+            let stored = prep.ws.row_pt(*r);
+            let h = if prep.ws.row_custom(*r) {
+                stored.unwrap_or_else(|| prep.ws.default_row())
+            } else {
                 (0..nc)
                     .filter(|ci| {
                         !covered.get(at(ri, *ci)).copied().unwrap_or(true)
@@ -2231,58 +2320,88 @@ fn build_table(
                     })
                     .filter_map(|ci| grid.get(at(ri, ci)).and_then(Option::as_ref))
                     .map(|p| p.need)
-                    .fold(prep.ws.default_row(), f32::max)
-            });
+                    .fold(stored.unwrap_or_else(|| prep.ws.default_row()), f32::max)
+            };
             (h.min(409.0) * prep.scale).max(0.5)
         })
         .collect();
-    // Resolve every edge so neighbouring cells agree.
-    let all_sides: Vec<Option<Sides>> = grid.iter().map(|p| p.as_ref().map(|p| p.sides)).collect();
-    let side_of = |ri: usize, ci: usize| -> Option<Sides> {
+    // Resolve every edge so neighbouring cells agree, before any cell is
+    // moved out of the grid.
+    let side_of = |grid: &[Option<Pre>], ri: usize, ci: usize| -> Option<Sides> {
         if ci >= nc {
             return None;
         }
-        all_sides.get(at(ri, ci)).copied().flatten()
+        grid.get(at(ri, ci))
+            .and_then(Option::as_ref)
+            .map(|p| p.sides)
     };
-    let mut out_rows: Vec<Vec<Cell>> = Vec::with_capacity(nr);
+    let g = prep.gridlines;
     for ri in 0..nr {
-        let mut row = Vec::new();
         for ci in 0..nc {
             let i = at(ri, ci);
             if covered.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            let (rs, cs) = spans.get(i).copied().unwrap_or((1, 1));
-            let Some(Some(p)) = grid.get_mut(i).map(Option::take) else {
-                row.push(Cell::default());
+            let Some(me) = side_of(&grid, ri, ci) else {
                 continue;
             };
-            let (rs_u, cs_u) = (rs as usize, cs as usize);
-            let me = p.sides;
+            let (rs, cs) = spans.get(i).copied().unwrap_or((1, 1));
             let above = ri
                 .checked_sub(1)
-                .and_then(|r| side_of(r, ci))
+                .and_then(|r| side_of(&grid, r, ci))
                 .and_then(|s| s.bottom);
             let left = ci
                 .checked_sub(1)
-                .and_then(|c| side_of(ri, c))
+                .and_then(|c| side_of(&grid, ri, c))
                 .and_then(|s| s.right);
-            let below = side_of(ri + rs_u, ci).and_then(|s| s.top);
-            let right = side_of(ri, ci + cs_u).and_then(|s| s.left);
-            let g = prep.gridlines;
-            let mut cell = p.cell;
-            cell.col_span = cs;
-            cell.row_span = rs;
-            cell.borders = CellBorders {
+            let below = side_of(&grid, ri + rs as usize, ci).and_then(|s| s.top);
+            let right = side_of(&grid, ri, ci + cs as usize).and_then(|s| s.left);
+            let borders = CellBorders {
                 top: Some(edge(me.top, above, g)),
                 left: Some(edge(me.left, left, g)),
                 bottom: Some(edge(me.bottom, below, g)),
                 right: Some(edge(me.right, right, g)),
             };
+            if let Some(Some(p)) = grid.get_mut(i) {
+                p.cell.borders = borders;
+            }
+        }
+        if ri.is_multiple_of(256) {
+            ctx.check_cancelled()?;
+        }
+    }
+    // Move cells out from the last row up, releasing the grid as it empties
+    // so it and the finished rows are not both held whole.
+    let mut out_rows: Vec<Vec<Cell>> = Vec::with_capacity(nr);
+    for ri in (0..nr).rev() {
+        let mut row = Vec::new();
+        for ci in (0..nc).rev() {
+            let i = at(ri, ci);
+            let slot = grid.pop().flatten();
+            if covered.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let (rs, cs) = spans.get(i).copied().unwrap_or((1, 1));
+            let Some(p) = slot else {
+                row.push(Cell::default());
+                continue;
+            };
+            let mut cell = p.cell;
+            if let Some(num) = p.num {
+                let w: f32 = widths.iter().skip(ci).take(cs as usize).sum();
+                fit_number(&mut cell, num, w - (PAD.left + PAD.right) * prep.scale);
+            }
+            cell.col_span = cs;
+            cell.row_span = rs;
             row.push(cell);
         }
+        row.reverse();
         out_rows.push(row);
+        if ri.is_multiple_of(4096) {
+            grid.shrink_to_fit();
+        }
     }
+    out_rows.reverse();
     Ok(DocTable {
         widths: widths.to_vec(),
         header_rows: title_rows.len(),
