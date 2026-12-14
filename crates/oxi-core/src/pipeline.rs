@@ -513,10 +513,7 @@ pub fn execute(
                 });
             }
             if outs.is_empty() && tool.signature().role != Role::Inspect {
-                return Err(OxiError::internal(format!(
-                    "tool `{}` produced no output",
-                    tool.id()
-                )));
+                return Err(no_output(tool.id()));
             }
             ctx.limits.check_entries(outs.len() as u64)?;
             if let Some(id) = &step.id
@@ -620,10 +617,7 @@ pub fn execute(
             }
         }
         if outs.is_empty() && sig.role != Role::Inspect {
-            return Err(OxiError::internal(format!(
-                "tool `{}` produced no output",
-                tool.id()
-            )));
+            return Err(no_output(tool.id()));
         }
         ctx.limits.check_entries(outs.len() as u64)?;
         if let Some(id) = &step.id
@@ -730,6 +724,16 @@ pub fn announce(ctx: &Ctx, input: &str, pipeline: &Pipeline) {
         input: input.to_string(),
         tool,
     });
+}
+
+/// A transform that produced nothing: the input held nothing it could make
+/// (an empty archive, a filter that matched nothing), not a crash.
+fn no_output(tool: &str) -> OxiError {
+    OxiError::usage(
+        "E-NO-OUTPUT",
+        format!("tool `{tool}` produced no output for this input"),
+    )
+    .with_hint("the input may be empty, or the options may exclude everything it holds")
 }
 
 #[cfg(test)]
@@ -976,6 +980,41 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-DETECT-UNKNOWN");
+    }
+
+    /// A transform that finds nothing to produce, like extracting an
+    /// archive that holds only folders.
+    struct Nothing;
+    impl Tool for Nothing {
+        fn id(&self) -> &'static str {
+            "archive.extract"
+        }
+        fn summary(&self) -> &'static str {
+            "produces nothing"
+        }
+        fn signature(&self) -> Signature {
+            Signature::new(Kind::Any, Kind::Any, Role::Transform).many_out()
+        }
+        fn run(&self, _: &Ctx, _: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_transform_with_no_output_is_a_usage_error_not_internal() {
+        let mut reg = Registry::new();
+        reg.add(Nothing);
+        let ctx = Ctx::new(Arc::new(reg));
+        let err = execute(
+            &ctx,
+            &Pipeline::from_filter("extract").unwrap(),
+            vec![Value::Bytes(Blob::new(&b"x"[..], TXT))],
+            &ExecOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-NO-OUTPUT");
+        assert!(err.hint.is_some());
+        assert_ne!(err.kind, crate::ErrorKind::Internal);
     }
 
     #[test]
