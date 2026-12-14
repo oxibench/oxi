@@ -6,7 +6,7 @@ All notable changes to **Oxibench** are documented in this file.
 
 ### Added
 - **Core Engine & 15 Format Families** (`oxi-core`, `oxi-detect`, `oxi-render`, `oxi-typst-bridge`, `oxi`):
-  - Shortest-path IR conversion planner (`--explain`, `--via`, `--dry-run`, `--deterministic`, `--strip-metadata`) across 212 registered tools on macOS (204 cross-platform via `--all`; 111 user-facing) covering PDF, Image, Office, Slides, Sheet, Archive, Data, Font, Crypto, Text, Audio, Video, ML, and native macOS Apple Vision/ImageIO.
+  - Shortest-path IR conversion planner (`--explain`, `--via`, `--dry-run`, `--deterministic`, `--strip-metadata`) across 220 registered tools in the default macOS build (112 user-facing) covering PDF, Image, Office, Slides, Sheet, Archive, Data, Font, Crypto, Text, Audio, Video, ML, and native macOS Apple Vision/ImageIO.
   - True vector `PDF → SVG` (`pdf.convert.pdf-svg` first page + `pdf.to-svg` multi-page) and lossless vector `SVG → PDF` (`svg -> <vector> -> <pages> -> pdf`).
   - Rich `PDF → DOCX`, `HTML → PDF`, and `DOCX → PDF` preserving banner/container CSS, fill colors, headings, tables, and embedded images, with bundled metric-compatible fonts (`Liberation`, `Carlito`, `Caladea`) compressed inside `oxi-render`.
   - Metadata stripping across families: same-format `--strip-metadata`, `pdf.strip`, `office.strip`, `slides.strip`, `sheet.strip`, and `archive.strip`.
