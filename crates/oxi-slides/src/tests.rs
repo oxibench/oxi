@@ -1842,3 +1842,22 @@ fn scatter_hostile_values_do_not_panic() {
     let pages = chart_deck(&scatter_xml("marker", "", &xval(&refs), &refs));
     assert!(markers(&pages).len() <= chart::MAX_POINTS);
 }
+
+#[test]
+fn one_chart_part_in_many_frames_is_held_to_a_budget() {
+    // 400 frames all showing one 50-point chart: drawing each would add
+    // far more than the (test-size) chart budget.
+    let frame = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="C"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="5080000" cy="3810000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let ys: Vec<String> = (0..50).map(|i| i.to_string()).collect();
+    let ys: Vec<&str> = ys.iter().map(String::as_str).collect();
+    let chart = scatter_xml("lineMarker", "", "", &ys);
+    let mut fx = Fx::new(vec![frame.repeat(400)]);
+    fx.slide_rels[0].push(("rId9".into(), "chart".into(), "../charts/chart1.xml".into()));
+    fx.parts
+        .push(("ppt/charts/chart1.xml".into(), chart.as_bytes().to_vec()));
+    let pages = decode_pptx(fx.build());
+    let drawn = markers(&pages).len();
+    assert!(drawn > 0, "some charts are drawn");
+    assert!(drawn < 400 * 50, "every chart was drawn: {drawn}");
+    assert!(all_items(&pages, 0).len() <= 20_000 + 2_000);
+}

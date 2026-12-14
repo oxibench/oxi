@@ -145,6 +145,9 @@ impl Chain {
 }
 
 /// An opened PPTX package.
+/// Most vector items all charts of one deck may draw.
+const MAX_CHART_ITEMS: usize = if cfg!(test) { 20_000 } else { 2_000_000 };
+
 pub(crate) struct Deck<'c> {
     ctx: &'c Ctx,
     measurer: std::cell::OnceCell<oxi_render::text::Measurer<'c>>,
@@ -159,6 +162,8 @@ pub(crate) struct Deck<'c> {
     themes: RefCell<BTreeMap<String, Rc<Theme>>>,
     rasters: RefCell<BTreeMap<String, Option<Arc<Raster>>>>,
     warned: RefCell<BTreeSet<String>>,
+    /// Vector items drawn for charts so far, held to [`MAX_CHART_ITEMS`].
+    chart_items: std::cell::Cell<usize>,
     presets: RefCell<BTreeSet<String>>,
     render_images: bool,
 }
@@ -272,6 +277,7 @@ impl<'c> Deck<'c> {
             themes: RefCell::new(BTreeMap::new()),
             rasters: RefCell::new(BTreeMap::new()),
             warned: RefCell::new(BTreeSet::new()),
+            chart_items: std::cell::Cell::new(0),
             presets: RefCell::new(BTreeSet::new()),
             render_images,
         })
@@ -2291,7 +2297,23 @@ impl<'a, 'c> Painter<'a, 'c> {
                         ),
                     );
                 }
-                out.extend(ch.draw(self.deck.measurer(), &cc, xf.transform(), xf.w, xf.h));
+                let items = ch.draw(self.deck.measurer(), &cc, xf.transform(), xf.w, xf.h);
+                // One chart part shown by many frames is drawn each time;
+                // cap what a deck's charts may add in total.
+                let total = self.deck.chart_items.get().saturating_add(items.len());
+                if total > MAX_CHART_ITEMS {
+                    self.deck.warn_once(
+                        "W-SLIDES-CHART-BUDGET",
+                        "deck",
+                        format!(
+                            "slide {}: charts in this deck draw more than {MAX_CHART_ITEMS} shapes; later charts are left out",
+                            self.slide_no
+                        ),
+                    );
+                    return Ok(());
+                }
+                self.deck.chart_items.set(total);
+                out.extend(items);
                 return Ok(());
             }
             self.deck.warn_once(
