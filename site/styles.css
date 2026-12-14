@@ -121,7 +121,7 @@
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: calc(var(--nav-h) + 16px); }
+html { overflow-x: clip; -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: calc(var(--nav-h) + 16px); }
 body {
   margin: 0;
   background: var(--bg-canvas);
@@ -170,6 +170,10 @@ p { margin: 0; text-wrap: pretty; }
               color var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-spring);
 }
 .btn svg { width: 16px; height: 16px; }
+/* Long inline commands in prose wrap instead of widening the page on phones. */
+@media (max-width: 640px) {
+  p code, li code, td code, dd code, .fineprint code, .section__lede code, h3 code, .legend code, span code { white-space: normal; overflow-wrap: anywhere; }
+}
 .btn:active { transform: scale(0.97); }
 .btn--sm { height: 32px; padding: 0 12px; font-size: 13px; }
 .btn--primary { background: var(--accent-primary); color: var(--on-accent); box-shadow: var(--highlight-top); }

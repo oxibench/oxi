@@ -108,7 +108,7 @@ kbd {
 .sx-page:focus { outline: 0; }
 
 /* ---------- Home hero + dropzone ---------- */
-.sx-hero { position: relative; padding: 18px 0 8px; isolation: isolate; }
+.sx-hero { position: relative; padding: 18px 0 8px; isolation: isolate; overflow-x: clip; } /* the 900px glow must not widen the page on phones */
 .sx-hero::before {
   content: ""; position: absolute; z-index: -1; left: 50%; top: -140px; width: 900px; height: 520px; transform: translateX(-50%);
   background: radial-gradient(closest-side, var(--glow), transparent 72%); pointer-events: none;
@@ -434,6 +434,12 @@ kbd {
   .sx-panel { padding: 12px; }
   .sx-diff-2 { grid-template-columns: minmax(0, 1fr); }
   .bench__row { grid-template-columns: 74px minmax(0, 1fr) 64px; }
+}
+/* Small phones (iPhone SE 1st gen, 320 px): the nav buttons and long labels must fit. */
+@media (max-width: 360px) {
+  #sound-toggle { display: none; }
+  .mode-seg button { padding: 0 7px; }
+  .btn { white-space: normal; height: auto; min-height: 40px; padding-top: 8px; padding-bottom: 8px; line-height: 1.3; text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sx-card, .sx-result, .sx-ws { animation: none !important; }
