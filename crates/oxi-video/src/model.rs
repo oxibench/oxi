@@ -58,11 +58,6 @@ impl Container {
         matches!(self, Self::Webm | Self::Mkv)
     }
 
-    /// Remux stays inside MP4/MOV or inside MKV/WEBM.
-    pub fn remux_group(self) -> u8 {
-        if self.is_iso() { 1 } else { 2 }
-    }
-
     pub fn name(self) -> &'static str {
         self.format().as_str()
     }
@@ -108,9 +103,30 @@ impl Codec {
         matches!(self, Self::Av1 | Self::Vp8 | Self::Vp9 | Self::H264)
     }
 
+    /// What to call the codec in messages for people.
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::Av1 => "AV1",
+            Self::Vp8 => "VP8",
+            Self::Vp9 => "VP9",
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC (H.265)",
+            Self::Aac => "AAC",
+            Self::Opus => "Opus",
+            Self::Vorbis => "Vorbis",
+            Self::Other => "an unknown codec",
+        }
+    }
+
     pub fn legal_in(self, container: Container) -> bool {
         match container {
-            Container::Mp4 | Container::Mov | Container::M4a => matches!(
+            // VP9 in MP4 follows the VP codec ISO binding (`vp09` + `vpcC`);
+            // QuickTime does not play it, so MOV keeps the classic set.
+            Container::Mp4 => matches!(
+                self,
+                Self::Av1 | Self::H264 | Self::Hevc | Self::Vp9 | Self::Aac | Self::Opus
+            ),
+            Container::Mov | Container::M4a => matches!(
                 self,
                 Self::Av1 | Self::H264 | Self::Hevc | Self::Aac | Self::Opus
             ),
@@ -171,6 +187,19 @@ pub struct Track {
     pub default_duration: u32,
     /// Sum of sample durations in `timescale`. Header parses fill this too.
     pub duration_ticks: u64,
+    /// Presentation shift in `timescale`: the media time of the first `elst`
+    /// edit in MP4/MOV (B-frame reorder delay or encoder priming). Players
+    /// show sample presentation time minus this. Always 0 in Matroska.
+    pub delay: u64,
+    /// Matroska `CodecDelay` in nanoseconds (audio priming such as AAC's
+    /// 1024 samples or Opus pre-skip). Always 0 in MP4/MOV, where an audio
+    /// edit list (`delay`) says the same thing.
+    pub codec_delay_ns: u64,
+    /// Display rotation in degrees as FFmpeg reports it (0, 90, 180, 270):
+    /// the `tkhd` matrix in MP4/MOV, `ProjectionPoseRoll` in Matroska.
+    pub rotation: u16,
+    /// ISO 639-2 language code; `und` when unknown.
+    pub language: [u8; 3],
 }
 
 impl Track {

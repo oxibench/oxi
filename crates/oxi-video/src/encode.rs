@@ -151,6 +151,10 @@ pub fn encode_av1(ctx: &Ctx, job: Av1Job<'_>) -> Result<Encoded> {
             sample_count: count,
             default_duration,
             duration_ticks: pts,
+            delay: 0,
+            codec_delay_ns: 0,
+            rotation: 0,
+            language: *b"und",
             samples,
         },
     })

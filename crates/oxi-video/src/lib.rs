@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod color;
+mod crossmux;
 mod decode;
 mod ebml;
 mod encode;

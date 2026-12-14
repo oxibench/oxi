@@ -1,8 +1,9 @@
 //! Open, mux, trim, concat, strip and remux.
 
+use crate::crossmux;
 use crate::ebml;
 use crate::isobmff;
-use crate::model::{Container, Load, Movie, Track, TrackKind, same_parameters};
+use crate::model::{Codec, Container, Load, Movie, Track, TrackKind, same_parameters};
 use crate::util::{scale_ticks, ticks_to_ms, unsupported, usage};
 use oxi_core::format::FormatId;
 use oxi_core::ir::Data;
@@ -251,17 +252,29 @@ pub fn strip(movie: &mut Movie) {
     movie.cover = None;
 }
 
+/// Copy the streams into another container without re-encoding. Inside a
+/// family (MP4/MOV, MKV/WebM) the samples copy as they are; across families
+/// the codec configuration and the timing model are converted
+/// (`crossmux`). A video codec the target cannot hold is refused; an audio or
+/// data track the target cannot hold is dropped with a warning while some
+/// video is still written.
 pub fn remux(ctx: &Ctx, movie: &Movie, target: Container) -> Result<Movie> {
-    if movie.container.remux_group() != target.remux_group() {
-        return Err(usage(
-            "REMUX-PAIR",
-            format!(
-                "cannot remux {} to {}",
-                movie.container.name(),
-                target.name()
-            ),
-        )
-        .with_hint("remux is only between mp4 and mov, or between mkv and webm"));
+    if target == Container::M4a {
+        return Err(usage("REMUX-PAIR", "remux writes MP4, MOV, MKV or WebM")
+            .with_hint("use video.extract-audio for an M4A file"));
+    }
+    let keeps_video = movie
+        .tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Video && t.codec != Codec::Other && t.codec.legal_in(target));
+    for track in &movie.tracks {
+        let known = track.kind != TrackKind::Other && track.codec != Codec::Other;
+        if known
+            && !track.codec.legal_in(target)
+            && (track.kind == TrackKind::Video || !keeps_video)
+        {
+            return Err(refuse(track, target));
+        }
     }
     let mut out = movie.clone();
     out.container = target;
@@ -314,7 +327,48 @@ pub fn remux(ctx: &Ctx, movie: &Movie, target: Container) -> Result<Movie> {
             format!("dropped {count} {label} track{plural}: {reason}"),
         );
     }
+    if movie.container.is_iso() && target.is_ebml() {
+        for track in &mut out.tracks {
+            crossmux::iso_to_ebml(ctx, track)?;
+        }
+    } else if movie.container.is_ebml() && target.is_iso() {
+        for track in &mut out.tracks {
+            crossmux::ebml_to_iso(ctx, track)?;
+        }
+        // The MP4 muxer writes only the iTunes tags it knows by name.
+        out.tags.retain(|(name, _)| isobmff::known_tag(name));
+    }
     Ok(out)
+}
+
+fn refuse(track: &Track, target: Container) -> oxi_core::OxiError {
+    let what = if track.kind == TrackKind::Video {
+        "video"
+    } else {
+        "audio"
+    };
+    let holds = match target {
+        Container::Webm => "WebM holds only VP8, VP9 or AV1 video with Opus or Vorbis audio",
+        Container::Mp4 => "MP4 holds H.264, HEVC, AV1 or VP9 video with AAC or Opus audio",
+        _ => "MOV holds H.264, HEVC or AV1 video with AAC or Opus audio",
+    };
+    let instead = if target == Container::Mkv {
+        "pick a container that allows this codec".to_string()
+    } else {
+        format!(
+            "{holds}; convert to MKV instead, which keeps {} as it is",
+            track.codec.display()
+        )
+    };
+    unsupported(
+        "REMUX-CODEC",
+        format!(
+            "{} {what} cannot go into {} without re-encoding",
+            track.codec.display(),
+            target.name()
+        ),
+    )
+    .with_hint(instead)
 }
 
 pub fn facts(movie: &Movie) -> Data {

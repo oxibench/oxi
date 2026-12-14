@@ -54,6 +54,11 @@ const CUES: u64 = 0x1C53BB6B;
 const CUE_POINT: u64 = 0xBB;
 const CUE_TRACK_POS: u64 = 0xB7;
 const CUE_CLUSTER_POS: u64 = 0xF1;
+const LANGUAGE: u64 = 0x22B59C;
+const PROJECTION: u64 = 0x7670;
+const PROJECTION_ROLL: u64 = 0x7675;
+const CODEC_DELAY: u64 = 0x56AA;
+const SEEK_PRE_ROLL: u64 = 0x56BB;
 
 struct El {
     id: u64,
@@ -358,6 +363,10 @@ fn walk_entry(ctx: &Ctx, file: &[u8], el: &El, depth: u32) -> Result<Track> {
         sample_count: 0,
         default_duration: 0,
         duration_ticks: 0,
+        delay: 0,
+        codec_delay_ns: 0,
+        rotation: 0,
+        language: *b"und",
     };
     let mut at = el.data_start;
     while at + 2 <= el.data_end {
@@ -374,6 +383,15 @@ fn walk_entry(ctx: &Ctx, file: &[u8], el: &El, depth: u32) -> Result<Track> {
             }
             CODEC_ID => track.codec = codec_from_id(&text_of(payload)),
             CODEC_PRIVATE => track.config = payload.to_vec(),
+            CODEC_DELAY => track.codec_delay_ns = uint_of(payload)?,
+            LANGUAGE => {
+                let text = text_of(payload);
+                if let Ok(code) = <[u8; 3]>::try_from(text.as_bytes())
+                    && code.iter().all(u8::is_ascii_lowercase)
+                {
+                    track.language = code;
+                }
+            }
             DEFAULT_DURATION => {
                 let ns = uint_of(payload)?;
                 track.default_duration = u32::try_from(ns / 1_000_000).unwrap_or(u32::MAX);
@@ -398,12 +416,43 @@ fn read_video(ctx: &Ctx, file: &[u8], el: &El, depth: u32, track: &mut Track) ->
             track.width = dim(bytes(file, &child)?)?;
         } else if child.id == PIXEL_HEIGHT {
             track.height = dim(bytes(file, &child)?)?;
+        } else if child.id == PROJECTION {
+            read_projection(ctx, file, &child, depth + 1, track)?;
         } else if child.id == VIDEO {
             read_video(ctx, file, &child, depth + 1, track)?;
         }
         at = child.end;
     }
     Ok(())
+}
+
+fn read_projection(ctx: &Ctx, file: &[u8], el: &El, depth: u32, track: &mut Track) -> Result<()> {
+    ctx.limits.check_depth(depth)?;
+    let mut at = el.data_start;
+    while at + 2 <= el.data_end {
+        let child = read_element(file, at, el.data_end)?;
+        if child.id == PROJECTION_ROLL {
+            track.rotation = rotation_of_roll(float_of(bytes(file, &child)?)?);
+        }
+        at = child.end;
+    }
+    Ok(())
+}
+
+/// FFmpeg writes its display rotation as the projection roll in degrees.
+fn rotation_of_roll(roll: f64) -> u16 {
+    if !roll.is_finite() || roll.abs() > 3600.0 {
+        return 0;
+    }
+    // |roll| <= 3600, so the cast is exact after rounding.
+    #[allow(clippy::cast_possible_truncation)]
+    let degrees = (roll.round() as i32).rem_euclid(360);
+    match degrees {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        _ => 0,
+    }
 }
 
 fn dim(payload: &[u8]) -> Result<u32> {
@@ -558,7 +607,12 @@ fn push_block(
         .iter_mut()
         .find(|t| u64::from(t.id) == track_no)
         .ok_or_else(|| corrupt("TRACK", format!("block refers to missing track {track_no}")))?;
-    let ms = cluster_ms.saturating_add(i64_as_ms(rel));
+    // Blocks are stored in decode order with presentation timestamps, so a
+    // B-frame can sit before its cluster's timestamp: the offset is signed.
+    let ms = i64::try_from(cluster_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(rel));
+    let ms = u64::try_from(ms).unwrap_or(0);
     let pts = ms.saturating_mul(u64::from(track.timescale.max(1))) / 1000;
     let dur = track.default_duration.max(1);
     if load == Load::Samples {
@@ -585,10 +639,6 @@ fn budget_one(ctx: &Ctx, len: usize) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn i64_as_ms(rel: i16) -> u64 {
-    if rel < 0 { 0 } else { u64::from(rel as u16) }
 }
 
 fn split_block(payload: &[u8]) -> Result<(u64, i16, bool, &[u8])> {
@@ -888,10 +938,39 @@ fn write_entry(track: &Track) -> Result<Vec<u8>> {
     if ns > 0 {
         p.extend(uint_el(&id_bytes(DEFAULT_DURATION), ns));
     }
+    if let Ok(lang) = std::str::from_utf8(&track.language)
+        && track.language.iter().all(u8::is_ascii_lowercase)
+    {
+        p.extend(str_el(&id_bytes(LANGUAGE), lang));
+    }
+    let mut codec_delay = track.codec_delay_ns;
+    if track.codec == Codec::Opus {
+        // OpusHead bytes 10..12: pre-skip in 48 kHz samples, little-endian.
+        if codec_delay == 0
+            && let Some(pre) = track.config.get(10..12)
+        {
+            let pre = u64::from(u16::from_le_bytes([pre[0], pre[1]]));
+            codec_delay = pre.saturating_mul(1_000_000_000) / 48_000;
+        }
+        p.extend(uint_el(&id_bytes(SEEK_PRE_ROLL), 80_000_000));
+    }
+    if codec_delay > 0 && track.kind == TrackKind::Audio {
+        p.extend(uint_el(&id_bytes(CODEC_DELAY), codec_delay));
+    }
     if track.kind == TrackKind::Video {
         let mut v = Vec::new();
         v.extend(uint_el(&id_bytes(PIXEL_WIDTH), u64::from(track.width)));
         v.extend(uint_el(&id_bytes(PIXEL_HEIGHT), u64::from(track.height)));
+        let roll = match track.rotation {
+            90 => 90.0,
+            180 => 180.0,
+            270 => -90.0,
+            _ => 0.0,
+        };
+        if roll != 0.0 {
+            let pose = float_el(&id_bytes(PROJECTION_ROLL), roll);
+            v.extend(el(&id_bytes(PROJECTION), &pose));
+        }
         p.extend(el(&id_bytes(VIDEO), &v));
     } else {
         let mut a = Vec::new();
@@ -961,36 +1040,69 @@ fn write_cover(movie: &Movie) -> Result<Vec<u8>> {
     Ok(el(&id_bytes(ATTACHMENTS), &file))
 }
 
+/// One block waiting to be written.
+struct Pending<'a> {
+    /// Interleaving key: the running maximum of the track's presentation
+    /// times, so it never decreases within a track.
+    order: u64,
+    ms: u64,
+    track: u32,
+    key: bool,
+    video: bool,
+    data: &'a [u8],
+}
+
 fn write_clusters(ctx: &Ctx, movie: &Movie) -> Result<Vec<u8>> {
-    let mut blocks: Vec<(u64, u32, bool, &[u8])> = Vec::new();
+    let mut blocks: Vec<Pending<'_>> = Vec::new();
     for track in &movie.tracks {
         if track.kind == TrackKind::Other {
             continue;
         }
+        let mut order = 0u64;
         for (i, sample) in track.samples.iter().enumerate() {
             if i % 32 == 0 {
                 ctx.check_cancelled()?;
                 ctx.progress(i as u64, track.samples.len() as u64, "frame");
             }
-            let ms = ticks_to_ms(sample.pts, track.timescale);
-            blocks.push((ms, track.id.max(1), sample.keyframe, &sample.data));
+            // Matroska block timestamps are presentation times; samples
+            // stay in the track's decode order.
+            let present = u64::try_from(sample.present()).unwrap_or(0);
+            let ms = ticks_to_ms(present, track.timescale);
+            order = order.max(ms);
+            blocks.push(Pending {
+                order,
+                ms,
+                track: track.id.max(1),
+                key: sample.keyframe,
+                video: track.kind == TrackKind::Video,
+                data: &sample.data,
+            });
         }
     }
-    blocks.sort_by_key(|(ms, id, _, _)| (*ms, *id));
+    // Stable: blocks of one track keep their decode order.
+    blocks.sort_by_key(|b| b.order);
     let mut out = Vec::new();
     let mut index = 0usize;
-    while index < blocks.len() {
-        let cluster_ms = blocks[index].0;
+    while let Some(first) = blocks.get(index) {
+        let cluster_ms = first.ms;
         let mut body = uint_el(&id_bytes(CLUSTER_TC), cluster_ms);
-        while index < blocks.len() {
-            let (ms, id, key, data) = blocks[index];
-            let rel = ms.saturating_sub(cluster_ms);
-            if rel > 30_000 && body.len() > 16 {
+        let mut count = 0usize;
+        while let Some(block) = blocks.get(index) {
+            let rel = i128::from(block.ms) - i128::from(cluster_ms);
+            let fits = i16::try_from(rel)
+                .ok()
+                .filter(|r| r.unsigned_abs() <= 30_000);
+            let span = block.order.saturating_sub(first.order);
+            let new_gop = block.video && block.key && span >= 1000;
+            let Some(rel) = fits.filter(|_| count == 0 || !new_gop) else {
+                if count == 0 {
+                    return Err(corrupt("TIMESTAMP", "a block timestamp does not fit"));
+                }
                 break;
-            }
-            let rel_i = i16::try_from(rel).unwrap_or(i16::MAX);
-            body.extend(simple_block(id, rel_i, key, data));
+            };
+            body.extend(simple_block(block.track, rel, block.key, block.data));
             index += 1;
+            count += 1;
         }
         out.extend(el(&id_bytes(CLUSTER), &body));
     }

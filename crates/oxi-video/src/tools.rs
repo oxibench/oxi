@@ -172,6 +172,13 @@ impl Tool for ExtractAudio {
                     cover: None,
                 };
                 out.tracks[0].id = 1;
+                if movie.container.is_ebml() {
+                    // Matroska holds a bare AudioSpecificConfig and
+                    // millisecond timestamps; M4A wants esds and sample times.
+                    if let Some(track) = out.tracks.first_mut() {
+                        crate::crossmux::ebml_to_iso(ctx, track)?;
+                    }
+                }
                 (movie::mux(ctx, &out)?, Container::M4a)
             }
             Codec::Opus => (ogg::write_opus(audio)?, Container::Mkv),
@@ -216,7 +223,7 @@ impl Tool for Remux {
         "video.remux"
     }
     fn summary(&self) -> &'static str {
-        "Remux between MP4 and MOV, or between MKV and WebM, without re-encoding"
+        "Change the container (MP4, MOV, MKV or WebM) without re-encoding"
     }
     fn signature(&self) -> Signature {
         Signature::new(Kind::Any, Kind::Any, Role::Transform)

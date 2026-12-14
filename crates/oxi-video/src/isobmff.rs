@@ -212,6 +212,10 @@ fn parse_trak(
         sample_count: 0,
         default_duration: 0,
         duration_ticks: 0,
+        delay: 0,
+        codec_delay_ns: 0,
+        rotation: 0,
+        language: *b"und",
     };
     let mut stbl: Option<(usize, usize)> = None;
     let mut at = start;
@@ -221,6 +225,18 @@ fn parse_trak(
         };
         match &b.typ {
             b"tkhd" => parse_tkhd(file, &b, &mut track)?,
+            b"edts" => {
+                if let Some((es, ee)) = find_box(
+                    ctx,
+                    file,
+                    b.payload_start,
+                    b.payload_end,
+                    depth + 1,
+                    b"elst",
+                )? {
+                    track.delay = parse_elst(file, es, ee)?;
+                }
+            }
             b"mdia" => {
                 stbl = parse_mdia(
                     ctx,
@@ -266,20 +282,76 @@ fn parse_trak(
 fn parse_tkhd(file: &[u8], b: &BoxRef, track: &mut Track) -> Result<()> {
     let p = payload(file, b)?;
     let version = *p.first().ok_or_else(|| truncated(b.payload_start))?;
-    if version == 0 {
+    let matrix = if version == 0 {
         track.id = be_u32(p, 12)?;
         let w = be_u32(p, 76)?;
         let h = be_u32(p, 80)?;
         track.width = w >> 16;
         track.height = h >> 16;
+        40
     } else {
         track.id = be_u32(p, 20)?;
         let w = be_u32(p, 88)?;
         let h = be_u32(p, 92)?;
         track.width = w >> 16;
         track.height = h >> 16;
-    }
+        52
+    };
+    let a = be_u32(p, matrix)? as i32;
+    let b = be_u32(p, matrix + 4)? as i32;
+    let c = be_u32(p, matrix + 12)? as i32;
+    let d = be_u32(p, matrix + 16)? as i32;
+    track.rotation = rotation_of(a.signum(), b.signum(), c.signum(), d.signum());
     Ok(())
+}
+
+/// Degrees as FFmpeg reports them, from the signs of the 2x2 part of a
+/// `tkhd` matrix. Anything that is not a plain quarter turn counts as 0.
+fn rotation_of(a: i32, b: i32, c: i32, d: i32) -> u16 {
+    match (a, b, c, d) {
+        (0, -1, 1, 0) => 90,
+        (-1, 0, 0, -1) => 180,
+        (0, 1, -1, 0) => 270,
+        _ => 0,
+    }
+}
+
+/// The 3x3 `tkhd`/`mvhd` matrix for a rotation in FFmpeg degrees.
+fn matrix_for(rotation: u16) -> [u32; 9] {
+    const ONE: u32 = 0x0001_0000;
+    const MINUS_ONE: u32 = 0xFFFF_0000;
+    let (a, b, c, d) = match rotation {
+        90 => (0, MINUS_ONE, ONE, 0),
+        180 => (MINUS_ONE, 0, 0, MINUS_ONE),
+        270 => (0, ONE, MINUS_ONE, 0),
+        _ => (ONE, 0, 0, ONE),
+    };
+    [a, b, 0, c, d, 0, 0, 0, 0x4000_0000]
+}
+
+/// Media time of the first non-empty edit, or 0. Negative or absurd values
+/// are ignored rather than trusted.
+fn parse_elst(file: &[u8], start: usize, end: usize) -> Result<u64> {
+    let p = file.get(start..end).ok_or_else(|| truncated(start))?;
+    let version = *p.first().ok_or_else(|| truncated(start))?;
+    let count = be_u32(p, 4)?;
+    let width = if version == 1 { 20usize } else { 12usize };
+    let mut at = 8usize;
+    for _ in 0..count.min(64) {
+        if at.saturating_add(width) > p.len() {
+            break;
+        }
+        let media_time = if version == 1 {
+            be_u64(p, at + 8)? as i64
+        } else {
+            i64::from(be_u32(p, at + 4)? as i32)
+        };
+        if media_time >= 0 {
+            return Ok(u64::try_from(media_time).unwrap_or(0));
+        }
+        at += width;
+    }
+    Ok(0)
 }
 
 fn parse_mdia(
@@ -320,11 +392,15 @@ fn parse_mdia(
 fn parse_mdhd(file: &[u8], b: &BoxRef, track: &mut Track) -> Result<()> {
     let p = payload(file, b)?;
     let version = *p.first().ok_or_else(|| truncated(b.payload_start))?;
+    let lang_at = if version == 0 { 20 } else { 32 };
     track.timescale = if version == 0 {
         be_u32(p, 12)?
     } else {
         be_u32(p, 20)?
     };
+    if let Ok(packed) = be_u16(p, lang_at) {
+        track.language = unpack_language(packed);
+    }
     if track.timescale == 0 {
         return Err(corrupt("TIMESCALE", "a track timescale is 0"));
     }
@@ -548,6 +624,29 @@ fn parse_codec_boxes(
     Ok(())
 }
 
+/// `mdhd` packs three letters as 5-bit values offset by 0x60.
+fn unpack_language(packed: u16) -> [u8; 3] {
+    let letter = |shift: u16| -> u8 {
+        let v = ((packed >> shift) & 0x1F) as u8;
+        v.wrapping_add(0x60)
+    };
+    let code = [letter(10), letter(5), letter(0)];
+    if code.iter().all(u8::is_ascii_lowercase) {
+        code
+    } else {
+        *b"und"
+    }
+}
+
+fn pack_language(code: [u8; 3]) -> u16 {
+    if !code.iter().all(u8::is_ascii_lowercase) {
+        return 0x55C4; // "und"
+    }
+    code.iter().fold(0u16, |acc, c| {
+        (acc << 5) | u16::from(c.wrapping_sub(0x60) & 0x1F)
+    })
+}
+
 fn codec_of(typ: &[u8; 4]) -> Codec {
     match typ {
         b"av01" => Codec::Av1,
@@ -566,7 +665,8 @@ fn dops_to_head(dops: &[u8]) -> Vec<u8> {
         return dops.to_vec();
     }
     let mut head = b"OpusHead".to_vec();
-    head.push(dops[0]);
+    // dOps is version 0; OpusHead is version 1 (RFC 7845).
+    head.push(1);
     head.push(dops[1]);
     let pre = u16::from_be_bytes([dops[2], dops[3]]);
     head.extend_from_slice(&pre.to_le_bytes());
@@ -584,7 +684,7 @@ pub fn head_to_dops(head: &[u8]) -> Vec<u8> {
         return rest.to_vec();
     }
     let mut dops = Vec::with_capacity(rest.len());
-    dops.push(rest[0]);
+    dops.push(0);
     dops.push(rest[1]);
     let pre = u16::from_le_bytes([rest[2], rest[3]]);
     dops.extend_from_slice(&pre.to_be_bytes());
@@ -1018,6 +1118,11 @@ fn tag_name(typ: &[u8; 4]) -> Option<&'static str> {
     }
 }
 
+/// Tag names the MP4 muxer has an iTunes atom for.
+pub fn known_tag(name: &str) -> bool {
+    tag_fourcc(name) != *b"----"
+}
+
 fn tag_fourcc(name: &str) -> [u8; 4] {
     match name {
         "title" => *b"\xa9nam",
@@ -1219,18 +1324,47 @@ fn write_trak(w: &mut W, track: &Track, created: u32, offsets: &[usize]) -> Resu
             0
         });
         w.u16(0);
-        write_matrix(w);
+        for v in matrix_for(track.rotation) {
+            w.u32(v);
+        }
         w.u32(track.width << 16);
         w.u32(track.height << 16);
         Ok(())
     })?;
+    if track.delay > 0 {
+        // One edit: start presenting at `delay`, as FFmpeg writes for
+        // B-frame video. The segment duration is in the movie timescale (ms).
+        let media = u32::try_from(track.delay).map_err(|_| {
+            corrupt(
+                "SAMPLE-TABLE",
+                "the presentation delay does not fit an edit list",
+            )
+        })?;
+        // Video: the whole track, as FFmpeg writes it for B-frames. Audio:
+        // what is left once the priming is skipped.
+        let shown_ticks = if track.kind == TrackKind::Audio {
+            ticks.saturating_sub(track.delay)
+        } else {
+            ticks
+        };
+        let shown = crate::util::ticks_to_ms(shown_ticks, track.timescale);
+        w.with_box(b"edts", |w| {
+            full(w, b"elst", 0, 0, |w| {
+                w.u32(1);
+                w.u32(u32::try_from(shown).unwrap_or(u32::MAX));
+                w.u32(media);
+                w.u32(0x0001_0000);
+                Ok(())
+            })
+        })?;
+    }
     w.with_box(b"mdia", |w| {
         full(w, b"mdhd", 0, 0, |w| {
             w.u32(created);
             w.u32(created);
             w.u32(track.timescale.max(1));
             w.u32(ticks32);
-            w.u16(0x55C4);
+            w.u16(pack_language(track.language));
             w.u16(0);
             Ok(())
         })?;
@@ -1341,7 +1475,9 @@ fn write_sample_entry(w: &mut W, track: &Track) -> Result<()> {
             w.u16(16);
             w.u16(0);
             w.u16(0);
-            w.u32(track.sample_rate.max(1) << 16);
+            // 16.16 fixed point; rates above 65535 Hz do not fit and read as 0.
+            let rate = track.sample_rate.max(1);
+            w.u32(if rate <= 0xFFFF { rate << 16 } else { 0 });
             write_audio_config(w, track)?;
         } else {
             w.u16(0);

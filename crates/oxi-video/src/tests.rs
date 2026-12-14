@@ -255,13 +255,16 @@ fn remux_webm_mkv_round_trip_and_illegal_pair() {
         original.video().unwrap().samples[0].data,
         again.video().unwrap().samples[0].data
     );
+    // H.264 has no place in WebM: refused, pointing at MKV.
     let err = run(
         "video.remux",
-        vec![blob(mp4_clip(), MP4)],
+        vec![blob(H264_BFRAMES, MP4)],
         json!({"format": "webm"}),
     )
     .unwrap_err();
-    assert_eq!(code(&err), "E-VIDEO-REMUX-PAIR");
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
+    assert!(err.to_string().contains("H.264"), "{err}");
+    assert!(format!("{err:?}").contains("MKV"), "{err:?}");
 }
 
 #[test]
@@ -282,7 +285,7 @@ fn remux_rejects_h264_in_webm() {
         json!({"format": "webm"}),
     )
     .unwrap_err();
-    assert_eq!(code(&err), "E-VIDEO-CODEC-ILLEGAL");
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
 }
 
 #[test]
@@ -421,6 +424,10 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
         sample_count: 1,
         default_duration: 1024,
         duration_ticks: 1024,
+        delay: 0,
+        codec_delay_ns: 0,
+        rotation: 0,
+        language: *b"und",
     });
     let bytes = movie::mux(&ctx(), &movie).unwrap();
     let out = run("video.extract-audio", vec![blob(bytes, MP4)], json!({})).unwrap();
@@ -452,6 +459,10 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
         sample_count: 1,
         default_duration: 960,
         duration_ticks: 960,
+        delay: 0,
+        codec_delay_ns: 0,
+        rotation: 0,
+        language: *b"und",
     });
     let webm = movie::mux(&ctx(), &movie).unwrap();
     let out = run(
@@ -1379,4 +1390,466 @@ fn real_clips() {
             Err(err) => println!("{}: ERROR {err}", path.display()),
         }
     }
+}
+
+// ---------------------------------------------------------------- cross-family remux
+
+/// Every frame as packed RGB, in presentation order.
+fn decoded(bytes: &[u8], format: oxi_core::FormatId) -> Vec<Vec<u8>> {
+    run("video.extract-frames", vec![blob(bytes, format)], json!({}))
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let Value::Raster(r) = v else {
+                panic!("not a raster")
+            };
+            r.frames[0].data.clone()
+        })
+        .collect()
+}
+
+fn remux_to(bytes: &[u8], from: oxi_core::FormatId, to: &str) -> Vec<u8> {
+    let out = run(
+        "video.remux",
+        vec![blob(bytes, from)],
+        json!({ "format": to }),
+    )
+    .unwrap();
+    out[0].as_blob().unwrap().data.to_vec()
+}
+
+#[test]
+fn h264_bframes_mp4_to_mkv_and_back_decodes_identically() {
+    use oxi_core::format::MKV;
+    let original = decoded(H264_BFRAMES, MP4);
+    assert_eq!(original.len(), 16);
+
+    let mkv = remux_to(H264_BFRAMES, MP4, "mkv");
+    let parsed = movie::open(&ctx(), &mkv, Some(MKV), Load::Samples).unwrap();
+    assert_eq!(parsed.container, Container::Mkv);
+    let video = parsed.video().unwrap();
+    assert_eq!(video.codec, Codec::H264);
+    // Blocks stay in decode order with presentation times: the first frame
+    // shows at 0 and the times are a permutation of 0, 100, ..., 1500 ms.
+    let src = movie::open(&ctx(), H264_BFRAMES, Some(MP4), Load::Samples).unwrap();
+    let src_video = src.video().unwrap();
+    assert_eq!(src_video.delay, 2048, "fixture edit list");
+    for (a, b) in video.samples.iter().zip(&src_video.samples) {
+        assert_eq!(a.data, b.data, "decode order is kept");
+    }
+    let mut times: Vec<u64> = video.samples.iter().map(|s| s.pts).collect();
+    assert_ne!(times, {
+        let mut t = times.clone();
+        t.sort_unstable();
+        t
+    });
+    times.sort_unstable();
+    assert_eq!(times, (0..16).map(|i| i * 100).collect::<Vec<_>>());
+    assert_eq!(decoded(&mkv, MKV), original);
+
+    let back = remux_to(&mkv, MKV, "mp4");
+    let again = movie::open(&ctx(), &back, Some(MP4), Load::Samples).unwrap();
+    let v = again.video().unwrap();
+    assert!(v.samples.iter().any(|s| s.cto != 0), "ctts rebuilt");
+    assert!(v.delay > 0, "edit list rebuilt");
+    let shown: Vec<i64> = v
+        .samples
+        .iter()
+        .map(|s| s.present() - i64::try_from(v.delay).unwrap())
+        .collect();
+    let mut sorted = shown.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..16).map(|i| i * 100).collect::<Vec<_>>());
+    assert_eq!(decoded(&back, MP4), original);
+    // And MOV, the other ISO target.
+    let mov = remux_to(&mkv, MKV, "mov");
+    assert_eq!(decoded(&mov, MOV), original);
+}
+
+#[test]
+fn vp9_webm_to_mp4_and_back_decodes_identically() {
+    use oxi_core::format::WEBM;
+    let original = decoded(VP9_CHROMA, WEBM);
+    assert_eq!(original.len(), 4);
+    let mp4 = remux_to(VP9_CHROMA, WEBM, "mp4");
+    let parsed = isobmff::parse(&ctx(), &mp4, Container::Mp4, Load::Samples).unwrap();
+    let video = parsed.video().unwrap();
+    assert_eq!(video.codec, Codec::Vp9);
+    // vpcC version 1: profile 0, 8-bit 4:2:0.
+    assert_eq!(video.config.len(), 12);
+    assert_eq!(video.config[0], 1);
+    assert_eq!(video.config[4], 0);
+    assert_eq!(video.config[6] >> 4, 8);
+    assert_eq!(decoded(&mp4, MP4), original);
+    let back = remux_to(&mp4, MP4, "webm");
+    let webm = movie::open(&ctx(), &back, Some(WEBM), Load::Samples).unwrap();
+    assert_eq!(webm.container, Container::Webm);
+    assert!(webm.video().unwrap().config.is_empty(), "no vpcC in WebM");
+    assert_eq!(decoded(&back, WEBM), original);
+}
+
+#[test]
+fn av1_mp4_to_webm_keeps_samples() {
+    use oxi_core::format::WEBM;
+    let webm = remux_to(mp4_clip(), MP4, "webm");
+    let a = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let b = movie::open(&ctx(), &webm, Some(WEBM), Load::Samples).unwrap();
+    let (va, vb) = (a.video().unwrap(), b.video().unwrap());
+    assert_eq!(vb.codec, Codec::Av1);
+    assert_eq!(va.config, vb.config, "av1C is the Matroska CodecPrivate");
+    assert_eq!(va.samples.len(), vb.samples.len());
+    for (x, y) in va.samples.iter().zip(&vb.samples) {
+        assert_eq!(x.data, y.data);
+        assert_eq!(x.keyframe, y.keyframe);
+    }
+    assert_eq!(decoded(&webm, WEBM), decoded(mp4_clip(), MP4));
+}
+
+#[test]
+fn rotation_and_language_cross_families() {
+    use oxi_core::format::MKV;
+    let mut movie = movie::open(&ctx(), H264_BFRAMES, Some(MP4), Load::Samples).unwrap();
+    movie.tracks[0].rotation = 270;
+    movie.tracks[0].language = *b"fra";
+    let mp4 = movie::mux(&ctx(), &movie).unwrap();
+    let mkv = remux_to(&mp4, MP4, "mkv");
+    let m = movie::open(&ctx(), &mkv, Some(MKV), Load::Header).unwrap();
+    assert_eq!(m.tracks[0].rotation, 270);
+    assert_eq!(&m.tracks[0].language, b"fra");
+    let back = remux_to(&mkv, MKV, "mov");
+    let m = movie::open(&ctx(), &back, Some(MOV), Load::Header).unwrap();
+    assert_eq!(m.tracks[0].rotation, 270);
+    assert_eq!(&m.tracks[0].language, b"fra");
+}
+
+#[test]
+fn aac_and_opus_configs_map_both_ways() {
+    // esds as most muxers write it, with one-byte descriptor lengths.
+    let esds = [
+        0, 0, 0, 0, 0x03, 0x19, 0, 1, 0, 0x04, 0x11, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02,
+    ];
+    assert_eq!(crate::crossmux::esds_to_asc(&esds).unwrap(), [0x12, 0x10]);
+    let built = crate::crossmux::asc_to_esds(&[0x11, 0x90]).unwrap();
+    assert_eq!(crate::crossmux::esds_to_asc(&built).unwrap(), [0x11, 0x90]);
+    // Opus TOC: 20 ms CELT frame, two 10 ms frames, code 3 with 3 frames.
+    assert_eq!(crate::crossmux::opus_samples(&[0xF8]), Some(960));
+    assert_eq!(crate::crossmux::opus_samples(&[0xF1]), Some(960));
+    assert_eq!(crate::crossmux::opus_samples(&[0xFB, 0x03]), Some(2880));
+    assert_eq!(crate::crossmux::opus_samples(&[0xFB, 0x3F]), None);
+    assert_eq!(crate::crossmux::opus_samples(&[]), None);
+}
+
+#[test]
+fn aac_track_crosses_families() {
+    use oxi_core::format::MKV;
+    // A synthetic AAC track: the payloads are opaque to the muxers.
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let samples: Vec<Sample> = (0..10u32)
+        .map(|i| Sample {
+            data: vec![0x21, i as u8, 0x40],
+            duration: 1024,
+            pts: u64::from(i) * 1024,
+            cto: 0,
+            keyframe: true,
+        })
+        .collect();
+    let mut audio = movie.tracks[0].clone();
+    audio.id = 2;
+    audio.kind = TrackKind::Audio;
+    audio.codec = Codec::Aac;
+    audio.config = crate::crossmux::asc_to_esds(&[0x12, 0x10]).unwrap();
+    audio.width = 0;
+    audio.height = 0;
+    audio.sample_rate = 44_100;
+    audio.channels = 2;
+    audio.timescale = 44_100;
+    audio.default_duration = 1024;
+    audio.duration_ticks = 10 * 1024;
+    audio.sample_count = 10;
+    audio.delay = 1024; // AAC priming, as an edit list
+    audio.samples = samples;
+    movie.tracks.push(audio);
+    let mp4 = movie::mux(&ctx(), &movie).unwrap();
+
+    let mkv = remux_to(&mp4, MP4, "mkv");
+    let m = movie::open(&ctx(), &mkv, Some(MKV), Load::Samples).unwrap();
+    let a = m.audio().unwrap();
+    assert_eq!(a.config, [0x12, 0x10], "CodecPrivate is the bare ASC");
+    assert_eq!(a.codec_delay_ns, 23_219_955, "priming becomes CodecDelay");
+    assert_eq!(a.samples.len(), 10);
+
+    let back = remux_to(&mkv, MKV, "mp4");
+    let m = movie::open(&ctx(), &back, Some(MP4), Load::Samples).unwrap();
+    let a = m.audio().unwrap();
+    assert_eq!(a.timescale, 44_100);
+    assert!(a.samples.iter().all(|s| s.duration == 1024));
+    assert_eq!(a.delay, 1024, "CodecDelay becomes an edit list again");
+    assert_eq!(
+        crate::crossmux::esds_to_asc(&a.config).unwrap(),
+        [0x12, 0x10]
+    );
+    assert_eq!(a.samples[3].data, [0x21, 3, 0x40]);
+
+    // AAC has no place in WebM: dropped with a warning, the video stays.
+    let (c, seen) = collecting_ctx();
+    let parsed = movie::open(&c, &back, Some(MP4), Load::Samples).unwrap();
+    let webm = movie::remux(&c, &parsed, Container::Webm).unwrap();
+    assert_eq!(webm.tracks.len(), 1);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "W-VIDEO-TRACK-DROPPED");
+    // The MKV -> M4A audio extraction writes a real esds too.
+    let m4a = run("video.extract-audio", vec![blob(&mkv, MKV)], json!({})).unwrap();
+    let m = movie::open(
+        &ctx(),
+        &m4a[0].as_blob().unwrap().data,
+        Some(M4A),
+        Load::Header,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::crossmux::esds_to_asc(&m.tracks[0].config).unwrap(),
+        [0x12, 0x10]
+    );
+}
+
+#[test]
+fn cross_remux_refuses_codecs_the_target_cannot_hold() {
+    use oxi_core::format::{MKV, WEBM};
+    // VP8 video has no MP4 mapping we write.
+    let mut movie = movie::open(&ctx(), VP9_CHROMA, Some(WEBM), Load::Samples).unwrap();
+    movie.tracks[0].codec = Codec::Vp8;
+    movie.container = Container::Mkv;
+    let mkv = movie::mux(&ctx(), &movie).unwrap();
+    let err = run(
+        "video.remux",
+        vec![blob(&mkv, MKV)],
+        json!({"format": "mp4"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
+    assert!(err.to_string().contains("VP8"), "{err}");
+    // VP9 is fine in MP4 but not in MOV.
+    let err = run(
+        "video.remux",
+        vec![blob(VP9_CHROMA, WEBM)],
+        json!({"format": "mov"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
+}
+
+#[test]
+fn cross_remux_of_hostile_input_errors_without_panic() {
+    use oxi_core::format::MKV;
+    let mkv = remux_to(H264_BFRAMES, MP4, "mkv");
+    // Every truncation and a sweep of byte flips: errors are fine, panics not.
+    let mut seed = 0x9E37_79B9_u32;
+    for cut in (8..mkv.len()).step_by(97) {
+        let _ = run(
+            "video.remux",
+            vec![blob(&mkv[..cut], MKV)],
+            json!({"format": "mp4"}),
+        );
+    }
+    for _ in 0..200 {
+        let mut bad = mkv.clone();
+        for _ in 0..4 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let at = (seed as usize) % bad.len();
+            bad[at] = (seed >> 8) as u8;
+        }
+        let _ = run(
+            "video.remux",
+            vec![blob(&bad, MKV)],
+            json!({"format": "mov"}),
+        );
+    }
+    // A broken esds is an error, not a silent empty config.
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let mut audio = movie.tracks[0].clone();
+    audio.kind = TrackKind::Audio;
+    audio.codec = Codec::Aac;
+    audio.config = vec![0, 0, 0, 0, 0x03, 0xFF, 0xFF];
+    audio.sample_rate = 48_000;
+    audio.channels = 1;
+    movie.tracks.push(audio);
+    let err = movie::remux(&ctx(), &movie, Container::Mkv).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-AAC-CONFIG");
+    // Garbage descriptors and VP9 headers never panic.
+    for n in 0..64u8 {
+        let junk: Vec<u8> = (0..n).map(|i| i.wrapping_mul(37) ^ n).collect();
+        let _ = crate::crossmux::esds_to_asc(&junk);
+        let _ = crate::crossmux::opus_samples(&junk);
+    }
+}
+
+/// Real-clip cross-remux check, run by hand with a local FFmpeg:
+/// `OXI_VIDEO_CLIPS=<empty dir> cargo test -p oxi-video cross_remux_real_clips
+/// -- --ignored --nocapture`. Encodes clips into the directory, remuxes them
+/// and compares codec, frame count, duration and timestamp order with ffprobe.
+#[test]
+#[ignore]
+fn cross_remux_real_clips() {
+    use std::process::Command;
+    let Ok(dir) = std::env::var("OXI_VIDEO_CLIPS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let ff = |args: &[&str]| {
+        let ok = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "ffmpeg {args:?}");
+    };
+    let probe = |name: &str, entries: &str| -> String {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+            .args(["-show_entries", entries])
+            .args(["-of", "default=nw=1:nk=1"])
+            .arg(dir.join(name))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let src = |d: &str| {
+        vec![
+            "-f".to_string(),
+            "lavfi".into(),
+            "-i".into(),
+            format!("testsrc2=size=320x240:rate=30000/1001:duration={d}"),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            format!("sine=frequency=440:duration={d}"),
+        ]
+    };
+    let enc = |d: &str, rest: &[&str]| {
+        let mut args = src(d);
+        args.extend(rest.iter().map(|s| s.to_string()));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        ff(&refs);
+    };
+    enc(
+        "3",
+        &[
+            "-c:v",
+            "libx264",
+            "-bf",
+            "3",
+            "-g",
+            "30",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "h264.mp4",
+        ],
+    );
+    enc(
+        "3",
+        &[
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            "log-level=error",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "hevc.mov",
+        ],
+    );
+    enc(
+        "3",
+        &[
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-c:a",
+            "libopus",
+            "-shortest",
+            "vp9.webm",
+        ],
+    );
+    enc("2", &["-c:v", "libsvtav1", "-an", "av1.mp4"]);
+    let cases = [
+        ("h264.mp4", "mkv", "h264"),
+        ("h264.mp4.mkv", "mp4", "h264"),
+        ("hevc.mov", "mkv", "hevc"),
+        ("vp9.webm", "mp4", "vp9"),
+        ("av1.mp4", "webm", "av1"),
+    ];
+    let format_of = |name: &str| match name.rsplit('.').next() {
+        Some("mov") => MOV,
+        Some("webm") => oxi_core::format::WEBM,
+        Some("mkv") => oxi_core::format::MKV,
+        _ => MP4,
+    };
+    for (input, to, codec) in cases {
+        let data = std::fs::read(dir.join(input)).unwrap();
+        let out = remux_to(&data, format_of(input), to);
+        let name = format!("{input}.{to}");
+        std::fs::write(dir.join(&name), out).unwrap();
+        let frames = |n: &str| probe(n, "stream=nb_read_frames");
+        let duration = |n: &str| -> f64 { probe(n, "format=duration").parse().unwrap_or(0.0) };
+        let pts = |n: &str| -> Vec<f64> {
+            let out = Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+                .args(["frame=pts_time", "-of", "csv=p=0"])
+                .arg(dir.join(n))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.trim().trim_end_matches(',').parse().ok())
+                .collect()
+        };
+        let got_codec = probe(&name, "stream=codec_name");
+        let (fa, fb) = (frames(input), frames(&name));
+        let (da, db) = (duration(input), duration(&name));
+        let p = pts(&name);
+        let ordered = p.windows(2).all(|w| w[0] < w[1]);
+        let audio = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(dir.join(&name))
+            .output()
+            .unwrap();
+        println!(
+            "{input} -> {to}: codec {got_codec}, frames {fa} -> {fb}, duration {da:.3} -> {db:.3}, first pts {:?}, pts increasing {ordered}, streams {:?}",
+            p.first(),
+            String::from_utf8_lossy(&audio.stdout)
+                .trim()
+                .replace('\n', " ")
+        );
+        assert_eq!(got_codec, codec);
+        assert_eq!(fa, fb);
+        assert!((da - db).abs() <= 1.0 / 29.97 + 0.03, "{da} vs {db}");
+        assert!(ordered, "decoded frames come out in increasing pts");
+    }
+    // HEVC MOV into WebM is refused in plain words.
+    let data = std::fs::read(dir.join("hevc.mov")).unwrap();
+    let err = run(
+        "video.remux",
+        vec![blob(&data, MOV)],
+        json!({"format": "webm"}),
+    )
+    .unwrap_err();
+    println!("hevc.mov -> webm: {err}");
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
 }
