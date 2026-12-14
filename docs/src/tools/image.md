@@ -1262,6 +1262,7 @@ Encode a raster as SVG by tracing it into vector paths (lossy)
 | `--path-precision` | `path_precision` | integer | none | 0..=8 | Decimal places in path coordinates |
 | `--max-colors` | `max_colors` | integer | none | 2..=256 | Quantize to at most this many colours |
 | `--simplify` | `simplify` | number | none | 0..=20 | Curve simplification tolerance in pixels (0 = off) |
+| `--max-pixels` | `max_pixels` | integer | none | 0..=16777216 | Trace at most this many pixels, downscaling larger images first and scaling the paths back up (0 = full resolution; default 2 MP for poster and photo, 4 MP for bw) |
 
 ### Examples
 
@@ -1754,6 +1755,7 @@ Trace a raster image into SVG vector paths (poster, bw or photo; spline, polygon
 | `--path-precision` | `path_precision` | integer | none | 0..=8 | Decimal places in path coordinates |
 | `--max-colors` | `max_colors` | integer | none | 2..=256 | Quantize to at most this many colours |
 | `--simplify` | `simplify` | number | none | 0..=20 | Curve simplification tolerance in pixels (0 = off) |
+| `--max-pixels` | `max_pixels` | integer | none | 0..=16777216 | Trace at most this many pixels, downscaling larger images first and scaling the paths back up (0 = full resolution; default 2 MP for poster and photo, 4 MP for bw) |
 
 ### Examples
 
