@@ -112,6 +112,11 @@ pub fn registry() -> Arc<Registry> {
     oxi_image::register_svg(&mut reg);
     #[cfg(all(not(feature = "image"), feature = "image-trace"))]
     oxi_image::register_trace(&mut reg);
+    // `video`: the raster codecs its frame and GIF tools convert through.
+    // oxi-image has no smaller way to get the GIF decoder; the encoders and
+    // web decoders alone measured only 0.08 MB gzipped less.
+    #[cfg(all(feature = "video", not(feature = "image")))]
+    oxi_image::register_codecs(&mut reg);
     // PDF pages to PNG or JPEG in one module: those two encoders only.
     #[cfg(all(feature = "pdf-render", not(feature = "image-codecs")))]
     oxi_image::register_png_jpeg_encoders(&mut reg);

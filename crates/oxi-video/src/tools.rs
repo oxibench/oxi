@@ -314,7 +314,8 @@ impl Tool for ExtractFrames {
         let movie = open_in(ctx, blob, Load::Samples)?;
         let video = movie::video_track(&movie)?;
         let indices = if o.timestamps.is_empty() {
-            (0..video.samples.len())
+            decode::presentation_order(video)
+                .into_iter()
                 .step_by(o.step.max(1) as usize)
                 .collect::<Vec<_>>()
         } else {
@@ -328,17 +329,26 @@ impl Tool for ExtractFrames {
     }
 }
 
+/// The sample shown nearest `secs` after the first frame, by presentation
+/// time (decode time plus composition offset).
 fn nearest_frame(track: &crate::model::Track, secs: f64) -> usize {
     let ticks = if track.timescale == 0 {
         0
     } else {
-        (secs.max(0.0) * f64::from(track.timescale)).round() as u64
+        (secs.max(0.0) * f64::from(track.timescale)).round() as i64
     };
+    let first = track
+        .samples
+        .iter()
+        .map(crate::model::Sample::present)
+        .min()
+        .unwrap_or(0);
+    let target = first.saturating_add(ticks);
     track
         .samples
         .iter()
         .enumerate()
-        .min_by_key(|(_, s)| s.pts.abs_diff(ticks))
+        .min_by_key(|(i, s)| (s.present().abs_diff(target), *i))
         .map(|(i, _)| i)
         .unwrap_or(0)
 }
@@ -600,7 +610,7 @@ impl Tool for ToGif {
         let blob = one_blob(&inputs)?;
         let movie = open_in(ctx, blob, Load::Samples)?;
         let video = movie::video_track(&movie)?;
-        let indices: Vec<usize> = (0..video.samples.len()).collect();
+        let indices = decode::presentation_order(video);
         let frames = decode::decode_indices(ctx, video, &indices)?;
         let raster = stack_rasters(frames)?;
         let mut out = ctx.to_format(raster.into(), GIF)?;

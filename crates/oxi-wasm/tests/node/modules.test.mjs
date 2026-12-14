@@ -3,7 +3,7 @@
 // a heavy codec), runs it there, and the result names the module.
 //
 // Needs `node scripts/build.mjs` (at least core, image, image-avif, image-svg,
-// image-trace, pdf, pdf-render and all).
+// image-trace, pdf, pdf-render, video and all).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +15,7 @@ import { candidates, needsOf } from '../../dist/js/select.js';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 const manifest = JSON.parse(fs.readFileSync(path.join(dist, 'manifest.json'), 'utf8'));
-const NEEDED = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'all'];
+const NEEDED = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'video', 'all'];
 for (const m of NEEDED) {
   if (!manifest.modules.some((x) => x.name === m)) throw new Error(`module ${m} is missing: run scripts/build.mjs`);
 }
@@ -218,4 +218,34 @@ test('PNG to SVG (tracing) runs in image-trace', async () => {
   assert.ok(dec.decode(out).includes('<svg'), dec.decode(out).slice(0, 80));
   const [traced] = await runIn(h, 'image-trace', { pipeline: 'image.trace' }, [h.file('a.png', png())]);
   assert.ok(dec.decode(traced).includes('<path'));
+});
+
+/** 96x64, 16 frames of H.264 High profile with B-frames (oxi-video's fixture). */
+const H264 = new Uint8Array(
+  fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../oxi-video/tests/fixtures/h264_bframes.mp4')),
+);
+const isGif = (b) => dec.decode(b.slice(0, 6)) === 'GIF89a' || dec.decode(b.slice(0, 6)) === 'GIF87a';
+
+test('video frames, GIFs and thumbnails run in video, not all', async () => {
+  const first = (job, names) => candidates(manifest, needsOf(manifest, job, names))[0]?.name;
+  assert.equal(first({ pipeline: 'video.to-gif' }, ['a.mp4']), 'video');
+  assert.equal(first({ pipeline: 'video.thumbnail', format: 'png' }, ['a.mp4']), 'video');
+  assert.equal(first({ pipeline: 'video.extract-frames:step=5', format: 'jpeg' }, ['a.webm']), 'video');
+  assert.equal(first({ pipeline: 'video.from-gif' }, ['a.gif']), 'video');
+  const video = manifest.modules.find((m) => m.name === 'video');
+  assert.ok(video.bytes < 24 * 1024 * 1024, `${video.bytes} bytes`);
+
+  const h = await started();
+  const [gif] = await runIn(h, 'video', { pipeline: 'video.to-gif' }, [h.file('clip.mp4', H264)]);
+  assert.ok(isGif(gif));
+  const [thumb] = await runIn(h, 'video', { pipeline: 'video.thumbnail:time=1', format: 'png' }, [h.file('clip.mp4', H264)]);
+  assert.ok(isPng(thumb));
+  const [jpeg] = await runIn(h, 'video', { pipeline: 'video.thumbnail', format: 'jpeg' }, [h.file('clip.mp4', H264)]);
+  assert.ok(isJpeg(jpeg));
+  const frames = await runIn(h, 'video', { pipeline: 'video.extract-frames:step=4', format: 'png' }, [h.file('clip.mp4', H264)], 4);
+  assert.ok(frames.every(isPng));
+  const [mp4] = await runIn(h, 'video', { pipeline: 'video.from-gif' }, [h.file('anim.gif', gif)]);
+  assert.equal(dec.decode(mp4.slice(4, 8)), 'ftyp');
+  // A module with every image codec must not take plain image jobs from `image`.
+  assert.equal(first({ format: 'jpeg' }, ['a.png']), 'image');
 });

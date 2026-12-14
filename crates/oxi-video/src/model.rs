@@ -130,9 +130,23 @@ pub struct Sample {
     pub data: Vec<u8>,
     /// Duration in the track timescale.
     pub duration: u32,
-    /// Presentation time in the track timescale.
+    /// Timestamp in the track timescale as the container stores it: the
+    /// decode time in MP4/MOV (`stts`), the presentation time in Matroska.
     pub pts: u64,
+    /// Composition offset (MP4 `ctts`): presentation time minus `pts`, in the
+    /// track timescale. Zero when the container has none or stores
+    /// presentation times directly.
+    pub cto: i32,
     pub keyframe: bool,
+}
+
+impl Sample {
+    /// Presentation time in the track timescale.
+    pub fn present(&self) -> i64 {
+        i64::try_from(self.pts)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(self.cto))
+    }
 }
 
 #[derive(Clone, Debug)]

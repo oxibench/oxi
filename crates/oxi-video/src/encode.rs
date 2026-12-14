@@ -130,6 +130,7 @@ pub fn encode_av1(ctx: &Ctx, job: Av1Job<'_>) -> Result<Encoded> {
             data: packet.data.clone(),
             duration: (*dur).max(1),
             pts,
+            cto: 0,
             keyframe: key,
         });
         pts = pts.saturating_add(u64::from((*dur).max(1)));

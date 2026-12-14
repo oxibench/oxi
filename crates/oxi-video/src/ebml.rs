@@ -567,6 +567,7 @@ fn push_block(
             data: data.to_vec(),
             duration: dur,
             pts,
+            cto: 0,
             keyframe: key,
         });
     }

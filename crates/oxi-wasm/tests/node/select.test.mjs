@@ -82,6 +82,44 @@ test('pdf.ocr and bare `ocr` need a module that also has ml.ocr', () => {
   assert.deepEqual(order({ format: 'png' }, ['a.pdf']), ['pdf-render', 'ml']);
 });
 
+test('video frame and GIF jobs pick a video module that has the image codecs', () => {
+  const m = {
+    ...manifest,
+    formats: { ...manifest.formats, gif: ['gif'], mp4: ['mp4'], webm: ['webm'] },
+    modules: [
+      mod('core', 1, [], ['json'], ['json']),
+      mod('image', 2, ['image.resize', 'image.decode.gif', 'image.encode.gif', 'image.encode.png', 'image.encode.jpeg'], ['png', 'jpeg', 'gif'], ['png', 'jpeg', 'gif']),
+      mod('video', 3, [
+        'video.to-gif', 'video.from-gif', 'video.thumbnail', 'video.extract-frames', 'video.convert.gif-mp4',
+        'image.decode.gif', 'image.encode.gif', 'image.encode.png', 'image.encode.jpeg',
+      ], ['png', 'jpeg', 'gif'], ['png', 'jpeg', 'gif', 'mp4', 'webm']),
+      mod('all', 9, [
+        'image.resize', 'video.to-gif', 'video.from-gif', 'video.thumbnail', 'video.extract-frames', 'video.convert.gif-mp4',
+        'image.decode.gif', 'image.encode.gif', 'image.encode.png', 'image.encode.jpeg',
+      ], ['png', 'jpeg', 'gif'], ['png', 'jpeg', 'gif', 'mp4', 'webm']),
+    ],
+  };
+  const order = (mf, job, files) => names(candidates(mf, needsOf(mf, job, files)));
+  assert.deepEqual(order(m, { pipeline: 'video.to-gif' }, ['a.mp4']), ['video', 'all']);
+  assert.deepEqual(order(m, { pipeline: 'to-gif', format: 'gif' }, ['a.mp4']), ['video', 'all']);
+  assert.deepEqual(order(m, { pipeline: 'video.thumbnail:time=2', format: 'jpg' }, ['a.mp4']), ['video', 'all']);
+  assert.deepEqual(order(m, { pipeline: 'video.extract-frames:step=10', format: 'png' }, ['a.webm']), ['video', 'all']);
+  assert.deepEqual(order(m, { pipeline: 'video.from-gif' }, ['a.gif']), ['video', 'all']);
+  assert.deepEqual(order(m, { format: 'mp4' }, ['a.gif']), ['video', 'all']);
+  // An image job stays in the smaller `image` module.
+  assert.deepEqual(order(m, { format: 'png' }, ['a.gif']), ['image', 'video', 'all']);
+  // A video module built without the image codecs cannot run them.
+  const bare = {
+    ...m,
+    modules: m.modules.map((x) =>
+      x.name === 'video' ? { ...x, tools: x.tools.filter((t) => t.startsWith('video.')), reads: [], writes: ['mp4', 'webm', 'gif'] } : x,
+    ),
+  };
+  assert.deepEqual(order(bare, { pipeline: 'video.to-gif' }, ['a.mp4']), ['all']);
+  assert.deepEqual(order(bare, { pipeline: 'thumbnail' }, ['a.mp4']), ['all']);
+  assert.deepEqual(order(bare, { pipeline: 'video.from-gif' }, ['a.gif']), ['all']);
+});
+
 test('without `all`, single-family jobs still find their module and nothing larger is appended', () => {
   const m = {
     ...manifest,

@@ -7,6 +7,14 @@ use crate::util::{codec_unsupported, corrupt};
 use oxi_core::ir::{ColorSpace, Frame, PixelFormat, Raster};
 use oxi_core::{Ctx, OxiError, Result};
 
+/// Sample indices in presentation order: by decode time plus composition
+/// offset, ties kept in decode order. Equal to `0..n` without B-frames.
+pub fn presentation_order(track: &Track) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..track.samples.len()).collect();
+    order.sort_by_key(|&i| track.samples.get(i).map(Sample::present).unwrap_or(0));
+    order
+}
+
 /// Decode `indices` (into `track.samples`) to still rasters, in that order.
 pub fn decode_indices(ctx: &Ctx, track: &Track, indices: &[usize]) -> Result<Vec<Raster>> {
     if !track.codec.decodable() {
@@ -290,8 +298,10 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
                         .copied()
                         .unwrap_or(frame.width as usize);
                     let cs = frame.strides.get(1).copied().unwrap_or(ys);
-                    let sub_x = frame.subsampling_x.max(1);
-                    let sub_y = frame.subsampling_y.max(1);
+                    // rusty_vp9 gives subsampling as a shift (1 = halved),
+                    // `Yuv` wants the divisor.
+                    let sub_x = if frame.subsampling_x > 0 { 2 } else { 1 };
+                    let sub_y = if frame.subsampling_y > 0 { 2 } else { 1 };
                     let rgb = yuv_rgb(&Yuv {
                         y,
                         u,
@@ -320,91 +330,105 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
     Ok(out)
 }
 
+/// One raster per sample, in sample (decode) order.
+///
+/// MP4 and Matroska store H.264 as length-prefixed NAL units (`avcC`), one
+/// access unit per sample. Each sample is fed whole and the decoder is then
+/// flushed, which finalises that sample's picture: the frame for sample `i`
+/// is exactly the picture coded in sample `i`, whatever the B-frame
+/// reordering. Reference marking happens at the same point as when the next
+/// picture starts, so later samples still predict from it. Callers put the
+/// frames in presentation order with the samples' composition offsets.
 fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
-    use rust_h264::decoder::OrderedDecoder;
+    use rust_h264::decoder::Decoder;
     use rust_h264::nal::{parse_annex_b, parse_avcc, parse_avcc_config};
-    let mut dec = OrderedDecoder::new();
-    if let Ok(config) = parse_avcc_config(&track.config) {
+    let config = parse_avcc_config(&track.config).ok();
+    let mut dec = Decoder::new();
+    if let Some(config) = &config {
         for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
-            dec.decode_nal(nal)
-                .map_err(|err| corrupt("DECODE", format!("H.264 decode failed: {err}")))?;
+            dec.decode_nal(nal).map_err(h264_error)?;
         }
-        let mut out = Vec::new();
-        for (i, sample) in samples.iter().enumerate() {
-            ctx.check_cancelled()?;
-            ctx.progress(i as u64, samples.len() as u64, "frame");
-            let nals =
-                if sample.data.starts_with(&[0, 0, 0, 1]) || sample.data.starts_with(&[0, 0, 1]) {
-                    parse_annex_b(&sample.data)
-                } else {
-                    parse_avcc(&sample.data, config.length_size)
-                };
-            for nal in &nals {
-                for frame in dec
-                    .decode_nal(nal)
-                    .map_err(|err| corrupt("DECODE", format!("H.264 decode failed: {err}")))?
-                {
-                    out.push(h264_frame(ctx, track, sample, &frame)?);
-                }
-            }
-        }
-        for frame in dec.flush() {
-            let delay = samples
-                .last()
-                .map(|s| delay_of(s, track.timescale))
-                .unwrap_or(0);
-            out.push(h264_owned(ctx, &frame, delay)?);
-        }
-        return Ok(out);
     }
-    let mut dec = OrderedDecoder::new();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(samples.len());
     for (i, sample) in samples.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, samples.len() as u64, "frame");
-        let nals = parse_annex_b(&sample.data);
+        // Length-prefixed when there is an avcC record; Annex B (start codes)
+        // only without one. Sniffing start codes in a length-prefixed sample
+        // misreads any NAL of 256 to 511 bytes (`00 00 01 xx`).
+        let nals = match &config {
+            Some(config) => parse_avcc(&sample.data, config.length_size),
+            None => parse_annex_b(&sample.data),
+        };
+        let mut picture = None;
         for nal in &nals {
-            for frame in dec
-                .decode_nal(nal)
-                .map_err(|err| corrupt("DECODE", format!("H.264 decode failed: {err}")))?
-            {
-                out.push(h264_frame(ctx, track, sample, &frame)?);
+            // A frame returned here is a picture finished by a new one in the
+            // same sample, which a well-formed sample does not have; the
+            // sample's own picture is the last one.
+            if let Some(frame) = dec.decode_nal(nal).map_err(h264_error)? {
+                picture = Some(frame);
             }
         }
-    }
-    for frame in dec.flush() {
-        out.push(h264_owned(ctx, &frame, 0)?);
+        if let Some(frame) = dec.flush() {
+            picture = Some(frame);
+        }
+        let frame = picture.ok_or_else(|| {
+            corrupt(
+                "DECODE",
+                format!("H.264 sample {i} holds no picture the decoder could finish"),
+            )
+        })?;
+        out.push(h264_raster(ctx, &frame, delay_of(sample, track.timescale))?);
     }
     Ok(out)
 }
 
-fn h264_frame(
-    ctx: &Ctx,
-    track: &Track,
-    sample: &Sample,
-    frame: &rust_h264::decoder::Frame,
-) -> Result<Raster> {
-    h264_owned(ctx, frame, delay_of(sample, track.timescale))
+fn h264_error(err: rust_h264::error::DecodeError) -> OxiError {
+    corrupt("DECODE", format!("H.264 decode failed: {err}"))
 }
 
-fn h264_owned(ctx: &Ctx, frame: &rust_h264::decoder::Frame, delay: u32) -> Result<Raster> {
-    if frame.bit_depth != 8 {
-        return Err(codec_unsupported(&format!("{}-bit h264", frame.bit_depth)));
-    }
+fn h264_raster(ctx: &Ctx, frame: &rust_h264::decoder::Frame, delay: u32) -> Result<Raster> {
+    use rust_h264::decoder::ChromaFormat;
     let width = frame.width;
     let height = frame.height;
-    let y_stride = frame.y.len() / height.max(1) as usize;
-    let c_stride = frame.u.len() / (height.max(1) as usize / 2).max(1);
+    ctx.limits.check_pixels(width, height, 1)?;
+    let (y, u, v) = match frame.bit_depth {
+        8 => (
+            std::borrow::Cow::Borrowed(frame.y.as_slice()),
+            std::borrow::Cow::Borrowed(frame.u.as_slice()),
+            std::borrow::Cow::Borrowed(frame.v.as_slice()),
+        ),
+        // 10-bit samples are two bytes, little-endian: keep the top 8 bits.
+        10 => (
+            std::borrow::Cow::Owned(to_8bit(&frame.y)),
+            std::borrow::Cow::Owned(to_8bit(&frame.u)),
+            std::borrow::Cow::Owned(to_8bit(&frame.v)),
+        ),
+        depth => return Err(codec_unsupported(&format!("{depth}-bit h264"))),
+    };
+    let sub_y = match frame.chroma_format {
+        ChromaFormat::Yuv420 => 2,
+        ChromaFormat::Yuv422 => 1,
+    };
     let rgb = yuv_rgb(&Yuv {
-        y: &frame.y,
-        u: &frame.u,
-        v: &frame.v,
+        y: &y,
+        u: &u,
+        v: &v,
         width,
         height,
-        y_stride: y_stride.max(width as usize),
-        c_stride: c_stride.max(width as usize / 2),
+        y_stride: width as usize,
+        c_stride: frame.chroma_width() as usize,
         sub_x: 2,
-        sub_y: 2,
+        sub_y,
     })?;
     raster(ctx, width, height, rgb, delay)
+}
+
+fn to_8bit(plane: &[u8]) -> Vec<u8> {
+    plane
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (u16::from_le_bytes(*p) >> 2).min(255) as u8)
+        .collect()
 }

@@ -41,11 +41,24 @@ export function pipelineTools(pipeline: Job['pipeline']): string[] {
 /**
  * Tools that only work when another tool is in the same module: `pdf.ocr`
  * finds its OCR engine (`ml.ocr`) in the registry, so a module with
- * `pdf.ocr` but no `ml.ocr` (such as `pdf-render`) cannot run it.
+ * `pdf.ocr` but no `ml.ocr` (such as `pdf-render`) cannot run it. The video
+ * frame and GIF tools convert through the image codecs the same way: frames
+ * leave as PNG by default, `to-gif` encodes GIF, `from-gif` and the GIF
+ * edges decode it.
  */
 const REQUIRES: Record<string, string[]> = {
   'pdf.ocr': ['ml.ocr'],
   ocr: ['ml.ocr'],
+  'video.to-gif': ['image.encode.gif'],
+  'to-gif': ['image.encode.gif'],
+  'video.from-gif': ['image.decode.gif'],
+  'from-gif': ['image.decode.gif'],
+  'video.convert.gif-mp4': ['image.decode.gif'],
+  'video.convert.gif-webm': ['image.decode.gif'],
+  'video.thumbnail': ['image.encode.png'],
+  thumbnail: ['image.encode.png'],
+  'video.extract-frames': ['image.encode.png'],
+  'extract-frames': ['image.encode.png'],
 };
 
 function hasTool(m: ManifestModule, tool: string): boolean {

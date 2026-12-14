@@ -364,6 +364,9 @@ fn find_box(
 
 struct Tables {
     stts: Vec<(u32, u32)>,
+    /// Composition offsets as (sample count, offset) runs; read as signed,
+    /// as players do for version 0 too.
+    ctts: Vec<(u32, u32)>,
     const_size: u32,
     sizes: Vec<u32>,
     count: u32,
@@ -384,6 +387,7 @@ fn parse_stbl(
     ctx.limits.check_depth(depth)?;
     let mut tables = Tables {
         stts: Vec::new(),
+        ctts: Vec::new(),
         const_size: 0,
         sizes: Vec::new(),
         count: 0,
@@ -399,6 +403,7 @@ fn parse_stbl(
         match &b.typ {
             b"stsd" => parse_stsd(ctx, file, &b, depth + 1, track)?,
             b"stts" => tables.stts = parse_pairs(file, &b, 2)?,
+            b"ctts" => tables.ctts = parse_pairs(file, &b, 2)?,
             b"stsc" => tables.stsc = parse_stsc(file, &b)?,
             b"stsz" => parse_stsz(file, &b, &mut tables)?,
             b"stz2" => {
@@ -795,6 +800,10 @@ fn materialize(
     let mut run = 0usize;
     let mut left = tables.stts.first().map(|(n, _)| *n).unwrap_or(0);
     let mut dts = 0u64;
+    // Composition offsets: a sample past the end of `ctts` gets 0.
+    let mut cto_runs = tables.ctts.iter();
+    let mut cto_left = 0u32;
+    let mut cto_value = 0i32;
     for (ci, &off) in tables.offsets.iter().enumerate() {
         let spc = samples_per_chunk(&tables.stsc, (ci as u32) + 1)?;
         let mut cursor = off;
@@ -829,10 +838,24 @@ fn materialize(
                 None => true,
                 Some(list) => list.binary_search(&(index + 1)).is_ok(),
             };
+            while cto_left == 0 {
+                match cto_runs.next() {
+                    Some(&(n, v)) => {
+                        cto_left = n;
+                        cto_value = v as i32;
+                    }
+                    None => {
+                        cto_left = u32::MAX;
+                        cto_value = 0;
+                    }
+                }
+            }
+            cto_left -= 1;
             samples.push(Sample {
                 data,
                 duration: delta,
                 pts: dts,
+                cto: cto_value,
                 keyframe: key,
             });
             dts = dts.saturating_add(u64::from(delta));
@@ -1262,6 +1285,7 @@ fn write_stbl(w: &mut W, track: &Track, offsets: &[usize]) -> Result<()> {
             write_sample_entry(w, track)
         })?;
         write_stts(w, track)?;
+        write_ctts(w, track)?;
         full(w, b"stsc", 0, 0, |w| {
             w.u32(if track.samples.is_empty() { 0 } else { 1 });
             if !track.samples.is_empty() {
@@ -1394,6 +1418,32 @@ fn write_stts(w: &mut W, track: &Track) -> Result<()> {
         for (n, delta) in runs {
             w.u32(n);
             w.u32(delta);
+        }
+        Ok(())
+    })
+}
+
+/// Composition offsets, only when some sample has one (B-frames).
+fn write_ctts(w: &mut W, track: &Track) -> Result<()> {
+    if track.samples.iter().all(|s| s.cto == 0) {
+        return Ok(());
+    }
+    let mut runs: Vec<(u32, i32)> = Vec::new();
+    for sample in &track.samples {
+        if let Some(last) = runs.last_mut()
+            && last.1 == sample.cto
+        {
+            last.0 = last.0.saturating_add(1);
+        } else {
+            runs.push((1, sample.cto));
+        }
+    }
+    let version = u8::from(runs.iter().any(|(_, v)| *v < 0));
+    full(w, b"ctts", version, 0, |w| {
+        w.u32(u32::try_from(runs.len()).unwrap_or(u32::MAX));
+        for (n, offset) in runs {
+            w.u32(n);
+            w.u32(offset as u32);
         }
         Ok(())
     })

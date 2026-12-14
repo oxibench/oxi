@@ -59,7 +59,11 @@ sheet = ["core", "dep:oxi-sheet"]
 archive = ["core", "dep:oxi-archive"]
 font = ["core", "dep:oxi-font"]
 audio = ["core", "dep:oxi-audio"]
-video = ["core", "dep:oxi-video"]
+# Video tools plus every raster codec (PNG, JPEG, WebP, GIF, TIFF, BMP, ICO,
+# QOI, no image tools): frames out as PNG or JPEG (extract-frames, thumbnail),
+# GIF out (to-gif) and GIF in (from-gif, gif-mp4, gif-webm) in one module.
+# oxi-image exposes the GIF decoder only with the other codecs.
+video = ["image-codecs", "dep:oxi-video"]
 # Local ML (oxi-ml: OCR, background removal, upscaling, transcription with
 # rten) plus what its jobs need around it: PNG, JPEG and WebP codecs for the
 # rasters, audio decoding for `ml.transcribe`, and PDF page rendering so

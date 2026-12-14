@@ -287,9 +287,9 @@ Measured on 2026-12-14 with `node scripts/build.mjs` (wasm profile, `external-fo
 | `archive` | data, text, crypto, archive | 4.81 MB | 1.95 MB | 3 MB | within | 1.95 MB |  |
 | `font` | data, text, crypto, font | 5.19 MB | 2.24 MB | 3 MB | within | 2.24 MB |  |
 | `audio` | data, text, crypto, audio | 6.61 MB | 2.64 MB | 3 MB | within | 2.63 MB |  |
-| `video` | data, text, crypto, video | 6.39 MB | 2.55 MB | 3 MB | within | 2.55 MB |  |
+| `video` | data, text, crypto, video, image (every raster codec, no image tools) | 8.52 MB | 3.42 MB | 3 MB | **over** | 2.55 MB | rav1e, the H.264/VP8/VP9/AV1 decoders, the image codecs |
 | `ml` (secondary) | data, text, crypto, image (web codecs), pdf (render tools), audio, ml | 13.27 MB | 5.22 MB | 3 MB | **over** | | rten and ocrs, hayro, symphonia; no model weights |
-| `all` | every family above except `ml` | 39.38 MB | 15.61 MB | 3 MB | **over** | 16.09 MB | every family |
+| `all` | every family above except `ml` | 39.89 MB | 15.84 MB | 3 MB | **over** | 16.09 MB | every family |
 | font pack | `fonts/fonts-<hash>.pack`, fetched only by jobs that need fonts | 2.32 MB | 2.32 MB | | | 2.32 MB | 20 faces, Brotli-11 (gzip adds nothing) |
 
 Before the font pack was split out (same day, same build settings, fonts
@@ -298,11 +298,11 @@ compiled in): `image` 12.45 MB / 6.41 MB gzipped, `pdf` 13.13 / 6.87, `office`
 
 Every family module includes the core (about 1.6 MB of the gzipped size). `all`
 is the fallback for cross-family jobs and is far over any budget, and its
-`.wasm` (37.6 MiB) is over the 25 MiB per-file limit of Cloudflare Pages: a
+`.wasm` (38.0 MiB) is over the 25 MiB per-file limit of Cloudflare Pages: a
 static site leaves it out (`scripts/pages.mjs`). Every other `.wasm` is under
 24 MiB (`office-pdf` is the largest, 23.5 MiB). `ml` (12.7 MiB) is over the
 gzip budget by design: it is downloaded only for ML jobs, whose models are
-far larger. `all` does not include `ml`. Two other modules remain over budget:
+far larger. `all` does not include `ml`. Three other modules remain over budget:
 
 - `pdf-render` (3.29 MB): built without hayro's embedded standard-14 fonts
   and CMaps (they were about 0.5 MB gzipped; the standard fonts come from the
@@ -310,6 +310,13 @@ far larger. `all` does not include `ml`. Two other modules remain over budget:
   JPEG encoders too still leaves about 3.2 MB, so they stay. What is left is
   the core, hayro and lopdf, which loads the document before hayro renders it
   and is shared with the prober.
+- `video` (3.42 MB): `video.to-gif`, `video.thumbnail`, `video.extract-frames`
+  and `video.from-gif` (and GIF to MP4/WebM) encode and decode frames through
+  the image codecs, so the module carries them (2.55 MB before, when those
+  jobs had to load the 15.8 MB `all`). oxi-image offers the GIF decoder only
+  with every other codec; the encoders plus the PNG/JPEG/WebP decoders alone
+  measured 3.34 MB, so a GIF-only registration in oxi-image would save at most
+  about 0.1 MB.
 - `office-pdf`: Typst has no cargo features. Its standard library reaches
   hyphenation, ICU segmentation data, CSL styles and locales, syntax
   definitions and the wasmi plugin runtime, so all of it is linked. The

@@ -415,6 +415,7 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
             data: b"aac-frame".to_vec(),
             duration: 1024,
             pts: 0,
+            cto: 0,
             keyframe: true,
         }],
         sample_count: 1,
@@ -445,6 +446,7 @@ fn extract_audio_aac_m4a_and_opus_ogg() {
             data: vec![0x00],
             duration: 960,
             pts: 0,
+            cto: 0,
             keyframe: true,
         }],
         sample_count: 1,
@@ -1135,5 +1137,246 @@ fn malformed_side_track_sample_entries_are_errors() {
             )
             .is_err()
         );
+    }
+}
+
+// ---------------------------------------------------------------- H.264
+
+/// 96x64, 16 frames at 10 fps, x264 High profile with B-frames (pyramid),
+/// keyframe every 8: samples are stored in decode order with `ctts` offsets,
+/// and many NAL units are 256 to 511 bytes long (`00 00 01 xx` length prefix).
+const H264_BFRAMES: &[u8] = include_bytes!("../tests/fixtures/h264_bframes.mp4");
+
+/// Mean R, G, B of each frame in presentation order, from
+/// `ffmpeg -i h264_bframes.mp4 -f rawvideo -pix_fmt rgb24`.
+const H264_MEANS: [[i32; 3]; 16] = [
+    [47, 0, 78],
+    [84, 122, 87],
+    [121, 137, 96],
+    [158, 111, 104],
+    [195, 125, 112],
+    [165, 144, 120],
+    [104, 114, 127],
+    [51, 133, 132],
+    [87, 124, 138],
+    [125, 122, 143],
+    [161, 137, 146],
+    [198, 123, 150],
+    [160, 125, 151],
+    [99, 132, 151],
+    [55, 118, 150],
+    [90, 133, 147],
+];
+
+fn mean_rgb(value: &Value) -> [i32; 3] {
+    let Value::Raster(r) = value else {
+        panic!("not a raster")
+    };
+    let px = &r.frames[0].data;
+    let n = (px.len() / 3) as f64;
+    let mut sum = [0f64; 3];
+    for c in px.as_chunks::<3>().0 {
+        for k in 0..3 {
+            sum[k] += f64::from(c[k]);
+        }
+    }
+    [0, 1, 2].map(|k| (sum[k] / n).round() as i32)
+}
+
+fn assert_frame(value: &Value, index: usize) {
+    let got = mean_rgb(value);
+    let want = H264_MEANS[index];
+    for k in 0..3 {
+        assert!(
+            (got[k] - want[k]).abs() <= 3,
+            "frame {index}: mean {got:?}, ffmpeg {want:?}"
+        );
+    }
+}
+
+#[test]
+fn h264_bframes_decode_every_frame_in_presentation_order() {
+    let movie = movie::open(&ctx(), H264_BFRAMES, Some(MP4), Load::Samples).unwrap();
+    let video = movie.video().unwrap();
+    assert!(video.samples.iter().any(|s| s.cto != 0), "fixture has ctts");
+    assert!(
+        video.samples.iter().any(|s| s.data[..3] == [0, 0, 1]),
+        "fixture has a NAL whose length prefix looks like a start code"
+    );
+    let frames = run(
+        "video.extract-frames",
+        vec![blob(H264_BFRAMES, MP4)],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 16);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_frame(frame, i);
+    }
+    let stepped = run(
+        "video.extract-frames",
+        vec![blob(H264_BFRAMES, MP4)],
+        json!({"step": 5}),
+    )
+    .unwrap();
+    assert_eq!(stepped.len(), 4);
+    for (frame, index) in stepped.iter().zip([0, 5, 10, 15]) {
+        assert_frame(frame, index);
+    }
+}
+
+#[test]
+fn h264_bframes_frames_by_time_and_gif() {
+    let frames = run(
+        "video.extract-frames",
+        vec![blob(H264_BFRAMES, MP4)],
+        json!({"timestamps": [0.0, 0.9, 1.3]}),
+    )
+    .unwrap();
+    for (frame, index) in frames.iter().zip([0, 9, 13]) {
+        assert_frame(frame, index);
+    }
+    // Frame 14 is a B-frame stored after frame 15.
+    let thumb = run(
+        "video.thumbnail",
+        vec![blob(H264_BFRAMES, MP4)],
+        json!({"time": 1.4}),
+    )
+    .unwrap();
+    assert_frame(&thumb[0], 14);
+    let gif = run("video.to-gif", vec![blob(H264_BFRAMES, MP4)], json!({})).unwrap();
+    let data = &gif[0].as_blob().unwrap().data;
+    assert_eq!(u16::from_be_bytes([data[10], data[11]]), 16);
+    assert_eq!(u16::from_be_bytes([data[12], data[13]]), 100);
+}
+
+#[test]
+fn h264_remux_keeps_composition_offsets() {
+    let mov = run(
+        "video.remux",
+        vec![blob(H264_BFRAMES, MP4)],
+        json!({"format": "mov"}),
+    )
+    .unwrap();
+    let mov = mov[0].as_blob().unwrap().clone();
+    let before = movie::open(&ctx(), H264_BFRAMES, Some(MP4), Load::Samples).unwrap();
+    let after = movie::open(&ctx(), &mov.data, Some(MOV), Load::Samples).unwrap();
+    let offsets = |m: &Movie| {
+        m.video()
+            .unwrap()
+            .samples
+            .iter()
+            .map(|s| s.present())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offsets(&before).len(), 16);
+    assert_eq!(offsets(&before), offsets(&after));
+    let frames = run("video.extract-frames", vec![Value::Bytes(mov)], json!({})).unwrap();
+    assert_eq!(frames.len(), 16);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_frame(frame, i);
+    }
+}
+
+#[test]
+fn h264_damaged_samples_are_errors_not_panics() {
+    let c = ctx();
+    let movie = movie::open(&c, H264_BFRAMES, Some(MP4), Load::Samples).unwrap();
+    let base = movie.video().unwrap().clone();
+    // Garbage in every sample, a bad length prefix, and an empty sample.
+    let mut seed = 0x2545_f491_u32;
+    for variant in 0..4 {
+        let mut track = base.clone();
+        for sample in &mut track.samples {
+            match variant {
+                0 => {
+                    for b in sample.data.iter_mut().skip(5) {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        *b = seed as u8;
+                    }
+                }
+                1 => sample.data[0] = 0x7f,
+                2 => sample.data.clear(),
+                _ => sample.data.truncate(sample.data.len() / 2),
+            }
+        }
+        let indices: Vec<usize> = (0..track.samples.len()).collect();
+        // Truncated or garbage slices may still decode to something; what
+        // matters is no panic, and an empty sample is an error.
+        let result = crate::decode::decode_indices(&c, &track, &indices);
+        if variant == 2 {
+            assert_eq!(code(&result.unwrap_err()), "E-VIDEO-DECODE");
+        }
+    }
+    let mut track = base.clone();
+    track.config.truncate(3);
+    assert!(crate::decode::decode_indices(&c, &track, &[0]).is_err());
+}
+
+/// 64x48, 4 frames, libvpx VP9 4:2:0: chroma planes are half size.
+const VP9_CHROMA: &[u8] = include_bytes!("../tests/fixtures/vp9_chroma.webm");
+
+#[test]
+fn vp9_chroma_is_subsampled() {
+    let want = [[31, 23, 63], [68, 114, 76], [105, 205, 88], [142, 40, 102]];
+    let frames = run(
+        "video.extract-frames",
+        vec![blob(VP9_CHROMA, oxi_core::format::WEBM)],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 4);
+    for (frame, want) in frames.iter().zip(want) {
+        let got = mean_rgb(frame);
+        for k in 0..3 {
+            assert!(
+                (got[k] - want[k]).abs() <= 3,
+                "mean {got:?}, ffmpeg {want:?}"
+            );
+        }
+    }
+}
+
+/// Real-clip check, run by hand: `OXI_VIDEO_CLIPS=<dir> cargo test -p oxi-video
+/// real_clips -- --ignored --nocapture`. Writes `<clip>.rgb` (every frame as
+/// packed RGB, presentation order) next to each clip, to compare against
+/// `ffmpeg -f rawvideo -pix_fmt rgb24`.
+#[test]
+#[ignore]
+fn real_clips() {
+    let Ok(dir) = std::env::var("OXI_VIDEO_CLIPS") else {
+        return;
+    };
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| ["mp4", "mov", "webm", "mkv"].iter().any(|x| e == *x))
+        })
+        .collect();
+    paths.sort();
+    for path in paths {
+        let data = std::fs::read(&path).unwrap();
+        let format = match path.extension().and_then(|e| e.to_str()) {
+            Some("mov") => MOV,
+            Some("webm") => oxi_core::format::WEBM,
+            Some("mkv") => oxi_core::format::MKV,
+            _ => MP4,
+        };
+        match run("video.extract-frames", vec![blob(&data, format)], json!({})) {
+            Ok(frames) => {
+                let mut rgb = Vec::new();
+                for f in &frames {
+                    let Value::Raster(r) = f else { panic!() };
+                    rgb.extend_from_slice(&r.frames[0].data);
+                }
+                std::fs::write(path.with_extension("rgb"), rgb).unwrap();
+                println!("{}: {} frames", path.display(), frames.len());
+            }
+            Err(err) => println!("{}: ERROR {err}", path.display()),
+        }
     }
 }
