@@ -1288,10 +1288,33 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
         },
         None => false,
     };
-    if let Some(sect) = sects.first() {
-        doc.page = page_setup(sect);
-        let title_page = sect.child("w:titlePg").is_some_and(on_off);
+    if let Some(first_sect) = sects.first() {
+        doc.page = page_setup(first_sect);
+        // The IR holds one set of headers and footers for the whole
+        // document. They come from the first section. When the first section
+        // has none of a kind but a later one does (a cover page section, say),
+        // use the first section that defines them, provided the later
+        // sections hold most of the body; page 1 still belongs to the first
+        // section, so it stays blank.
+        let sec0_len = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Para { style, .. } if style.section_start.is_some()))
+            .unwrap_or(doc.blocks.len());
+        let later_len = doc.blocks.len().saturating_sub(sec0_len);
         for kind in ["w:headerReference", "w:footerReference"] {
+            let defines = |s: &Element| s.children_named(kind).next().is_some();
+            let (sect, borrowed) = if defines(first_sect) || later_len < sec0_len {
+                (first_sect, false)
+            } else {
+                match sects.iter().skip(1).find(|s| defines(s)) {
+                    Some(s) => (s, true),
+                    None => (first_sect, false),
+                }
+            };
+            // A borrowed section's own first-page part belongs to its own
+            // first page, which the IR cannot address.
+            let title_page = !borrowed && sect.child("w:titlePg").is_some_and(on_off);
             let id_of = |ty: &str| {
                 sect.children_named(kind)
                     .find(|h| h.attr("w:type").unwrap_or("default") == ty)
@@ -1333,6 +1356,14 @@ pub fn decode(ctx: &Ctx, data: &Bytes) -> Result<Doc> {
                     _ => &mut doc.footer_even,
                 };
                 *slot = Some(blocks);
+            }
+            if borrowed {
+                let slot = if kind == "w:headerReference" {
+                    &mut doc.header_first
+                } else {
+                    &mut doc.footer_first
+                };
+                *slot = Some(Vec::new());
             }
         }
     }

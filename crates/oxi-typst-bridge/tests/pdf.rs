@@ -871,3 +871,62 @@ fn indents_tabs_and_images_reach_the_markup() {
     let (_, text) = text_of(&pdf(&doc));
     assert!(text.contains("Hanging"), "{text}");
 }
+
+fn page_texts(pdf: &[u8]) -> Vec<String> {
+    let d = lopdf::Document::load_mem(pdf).unwrap();
+    d.get_pages()
+        .keys()
+        .map(|n| squeeze(&d.extract_text(&[*n]).unwrap()))
+        .collect()
+}
+
+#[test]
+fn first_and_even_headers_land_on_their_pages_across_sections() {
+    let mut doc = long_doc(4);
+    // Turn the last page break into a section start: the headers must
+    // survive the section's own page setup.
+    let last_break = doc
+        .blocks
+        .iter()
+        .rposition(|b| matches!(b, Block::PageBreak))
+        .unwrap();
+    doc.blocks[last_break] = Block::Para {
+        style: ParaStyle {
+            section_start: Some(PageSetup::default()),
+            ..ParaStyle::default()
+        },
+        inlines: Vec::new(),
+    };
+    doc.header = vec![p(vec![t("HdrDefault")])];
+    doc.header_first = Some(vec![p(vec![t("HdrFirst")])]);
+    doc.header_even = Some(vec![p(vec![t("HdrEven")])]);
+    doc.footer = vec![p(vec![t("FtrDefault")])];
+    // The first page has no footer.
+    doc.footer_first = Some(Vec::new());
+    let pages = page_texts(&pdf(&doc));
+    assert_eq!(pages.len(), 4, "{pages:?}");
+    let has = |i: usize, s: &str| pages[i].contains(s);
+    assert!(has(0, "HdrFirst") && !has(0, "HdrDefault") && !has(0, "HdrEven"));
+    assert!(!has(0, "FtrDefault"));
+    assert!(has(1, "HdrEven") && !has(1, "HdrDefault") && !has(1, "HdrFirst"));
+    assert!(has(2, "HdrDefault") && !has(2, "HdrEven") && !has(2, "HdrFirst"));
+    // Page 4 is in the second section.
+    assert!(has(3, "HdrEven") && has(3, "Section3"));
+    for (i, page) in pages.iter().enumerate().skip(1) {
+        assert!(page.contains("FtrDefault"), "page {}: {page}", i + 1);
+    }
+}
+
+#[test]
+fn hostile_header_variants_are_inert() {
+    let mut doc = long_doc(2);
+    doc.header = Vec::new();
+    doc.header_first = Some(vec![p(vec![t("] } #panic(\"x\") { [")])]);
+    doc.header_even = Some(Vec::new());
+    doc.footer = Vec::new();
+    doc.footer_first = Some(Vec::new());
+    doc.footer_even = Some(vec![Block::PageBreak, p(vec![t("#pagebreak()")])]);
+    let pages = page_texts(&pdf(&doc));
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages[0].contains("#panic"));
+}

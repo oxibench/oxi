@@ -576,6 +576,62 @@ fn first_and_even_page_headers() {
 }
 
 #[test]
+fn headers_of_a_later_section_when_the_cover_section_has_none() {
+    let text = |b: &[Block]| {
+        let mut s = String::new();
+        blocks(b, &mut s);
+        s
+    };
+    let cover = format!(
+        "{}<w:p><w:pPr><w:sectPr><w:titlePg/></w:sectPr></w:pPr></w:p>",
+        corpus::p("", "Cover")
+    );
+    let body_paras: String = (0..5)
+        .map(|i| corpus::p("", &format!("body {i}")))
+        .collect();
+    let last = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/>\
+                <w:headerReference w:type=\"first\" r:id=\"rId10\"/>\
+                <w:footerReference w:type=\"default\" r:id=\"rId5\"/><w:titlePg/></w:sectPr>";
+    let doc = decode(corpus::package(&format!("{cover}{body_paras}{last}"), ""));
+    assert!(
+        text(&doc.header).contains("Contoso Ltd"),
+        "{:?}",
+        doc.header
+    );
+    assert!(text(&doc.footer).contains("Page"));
+    // Page 1 is the cover section's, which has no header or footer; the
+    // later section's own first-page header is not used for it.
+    assert_eq!(doc.header_first, Some(Vec::new()));
+    assert_eq!(doc.footer_first, Some(Vec::new()));
+
+    // When the first section holds most of the body, it keeps its (absent)
+    // headers.
+    let long_first = format!(
+        "{body_paras}<w:p><w:pPr><w:sectPr/></w:pPr></w:p>{}{last}",
+        corpus::p("", "tail")
+    );
+    let doc = decode(corpus::package(&long_first, ""));
+    assert!(doc.header.is_empty() && doc.footer.is_empty());
+    assert_eq!(doc.header_first, None);
+}
+
+#[test]
+fn hostile_section_header_references_do_not_panic() {
+    // References to missing relationships, wrong relationship kinds, empty
+    // ids and a self-referencing section chain.
+    let body = format!(
+        "{}<w:p><w:pPr><w:sectPr><w:headerReference/><w:titlePg w:val=\"zz\"/></w:sectPr></w:pPr></w:p>\
+         <w:p><w:pPr><w:sectPr><w:headerReference w:type=\"first\" r:id=\"rId999\"/>\
+         <w:footerReference w:type=\"bogus\" r:id=\"\"/></w:sectPr></w:pPr></w:p>{}\
+         <w:sectPr><w:headerReference w:type=\"even\" r:id=\"rId5\"/><w:footerReference r:id=\"rId4\"/></w:sectPr>",
+        corpus::p("", "a"),
+        corpus::p("", "b")
+    );
+    let doc = decode(corpus::package(&body, ""));
+    assert!(all_text(&doc).contains('b'));
+}
+
+#[test]
 fn hostile_layout_properties_do_not_panic() {
     let numbering_hostile = r#"<w:style w:type="paragraph" w:styleId="T"><w:name w:val="t"/><w:pPr><w:tabs><w:tab w:val="right" w:pos="abc"/><w:tab w:val="clear" w:pos="-99999999999999999999"/><w:tab w:val="decimal" w:pos="1e300" w:leader="??"/><w:tab w:val="bar" w:pos="100"/></w:tabs></w:pPr><w:rPr><w:spacing w:val="NaN"/></w:rPr></w:style>"#;
     let cell = r#"<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="-5" w:color="zz"/><w:bottom w:sz="99999999"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc>"#;
