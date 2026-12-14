@@ -494,6 +494,7 @@ fn layout_doc() -> Doc {
         Border, CellBorders, ListStyle, NumberFormat, TabAlign, TabLeader, TabStop, TableBorders,
     };
     let red = Border {
+        style: Default::default(),
         width: 1.5,
         color: Some(Color::rgba8(0xC0, 0, 0, 255)),
     };
@@ -620,6 +621,7 @@ fn layout_doc() -> Doc {
                 borders: Some(TableBorders {
                     top: red,
                     inside_h: Border {
+                        style: Default::default(),
                         width: 0.25,
                         color: None,
                     },

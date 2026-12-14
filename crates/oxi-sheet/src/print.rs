@@ -28,8 +28,8 @@ use crate::zipio::Package;
 use crate::{cell_cap, check_cells, one_blob};
 use oxi_core::format::XLSX;
 use oxi_core::ir::{
-    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, Insets,
-    PageSetup, ParaStyle, TableBorders, TextStyle, VAlign,
+    Align, Block, Border, BorderStyle, Cell, CellBorders, Color, Doc, DocTable, Field, Inline,
+    Insets, PageSetup, ParaStyle, TableBorders, TextStyle, VAlign,
 };
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, OxiError, ProbeReport, Result, Role, Signature, Tool, Value,
@@ -48,6 +48,7 @@ const INDENT_PT: f32 = 9.0;
 const GRID: Border = Border {
     width: 0.25,
     color: None,
+    style: BorderStyle::Solid,
 };
 /// Excel's default row height for Calibri 11.
 const DEFAULT_ROW_PT: f32 = 15.0;
@@ -353,6 +354,19 @@ fn default_indexed() -> Vec<u32> {
     v
 }
 
+/// The line style of an XLSX border `style` attribute.
+fn xlsx_border_style(kind: &str) -> BorderStyle {
+    match kind {
+        "dashed" | "mediumDashed" => BorderStyle::Dashed,
+        "dotted" | "hair" => BorderStyle::Dotted,
+        "dashDot" | "dashDotDot" | "mediumDashDot" | "mediumDashDotDot" | "slantDashDot" => {
+            BorderStyle::DashDot
+        }
+        "double" => BorderStyle::Double,
+        _ => BorderStyle::Solid,
+    }
+}
+
 fn border_width(style: &str) -> f32 {
     match style {
         "hair" => 0.25,
@@ -420,7 +434,7 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
     let mut fill_child = "";
     let mut gradient: Option<Option<Color>> = None;
     let mut border: Option<Sides> = None;
-    let mut side: Option<(&'static str, f32)> = None;
+    let mut side: Option<(&'static str, f32, BorderStyle)> = None;
     let mut xf: Option<Xf> = None;
     let mut count = 0u64;
     loop {
@@ -604,7 +618,9 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                         b"top" => "top",
                         _ => "bottom",
                     };
-                    let w = border_width(&attr(&e, "style", what)?.unwrap_or_default());
+                    let kind = attr(&e, "style", what)?.unwrap_or_default();
+                    let w = border_width(&kind);
+                    let style = xlsx_border_style(&kind);
                     if w > 0.0 {
                         set_side(
                             border.as_mut(),
@@ -612,17 +628,26 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                             Border {
                                 width: w,
                                 color: None,
+                                style,
                             },
                         );
                         if !empty {
-                            side = Some((which, w));
+                            side = Some((which, w, style));
                         }
                     }
                 }
                 b"color" => {
-                    if let Some((which, w)) = side {
+                    if let Some((which, w, style)) = side {
                         let color = pal.color(&e, what)?;
-                        set_side(border.as_mut(), which, Border { width: w, color });
+                        set_side(
+                            border.as_mut(),
+                            which,
+                            Border {
+                                width: w,
+                                color,
+                                style,
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -1874,6 +1899,7 @@ impl Prep<'_> {
         Border {
             width: (b.width * self.scale).max(0.25),
             color: b.color,
+            style: b.style,
         }
     }
 
@@ -2691,6 +2717,7 @@ fn add_headings(
     let line = Some(Border {
         width: 0.25,
         color: None,
+        style: BorderStyle::Solid,
     });
     let style = TextStyle {
         size: Some(DEFAULT_SIZE * scale * 0.9),

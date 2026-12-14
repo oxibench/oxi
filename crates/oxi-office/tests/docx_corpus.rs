@@ -499,6 +499,7 @@ fn table_and_cell_borders() {
     // Table Grid: half-point automatic lines everywhere.
     let grid = ts[0].borders.unwrap();
     let half = Border {
+        style: Default::default(),
         width: 0.5,
         color: None,
     };

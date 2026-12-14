@@ -291,6 +291,7 @@ fn borderless_tables_draw_no_lines() {
     if let Some(Block::Table(t)) = ruled.blocks.first_mut() {
         t.rows[0][0].borders = CellBorders {
             bottom: Some(Border {
+                style: Default::default(),
                 width: 1.5,
                 color: Some(Color::rgba8(0xC0, 0, 0, 255)),
             }),
@@ -302,6 +303,7 @@ fn borderless_tables_draw_no_lines() {
     assert!(strokes(&pdf(&ruled)) > 0);
     // Per-side table borders.
     let outer = Border {
+        style: Default::default(),
         width: 1.0,
         color: None,
     };
@@ -441,6 +443,7 @@ fn hostile_layout_values_do_not_break_layout() {
                 rows: vec![vec![Cell {
                     borders: CellBorders {
                         top: Some(Border {
+                            style: Default::default(),
                             width: f32::INFINITY,
                             color: None,
                         }),
@@ -450,6 +453,7 @@ fn hostile_layout_values_do_not_break_layout() {
                 }]],
                 borders: Some(TableBorders {
                     left: Border {
+                        style: Default::default(),
                         width: f32::NAN,
                         color: None,
                     },

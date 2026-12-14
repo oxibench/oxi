@@ -685,6 +685,22 @@ pub enum Field {
     PageCount,
 }
 
+/// How a border line is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyle {
+    /// One solid line.
+    #[default]
+    Solid,
+    /// Dashes.
+    Dashed,
+    /// Dots.
+    Dotted,
+    /// Alternating dashes and dots.
+    DashDot,
+    /// Two thin lines; `width` covers both and the gap.
+    Double,
+}
+
 /// One border line.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Border {
@@ -692,6 +708,8 @@ pub struct Border {
     pub width: f32,
     /// Line colour; `None` is automatic (black).
     pub color: Option<Color>,
+    /// Line style.
+    pub style: BorderStyle,
 }
 
 impl Border {
@@ -699,6 +717,7 @@ impl Border {
     pub const NONE: Border = Border {
         width: 0.0,
         color: None,
+        style: BorderStyle::Solid,
     };
     /// Whether the border draws a line.
     pub fn is_visible(&self) -> bool {

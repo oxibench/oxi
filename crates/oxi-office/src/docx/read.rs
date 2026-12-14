@@ -11,9 +11,9 @@ use crate::container::{Container, resolve_path};
 use crate::util::{self, from_twips, snap_page};
 use crate::xml::{self, Element};
 use oxi_core::ir::{
-    Align, Block, Border, Cell, CellBorders, Color, Doc, DocTable, Field, Inline, ListStyle, Meta,
-    NumberFormat, PageSetup, ParaStyle, Resource, TabAlign, TabLeader, TabStop, TableBorders,
-    TextStyle,
+    Align, Block, Border, BorderStyle, Cell, CellBorders, Color, Doc, DocTable, Field, Inline,
+    ListStyle, Meta, NumberFormat, PageSetup, ParaStyle, Resource, TabAlign, TabLeader, TabStop,
+    TableBorders, TextStyle,
 };
 use oxi_core::{Bytes, Ctx, OxiError, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -447,8 +447,18 @@ fn parse_border(e: &Element) -> Border {
             ) {
                 width = (width * 2.0).min(12.0);
             }
+            let style = match kind {
+                "dashed" | "dashSmallGap" | "dashDotStroked" => BorderStyle::Dashed,
+                "dotted" => BorderStyle::Dotted,
+                "dotDash" | "dotDotDash" => BorderStyle::DashDot,
+                "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap"
+                | "thinThickMediumGap" | "thickThinMediumGap" | "thinThickLargeGap"
+                | "thickThinLargeGap" => BorderStyle::Double,
+                _ => BorderStyle::Solid,
+            };
             Border {
                 width,
+                style,
                 color: e
                     .attr("w:color")
                     .filter(|c| !c.eq_ignore_ascii_case("auto"))
@@ -2787,6 +2797,22 @@ fn text_style(r: &RProps, code: bool) -> TextStyle {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn border_line_styles() {
+        let xml = br#"<w:b xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:top w:val="dashed" w:sz="8"/><w:left w:val="dotted"/><w:bottom w:val="double" w:sz="4"/><w:right w:val="dotDash"/><w:insideH w:val="wave"/><w:insideV w:val="nil"/></w:b>"#;
+        let ctx = Ctx::new(std::sync::Arc::new(oxi_core::Registry::new()));
+        let root = xml::parse(&ctx, &Bytes::from_static(xml), "b.xml").unwrap();
+        let b = parse_borders(&root);
+        let style = |s: Option<Border>| s.map(|b| b.style);
+        assert_eq!(style(b.top), Some(BorderStyle::Dashed));
+        assert_eq!(style(b.left), Some(BorderStyle::Dotted));
+        assert_eq!(style(b.bottom), Some(BorderStyle::Double));
+        assert_eq!(style(b.right), Some(BorderStyle::DashDot));
+        // Styles we cannot draw fall back to a solid line.
+        assert_eq!(style(b.inside_h), Some(BorderStyle::Solid));
+        assert!(!b.inside_v.is_some_and(|b| b.is_visible()));
+    }
 
     #[test]
     fn word_number_formats() {

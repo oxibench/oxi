@@ -64,6 +64,7 @@ fn pdf(d: &Doc) -> Vec<u8> {
 /// fills, alignment and cell borders, and none of the spreadsheet fields.
 fn docx_like() -> DocTable {
     let line = Some(Border {
+        style: Default::default(),
         width: 1.0,
         color: Some(Color::rgba8(0x20, 0x40, 0x60, 255)),
     });
@@ -266,4 +267,33 @@ fn default_height_rows_fill_an_a4_page_as_excel_prints_it() {
     let per_page = rows_per_page(&pdf(&d));
     // 733.9 pt of page: 48 rows of 15 pt, the repeated header plus 47.
     assert_eq!(per_page, vec![47, 47, 47, 9], "{per_page:?}");
+}
+
+#[test]
+fn border_styles_reach_the_markup_and_the_pdf() {
+    use oxi_core::ir::BorderStyle;
+    let side = |style| Border {
+        width: 1.0,
+        color: None,
+        style,
+    };
+    let mut t = docx_like();
+    t.borders = Some(TableBorders {
+        top: side(BorderStyle::Dashed),
+        bottom: side(BorderStyle::Solid),
+        left: side(BorderStyle::DashDot),
+        right: side(BorderStyle::Double),
+        // The last row's own bottom border wins over the table's.
+        inside_h: side(BorderStyle::Dotted),
+        inside_v: Border::NONE,
+    });
+    let d = Doc {
+        blocks: vec![Block::Table(t)],
+        ..Doc::default()
+    };
+    let (m, _, _) = oxi_typst_bridge::to_markup(&ctx(), &d).unwrap();
+    assert!(m.contains("dash: \"dashed\""), "{m}");
+    assert!(m.contains("dash: \"dotted\""), "{m}");
+    assert!(m.contains("dash: \"dash-dotted\""), "{m}");
+    assert!(pdf(&d).starts_with(b"%PDF"));
 }

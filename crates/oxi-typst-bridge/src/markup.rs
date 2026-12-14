@@ -18,9 +18,9 @@
 use crate::fonts::Resolver;
 use oxi_core::Ctx;
 use oxi_core::ir::{
-    Align, Block, Border, Cell, Color, Doc, DocTable, Field, Flavor, Inline, Insets, ListStyle,
-    NumberFormat, PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders, TextStyle,
-    VAlign,
+    Align, Block, Border, BorderStyle, Cell, Color, Doc, DocTable, Field, Flavor, Inline, Insets,
+    ListStyle, NumberFormat, PageSetup, ParaStyle, TabAlign, TabLeader, TabStop, TableBorders,
+    TextStyle, VAlign,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -296,7 +296,18 @@ fn stroke(b: &Border) -> String {
         return "none".to_string();
     }
     let paint = b.color.as_ref().map_or_else(|| "black".to_string(), color);
-    format!("{} + {}", pt(b.width.min(12.0)), paint)
+    let width = pt(b.width.min(12.0));
+    // Typst has no double line; a double border is drawn as one line of the
+    // combined weight.
+    let dash = match b.style {
+        BorderStyle::Solid | BorderStyle::Double => {
+            return format!("{width} + {paint}");
+        }
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::DashDot => "dash-dotted",
+    };
+    format!("(paint: {paint}, thickness: {width}, dash: \"{dash}\")")
 }
 
 /// The renderer's default table grid as borders.
@@ -304,6 +315,7 @@ fn default_grid() -> TableBorders {
     let line = Border {
         width: 0.5,
         color: Some(Color::rgba8(110, 110, 110, 255)),
+        style: BorderStyle::Solid,
     };
     TableBorders {
         top: line,
