@@ -572,3 +572,29 @@ fn garbage_with_archive_magic_is_corrupt_not_a_panic() {
         );
     }
 }
+
+#[test]
+fn extracting_an_archive_without_files_is_a_clear_error() {
+    let ctx = ctx();
+    for fmt in ["zip", "tar"] {
+        // Nothing at all, and only a folder.
+        for entries in [vec![], vec![dir("empty", 0o755, 1_600_000_000)]] {
+            let blob = encode(
+                &ctx,
+                fmt,
+                Archive {
+                    entries,
+                    ..Archive::default()
+                },
+            );
+            let e = err(extract(&ctx, blob, json!({})));
+            assert_eq!(e.code, "E-ARCHIVE-EMPTY", "{fmt}");
+            assert!(e.hint.is_some());
+        }
+    }
+    // Filters that match nothing say so.
+    let blob = encode(&ctx, "zip", sample());
+    let e = err(extract(&ctx, blob, json!({"include": ["*.nothing"]})));
+    assert_eq!(e.code, "E-ARCHIVE-EMPTY");
+    assert!(e.message.contains("filters"));
+}

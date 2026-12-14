@@ -519,6 +519,21 @@ impl Tool for Extract {
             coll: Collector::new(ctx, o.on_collision == "rename"),
         };
         ex.level(fmt, &blob.data, blob.stem(), "", 0)?;
+        if ex.coll.out.is_empty() {
+            let filtered = !o.include.is_empty() || !o.exclude.is_empty() || o.skip_unsafe;
+            let (msg, hint) = if filtered {
+                (
+                    "no entry in the archive matched the filters",
+                    "check --include / --exclude, or run `oxi archive list` to see the entries",
+                )
+            } else {
+                (
+                    "the archive holds no files (only folders, links or nothing)",
+                    "run `oxi archive list` to see its entries",
+                )
+            };
+            return Err(OxiError::usage("E-ARCHIVE-EMPTY", msg).with_hint(hint));
+        }
         Ok(ex
             .coll
             .out
