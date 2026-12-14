@@ -223,7 +223,8 @@ impl Chart {
                         if let (Some(slot), Ok(f)) = (values.get_mut(i), v.trim().parse::<f64>())
                             && f.is_finite()
                         {
-                            *slot = Some(f);
+                            // Clamped so stacked sums stay finite.
+                            *slot = Some(f.clamp(-MAX_VALUE, MAX_VALUE));
                         }
                     }
                     series.push(Series {
@@ -771,8 +772,19 @@ fn line(x1: f32, y1: f32, x2: f32, y2: f32, c: Color, w: f32, t: Transform) -> V
     }
 }
 
+/// Largest chart value kept; sums of many series stay finite.
+const MAX_VALUE: f64 = 1e300;
+
 /// Axis bounds and step: about five steps of 1, 2 or 5 times a power of ten.
 fn nice_scale(lo: f64, hi: f64) -> (f64, f64, f64) {
+    let finite = |v: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-f64::MAX / 4.0, f64::MAX / 4.0)
+        }
+    };
+    let (lo, hi) = (finite(lo), finite(hi));
     // An empty or inverted range gets a unit span that includes zero.
     let span = hi - lo;
     let (lo, hi) = if span < f64::EPSILON {
@@ -802,6 +814,23 @@ fn nice_scale(lo: f64, hi: f64) -> (f64, f64, f64) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_and_infinite_ranges_stay_finite() {
+        for (lo, hi) in [
+            (f64::NEG_INFINITY, f64::INFINITY),
+            (0.0, f64::INFINITY),
+            (f64::NAN, 1.0),
+            (-1e308, 1e308),
+        ] {
+            let (a, b, step) = nice_scale(lo, hi);
+            assert!(
+                a.is_finite() && b.is_finite() && step.is_finite(),
+                "{lo} {hi}"
+            );
+            assert!(step > 0.0);
+        }
+    }
 
     #[test]
     fn scale_is_round() {
