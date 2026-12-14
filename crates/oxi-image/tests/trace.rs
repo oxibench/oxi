@@ -482,8 +482,128 @@ fn sides_past_vtracer_overflow_are_refused_not_emptied() {
 #[test]
 fn megapixel_cap_bounds_tracing_memory() {
     let c = ctx();
-    // 4097 x 4096 is one row over the 16.7 MP tracing cap; refused before
-    // any conversion or allocation by vtracer.
-    let err = trace(&c, &stripes(4097, 4096), json!({})).unwrap_err();
+    // 4097 x 4096 is one row over the 16.7 MP tracing cap; at full
+    // resolution it is refused before any conversion or allocation by vtracer.
+    let err = trace(&c, &stripes(4097, 4096), json!({"max_pixels": 0})).unwrap_err();
     assert_eq!(err.code, "E-LIMIT-TRACE");
+}
+
+// ------------------------------------------------------------ downscaling
+
+/// `w` x `h` photo-like test card: noisy diagonal gradient with a disc and
+/// a bar. The sensor-like noise is what makes full-resolution tracing slow.
+fn big_card(w: u32, h: u32) -> Raster {
+    let grain = noise((w * h) as usize, 11);
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (cx, cy) = (x as i64 - i64::from(w / 3), y as i64 - i64::from(h / 2));
+            let r = i64::from(h / 4);
+            let px = if cx * cx + cy * cy <= r * r {
+                RED
+            } else if x > w * 2 / 3 && (h / 4..h * 3 / 4).contains(&y) {
+                BLUE
+            } else {
+                let n = grain[(y * w + x) as usize] % 24;
+                let g = ((x + y) * 200 / (w + h)) as u8 + n;
+                [g, g / 2 + n, 255 - g]
+            };
+            data.extend_from_slice(&px);
+        }
+    }
+    Raster::still(w, h, PixelFormat::Rgb8, data)
+}
+
+fn has_attr(svg: &str, attr: &str) -> bool {
+    svg.lines()
+        .find(|l| l.starts_with("<svg"))
+        .is_some_and(|l| l.contains(attr))
+}
+
+#[test]
+fn large_image_is_traced_downscaled_at_full_size() {
+    let (ctx, events) = ctx_with_events();
+    let r = big_card(3000, 2000);
+    let start = std::time::Instant::now();
+    let svg = trace(&ctx, &r, json!({})).unwrap();
+    let took = start.elapsed();
+    assert!(
+        events
+            .warnings()
+            .contains(&"W-IMAGE-TRACE-DOWNSCALED".to_string())
+    );
+    assert!(has_attr(
+        &svg,
+        "width=\"3000\" height=\"2000\" viewBox=\"0 0 3000 2000\""
+    ));
+    assert!(svg.contains("<g transform=\"scale("), "no scaling group");
+    assert!(svg.contains("<path"));
+    // Full resolution (max_pixels=0) took ~107 s in a debug build, ~24 s now.
+    // Loose: about 24 s alone in debug; full resolution took over 100 s.
+    assert!(took.as_secs() < 300, "took {took:?}");
+    // Renders back at the original size with the disc and bar in place.
+    let back = render(&svg);
+    assert_eq!((back.width, back.height), (3000, 2000));
+    assert!(near(pixel(&back, 1000, 1000), RED));
+    assert!(near(pixel(&back, 2500, 1000), BLUE));
+}
+
+#[test]
+fn max_pixels_controls_downscaling() {
+    // A tiny budget downscales even a small image; the output keeps its size.
+    let (ctx, events) = ctx_with_events();
+    let svg = trace(&ctx, &shapes(), json!({"max_pixels": 1024})).unwrap();
+    assert!(
+        events
+            .warnings()
+            .contains(&"W-IMAGE-TRACE-DOWNSCALED".to_string())
+    );
+    assert!(has_attr(&svg, &format!("viewBox=\"0 0 {W} {H}\"")));
+    assert_svg(&svg, "downscaled");
+    // 0 traces at full resolution, without a warning.
+    let (ctx, events) = ctx_with_events();
+    let full = trace(&ctx, &shapes(), json!({"max_pixels": 0})).unwrap();
+    assert!(
+        !events
+            .warnings()
+            .contains(&"W-IMAGE-TRACE-DOWNSCALED".to_string())
+    );
+    assert!(!full.contains("transform="));
+    assert_svg(&full, "full");
+    // Out of range is a usage error.
+    assert!(trace(&ctx, &shapes(), json!({"max_pixels": 16_777_217})).is_err());
+}
+
+#[test]
+fn small_image_is_untouched_by_default() {
+    let (ctx, events) = ctx_with_events();
+    let default = trace(&ctx, &shapes(), json!({})).unwrap();
+    assert!(
+        !events
+            .warnings()
+            .contains(&"W-IMAGE-TRACE-DOWNSCALED".to_string())
+    );
+    let full = trace(&ctx, &shapes(), json!({"max_pixels": 0})).unwrap();
+    assert_eq!(default, full);
+}
+
+#[test]
+fn hostile_long_strips_are_refused_not_panicking() {
+    let c = ctx();
+    // 20 MP in one row: still far past vtracer's side limit after downscaling.
+    for (w, h) in [(20_000_000, 1), (1, 20_000_000)] {
+        let err = trace(&c, &stripes(w, h), json!({})).unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-TRACE", "{w}x{h}");
+    }
+}
+
+/// Benchmark of the old behaviour (full resolution); run with `--ignored`.
+#[test]
+#[ignore]
+fn full_resolution_large_trace_timing() {
+    let ctx = ctx();
+    let start = std::time::Instant::now();
+    let svg = trace(&ctx, &big_card(3000, 2000), json!({"max_pixels": 0})).unwrap();
+    eprintln!("full-resolution 3000x2000: {:?}", start.elapsed());
+    assert!(svg.contains("<path"));
 }

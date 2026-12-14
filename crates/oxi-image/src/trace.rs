@@ -47,6 +47,47 @@ pub(crate) struct TraceOpts {
     /// Curve simplification tolerance in pixels (0 = off)
     #[opt(range = 0.0..=20.0)]
     simplify: Option<f64>,
+    /// Trace at most this many pixels, downscaling larger images first and
+    /// scaling the paths back up (0 = full resolution; default 2 MP for
+    /// poster and photo, 4 MP for bw)
+    #[opt(range = 0..=16_777_216)]
+    max_pixels: Option<u32>,
+}
+
+/// Default working-size budget for the colour presets: a traced photo cannot
+/// usefully hold more detail, and vtracer time grows faster than linearly.
+const POSTER_BUDGET: u64 = 2_000_000;
+/// Default budget for `bw` line art, which is cheaper and benefits from detail.
+const BW_BUDGET: u64 = 4_000_000;
+
+/// The working-size budget in pixels, or `None` for full resolution.
+fn budget(o: &TraceOpts) -> Option<u64> {
+    match o.max_pixels {
+        Some(0) => None,
+        Some(n) => Some(u64::from(n)),
+        None if o.preset == "bw" => Some(BW_BUDGET),
+        None => Some(POSTER_BUDGET),
+    }
+}
+
+/// The size to trace a `w` x `h` image at: unchanged within `budget`,
+/// otherwise scaled down uniformly to fit it (each side at least 1).
+fn working_size(w: u32, h: u32, budget: Option<u64>) -> (u32, u32) {
+    let pixels = u64::from(w).saturating_mul(u64::from(h));
+    let Some(budget) = budget else {
+        return (w, h);
+    };
+    if pixels <= budget || pixels == 0 {
+        return (w, h);
+    }
+    // Precision loss is irrelevant at these magnitudes (< 2^53).
+    let s = (budget as f64 / pixels as f64).sqrt();
+    let side = |v: u32| -> u32 {
+        let scaled = (f64::from(v) * s).floor();
+        // Bounded to 1..=v by construction.
+        scaled.clamp(1.0, f64::from(v)) as u32
+    };
+    (side(w), side(h))
 }
 
 fn to_i32(v: u32) -> i32 {
@@ -187,7 +228,7 @@ fn check_trace_size(width: u32, height: u32) -> Result<()> {
                  and {MAX_TRACE_SIDE} pixels per side"
             ),
         )
-        .with_hint("downscale first, e.g. `oxi in.png -f \"resize:width=2048 | trace\" out.svg`"));
+        .with_hint("lower max_pixels (0 traces at full size), or downscale first with `resize`"));
     }
     Ok(())
 }
@@ -195,9 +236,30 @@ fn check_trace_size(width: u32, height: u32) -> Result<()> {
 /// Trace a raster into SVG bytes.
 pub(crate) fn trace(ctx: &Ctx, r: &Raster, o: &TraceOpts) -> Result<Vec<u8>> {
     ctx.check_cancelled()?;
-    check_trace_size(r.width, r.height)?;
+    let budget = budget(o);
+    // Orientation may swap the sides; the check is symmetric, so it can run
+    // on the stored size before any conversion.
+    let (ww, wh) = working_size(r.width, r.height, budget);
+    check_trace_size(ww, wh)?;
     let cfg = config(o)?;
     let rgba = rgba_first_frame(ctx, r)?;
+    ctx.check_cancelled()?;
+    let (full_w, full_h) = (rgba.width, rgba.height);
+    let (ww, wh) = working_size(full_w, full_h, budget);
+    let rgba = if (ww, wh) == (full_w, full_h) {
+        rgba
+    } else {
+        check_trace_size(ww, wh)?;
+        ctx.warn(
+            "W-IMAGE-TRACE-DOWNSCALED",
+            format!(
+                "traced at {ww}x{wh} instead of {full_w}x{full_h} (1/{:.2} scale) and scaled \
+                 back up; set max_pixels=0 for full detail",
+                f64::from(full_w) / f64::from(ww)
+            ),
+        );
+        crate::geometry::resize(ctx, &rgba, ww, wh, crate::geometry::Filter::Bilinear)?
+    };
     ctx.check_cancelled()?;
     let width = usize::try_from(rgba.width)
         .map_err(|_| OxiError::limit("pixels", "image width does not fit in memory"))?;
@@ -213,7 +275,7 @@ pub(crate) fn trace(ctx: &Ctx, r: &Raster, o: &TraceOpts) -> Result<Vec<u8>> {
     // clustering divides by its (zero) cluster count on one.
     if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
         ctx.progress(100, 100, "step");
-        return Ok(empty_svg(width, height).into_bytes());
+        return Ok(empty_svg(full_w, full_h).into_bytes());
     }
     let img = ColorImage {
         pixels,
@@ -264,7 +326,10 @@ pub(crate) fn trace(ctx: &Ctx, r: &Raster, o: &TraceOpts) -> Result<Vec<u8>> {
         }
     };
     ctx.check_cancelled()?;
-    let svg = pipeline.writer.write(&doc);
+    let mut svg = pipeline.writer.write(&doc);
+    if (ww, wh) != (full_w, full_h) {
+        svg = upscale_svg(&svg, (ww, wh), (full_w, full_h))?;
+    }
     let len = u64::try_from(svg.len()).unwrap_or(u64::MAX);
     if len > ctx.limits.max_decompressed_bytes {
         return Err(OxiError::limit(
@@ -280,8 +345,46 @@ pub(crate) fn trace(ctx: &Ctx, r: &Raster, o: &TraceOpts) -> Result<Vec<u8>> {
     Ok(svg.into_bytes())
 }
 
+/// Give an SVG traced at `work` size the `full` size: the root gets the full
+/// width, height and viewBox, and the paths are wrapped in a scaling group.
+fn upscale_svg(svg: &str, work: (u32, u32), full: (u32, u32)) -> Result<String> {
+    let (ww, wh) = work;
+    let (fw, fh) = full;
+    let open = format!("width=\"{ww}\" height=\"{wh}\">\n");
+    let at = svg
+        .find(&open)
+        .ok_or_else(|| OxiError::internal("unexpected vtracer SVG header"))?;
+    let body_start = at.saturating_add(open.len());
+    let body_end = svg
+        .rfind("</svg>")
+        .filter(|&e| e >= body_start)
+        .ok_or_else(|| OxiError::internal("unexpected vtracer SVG footer"))?;
+    let (head, body) = (
+        svg.get(..at).unwrap_or_default(),
+        svg.get(body_start..body_end).unwrap_or_default(),
+    );
+    let sx = num(f64::from(fw) / f64::from(ww));
+    let sy = num(f64::from(fh) / f64::from(wh));
+    let mut out = String::with_capacity(svg.len().saturating_add(128));
+    out.push_str(head);
+    out.push_str(&format!(
+        "width=\"{fw}\" height=\"{fh}\" viewBox=\"0 0 {fw} {fh}\">\n\
+         <g transform=\"scale({sx} {sy})\">\n"
+    ));
+    out.push_str(body);
+    out.push_str("</g>\n</svg>\n");
+    Ok(out)
+}
+
+/// A number with at most six decimals and no trailing zeros.
+fn num(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.to_string()
+}
+
 /// An SVG canvas with no shapes, in vtracer's own document layout.
-fn empty_svg(width: usize, height: usize) -> String {
+fn empty_svg(width: u32, height: u32) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg version=\"1.1\" \
          xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\">\n</svg>\n"
@@ -364,5 +467,26 @@ mod tests {
         assert_eq!(percent(Phase::Optimize, 1.0), 100);
         assert_eq!(percent(Phase::Optimize, f32::NAN), 95);
         assert_eq!(percent(Phase::Optimize, 7.0), 100);
+    }
+
+    #[test]
+    fn working_size_fits_the_budget() {
+        assert_eq!(working_size(100, 100, Some(20_000)), (100, 100));
+        assert_eq!(working_size(100, 100, None), (100, 100));
+        let (w, h) = working_size(4000, 3000, Some(POSTER_BUDGET));
+        assert!(u64::from(w) * u64::from(h) <= POSTER_BUDGET);
+        assert!(w > 1500 && h > 1200, "{w}x{h}");
+        assert_eq!(working_size(1, 20_000_000, Some(POSTER_BUDGET)).0, 1);
+        assert_eq!(working_size(u32::MAX, u32::MAX, Some(1)), (1, 1));
+        assert_eq!(working_size(0, 5, Some(1)), (0, 5));
+    }
+
+    #[test]
+    fn upscale_rewrites_root_and_wraps_paths() {
+        let svg = "<?xml?>\n<svg version=\"1.1\" width=\"10\" height=\"5\">\n<path d=\"M0 0\"/>\n</svg>\n";
+        let out = upscale_svg(svg, (10, 5), (25, 10)).unwrap();
+        assert!(out.contains("width=\"25\" height=\"10\" viewBox=\"0 0 25 10\">"));
+        assert!(out.contains("<g transform=\"scale(2.5 2)\">\n<path d=\"M0 0\"/>\n</g>\n</svg>\n"));
+        assert!(upscale_svg("garbage", (10, 5), (25, 10)).is_err());
     }
 }
