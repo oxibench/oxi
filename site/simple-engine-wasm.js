@@ -306,8 +306,32 @@
     },
     "video-convert": {
       accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true,
-      opts: [{ key: "format", label: "Convert to", type: "select", def: "mp4", choices: [["mp4", "MP4 (from MOV)"], ["mov", "MOV (from MP4)"], ["webm", "WebM (from MKV)"], ["mkv", "MKV (from WebM)"]] }],
-      job: (v) => ({ pipeline: { steps: [{ tool: "video.remux", opts: { format: v.format } }] } }),
+      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 \u2194 MOV, WebM \u2194 MKV"], ["mp4", "MP4 (from MOV)"], ["mov", "MOV (from MP4)"], ["webm", "WebM (from MKV)"], ["mkv", "MKV (from WebM)"]] }],
+      job: (v, files) => {
+        // Without re-encoding the engine converts only within a family: MP4/MOV share one
+        // container format, WebM/MKV the other. Pick the partner per file, and refuse an
+        // impossible pair here with a plain message instead of the engine's error.
+        const fam = (f) => {
+          const ext = String((f && f.name) || "").toLowerCase().split(".").pop();
+          if (["mp4", "m4v", "mov", "qt"].includes(ext)) return { family: "mp4", partner: ext === "mov" || ext === "qt" ? "mp4" : "mov", label: ext.toUpperCase() };
+          if (["webm", "mkv"].includes(ext)) return { family: "mkv", partner: ext === "webm" ? "mkv" : "webm", label: ext.toUpperCase() };
+          return null;
+        };
+        const infos = (files || []).map(fam);
+        if (v.format === "auto") {
+          if (!infos.length || infos.some((i) => !i)) throw siteErr("E-SITE-REMUX", "Automatic needs .mp4, .mov, .webm or .mkv files. Choose the target format instead.");
+          const targets = new Set(infos.map((i) => i.partner));
+          if (targets.size > 1) throw siteErr("E-SITE-REMUX", "These files would go to different formats. Convert MP4/MOV files and WebM/MKV files separately.");
+          return { pipeline: { steps: [{ tool: "video.remux", opts: { format: [...targets][0] } }] } };
+        }
+        const want = ["mp4", "mov"].includes(v.format) ? "mp4" : "mkv";
+        const bad = infos.find((i) => i && i.family !== want);
+        if (bad) {
+          const ok = bad.family === "mp4" ? "MOV or MP4" : "MKV or WebM";
+          throw siteErr("E-SITE-REMUX", `This ${bad.label} file can only become ${ok} here: converting between the MP4/MOV family and the WebM/MKV family is not supported in the browser yet. Pick "Automatic" or ${ok}.`);
+        }
+        return { pipeline: { steps: [{ tool: "video.remux", opts: { format: v.format } }] } };
+      },
     },
     "video-extract-audio": {
       accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true,

@@ -173,7 +173,8 @@ const wav = (b) => starts(b, 'RIFF') && b.subarray(8, 12).toString('latin1') ===
 const saved = (name, bytes) => { fs.writeFileSync(path.join(fx, name), bytes); return name; };
 const MEDIA_CASES = [
   { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
-  { id: 'video-convert', label: 'video-convert (MP4 to MKV is refused in plain words)', files: ['clip.mp4'], opts: { format: 'mkv' }, expectErr: /MP4 and MOV convert into each other/ },
+  { id: 'video-convert', label: 'video-convert (MP4 to MKV is refused in plain words)', files: ['clip.mp4'], opts: { format: 'mkv' }, expectErr: /This MP4 file can only become MOV or MP4/ },
+  { id: 'video-convert', label: 'video-convert (Automatic: MP4 becomes MOV)', files: ['clip.mp4'], opts: { format: 'auto' }, check: (o) => o.name === 'clip.mov' },
   { id: 'video-extract-audio', files: ['clip.mp4'], preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
   { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) },
   { id: 'video-info', files: ['clip.mp4'], text: /H\.264[\s\S]*320[\s\S]*AAC/ },
