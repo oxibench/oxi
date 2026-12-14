@@ -133,7 +133,7 @@
     };
     return Object.assign(info, friendlyMedia(info));
   };
-  /** Plain words for the video errors people meet most (iPhone HEVC, H.264 frame loss). */
+  /** Plain words for the video errors people meet most (iPhone HEVC). */
   function friendlyMedia({ code, message }) {
     if (code === "E-VIDEO-CODEC-UNSUPPORTED") {
       const c = ((/decode ([\w.-]+)/i.exec(message) || [])[1] || "").toLowerCase();
@@ -141,12 +141,6 @@
       return {
         message: `This video is ${name}${c === "hevc" ? ", the format iPhones record in by default" : ""}. The in-browser engine decodes only H.264, VP8, VP9 and AV1 pictures, so it cannot make a GIF, a thumbnail or frames from this file.`,
         hint: "Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.",
-      };
-    }
-    if (code === "E-VIDEO-DECODE" && /decoded \d+ frames from \d+ samples/.test(message)) {
-      return {
-        message: "The in-browser H.264 decoder lost frames in this video: it does not yet handle the frame reordering (B-frames) most H.264 encoders use.",
-        hint: "A frame at a keyframe, such as time 0, usually works. VP8, VP9 and AV1 videos decode fully.",
       };
     }
     if (code === "E-VIDEO-REMUX-PAIR") {

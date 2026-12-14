@@ -182,6 +182,8 @@ const MEDIA_CASES = [
   { id: 'video-thumbnail', files: ['clip.mp4'], opts: { time: '0' }, preview: 'img', check: (o) => o.name === 'clip.png' && isPng(o.bytes) },
   { id: 'video-thumbnail', label: 'video-thumbnail (JPEG from VP9 at 1 s)', files: ['clip.webm'], opts: { time: '1', img: 'jpeg' }, check: (o) => /\.jpe?g$/.test(o.name) && o.bytes[0] === 0xff && o.bytes[1] === 0xd8 },
   { id: 'video-frames', files: ['clip.webm'], opts: { step: '5' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 4 },
+  { id: 'video-to-gif', label: 'video-to-gif (H.264 MP4 with B-frames)', files: ['clip.mp4'], opts: { start: '0', duration: '1' }, check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
+  { id: 'video-frames', label: 'video-frames (H.264 MP4)', files: ['clip.mp4'], opts: { step: '10' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length >= 2 },
   { id: 'gif-to-video', files: ['anim.gif'], opts: { format: 'mp4' }, check: (o) => o.name === 'anim.mp4' && isMp4(o.bytes) && /codec_name=av1/.test(ffprobe(saved('g.mp4', o.bytes), 'stream=codec_name')) },
   { id: 'audio-convert', files: ['sine.mp3'], opts: { to: 'flac' }, preview: 'audio', check: (o) => o.name === 'sine.flac' && starts(o.bytes, 'fLaC') },
   { id: 'audio-convert', label: 'audio-convert (M4A to Opus)', files: ['sine.m4a'], opts: { to: 'opus' }, check: (o) => o.name === 'sine.opus' && starts(o.bytes, 'OggS') && o.bytes.includes('OpusHead') },
