@@ -300,3 +300,24 @@ fn readme_output_is_deterministic() {
     let doc = readme(Flavor::Markdown);
     assert_eq!(pdf(&doc), pdf(&doc));
 }
+
+#[test]
+fn many_equal_headings_are_labelled_in_linear_time() {
+    // 20,000 headings named "a" used to cost ~1e8 label tries.
+    let mut blocks: Vec<Block> = (0..20_000).map(|_| h(1, "a")).collect();
+    blocks.push(p(vec![Inline::Link {
+        url: "#a-19999".into(),
+        inlines: vec![t("last")],
+    }]));
+    blocks.push(h(1, "a-1"));
+    let doc = Doc {
+        flavor: Flavor::Markdown,
+        blocks,
+        ..Doc::default()
+    };
+    let start = std::time::Instant::now();
+    let m = markup(&doc);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert!(m.contains("]<a-19999>"), "label missing");
+    assert!(m.contains("#link(label(\"a-19999\"))"));
+}

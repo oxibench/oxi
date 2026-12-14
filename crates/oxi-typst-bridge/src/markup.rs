@@ -23,7 +23,7 @@ use oxi_core::ir::{
     VAlign,
 };
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// A Typst string literal holding `s`, quotes included.
@@ -484,6 +484,38 @@ fn link_targets(blocks: &[Block], out: &mut BTreeSet<String>, depth: u32) {
     }
 }
 
+/// Makes heading names unique as GitHub does: `name`, `name-1`, ... Each
+/// base remembers its next suffix, so many equal headings cost linear time.
+#[derive(Default)]
+struct Slugger {
+    used: HashSet<String>,
+    next: HashMap<String, u32>,
+}
+
+impl Slugger {
+    /// The unique name for `base`, or `None` after too many tries.
+    fn unique(&mut self, base: String) -> Option<String> {
+        let mut n = self.next.get(&base).copied().unwrap_or(0);
+        let mut name = if n == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        let mut tries = 0u32;
+        while self.used.contains(&name) {
+            tries += 1;
+            if tries > 10_000 {
+                return None;
+            }
+            n = n.saturating_add(1);
+            name = format!("{base}-{n}");
+        }
+        self.next.insert(base, n.saturating_add(1));
+        self.used.insert(name.clone());
+        Some(name)
+    }
+}
+
 /// Names for the headings in `blocks` (lists, quotes and cells included),
 /// made unique as GitHub does (`name`, `name-1`, ...). Only headings that a
 /// link targets get a label in `anchors`.
@@ -491,7 +523,7 @@ fn collect_anchors(
     blocks: &[Block],
     targets: &BTreeSet<String>,
     anchors: &mut HashMap<usize, String>,
-    labels: &mut BTreeSet<String>,
+    labels: &mut Slugger,
     depth: u32,
 ) {
     if depth > 64 {
@@ -500,16 +532,11 @@ fn collect_anchors(
     for b in blocks {
         match b {
             Block::Heading { inlines, .. } => {
-                if let Some(base) = slug(inlines) {
-                    let mut name = base.clone();
-                    let mut n = 0u32;
-                    while labels.contains(&name) && n < 10_000 {
-                        n += 1;
-                        name = format!("{base}-{n}");
-                    }
-                    if labels.insert(name.clone()) && targets.contains(&name) {
-                        anchors.insert(std::ptr::from_ref(b) as usize, name);
-                    }
+                if let Some(base) = slug(inlines)
+                    && let Some(name) = labels.unique(base)
+                    && targets.contains(&name)
+                {
+                    anchors.insert(std::ptr::from_ref(b) as usize, name);
                 }
             }
             Block::List { items, .. } => {
@@ -827,8 +854,10 @@ impl<'a> Gen<'a> {
         self.out.clear();
         let mut targets = BTreeSet::new();
         link_targets(&doc.blocks, &mut targets, 0);
-        let mut names = BTreeSet::new();
-        collect_anchors(&doc.blocks, &targets, &mut self.anchors, &mut names, 0);
+        if !targets.is_empty() {
+            let mut names = Slugger::default();
+            collect_anchors(&doc.blocks, &targets, &mut self.anchors, &mut names, 0);
+        }
         self.labels = self.anchors.values().cloned().collect();
         self.blocks(&doc.blocks);
         head.push('\n');

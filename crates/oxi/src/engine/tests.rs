@@ -1085,3 +1085,35 @@ fn local_resources_need_one_shared_directory() {
     assert!(e.resolver_for(&[&a, &Input::Stdin], &limits).is_none());
     assert!(e.resolver_for(&[&Input::Stdin], &limits).is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn dir_resolver_never_blocks_on_a_named_pipe_or_follows_a_final_link() {
+    use oxi_core::ResourceResolver;
+    let fx = Fixture::new();
+    let base = std::fs::canonicalize(fx.dir.path()).unwrap();
+    let fifo = base.join("pipe.png");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let r = resources::DirResolver::new(base.clone(), Limits::default());
+    // Opening a FIFO by name would block forever; it must come back at once.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(r.resolve("pipe.png").map(|b| b.is_some()));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("resolver blocked on a FIFO");
+    assert!(!got.unwrap());
+    // A symlink inside the base that points inside it is canonicalised to
+    // its target and read; one that points outside is refused.
+    fx.file("real.png", "PNG");
+    std::os::unix::fs::symlink(base.join("real.png"), base.join("in.png")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", base.join("out.png")).unwrap();
+    let r = resources::DirResolver::new(base, Limits::default());
+    assert_eq!(&r.resolve("in.png").unwrap().unwrap()[..], b"PNG");
+    assert_eq!(r.resolve("out.png").unwrap_err().code, "E-RESOURCE-OUTSIDE");
+}

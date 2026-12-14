@@ -64,5 +64,9 @@ serde_json.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 
+# `O_NOFOLLOW | O_NONBLOCK` for local resource reads.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2.191", default-features = false }
+
 [lints]
 workspace = true

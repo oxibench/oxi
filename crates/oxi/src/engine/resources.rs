@@ -76,10 +76,27 @@ impl ResourceResolver for DirResolver {
                 "it resolves outside the input's directory",
             ));
         }
-        let meta = std::fs::metadata(&canon)
+        // Open once and check the open handle, so a file swapped for a named
+        // pipe or a symlink after the checks above is never read by name.
+        let Some(file) = open_regular(&canon)? else {
+            return Ok(None);
+        };
+        let meta = file
+            .metadata()
             .map_err(|e| OxiError::io(format!("cannot stat {}", canon.display()), e))?;
         if !meta.is_file() {
             return Ok(None);
+        }
+        // The handle must still be the file that sits under the base: a
+        // folder swapped for a symlink between the checks and the open points
+        // the handle at another inode.
+        let again = std::fs::canonicalize(&joined).ok();
+        let same = again.as_ref().is_some_and(|p| p.starts_with(&self.base))
+            && again
+                .and_then(|p| std::fs::symlink_metadata(p).ok())
+                .is_some_and(|m| same_file(&m, &meta));
+        if !same {
+            return Err(refused(relative, "it changed while being read"));
         }
         let len = meta.len();
         self.limits.check_input(len)?;
@@ -105,6 +122,38 @@ impl ResourceResolver for DirResolver {
             }
             *used = (used.0 + 1, total);
         }
-        oxi_io::read_path(&canon, &self.limits).map(Some)
+        // Read at most the size checked above, even if the file grows.
+        use std::io::Read;
+        oxi_io::read_reader(file.take(len), &self.limits).map(Some)
     }
+}
+
+/// Opens `path` without following a final symlink and without blocking on a
+/// named pipe. `None` when it is gone or is a symlink now.
+fn open_regular(path: &Path) -> Result<Option<std::fs::File>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    match opts.open(path) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) => Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(None),
+        Err(e) => Err(OxiError::io(format!("cannot open {}", path.display()), e)),
+    }
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.is_file() && b.is_file() && a.len() == b.len()
 }
