@@ -378,3 +378,24 @@ pub(crate) fn identity_image() -> Vec<u8> {
         &[],
     )
 }
+
+/// Writes the fixtures the WebAssembly node tests install as models, when
+/// `OXI_ML_WRITE_FIXTURES` names a directory (otherwise does nothing):
+/// `cargo test -p oxi-ml write_wasm_fixtures` with
+/// `OXI_ML_WRITE_FIXTURES=crates/oxi-wasm/tests/fixtures`.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn write_wasm_fixtures() {
+    let Some(dir) = std::env::var_os("OXI_ML_WRITE_FIXTURES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mean-matte.onnx"), mean_matte()).unwrap();
+    std::fs::write(
+        dir.join("dark-detector-200x64.onnx"),
+        dark_detector(200, 64),
+    )
+    .unwrap();
+    std::fs::write(dir.join("dark-recogniser.onnx"), dark_recogniser()).unwrap();
+}

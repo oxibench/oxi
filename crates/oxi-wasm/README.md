@@ -50,6 +50,11 @@ class Engine {
 }
 function installFonts(pack: Uint8Array): void;  // the font pack, see "Fonts"
 function fontsInstalled(): boolean;
+// Modules with ML tools only (`ml`); see "ML models". Other modules throw E-WASM-NO-ML.
+function installModel(path: string, bytes: Uint8Array):
+  { path, bytes, sha256, model: string | null, valid: boolean | null };
+function removeModel(path: string): boolean;
+function modelsInstalled(): string[];
 ```
 
 `job` is the job JSON of `docs/engine-api.md` §3. Inputs are passed as the
@@ -76,6 +81,9 @@ Every message has `protocol_version` (currently 1) and `id`.
 | `explain` | `job`, `files` (transferred) | `{module, lines}` |
 | `run` | `job`, `files` (transferred), `outputs?: 'memory' \| {opfs: dir}`, `cancel_flag?`, `module?` | `{module, summary, exit_code, outputs}`; output `data` buffers are transferred |
 | `cancel` | `target` (a run id) | `{dropped}` |
+| `install-model` | `path`, `data: ArrayBuffer` (transferred) | `{path, bytes, sha256, model, valid, module}` |
+| `remove-model` | `path` | `{removed}` |
+| `models` | | `{models: [{path, bytes}]}` |
 
 Worker to page: `{type: 'result', request, id, result}`, `{type: 'error',
 request, id, error: {code, message, hint, exit_code}}`, and for runs
@@ -145,7 +153,8 @@ assumed.
 | `image-svg` | SVG to raster; PNG, JPEG, WebP encoders |
 | `image-trace` | `image.trace` and raster to SVG; PNG, JPEG, WebP decoders |
 | `pdf` | the `pdf.*` tools that need no rasterizer (merge, split, rotate, protect, extract-text, ...) |
-| `pdf-render` | `pdf.render`, `pdf.to-svg`, `pdf.ocr` and PDF to PNG/JPEG; hayro without its embedded standard-14 fonts and CMaps (standard fonts come from the font pack) |
+| `pdf-render` | `pdf.render`, `pdf.to-svg`, `pdf.ocr` and PDF to PNG/JPEG; hayro without its embedded standard-14 fonts and CMaps (standard fonts come from the font pack). `pdf.ocr` here has no OCR engine: OCR jobs go to `ml` |
+| `ml` (secondary) | `ml.ocr`, `ml.remove-background`, `ml.upscale`, `ml.transcribe`, `ml.models` (rten, ocrs); PNG, JPEG, WebP codecs; audio decoding; the `pdf-render` tools, so `pdf.ocr` finds `ml.ocr` in the same module |
 
 The render family (vector pages to raster, PDF and SVG through `oxi-render`)
 is in `office-pdf`, `slides` and `all` only. With hayro's embedded fonts off,
@@ -209,6 +218,55 @@ whether it was built without the pack and has code that uses it
 fonts compiled in, for comparisons. Native builds of `oxi-render` (the CLI, the
 C ABI, Python, Node) are unchanged and keep the pack compiled in.
 
+### ML models
+
+The `ml` module runs the local-ML tools (`ml.ocr`, `ml.remove-background`,
+`ml.upscale`, `ml.transcribe`) and `pdf.ocr`, which finds `ml.ocr` in the same
+registry. Models are **never bundled**: the page supplies each file's bytes
+(picked from disk, or downloaded by the page from the URL in `MODELS.md`) and
+installs it under its relative name from `MODELS.md`:
+
+```js
+const client = new OxiClient({ baseUrl: '/wasm/' });
+const info = await client.installModel('matting/u2netp.onnx', await file.arrayBuffer());
+// {path, bytes, sha256, model: 'u2netp', valid: true, module: 'ml'}
+await client.listModels();               // [{path: 'matting/u2netp.onnx', bytes: 4574861}]
+const run = client.run({ pipeline: 'ml.remove-background', format: 'png', allow_experimental: true },
+  [{ name: 'photo.jpg', data }]);
+await client.removeModel('matting/u2netp.onnx');
+```
+
+| Tool | Files to install (names and SHA-256 in `MODELS.md`) |
+| --- | --- |
+| `ml.ocr`, `pdf.ocr` | `ocr/text-detection.onnx`, `ocr/text-recognition.onnx` (or `.rten`) |
+| `ml.remove-background` | `matting/u2netp.onnx` |
+| `ml.upscale` | `upscale/realesr-general-x4v3.onnx` (`model=general`) or `upscale/RealESRGAN_x4plus.onnx` (`model=x4plus`) |
+| `ml.transcribe` | `whisper/tiny/encoder_model.onnx`, `whisper/tiny/decoder_model_merged.onnx`, `whisper/tiny/tokenizer.json` (`model=tiny`; `whisper/base/...` for `base`) |
+
+How it works: `oxi-ml` has a process-wide in-memory model store (one per wasm
+instance). A tool run without `model_dir` (always, in the browser) reads its
+files from that store with the same checks as files in a model directory:
+relative names without `..`, `ctx.limits` on the size, and for manifest files
+the size and SHA-256 of `MODELS.md`. A wrong file is refused at run time
+(`E-ML-MODEL-SIZE`, `E-ML-MODEL-HASH`), never used silently; `installModel`
+already reports it (`valid: false`). A file of your own can be installed under
+any other relative name and named in the options (`ml.remove-background`'s
+`model`, `ml.upscale`'s `model`, `ml.ocr`'s `det_model`/`rec_model`/`alphabet`),
+without a hash. A missing file is `E-ML-MODEL-MISSING`, with a hint that names
+the file, its size and URL.
+
+The worker keeps every installed file and installs it into each instance of a
+module with ML tools when that instance is created (modules load lazily, and
+are recreated after a trap or to install fonts). The client keeps a copy too
+(`keepModels`, default true) and re-sends it after a worker restart (a cancel
+on a page that is not cross-origin isolated). Memory: a model lives in the
+page (unless `keepModels: false`), in the worker and in wasm memory, and a run
+copies it once more while it loads it; the Whisper base decoder alone is
+209 MB, so prefer `tiny` in the browser. wasm32 caps a module's memory at 4 GiB.
+
+Inference is single-threaded in the browser (see "Threads"); real models are
+slow there: expect seconds per page for OCR and much longer for Whisper.
+
 ### Sizes
 
 Measured on 2026-12-14 with `node scripts/build.mjs` (wasm profile, `external-fonts`, wasm-bindgen 0.2.130, `wasm-opt -Oz`, gzip -9). MB = 10^6 bytes. Budgets from `docs/architecture.md`: core under 2 MB gzipped, each family module under 3 MB gzipped.
@@ -230,7 +288,8 @@ Measured on 2026-12-14 with `node scripts/build.mjs` (wasm profile, `external-fo
 | `font` | data, text, crypto, font | 5.19 MB | 2.24 MB | 3 MB | within | 2.24 MB |  |
 | `audio` | data, text, crypto, audio | 6.61 MB | 2.64 MB | 3 MB | within | 2.63 MB |  |
 | `video` | data, text, crypto, video | 6.39 MB | 2.55 MB | 3 MB | within | 2.55 MB |  |
-| `all` | every family above | 39.38 MB | 15.61 MB | 3 MB | **over** | 16.09 MB | every family |
+| `ml` (secondary) | data, text, crypto, image (web codecs), pdf (render tools), audio, ml | 13.27 MB | 5.22 MB | 3 MB | **over** | | rten and ocrs, hayro, symphonia; no model weights |
+| `all` | every family above except `ml` | 39.38 MB | 15.61 MB | 3 MB | **over** | 16.09 MB | every family |
 | font pack | `fonts/fonts-<hash>.pack`, fetched only by jobs that need fonts | 2.32 MB | 2.32 MB | | | 2.32 MB | 20 faces, Brotli-11 (gzip adds nothing) |
 
 Before the font pack was split out (same day, same build settings, fonts
@@ -238,8 +297,12 @@ compiled in): `image` 12.45 MB / 6.41 MB gzipped, `pdf` 13.13 / 6.87, `office`
 (then with Typst) 26.94 / 12.11, `slides` 8.90 / 4.95.
 
 Every family module includes the core (about 1.6 MB of the gzipped size). `all`
-is the fallback for cross-family jobs and is far over any budget. Two modules
-remain over budget:
+is the fallback for cross-family jobs and is far over any budget, and its
+`.wasm` (37.6 MiB) is over the 25 MiB per-file limit of Cloudflare Pages: a
+static site leaves it out (`scripts/pages.mjs`). Every other `.wasm` is under
+24 MiB (`office-pdf` is the largest, 23.5 MiB). `ml` (12.7 MiB) is over the
+gzip budget by design: it is downloaded only for ML jobs, whose models are
+far larger. `all` does not include `ml`. Two other modules remain over budget:
 
 - `pdf-render` (3.29 MB): built without hayro's embedded standard-14 fonts
   and CMaps (they were about 0.5 MB gzipped; the standard fonts come from the
@@ -285,10 +348,21 @@ cargo install wasm-bindgen-cli --version 0.2.130   # must match the wasm-bindgen
 cargo install wasm-opt                             # optional; binaryen's optimizer
 cd crates/oxi-wasm
 npm install                                        # TypeScript, locally
-node scripts/build.mjs                             # or --modules core,pdf, or --js-only
+node scripts/build.mjs                             # or --modules core,pdf, or --js-only, or --omit all
 npm test                                           # Node tests (need the core module)
 node scripts/serve.mjs                             # demo on http://localhost:8080/
 ```
+
+For a static host with a per-file size limit (Cloudflare Pages: 25 MiB), copy
+the build without the modules over 24 MiB (today only `all`):
+
+```sh
+node scripts/pages.mjs --out <site>/wasm        # dist/ is left as it is
+```
+
+Every single-family job finds its module without `all` (`js/src/select.ts`);
+only a job that spans families with no module covering it (rare: PDF to JPEG is
+in `pdf-render`, DOCX to PDF in `office-pdf`) then fails with `E-NO-ROUTE`.
 
 The build script stops when less than 2 GB of disk is free. `wasm-opt` runs
 with SIMD enabled because some dependencies use `simd128` (all current browsers
@@ -300,7 +374,14 @@ support it).
 - `tests/node/wasm-core.test.mjs`: loads the built core module in Node and runs
   probe, tools, explain, a JSON to YAML conversion, an inspect tool, error paths
   (thrown and per input), event order and a pre-set cancel flag.
-- `tests/node/select.test.mjs`: module selection against a synthetic manifest.
+- `tests/node/select.test.mjs`: module selection against a synthetic manifest,
+  including `pdf.ocr` needing `ml.ocr` and a manifest without `all`.
+- `tests/node/ml.test.mjs`: the `ml` module with tiny generated ONNX models
+  from `tests/fixtures/` (not real weights): `install-model`, `models` and
+  `remove-model`; `ml.remove-background` and `ml.ocr` end to end; a module
+  instance recreated after a trap gets the models again; a wrong file under a
+  manifest name is reported (`valid: false`) and refused; bad paths are
+  refused; `pdf.ocr` runs in `ml` and reaches the installed models.
 - `tests/node/modules.test.mjs`: module selection against the built manifest,
   and the job run in the chosen module: PDF merge (`pdf`), PDF to PNG with and
   without text (`pdf-render`; the text page fetches the font pack once and

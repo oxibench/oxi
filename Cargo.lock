@@ -6607,6 +6607,7 @@ dependencies = [
  "oxi-detect",
  "oxi-font",
  "oxi-image",
+ "oxi-ml",
  "oxi-office",
  "oxi-pdf",
  "oxi-render",

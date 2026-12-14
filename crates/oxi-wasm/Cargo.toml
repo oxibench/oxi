@@ -60,6 +60,12 @@ archive = ["core", "dep:oxi-archive"]
 font = ["core", "dep:oxi-font"]
 audio = ["core", "dep:oxi-audio"]
 video = ["core", "dep:oxi-video"]
+# Local ML (oxi-ml: OCR, background removal, upscaling, transcription with
+# rten) plus what its jobs need around it: PNG, JPEG and WebP codecs for the
+# rasters, audio decoding for `ml.transcribe`, and PDF page rendering so
+# `pdf.ocr` finds `ml.ocr` in the same module. Models are never bundled: the
+# page installs their bytes with `installModel`.
+ml = ["core", "pdf-render", "audio", "image-codecs", "dep:oxi-ml"]
 # Every family that compiles to wasm32, in one module: the fallback when a job
 # spans families (a PDF rasterised to PNG needs pdf and image).
 all = ["image", "image-avif", "image-svg", "image-trace", "pdf", "pdf-render", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
@@ -93,6 +99,7 @@ oxi-archive = { workspace = true, optional = true }
 oxi-font = { workspace = true, optional = true }
 oxi-audio = { workspace = true, optional = true }
 oxi-video = { workspace = true, optional = true }
+oxi-ml = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

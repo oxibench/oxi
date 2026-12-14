@@ -166,6 +166,41 @@
     return code === 'E-CANCELLED' && again.exit_code === 0;
   });
 
+  if (manifest.modules.some((m) => m.name === 'ml')) {
+    // tests/fixtures/mean-matte.onnx (a generated stand-in matting model).
+    const matte = () => Uint8Array.from(atob('CAgSC294aS1tbC10ZXN0Oo0BCj8KBWlucHV0EgVtYXR0ZRoFbWF0dGUiClJlZHVjZU1lYW4qCwoEYXhlc0ABoAEHKg8KCGtlZXBkaW1zGAGgAQISBHRlc3RaIQoFaW5wdXQSGAoWCAESEgoCCAEKAggDCgMIwAIKAwjAAmIhCgVtYXR0ZRIYChYIARISCgIIAQoCCAEKAwjAAgoDCMACQgQKABAN'), (c) => c.charCodeAt(0));
+    const halfWhite = async () => {
+      const canvas = new OffscreenCanvas(8, 4);
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, 8, 4);
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, 4, 4);
+      return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+    };
+    const job = { pipeline: 'ml.remove-background:model=test/matte.onnx', format: 'png', allow_experimental: true };
+    await attempt('installModel, listModels and an ML run in the ml module', async () => {
+      const inst = await client.installModel('test/matte.onnx', matte());
+      const list = await client.listModels();
+      const r = await client.run(job, [{ name: 'a.png', data: await halfWhite() }]).result;
+      info.ml = { inst, list, module: r.module, failures: r.summary.failures };
+      const out = new Uint8Array(r.outputs[0]?.data ?? new ArrayBuffer(0));
+      return inst.module === 'ml' && inst.valid === null && list.length === 1 && r.module === 'ml' && out[0] === 0x89;
+    });
+    await attempt('models are installed again after a worker restart', async () => {
+      const plain = new OxiClient({ baseUrl: location.origin + '/', sharedCancel: false });
+      await plain.installModel('test/matte.onnx', matte().buffer);
+      const h = plain.run({ format: 'yaml' }, [{ name: 'f.json', data: buf({ f: 1 }) }]);
+      h.cancel(); // restarts the worker
+      await h.result.catch(() => {});
+      const list = await plain.listModels();
+      const r = await plain.run(job, [{ name: 'a.png', data: await halfWhite() }]).result;
+      plain.terminate();
+      info.mlRestart = { list, exit: r.exit_code, failures: r.summary.failures };
+      return list.length === 1 && r.exit_code === 0;
+    });
+  }
+
   client.terminate();
   return { checks, info };
 })();

@@ -8,10 +8,13 @@ import {
   type ExplainResult,
   type FileInput,
   type InitResult,
+  type InstallModelResult,
   type Job,
+  type ModelsResult,
   type OutputSink,
   type OxiErrorInfo,
   type ProbeResult,
+  type RemoveModelResult,
   type Request,
   type Response,
   type RunResult,
@@ -40,6 +43,13 @@ export interface ClientOptions {
    * cross-origin isolated. Otherwise cancel terminates and restarts the worker.
    */
   sharedCancel?: boolean;
+  /**
+   * Keep a copy of each installed model on the page, so the models are
+   * installed again when the worker is restarted (a cancel on a page that is
+   * not cross-origin isolated restarts it). Default true. False saves the
+   * memory of that copy; after a restart, call `installModel` again.
+   */
+  keepModels?: boolean;
 }
 
 /** A rejected request: the engine's error, with `code`, `hint` and `exit_code`. */
@@ -99,6 +109,8 @@ export class OxiClient {
   private pending = new Map<number, Pending>();
   private ready: Promise<InitResult> | null = null;
   private readyResolved = false;
+  /** Copies of installed models by normalised path, for a restarted worker. */
+  private models = new Map<string, Uint8Array>();
 
   constructor(opts: ClientOptions) {
     this.opts = opts;
@@ -238,6 +250,45 @@ export class OxiClient {
   }
 
   /**
+   * Install a model file for the ML tools. `path` is its relative name in
+   * `MODELS.md` (such as `matting/u2netp.onnx`) or a name of your own model.
+   * `data` (an `ArrayBuffer` is transferred and detached here; a `Uint8Array`
+   * is copied) stays in the worker and is installed into every module
+   * instance with ML tools. Resolves with the file's SHA-256 and, for a
+   * manifest file, whether it matches. Rejects with `E-ML-MODEL-PATH` for an
+   * absolute name or one with `..`, `E-WASM-NO-ML` when the build has no ML
+   * module. With `keepModels` (the default) the client keeps a copy and
+   * installs it again if the worker is restarted.
+   */
+  async installModel(path: string, data: ArrayBuffer | Uint8Array): Promise<InstallModelResult> {
+    await this.init();
+    const keep = this.opts.keepModels ?? true;
+    const copy = keep ? new Uint8Array(data).slice() : null;
+    const buf = data instanceof ArrayBuffer ? data : (data.slice().buffer as ArrayBuffer);
+    const result = await this.send<'install-model', InstallModelResult>('install-model', { path, data: buf }, [buf]).promise;
+    if (copy) this.models.set(result.path, copy);
+    return result;
+  }
+
+  /** Forget an installed model file. Resolves `{removed}`. */
+  async removeModel(path: string): Promise<RemoveModelResult> {
+    await this.init();
+    this.models.delete(
+      path
+        .split('/')
+        .filter((p) => p !== '' && p !== '.')
+        .join('/'),
+    );
+    return this.send<'remove-model', RemoveModelResult>('remove-model', { path }).promise;
+  }
+
+  /** The installed model files: `[{path, bytes}]`, sorted by path. */
+  async listModels(): Promise<ModelsResult['models']> {
+    await this.init();
+    return (await this.send<'models', ModelsResult>('models', {}).promise).models;
+  }
+
+  /**
    * Terminate the worker and start a fresh one. The run `cancelledId` rejects
    * with `E-CANCELLED`; every other pending request rejects with `reason`
    * (their transferred buffers went with the old worker).
@@ -257,6 +308,11 @@ export class OxiClient {
     }
     this.start();
     this.init().catch(() => {});
+    // Posted right after `init`, so the new worker has them before any later request.
+    for (const [path, bytes] of this.models) {
+      const buf = bytes.slice().buffer as ArrayBuffer;
+      this.send('install-model', { path, data: buf }, [buf]).promise.catch(() => {});
+    }
   }
 
   /** Stop the worker. Pending requests reject with `E-WASM-TERMINATED`. */
@@ -266,5 +322,6 @@ export class OxiClient {
       p.reject(new OxiWasmError({ code: 'E-WASM-TERMINATED', message: 'the client was terminated', hint: null, exit_code: 1 }));
     }
     this.pending.clear();
+    this.models.clear();
   }
 }

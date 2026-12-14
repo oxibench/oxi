@@ -19,6 +19,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub fn module_name() -> &'static str {
     if cfg!(feature = "all") {
         "all"
+    } else if cfg!(feature = "ml") {
+        "ml"
     } else if cfg!(feature = "image-avif") {
         "image-avif"
     } else if cfg!(feature = "image-svg") {
@@ -83,6 +85,17 @@ pub fn registry() -> Arc<Registry> {
         any(feature = "image-avif", feature = "image-svg", feature = "image-trace")
     ))]
     oxi_image::register_prober(&mut reg);
+    // `ml`: the web formats in and out, for the rasters its tools take and give.
+    #[cfg(all(
+        feature = "ml",
+        not(any(
+            feature = "image",
+            feature = "image-avif",
+            feature = "image-svg",
+            feature = "image-trace"
+        ))
+    ))]
+    oxi_image::register_web_codecs(&mut reg);
     #[cfg(all(
         not(feature = "image"),
         any(feature = "image-avif", feature = "image-trace")
@@ -124,6 +137,8 @@ pub fn registry() -> Arc<Registry> {
     oxi_audio::register(&mut reg);
     #[cfg(feature = "video")]
     oxi_video::register(&mut reg);
+    #[cfg(feature = "ml")]
+    oxi_ml::register(&mut reg);
     Arc::new(reg)
 }
 
@@ -153,6 +168,7 @@ pub fn families() -> Vec<&'static str> {
         (cfg!(feature = "font"), "font"),
         (cfg!(feature = "audio"), "audio"),
         (cfg!(feature = "video"), "video"),
+        (cfg!(feature = "ml"), "ml"),
     ] {
         if on {
             f.push(name);
@@ -230,6 +246,7 @@ pub fn module_info(reg: &Registry) -> Json {
         "families": families(),
         "threads": false,
         "fonts": json!({"external": fonts_external(), "used": uses_fonts()}),
+        "ml": has_ml(),
         "tools": tools,
         "reads": reads,
         "writes": writes,
@@ -378,6 +395,71 @@ pub fn fonts_installed() -> bool {
 /// it can stop early, its result is discarded (see [`run`]).
 pub fn fonts_missing() -> bool {
     font_glue::missing()
+}
+
+/// Install model file `path` (a relative name from `MODELS.md`, such as
+/// `matting/u2netp.onnx`, or any relative name for a model of your own) in
+/// this module's in-memory model store. Returns what was installed as JSON:
+/// `{path, bytes, sha256, model, valid}` (`model` and `valid` are null for a
+/// name outside the manifest). `E-WASM-NO-ML` in a module without ML tools.
+pub fn install_model(path: &str, bytes: Vec<u8>) -> Result<Json> {
+    model_glue::install(path, bytes)
+}
+
+/// Remove `path` from the in-memory model store. True when it was installed.
+pub fn remove_model(path: &str) -> bool {
+    model_glue::remove(path)
+}
+
+/// Names in the in-memory model store, sorted.
+pub fn models_installed() -> Vec<String> {
+    model_glue::installed()
+}
+
+/// Whether this module has the ML tools (and so an in-memory model store).
+pub fn has_ml() -> bool {
+    cfg!(feature = "ml")
+}
+
+#[cfg(feature = "ml")]
+mod model_glue {
+    use serde_json::{Value as Json, json};
+
+    pub fn install(path: &str, bytes: Vec<u8>) -> oxi::Result<Json> {
+        let m = oxi_ml::install_model(path, bytes)?;
+        Ok(json!({
+            "path": m.path,
+            "bytes": m.bytes,
+            "sha256": m.sha256,
+            "model": m.model,
+            "valid": m.valid,
+        }))
+    }
+    pub fn remove(path: &str) -> bool {
+        oxi_ml::remove_model(path)
+    }
+    pub fn installed() -> Vec<String> {
+        oxi_ml::installed_models()
+    }
+}
+
+#[cfg(not(feature = "ml"))]
+mod model_glue {
+    use serde_json::Value as Json;
+
+    pub fn install(_path: &str, _bytes: Vec<u8>) -> oxi::Result<Json> {
+        Err(oxi::OxiError::usage(
+            "E-WASM-NO-ML",
+            format!("the {} module has no ML tools", super::module_name()),
+        )
+        .with_hint("install models into the `ml` module"))
+    }
+    pub fn remove(_path: &str) -> bool {
+        false
+    }
+    pub fn installed() -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Run a job. When anything in the run asked for the bundled fonts before they
@@ -557,6 +639,43 @@ mod tests {
         let job = build_job(r#"{"format":"yaml"}"#, vec![file(b"{\"a\": 1}", "a.json")]).unwrap();
         let summary = run(&engine(), &job, Arc::new(|_: Event| {}), CancelToken::new()).unwrap();
         assert!(summary.ok(), "{}", summary.to_json());
+    }
+
+    #[test]
+    #[cfg(not(feature = "ml"))]
+    fn a_module_without_ml_refuses_models() {
+        assert!(!has_ml());
+        let err = install_model("matting/u2netp.onnx", b"x".to_vec()).unwrap_err();
+        assert_eq!(err.code, "E-WASM-NO-ML");
+        assert!(!remove_model("matting/u2netp.onnx"));
+        assert!(models_installed().is_empty());
+        assert_eq!(module_info(&registry())["ml"], false);
+    }
+
+    #[test]
+    #[cfg(feature = "ml")]
+    fn the_ml_module_installs_models_and_runs_ml_tools() {
+        assert_eq!(
+            module_name(),
+            if cfg!(feature = "all") { "all" } else { "ml" }
+        );
+        let reg = registry();
+        for id in [
+            "ml.ocr",
+            "ml.remove-background",
+            "ml.upscale",
+            "ml.transcribe",
+            "pdf.ocr",
+        ] {
+            assert!(reg.get(id).is_some(), "{id} missing");
+        }
+        let j = install_model("wasmtest/a.onnx", b"abc".to_vec()).unwrap();
+        assert_eq!(j["path"], "wasmtest/a.onnx");
+        assert!(j["model"].is_null());
+        assert!(models_installed().contains(&"wasmtest/a.onnx".to_string()));
+        assert!(remove_model("wasmtest/a.onnx"));
+        let err = install_model("../a.onnx", b"abc".to_vec()).unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-PATH");
     }
 
     #[test]

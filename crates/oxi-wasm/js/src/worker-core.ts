@@ -7,6 +7,7 @@ import {
   oxiError,
   type EngineEvent,
   type FileInput,
+  type InstallModelResult,
   type Manifest,
   type ManifestModule,
   type OutputFile,
@@ -41,6 +42,10 @@ interface WasmGlue {
   /** Absent in modules built before fonts were split out. */
   installFonts?(pack: Uint8Array): void;
   fontsInstalled?(): boolean;
+  /** Only meaningful in modules with ML tools (`ManifestModule.ml`). */
+  installModel?(path: string, bytes: Uint8Array): unknown;
+  removeModel?(path: string): boolean;
+  modelsInstalled?(): string[];
 }
 
 export interface Host {
@@ -74,6 +79,14 @@ function ownBuffer(a: Uint8Array): ArrayBuffer {
     return a.buffer;
   }
   return a.slice().buffer as ArrayBuffer;
+}
+
+/** The store key Rust uses: `.` and empty segments dropped. Path rules are checked in Rust. */
+function modelKey(path: string): string {
+  return path
+    .split('/')
+    .filter((p) => p !== '' && p !== '.')
+    .join('/');
 }
 
 function safeName(name: string): string {
@@ -129,6 +142,10 @@ export function createHandler(host: Host): (req: Request) => void {
   // The font pack: fetched once, on the first job that needs fonts.
   let fontPack: Promise<Uint8Array> | null = null;
   let fontBytes: Uint8Array | null = null;
+  // Installed model files by normalised path. The worker keeps them, so every
+  // instance of a module with ML tools gets them: modules load lazily and are
+  // recreated after a trap or to install fonts.
+  const models = new Map<string, Uint8Array>();
   // Bumped when a module traps, so the next import gets a fresh instance.
   const generation = new Map<string, number>();
   const cancelled = new Set<number>();
@@ -205,7 +222,35 @@ export function createHandler(host: Host): (req: Request) => void {
         throw e;
       }
     }
+    if (module.ml && glue.installModel) {
+      for (const [path, bytes] of models) glue.installModel(path, bytes);
+    }
     return { module, glue, engine: new glue.Engine(JSON.stringify(config)) };
+  }
+
+  /** Module instances already loaded (or loading) that have ML tools. */
+  async function loadedMl(): Promise<Loaded[]> {
+    const out: Loaded[] = [];
+    for (const p of [...loaded.values()]) {
+      try {
+        const l = await p;
+        if (l.module.ml && l.glue.installModel) out.push(l);
+      } catch {
+        // A module that failed to load has nothing installed.
+      }
+    }
+    return out;
+  }
+
+  /** The module to check a model in: a loaded ML module, else the smallest one. */
+  async function mlModule(): Promise<Loaded> {
+    const [first] = await loadedMl();
+    if (first) return first;
+    const m = [...(manifest?.modules ?? [])].filter((x) => x.ml).sort((a, b) => a.gzip_bytes - b.gzip_bytes)[0];
+    if (!m) {
+      throw oxiError('E-WASM-NO-ML', 'this build has no module with ML tools', 3, 'build the `ml` module: node scripts/build.mjs --modules ml');
+    }
+    return load(m.name);
   }
 
   /** The font pack's bytes, fetched on first call (and again only after a failure). */
@@ -297,7 +342,7 @@ export function createHandler(host: Host): (req: Request) => void {
    * for want of a route or tool moves on to a larger module; any other plan
    * error (an undetectable input, bad options) is the same in every module, so
    * it is returned with the module and `run` reports it per input, as the
-   * engine does. When no module plans the job, the largest one is returned.
+   * engine does. When no module plans the job, the last one tried is returned.
    */
   async function choose(
     jobJson: string,
@@ -439,6 +484,37 @@ export function createHandler(host: Host): (req: Request) => void {
           },
           transfer,
         );
+        return;
+      }
+      case 'install-model': {
+        if (!manifest) throw oxiError('E-WASM-INIT', 'the worker is not initialised', 2, 'send `init` first');
+        const bytes = new Uint8Array(req.data);
+        const l = await mlModule();
+        // Rust checks the path and the manifest hash; an error leaves nothing installed.
+        const info = l.glue.installModel?.(req.path, bytes) as Omit<InstallModelResult, 'module'>;
+        models.set(info.path, bytes);
+        for (const other of await loadedMl()) {
+          if (other !== l) other.glue.installModel?.(info.path, bytes);
+        }
+        post({
+          type: 'result',
+          request: 'install-model',
+          id: req.id,
+          protocol_version: PROTOCOL_VERSION,
+          result: { ...info, module: l.module.name },
+        });
+        return;
+      }
+      case 'remove-model': {
+        const key = modelKey(req.path);
+        const removed = models.delete(key);
+        for (const l of await loadedMl()) l.glue.removeModel?.(key);
+        post({ type: 'result', request: 'remove-model', id: req.id, protocol_version: PROTOCOL_VERSION, result: { removed } });
+        return;
+      }
+      case 'models': {
+        const list = [...models].map(([path, b]) => ({ path, bytes: b.byteLength })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        post({ type: 'result', request: 'models', id: req.id, protocol_version: PROTOCOL_VERSION, result: { models: list } });
         return;
       }
       case 'cancel': {

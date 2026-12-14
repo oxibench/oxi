@@ -1,14 +1,21 @@
-//! Read a model file from `model_dir` only, after a size and SHA-256 check.
+//! Read a model file from `model_dir`, or from the in-memory model store,
+//! after a size and SHA-256 check.
 //!
-//! This is the one place in the crate that touches the file system.
+//! This is the one place in the crate that touches the file system. The
+//! in-memory store ([`install_model`]) is for hosts without one (WebAssembly):
+//! the host hands the bytes of each model file over under its relative name,
+//! and a tool run without `model_dir` reads from it with the same path rules,
+//! size limit and, for manifest files, size and SHA-256 checks.
 
 use crate::error::missing_file;
 use crate::manifest::Model;
 use oxi_core::{Ctx, OxiError, Result};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// A file to load. Tests build these; the manifest converts into them.
 pub(crate) struct FileSpec<'a> {
@@ -27,39 +34,62 @@ pub(crate) fn require_model(
     dir: Option<&Path>,
     model: &'static Model,
 ) -> Result<()> {
-    let Some(dir) = dir else {
-        let file = model
-            .files
-            .first()
-            .ok_or_else(|| OxiError::internal(format!("model `{}` has no files", model.name)))?;
-        return Err(crate::error::missing_dir(
-            tool, model.name, file.name, file.bytes, file.url,
-        ));
-    };
+    if model.files.is_empty() {
+        return Err(OxiError::internal(format!(
+            "model `{}` has no files",
+            model.name
+        )));
+    }
     for spec in model.spec() {
-        let _bytes = read_verified(ctx, dir, &spec)?;
+        let _bytes = read_manifest(ctx, tool, dir, &spec)?;
     }
     Ok(())
+}
+
+/// Read and check manifest file `file`: from `dir` when it is set, else from
+/// the in-memory store. Absent from both is `E-ML-MODEL-MISSING`.
+pub(crate) fn read_manifest(
+    ctx: &Ctx,
+    tool: &str,
+    dir: Option<&Path>,
+    file: &FileSpec<'_>,
+) -> Result<Vec<u8>> {
+    match dir {
+        Some(dir) => read_verified(ctx, dir, file),
+        None => read_verified_memory(ctx, file)?.ok_or_else(|| {
+            crate::error::missing_dir(tool, file.model, file.name, file.bytes, file.url)
+        }),
+    }
+}
+
+/// Read a user-supplied model `name` with no manifest hash: jailed inside
+/// `dir` when it is set, else from the in-memory store. `missing` builds the
+/// error for a name absent from the store.
+pub(crate) fn read_user(
+    ctx: &Ctx,
+    dir: Option<&Path>,
+    name: &str,
+    missing: &dyn Fn() -> OxiError,
+) -> Result<Vec<u8>> {
+    match dir {
+        Some(dir) => read_jailed(ctx, dir, name),
+        None => read_memory(ctx, name)?.ok_or_else(missing),
+    }
+}
+
+/// True when `name` is a usable file in `dir`, or in the in-memory store when
+/// `dir` is not set.
+pub(crate) fn exists(dir: Option<&Path>, name: &str) -> bool {
+    match dir {
+        Some(dir) => exists_jailed(dir, name),
+        None => normalized(name).is_ok_and(|key| memory().contains_key(&key)),
+    }
 }
 
 /// Read `file` from `dir` if the relative name stays inside `dir` and the
 /// bytes match `file.sha256`.
 pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Result<Vec<u8>> {
-    ctx.check_cancelled()?;
-    check_relative(file.name)?;
-    if file.bytes == 0 {
-        return Err(OxiError::corrupt(
-            "E-ML-MODEL-SIZE",
-            format!("model file `{}` declares a size of 0", file.name),
-        ));
-    }
-    ctx.limits.check_input(file.bytes)?;
-    let expected = decode_sha256(file.sha256).ok_or_else(|| {
-        OxiError::internal(format!(
-            "model file `{}` has a SHA-256 that is not 64 hex digits",
-            file.name
-        ))
-    })?;
+    let expected = precheck(ctx, file)?;
 
     let missing = || missing_file(dir, file.model, file.name, file.bytes, file.url);
     let (mut handle, canon_file, len) = open_jailed(dir, file.name, &missing)?;
@@ -100,16 +130,37 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
     }
     let digest = hasher.finalize();
     if !digest_eq(digest.as_slice(), &expected) {
-        return Err(OxiError::corrupt(
-            "E-ML-MODEL-HASH",
-            format!(
-                "model file `{}` does not match its manifest SHA-256",
-                file.name
-            ),
-        )
-        .with_hint("replace it with the exact file listed in MODELS.md"));
+        return Err(hash_mismatch(file.name));
     }
     Ok(got)
+}
+
+/// The checks that come before any byte is read: a relative name, a declared
+/// size within `ctx.limits`, and a well-formed manifest SHA-256 (returned).
+fn precheck(ctx: &Ctx, file: &FileSpec<'_>) -> Result<[u8; 32]> {
+    ctx.check_cancelled()?;
+    check_relative(file.name)?;
+    if file.bytes == 0 {
+        return Err(OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{}` declares a size of 0", file.name),
+        ));
+    }
+    ctx.limits.check_input(file.bytes)?;
+    decode_sha256(file.sha256).ok_or_else(|| {
+        OxiError::internal(format!(
+            "model file `{}` has a SHA-256 that is not 64 hex digits",
+            file.name
+        ))
+    })
+}
+
+fn hash_mismatch(name: &str) -> OxiError {
+    OxiError::corrupt(
+        "E-ML-MODEL-HASH",
+        format!("model file `{name}` does not match its manifest SHA-256"),
+    )
+    .with_hint("replace it with the exact file listed in MODELS.md")
 }
 
 /// Read a user-supplied model file `name` from `dir` with no manifest hash.
@@ -363,15 +414,17 @@ pub(crate) fn inspect_file(
     dir: Option<&Path>,
     file: &FileSpec<'_>,
 ) -> Result<FileState> {
-    let Some(dir) = dir else {
-        return Ok(FileState {
+    let read = match dir {
+        Some(dir) => read_verified(ctx, dir, file).map(Some),
+        None => verify_memory(ctx, file).map(|found| found.map(|_| Vec::new())),
+    };
+    match read {
+        Ok(None) => Ok(FileState {
             present: false,
             valid: false,
             reason: "missing",
-        });
-    };
-    match read_verified(ctx, dir, file) {
-        Ok(_) => Ok(FileState {
+        }),
+        Ok(Some(_)) => Ok(FileState {
             present: true,
             valid: true,
             reason: "ok",
@@ -395,6 +448,198 @@ fn state_from_error(err: &OxiError) -> FileState {
         valid: false,
         reason,
     }
+}
+
+// ---------------------------------------------------------------------------
+// In-memory model store
+// ---------------------------------------------------------------------------
+
+/// Largest file [`install_model`] accepts. Each run also applies
+/// `ctx.limits` (`check_input`) before it uses a file.
+const MAX_INSTALL_BYTES: u64 = 2 << 30;
+
+/// One installed file. The bytes never change after installation, so their
+/// SHA-256 is computed once, at install time.
+struct MemFile {
+    bytes: Arc<Vec<u8>>,
+    sha256: [u8; 32],
+}
+
+/// Installed files by normalised relative name. A `BTreeMap`, so listings
+/// come out sorted (deterministic).
+fn memory() -> MutexGuard<'static, BTreeMap<String, MemFile>> {
+    static MEMORY: OnceLock<Mutex<BTreeMap<String, MemFile>>> = OnceLock::new();
+    let lock = MEMORY.get_or_init(|| Mutex::new(BTreeMap::new()));
+    // The map holds no invariant a panic could break halfway.
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The store key for `name`: path rules of [`check_relative`], `.` segments
+/// dropped, `/` separators.
+fn normalized(name: &str) -> Result<String> {
+    check_relative(name)?;
+    let parts: Vec<&str> = name
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if parts.is_empty() {
+        return Err(escaped(name));
+    }
+    Ok(parts.join("/"))
+}
+
+/// What [`install_model`] found out about a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledModel {
+    /// Normalised relative name the file is stored under.
+    pub path: String,
+    /// Size in bytes.
+    pub bytes: u64,
+    /// SHA-256 of the bytes, lowercase hex.
+    pub sha256: String,
+    /// Manifest model this name belongs to (`MODELS.md`), if any.
+    pub model: Option<&'static str>,
+    /// For a manifest file: whether size and SHA-256 match the manifest. A
+    /// file that does not match stays installed (it can still serve as a
+    /// user-supplied model under its name) but a tool that needs the
+    /// manifest file refuses it with `E-ML-MODEL-HASH` or `E-ML-MODEL-SIZE`.
+    pub valid: Option<bool>,
+}
+
+/// Install model file `path` (relative, such as `matting/u2netp.onnx`, the
+/// names of `MODELS.md`) in this process's in-memory model store, replacing
+/// any file of that name. Tools run without `model_dir` read model files from
+/// this store, with the same path rules, input limit and manifest checks as
+/// files in `model_dir`. For hosts without a file system (WebAssembly).
+///
+/// `E-ML-MODEL-PATH` for an absolute name or one with `..`, `E-ML-MODEL-SIZE`
+/// for no bytes, `E-LIMIT-INPUT` above 2 GiB.
+pub fn install_model(path: &str, bytes: Vec<u8>) -> Result<InstalledModel> {
+    let key = normalized(path)?;
+    if bytes.is_empty() {
+        return Err(OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{key}` is empty"),
+        ));
+    }
+    let len = bytes.len() as u64;
+    if len > MAX_INSTALL_BYTES {
+        return Err(OxiError::limit(
+            "input",
+            format!(
+                "model file `{key}` is {len} bytes; at most {MAX_INSTALL_BYTES} can be installed"
+            ),
+        ));
+    }
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let info = describe(&key, len, &digest);
+    memory().insert(
+        key,
+        MemFile {
+            bytes: Arc::new(bytes),
+            sha256: digest,
+        },
+    );
+    Ok(info)
+}
+
+/// What a file of `len` bytes and SHA-256 `digest` is, stored under `key`.
+fn describe(key: &str, len: u64, digest: &[u8; 32]) -> InstalledModel {
+    let manifest_file = crate::manifest::manifest()
+        .iter()
+        .find_map(|m| m.files.iter().find(|f| f.name == key).map(|f| (m.name, f)));
+    let valid = manifest_file.map(|(_, f)| {
+        f.bytes == len && decode_sha256(f.sha256).is_some_and(|want| digest_eq(digest, &want))
+    });
+    InstalledModel {
+        path: key.to_string(),
+        bytes: len,
+        sha256: digest.iter().map(|b| format!("{b:02x}")).collect(),
+        model: manifest_file.map(|(m, _)| m),
+        valid,
+    }
+}
+
+/// Remove `path` from the in-memory store. True when it was installed.
+pub fn remove_model(path: &str) -> bool {
+    normalized(path).is_ok_and(|key| memory().remove(&key).is_some())
+}
+
+/// Names in the in-memory store, sorted.
+pub fn installed_models() -> Vec<String> {
+    memory().keys().cloned().collect()
+}
+
+/// Empty the in-memory store.
+pub fn clear_models() {
+    memory().clear();
+}
+
+/// Installed bytes and their SHA-256.
+type Installed = (Arc<Vec<u8>>, [u8; 32]);
+
+/// The installed bytes of `name` and their SHA-256, or `None`.
+fn memory_get(name: &str) -> Result<Option<Installed>> {
+    let key = normalized(name)?;
+    Ok(memory().get(&key).map(|f| (Arc::clone(&f.bytes), f.sha256)))
+}
+
+/// Check installed manifest file `file` like [`read_verified`] checks one on
+/// disk. `None` when it is not installed.
+fn verify_memory(ctx: &Ctx, file: &FileSpec<'_>) -> Result<Option<Arc<Vec<u8>>>> {
+    let expected = precheck(ctx, file)?;
+    let Some((bytes, sha256)) = memory_get(file.name)? else {
+        return Ok(None);
+    };
+    let len = bytes.len() as u64;
+    if len != file.bytes {
+        return Err(size_mismatch(file.name, len, file.bytes));
+    }
+    if !digest_eq(&sha256, &expected) {
+        return Err(hash_mismatch(file.name));
+    }
+    Ok(Some(bytes))
+}
+
+/// [`verify_memory`], copied out for the model loader.
+fn read_verified_memory(ctx: &Ctx, file: &FileSpec<'_>) -> Result<Option<Vec<u8>>> {
+    let Some(bytes) = verify_memory(ctx, file)? else {
+        return Ok(None);
+    };
+    let out = copy_out(&bytes)?;
+    ctx.progress(file.bytes, file.bytes, "byte");
+    Ok(Some(out))
+}
+
+/// User-supplied model `name` from the in-memory store, after the input
+/// limit. `None` when it is not installed.
+fn read_memory(ctx: &Ctx, name: &str) -> Result<Option<Vec<u8>>> {
+    ctx.check_cancelled()?;
+    let Some((bytes, _)) = memory_get(name)? else {
+        return Ok(None);
+    };
+    let len = bytes.len() as u64;
+    if len == 0 {
+        return Err(OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{name}` is empty"),
+        ));
+    }
+    ctx.limits.check_input(len)?;
+    let out = copy_out(&bytes)?;
+    ctx.progress(len, len, "byte");
+    Ok(Some(out))
+}
+
+fn copy_out(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve(bytes.len()).map_err(|_| {
+        OxiError::limit("input", "model file does not fit in memory")
+            .with_hint("use a smaller model, or remove installed models that are not needed")
+    })?;
+    out.extend_from_slice(bytes);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -571,5 +816,119 @@ mod tests {
         fs::write(&file, b"abc").unwrap();
         let err = read_verified(&ctx(), &file, &spec("abc.bin", 3, ABC_SHA)).unwrap_err();
         assert_eq!(err.code, "E-ML-MODEL-PATH");
+    }
+
+    // In-memory store. The store is process-wide and tests run in parallel:
+    // every test uses its own `memtest-*` names, never a manifest name.
+
+    #[test]
+    fn memory_hit_is_verified_and_copied_out() {
+        let info = install_model("./memtest-hit//abc.bin", b"abc".to_vec()).unwrap();
+        assert_eq!(info.path, "memtest-hit/abc.bin");
+        assert_eq!(info.sha256, ABC_SHA);
+        assert_eq!((info.model, info.valid), (None, None));
+        assert!(installed_models().contains(&"memtest-hit/abc.bin".to_string()));
+        let spec = spec("memtest-hit/abc.bin", 3, ABC_SHA);
+        let got = read_manifest(&ctx(), "ml.test", None, &spec).unwrap();
+        assert_eq!(got, b"abc");
+        assert!(exists(None, "memtest-hit/abc.bin"));
+        let state = inspect_file(&ctx(), None, &spec).unwrap();
+        assert!(state.present && state.valid, "{state:?}");
+        // User-supplied models need no hash, only the input limit.
+        let got = read_user(&ctx(), None, "memtest-hit/abc.bin", &|| {
+            OxiError::internal("absent")
+        })
+        .unwrap();
+        assert_eq!(got, b"abc");
+        // model_dir, when set, wins: the store is not consulted.
+        let tmp = Tmp::new();
+        let err = read_manifest(&ctx(), "ml.test", Some(&tmp.path), &spec).unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+    }
+
+    #[test]
+    fn memory_miss_is_model_missing() {
+        let spec = spec("memtest-miss/none.bin", 3, ABC_SHA);
+        let err = read_manifest(&ctx(), "ml.test", None, &spec).unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("memtest-miss/none.bin")
+        );
+        let state = inspect_file(&ctx(), None, &spec).unwrap();
+        assert_eq!((state.present, state.reason), (false, "missing"));
+        assert!(!exists(None, "memtest-miss/none.bin"));
+        let err = read_user(&ctx(), None, "memtest-miss/none.bin", &|| {
+            OxiError::usage("E-ML-MODEL-MISSING", "absent")
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING");
+    }
+
+    #[test]
+    fn memory_wrong_hash_and_size_are_refused() {
+        install_model("memtest-hash/abc.bin", b"abd".to_vec()).unwrap();
+        let err = read_manifest(&ctx(), "t", None, &spec("memtest-hash/abc.bin", 3, ABC_SHA))
+            .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-HASH");
+        let state = inspect_file(&ctx(), None, &spec("memtest-hash/abc.bin", 3, ABC_SHA)).unwrap();
+        assert_eq!(
+            (state.present, state.valid, state.reason),
+            (true, false, "hash")
+        );
+        install_model("memtest-hash/long.bin", b"abcd".to_vec()).unwrap();
+        let err = read_manifest(
+            &ctx(),
+            "t",
+            None,
+            &spec("memtest-hash/long.bin", 3, ABC_SHA),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-SIZE");
+        // Manifest names are recognised at install, and a mismatch reported.
+        let digest: [u8; 32] = Sha256::digest(b"abc").into();
+        let info = describe("matting/u2netp.onnx", 3, &digest);
+        assert_eq!((info.model, info.valid), (Some("u2netp"), Some(false)));
+    }
+
+    #[test]
+    fn memory_bad_paths_empty_files_and_limits_are_refused() {
+        for name in [
+            "../secret",
+            "a/../../b",
+            "/etc/passwd",
+            "C:/x.onnx",
+            "",
+            ".",
+            "a\\b",
+        ] {
+            let err = install_model(name, b"abc".to_vec()).unwrap_err();
+            assert_eq!(err.code, "E-ML-MODEL-PATH", "{name}: {err}");
+            let err = read_user(&ctx(), None, name, &|| OxiError::internal("absent")).unwrap_err();
+            assert_eq!(err.code, "E-ML-MODEL-PATH", "{name}: {err}");
+            let err = read_manifest(&ctx(), "t", None, &spec(name, 3, ABC_SHA)).unwrap_err();
+            assert_eq!(err.code, "E-ML-MODEL-PATH", "{name}: {err}");
+        }
+        let err = install_model("memtest-bad/empty.onnx", Vec::new()).unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-SIZE");
+        install_model("memtest-bad/big.bin", vec![0u8; 32]).unwrap();
+        let mut c = ctx();
+        c.limits.max_input_bytes = 8;
+        let err = read_user(&c, None, "memtest-bad/big.bin", &|| {
+            OxiError::internal("absent")
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "E-LIMIT-INPUT");
+    }
+
+    #[test]
+    fn memory_remove_forgets_a_file() {
+        install_model("memtest-rm/a.bin", b"abc".to_vec()).unwrap();
+        assert!(remove_model("memtest-rm/./a.bin"));
+        assert!(!remove_model("memtest-rm/a.bin"));
+        assert!(!remove_model("../a.bin"));
+        assert!(!installed_models().contains(&"memtest-rm/a.bin".to_string()));
     }
 }

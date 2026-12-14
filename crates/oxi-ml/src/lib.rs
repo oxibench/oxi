@@ -5,6 +5,10 @@
 //! directory, refuses paths that climb out of it, and accepts a file only
 //! when its size and SHA-256 match [`manifest`] (the same rows as `MODELS.md`).
 //!
+//! A host without a file system (WebAssembly) instead hands model bytes to
+//! [`install_model`] under the same relative names; a tool run without
+//! `model_dir` reads them from that in-memory store, with the same checks.
+//!
 //! Inference runs through `rten`, a pure-Rust ONNX and `.rten` runtime, on
 //! every platform. `ml.remove-background` runs the hash-checked
 //! `matting/u2netp.onnx` (or a user-supplied matte model). `ml.ocr` runs
@@ -29,6 +33,7 @@ mod whisper;
 pub mod preprocess;
 
 pub use manifest::{Model, ModelFile, manifest};
+pub use store::{InstalledModel, clear_models, install_model, installed_models, remove_model};
 
 use oxi_core::Registry;
 

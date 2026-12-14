@@ -65,3 +65,52 @@ test('secondary modules come after every base module that covers the job', () =>
   assert.deepEqual(order({ format: 'svg' }, ['a.png']), ['image-trace', 'all']);
   assert.deepEqual(order({ pipeline: 'image.trace' }, ['a.png']), ['image-trace', 'all']);
 });
+
+test('pdf.ocr and bare `ocr` need a module that also has ml.ocr', () => {
+  const m = {
+    ...manifest,
+    modules: [
+      mod('core', 1, [], ['json'], ['json']),
+      { ...mod('pdf-render', 3, ['pdf.render', 'pdf.ocr'], ['pdf'], ['pdf', 'png']), secondary: true },
+      { ...mod('ml', 5, ['pdf.ocr', 'ml.ocr', 'ml.upscale'], ['pdf', 'png'], ['pdf', 'png']), secondary: true, ml: true },
+    ],
+  };
+  const order = (job, files) => names(candidates(m, needsOf(m, job, files)));
+  assert.deepEqual(order({ pipeline: 'pdf.ocr' }, ['a.pdf']), ['ml']);
+  assert.deepEqual(order({ pipeline: 'ocr' }, ['a.pdf']), ['ml']);
+  assert.deepEqual(order({ pipeline: 'ml.upscale' }, ['a.png']), ['ml']);
+  assert.deepEqual(order({ format: 'png' }, ['a.pdf']), ['pdf-render', 'ml']);
+});
+
+test('without `all`, single-family jobs still find their module and nothing larger is appended', () => {
+  const m = {
+    ...manifest,
+    formats: { ...manifest.formats, docx: ['docx'], md: ['md'], pptx: ['pptx'], xlsx: ['xlsx'], csv: ['csv'], age: ['age'], tar: ['tar'], wav: ['wav'], mp3: ['mp3'] },
+    modules: [
+      mod('core', 1, ['crypto.protect'], ['json'], ['json', 'age']),
+      mod('image', 2, ['image.resize'], ['png', 'jpeg'], ['png', 'jpeg']),
+      mod('pdf', 3, ['pdf.merge', 'pdf.compress'], ['pdf'], ['pdf']),
+      mod('office', 3, ['office.extract'], ['docx', 'md'], ['docx', 'md']),
+      mod('sheet', 3, [], ['xlsx', 'csv'], ['xlsx', 'csv']),
+      mod('archive', 3, ['archive.extract'], ['tar'], ['tar']),
+      mod('audio', 4, [], ['wav', 'mp3'], ['wav']),
+      mod('slides', 4, [], ['pptx'], ['pdf', 'png']),
+      { ...mod('pdf-render', 4, ['pdf.render'], ['pdf'], ['pdf', 'png']), secondary: true },
+      { ...mod('ml', 8, ['ml.ocr', 'pdf.ocr'], ['pdf', 'png', 'jpeg', 'wav', 'mp3'], ['pdf', 'png', 'jpeg']), secondary: true, ml: true },
+      mod('office-pdf', 9, [], ['docx', 'md'], ['docx', 'md', 'pdf']),
+    ],
+  };
+  const order = (job, files) => names(candidates(m, needsOf(m, job, files)));
+  assert.deepEqual(order({ pipeline: 'compress' }, ['a.pdf']), ['pdf']);
+  assert.deepEqual(order({ format: 'pdf' }, ['a.docx']), ['office-pdf']);
+  assert.deepEqual(order({ format: 'md' }, ['a.docx']), ['office', 'office-pdf']);
+  assert.deepEqual(order({ format: 'pdf' }, ['a.pptx']), ['slides']);
+  assert.deepEqual(order({ format: 'csv' }, ['a.xlsx']), ['sheet']);
+  assert.deepEqual(order({ pipeline: 'archive.extract' }, ['a.tar']), ['archive']);
+  assert.deepEqual(order({ format: 'age' }, ['a.json']), ['core']);
+  assert.deepEqual(order({ pipeline: 'image.resize' }, ['a.png']), ['image']);
+  assert.deepEqual(order({ format: 'png' }, ['a.pdf']), ['pdf-render', 'ml']);
+  assert.deepEqual(order({ format: 'wav' }, ['a.mp3']), ['audio']);
+  // No module has the tool: the smallest is offered, so the engine reports it.
+  assert.deepEqual(order({ pipeline: 'nope' }, ['a.json']), ['core']);
+});

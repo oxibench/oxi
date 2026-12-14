@@ -5,6 +5,10 @@
 //   node scripts/build.mjs                    every module
 //   node scripts/build.mjs --modules core,pdf only these
 //   node scripts/build.mjs --js-only          TypeScript and demo only
+//   node scripts/build.mjs --omit all         every module but `all` (whose
+//                                             .wasm is over the 25 MiB per-file
+//                                             limit of Cloudflare Pages); see
+//                                             also scripts/pages.mjs
 //   node scripts/build.mjs --embedded-fonts --out dist-embedded --modules office
 //                                             fonts compiled in (for comparisons)
 //
@@ -39,12 +43,17 @@ const modulesDir = path.join(dist, 'modules');
 
 const MB = 1_000_000;
 const BUDGET = { core: 2 * MB }; // every other module: 3 MB gzipped (architecture.md, "Budgets")
-const ALL_MODULES = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'all'];
+const ALL_MODULES = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'ml', 'all'];
+// Largest .wasm a static host takes per file: Cloudflare Pages allows 25 MiB,
+// with 1 MiB kept as headroom. The summary flags modules over it.
+const MAX_FILE_BYTES = 24 * 1024 * 1024;
 // Modules that add one heavy codec or tool set to a family's base module. The
 // worker picks them only when no base module covers the job (manifest
 // `secondary: true`), so PNG to JPEG loads `image`, not the smaller
 // `image-trace` that also happens to cover it.
-const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render']);
+// `ml` too: it carries PDF rendering, audio and image codecs for its own jobs,
+// but a PDF to PNG or MP3 to WAV job belongs in the smaller family module.
+const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'ml']);
 const WASM_FEATURES = [
   '--enable-simd', // some dependencies use simd128 (UTF-8 validation, Adler-32)
   '--enable-bulk-memory',
@@ -56,8 +65,9 @@ const WASM_FEATURES = [
 ];
 
 const jsOnly = args.includes('--js-only');
-const wanted = (opt('--modules') ?? ALL_MODULES.join(',')).split(',').filter(Boolean);
-for (const m of wanted) {
+const omit = (opt('--omit') ?? '').split(',').filter(Boolean);
+const wanted = (opt('--modules') ?? ALL_MODULES.join(',')).split(',').filter((m) => m && !omit.includes(m));
+for (const m of [...wanted, ...omit]) {
   if (!ALL_MODULES.includes(m)) {
     console.error(`unknown module ${m}; known: ${ALL_MODULES.join(', ')}`);
     process.exit(2);
@@ -212,6 +222,8 @@ async function main() {
       gzip_bytes: built.gzip,
       budget_gzip_bytes: BUDGET[name] ?? 3 * MB,
       secondary: SECONDARY.has(name),
+      // Has the ML tools and an in-memory model store (`installModel`).
+      ml: Boolean(info.ml),
       optimized: built.optimized,
       families: info.families,
       // {external, used}: built without the font pack / has code that needs it.
@@ -223,6 +235,16 @@ async function main() {
     console.log(`${name}: ${fmt(built.before)} -> ${fmt(built.bytes)} -> ${fmt(built.gzip)} gzipped (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
   }
 
+  for (const name of omit) {
+    // Left out of this dist: drop it from the manifest and delete its files.
+    const m = modules.get(name);
+    modules.delete(name);
+    failed.delete(name);
+    for (const f of m ? [m.js, m.wasm, m.js.replace(/\.js$/, '.d.ts'), m.wasm + '.d.ts'] : []) {
+      fs.rmSync(path.join(dist, f), { force: true });
+    }
+    console.log(`${name}: omitted`);
+  }
   const ordered = ALL_MODULES.filter((m) => modules.has(m)).map((m) => modules.get(m));
   const manifest = { protocol_version: 1, version, formats, modules: ordered };
   if (fonts && ordered.some((m) => m.fonts?.external && m.fonts?.used)) manifest.fonts = fonts;
@@ -233,8 +255,9 @@ async function main() {
   for (const m of ordered) {
     const fam = m.families.filter((f) => f !== 'detect').join(',');
     const ok = m.gzip_bytes <= m.budget_gzip_bytes;
+    const fits = m.bytes <= MAX_FILE_BYTES;
     console.log(
-      `${m.name.padEnd(9)} ${fam.padEnd(45)} ${fmt(m.bytes)} ${fmt(m.gzip_bytes)} ${fmt(m.budget_gzip_bytes)}  ${ok ? 'within' : 'OVER'}`,
+      `${m.name.padEnd(9)} ${fam.padEnd(45)} ${fmt(m.bytes)} ${fmt(m.gzip_bytes)} ${fmt(m.budget_gzip_bytes)}  ${ok ? 'within' : 'OVER'}${fits ? '' : `, over the ${MAX_FILE_BYTES / 1048576} MiB per-file limit of static hosts (scripts/pages.mjs leaves it out)`}`,
     );
   }
   if (manifest.fonts) {

@@ -38,6 +38,16 @@ export function pipelineTools(pipeline: Job['pipeline']): string[] {
   return (pipeline.steps ?? []).map((s) => s.tool);
 }
 
+/**
+ * Tools that only work when another tool is in the same module: `pdf.ocr`
+ * finds its OCR engine (`ml.ocr`) in the registry, so a module with
+ * `pdf.ocr` but no `ml.ocr` (such as `pdf-render`) cannot run it.
+ */
+const REQUIRES: Record<string, string[]> = {
+  'pdf.ocr': ['ml.ocr'],
+  ocr: ['ml.ocr'],
+};
+
 function hasTool(m: ManifestModule, tool: string): boolean {
   if (tool.includes('.')) return m.tools.includes(tool);
   return m.tools.some((id) => id.endsWith('.' + tool));
@@ -71,23 +81,30 @@ export function needsOf(manifest: Manifest, job: Job, names: (string | undefined
  * codec, such as `image-avif`) smallest first. A module qualifies when it has
  * every named tool, and decodes every input format and encodes the target
  * format (a format with no codec anywhere, such as one only a tool reads, is
- * not held against any module). The list always ends with the largest module,
- * so the worker can fall back to it when the plan fails on a smaller one.
+ * not held against any module). The list always ends with the `all` module
+ * when the build has one, so the worker can fall back to it when the plan
+ * fails on a smaller one. A build without `all` (a static site under a
+ * per-file size limit) has no such fallback; when no module qualifies, the
+ * smallest module is offered so the engine reports the real error.
  */
 export function candidates(manifest: Manifest, needs: Needs): ManifestModule[] {
   const anyReads = new Set(manifest.modules.flatMap((m) => m.reads));
   const anyWrites = new Set(manifest.modules.flatMap((m) => m.writes));
   const ok = manifest.modules.filter(
     (m) =>
-      needs.tools.every((t) => hasTool(m, t)) &&
+      needs.tools.every((t) => hasTool(m, t) && (REQUIRES[t] ?? []).every((r) => hasTool(m, r))) &&
       needs.reads.every((f) => !anyReads.has(f) || m.reads.includes(f)) &&
       needs.writes.every((f) => !anyWrites.has(f) || m.writes.includes(f)),
   );
   const bySize = (a: ManifestModule, b: ManifestModule) => a.gzip_bytes - b.gzip_bytes;
-  const largest = [...manifest.modules].sort(bySize).at(-1);
-  // The largest module (`all`) is the fallback: last, even after secondary modules.
-  const rank = (m: ManifestModule) => (m === largest ? 2 : m.secondary ? 1 : 0);
+  const fallback = manifest.modules.find((m) => m.name === 'all');
+  // `all` is the fallback: last, even after secondary modules.
+  const rank = (m: ManifestModule) => (m === fallback ? 2 : m.secondary ? 1 : 0);
   ok.sort((a, b) => rank(a) - rank(b) || bySize(a, b));
-  if (largest && !ok.includes(largest)) ok.push(largest);
+  if (fallback && !ok.includes(fallback)) ok.push(fallback);
+  if (ok.length === 0) {
+    const smallest = [...manifest.modules].sort(bySize)[0];
+    if (smallest) ok.push(smallest);
+  }
   return ok;
 }

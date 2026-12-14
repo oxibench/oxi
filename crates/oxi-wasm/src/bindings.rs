@@ -39,6 +39,32 @@ pub fn fonts_installed() -> bool {
     shell::fonts_installed()
 }
 
+/// Install a model file in this module's in-memory model store, under its
+/// relative name from `MODELS.md` (`matting/u2netp.onnx`, `ocr/text-detection.onnx`,
+/// ...) or any relative name of a model of your own. ML tools run without
+/// `model_dir` read from this store, with the same checks as model files on
+/// disk (manifest files must match their size and SHA-256). Returns
+/// `{path, bytes, sha256, model, valid}`; throws `E-ML-MODEL-PATH` for an
+/// absolute name or one with `..`, and `E-WASM-NO-ML` in a module without ML.
+#[wasm_bindgen(js_name = installModel)]
+pub fn install_model(path: &str, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+    shell::install_model(path, bytes)
+        .map(|j| js_json(&j.to_string()))
+        .map_err(|e| js_err(&e))
+}
+
+/// Remove a model file from the in-memory store. True when it was installed.
+#[wasm_bindgen(js_name = removeModel)]
+pub fn remove_model(path: &str) -> bool {
+    shell::remove_model(path)
+}
+
+/// Names in the in-memory model store, sorted.
+#[wasm_bindgen(js_name = modelsInstalled)]
+pub fn models_installed() -> Vec<String> {
+    shell::models_installed()
+}
+
 fn js_json(text: &str) -> JsValue {
     JSON::parse(text).unwrap_or_else(|_| JsValue::from_str(text))
 }

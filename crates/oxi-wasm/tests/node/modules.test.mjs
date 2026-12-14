@@ -153,7 +153,7 @@ test('the manifest ranks base modules before secondary ones', () => {
   // A resize stays in `image`, which has the tools.
   assert.equal(first({ pipeline: 'image.resize:width=4' }, ['a.png']), 'image');
   for (const m of manifest.modules) {
-    const secondary = ['image-avif', 'image-svg', 'image-trace', 'pdf-render'].includes(m.name);
+    const secondary = ['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'ml'].includes(m.name);
     assert.equal(Boolean(m.secondary), secondary, m.name);
   }
 });

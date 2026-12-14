@@ -4,7 +4,8 @@
  * of the request it belongs to. File bytes travel as transferable
  * `ArrayBuffer`s in both directions.
  *
- * Page to worker: `init`, `probe`, `tools`, `explain`, `run`, `cancel`.
+ * Page to worker: `init`, `probe`, `tools`, `explain`, `run`, `cancel`,
+ * `install-model`, `remove-model`, `models`.
  * Worker to page: `result` (one per request), `error` (one per request, instead
  * of `result`) and `event` (zero or more per `run`, before its `result`).
  */
@@ -98,7 +99,42 @@ export interface CancelRequest extends Base {
   target: number;
 }
 
-export type Request = InitRequest | ProbeRequest | ToolsRequest | ExplainRequest | RunRequest | CancelRequest;
+/**
+ * Install a model file for the ML tools (`ml.*`, and `pdf.ocr` through `ml.ocr`).
+ * `path` is the file's relative name in `MODELS.md` (`matting/u2netp.onnx`,
+ * `ocr/text-detection.onnx`, `whisper/tiny/encoder_model.onnx`, ...) or any
+ * relative name for a model of your own (then name it in the tool's options,
+ * such as `{"model": "my/matte.onnx"}`). The worker keeps the bytes and
+ * installs them into every module instance with ML tools, including instances
+ * loaded or recreated later. `data` is transferred.
+ */
+export interface InstallModelRequest extends Base {
+  type: 'install-model';
+  path: string;
+  data: ArrayBuffer;
+}
+
+/** Forget an installed model file. */
+export interface RemoveModelRequest extends Base {
+  type: 'remove-model';
+  path: string;
+}
+
+/** List the installed model files. */
+export interface ModelsRequest extends Base {
+  type: 'models';
+}
+
+export type Request =
+  | InitRequest
+  | ProbeRequest
+  | ToolsRequest
+  | ExplainRequest
+  | RunRequest
+  | CancelRequest
+  | InstallModelRequest
+  | RemoveModelRequest
+  | ModelsRequest;
 export type RequestType = Request['type'];
 
 /** One engine event (`docs/engine-api.md`, section 4). */
@@ -181,6 +217,39 @@ export interface CancelResult {
   dropped: boolean;
 }
 
+/** What `install-model` installed. */
+export interface InstallModelResult {
+  /** Normalised relative name (`./a//b.onnx` becomes `a/b.onnx`). */
+  path: string;
+  bytes: number;
+  /** SHA-256 of the bytes, lowercase hex. */
+  sha256: string;
+  /** The `MODELS.md` model this file belongs to, or null for a name of your own. */
+  model: string | null;
+  /**
+   * For a manifest file: whether its size and SHA-256 match. A mismatching
+   * file stays installed, but a tool that needs that manifest model refuses it
+   * (`E-ML-MODEL-HASH`, `E-ML-MODEL-SIZE`). Null for a name of your own.
+   */
+  valid: boolean | null;
+  /** The ML module it was checked and installed in. */
+  module: string;
+}
+
+export interface RemoveModelResult {
+  /** True when the model was installed. */
+  removed: boolean;
+}
+
+export interface ModelInfo {
+  path: string;
+  bytes: number;
+}
+
+export interface ModelsResult {
+  models: ModelInfo[];
+}
+
 export interface ResultMap {
   init: InitResult;
   probe: ProbeResult;
@@ -188,6 +257,9 @@ export interface ResultMap {
   explain: ExplainResult;
   run: RunResult;
   cancel: CancelResult;
+  'install-model': InstallModelResult;
+  'remove-model': RemoveModelResult;
+  models: ModelsResult;
 }
 
 export type ResultMessage = {
@@ -231,6 +303,8 @@ export interface ManifestModule {
    * no other module but `all` covers the job.
    */
   secondary?: boolean;
+  /** Has the ML tools and an in-memory model store (`installModel`). */
+  ml?: boolean;
 }
 
 /** The font pack shared by every module built with external fonts. */

@@ -240,9 +240,8 @@ impl Tool for OcrTool {
         let Some((det, rec)) = ocr_model_paths(dir, &opts)? else {
             return Err(legacy_ocr(ctx, dir));
         };
-        let dir = dir.ok_or_else(|| OxiError::internal("OCR model paths without model_dir"))?;
-        let det_model = read_byo(ctx, dir, &det)?;
-        let rec_model = read_byo(ctx, dir, &rec)?;
+        let det_model = read_byo(ctx, "ml.ocr", "det_model and rec_model", dir, &det)?;
+        let rec_model = read_byo(ctx, "ml.ocr", "det_model and rec_model", dir, &rec)?;
         ctx.check_cancelled()?;
         let words = infer::ocr(ctx, &raster, det_model, rec_model, opts.alphabet)?;
         Ok(vec![Value::from(preprocess::ocr_data(&words))])
@@ -287,10 +286,7 @@ impl Tool for RemoveBackgroundTool {
         validate_raster(ctx, &raster)?;
         let dir = opts.model_dir.as_deref();
         let model = match &opts.model {
-            Some(name) => {
-                let dir = dir.ok_or_else(|| byo_needs_dir("ml.remove-background", "model"))?;
-                read_byo(ctx, dir, name)?
-            }
+            Some(name) => read_byo(ctx, "ml.remove-background", "model", dir, name)?,
             None => {
                 let bytes = read_manifest_file(ctx, "ml.remove-background", dir, "u2netp")?;
                 infer::load_model("matting/u2netp.onnx", bytes)?
@@ -362,18 +358,15 @@ impl Tool for UpscaleTool {
                 let bytes = read_manifest_file(ctx, "ml.upscale", dir, name)?;
                 infer::load_model("upscale/RealESRGAN_x4plus.onnx", bytes)?
             }
-            path => {
-                let dir = dir.ok_or_else(|| byo_needs_dir("ml.upscale", "model"))?;
-                read_byo(ctx, dir, path).map_err(|err| {
-                    if err.code == "E-ML-MODEL-FORMAT" {
-                        err.with_hint(
-                            "use model=general or model=x4plus, or an .onnx / .rten file in model_dir",
-                        )
-                    } else {
-                        err
-                    }
-                })?
-            }
+            path => read_byo(ctx, "ml.upscale", "model", dir, path).map_err(|err| {
+                if err.code == "E-ML-MODEL-FORMAT" {
+                    err.with_hint(
+                        "use model=general or model=x4plus, or an .onnx / .rten file in model_dir",
+                    )
+                } else {
+                    err
+                }
+            })?,
         };
         ctx.check_cancelled()?;
         let sr = upscale::check_model(&model)?;
@@ -496,18 +489,15 @@ fn read_all_files(
     dir: Option<&Path>,
     entry: &'static crate::manifest::Model,
 ) -> Result<Vec<Vec<u8>>> {
-    let Some(dir) = dir else {
-        let file = entry
-            .files
-            .first()
-            .ok_or_else(|| OxiError::internal(format!("model `{}` has no files", entry.name)))?;
-        return Err(crate::error::missing_dir(
-            tool, entry.name, file.name, file.bytes, file.url,
-        ));
-    };
+    if entry.files.is_empty() {
+        return Err(OxiError::internal(format!(
+            "model `{}` has no files",
+            entry.name
+        )));
+    }
     entry
         .spec()
-        .map(|spec| store::read_verified(ctx, dir, &spec))
+        .map(|spec| store::read_manifest(ctx, tool, dir, &spec))
         .collect()
 }
 
@@ -525,13 +515,9 @@ fn read_manifest_file(ctx: &Ctx, tool: &str, dir: Option<&Path>, name: &str) -> 
         .files
         .first()
         .ok_or_else(|| OxiError::internal(format!("model `{name}` has no files")))?;
-    let Some(dir) = dir else {
-        return Err(crate::error::missing_dir(
-            tool, entry.name, file.name, file.bytes, file.url,
-        ));
-    };
-    store::read_verified(
+    store::read_manifest(
         ctx,
+        tool,
         dir,
         &FileSpec {
             model: entry.name,
@@ -553,12 +539,8 @@ const OCR_DEFAULTS: [(&str, &str); 2] = [
 /// to the PaddleOCR manifest check.
 fn ocr_model_paths(dir: Option<&Path>, opts: &OcrOpts) -> Result<Option<(String, String)>> {
     match (&opts.det_model, &opts.rec_model) {
-        (Some(det), Some(rec)) => {
-            if dir.is_none() {
-                return Err(byo_needs_dir("ml.ocr", "det_model and rec_model"));
-            }
-            Ok(Some((det.clone(), rec.clone())))
-        }
+        // Without model_dir the names are looked up in the in-memory store.
+        (Some(det), Some(rec)) => Ok(Some((det.clone(), rec.clone()))),
         (Some(_), None) | (None, Some(_)) => Err(OxiError::usage(
             "E-ML-MODEL-PAIR",
             "ml.ocr needs both det_model and rec_model",
@@ -566,12 +548,10 @@ fn ocr_model_paths(dir: Option<&Path>, opts: &OcrOpts) -> Result<Option<(String,
         .with_hint(
             "pass a text-detection and a text-recognition model, both relative to model_dir",
         )),
-        (None, None) => Ok(dir.and_then(|dir| {
-            OCR_DEFAULTS
-                .iter()
-                .find(|(det, rec)| store::exists_jailed(dir, det) && store::exists_jailed(dir, rec))
-                .map(|(det, rec)| ((*det).to_string(), (*rec).to_string()))
-        })),
+        (None, None) => Ok(OCR_DEFAULTS
+            .iter()
+            .find(|(det, rec)| store::exists(dir, det) && store::exists(dir, rec))
+            .map(|(det, rec)| ((*det).to_string(), (*rec).to_string()))),
     }
 }
 
@@ -610,8 +590,26 @@ fn byo_needs_dir(tool: &str, what: &str) -> OxiError {
     .with_hint("pass model_dir as well")
 }
 
-/// Load a user-supplied `.onnx` / `.rten` model jailed inside `dir`.
-fn read_byo(ctx: &Ctx, dir: &Path, name: &str) -> Result<rten::Model> {
+/// Load a user-supplied `.onnx` / `.rten` model jailed inside `dir`, or from
+/// the in-memory store when `dir` is not set. `what` names the option, for the
+/// error when neither has it.
+fn read_byo(
+    ctx: &Ctx,
+    tool: &str,
+    what: &str,
+    dir: Option<&Path>,
+    name: &str,
+) -> Result<rten::Model> {
+    let missing = || {
+        if cfg!(target_arch = "wasm32") {
+            crate::error::not_installed(tool, name)
+        } else {
+            byo_needs_dir(tool, what)
+        }
+    };
+    if dir.is_none() && !store::exists(None, name) {
+        return Err(missing());
+    }
     let lower = name.to_ascii_lowercase();
     if !(lower.ends_with(".onnx") || lower.ends_with(".rten")) {
         return Err(OxiError::unsupported(
@@ -620,7 +618,7 @@ fn read_byo(ctx: &Ctx, dir: &Path, name: &str) -> Result<rten::Model> {
         )
         .with_hint("export the model to ONNX, or convert it with rten-convert"));
     }
-    let bytes = store::read_jailed(ctx, dir, name)?;
+    let bytes = store::read_user(ctx, dir, name, &missing)?;
     infer::load_model(name, bytes)
 }
 
@@ -1300,6 +1298,58 @@ mod tests {
 
     fn raster_of(out: Vec<Value>) -> Raster {
         out.into_iter().next().unwrap().into_raster().unwrap()
+    }
+
+    #[test]
+    fn models_installed_in_memory_run_without_model_dir() {
+        // Process-wide store: a name no other test uses.
+        crate::install_model(
+            "memtest-tools/matte.onnx",
+            crate::onnx_fixture::mean_matte(),
+        )
+        .unwrap();
+        let input = half_white();
+        let out = run(
+            "ml.remove-background",
+            vec![rgb(4, 2, input)],
+            json!({"model": "memtest-tools/matte.onnx"}),
+        )
+        .unwrap();
+        let r = raster_of(out);
+        assert_eq!((r.width, r.height, r.format), (4, 2, PixelFormat::Rgba8));
+        let data = &r.frames[0].data;
+        assert!(data[3] >= 250 && data[15] <= 5, "{data:?}");
+        // A name that is not installed, without model_dir, is still missing.
+        let err = run(
+            "ml.remove-background",
+            vec![rgb(4, 2, half_white())],
+            json!({"model": "memtest-tools/other.onnx"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-ML-MODEL-MISSING", "{err}");
+        // OCR with both models from the store.
+        crate::install_model(
+            "memtest-tools/det.onnx",
+            crate::onnx_fixture::dark_detector(200, 64),
+        )
+        .unwrap();
+        crate::install_model(
+            "memtest-tools/rec.onnx",
+            crate::onnx_fixture::dark_recogniser(),
+        )
+        .unwrap();
+        let out = run(
+            "ml.ocr",
+            vec![two_blocks()],
+            json!({
+                "det_model": "memtest-tools/det.onnx",
+                "rec_model": "memtest-tools/rec.onnx",
+                "alphabet": " X",
+            }),
+        )
+        .unwrap();
+        let data = Json::from(out.into_iter().next().unwrap().into_data().unwrap());
+        assert_eq!(data["text"].as_str(), Some("X X"), "{data}");
     }
 
     #[test]
