@@ -71,7 +71,18 @@ pub fn model_dir_with(
 
 /// The model directory for this process, from its environment.
 pub fn model_dir() -> Option<(PathBuf, &'static str)> {
-    model_dir_with(current_os(), &|name| std::env::var_os(name))
+    let (dir, from) = model_dir_with(current_os(), &|name| std::env::var_os(name))?;
+    Some((absolute_from(dir, std::env::current_dir().ok()), from))
+}
+
+/// A relative `OXI_MODEL_DIR` is taken from the working directory at the time
+/// it is read, so a later `cd` (or a shell started elsewhere) does not move it.
+/// `None` for the working directory leaves the path as given.
+fn absolute_from(dir: PathBuf, cwd: Option<PathBuf>) -> PathBuf {
+    match cwd {
+        Some(cwd) if dir.is_relative() => cwd.join(dir),
+        _ => dir,
+    }
 }
 
 fn has_model_dir(tool: &dyn Tool) -> bool {
@@ -204,6 +215,24 @@ mod tests {
                 .iter()
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn a_relative_model_dir_is_anchored_to_the_working_directory() {
+        assert_eq!(
+            absolute_from(PathBuf::from("models"), Some(PathBuf::from("/work"))),
+            PathBuf::from("/work/models")
+        );
+        assert_eq!(
+            absolute_from(PathBuf::from("/m"), Some(PathBuf::from("/work"))),
+            PathBuf::from("/m")
+        );
+        assert_eq!(absolute_from(PathBuf::from("m"), None), PathBuf::from("m"));
+        // model_dir() itself never returns a relative path when the
+        // working directory is known.
+        if let Some((dir, _)) = model_dir() {
+            assert!(dir.is_absolute() || std::env::current_dir().is_err());
         }
     }
 
