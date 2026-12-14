@@ -54,6 +54,8 @@ const MAX_FILE_BYTES = 24 * 1024 * 1024;
 // `ml` too: it carries PDF rendering, audio and image codecs for its own jobs,
 // but a PDF to PNG or MP3 to WAV job belongs in the smaller family module.
 const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'ml']);
+// Modules built with `-C target-feature=+simd128`.
+const SIMD = new Set(['ml']);
 const WASM_FEATURES = [
   '--enable-simd', // some dependencies use simd128 (UTF-8 validation, Adler-32)
   '--enable-bulk-memory',
@@ -106,7 +108,10 @@ function buildModule(name) {
       // JSON messages on stdout carry oxi-render's OUT_DIR (the font pack).
       '--message-format', 'json-render-diagnostics',
     ],
-    { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * MB },
+    // `ml` turns on wasm SIMD: rten's matrix kernels exist only with
+    // simd128 (several times faster inference). Every browser since 2023
+    // (Safari 16.4) has it; the other modules stay without it.
+    { cwd: root, env: SIMD.has(name) ? { ...env, RUSTFLAGS: `${env.RUSTFLAGS ?? ''} -C target-feature=+simd128`.trim() } : env, encoding: 'utf8', maxBuffer: 64 * MB },
   );
   if (cargo.status !== 0) {
     const errors = cargo.stderr.split('\n').filter((l) => /^error|^\s+-->|could not compile/.test(l));
