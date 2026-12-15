@@ -239,7 +239,7 @@ kbd {
 .sx-ws__head { margin-top: 18px; display: flex; gap: 14px; align-items: flex-start; }
 .sx-ws__head h1 { font-size: clamp(24px, 3vw, 30px); line-height: 1.15; letter-spacing: -0.025em; }
 .sx-ws__head p { margin-top: 6px; color: var(--text-secondary); font-size: 15px; line-height: 23px; max-width: 760px; }
-.sx-ws__body { margin-top: 22px; display: grid; gap: 14px; }
+.sx-ws__body { margin-top: 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .sx-panel { padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-surface); min-width: 0; }
 .sx-panel > .label:first-child { display: block; margin-bottom: 10px; }
 .sx-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -271,7 +271,7 @@ kbd {
 .sx-seg button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--highlight-top), 0 0 0 1px var(--border-subtle); }
 
 .sx-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.sx-panel .btn { height: 36px; }
+.sx-panel .btn { height: auto; min-height: 36px; max-width: 100%; padding-block: 8px; line-height: 20px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .sx-file {
