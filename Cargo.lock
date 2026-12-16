@@ -6469,6 +6469,7 @@ dependencies = [
  "oxi-core",
  "oxi-render",
  "serde_json",
+ "subsetter",
  "ttf-parser",
 ]
 

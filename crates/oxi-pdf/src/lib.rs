@@ -80,6 +80,7 @@ mod standards;
 mod structure;
 #[cfg(feature = "render")]
 mod svgout;
+mod unifont;
 mod util;
 
 pub use content::{Annotate, FillForm, Flatten, PageNumbers, Redact, SignVisual, Watermark};

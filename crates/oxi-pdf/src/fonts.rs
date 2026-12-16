@@ -28,25 +28,30 @@ pub(crate) fn helvetica_width(code: u8) -> u16 {
     }
 }
 
+/// The WinAnsi code of `c`, when it has one.
+pub(crate) fn winansi_code(c: char) -> Option<u8> {
+    Some(match c {
+        ' '..='~' => c as u8,
+        '\u{a0}'..='\u{ff}' => c as u32 as u8,
+        '€' => 0x80,
+        '…' => 0x85,
+        '‘' => 0x91,
+        '’' => 0x92,
+        '“' => 0x93,
+        '”' => 0x94,
+        '•' => 0x95,
+        '–' => 0x96,
+        '—' => 0x97,
+        '™' => 0x99,
+        '\t' => b' ',
+        _ => return None,
+    })
+}
+
 /// Encode text as WinAnsi bytes; characters outside it become `?`.
 pub(crate) fn winansi(text: &str) -> Vec<u8> {
     text.chars()
-        .map(|c| match c {
-            ' '..='~' => c as u8,
-            '\u{a0}'..='\u{ff}' => c as u32 as u8,
-            '€' => 0x80,
-            '…' => 0x85,
-            '‘' => 0x91,
-            '’' => 0x92,
-            '“' => 0x93,
-            '”' => 0x94,
-            '•' => 0x95,
-            '–' => 0x96,
-            '—' => 0x97,
-            '™' => 0x99,
-            '\t' => b' ',
-            _ => b'?',
-        })
+        .map(|c| winansi_code(c).unwrap_or(b'?'))
         .collect()
 }
 

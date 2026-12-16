@@ -4,6 +4,7 @@
 use crate::fonts::{self, text_width, winansi};
 use crate::interp::{self, Matrix};
 use crate::layout;
+use crate::unifont::{self, Embedded, UnicodeText};
 use crate::util::{
     self, PageRef, Rect, fmt_num, get, get_array, get_dict, get_name, load, load_input, output,
     pages, parse_color, parse_pages, parse_rect, resolve, usage,
@@ -152,6 +153,15 @@ fn import_first_page(
     Ok((id, b[2] - b[0], b[3] - b[1]))
 }
 
+/// Add the embedded Unicode fonts to a page's resources; their names in face order.
+fn add_fonts(doc: &mut Document, page: &PageRef, embedded: &Embedded) -> Result<Vec<Vec<u8>>> {
+    embedded
+        .fonts
+        .iter()
+        .map(|f| util::add_resource(doc, page, b"Font", "OxiU", f.clone()))
+        .collect()
+}
+
 // ---------------------------------------------------------------- watermark
 
 /// Options for `pdf.watermark`.
@@ -219,7 +229,21 @@ fn watermark(ctx: &Ctx, inputs: Vec<Value>, o: WatermarkOpts) -> Result<Vec<Valu
         Some(s) => Some(import_first_page(ctx, &mut doc, s)?),
         None => None,
     };
-    let font = fonts::add_helvetica(&mut doc, true);
+    // Text WinAnsi cannot encode is set in embedded Unicode fonts; plain
+    // Latin keeps the standard Helvetica path.
+    let unicode = if form.is_none() && unifont::needs_unicode(&o.text) {
+        let mut u = UnicodeText::new(ctx, 700)?;
+        let laid = u.layout(ctx, &o.text, o.size);
+        let embedded = u.embed_fonts(ctx, &mut doc)?;
+        Some((u, laid, embedded))
+    } else {
+        None
+    };
+    let font = if unicode.is_none() {
+        Some(fonts::add_helvetica(&mut doc, true))
+    } else {
+        None
+    };
     for (k, &i) in picks.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress((k + 1) as u64, picks.len() as u64, "page");
@@ -253,14 +277,27 @@ fn watermark(ctx: &Ctx, inputs: Vec<Value>, o: WatermarkOpts) -> Result<Vec<Valu
                 c.push_str(&format!("/{} Do\n", String::from_utf8_lossy(&name)));
             }
             None => {
-                let name = util::add_resource(&mut doc, page, b"Font", "OxiF", font.clone())?;
-                let tw = text_width(&o.text, o.size);
+                let tw = match &unicode {
+                    Some((_, laid, _)) => laid.width,
+                    None => text_width(&o.text, o.size),
+                };
                 let (rs, rc) = o.angle.to_radians().sin_cos();
                 let (ox, oy) = (-tw / 2.0, -o.size * 0.35);
                 let tx = w / 2.0 + ox * rc - oy * rs;
                 let ty = cy + ox * rs + oy * rc;
                 c.push_str(&format!("{} rg\n", rgb(color)));
-                c.push_str(&text_ops(&name, o.size, tx, ty, o.angle, &o.text));
+                match (&unicode, &font) {
+                    (Some((u, laid, embedded)), _) => {
+                        let names = add_fonts(&mut doc, page, embedded)?;
+                        c.push_str(&u.ops(laid, &names, tx, ty, o.angle));
+                    }
+                    (None, Some(font)) => {
+                        let name =
+                            util::add_resource(&mut doc, page, b"Font", "OxiF", font.clone())?;
+                        c.push_str(&text_ops(&name, o.size, tx, ty, o.angle, &o.text));
+                    }
+                    (None, None) => {}
+                }
             }
         }
         c.push_str("Q\n");
@@ -316,21 +353,43 @@ fn page_numbers(ctx: &Ctx, inputs: Vec<Value>, o: PageNumbersOpts) -> Result<Vec
     let (mut doc, name) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
     let picks = parse_pages(o.pages.as_deref(), all.len())?;
-    let font = fonts::add_helvetica(&mut doc, false);
     let total = picks.len() as i64 + o.start - 1;
+    let label_of = |k: usize| {
+        let n = o.start.saturating_add(k as i64);
+        o.format
+            .replace("{n}", &n.to_string())
+            .replace("{total}", &total.to_string())
+    };
+    // Labels WinAnsi cannot encode are set in embedded Unicode fonts; plain
+    // Latin keeps the standard Helvetica path.
+    let unicode = if unifont::needs_unicode(&o.format) {
+        let mut u = UnicodeText::new(ctx, 400)?;
+        let mut laid = Vec::with_capacity(picks.len());
+        for k in 0..picks.len() {
+            ctx.check_cancelled()?;
+            laid.push(u.layout(ctx, &label_of(k), o.size));
+        }
+        let embedded = u.embed_fonts(ctx, &mut doc)?;
+        Some((u, laid, embedded))
+    } else {
+        None
+    };
+    let font = if unicode.is_none() {
+        Some(fonts::add_helvetica(&mut doc, false))
+    } else {
+        None
+    };
     for (k, &i) in picks.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress((k + 1) as u64, picks.len() as u64, "page");
         let Some(page) = all.get(i) else { continue };
-        let n = o.start.saturating_add(k as i64);
-        let label = o
-            .format
-            .replace("{n}", &n.to_string())
-            .replace("{total}", &total.to_string());
+        let label = label_of(k);
         let (b, rot) = util::page_geometry(&doc, page);
         let (m, w, h) = display_matrix(b, rot);
-        let fname = util::add_resource(&mut doc, page, b"Font", "OxiF", font.clone())?;
-        let tw = text_width(&label, o.size);
+        let tw = match &unicode {
+            Some((_, laid, _)) => laid.get(k).map_or(0.0, |l| l.width),
+            None => text_width(&label, o.size),
+        };
         let x = match o.position.as_str() {
             p if p.ends_with("right") => w - o.margin - tw,
             p if p.ends_with("left") => o.margin,
@@ -341,12 +400,21 @@ fn page_numbers(ctx: &Ctx, inputs: Vec<Value>, o: PageNumbersOpts) -> Result<Vec
         } else {
             o.margin
         };
-        let c = format!(
-            "q\n{}{} rg\n{}Q\n",
-            cm(&m),
-            rgb(color),
-            text_ops(&fname, o.size, x, y, 0.0, &label)
-        );
+        let text = match (&unicode, &font) {
+            (Some((u, laid, embedded)), _) => {
+                let names = add_fonts(&mut doc, page, embedded)?;
+                match laid.get(k) {
+                    Some(l) => u.ops(l, &names, x, y, 0.0),
+                    None => String::new(),
+                }
+            }
+            (None, Some(font)) => {
+                let fname = util::add_resource(&mut doc, page, b"Font", "OxiF", font.clone())?;
+                text_ops(&fname, o.size, x, y, 0.0, &label)
+            }
+            (None, None) => String::new(),
+        };
+        let c = format!("q\n{}{} rg\n{}Q\n", cm(&m), rgb(color), text);
         util::append_content(&mut doc, page.id, c.into_bytes())?;
     }
     output(ctx, &mut doc, name)

@@ -41,8 +41,18 @@ export async function watermark(T) {
   T.ok('watermark: result has before → after sizes', /B[\s\S]*B/.test(await text(p, '.sx-res__size')));
   // slider and non-Latin text
   await setValue(p, `${opts} input[type=range][aria-label=Opacity]`, '70');
-  await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, 'Привет');
-  T.ok('watermark: warns that non-Latin text prints as ?', /outside Latin-1/.test(await text(p, opts)), await text(p, opts));
+  await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, 'Конфиденциально');
+  T.ok('watermark: non-Latin text no longer warns about "?"', !/outside Latin-1|print as/.test(await text(p, opts)) && /Unicode font/.test(await text(p, opts)), await text(p, opts));
+  await setValue(p, `${opts} input[aria-label="Pages"]`, '');
+  await clearBlobs(p);
+  await run(p);
+  const u = (await pdfBlobs(p)).pop();
+  const ur = u && readPdf(u);
+  T.ok('watermark (Cyrillic): engine output keeps 3 pages and opacity 0.7', ur && ur.pages.length === 3 && /\/ca 0\.(7\b|69999)/.test(ur.raw), ur ? `${ur.pages.length} pages` : await status(p));
+  T.ok('watermark (Cyrillic): embeds a Type0 Unicode font, no Helvetica stand-in', ur && /\/Type0/.test(ur.raw) && /\/ToUnicode/.test(ur.raw), 'no Type0');
+  const ue = u && await engineProbe(p, u);
+  const uflat = ue ? ue.text.replace(/\s+/g, '') : '';
+  T.ok('watermark (Cyrillic): extracted text has the word on every page and no "?"', ue && ue.ok && (uflat.match(/Конфиденциально|оньлаицнедифноК/g) || []).length === 3 && !/\?/.test(ue.text) && /Wm1/.test(uflat), ue && (ue.error || JSON.stringify(ue.text.slice(0, 200))));
   await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, '   ');
   T.ok('watermark: empty text disables the action', (await railBtn(p)).disabled === true);
   await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, 'X');
@@ -85,6 +95,18 @@ export async function numbers(T) {
   const run2 = r.pages[1].runs.find((x) => /^P5/.test(x.text));
   T.ok('numbers: right-hand header position', run2 && run2.x > 450 && run2.y > 700, JSON.stringify(run2));
   T.ok('numbers: original text intact', JSON.stringify(r.pages.map((x) => /Num \d/.exec(x.text)[0])) === JSON.stringify(['Num 1', 'Num 2', 'Num 3', 'Num 4']));
+  // non-Latin format: the engine sets it in an embedded Unicode font
+  await p.ev(`(() => { const s = document.querySelector('${opts} select'); s.value = 'custom'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await setValue(p, `${opts} input[aria-label^="Custom format"]`, 'Страница {n} из {total}');
+  await setValue(p, `${opts} input[type=number]`, '1');
+  await setValue(p, `${opts} input[aria-label="Pages"]`, '');
+  await clearBlobs(p);
+  await run(p);
+  const cb = (await pdfBlobs(p)).pop();
+  const ce = cb && await engineProbe(p, cb);
+  const cflat = ce ? ce.text.replace(/\s+/g, ' ') : '';
+  T.ok('numbers (Cyrillic): "Страница n из 4" extracted on all 4 pages, no "?"', ce && ce.ok && [1, 2, 3, 4].every((n) => cflat.includes(`Страница ${n} из 4`)) && !/\?/.test(ce.text), ce && (ce.error || JSON.stringify(ce.text.slice(0, 200))));
+  T.ok('numbers (Cyrillic): original text intact', ce && ['Num 1', 'Num 2', 'Num 3', 'Num 4'].every((x) => cflat.includes(x)));
   // rotated page: numbers must sit at the visual bottom
   await p.ev('localStorage.removeItem("oxi-prefs")');
   await openTool(p, T.base, 'pdf-page-numbers');

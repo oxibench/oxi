@@ -3058,6 +3058,54 @@
     let entry = null;
     const P = (k, d) => ctx.prefs(k, d);
     const sel = selectionState(kit, ctx, { emptyMeansAll: true, onChange: () => { refresh(); schedulePreview(); } });
+    /* Text outside WinAnsi (Cyrillic, Greek, CJK, Arabic, ...) goes through the engine's pdf.watermark or
+     * pdf.page-numbers, which embed a subset Unicode font; Latin text keeps the in-page writer (stampPdf). */
+    const needsEngine = (o) => encodeWinAnsi(isWm ? o.watermark : o.numberFormat).replaced > 0;
+    const grayHex = (g) => { const v = Math.round(Math.min(1, Math.max(0, g)) * 255).toString(16).padStart(2, "0"); return `#${v}${v}${v}`; };
+    async function engineStamp(bytes, o) {
+      const doc = await openDoc(bytes);
+      const pages = doc.pages();
+      const idx = Math.min(pages.length - 1, Math.max(0, (sel.list.length ? sel.list[0] : 1) - 1));
+      const vm = visualMatrix(pageGeometry(doc, pages[idx]));
+      let step;
+      if (isWm) {
+        const text = o.watermark.trim().slice(0, 200);
+        // Same sizing as stampPdf: about 62% of the page diagonal, wide characters counted as one em.
+        let units = 0;
+        for (const ch of text) units += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u.test(ch) ? 1 : 0.6;
+        units = Math.max(units, 0.5);
+        const diag = Math.hypot(vm.W, vm.H);
+        let size = Number(o.fontSize) > 0 ? Math.min(400, Math.max(6, Number(o.fontSize))) : Math.min(160, Math.max(12, (diag * 0.62) / units));
+        if (!(Number(o.fontSize) > 0) && units * size > diag * 0.8) size = (diag * 0.8) / units;
+        const opts = { text, size: Math.round(size * 10) / 10, opacity: Math.min(1, Math.max(0.02, o.opacity === undefined ? 0.25 : Number(o.opacity))), angle: Math.round((Math.atan2(vm.H, vm.W) * 1800) / Math.PI) / 10, color: grayHex(o.gray === undefined ? 0.5 : Number(o.gray)) };
+        if (o.pages) opts.pages = o.pages.replace(/\s+/g, "");
+        step = { tool: "pdf.watermark", opts };
+      } else {
+        const size = Math.min(48, Math.max(5, Number(o.numberFontSize) || 10));
+        const top = o.numberVertical === "top";
+        const pos = ["left", "center", "right"].includes(o.numberPosition) ? o.numberPosition : "center";
+        // stampPdf's baseline: max(18, 2.2 em) from the bottom, or max(24, 2.4 em) below the top edge.
+        const margin = top ? Math.max(24, size * 2.4) - size : Math.max(18, size * 2.2);
+        const opts = { format: o.numberFormat.slice(0, 120).replace(/\{page\}/g, "{n}"), size, start: Number(o.startAt) || 0, margin: Math.round(margin * 10) / 10, position: `${top ? "top" : "bottom"}-${pos}`, color: "#333333" };
+        if (o.pages) opts.pages = o.pages.replace(/\s+/g, "");
+        step = { tool: "pdf.page-numbers", opts };
+      }
+      const B = root.OXI_WASM_BRIDGE;
+      if (!B) throw Object.assign(new Error("Text outside Latin-1 needs the in-browser engine, which is not available on this page."), { code: "E-BROWSER" });
+      const [{ client }, manifest] = await Promise.all([B.getClient(), B.loadManifest()]);
+      const mod = B.pickModule(manifest, { tools: [step.tool] });
+      if (!mod) throw Object.assign(new Error("This copy of the site does not include the engine module for that step."), { code: "E-BROWSER" });
+      const warnings = [];
+      const onEvent = (e) => { if (e && e.event === "warning" && e.code === "W-PDF-GLYPHS-MISSING") warnings.push(e.message); };
+      const handle = client.run({ pipeline: { steps: [step] } }, [{ name: "in.pdf", data: bytes.slice().buffer }], { module: mod.name, onEvent });
+      const outs = await kit.engineOutputs({ result: handle.result });
+      return { bytes: new Uint8Array(outs[0].data), warnings };
+    }
+    /** Stamp with the in-page writer, or the engine when the text needs a Unicode font. */
+    async function stampAny(bytes, o) {
+      if (needsEngine(o)) return engineStamp(bytes, o);
+      return { bytes: await stampPdf(bytes, o), warnings: [] };
+    }
     const pv = el("div", { class: "pt-preview", "aria-live": "polite" }, el("p", { text: "A preview of the first stamped page appears here." }));
     const note = kit.previewNote();
     let getOpts;
@@ -3075,7 +3123,7 @@
       const grIn = el("input", { type: "range", min: "0", max: "90", "aria-label": "Tone" });
       const szIn = el("input", { type: "range", min: "0", max: "160", step: "4", "aria-label": "Size" });
       const opOut = el("output"), grOut = el("output"), szOut = el("output");
-      const warn = el("p", { class: "pt-hint is-warn", hidden: true });
+      const warn = el("p", { class: "pt-hint", hidden: true });
       const tone = (g) => (g < 20 ? "Black" : g < 40 ? "Dark" : g < 60 ? "Medium" : "Light");
       bind(textP, textIn, () => textIn.value, (v) => { textIn.value = v; });
       bind(opP, opIn, () => Number(opIn.value), (v) => { opIn.value = v; opOut.textContent = `${v}%`; });
@@ -3084,11 +3132,13 @@
       opIn.addEventListener("input", () => { opOut.textContent = `${opIn.value}%`; });
       grIn.addEventListener("input", () => { grOut.textContent = tone(Number(grIn.value)); });
       szIn.addEventListener("input", () => { szOut.textContent = Number(szIn.value) ? `${szIn.value} pt` : "Auto"; });
-      textIn.addEventListener("input", () => {
+      const syncWarn = () => {
         const r = encodeWinAnsi(textIn.value).replaced;
         warn.hidden = !r;
-        warn.textContent = r ? `${kit.plural(r, "character")} outside Latin-1 will print as “?” (this tool uses the standard Helvetica font).` : "";
-      });
+        warn.textContent = r ? "This text is set in an embedded Unicode font by the in-browser engine." : "";
+      };
+      textIn.addEventListener("input", syncWarn);
+      syncWarn();
       controls.push(kit.field("Watermark text", textIn), warn,
         el("label", { class: "sx-field" }, el("span", {}, "Opacity ", opOut), opIn),
         el("label", { class: "sx-field" }, el("span", {}, "Tone ", grOut), grIn),
@@ -3145,7 +3195,7 @@
       try { opts = getOpts(); } catch (e) { pvText(e.message); return; }
       const page = sel.list.length ? sel.list[0] : 1;
       try {
-        const stamped = await stampPdf(entry.bytes, opts);
+        const stamped = (await stampAny(entry.bytes, opts)).bytes;
         if (my !== token) return;
         const run = await kit.engineRun(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: 72, pages: String(page) } }] } }, [{ name: "in.pdf", bytes: stamped }]);
         const outs = await kit.engineOutputs(run);
@@ -3173,9 +3223,10 @@
         ctx.status("busy", isWm ? "Stamping…" : "Numbering…");
         await tick();
         const opts = getOpts();
-        const out = await stampPdf(entry.bytes, opts);
+        const { bytes: out, warnings } = await stampAny(entry.bytes, opts);
         const count = sel.all ? entry.info.pages : sel.list.length;
-        const box = ctx.results([{ name: `${kit.baseName(entry.name)}-${isWm ? "watermarked" : "numbered"}.pdf`, bytes: out, before: entry.size, note: `${isWm ? "Watermark" : "Page numbers"} on ${sel.all ? "all" : ""} ${kit.plural(count, "page")}`.replace("  ", " ") }], { title: isWm ? "Watermark added" : "Page numbers added" });
+        const missing = warnings.length ? ` · ${warnings[0]}` : "";
+        const box = ctx.results([{ name: `${kit.baseName(entry.name)}-${isWm ? "watermarked" : "numbered"}.pdf`, bytes: out, before: entry.size, note: `${isWm ? "Watermark" : "Page numbers"} on ${sel.all ? "all" : ""} ${kit.plural(count, "page")}${missing}`.replace("  ", " ") }], { title: isWm ? "Watermark added" : "Page numbers added" });
         kit.pictureResults(box, [{ name: "x.pdf", bytes: out }]);
       }),
     });
