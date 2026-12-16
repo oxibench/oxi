@@ -170,6 +170,8 @@ for (const f of ['sine.mp3', 'sine.m4a']) fs.copyFileSync(path.join(repo, 'crate
 const isMp4 = (b) => b.subarray(4, 8).toString('latin1') === 'ftyp';
 const isPng = (b) => b.readUInt32BE(0) === 0x89504e47;
 const wav = (b) => starts(b, 'RIFF') && b.subarray(8, 12).toString('latin1') === 'WAVE';
+// An MP3 stream: optional ID3v2 tag, then an MPEG audio frame sync (11 set bits).
+const mp3 = (b) => { let i = starts(b, 'ID3') && b.length > 10 ? 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]) : 0; return b.length > i + 1 && b[i] === 0xff && (b[i + 1] & 0xe0) === 0xe0; };
 const saved = (name, bytes) => { fs.writeFileSync(path.join(fx, name), bytes); return name; };
 /** Codec names and decoded video frame count, to compare a remux with its source. */
 const streamsOf = (name) => {
@@ -197,7 +199,7 @@ const MEDIA_CASES = [
   { id: 'audio-convert', label: 'audio-convert (M4A to Opus)', files: ['sine.m4a'], opts: { to: 'opus' }, check: (o) => o.name === 'sine.opus' && starts(o.bytes, 'OggS') && o.bytes.includes('OpusHead') },
   { id: 'audio-trim', files: ['tone.wav'], opts: { start: '0.5', end: '0:01.5' }, preview: 'audio', check: (o) => o.name === 'tone.wav' && wav(o.bytes) && Math.abs(o.bytes.length - 176444) < 2000 },
   { id: 'audio-trim', label: 'audio-trim (bad time is refused)', files: ['tone.wav'], opts: { start: 'abc' }, expectErr: /E-SITE-TIME/ },
-  { id: 'audio-fade', files: ['sine.mp3'], opts: { fade_in: '0.1', fade_out: '0.1' }, check: (o) => o.name === 'sine.wav' && wav(o.bytes) },
+  { id: 'audio-fade', files: ['sine.mp3'], opts: { fade_in: '0.1', fade_out: '0.1' }, check: (o) => o.name === 'sine.mp3' && mp3(o.bytes) },
   { id: 'audio-volume', files: ['tone.wav'], opts: { db: '-6' }, check: (o) => wav(o.bytes) && Math.abs(o.bytes.readInt16LE(44 + 2 * 200)) < Math.abs(fixture('tone.wav').readInt16LE(44 + 2 * 200)) + 1 },
   { id: 'audio-normalize', files: ['tone.wav'], opts: { target: '-23' }, check: (o) => wav(o.bytes) },
   { id: 'audio-silence', files: ['tone.wav'], check: (o) => wav(o.bytes) },
@@ -393,7 +395,7 @@ for (const mode of modes) {
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 144 && page.missing.length === 0, `144 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.tools === 149 && page.missing.length === 0, `149 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
     report(page.wasmTools === 35, `35 wasm tools (${page.wasmTools})`);
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);

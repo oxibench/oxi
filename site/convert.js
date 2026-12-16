@@ -570,8 +570,9 @@
   /* ------------------------------------------------------------ public: open */
   function open(file, format) {
     if (format) pendingTarget = String(format).toLowerCase();
-    const s = window.OXI_SIMPLE;
-    if (s && typeof s.openTool === "function") { s.openTool("convert-any", file); return; }
+    const files = file ? (Array.isArray(file) ? file : [file]) : null;
+    const s = window.OXI_SHELL || window.OXI_SIMPLE;
+    if (s && typeof s.openTool === "function") { s.openTool("convert-any", files, format ? { format: pendingTarget } : undefined); return; }
     window.dispatchEvent(new CustomEvent("oxi:open-tool", { detail: { id: "convert-any", file, format: format || null } }));
   }
   let pendingTarget = null;
@@ -642,7 +643,8 @@
     const shell = typeof ctx.input === "function" && typeof ctx.options === "function" && typeof ctx.output === "function";
     const prefs = typeof ctx.prefs === "function" ? ctx.prefs("convert", {}) : null;
     const remembered = (() => { try { return (prefs && prefs.get()) || {}; } catch { return {}; } })();
-    const state = { items: [], target: pendingTarget || remembered.target || null, opts: Object.assign({}, DEFAULTS, remembered.opts || {}), running: false, cancelers: [] };
+    const asked = ctx.params && ctx.params.format ? String(ctx.params.format).toLowerCase() : null;
+    const state = { items: [], target: asked || pendingTarget || remembered.target || null, opts: Object.assign({}, DEFAULTS, remembered.opts || {}), running: false, cancelers: [] };
     pendingTarget = null;
     const save = () => { try { if (prefs) prefs.set({ target: state.target, opts: state.opts }); } catch { /* storage blocked */ } };
 
@@ -1025,7 +1027,8 @@
     renderAll();
     table().catch((e) => showError(statusEl, codeErr(e.code || "E-SITE-ENGINE", `The engine manifest did not load: ${e.message}`)));
     if (typeof ctx.acceptFiles === "function") ctx.acceptFiles((f) => addFiles(f instanceof Blob ? [f] : [...(f || [])]));
-    if (ctx.file) addFiles([ctx.file]);
+    if (Array.isArray(ctx.files) && ctx.files.length) addFiles(ctx.files);
+    else if (ctx.file) addFiles([ctx.file]);
     if (shell && typeof ctx.output === "function") { /* output section appears when it has content */ }
   }
 

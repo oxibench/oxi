@@ -1,21 +1,32 @@
-/* Oxibench Simple mode · UI shell, mode switcher, universal dropzone, sidebar, search & tool router.
- * Pure vanilla JS, zero external requests, zero unsafe innerHTML.
+/* Oxibench Simple mode · the app shell.
+ *
+ * Views and URL routing (#/, #/tools, #/c/<cat>, #/t/<tool>, #/search/<q>, #/recent, #/favorites),
+ * the sidebar and drawer, the home file flow, the tool workbench and the `ctx` API engines use
+ * (DESIGN.md section 3), results with "Use in…", toasts, menus and bottom sheets, drop and paste
+ * anywhere, keyboard shortcuts and the PWA entry points (file handlers, share target).
+ * The command palette lives in shell/palette.js and talks to this file through window.OXI_SHELL.
+ *
+ * Pure vanilla JS, no external requests, no innerHTML with data.
  */
 "use strict";
 
 (function () {
   const CATS = window.OXI_CATS || [];
   const TOOLS = window.OXI_TOOLS || [];
-  const ENGINES = window.OXI_ENGINES || {};
+  const F = window.OXI_FORMATS;
   const byId = new Map(TOOLS.map((t) => [t.id, t]));
   const catById = new Map(CATS.map((c) => [c.id, c]));
+  const countByCat = new Map(CATS.map((c) => [c.id, TOOLS.filter((t) => t.cat === c.id).length]));
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const root = document.documentElement;
+  const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
+  const MOD = IS_MAC ? "⌘" : "Ctrl";
 
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    set(k, v) { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } },
     json(k, fallback) {
       try {
         const raw = localStorage.getItem(k);
@@ -24,17 +35,30 @@
     },
   };
 
+  const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const isTyping = (t) => Boolean(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)));
+  const inSimple = () => root.getAttribute("data-mode") === "simple";
+
   /* ------------------------------------------------ safe DOM & SVG helpers */
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
+    // el("div", childNode) / el("p", "text"): the second argument is a child, not attributes.
+    if (attrs instanceof Node || typeof attrs === "string" || typeof attrs === "number" || Array.isArray(attrs)) {
+      children.unshift(attrs);
+      attrs = null;
+    }
     if (attrs && typeof attrs === "object") {
       for (const [k, v] of Object.entries(attrs)) {
         if (v === null || v === undefined || v === false) continue;
         if (k === "class" || k === "className") node.className = v;
-        else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
-        else if (k === "dataset" && typeof v === "object") {
+        else if (k === "style" && typeof v === "object") {
+          for (const [sk, sv] of Object.entries(v)) {
+            if (sk.startsWith("--")) node.style.setProperty(sk, sv);
+            else node.style[sk] = sv;
+          }
+        } else if (k === "dataset" && typeof v === "object") {
           for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = String(dv);
         } else if (k.startsWith("on") && typeof v === "function") {
           node.addEventListener(k.slice(2).toLowerCase(), v);
@@ -61,6 +85,8 @@
   function svgPaths(paths, size = 16) {
     const s = document.createElementNS(SVG_NS, "svg");
     s.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    s.setAttribute("width", String(size));
+    s.setAttribute("height", String(size));
     s.setAttribute("fill", "none");
     s.setAttribute("stroke", "currentColor");
     s.setAttribute("stroke-width", "1.5");
@@ -78,14 +104,18 @@
   function svgUse(id) {
     const s = document.createElementNS(SVG_NS, "svg");
     s.setAttribute("aria-hidden", "true");
+    s.setAttribute("class", "sx-i");
+    // Fallback size; CSS (.sx-i and container rules) overrides it.
+    s.setAttribute("width", "16");
+    s.setAttribute("height", "16");
     const u = document.createElementNS(SVG_NS, "use");
     u.setAttribute("href", `#${id}`);
     s.appendChild(u);
     return s;
   }
 
-  function iconBox(paths, cls, large) {
-    return el("span", { class: `sx-ico ${cls}${large ? " sx-ico--lg" : ""}` }, svgPaths(paths));
+  function iconBox(paths, cls, size) {
+    return el("span", { class: `sx-ico ${cls || ""}${size ? ` sx-ico--${size}` : ""}` }, svgPaths(paths));
   }
 
   function fmtBytes(n) {
@@ -95,6 +125,34 @@
     if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MB`;
     return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
+
+  /* Highlighted text: ranges = [[start, end], …] into text. */
+  function marked(text, ranges) {
+    if (!ranges || !ranges.length) return [text];
+    const out = [];
+    let at = 0;
+    for (const [a, b] of ranges) {
+      if (a > at) out.push(text.slice(at, a));
+      out.push(el("mark", { text: text.slice(a, b) }));
+      at = b;
+    }
+    if (at < text.length) out.push(text.slice(at));
+    return out;
+  }
+
+  const NAV_ICONS = {
+    home: ["M2.5 7.5 8 2.5l5.5 5", "M4 6.5V13.5h8V6.5"],
+    all: ["M2.5 2.5h4.5v4.5H2.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5H2.5ZM9 9h4.5v4.5H9Z"],
+    recent: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z", "M8 4.5V8l2.5 1.5"],
+    fav: ["M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z"],
+    search: ["M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z", "M10.5 10.5 14 14"],
+    theme: ["M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z"],
+    keys: ["M1.5 4h13v8h-13Z", "M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"],
+    adv: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
+    file: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13"],
+  };
+  const FALLBACK_CAT = { id: "all", name: "Tools", cls: "c-all", icon: NAV_ICONS.all, desc: "" };
+  const catOf = (tool) => catById.get(tool.cat) || FALLBACK_CAT;
 
   /* ------------------------------------------------ subtle Web Audio cues */
   let audioCtx = null;
@@ -117,7 +175,7 @@
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + dur);
         o.connect(g);
         g.connect(audioCtx.destination);
-        o.onended = () => { try { o.disconnect(); g.disconnect(); } catch {} };
+        o.onended = () => { try { o.disconnect(); g.disconnect(); } catch { /* already gone */ } };
         o.start(t0 + delay);
         o.stop(t0 + delay + dur + 0.02);
       };
@@ -129,24 +187,52 @@
         note(523.25, 523.25, 0.085, 0.035, "sine", 0);
         note(783.99, 783.99, 0.13, 0.035, "sine", 0.065);
       }
-    } catch {}
+    } catch { /* audio is optional */ }
   }
 
-  /* ------------------------------------------------ toast, copy, download */
-  let toastEl = null;
-  let toastTimer = null;
-  function toast(msg) {
-    if (!toastEl) {
-      toastEl = el("div", { class: "sx-toast", role: "status", "aria-live": "polite" });
-      document.body.appendChild(toastEl);
+  /* ------------------------------------------------ toasts */
+  let toastHost = null;
+  const TOAST_ICON = { ok: "i-check", info: "i-info", warn: "i-alert", err: "i-alert" };
+  function toast(msg, kindOrOpts) {
+    const o = kindOrOpts && typeof kindOrOpts === "object" ? kindOrOpts : { kind: kindOrOpts };
+    const KIND_ALIAS = { error: "err", danger: "err", warning: "warn", success: "ok", done: "ok" };
+    const k0 = KIND_ALIAS[o.kind] || o.kind;
+    const kind = ["ok", "info", "warn", "err"].includes(k0) ? k0 : "ok";
+    if (!toastHost) {
+      toastHost = el("div", { class: "sx-toasts", role: "region", "aria-label": "Notifications" });
+      document.body.append(toastHost);
     }
-    toastEl.textContent = msg;
-    toastEl.classList.add("is-on");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove("is-on"), 2200);
+    let timer = null;
+    let left = o.duration || (kind === "err" ? 6500 : o.action ? 6000 : 3200);
+    let started = 0;
+    const node = el("div", { class: `sx-toast sx-toast--${kind}`, role: kind === "err" ? "alert" : "status" },
+      el("span", { class: "sx-toast__ico" }, svgUse(TOAST_ICON[kind])),
+      el("span", { class: "sx-toast__t", text: msg }),
+      o.action ? el("button", { type: "button", class: "sx-toast__act", text: o.action.label, onClick: () => { dismiss(); o.action.run(); } }) : null,
+      el("button", { type: "button", class: "sx-toast__x", "aria-label": "Dismiss", onClick: () => dismiss() }, svgUse("i-close")),
+    );
+    const start = () => { started = Date.now(); timer = setTimeout(dismiss, left); };
+    const pause = () => { clearTimeout(timer); left = Math.max(1200, left - (Date.now() - started)); };
+    function dismiss() {
+      clearTimeout(timer);
+      if (!node.isConnected) return;
+      node.classList.remove("is-on");
+      node.classList.add("is-out");
+      setTimeout(() => node.remove(), reducedMotion() ? 0 : 220);
+    }
+    node.addEventListener("pointerenter", pause);
+    node.addEventListener("pointerleave", start);
+    node.addEventListener("focusin", pause);
+    toastHost.append(node);
+    while (toastHost.children.length > 4) toastHost.firstElementChild.remove();
+    requestAnimationFrame(() => node.classList.add("is-on"));
+    start();
+    if (kind === "err") playSound("error");
+    return { dismiss };
   }
+  function clearToasts() { if (toastHost) toastHost.textContent = ""; }
 
-  async function copyText(text) {
+  async function copyText(text, what) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(String(text));
@@ -158,9 +244,11 @@
         ta.remove();
       }
       playSound("save");
-      toast("Copied to clipboard");
+      toast(what ? `Copied ${what}` : "Copied to clipboard");
+      return true;
     } catch {
-      toast("Select and press ⌘C to copy");
+      toast(`Select the text and press ${MOD}+C to copy`, "warn");
+      return false;
     }
   }
 
@@ -173,34 +261,113 @@
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
     playSound("save");
-    toast(`Saved ${filename} (${fmtBytes(blob.size)})`);
+    toast(`Saved ${filename} · ${fmtBytes(blob.size)}`);
+  }
+
+  /* ------------------------------------------------ menus (popover on desktop, bottom sheet on phones) */
+  let menuState = null;
+  function closeMenu(restoreFocus = true) {
+    if (!menuState) return;
+    const { menu, scrim, anchor, onDoc } = menuState;
+    menuState = null;
+    document.removeEventListener("pointerdown", onDoc, true);
+    if (anchor) anchor.setAttribute("aria-expanded", "false");
+    menu.classList.add("is-out");
+    if (scrim) scrim.classList.add("is-out");
+    setTimeout(() => { menu.remove(); if (scrim) scrim.remove(); }, reducedMotion() ? 0 : 160);
+    if (restoreFocus && anchor && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+
+  /* items: [{ label, icon?, hint?, onClick, disabled? } | { sep: true } | { heading: "…" } | { node }] */
+  function openMenu(anchor, opts) {
+    if (menuState && menuState.anchor === anchor) { closeMenu(); return; }
+    closeMenu(false);
+    const sheet = window.matchMedia("(max-width: 640px)").matches;
+    const list = el("div", { class: "sx-menu__list", role: "menu" });
+    const fill = (items) => {
+      list.textContent = "";
+      for (const it of items) {
+        if (it.sep) list.append(el("div", { class: "sx-menu__sep", role: "separator" }));
+        else if (it.heading) list.append(el("div", { class: "sx-menu__h", text: it.heading }));
+        else if (it.node) list.append(it.node);
+        else {
+          list.append(el("button", {
+            type: "button", class: "sx-menu__item", role: "menuitem", disabled: it.disabled || null,
+            onClick: () => { closeMenu(false); it.onClick(); },
+          }, it.iconNode || (it.icon ? svgUse(it.icon) : el("span", { class: "sx-menu__sp" })), el("span", { class: "sx-menu__t", text: it.label }),
+          it.hint ? el("span", { class: "sx-menu__hint", text: it.hint }) : null));
+        }
+      }
+    };
+    fill(opts.items || []);
+    const menu = el("div", { class: `sx-menu${sheet ? " sx-menu--sheet" : ""}`, role: "dialog", "aria-label": opts.title || "Menu" },
+      sheet ? el("span", { class: "sx-menu__grab", "aria-hidden": "true" }) : null,
+      opts.title ? el("div", { class: "sx-menu__title", text: opts.title }) : null,
+      list);
+    const scrim = sheet ? el("div", { class: "sx-menu-scrim", onClick: () => closeMenu() }) : null;
+    if (scrim) document.body.append(scrim);
+    document.body.append(menu);
+    if (!sheet) {
+      const r = anchor.getBoundingClientRect();
+      const w = menu.offsetWidth;
+      const h = menu.offsetHeight;
+      const vw = document.documentElement.clientWidth;
+      const vh = window.innerHeight;
+      let left = opts.alignLeft ? r.left : r.right - w;
+      left = Math.max(8, Math.min(left, vw - w - 8));
+      let top = r.bottom + 6;
+      if (top + h > vh - 8 && r.top - h - 6 > 8) top = r.top - h - 6;
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(Math.max(8, top))}px`;
+    }
+    const onDoc = (e) => {
+      if (menu.contains(e.target) || (scrim && scrim === e.target) || anchor.contains(e.target)) return;
+      closeMenu(false);
+    };
+    document.addEventListener("pointerdown", onDoc, true);
+    menu.addEventListener("keydown", (e) => {
+      const items = $$(".sx-menu__item:not(:disabled)", menu);
+      const i = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); (items[i + 1] || items[0])?.focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); (items[i - 1] || items[items.length - 1])?.focus(); }
+      else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+      else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+      else if (e.key === "Tab") closeMenu(false);
+    });
+    anchor.setAttribute("aria-expanded", "true");
+    menuState = { menu, scrim, anchor, onDoc };
+    requestAnimationFrame(() => {
+      menu.classList.add("is-on");
+      if (scrim) scrim.classList.add("is-on");
+      const first = $(".sx-menu__item:not(:disabled)", menu);
+      if (first) first.focus({ preventScroll: true });
+    });
+    return { update: (items) => fill(items), close: () => closeMenu() };
   }
 
   /* ------------------------------------------------ mode toggle (Simple | Advanced) */
-  const root = document.documentElement;
   function setMode(mode, opts = {}) {
     const next = mode === "advanced" ? "advanced" : "simple";
+    const prev = root.getAttribute("data-mode");
     root.setAttribute("data-mode", next);
     store.set("oxi-mode", next);
-    if (toastEl) {
-      clearTimeout(toastTimer);
-      toastEl.classList.remove("is-on");
-    }
-    $$("[data-set-mode]").forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.dataset.setMode === next));
-    });
+    clearToasts();
+    closeMenu(false);
+    $$("[data-set-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.setMode === next)));
     if (!opts.silent) playSound("click");
-    if (next === "advanced" && opts.hash) {
-      requestAnimationFrame(() => {
-        const target = document.getElementById(opts.hash);
-        if (target) target.scrollIntoView({ behavior: "smooth" });
-      });
-    } else if (!opts.silent) {
-      window.scrollTo({ top: 0, behavior: "instant" });
+    if (next === "advanced") {
+      if (current) teardownView();
+      if (opts.hash) {
+        requestAnimationFrame(() => {
+          const target = document.getElementById(opts.hash);
+          if (target) target.scrollIntoView({ behavior: "smooth" });
+        });
+      } else if (!opts.silent) window.scrollTo({ top: 0, behavior: "instant" });
+    } else if (prev !== "simple" && !opts.silent) {
+      renderRoute(parseHash(location.hash) || { name: "home" }, {});
     }
   }
-
-  setMode(root.getAttribute("data-mode") || "simple", { silent: true });
 
   document.addEventListener("click", (e) => {
     const modeBtn = e.target.closest("[data-set-mode]");
@@ -216,13 +383,11 @@
     }
   });
 
-  /* ------------------------------------------------ state: view, favs, recent */
-  let favorites = new Set(store.json("oxi-favs", []));
+  /* ------------------------------------------------ state: favorites, recent, prefs */
+  let favorites = new Set(store.json("oxi-favs", []).filter((id) => byId.has(id)));
   let recent = store.json("oxi-recent", []).filter((id) => byId.has(id));
-  let currentView = "home"; // "home" | "all" | "recent" | "fav" | "cat:<id>" | "search" | "tool:<id>"
+  let current = null; // { view, key, tool?, ctx?, isEditor?, dropHandler(), primary(), cleanups[] }
   let activeCleanups = [];
-  let lastDroppedFile = null;
-  let sampleIdx = 0;
 
   function saveFavs() { store.set("oxi-favs", JSON.stringify([...favorites])); }
   function recordRecent(id) {
@@ -230,223 +395,1073 @@
     store.set("oxi-recent", JSON.stringify(recent));
   }
   function toggleFav(id, btn) {
-    if (favorites.has(id)) {
-      favorites.delete(id);
-      toast("Removed from favorites");
-    } else {
-      favorites.add(id);
-      toast("Added to favorites");
-    }
+    const tool = byId.get(id);
+    if (!tool) return;
+    const was = favorites.has(id);
+    if (was) favorites.delete(id); else favorites.add(id);
     saveFavs();
     playSound("click");
+    toast(was ? `Removed ${tool.name} from favorites` : `Added ${tool.name} to favorites`, {
+      kind: "ok",
+      action: { label: "Undo", run: () => toggleFav(id) },
+    });
+    syncStars(id);
     if (btn) {
-      btn.setAttribute("aria-pressed", String(favorites.has(id)));
       btn.classList.remove("is-pop");
       void btn.offsetWidth;
       btn.classList.add("is-pop");
     }
     renderSidebar();
-    if (currentView === "fav") renderList("fav");
+    if (current && current.view === "fav") renderList({ name: "fav" });
+    if (current && current.view === "home") renderQuick();
+  }
+  function syncStars(id) {
+    const on = favorites.has(id);
+    const tool = byId.get(id);
+    for (const b of $$(`[data-star="${CSS.escape(id)}"]`)) {
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", on ? `Remove ${tool.name} from favorites` : `Add ${tool.name} to favorites`);
+      b.title = on ? "Remove from favorites (F)" : "Add to favorites (F)";
+    }
+  }
+
+  const prefsAll = () => store.json("oxi-prefs", {});
+  function prefsFor(toolId) {
+    return {
+      get(key, def) { const p = prefsAll()[toolId]; return p && key in p ? p[key] : def; },
+      set(key, value) {
+        const all = prefsAll();
+        all[toolId] = Object.assign(all[toolId] || {}, { [key]: value });
+        store.set("oxi-prefs", JSON.stringify(all));
+      },
+      clear() { const all = prefsAll(); delete all[toolId]; store.set("oxi-prefs", JSON.stringify(all)); },
+      any() { const p = prefsAll()[toolId]; return Boolean(p && Object.keys(p).length); },
+    };
   }
 
   function runCleanups() {
-    for (const fn of activeCleanups) { try { fn(); } catch {} }
+    const list = activeCleanups;
     activeCleanups = [];
+    for (const fn of list) { try { fn(); } catch { /* a tool's cleanup must not break navigation */ } }
   }
 
   /* ------------------------------------------------ sidebar & drawer */
   const sxRoot = $("#sx");
   const navEl = $("#sx-nav");
-  const searchInput = $("#sx-q");
   const scrim = $("#sx-scrim");
   const drawerBtn = $("#sx-drawer-btn");
   const drawerClose = $("#sx-side-close");
+  const side = $("#sx-side");
 
   function setDrawer(open) {
     if (!sxRoot) return;
     sxRoot.classList.toggle("is-drawer", open);
     if (scrim) scrim.hidden = !open;
     if (drawerBtn) drawerBtn.setAttribute("aria-expanded", String(open));
+    if (open && side) {
+      const cur = $('[aria-current="page"]', side) || $(".sx-item", side);
+      if (cur) setTimeout(() => cur.focus({ preventScroll: true }), 30);
+    }
   }
   if (drawerBtn) drawerBtn.addEventListener("click", () => { setDrawer(!sxRoot.classList.contains("is-drawer")); playSound("click"); });
   if (drawerClose) drawerClose.addEventListener("click", () => setDrawer(false));
   if (scrim) scrim.addEventListener("click", () => setDrawer(false));
 
-  const NAV_ICONS = {
-    home: ["M2.5 7.5 8 2.5l5.5 5", "M4 6.5V13.5h8V6.5"],
-    all: ["M2.5 2.5h4.5v4.5H2.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5H2.5ZM9 9h4.5v4.5H9Z"],
-    recent: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z", "M8 4.5V8l2.5 1.5"],
-    fav: ["M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z"],
-  };
+  function viewKeyOf(route) {
+    if (!route) return "home";
+    if (route.name === "cat") return `cat:${route.arg}`;
+    if (route.name === "tool") return `tool:${route.arg}`;
+    return route.name;
+  }
 
   function renderSidebar() {
     if (!navEl) return;
+    const activeKey = current ? current.key : "home";
+    const activeCat = current && current.tool ? `cat:${current.tool.cat}` : null;
     navEl.textContent = "";
     const makeItem = (viewId, label, paths, cls, count) => {
-      const active = currentView === viewId;
-      return el("button", {
-        type: "button",
-        class: "sx-item",
+      const active = activeKey === viewId;
+      return el("a", {
+        href: hashForView(viewId),
+        class: `sx-item${!active && activeCat === viewId ? " is-parent" : ""}`,
+        dataset: { view: viewId },
         "aria-current": active ? "page" : null,
-        onClick: () => {
-          playSound("click");
-          setDrawer(false);
-          if (searchInput) searchInput.value = "";
-          showView(viewId);
-        },
       }, iconBox(paths, cls), el("span", { class: "sx-item__t", text: label }), count !== null ? el("span", { class: "sx-count", text: count }) : null);
     };
-
     navEl.append(
       makeItem("home", "Home", NAV_ICONS.home, "c-home", null),
       makeItem("all", "All tools", NAV_ICONS.all, "c-all", TOOLS.length),
-      makeItem("recent", "Recent", NAV_ICONS.recent, "c-recent", recent.length),
-      makeItem("fav", "Favorites", NAV_ICONS.fav, "c-fav", favorites.size),
+      makeItem("recent", "Recent", NAV_ICONS.recent, "c-recent", recent.length || null),
+      makeItem("fav", "Favorites", NAV_ICONS.fav, "c-fav", favorites.size || null),
       el("span", { class: "label sx-nav__label", text: "Categories" }),
     );
-    for (const c of CATS) {
-      const count = TOOLS.filter((t) => t.cat === c.id).length;
-      navEl.append(makeItem(`cat:${c.id}`, c.name, c.icon, c.cls, count));
+    for (const c of CATS) navEl.append(makeItem(`cat:${c.id}`, c.name, c.icon, c.cls, countByCat.get(c.id)));
+  }
+
+  /* ------------------------------------------------ router */
+  function hashForView(viewId, arg) {
+    if (viewId === "home") return "#/";
+    if (viewId === "all") return "#/tools";
+    if (viewId === "recent") return "#/recent";
+    if (viewId === "fav") return "#/favorites";
+    if (viewId === "search") return `#/search/${encodeURIComponent(arg || "")}`;
+    if (viewId.startsWith("cat:")) return `#/c/${encodeURIComponent(viewId.slice(4))}`;
+    if (viewId.startsWith("tool:")) return `#/t/${encodeURIComponent(viewId.slice(5))}`;
+    return "#/";
+  }
+  const toolHash = (id) => `#/t/${encodeURIComponent(id)}`;
+
+  function parseHash(h) {
+    const s = String(h || "").replace(/^#/, "");
+    if (!s || s === "/") return { name: "home" };
+    if (!s.startsWith("/")) return null; // an in-page anchor (Advanced mode), not a route
+    const parts = s.slice(1).split("/");
+    let rest = parts.slice(1).join("/");
+    try { rest = decodeURIComponent(rest); } catch { /* keep raw */ }
+    switch (parts[0]) {
+      case "tools": return { name: "all" };
+      case "c": return catById.has(rest) ? { name: "cat", arg: rest } : { name: "all" };
+      case "t": return { name: "tool", arg: rest };
+      case "search": return rest.trim() ? { name: "search", arg: rest } : { name: "all" };
+      case "recent": return { name: "recent" };
+      case "favorites": return { name: "fav" };
+      case "open": return { name: "home" };
+      case "shared": return { name: "shared" };
+      default: return { name: "home" };
     }
   }
 
-  /* ------------------------------------------------ cards & categories */
-  function makeCard(tool, idx) {
-    const cat = catById.get(tool.cat) || { cls: "c-all", icon: NAV_ICONS.all };
-    const isFav = favorites.has(tool.id);
-    const titleChildren = [tool.name];
-    if (tool.badge) {
-      titleChildren.push(el("span", {
-        class: `sx-card__tag${tool.cat === "apple" ? " sx-card__tag--apple" : ""}`,
-        text: tool.badge,
-      }));
-    }
-    const starBtn = el("button", {
-      type: "button",
-      class: "sx-star",
-      "aria-pressed": String(isFav),
-      "aria-label": isFav ? `Remove ${tool.name} from favorites` : `Favorite ${tool.name}`,
-      title: isFav ? "Remove from favorites" : "Add to favorites",
-      onClick: (e) => { e.stopPropagation(); toggleFav(tool.id, starBtn); },
-    }, svgUse("i-star"));
+  let histIdx = 0;
+  const canGoBack = () => histIdx > 0;
 
-    return el("article", { class: "sx-card", style: { "--i": String(idx) } },
-      el("button", {
-        type: "button",
+  function go(hash, opts = {}) {
+    const url = location.pathname + location.search + hash;
+    const route = parseHash(hash) || { name: "home" };
+    if (location.hash !== hash || opts.force) {
+      if (opts.replace || location.hash === hash) history.replaceState({ oxi: histIdx }, "", url);
+      else { histIdx++; history.pushState({ oxi: histIdx }, "", url); }
+    }
+    renderRoute(route, opts);
+  }
+
+  function back(fallbackHash) {
+    if (canGoBack()) history.back();
+    else go(fallbackHash || "#/", { replace: true });
+  }
+
+  window.addEventListener("popstate", (e) => {
+    if (e.state && typeof e.state.oxi === "number") histIdx = e.state.oxi;
+    else {
+      // A new entry made outside go(): a typed hash, a plain link or location.hash = …
+      histIdx++;
+      try { history.replaceState({ oxi: histIdx }, "", location.href); } catch { /* ignore */ }
+    }
+    if (!inSimple()) return;
+    const route = parseHash(location.hash);
+    if (!route) return;
+    if (shownKey() === viewKeyOf(route) && route.name !== "search") return;
+    renderRoute(route, { fromHistory: true });
+  });
+  window.addEventListener("hashchange", () => {
+    if (!inSimple()) return;
+    const route = parseHash(location.hash);
+    if (!route || shownKey() === viewKeyOf(route)) return;
+    renderRoute(route, { fromHistory: true });
+  });
+
+  const homeSec = $("#sx-home");
+  const listSec = $("#sx-list");
+  const toolSec = $("#sx-tool");
+  const mainEl = $("#sx-view");
+
+  function teardownView() {
+    runCleanups();
+    if (current && current.revoke) current.revoke();
+    current = null;
+    if (sxRoot) sxRoot.classList.remove("is-editor", "is-tool");
+  }
+
+  /** Key of the view on screen, or of the one a transition is about to show. */
+  let pendingKey = null;
+  function shownKey() { return pendingKey || (current ? current.key : null); }
+
+  function withTransition(fn, opts) {
+    const animate = !opts.noAnim && !reducedMotion() && !document.hidden;
+    // In-app clicks render synchronously so the new view exists the moment the click returns
+    // (scripts and fast double clicks rely on it); back/forward gets a cross-fade.
+    if (animate && opts.fromHistory && typeof document.startViewTransition === "function" && current) {
+      try {
+        const vt = document.startViewTransition(fn);
+        // A newer navigation skips this one; that is not an error.
+        const quiet = () => {};
+        if (vt.ready) vt.ready.catch(quiet);
+        if (vt.finished) vt.finished.catch(quiet);
+        if (vt.updateCallbackDone) vt.updateCallbackDone.catch(quiet);
+        return;
+      } catch { /* fall through */ }
+    }
+    fn();
+    if (animate && mainEl) {
+      mainEl.classList.remove("is-enter");
+      void mainEl.offsetWidth;
+      mainEl.classList.add("is-enter");
+    }
+  }
+
+  function renderRoute(route, opts = {}) {
+    if (!inSimple()) return;
+    if (route.name === "shared") { receiveShared(); return; }
+    if (route.name === "tool" && !byId.has(route.arg)) {
+      toast("That tool does not exist. Here is everything else.", "warn");
+      go("#/tools", { replace: true });
+      return;
+    }
+    root.removeAttribute("data-route");
+    setDrawer(false);
+    closeMenu(false);
+    pendingKey = viewKeyOf(route);
+    const doRender = () => {
+      pendingKey = null;
+      teardownView();
+      const key = viewKeyOf(route);
+      current = { view: route.name === "cat" ? "cat" : route.name, key, route };
+      if (homeSec) homeSec.hidden = route.name !== "home";
+      if (listSec) listSec.hidden = !["all", "cat", "search", "recent", "fav"].includes(route.name);
+      if (toolSec) toolSec.hidden = route.name !== "tool";
+      if (route.name === "home") { renderHome(); document.title = "Oxibench · Every file tool, on your device"; }
+      else if (route.name === "tool") renderTool(byId.get(route.arg), opts.files || null, opts.params || null);
+      else renderList(route);
+      renderSidebar();
+      if (!opts.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
+    };
+    withTransition(doRender, opts);
+  }
+
+  function openTool(id, files, params) {
+    if (!byId.has(id)) return;
+    const list = !files ? null : Array.isArray(files) ? files : [files];
+    if (!inSimple()) setMode("simple", { silent: true });
+    go(toolHash(id), { files: list, params, force: Boolean(list) });
+  }
+
+  /* ------------------------------------------------ cards */
+  function starButton(tool, extraCls) {
+    const on = favorites.has(tool.id);
+    const b = el("button", {
+      type: "button",
+      class: `sx-star${extraCls ? ` ${extraCls}` : ""}`,
+      dataset: { star: tool.id },
+      "aria-pressed": String(on),
+      "aria-label": on ? `Remove ${tool.name} from favorites` : `Add ${tool.name} to favorites`,
+      title: on ? "Remove from favorites (F)" : "Add to favorites (F)",
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); toggleFav(tool.id, b); },
+    }, svgUse("i-star"));
+    return b;
+  }
+
+  function badgeOf(tool) {
+    if (!tool.badge) return null;
+    const b = String(tool.badge);
+    const kind = /new/i.test(b) ? "new" : tool.cat === "apple" ? "local" : "info";
+    return el("span", { class: `sx-badge sx-badge--${kind}`, text: b.toUpperCase() === "NEW" ? "New" : b });
+  }
+
+  function makeCard(tool, idx, hits) {
+    const cat = catOf(tool);
+    return el("article", { class: `sx-card ${cat.cls}`, style: { "--i": String(Math.min(idx || 0, 16)) } },
+      el("a", {
+        href: toolHash(tool.id),
         class: "sx-card__main",
-        onClick: () => openTool(tool.id),
+        dataset: { tool: tool.id },
+        onClick: (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          playSound("click");
+          openTool(tool.id);
+        },
       },
-        iconBox(cat.icon, cat.cls),
-        el("span", { class: "sx-card__t" }, ...titleChildren),
+        iconBox(cat.icon, cat.cls, "md"),
+        el("span", { class: "sx-card__t" }, ...(hits ? marked(tool.name, hits) : [tool.name]), badgeOf(tool)),
         el("span", { class: "sx-card__d", text: tool.desc }),
       ),
-      starBtn,
+      starButton(tool),
     );
+  }
+
+  /* ------------------------------------------------ home */
+  const STUDIO = ["convert-any", "image-editor", "video-editor", "pdf-editor", "audio-editor"];
+
+  function studioArt(id) {
+    const art = el("span", { class: `sx-art sx-art--${id}`, "aria-hidden": "true" });
+    if (id === "convert-any") {
+      const rows = [["DOCX", "PDF"], ["HEIC", "JPG"], ["MOV", "MP4"]];
+      for (const [a, b] of rows) art.append(el("span", { class: "sx-art__row" }, el("i", { text: a }), el("b"), el("i", { text: b })));
+    } else if (id === "image-editor") {
+      art.append(el("span", { class: "sx-art__photo" }, el("i", { class: "sun" }), el("i", { class: "m1" }), el("i", { class: "m2" })),
+        el("span", { class: "sx-art__crop" }, el("i"), el("i"), el("i"), el("i")));
+    } else if (id === "video-editor") {
+      const strip = el("span", { class: "sx-art__frames" });
+      for (let i = 0; i < 5; i++) strip.append(el("i"));
+      const tl = el("span", { class: "sx-art__tl" }, el("i", { style: { "--w": "38%" } }), el("i", { style: { "--w": "24%" } }), el("i", { style: { "--w": "30%" } }));
+      art.append(strip, tl, el("span", { class: "sx-art__head" }));
+    } else if (id === "pdf-editor") {
+      for (let i = 0; i < 3; i++) {
+        const page = el("span", { class: "sx-art__page" });
+        for (let j = 0; j < 5; j++) page.append(el("i"));
+        art.append(page);
+      }
+      art.append(el("span", { class: "sx-art__sign", text: "Signed" }));
+    } else if (id === "audio-editor") {
+      const wave = el("span", { class: "sx-art__wave" });
+      for (let i = 0; i < 36; i++) {
+        const h = 18 + Math.round(70 * Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21)));
+        wave.append(el("i", { style: { "--h": `${h}%` } }));
+      }
+      art.append(wave, el("span", { class: "sx-art__sel" }));
+    }
+    return art;
+  }
+
+  function renderStudio() {
+    const host = $("#sx-studio");
+    if (!host) return;
+    host.textContent = "";
+    STUDIO.forEach((id, i) => {
+      const t = byId.get(id);
+      if (!t) return;
+      host.append(el("a", {
+        href: toolHash(t.id),
+        class: `sx-studio__card${i === 0 ? " is-hero" : ""}`,
+        dataset: { tool: t.id },
+        onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); playSound("click"); openTool(t.id); },
+      },
+        studioArt(t.id),
+        el("span", { class: "sx-studio__body" },
+          el("span", { class: "sx-studio__t", text: t.name }),
+          el("span", { class: "sx-studio__d", text: t.desc }),
+          el("span", { class: "sx-studio__go" }, i === 0 ? "Convert a file" : "Open editor", svgUse("i-arrow")),
+        ),
+      ));
+    });
+  }
+
+  function chipFor(tool, opts = {}) {
+    const cat = catOf(tool);
+    return el("a", {
+      href: toolHash(tool.id),
+      class: `sx-qchip ${cat.cls}`,
+      onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); playSound("click"); openTool(tool.id); },
+    }, iconBox(cat.icon, cat.cls, "sm"), el("span", { text: tool.name }), opts.star ? el("span", { class: "sx-qchip__star" }, svgUse("i-star")) : null);
+  }
+
+  function renderQuick() {
+    const host = $("#sx-quick");
+    const wrap = $("#sx-quick-block");
+    if (!host || !wrap) return;
+    host.textContent = "";
+    const favs = [...favorites].map((id) => byId.get(id)).filter(Boolean);
+    const rec = recent.map((id) => byId.get(id)).filter((t) => t && !favorites.has(t.id));
+    const items = [...favs.map((t) => [t, true]), ...rec.map((t) => [t, false])].slice(0, 10);
+    wrap.hidden = items.length === 0;
+    for (const [t, star] of items) host.append(chipFor(t, { star }));
   }
 
   function renderHome() {
+    renderStudio();
+    renderQuick();
     const popEl = $("#sx-popular");
-    const catsEl = $("#sx-cats");
     if (popEl) {
       popEl.textContent = "";
-      TOOLS.filter((t) => t.popular).forEach((t, i) => popEl.append(makeCard(t, i)));
+      TOOLS.filter((t) => t.popular && t.cat !== "studio").slice(0, 12).forEach((t, i) => popEl.append(makeCard(t, i)));
     }
+    const catsEl = $("#sx-cats");
     if (catsEl) {
       catsEl.textContent = "";
       for (const c of CATS) {
-        const count = TOOLS.filter((t) => t.cat === c.id).length;
-        catsEl.append(el("button", {
-          type: "button",
-          class: "sx-cat",
-          onClick: () => { playSound("click"); showView(`cat:${c.id}`); },
+        catsEl.append(el("a", {
+          href: hashForView(`cat:${c.id}`),
+          class: `sx-cat ${c.cls}`,
+          dataset: { view: `cat:${c.id}` },
         },
-          iconBox(c.icon, c.cls),
+          iconBox(c.icon, c.cls, "md"),
           el("span", { class: "sx-cat__t", text: c.name }),
-          el("span", { class: "sx-count", text: count }),
+          el("span", { class: "sx-count", text: countByCat.get(c.id) }),
           el("span", { class: "sx-cat__d", text: c.desc }),
         ));
       }
     }
+    const allLink = $("#sx-all-link");
+    if (allLink) allLink.textContent = `All ${TOOLS.length} tools`;
   }
 
-  /* ------------------------------------------------ list & search views */
-  function renderList(viewId, query) {
+  /* ------------------------------------------------ list views: all, category, search, recent, favorites */
+  const listState = { filter: "all", sort: "popular" };
+
+  function renderList(route) {
     const titleEl = $("#sx-list-title");
     const subEl = $("#sx-list-sub");
+    const icoEl = $("#sx-list-ico");
+    const toolsEl = $("#sx-list-tools");
     const gridEl = $("#sx-grid");
     const emptyEl = $("#sx-empty");
     if (!gridEl) return;
 
     let items = [];
     let title = "All tools";
-    let sub = `${TOOLS.length} local tools — everything runs on your device.`;
+    let sub = `${TOOLS.length} tools. Everything runs in this tab.`;
+    let ico = null;
+    let grouped = false;
+    let hitsFor = null;
+    let filterable = false;
 
-    if (viewId === "search") {
-      const q = (query || "").trim().toLowerCase();
-      const terms = q.split(/\s+/).filter(Boolean);
-      items = TOOLS.filter((t) => {
-        const cat = catById.get(t.cat);
-        const hay = `${t.name} ${t.desc} ${t.tags || ""} ${t.id} ${t.cli || ""} ${cat ? cat.name : ""}`.toLowerCase();
-        return terms.every((term) => hay.includes(term));
-      });
-      title = `Search: “${query.trim()}”`;
-      sub = `${items.length} matching ${items.length === 1 ? "tool" : "tools"}`;
-    } else if (viewId === "all") {
+    if (route.name === "search") {
+      const res = F.search(route.arg, { recent });
+      items = res.map((r) => r.tool);
+      const hm = new Map(res.map((r) => [r.tool.id, r.hits]));
+      hitsFor = (t) => hm.get(t.id);
+      title = `“${route.arg.trim()}”`;
+      sub = items.length ? `${items.length} matching ${items.length === 1 ? "tool" : "tools"}` : "";
+      document.title = `Search: ${route.arg} · Oxibench`;
+    } else if (route.name === "all") {
       items = TOOLS;
-    } else if (viewId === "recent") {
+      grouped = true;
+      filterable = true;
+      document.title = "All tools · Oxibench";
+    } else if (route.name === "recent") {
       items = recent.map((id) => byId.get(id)).filter(Boolean);
-      title = "Recent tools";
-      sub = items.length ? "Tools you opened in this browser." : "Tools you open will appear here.";
-    } else if (viewId === "fav") {
+      title = "Recent";
+      sub = items.length ? "Tools you opened in this browser, newest first." : "";
+      ico = iconBox(NAV_ICONS.recent, "c-recent", "lg");
+      document.title = "Recent · Oxibench";
+    } else if (route.name === "fav") {
       items = [...favorites].map((id) => byId.get(id)).filter(Boolean);
       title = "Favorites";
-      sub = items.length ? "Pinned tools saved in this browser." : "Click the star on any tool card to pin it here.";
-    } else if (viewId.startsWith("cat:")) {
-      const cid = viewId.slice(4);
-      const cat = catById.get(cid);
-      items = TOOLS.filter((t) => t.cat === cid);
+      sub = items.length ? "Your pinned tools, saved in this browser." : "";
+      ico = iconBox(NAV_ICONS.fav, "c-fav", "lg");
+      document.title = "Favorites · Oxibench";
+    } else if (route.name === "cat") {
+      const cat = catById.get(route.arg);
+      items = TOOLS.filter((t) => t.cat === route.arg);
       title = cat ? cat.name : "Tools";
-      sub = cat ? `${cat.desc} (${items.length} tools)` : "";
+      sub = cat ? cat.desc : "";
+      ico = cat ? iconBox(cat.icon, cat.cls, "lg") : null;
+      filterable = true;
+      document.title = `${title} tools · Oxibench`;
     }
 
     if (titleEl) titleEl.textContent = title;
-    if (subEl) subEl.textContent = sub;
-    gridEl.textContent = "";
-    if (emptyEl) {
-      emptyEl.hidden = items.length > 0;
-      if (!items.length) {
-        emptyEl.textContent = "";
-        emptyEl.append(
-          el("b", { text: viewId === "search" ? "No tools match that search" : "Nothing here yet" }),
-          el("span", { text: viewId === "search" ? "Try a format like pdf, jpg, qr, json, password or zip." : "Browse All tools to get started." }),
-        );
+    if (subEl) { subEl.textContent = sub; subEl.hidden = !sub; }
+    if (icoEl) { icoEl.textContent = ""; if (ico) icoEl.append(ico); icoEl.hidden = !ico; }
+    if (current) current.listItems = items;
+
+    // Filter chips (by input format) and sort.
+    if (toolsEl) {
+      toolsEl.textContent = "";
+      toolsEl.hidden = !filterable;
+      if (filterable) {
+        const counts = new Map();
+        for (const t of items) {
+          const ins = F.inputsOf(t);
+          const keys = ins.length ? ins.filter((g) => g !== "any" && g !== "gif") : ["none"];
+          if (ins.includes("any")) keys.push("any");
+          for (const k of new Set(keys)) counts.set(k, (counts.get(k) || 0) + 1);
+        }
+        const keys = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
+        if (!["all", ...keys].includes(listState.filter)) listState.filter = "all";
+        const chips = el("div", { class: "sx-chipbar", role: "group", "aria-label": "Filter by what the tool takes" });
+        const label = (k) => (k === "none" ? "No file needed" : k === "any" ? "Any file" : (F.GROUPS[k] || { label: k }).label);
+        const mk = (k, text, n) => el("button", {
+          type: "button", class: "sx-chip", "aria-pressed": String(listState.filter === k),
+          onClick: () => { listState.filter = k; renderList(route); },
+        }, text, n !== null ? el("span", { class: "sx-chip__n", text: n }) : null);
+        chips.append(mk("all", "All", items.length));
+        if (keys.length > 1) for (const k of keys) chips.append(mk(k, label(k), counts.get(k)));
+        const sort = el("label", { class: "sx-sort" }, el("span", { class: "sx-vh", text: "Sort" }),
+          el("select", {
+            onChange: (e) => { listState.sort = e.target.value; renderList(route); },
+          }, el("option", { value: "popular", text: "Popular first" }), el("option", { value: "az", text: "A to Z" })));
+        sort.querySelector("select").value = listState.sort;
+        toolsEl.append(chips, sort);
+        if (keys.length <= 1) chips.hidden = true;
       }
     }
-    items.forEach((t, i) => gridEl.append(makeCard(t, i)));
+
+    let shown = items;
+    if (filterable && listState.filter !== "all") {
+      shown = items.filter((t) => {
+        const ins = F.inputsOf(t);
+        if (listState.filter === "none") return ins.length === 0;
+        return ins.includes(listState.filter);
+      });
+    }
+    if (filterable && listState.sort === "az") shown = shown.slice().sort((a, b) => a.name.localeCompare(b.name));
+    else if (filterable && route.name === "cat") shown = shown.slice().sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)));
+
+    gridEl.textContent = "";
+    if (grouped && listState.sort !== "az") {
+      gridEl.className = "sx-groups";
+      let i = 0;
+      for (const c of CATS) {
+        const inCat = shown.filter((t) => t.cat === c.id);
+        if (!inCat.length) continue;
+        const grid = el("div", { class: "sx-grid" });
+        for (const t of inCat) grid.append(makeCard(t, i++));
+        gridEl.append(el("section", { class: "sx-group", "aria-label": c.name },
+          el("header", { class: "sx-group__h" },
+            iconBox(c.icon, c.cls, "sm"),
+            el("h2", { text: c.name }),
+            el("span", { class: "sx-count", text: inCat.length }),
+            el("a", { class: "sx-link", href: hashForView(`cat:${c.id}`), dataset: { view: `cat:${c.id}` } }, "Open", svgUse("i-arrow")),
+          ),
+          grid));
+      }
+    } else {
+      gridEl.className = "sx-grid";
+      shown.forEach((t, i) => gridEl.append(makeCard(t, i, hitsFor ? hitsFor(t) : null)));
+    }
+
+    if (emptyEl) {
+      emptyEl.hidden = shown.length > 0;
+      if (!shown.length) {
+        emptyEl.textContent = "";
+        const [head, text, btn] = route.name === "search"
+          ? ["No tool matches that", "Try a format or a task: pdf, heic, compress, qr, json, password.", null]
+          : route.name === "fav"
+            ? ["No favorites yet", `Press the star on any tool, or F on a tool page, to pin it here.`, ["Browse all tools", "#/tools"]]
+            : route.name === "recent"
+              ? ["Nothing opened yet", "Tools you open appear here so you can get back to them.", ["Browse all tools", "#/tools"]]
+              : ["No tools with this filter", "Pick another filter above.", null];
+        emptyEl.append(
+          el("span", { class: "sx-empty__ico" }, svgUse(route.name === "search" ? "i-search" : "i-star")),
+          el("b", { text: head }),
+          el("span", { text }),
+          ...(btn ? [el("a", { class: "btn btn--ghost btn--sm", href: btn[1], dataset: { view: "all" }, text: btn[0] })] : []),
+        );
+        if (route.name === "search") {
+          const sugg = el("div", { class: "sx-empty__sugg" });
+          for (const q of ["pdf", "heic", "compress", "qr", "json", "video"]) {
+            sugg.append(el("a", { class: "sx-chip", href: `#/search/${q}`, text: q }));
+          }
+          emptyEl.append(sugg);
+        }
+      }
+    }
   }
 
-  /* ------------------------------------------------ view router */
-  const homeSec = $("#sx-home");
-  const listSec = $("#sx-list");
-  const toolSec = $("#sx-tool");
-
-  function showView(viewId, query) {
-    runCleanups();
-    currentView = viewId;
-    if (homeSec) homeSec.hidden = viewId !== "home";
-    if (listSec) listSec.hidden = !(viewId === "all" || viewId === "recent" || viewId === "fav" || viewId === "search" || viewId.startsWith("cat:"));
-    if (toolSec) toolSec.hidden = !viewId.startsWith("tool:");
-    if (viewId === "home") renderHome();
-    else if (!viewId.startsWith("tool:")) renderList(viewId, query);
-    renderSidebar();
-    window.scrollTo({ top: 0, behavior: "instant" });
+  /* ------------------------------------------------ samples (for "Try a sample") */
+  function samplePng() {
+    const c = document.createElement("canvas");
+    c.width = 960; c.height = 600;
+    const g = c.getContext("2d");
+    const bg = g.createLinearGradient(0, 0, 960, 600);
+    bg.addColorStop(0, "#1b2430");
+    bg.addColorStop(1, "#4a2a1c");
+    g.fillStyle = bg;
+    g.fillRect(0, 0, 960, 600);
+    g.fillStyle = "#f2b35b";
+    g.beginPath(); g.arc(700, 190, 90, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#28323f";
+    g.beginPath(); g.moveTo(0, 600); g.lineTo(260, 300); g.lineTo(470, 520); g.lineTo(640, 360); g.lineTo(960, 600); g.closePath(); g.fill();
+    g.fillStyle = "#f2f3f5";
+    g.font = "600 52px -apple-system, BlinkMacSystemFont, sans-serif";
+    g.fillText("Oxibench sample", 56, 110);
+    return new Promise((resolve) => c.toBlob((blob) => resolve(new File([blob], "sample-photo.png", { type: "image/png" })), "image/png"));
+  }
+  function samplePdf() {
+    // A one-page PDF with real text, written by hand with a correct xref table.
+    const objs = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      null,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ];
+    const content = "BT /F1 28 Tf 72 740 Td (Oxibench sample PDF) Tj ET\nBT /F1 13 Tf 72 708 Td (A one-page document made in your browser to try this tool.) Tj ET\n";
+    objs[3] = `<< /Length ${content.length} >>\nstream\n${content}endstream`;
+    let pdf = "%PDF-1.4\n";
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const o of offs) pdf += `${String(o).padStart(10, "0")} 00000 n \n`;
+    pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return new File([pdf], "sample.pdf", { type: "application/pdf" });
+  }
+  function sampleWav() {
+    const rate = 22050;
+    const n = rate * 2;
+    const buf = new ArrayBuffer(44 + n * 2);
+    const dv = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, rate, true);
+    dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate;
+      const env = Math.min(1, t * 8, (2 - t) * 8);
+      const v = Math.sin(2 * Math.PI * 440 * t) * 0.35 * env + Math.sin(2 * Math.PI * 660 * t) * 0.15 * env;
+      dv.setInt16(44 + i * 2, Math.round(v * 32767), true);
+    }
+    return new File([buf], "sample-tone.wav", { type: "audio/wav" });
+  }
+  const SAMPLE_TEXT = {
+    json: () => new File([JSON.stringify({ project: "Oxibench", local: true, tools: TOOLS.length, families: ["pdf", "image", "office", "data", "archive"] }, null, 2)], "sample.json", { type: "application/json" }),
+    csv: () => new File(["name,team,score\nAda,blue,91\nGrace,red,87\nAlan,blue,78\nGrace,red,87\n"], "sample.csv", { type: "text/csv" }),
+    md: () => new File(["# Sample notes\n\nThis **Markdown** file was made in your browser.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"], "sample.md", { type: "text/markdown" }),
+    text: () => new File(["Oxibench sample text.\nContact: ada@example.com or https://example.com\nEverything stays on this device.\n"], "sample.txt", { type: "text/plain" }),
+  };
+  /* A sample the tool can take, or null. groups = format groups the tool accepts. */
+  async function makeSampleFor(groups) {
+    const g = new Set(groups);
+    if (g.has("image") || g.has("any")) return samplePng();
+    if (g.has("pdf")) return samplePdf();
+    if (g.has("audio")) return sampleWav();
+    if (g.has("json")) return SAMPLE_TEXT.json();
+    if (g.has("csv")) return SAMPLE_TEXT.csv();
+    if (g.has("md")) return SAMPLE_TEXT.md();
+    if (g.has("text")) return SAMPLE_TEXT.text();
+    return null;
+  }
+  let sampleIdx = 0;
+  function homeSample() {
+    const kinds = [samplePng, samplePdf, SAMPLE_TEXT.json, SAMPLE_TEXT.csv];
+    return Promise.resolve(kinds[sampleIdx++ % kinds.length]());
   }
 
-  /* ------------------------------------------------ tool workspace */
-  function makeCtx(tool, file) {
-    return {
+  /* ------------------------------------------------ accept matching for drops */
+  function acceptMatches(accept, file) {
+    if (!accept) return true;
+    const name = String(file.name || "").toLowerCase();
+    const type = String(file.type || "").toLowerCase();
+    return accept.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).some((a) => {
+      if (a.startsWith(".")) return name.endsWith(a);
+      if (a.endsWith("/*")) return type.startsWith(a.slice(0, -1));
+      return type === a;
+    });
+  }
+  function acceptLabel(accept) {
+    if (!accept) return [];
+    const out = [];
+    for (const raw of accept.split(",")) {
+      const a = raw.trim().toLowerCase();
+      let t = null;
+      if (a.startsWith(".")) t = a.slice(1).toUpperCase();
+      else if (a === "image/*") t = "Images";
+      else if (a === "video/*") t = "Video";
+      else if (a === "audio/*") t = "Audio";
+      if (t && !out.includes(t)) out.push(t);
+    }
+    return out.slice(0, 8);
+  }
+
+  /* ------------------------------------------------ results ("one standard result list") */
+  const MIME_BY_EXT = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", bmp: "image/bmp", ico: "image/x-icon",
+    svg: "image/svg+xml", avif: "image/avif", pdf: "application/pdf", mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime",
+    webm: "video/webm", mkv: "video/x-matroska", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", flac: "audio/flac",
+    ogg: "audio/ogg", opus: "audio/ogg", txt: "text/plain", md: "text/markdown", html: "text/html", csv: "text/csv",
+    json: "application/json", yaml: "text/yaml", yml: "text/yaml", toml: "text/plain", xml: "application/xml", zip: "application/zip",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  };
+  const mimeOf = (name) => MIME_BY_EXT[F.extOf(name)] || "application/octet-stream";
+  const isTextual = (mime, name) => /^text\//.test(mime) || /json|xml|yaml|svg/.test(mime) || ["md", "csv", "txt", "json", "yaml", "yml", "toml", "svg", "html", "xml"].includes(F.extOf(name));
+  const EDITOR_FOR = { image: "image-editor", video: "video-editor", audio: "audio-editor", pdf: "pdf-editor" };
+  function editorsFor(file) {
+    const gs = F.groupsOfName(file.name, file.type);
+    const out = [];
+    for (const [g, id] of Object.entries(EDITOR_FOR)) if (gs.has(g) && byId.has(id)) out.push(byId.get(id));
+    return out;
+  }
+
+  async function suggestedToolsFor(file, excludeId) {
+    let ids = null;
+    if (typeof window.OXI_INSPECT_FILE === "function") {
+      try { ids = (await window.OXI_INSPECT_FILE(file)).suggestedIds || []; } catch { ids = null; }
+    }
+    const list = ids ? ids.map((id) => byId.get(id)).filter(Boolean) : F.toolsForFile(file).slice(0, 10);
+    return list.filter((t) => t.id !== excludeId);
+  }
+
+  function useInMenu(anchor, file, fromTool) {
+    const loading = el("div", { class: "sx-menu__loading" }, el("span", { class: "sx-spin" }), "Finding tools for this file…");
+    const m = openMenu(anchor, { title: `Use ${file.name} in…`, items: [{ node: loading }] });
+    suggestedToolsFor(file, fromTool && fromTool.id).then((tools) => {
+      if (!m || !menuState || menuState.anchor !== anchor) return;
+      const items = [];
+      const eds = editorsFor(file).filter((t) => !fromTool || t.id !== fromTool.id);
+      const conv = byId.get("convert-any");
+      if (eds.length || (conv && (!fromTool || fromTool.id !== conv.id))) {
+        items.push({ heading: "Studio" });
+        for (const t of eds) items.push({ label: t.name, iconNode: iconBox(catOf(t).icon, catOf(t).cls, "sm"), onClick: () => openTool(t.id, [file]) });
+        if (conv && (!fromTool || fromTool.id !== conv.id)) items.push({ label: "Convert to another format", iconNode: iconBox(catOf(conv).icon, catOf(conv).cls, "sm"), onClick: () => openTool(conv.id, [file]) });
+      }
+      const rest = tools.filter((t) => !eds.includes(t) && t.id !== "convert-any");
+      if (rest.length) {
+        items.push({ heading: "Tools" });
+        for (const t of rest.slice(0, 9)) items.push({ label: t.name, iconNode: iconBox(catOf(t).icon, catOf(t).cls, "sm"), onClick: () => openTool(t.id, [file]) });
+      }
+      if (!items.length) items.push({ node: el("div", { class: "sx-menu__loading", text: "No other tool takes this file." }) });
+      m.update(items);
+      const first = $(".sx-menu__item", menuState.menu);
+      if (first) first.focus({ preventScroll: true });
+    });
+  }
+
+  function previewFor(item, url) {
+    const { mime, name, blob } = item;
+    if (/^image\/(png|jpeg|webp|gif|bmp|avif|svg\+xml|x-icon)$/.test(mime)) return el("img", { src: url, alt: "", loading: "lazy", decoding: "async" });
+    if (/^video\//.test(mime)) return el("video", { src: url, muted: true, preload: "metadata", playsinline: true });
+    if (/^audio\//.test(mime)) {
+      const wrap = el("span", { class: "sx-res__audio" }, svgPaths(["M6 12.5V3.5l7-1.5v9", "M6 12.5a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 6 12.5ZM13 11a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 13 11Z"]));
+      return wrap;
+    }
+    if (isTextual(mime, name) && blob.size < 400000) {
+      const pre = el("span", { class: "sx-res__text" });
+      blob.slice(0, 600).text().then((t) => { pre.textContent = t.split("\n").slice(0, 7).join("\n"); }).catch(() => {});
+      return pre;
+    }
+    return el("span", { class: "sx-res__ext", text: (F.extOf(name) || "file").toUpperCase().slice(0, 5) });
+  }
+
+  function renderResults(host, list, opts, tool, track) {
+    const items = list.map((f) => {
+      const name = String(f.name || "result");
+      const mime = f.mime || (f.blob && f.blob.type) || mimeOf(name);
+      const blob = f.blob instanceof Blob ? (f.blob.type ? f.blob : new Blob([f.blob], { type: mime })) : new Blob([f.bytes || f.data || ""], { type: mime });
+      return { name, mime, blob, before: typeof f.before === "number" ? f.before : null, note: f.note || null };
+    });
+    const total = items.reduce((s, i) => s + i.blob.size, 0);
+    const before = items.every((i) => i.before !== null) ? items.reduce((s, i) => s + i.before, 0) : null;
+    const delta = (b, a) => {
+      if (!b) return null;
+      const p = Math.round(((a - b) / b) * 100);
+      return el("span", { class: `sx-delta ${p < 0 ? "is-down" : p > 0 ? "is-up" : ""}`, text: p === 0 ? "same size" : `${p > 0 ? "+" : "−"}${Math.abs(p)}%` });
+    };
+    const ul = el("ul", { class: "sx-res__list" });
+    for (const it of items) {
+      const url = URL.createObjectURL(it.blob);
+      track(url);
+      const file = new File([it.blob], it.name, { type: it.mime });
+      const textual = isTextual(it.mime, it.name) && it.blob.size < 2_000_000;
+      ul.append(el("li", { class: "sx-res__item" },
+        el("span", { class: "sx-res__thumb" }, previewFor(it, url)),
+        el("span", { class: "sx-res__meta" },
+          el("b", { class: "sx-res__name", title: it.name, text: it.name }),
+          el("span", { class: "sx-res__size" },
+            it.before !== null ? el("span", { class: "sx-res__before", text: fmtBytes(it.before) }) : null,
+            it.before !== null ? svgUse("i-arrow") : null,
+            el("span", { text: fmtBytes(it.blob.size) }),
+            delta(it.before, it.blob.size)),
+          it.note ? el("span", { class: "sx-res__note", text: it.note }) : null,
+        ),
+        el("span", { class: "sx-res__acts" },
+          el("button", { type: "button", class: `btn btn--sm ${items.length === 1 ? "btn--primary" : "btn--ghost"}`, onClick: () => downloadFile(it.blob, it.name, it.mime) }, svgUse("i-download"), el("span", { text: "Download" })),
+          textual ? el("button", { type: "button", class: "btn btn--ghost btn--sm", "aria-label": `Copy ${it.name}`, onClick: async () => copyText(await it.blob.text(), it.name) }, svgUse("i-copy"), el("span", { class: "sx-hide-sm", text: "Copy" })) : null,
+          el("button", { type: "button", class: "btn btn--ghost btn--sm sx-usein", "aria-haspopup": "menu", "aria-expanded": "false", onClick: (e) => useInMenu(e.currentTarget, file, tool) }, el("span", { text: "Use in…" }), svgUse("i-chevron")),
+        ),
+      ));
+    }
+    const head = el("div", { class: "sx-res__head" },
+      el("span", { class: "sx-res__ok" }, svgUse("i-check")),
+      el("span", { class: "sx-res__title" },
+        el("b", { text: opts.title || (items.length === 1 ? "Your file is ready" : `${items.length} files are ready`) }),
+        el("span", { class: "sx-res__sum" },
+          before !== null ? `${fmtBytes(before)} → ${fmtBytes(total)}` : `${items.length} ${items.length === 1 ? "file" : "files"} · ${fmtBytes(total)}`,
+          before !== null ? delta(before, total) : null)),
+      items.length > 1 ? el("button", {
+        type: "button", class: "btn btn--primary btn--sm",
+        onClick: async (e) => {
+          const b = e.currentTarget;
+          if (typeof window.OXI_BUILD_ZIP !== "function") { toast("ZIP export is still loading. Try again in a moment.", "warn"); return; }
+          b.disabled = true;
+          try {
+            const zip = await window.OXI_BUILD_ZIP(await Promise.all(items.map(async (i) => ({ name: i.name, bytes: new Uint8Array(await i.blob.arrayBuffer()) }))));
+            downloadFile(zip, opts.zipName || `${tool ? tool.id : "oxibench"}-results.zip`, "application/zip");
+          } catch (err) {
+            toast(`Could not build the ZIP: ${err && err.message ? err.message : err}`, "err");
+          } finally { b.disabled = false; }
+        },
+      }, svgUse("i-download"), el("span", { text: "Download all (.zip)" })) : null,
+    );
+    const box = el("section", { class: "sx-res", "aria-label": "Results" }, head, ul);
+    if (!opts.append) host.textContent = "";
+    host.append(box);
+    playSound("success");
+    return box;
+  }
+
+  /* ------------------------------------------------ the tool workbench */
+  const RUN_RE = /^(Run|Merge|Split|Convert|Compress|Encrypt|Decrypt|Rotate|Watermark|Number|Extract|Make|Create|Generate|Vectori[sz]e|Remove|Resize|Crop|Apply|Build|Protect|Unlock|Trim|Scan|Lift|Render|Optimi[sz]e|Clean|Strip|Pixelate|Process)\b/i;
+  const kbdHint = () => el("kbd", { class: "sx-act__kbd", "aria-hidden": "true", text: `${MOD === "⌘" ? "⌘" : "Ctrl"} ↵` });
+
+  function outputsOf(tool) {
+    const spec = window.OXI_WASM_BRIDGE && window.OXI_WASM_BRIDGE.SPECS && window.OXI_WASM_BRIDGE.SPECS[tool.id];
+    if (spec && spec.outFmt) return [String(spec.outFmt).toUpperCase()];
+    if (tool.layout === "editor") return ["Same kinds of files, edited"];
+    const m = /\bto ([A-Za-z0-9.+ /&-]+)$/.exec(tool.name);
+    if (m && !/another/i.test(m[1])) return m[1].split(/\s*\/\s*|\s+or\s+/).map((s) => s.trim()).filter(Boolean);
+    return null;
+  }
+
+  function aboutCard(tool, cat) {
+    const ins = F.inputsOf(tool);
+    const insEls = ins.length
+      ? ins.filter((g) => g !== "gif" || ins.length === 1).map((g) => el("span", { class: `fmt ${(F.GROUPS[g] || {}).cls || ""}`, text: (F.GROUPS[g] || { label: g }).label }))
+      : [el("span", { class: "sx-about__plain", text: ["text", "dev", "data"].includes(tool.cat) ? "Text you type or paste" : "Nothing. It makes something new." })];
+    const outs = outputsOf(tool);
+    const rows = [
+      el("div", {}, el("dt", { text: "Takes" }), el("dd", {}, ...insEls)),
+      outs ? el("div", {}, el("dt", { text: "Makes" }), el("dd", {}, ...outs.map((o) => el("span", { class: "fmt", text: o })))) : null,
+      el("div", {}, el("dt", { text: "Runs" }), el("dd", { class: "sx-about__plain", text: String(tool.kind || "").startsWith("apple:") ? "On macOS, with the oxi CLI or desktop app" : /^(wasm|ml|convert|editor):/.test(tool.kind) ? "In this tab, with the Rust engine. Offline after first use." : "In this tab. Nothing is uploaded." })),
+    ];
+    const cli = [];
+    const cmds = Array.isArray(tool.cmds) ? tool.cmds : tool.cli ? [[null, tool.cli]] : [];
+    for (const [label, cmd] of cmds.slice(0, 3)) {
+      cli.push(el("div", { class: "sx-about__cli" },
+        label ? el("span", { class: "sx-about__clil", text: label }) : null,
+        el("code", { text: cmd }),
+        el("button", { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Copy command", title: "Copy command", onClick: () => copyText(cmd, "command") }, svgUse("i-copy"))));
+    }
+    const related = TOOLS.filter((t) => t.cat === tool.cat && t.id !== tool.id)
+      .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular))).slice(0, 4);
+    return el("section", { class: "sx-about", "aria-label": "About this tool" },
+      el("h2", { class: "sx-about__h", text: "About this tool" }),
+      el("dl", { class: "sx-about__dl" }, ...rows),
+      cli.length ? el("div", { class: "sx-about__sec" }, el("h3", { text: "Command line" }), ...cli) : null,
+      related.length ? el("div", { class: "sx-about__sec" },
+        el("h3", { text: `More ${cat.name}` }),
+        el("ul", { class: "sx-about__rel" }, ...related.map((t) => el("li", {},
+          el("a", { href: toolHash(t.id), onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); openTool(t.id); } },
+            iconBox(cat.icon, cat.cls, "xs"), el("span", { text: t.name }))))),
+        el("a", { class: "sx-link sx-about__all", href: hashForView(`cat:${cat.id}`), dataset: { view: `cat:${cat.id}` } }, `All ${countByCat.get(cat.id)} tools`, svgUse("i-arrow"))) : null,
+    );
+  }
+
+  function toolHeader(tool, cat) {
+    const shareBtn = el("button", {
+      type: "button", class: "sx-hbtn", "aria-label": "Copy link to this tool", title: "Copy link",
+      onClick: async () => {
+        const url = `${location.origin}${location.pathname}${toolHash(tool.id)}`;
+        if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
+          try { await navigator.share({ title: `${tool.name} · Oxibench`, url }); return; } catch { /* cancelled: copy instead */ }
+        }
+        copyText(url, "link");
+      },
+    }, svgUse("i-share"), el("span", { class: "sx-hbtn__t", text: "Share" }));
+    const moreBtn = el("button", {
+      type: "button", class: "sx-hbtn sx-hbtn--icon", "aria-label": "More actions", title: "More", "aria-haspopup": "menu", "aria-expanded": "false",
+      onClick: (e) => {
+        const prefs = prefsFor(tool.id);
+        openMenu(e.currentTarget, {
+          title: tool.name,
+          items: [
+            tool.cli ? { label: "Copy CLI command", icon: "i-copy", onClick: () => copyText(tool.cli, "command") } : null,
+            { label: "Copy link", icon: "i-share", onClick: () => copyText(`${location.origin}${location.pathname}${toolHash(tool.id)}`, "link") },
+            { label: favorites.has(tool.id) ? "Remove from favorites" : "Add to favorites", icon: "i-star", hint: "F", onClick: () => toggleFav(tool.id) },
+            { label: "Reset remembered options", icon: "i-reset", disabled: !prefs.any(), onClick: () => { prefs.clear(); openTool(tool.id); toast("Options reset to their defaults"); } },
+            { sep: true },
+            { label: `All ${cat.name} tools`, icon: "i-grid", onClick: () => go(hashForView(`cat:${cat.id}`)) },
+            { label: "Keyboard shortcuts", icon: "i-keys", hint: "?", onClick: () => showShortcuts() },
+          ].filter(Boolean),
+        });
+      },
+    }, svgUse("i-more"));
+    return el("header", { class: "sx-th" },
+      el("div", { class: "sx-th__bar" },
+        el("button", { type: "button", class: "sx-th__back", "aria-label": `Back`, onClick: () => { playSound("click"); back(hashForView(`cat:${cat.id}`)); } }, svgUse("i-back"), el("span", { text: cat.name })),
+        el("nav", { class: "sx-crumbs", "aria-label": "Breadcrumb" },
+          el("a", { href: "#/", dataset: { view: "home" }, text: "Home" }),
+          svgUse("i-chevron-r"),
+          el("a", { href: hashForView(`cat:${cat.id}`), dataset: { view: `cat:${cat.id}` }, text: cat.name }),
+          svgUse("i-chevron-r"),
+          el("span", { "aria-current": "page", text: tool.name })),
+        el("div", { class: "sx-th__acts" }, starButton(tool, "sx-hbtn sx-hbtn--icon"), shareBtn, moreBtn)),
+      el("div", { class: "sx-th__head" },
+        iconBox(cat.icon, cat.cls, "xl"),
+        el("div", { class: "sx-th__txt" },
+          el("h1", {}, tool.name, badgeOf(tool)),
+          el("p", { text: tool.desc }))),
+    );
+  }
+
+  function section(title, nodes, cls, collapsible) {
+    if (collapsible) {
+      const d = el("details", { class: `sx-panel sx-sec ${cls}`, open: true },
+        el("summary", { class: "sx-sec__h" }, el("span", { text: title || "Options" }), svgUse("i-chevron")),
+        el("div", { class: "sx-sec__b" }, ...nodes));
+      d.addEventListener("toggle", () => {
+        // On the desktop rail options are always open.
+        if (!d.open && d.closest(".sx-wb.is-rail")) d.open = true;
+      });
+      return d;
+    }
+    return el("section", { class: `sx-panel sx-sec ${cls}` },
+      title ? el("h2", { class: "sx-sec__h", text: title }) : null,
+      el("div", { class: "sx-sec__b" }, ...nodes));
+  }
+
+  function renderTool(tool, files, params) {
+    if (!tool || !toolSec) return;
+    recordRecent(tool.id);
+    const cat = catOf(tool);
+    const isEditor = tool.layout === "editor";
+    const urls = new Set();
+    const track = (u) => urls.add(u);
+    toolSec.textContent = "";
+    sxRoot.classList.add("is-tool");
+    sxRoot.classList.toggle("is-editor", isEditor);
+    document.title = `${tool.name} · Oxibench`;
+
+    let wb = null;
+    let mount;
+    if (isEditor) {
+      mount = el("div", { class: "sx-editor-mount" });
+      toolSec.append(mount);
+    } else {
+      wb = {
+        input: el("div", { class: "sx-wb__in" }),
+        legacy: el("div", { class: "sx-ws__body" }),
+        output: el("div", { class: "sx-wb__out" }),
+        options: el("div", { class: "sx-wb__opts" }),
+        action: el("div", { class: "sx-wb__act" }),
+        bar: el("div", { class: "sx-actionbar", hidden: true }),
+      };
+      wb.status = el("div", { class: "sx-status", hidden: true, role: "status" });
+      wb.results = el("div", { class: "sx-wb__res" });
+      wb.output.append(wb.status, wb.results);
+      wb.root = el("div", { class: "sx-wb" },
+        el("div", { class: "sx-wb__main" }, wb.input, wb.legacy, wb.output),
+        el("aside", { class: "sx-wb__rail", "aria-label": "Options and details" }, wb.options, wb.action, aboutCard(tool, cat)));
+      toolSec.append(el("div", { class: `sx-tool ${cat.cls}` }, toolHeader(tool, cat), wb.root, wb.bar));
+      mount = wb.legacy;
+      // Rail or stacked: decided by the width the workbench gets, not the window.
+      if ("ResizeObserver" in window) {
+        const ro = new ResizeObserver((entries) => {
+          for (const en of entries) wb.root.classList.toggle("is-rail", en.contentRect.width >= 860);
+        });
+        ro.observe(wb.root);
+        activeCleanups.push(() => ro.disconnect());
+      } else wb.root.classList.add("is-rail");
+    }
+
+    const ctx = makeCtx(tool, files, params, wb, mount, track);
+    current.tool = tool;
+    current.ctx = ctx;
+    current.isEditor = isEditor;
+    current.wb = wb;
+    current.revoke = () => { for (const u of urls) URL.revokeObjectURL(u); urls.clear(); };
+
+    const [engineKey] = String(tool.kind || "").split(":");
+    const runner = (window.OXI_ENGINES || {})[engineKey];
+    if (typeof runner === "function") {
+      try {
+        runner(mount, ctx);
+      } catch (err) {
+        mount.append(el("div", { class: "sx-msg sx-msg--err", text: `This tool could not start: ${err && err.message ? err.message : err}. Reload the page and try again.` }));
+      }
+    } else {
+      mount.append(el("div", { class: "sx-msg sx-msg--warn", text: "This tool is still loading. Reload the page if it does not appear." }));
+    }
+    if (wb) enhanceLegacy(tool, wb, ctx);
+    // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
+    if (files && files.length > 1) {
+      const h = current.dropHandler && current.dropHandler(files);
+      if (h) h(files);
+    }
+  }
+
+  /* Give legacy (ctx.panel) tools the shared frame: a mirrored primary action on narrow
+   * screens, ⌘↵, and remembered options. */
+  function enhanceLegacy(tool, wb, ctx) {
+    const prefs = prefsFor(tool.id);
+    // Remembered options: named selects, ranges, checkboxes and numbers.
+    const saveable = (n) => n && n.name && (n.tagName === "SELECT" || (n.tagName === "INPUT" && ["range", "checkbox", "number", "radio"].includes(n.type)));
+    for (const n of $$("select[name], input[name]", wb.legacy)) {
+      if (!saveable(n)) continue;
+      const v = prefs.get(`f:${n.name}`, undefined);
+      if (v === undefined) continue;
+      if (n.type === "checkbox") { if (n.checked === Boolean(v)) continue; n.checked = Boolean(v); }
+      else if (n.type === "radio") { if (n.value !== v) continue; n.checked = true; }
+      else {
+        if (n.value === String(v)) continue;
+        if (n.tagName === "SELECT" && !$$("option", n).some((o) => o.value === String(v))) continue;
+        n.value = String(v);
+      }
+      n.dispatchEvent(new Event("input", { bubbles: true }));
+      n.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const onChange = (e) => {
+      if (!e.isTrusted || !saveable(e.target)) return;
+      const n = e.target;
+      prefs.set(`f:${n.name}`, n.type === "checkbox" ? n.checked : n.value);
+    };
+    wb.legacy.addEventListener("change", onChange);
+
+    // Primary action mirror.
+    let mirrored = null;
+    let attrObs = null;
+    let io = null;
+    let visible = true;
+    const barBtn = el("button", { type: "button", class: "btn btn--primary sx-act sx-act--bar", onClick: () => { if (mirrored) mirrored.click(); } },
+      el("span", { class: "sx-act__t" }));
+    const sync = () => {
+      if (!mirrored || current.primaryCtl) { wb.bar.hidden = true; return; }
+      $(".sx-act__t", barBtn).textContent = mirrored.textContent.trim();
+      barBtn.disabled = mirrored.disabled;
+      wb.bar.hidden = visible || mirrored.hidden || !mirrored.isConnected;
+    };
+    const find = () => {
+      if (current.primaryCtl) return;
+      const cand = $$("button.btn--primary", wb.legacy).find((b) => RUN_RE.test(b.textContent.trim()) && !/^(Download|Copy|Save)\b/i.test(b.textContent.trim()) && !b.closest("[hidden]"));
+      if (cand === mirrored) { sync(); return; }
+      if (attrObs) attrObs.disconnect();
+      if (io) io.disconnect();
+      mirrored = cand || null;
+      current.legacyPrimary = mirrored;
+      if (mirrored) {
+        attrObs = new MutationObserver(sync);
+        attrObs.observe(mirrored, { attributes: true, childList: true, characterData: true, subtree: true });
+        if ("IntersectionObserver" in window) {
+          io = new IntersectionObserver((ents) => { for (const en of ents) visible = en.isIntersecting; sync(); }, { rootMargin: "0px 0px -72px 0px" });
+          io.observe(mirrored);
+        }
+        if (!barBtn.isConnected) wb.bar.append(barBtn);
+      }
+      sync();
+    };
+    let raf = 0;
+    const mo = new MutationObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(find); });
+    mo.observe(wb.legacy, { childList: true, subtree: true });
+    find();
+    activeCleanups.push(() => { mo.disconnect(); if (attrObs) attrObs.disconnect(); if (io) io.disconnect(); cancelAnimationFrame(raf); wb.legacy.removeEventListener("change", onChange); });
+  }
+
+  function makeCtx(tool, files, params, wb, mount, track) {
+    const file = files && files.length ? files[0] : null;
+    let acceptHandler = null;
+    let legacyDrop = null;
+    let statusTimer = null;
+    const prefs = prefsFor(tool.id);
+    const host = (slot) => (wb ? wb[slot] : mount);
+
+    current.dropHandler = (incoming) => {
+      if (acceptHandler) return acceptHandler;
+      if (!legacyDrop) return null;
+      if (incoming && legacyDrop.accept && !incoming.some((f) => acceptMatches(legacyDrop.accept, f))) return null;
+      return (fs) => {
+        const ok = legacyDrop.accept ? fs.filter((f) => acceptMatches(legacyDrop.accept, f)) : fs;
+        legacyDrop.onFiles(legacyDrop.multiple ? ok : ok.slice(0, 1));
+      };
+    };
+    current.dropAccept = () => (acceptHandler ? null : legacyDrop && legacyDrop.accept);
+
+    const ctx = {
       tool,
-      file: file || null,
+      file,
+      files: files || [],
+      params: params || {},
       el,
       fmtBytes,
       toast,
@@ -455,19 +1470,165 @@
       download: downloadFile,
       onCleanup(fn) { if (typeof fn === "function") activeCleanups.push(fn); },
       gotoAdvanced(hash) { setMode("advanced", { hash }); },
-      openTool(id, f) { openTool(id, f); },
+      /* Leave this tool: back to where the user came from (home for editors, else the category). */
+      close() { back(tool.layout === "editor" ? "#/" : hashForView(`cat:${catOf(tool).id}`)); },
+      back() { ctx.close(); },
+      openTool(id, f, p) { openTool(id, f ? (Array.isArray(f) ? f : [f]) : null, p); },
+
+      /* Legacy: a section the engine appends to its mount (the main column). */
       panel(title, ...children) {
-        return el("section", { class: "sx-panel" },
-          title ? el("span", { class: "label", text: title }) : null,
-          ...children,
-        );
+        return el("section", { class: "sx-panel" }, title ? el("span", { class: "label", text: title }) : null, ...children);
       },
+
+      input(title, ...nodes) {
+        const s = section(title, nodes, "sx-sec--in");
+        host("input").append(s);
+        return s;
+      },
+      options(title, ...nodes) {
+        const s = section(title, nodes, "sx-sec--opts", true);
+        host("options").append(s);
+        return s;
+      },
+      output(title, ...nodes) {
+        const s = section(title, nodes, "sx-sec--out");
+        const body = $(".sx-sec__b", s);
+        if (!nodes.length) {
+          s.hidden = true;
+          const mo = new MutationObserver(() => { if (body.childNodes.length) { s.hidden = false; mo.disconnect(); } });
+          mo.observe(body, { childList: true });
+          activeCleanups.push(() => mo.disconnect());
+        }
+        if (wb) wb.output.insertBefore(s, wb.results); else mount.append(s);
+        return s;
+      },
+
+      action(spec) {
+        const o = spec || {};
+        let label = o.label || "Run";
+        let busy = false;
+        let disabled = false;
+        let busyText = null;
+        const mk = (extra) => el("button", { type: "button", class: `btn btn--primary sx-act ${extra}`, onClick: () => trigger() },
+          el("span", { class: "sx-act__spin", "aria-hidden": "true" }),
+          el("span", { class: "sx-act__t", text: label }),
+          o.kbd === false ? null : kbdHint(),
+          el("span", { class: "sx-act__bar", "aria-hidden": "true" }, el("i")));
+        const btns = [mk("sx-act--rail")];
+        if (wb) {
+          btns.push(mk("sx-act--bar"));
+          wb.action.textContent = "";
+          wb.action.append(btns[0]);
+          wb.bar.textContent = "";
+          wb.bar.append(btns[1]);
+          wb.bar.hidden = false;
+          wb.root.classList.add("has-action");
+        } else mount.append(btns[0]);
+        const sync = () => {
+          for (const b of btns) {
+            b.disabled = busy || disabled;
+            b.classList.toggle("is-busy", busy);
+            b.setAttribute("aria-busy", String(busy));
+            $(".sx-act__t", b).textContent = busy && busyText ? busyText : label;
+          }
+        };
+        async function trigger() {
+          if (busy || disabled) return;
+          playSound("click");
+          let r;
+          try {
+            r = o.run && o.run();
+            if (r && typeof r.then === "function") {
+              ctl.setBusy(true);
+              await r;
+            }
+          } catch (err) {
+            ctx.status("err", err && err.message ? err.message : String(err), { code: err && err.code });
+          } finally {
+            if (r && typeof r.then === "function") ctl.setBusy(false);
+          }
+        }
+        const ctl = {
+          setBusy(b, text) { busy = Boolean(b); busyText = b ? text || "Working…" : null; if (!b) ctl.setProgress(null); sync(); },
+          setDisabled(b) { disabled = Boolean(b); sync(); },
+          setLabel(t) { label = String(t); sync(); },
+          setProgress(p) {
+            for (const b of btns) {
+              const bar = $(".sx-act__bar", b);
+              b.classList.toggle("has-progress", typeof p === "number");
+              if (typeof p === "number") bar.firstChild.style.width = `${Math.max(0, Math.min(1, p)) * 100}%`;
+            }
+          },
+          run: () => trigger(),
+          el: btns[0],
+        };
+        current.primaryCtl = ctl;
+        if (wb) wb.bar.hidden = false;
+        return ctl;
+      },
+
+      results(list, opts) {
+        const target = wb ? wb.results : mount;
+        if (!list || !list.length) { target.textContent = ""; return null; }
+        ctx.status(null);
+        return renderResults(target, list, opts || {}, tool, track);
+      },
+
+      status(kind, text, opts) {
+        const s = wb ? wb.status : null;
+        if (!s) { if (kind && text) toast(text, kind === "err" ? "err" : kind === "warn" ? "warn" : "info"); return; }
+        clearTimeout(statusTimer);
+        if (!kind) { s.hidden = true; s.textContent = ""; return; }
+        const o = opts || {};
+        s.className = `sx-status sx-status--${kind}`;
+        s.setAttribute("role", kind === "err" ? "alert" : "status");
+        s.textContent = "";
+        s.append(
+          kind === "busy" ? el("span", { class: "sx-spin" }) : el("span", { class: "sx-status__ico" }, svgUse(kind === "ok" ? "i-check" : kind === "info" ? "i-info" : "i-alert")),
+          el("span", { class: "sx-status__t" }, el("span", { text }), o.code ? el("code", { class: "sx-status__code", text: o.code }) : null),
+          ...(typeof o.progress === "number" ? [el("span", { class: "sx-progress" }, el("i", { style: { width: `${Math.max(0, Math.min(1, o.progress)) * 100}%` } }))] : []),
+        );
+        s.hidden = false;
+        if (kind === "err") playSound("error");
+        if (kind === "ok" && o.autoHide !== false) statusTimer = setTimeout(() => { s.hidden = true; }, o.autoHide || 6000);
+      },
+
+      acceptFiles(handler) { if (typeof handler === "function") acceptHandler = handler; },
+
+      prefs(key, def) {
+        return {
+          get: () => prefs.get(`p:${key}`, def),
+          set: (v) => prefs.set(`p:${key}`, v),
+        };
+      },
+
+      /* Legacy file box; also registers the tool's drop/paste target. */
       fileDrop({ accept, multiple, label, hint, onFiles }) {
+        if (!legacyDrop) legacyDrop = { accept: accept || "", multiple: Boolean(multiple), onFiles };
         const input = el("input", { type: "file", accept: accept || null, multiple: Boolean(multiple), hidden: true });
+        const take = (fs) => { if (fs.length) { playSound("drop"); onFiles(fs); } };
+        const kinds = acceptLabel(accept);
+        const ins = F.inputsOf(tool);
+        const sampleBtn = el("button", {
+          type: "button", class: "sx-file__sample",
+          onClick: async (e) => {
+            e.stopPropagation();
+            const groups = accept ? [...new Set(accept.split(",").flatMap((a) => {
+              const s = a.trim().toLowerCase();
+              if (s === "image/*" || s.startsWith("image/")) return s === "image/svg+xml" ? ["svg"] : ["image"];
+              if (s.startsWith("audio/")) return ["audio"];
+              return s.startsWith(".") ? [...F.groupsOfName(`x${s}`)].filter((g) => g !== "any") : [];
+            }))] : ins;
+            const f = await makeSampleFor(groups.length ? groups : ins);
+            if (f && (!accept || acceptMatches(accept, f))) take([f]);
+            else toast("No sample for this kind of file. Drop one of your own.", "info");
+          },
+        }, "Try a sample");
         const box = el("div", {
           class: "sx-file",
           role: "button",
           tabindex: "0",
+          "aria-label": label || "Choose a file",
           onClick: () => input.click(),
           onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
           onDragover: (e) => { e.preventDefault(); box.classList.add("is-over"); },
@@ -475,229 +1636,179 @@
           onDrop: (e) => {
             e.preventDefault();
             box.classList.remove("is-over");
-            const files = Array.from(e.dataTransfer?.files || []);
-            if (files.length) { playSound("drop"); onFiles(files); }
+            take(Array.from(e.dataTransfer?.files || []));
           },
         },
-          svgUse("i-upload"),
-          el("b", { text: label || "Drop file here or click to browse" }),
-          el("small", { text: hint || "Processed 100% locally in your browser." }),
+          el("span", { class: "sx-file__ico" }, svgUse("i-upload")),
+          el("b", { text: label || "Drop a file here or click to browse" }),
+          el("small", { text: hint || "Processed in this tab. Nothing is uploaded." }),
+          el("span", { class: "sx-file__foot" },
+            kinds.length ? el("span", { class: "sx-file__kinds" }, ...kinds.map((k) => el("span", { class: "fmt", text: k }))) : null,
+            el("span", { class: "sx-file__or", text: `or paste with ${MOD}+V` }),
+            ins.length || accept ? sampleBtn : null),
           input,
         );
         input.addEventListener("change", () => {
-          const files = Array.from(input.files || []);
-          if (files.length) { playSound("drop"); onFiles(files); }
+          take(Array.from(input.files || []));
           input.value = "";
         });
         return box;
       },
     };
+    return ctx;
   }
 
-  function openTool(toolId, file) {
-    const tool = byId.get(toolId);
-    if (!tool || !toolSec) return;
-    runCleanups();
-    recordRecent(tool.id);
-    playSound("click");
-    const prevView = currentView.startsWith("tool:") ? "home" : currentView;
-    currentView = `tool:${tool.id}`;
-    if (homeSec) homeSec.hidden = true;
-    if (listSec) listSec.hidden = true;
-    toolSec.hidden = false;
-    renderSidebar();
-
-    const cat = catById.get(tool.cat) || { id: "all", name: "Tools", cls: "c-all", icon: NAV_ICONS.all };
-    const isFav = favorites.has(tool.id);
-    const starBtn = el("button", {
-      type: "button",
-      class: "sx-star",
-      "aria-pressed": String(isFav),
-      "aria-label": isFav ? "Remove from favorites" : "Add to favorites",
-      onClick: () => toggleFav(tool.id, starBtn),
-    }, svgUse("i-star"));
-
-    const mount = el("div", { class: "sx-ws__body" });
-    // "ml:*" tools show their own list of commands (simple-engine-wasm.js).
-    const cliDisclosure = tool.cli && !String(tool.kind || "").startsWith("ml:") ? el("details", { class: "sx-cli" },
-      el("summary", { text: "CLI equivalent" }),
-      el("div", { class: "sx-cli__body" },
-        el("pre", { text: tool.cli }),
-        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Copy CLI", onClick: () => copyText(tool.cli) }),
-        el("p", { text: "Runs offline with the single 30.1 MiB `oxi` binary — zero cloud, zero limits." }),
-      ),
-    ) : null;
-
-    toolSec.textContent = "";
-    toolSec.append(el("div", { class: "sx-ws" },
-      el("div", { class: "sx-ws__bar" },
-        el("button", {
-          type: "button",
-          class: "sx-back",
-          onClick: () => { playSound("click"); showView(prevView || "home"); },
-        }, svgUse("i-back"), "Back"),
-        el("button", {
-          type: "button",
-          class: `sx-pill ${cat.cls}`,
-          text: cat.name,
-          onClick: () => { playSound("click"); showView(`cat:${cat.id}`); },
-        }),
-        starBtn,
-      ),
-      el("div", { class: "sx-ws__head" },
-        iconBox(cat.icon, cat.cls, true),
-        el("div", {},
-          el("h1", { text: tool.name }),
-          el("p", { text: tool.desc }),
-        ),
-      ),
-      mount,
-      cliDisclosure,
-    ));
-
-    const [engineKey] = (tool.kind || "").split(":");
-    const runner = (window.OXI_ENGINES || ENGINES)[engineKey];
-    if (typeof runner === "function") {
-      try {
-        runner(mount, makeCtx(tool, file));
-      } catch (err) {
-        mount.append(el("div", { class: "sx-msg sx-msg--err", text: `Could not initialize tool: ${err && err.message ? err.message : err}` }));
-      }
-    } else {
-      mount.append(el("div", { class: "sx-msg sx-msg--warn", text: `Tool engine “${engineKey}” is loading.` }));
-    }
-    window.scrollTo({ top: 0, behavior: "instant" });
-  }
-
-  /* ------------------------------------------------ universal dropzone */
+  /* ------------------------------------------------ home: the universal file flow */
   const dropEl = $("#sx-drop");
   const pickBtn = $("#sx-pick");
   const pasteBtn = $("#sx-paste");
   const sampleBtn = $("#sx-sample");
   const fileInput = $("#sx-file");
   const resultEl = $("#sx-result");
+  let homeThumbUrl = null;
 
-  async function handleUniversalFile(file) {
-    if (!file || !resultEl) return;
-    lastDroppedFile = file;
-    playSound("drop");
-    resultEl.hidden = false;
+  function clearFileCard() {
+    if (!resultEl) return;
+    resultEl.hidden = true;
     resultEl.textContent = "";
-    resultEl.append(el("p", { class: "muted", text: `Inspecting ${file.name} (${fmtBytes(file.size)})…` }));
-
-    try {
-      const inspectFn = window.OXI_INSPECT_FILE;
-      const info = typeof inspectFn === "function"
-        ? await inspectFn(file)
-        : { format: "FILE", badgeClass: "fmt", mime: file.type || "application/octet-stream", size: file.size, sha256: "", details: [], suggestedIds: ["file-inspect", "hex-viewer", "checksum", "file-encrypt"] };
-
-      resultEl.textContent = "";
-      const facts = [
-        ["Format", info.format || "Unknown"],
-        ["Size", fmtBytes(info.size ?? file.size)],
-        ["MIME", info.mime || "application/octet-stream"],
-        ...(info.details || []),
-      ];
-      if (info.sha256) facts.push(["SHA-256", `${info.sha256.slice(0, 16)}…`]);
-
-      const actions = el("div", { class: "sx-actions" });
-      for (const id of (info.suggestedIds || [])) {
-        const t = byId.get(id);
-        if (!t) continue;
-        const cat = catById.get(t.cat) || { cls: "c-all", icon: NAV_ICONS.all };
-        actions.append(el("button", {
-          type: "button",
-          class: "sx-action",
-          onClick: () => openTool(t.id, file),
-        }, iconBox(cat.icon, cat.cls), t.name));
-      }
-
-      resultEl.append(
-        el("div", { class: "sx-result__head" },
-          el("span", { class: info.badgeClass || "fmt", text: info.format || "FILE" }),
-          el("span", { class: "sx-result__name", text: file.name }),
-          el("button", {
-            type: "button",
-            class: "btn btn--ghost btn--sm",
-            text: "Clear",
-            onClick: () => { resultEl.hidden = true; lastDroppedFile = null; playSound("click"); },
-          }),
-        ),
-        el("dl", { class: "sx-facts" },
-          ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))),
-        ),
-        el("p", { class: "label sx-result__label", text: "What would you like to do with it?" }),
-        actions,
-      );
-      playSound("success");
-    } catch (err) {
-      resultEl.textContent = "";
-      resultEl.append(el("div", { class: "sx-msg sx-msg--err", text: `Could not inspect file: ${err.message || err}` }));
-      playSound("error");
-    }
+    if (homeThumbUrl) { URL.revokeObjectURL(homeThumbUrl); homeThumbUrl = null; }
+    if (dropEl) dropEl.classList.remove("has-file");
   }
 
-  function makeSampleFile() {
-    const mode = sampleIdx++ % 3;
-    if (mode === 0) {
-      const c = document.createElement("canvas");
-      c.width = 640; c.height = 400;
-      const g = c.getContext("2d");
-      const bg = g.createLinearGradient(0, 0, 640, 400);
-      bg.addColorStop(0, "#15181e");
-      bg.addColorStop(1, "#2a1b15");
-      g.fillStyle = bg;
-      g.fillRect(0, 0, 640, 400);
-      g.fillStyle = "#e8622b";
-      g.beginPath();
-      g.arc(480, 130, 88, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = "#f2f3f5";
-      g.font = "bold 44px -apple-system, BlinkMacSystemFont, sans-serif";
-      g.fillText("Oxibench Sample", 48, 190);
-      g.fillStyle = "#b4b7be";
-      g.font = "20px ui-monospace, monospace";
-      g.fillText("640 × 400 · local canvas PNG", 48, 232);
-      return new Promise((resolve) => {
-        c.toBlob((blob) => resolve(new File([blob], "oxibench-sample.png", { type: "image/png" })), "image/png");
-      });
+  async function handleUniversalFiles(files) {
+    files = (files || []).filter(Boolean);
+    if (!files.length || !resultEl) return;
+    if (!current || current.view !== "home") go("#/");
+    const file = files[0];
+    playSound("drop");
+    if (homeThumbUrl) { URL.revokeObjectURL(homeThumbUrl); homeThumbUrl = null; }
+    resultEl.hidden = false;
+    resultEl.textContent = "";
+    resultEl.append(el("div", { class: "sx-result__skel", "aria-hidden": "true" },
+      el("span", { class: "sx-skel sx-skel--thumb" }), el("span", { class: "sx-skel sx-skel--line" }), el("span", { class: "sx-skel sx-skel--line short" })),
+    el("span", { class: "sx-vh", role: "status", text: `Reading ${file.name}…` }));
+    if (dropEl) dropEl.classList.add("has-file");
+    requestAnimationFrame(() => resultEl.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" }));
+
+    let info;
+    try {
+      info = typeof window.OXI_INSPECT_FILE === "function"
+        ? await window.OXI_INSPECT_FILE(file)
+        : { format: (F.extOf(file.name) || "file").toUpperCase(), badgeClass: "fmt", mime: file.type || "application/octet-stream", size: file.size, sha256: "", details: [], suggestedIds: F.toolsForFile(file).slice(0, 8).map((t) => t.id) };
+    } catch (err) {
+      resultEl.textContent = "";
+      resultEl.append(el("div", { class: "sx-msg sx-msg--err", text: `Could not read this file: ${err && err.message ? err.message : err}` }));
+      playSound("error");
+      return;
     }
-    if (mode === 1) {
-      const json = JSON.stringify({
-        project: "Oxibench",
-        version: "0.1.0",
-        localOnly: true,
-        binaryMiB: 30.1,
-        coldStartMs: 4.6,
-        families: ["pdf", "image", "office", "sheet", "archive", "data", "crypto", "apple"],
-      }, null, 2);
-      return Promise.resolve(new File([json], "oxibench-config.json", { type: "application/json" }));
+
+    resultEl.textContent = "";
+    const facts = [["Size", fmtBytes(info.size ?? file.size)], ["Type", info.mime || "application/octet-stream"], ...(info.details || [])];
+    if (info.sha256) facts.push(["SHA-256", `${info.sha256.slice(0, 16)}…`]);
+
+    let thumb;
+    if (/^image\/(png|jpeg|webp|gif|bmp|avif|svg\+xml)$/.test(info.mime || file.type)) {
+      homeThumbUrl = URL.createObjectURL(file);
+      thumb = el("span", { class: "sx-result__thumb" }, el("img", { src: homeThumbUrl, alt: "" }));
+    } else {
+      thumb = el("span", { class: `sx-result__thumb sx-result__thumb--fmt ${String(info.badgeClass || "").replace(/^fmt\s*/, "")}` }, svgUse("i-file"), el("b", { text: info.format || "FILE" }));
     }
-    const csv = "tool,family,median_ms,peak_mib\npdf.merge,pdf,16.9,16.1\noffice.md_html,office,14.6,14.2\ncrypto.hash,crypto,7.8,14.5\ndata.convert,data,13.9,14.2\n";
-    return Promise.resolve(new File([csv], "benchmarks.csv", { type: "text/csv" }));
+
+    const actions = el("div", { class: "sx-actions" });
+    for (const id of (info.suggestedIds || [])) {
+      const t = byId.get(id);
+      if (!t) continue;
+      const cat = catOf(t);
+      actions.append(el("button", { type: "button", class: `sx-action ${cat.cls}`, onClick: () => openTool(t.id, files) }, iconBox(cat.icon, cat.cls, "sm"), t.name));
+    }
+
+    // Several files: offer the tools that take many at once.
+    const multi = [];
+    if (files.length > 1) {
+      const all = (g) => files.every((f) => F.groupsOfName(f.name, f.type).has(g));
+      if (all("pdf") && byId.has("pdf-merge")) multi.push("pdf-merge");
+      if (all("image") && byId.has("images-to-pdf")) multi.push("images-to-pdf");
+      if (byId.has("zip-create")) multi.push("zip-create");
+    }
+
+    const editors = editorsFor(file);
+    const convertBox = el("div", { class: "sx-convert", hidden: true });
+    const conv = window.OXI_CONVERT;
+    if (conv && typeof conv.targets === "function") {
+      convertBox.hidden = false;
+      convertBox.append(el("p", { class: "label sx-result__label", text: "Convert to" }),
+        el("div", { class: "sx-convert__chips" }, ...[0, 1, 2, 3].map(() => el("span", { class: "sx-skel sx-skel--chip" }))));
+      Promise.resolve().then(() => conv.targets(file)).then((targets) => {
+        const chips = $(".sx-convert__chips", convertBox);
+        chips.textContent = "";
+        if (!targets || !targets.length) { convertBox.hidden = true; return; }
+        const shown = targets.slice(0, 14);
+        for (const t of shown) {
+          chips.append(el("button", {
+            type: "button", class: "sx-cchip", title: t.lossy ? `${t.label} (some quality or detail is lost)` : t.label,
+            onClick: () => {
+              playSound("click");
+              if (typeof conv.open === "function") conv.open(file, t.format);
+              else openTool("convert-any", [file], { format: t.format });
+            },
+          }, el("b", { text: (t.ext || t.format || "").toString().toUpperCase().replace(/^\./, "") }), el("span", { text: t.label }), t.lossy ? el("i", { class: "sx-cchip__lossy", "aria-hidden": "true" }) : null));
+        }
+        if (targets.length > shown.length) chips.append(el("button", { type: "button", class: "sx-cchip sx-cchip--more", onClick: () => openTool("convert-any", [file]), text: `+${targets.length - shown.length} more` }));
+      }).catch(() => { convertBox.hidden = true; });
+    }
+
+    resultEl.append(...[
+      el("div", { class: "sx-result__head" },
+        thumb,
+        el("div", { class: "sx-result__id" },
+          el("span", { class: "sx-result__name", title: file.name, text: file.name }),
+          el("span", { class: "sx-result__meta" },
+            el("span", { class: info.badgeClass || "fmt", text: info.format || "FILE" }),
+            el("span", { text: fmtBytes(file.size) }),
+            files.length > 1 ? el("span", { text: `+ ${files.length - 1} more ${files.length === 2 ? "file" : "files"}` }) : null)),
+        el("button", { type: "button", class: "icon-btn", "aria-label": "Clear", title: "Clear", onClick: () => { clearFileCard(); playSound("click"); } }, svgUse("i-close")),
+      ),
+      el("dl", { class: "sx-facts" }, ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
+      convertBox,
+      multi.length ? el("div", {},
+        el("p", { class: "label sx-result__label", text: `All ${files.length} files` }),
+        el("div", { class: "sx-actions" }, ...multi.map((id) => {
+          const t = byId.get(id);
+          const cat = catOf(t);
+          return el("button", { type: "button", class: `sx-action sx-action--multi ${cat.cls}`, onClick: () => openTool(id, files) }, iconBox(cat.icon, cat.cls, "sm"), t.name);
+        }))) : null,
+      el("p", { class: "label sx-result__label", text: "Best tools for this file" }),
+      actions,
+      editors.length ? el("div", { class: "sx-result__eds" }, ...editors.map((t) => el("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => openTool(t.id, [file]) }, svgUse("i-edit"), `Open in ${t.name}`))) : null,
+    ].filter(Boolean));
+    playSound("success");
   }
 
   if (dropEl && fileInput) {
     dropEl.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
+      if (e.target.closest("button, a")) return;
       fileInput.click();
+    });
+    dropEl.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target === dropEl) { e.preventDefault(); fileInput.click(); }
     });
     dropEl.addEventListener("dragover", (e) => { e.preventDefault(); dropEl.classList.add("is-over"); });
     dropEl.addEventListener("dragleave", () => dropEl.classList.remove("is-over"));
     dropEl.addEventListener("drop", (e) => {
       e.preventDefault();
       dropEl.classList.remove("is-over");
-      const f = e.dataTransfer?.files?.[0];
-      if (f) handleUniversalFile(f);
+      hideDropOverlay();
+      const fs = Array.from(e.dataTransfer?.files || []);
+      if (fs.length) handleUniversalFiles(fs);
     });
     fileInput.addEventListener("change", () => {
-      const f = fileInput.files?.[0];
-      if (f) handleUniversalFile(f);
+      const fs = Array.from(fileInput.files || []);
+      if (fs.length) handleUniversalFiles(fs);
       fileInput.value = "";
     });
   }
   if (pickBtn && fileInput) pickBtn.addEventListener("click", () => fileInput.click());
-  if (sampleBtn) sampleBtn.addEventListener("click", async () => { handleUniversalFile(await makeSampleFile()); });
+  if (sampleBtn) sampleBtn.addEventListener("click", async () => { handleUniversalFiles([await homeSample()]); });
   if (pasteBtn) {
     pasteBtn.addEventListener("click", async () => {
       try {
@@ -707,92 +1818,281 @@
             const imgType = item.types.find((t) => t.startsWith("image/"));
             if (imgType) {
               const blob = await item.getType(imgType);
-              handleUniversalFile(new File([blob], `pasted.${imgType.split("/")[1] || "png"}`, { type: imgType }));
+              handleUniversalFiles([new File([blob], `pasted.${imgType.split("/")[1] || "png"}`, { type: imgType })]);
               return;
             }
           }
         }
         if (navigator.clipboard && navigator.clipboard.readText) {
           const txt = await navigator.clipboard.readText();
-          if (txt) {
-            const name = txt.trim().startsWith("{") || txt.trim().startsWith("[") ? "pasted.json" : "pasted.txt";
-            handleUniversalFile(new File([txt], name, { type: "text/plain" }));
-            return;
-          }
+          if (txt) { handleUniversalFiles([textAsFile(txt)]); return; }
         }
-        toast("Press ⌘V / Ctrl+V anywhere to paste a file or text");
+        toast(`Press ${MOD}+V anywhere on the page to paste a file or text`, "info");
       } catch {
-        toast("Press ⌘V / Ctrl+V anywhere to paste a file or text");
+        toast(`Press ${MOD}+V anywhere on the page to paste a file or text`, "info");
       }
     });
   }
+
+  function textAsFile(txt) {
+    const t = txt.trim();
+    const name = t.startsWith("{") || t.startsWith("[") ? "pasted.json" : /^<svg[\s>]/i.test(t) ? "pasted.svg" : /^<!doctype html|^<html/i.test(t) ? "pasted.html" : "pasted.txt";
+    return new File([txt], name, { type: name.endsWith(".json") ? "application/json" : name.endsWith(".svg") ? "image/svg+xml" : name.endsWith(".html") ? "text/html" : "text/plain" });
+  }
+
+  /* ------------------------------------------------ drop and paste anywhere */
+  const dropOv = el("div", { class: "sx-dropov", hidden: true, "aria-hidden": "true" },
+    el("div", { class: "sx-dropov__card" },
+      el("span", { class: "sx-dropov__ico" }, svgUse("i-upload")),
+      el("b", { class: "sx-dropov__t" }),
+      el("span", { class: "sx-dropov__s" })));
+  document.body.append(dropOv);
+  let dropTimer = null;
+  const hasFiles = (e) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+
+  function dropTarget() {
+    if (current && current.view === "tool" && current.tool) {
+      const h = current.dropHandler && current.dropHandler(null);
+      if (h) return { kind: "tool", title: `Drop to add to ${current.tool.name}`, sub: current.dropAccept && current.dropAccept() ? `Takes ${acceptLabel(current.dropAccept()).join(", ") || "these files"}` : "Your files stay on this device" };
+      if (current.isEditor) return null;
+    }
+    return { kind: "home", title: "Drop to open", sub: "We'll show what you can do with it" };
+  }
+  function showDropOverlay() {
+    const t = dropTarget();
+    if (!t) return;
+    $(".sx-dropov__t", dropOv).textContent = t.title;
+    $(".sx-dropov__s", dropOv).textContent = t.sub;
+    if (dropOv.hidden) {
+      dropOv.hidden = false;
+      requestAnimationFrame(() => dropOv.classList.add("is-on"));
+    }
+  }
+  function hideDropOverlay() {
+    clearTimeout(dropTimer);
+    dropOv.classList.remove("is-on");
+    dropOv.hidden = true;
+  }
+
+  function routeFiles(files, how) {
+    if (!files.length) return;
+    if (current && current.view === "tool" && current.tool) {
+      const h = current.dropHandler && current.dropHandler(files);
+      if (h) {
+        playSound("drop");
+        h(files);
+        toast(files.length === 1 ? `${files[0].name} added` : `${files.length} files added`, "ok");
+        return;
+      }
+      if (current.isEditor) return;
+      toast(`${current.tool.name} cannot take ${files.length === 1 ? files[0].name : "these files"}. Here is what you can do with ${files.length === 1 ? "it" : "them"}.`, "info");
+    }
+    handleUniversalFiles(files);
+    void how;
+  }
+
+  window.addEventListener("dragenter", (e) => { if (inSimple() && hasFiles(e)) showDropOverlay(); });
+  window.addEventListener("dragover", (e) => {
+    if (!inSimple() || !hasFiles(e)) return;
+    e.preventDefault();
+    showDropOverlay();
+    clearTimeout(dropTimer);
+    dropTimer = setTimeout(hideDropOverlay, 260);
+  });
+  window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) { clearTimeout(dropTimer); dropTimer = setTimeout(hideDropOverlay, 80); } });
+  window.addEventListener("drop", (e) => {
+    hideDropOverlay();
+    if (!inSimple() || !hasFiles(e)) return;
+    if (e.defaultPrevented) return; // a drop zone of the tool took it
+    e.preventDefault();
+    routeFiles(Array.from(e.dataTransfer.files || []), "drop");
+  });
 
   window.addEventListener("paste", (e) => {
-    if (root.getAttribute("data-mode") !== "simple") return;
-    if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-    const f = e.clipboardData?.files?.[0];
-    if (f) { e.preventDefault(); handleUniversalFile(f); return; }
+    if (!inSimple() || e.defaultPrevented) return;
+    if (isTyping(document.activeElement) || isTyping(e.target)) return;
+    if ($("dialog[open]")) return;
+    const fs = Array.from(e.clipboardData?.files || []);
+    if (fs.length) { e.preventDefault(); routeFiles(fs.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `pasted-${i + 1}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type }))), "paste"); return; }
     const txt = e.clipboardData?.getData("text/plain");
-    if (txt && currentView === "home") {
+    if (txt && current && current.view === "home") {
       e.preventDefault();
-      const name = txt.trim().startsWith("{") || txt.trim().startsWith("[") ? "pasted.json" : "pasted.txt";
-      handleUniversalFile(new File([txt], name, { type: "text/plain" }));
+      handleUniversalFiles([textAsFile(txt)]);
     }
   });
 
-  /* ------------------------------------------------ search & shortcuts */
-  if (searchInput) {
-    searchInput.addEventListener("input", () => {
-      const q = searchInput.value;
-      if (q.trim()) showView("search", q);
-      else showView("home");
+  /* ------------------------------------------------ keyboard shortcuts */
+  const SHORTCUTS = [
+    ["Search tools and actions", [`${MOD}`, "K"], ["/"]],
+    ["Run the tool's main action", [`${MOD}`, "↵"]],
+    ["Favorite the open tool", ["F"]],
+    ["Go home", ["G", "H"]],
+    ["All tools", ["G", "A"]],
+    ["Favorites", ["G", "F"]],
+    ["Recent tools", ["G", "R"]],
+    ["Close, or go back", ["Esc"]],
+    ["Paste a file or image", [`${MOD}`, "V"]],
+    ["This list", ["?"]],
+  ];
+  let shortcutsDlg = null;
+  function showShortcuts() {
+    if (!shortcutsDlg) {
+      const keys = (ks) => el("span", { class: "sx-keys" }, ...ks.map((k) => el("kbd", { text: k })));
+      shortcutsDlg = el("dialog", { class: "sx-dialog sx-shortcuts", "aria-labelledby": "sx-sc-h" },
+        el("div", { class: "sx-dialog__head" },
+          el("h2", { id: "sx-sc-h", text: "Keyboard shortcuts" }),
+          el("button", { type: "button", class: "icon-btn", "aria-label": "Close", onClick: () => shortcutsDlg.close() }, svgUse("i-close"))),
+        el("dl", { class: "sx-shortcuts__list" }, ...SHORTCUTS.map(([what, a, b]) => el("div", {},
+          el("dt", { text: what }),
+          el("dd", {}, keys(a), b ? el("span", { class: "sx-shortcuts__or", text: "or" }) : null, b ? keys(b) : null)))),
+        el("p", { class: "sx-shortcuts__foot", text: "Editors list their own shortcuts in their ? menu." }));
+      shortcutsDlg.addEventListener("click", (e) => { if (e.target === shortcutsDlg) shortcutsDlg.close(); });
+      document.body.append(shortcutsDlg);
+    }
+    if (!shortcutsDlg.open) shortcutsDlg.showModal();
+  }
+
+  function runPrimary() {
+    if (!current || current.view !== "tool") return false;
+    if (current.primaryCtl) { current.primaryCtl.run(); return true; }
+    const b = current.legacyPrimary;
+    if (b && b.isConnected && !b.disabled) { b.click(); return true; }
+    return false;
+  }
+
+  let gAt = 0;
+  window.addEventListener("keydown", (e) => {
+    if (!inSimple()) return;
+    const k = e.key;
+    const typing = isTyping(e.target);
+    const dialogOpen = Boolean($("dialog[open]"));
+    if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "k") {
+      e.preventDefault();
+      if (window.OXI_PALETTE) window.OXI_PALETTE.toggle();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && k === "Enter") {
+      if (runPrimary()) e.preventDefault();
+      return;
+    }
+    if (k === "Escape") {
+      if (dialogOpen || menuState) return;
+      if (sxRoot && sxRoot.classList.contains("is-drawer")) { setDrawer(false); drawerBtn && drawerBtn.focus(); return; }
+      if (typing) { e.target.blur(); return; }
+      if (e.defaultPrevented) return;
+      if (current && current.view === "tool") { back(hashForView(`cat:${current.tool.cat}`)); return; }
+      if (current && current.view !== "home") { back("#/"); }
+      return;
+    }
+    if (typing || dialogOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (current && current.isEditor) return; // editors own single-key shortcuts
+    if (k === "/") { e.preventDefault(); if (window.OXI_PALETTE) window.OXI_PALETTE.open(); return; }
+    if (k === "?") { e.preventDefault(); showShortcuts(); return; }
+    const now = Date.now();
+    if (k === "g" || k === "G") { gAt = now; return; }
+    if (now - gAt < 1200) {
+      gAt = 0;
+      const to = { h: "#/", a: "#/tools", f: "#/favorites", r: "#/recent" }[k.toLowerCase()];
+      if (to) { e.preventDefault(); go(to); }
+      return;
+    }
+    if ((k === "f" || k === "F") && current && current.view === "tool" && current.tool) {
+      e.preventDefault();
+      const b = $(`.sx-th [data-star="${CSS.escape(current.tool.id)}"]`);
+      toggleFav(current.tool.id, b);
+    }
+  });
+
+  /* ------------------------------------------------ links and buttons that navigate */
+  const VIEW_RE = /^(home|all|recent|fav|cat:[a-z0-9-]+)$/;
+  document.addEventListener("click", (e) => {
+    if (!inSimple()) return;
+    const brandLink = e.target.closest(".brand");
+    if (brandLink) {
+      e.preventDefault();
+      clearFileCard();
+      go("#/");
+      return;
+    }
+    // Only the shell's own view links: known ids, never inside an editor or other tool content.
+    const viewBtn = e.target.closest("[data-view]");
+    const shellView = viewBtn && VIEW_RE.test(viewBtn.dataset.view || "") && !viewBtn.closest(".sx-editor-mount, .sx-ws__body, .sx-wb__in, .sx-wb__out");
+    if (shellView && !(e.metaKey || e.ctrlKey || e.shiftKey)) {
+      e.preventDefault();
+      playSound("click");
+      go(hashForView(viewBtn.dataset.view));
+      return;
+    }
+    const routeLink = e.target.closest('a[href^="#/"]');
+    if (routeLink && !(e.metaKey || e.ctrlKey || e.shiftKey)) {
+      e.preventDefault();
+      go(routeLink.getAttribute("href"));
+    }
+  });
+
+  const navSearch = $("#nav-search");
+  const sideSearch = $("#sx-side-search");
+  const openPalette = () => { if (!inSimple()) setMode("simple"); setDrawer(false); if (window.OXI_PALETTE) window.OXI_PALETTE.open(); };
+  if (navSearch) navSearch.addEventListener("click", openPalette);
+  if (sideSearch) sideSearch.addEventListener("click", openPalette);
+  const kbdEl = $("#nav-search kbd");
+  if (kbdEl) kbdEl.textContent = `${MOD === "⌘" ? "⌘" : "Ctrl "}K`;
+  const sideKbd = $("#sx-side-search kbd");
+  if (sideKbd) sideKbd.textContent = `${MOD === "⌘" ? "⌘" : "Ctrl "}K`;
+
+  /* ------------------------------------------------ PWA: opened with files, or shared to */
+  if ("launchQueue" in window && window.launchQueue && typeof window.launchQueue.setConsumer === "function") {
+    window.launchQueue.setConsumer(async (params) => {
+      if (!params || !params.files || !params.files.length) return;
+      const fs = (await Promise.all(params.files.map((h) => h.getFile().catch(() => null)))).filter(Boolean);
+      if (!fs.length) return;
+      if (!inSimple()) setMode("simple", { silent: true });
+      handleUniversalFiles(fs);
     });
   }
 
-  const navSearch = $("#nav-search");
-  function focusSearch() {
-    if (root.getAttribute("data-mode") !== "simple") setMode("simple");
-    if (window.innerWidth <= 900) setDrawer(true);
-    if (searchInput) {
-      searchInput.focus();
-      searchInput.select();
-    }
-    playSound("click");
-  }
-  if (navSearch) navSearch.addEventListener("click", focusSearch);
-
-  document.addEventListener("click", (e) => {
-    const brandLink = e.target.closest(".brand");
-    if (brandLink && root.getAttribute("data-mode") === "simple") {
-      e.preventDefault();
-      if (searchInput) searchInput.value = "";
-      showView("home");
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-    const viewBtn = e.target.closest("[data-view]");
-    if (viewBtn) {
-      playSound("click");
-      showView(viewBtn.dataset.view);
-    }
-  });
-
-  window.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      focusSearch();
-    } else if (e.key === "Escape") {
-      if (sxRoot && sxRoot.classList.contains("is-drawer")) {
-        setDrawer(false);
-      } else if (currentView.startsWith("tool:")) {
-        showView("home");
-      } else if (searchInput && searchInput.value) {
-        searchInput.value = "";
-        showView("home");
+  async function receiveShared() {
+    history.replaceState({ oxi: histIdx }, "", `${location.pathname}${location.search}#/`);
+    renderRoute({ name: "home" }, { noAnim: true });
+    let fs = [];
+    try {
+      const cache = await caches.open("oxibench-share");
+      for (const req of await cache.keys()) {
+        const res = await cache.match(req);
+        if (res) {
+          const blob = await res.blob();
+          const name = decodeURIComponent(res.headers.get("x-oxi-name") || "shared");
+          fs.push(new File([blob], name, { type: blob.type || res.headers.get("content-type") || "" }));
+        }
+        await cache.delete(req);
       }
-    }
-  });
+    } catch { fs = []; }
+    if (fs.length) handleUniversalFiles(fs);
+    else toast("Nothing was shared, or the share expired. Drop the file here instead.", "info");
+  }
+
+  /* ------------------------------------------------ public shell API (palette, editors, converter) */
+  window.OXI_SHELL = {
+    el, svgUse, iconBox, marked, fmtBytes, toast, copyText, playSound, catOf, MOD,
+    tools: TOOLS, cats: CATS, byId, catById,
+    go, back, openTool, hashForView, toolHash,
+    recent: () => recent.slice(),
+    favorites: () => [...favorites],
+    current: () => (current ? { view: current.view, tool: current.tool || null } : null),
+    close: () => (current && current.ctx ? current.ctx.close() : back("#/")),
+    toggleFav: (id) => toggleFav(id),
+    toggleTheme: () => { const b = $("#theme-toggle"); if (b) b.click(); },
+    showShortcuts,
+    openFiles: (files) => handleUniversalFiles(Array.from(files || [])),
+    setMode,
+  };
 
   /* ------------------------------------------------ boot */
-  showView("home");
+  renderSidebar();
+  history.replaceState({ oxi: 0 }, "", location.href);
+  if (inSimple()) {
+    const r = parseHash(location.hash);
+    renderRoute(r || { name: "home" }, { noAnim: true });
+  }
+  requestAnimationFrame(() => root.classList.add("sx-ready"));
 })();

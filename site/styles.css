@@ -202,7 +202,7 @@ p { margin: 0; text-wrap: pretty; }
   transition: border-color var(--dur-base) var(--ease-standard), background-color var(--dur-slow) var(--ease-standard);
 }
 .nav.is-scrolled { border-bottom-color: var(--border-subtle); }
-.nav__inner { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); height: var(--nav-h); display: flex; align-items: center; gap: 24px; }
+.nav__inner { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); height: calc(var(--nav-h) - 1px); display: flex; align-items: center; gap: 24px; } /* + 1 px border = --nav-h */
 .brand { display: inline-flex; align-items: center; gap: 10px; }
 .brand__mark { width: 22px; height: 22px; }
 .brand__word { font-weight: 600; font-size: 16px; letter-spacing: -0.02em; }

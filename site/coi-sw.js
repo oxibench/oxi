@@ -14,15 +14,25 @@
  *    `crossOriginIsolated` true from the next load on, so the engine can cancel a run
  *    through a SharedArrayBuffer. Cloudflare Pages already sends them (site/_headers).
  *
+ * 3. Share target. The installed app receives files shared from other apps (manifest
+ *    "share_target": POST ./share-target). The files go into the "oxibench-share" cache and
+ *    the page opens at #/shared, where simple.js reads them, deletes them and shows them
+ *    in the home file flow.
+ *
+ * Editors (editors/<name>.js and .css) are not precached: they are cached the first time
+ * they are opened, like every other file the page fetches.
+ *
  * Cross-origin requests are not touched. Self-written, no dependencies.
  */
 "use strict";
 
-const CACHE = "oxibench-v1";
+const CACHE = "oxibench-v2";
+const SHARE = "oxibench-share";
 const SHELL = [
   "./", "index.html", "styles.css", "simple.css", "boot.js", "app.js", "simple.js",
   "simple-catalog.js", "simple-engines-media.js", "simple-engines-text.js",
   "simple-engines-pdf.js", "simple-engine-wasm.js", "engine-worker.js", "engine-fetch.js",
+  "shell/formats.js", "shell/palette.js", "editors/loader.js", "convert.js",
   "favicon.svg", "icon-192.png", "icon-512.png", "manifest.webmanifest",
 ];
 
@@ -37,7 +47,7 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+    for (const key of await caches.keys()) if (key !== CACHE && key !== SHARE) await caches.delete(key);
     await self.clients.claim();
   })());
 });
@@ -52,8 +62,31 @@ function isolate(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
+async function receiveShare(req) {
+  const home = new URL("./", self.location).href;
+  try {
+    const form = await req.formData();
+    const cache = await caches.open(SHARE);
+    for (const k of await cache.keys()) await cache.delete(k);
+    let n = 0;
+    for (const f of form.getAll("files")) {
+      if (!f || typeof f === "string") continue;
+      await cache.put(new Request(`${home}__share/${n++}`), new Response(f, { headers: { "content-type": f.type || "application/octet-stream", "x-oxi-name": encodeURIComponent(f.name || `shared-${n}`) } }));
+    }
+    if (!n) {
+      const text = [form.get("title"), form.get("text"), form.get("url")].filter((v) => typeof v === "string" && v.trim()).join("\n");
+      if (text) await cache.put(new Request(`${home}__share/0`), new Response(text, { headers: { "content-type": "text/plain", "x-oxi-name": "shared.txt" } }));
+    }
+  } catch (err) { /* nothing usable was shared; the page says so */ }
+  return Response.redirect(`${home}#/shared`, 303);
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
+  if (req.method === "POST" && new URL(req.url).pathname.endsWith("/share-target")) {
+    event.respondWith(receiveShare(req));
+    return;
+  }
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;

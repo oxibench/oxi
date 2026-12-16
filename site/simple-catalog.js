@@ -1,6 +1,6 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 12 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: 144 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ * OXI_TOOLS: 149 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
  *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only and show the CLI command.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
@@ -8,6 +8,8 @@
 "use strict";
 
 window.OXI_CATS = [
+  { id: "studio", name: "Studio", cls: "c-studio", desc: "Full editors for photos, video, audio and PDFs, and a converter for any file",
+    icon: ["M2.5 13.5 9 7l2 2-6.5 6.5h-2Z", "M10.5 3.5l2 2M9.2 4.8l1.8-1.8a1.4 1.4 0 0 1 2 2L11.2 6.8"] },
   { id: "pdf", name: "PDF", cls: "c-pdf", desc: "Merge, split, compress, protect and convert PDFs",
     icon: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13", "M6 9h5M6 11.5h3.5"] },
   { id: "image", name: "Images", cls: "c-image", desc: "Compress, convert, resize, crop and clean up photos",
@@ -39,6 +41,15 @@ window.OXI_CATS = [
   // id, cat, name, desc, tags, kind, cli, extra
   const add = (id, cat, name, desc, tags, kind, cli, extra) => T.push(Object.assign({ id, cat, name, desc, tags, kind, cli }, extra || {}));
   const P = { popular: true };
+
+  /* ---------------- Studio: editors and the universal converter (5) ---------------- */
+  // "editor:*" kinds load site/editors/<name>.js on demand (editors/loader.js) and get a full-screen workspace.
+  const ED = { layout: "editor", popular: true, badge: "NEW" };
+  add("convert-any", "studio", "Convert anything", "Drop any file and turn it into any format it can become: documents, images, audio, video, data and archives.", "convert converter any format change file type x to y transform export", "convert:any", "oxi in.docx out.pdf", { popular: true, badge: "NEW" });
+  add("image-editor", "studio", "Image editor", "Crop, straighten, adjust, filter, add text, shapes and layers, then export to any image format.", "photo picture edit crop filter adjust text layers draw annotate", "editor:image", "oxi image resize in.png --width 1200 -o out.png", ED);
+  add("video-editor", "studio", "Video editor", "Cut, split and arrange clips on a timeline, add text, transitions and music, then export.", "video edit timeline cut split trim merge join text music transitions", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
+  add("pdf-editor", "studio", "PDF editor", "Reorder, rotate, delete and insert pages, add text, signatures, highlights and images.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);
+  add("audio-editor", "studio", "Audio editor", "See the waveform, cut, trim, fade, change volume and join tracks, then export.", "audio sound edit waveform cut trim fade volume join mp3 wav podcast", "editor:audio", "oxi audio trim in.wav --start 1 --end 9 -o clip.wav", ED);
 
   /* ---------------- PDF (15) ---------------- */
   // "pdf:*" kinds run in plain JS (simple-engines-pdf.js); "wasm:pdf" ones run the Rust engine in the browser (simple-engine-wasm.js).
@@ -81,7 +92,7 @@ window.OXI_CATS = [
    * All "wasm:media": the Rust engine in the browser. Container tools (trim, convert, extract
    * audio, strip, info) copy the video without decoding it, so they work on HEVC too; the
    * frame tools decode H.264, VP8, VP9 and AV1 only. The engine reads MP3, M4A, AAC, WAV,
-   * FLAC, Ogg and Opus, and writes WAV, FLAC, Ogg Vorbis and Opus (no MP3 encoder). */
+   * FLAC, Ogg and Opus, and writes WAV, MP3, FLAC, Ogg Vorbis and Opus. */
   const M = "wasm:media";
   add("video-trim", "media", "Trim video", "Cut a video to a start and end time without re-encoding. Works on iPhone HEVC videos.", "cut clip shorten mp4 mov webm mkv hevc iphone screen recording", M, "oxi video trim clip.mp4 --start 5 --end 20 -o short.mp4", { popular: true, badge: "NEW" });
   add("video-convert", "media", "Convert video container", "Switch between MP4, MOV, MKV and WebM in seconds, without re-encoding.", "remux mp4 mov webm mkv convert container quicktime", M, "oxi video remux clip.mov --format mp4 -o clip.mp4");
