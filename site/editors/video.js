@@ -13,7 +13,7 @@
 
 (function () {
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
-  const HELPERS = ["video-core", "video-media", "video-mux", "video-export", "video-sample", "video-timeline", "video-panels"];
+  const HELPERS = ["timestretch", "video-core", "video-media", "video-mux", "video-export", "video-sample", "video-timeline", "video-panels"];
   let helpersP = null;
   function loadHelpers() {
     if (!helpersP) {
@@ -305,6 +305,30 @@
     }
 
     app.engineRemux = engineRemux;
+    /** Run one engine job on a single input; returns the first output {name, data}. `handle.cancel()` is exposed through opts.onHandle. */
+    app.engineRun = async (job, name, data, { inFmt, outFmt, tools, onEvent, onHandle } = {}) => {
+      const B = window.OXI_WASM_BRIDGE;
+      if (!B) throw new Error("The in-browser engine is not available on this page.");
+      const manifest = await B.loadManifest();
+      const mod = B.pickModule(manifest, { tools: tools || [], inFmts: inFmt ? [inFmt] : [], outFmt: outFmt || null });
+      if (!mod) throw new Error("This build of the engine has no module for that file type.");
+      const { client } = await B.getClient();
+      const hnd = client.run(job, [{ name, data }], { module: mod.name, onEvent });
+      if (onHandle) onHandle(hnd);
+      const res = await hnd.result;
+      const out = (res.outputs || []).find((o) => o.data);
+      if (!out) { const f = res.summary && res.summary.failures && res.summary.failures[0]; throw new Error(f && f.message ? f.message : "The engine produced no output."); }
+      return out;
+    };
+    /** True when the engine manifest lists an MP3 encoder (the export dialog offers MP3 only then). */
+    app.engineHasMp3 = async () => {
+      try {
+        const B = window.OXI_WASM_BRIDGE;
+        if (!B) return false;
+        const man = await B.loadManifest();
+        return (man.modules || []).some((m) => (m.writes || []).includes("mp3") && (m.tools || []).includes("audio.encode.mp3"));
+      } catch { return false; }
+    };
     async function decodeAudio(blob) {
       try {
         const buf = await blob.arrayBuffer();
@@ -346,20 +370,34 @@
             // the engine rewrite it (MKV -> MP4/WebM) without re-encoding.
             let d = null;
             try { d = await V.demux(blob); } catch { d = null; }
+            if (!(d && d.video)) {
+              // No picture track. Sound only (for example an Opus-only .webm)? Then it is an audio file.
+              const buf = await decodeAudio(blob);
+              if (buf) {
+                setMeta(m, { kind: "audio", duration: buf.duration, hasAudio: true, width: 0, height: 0 });
+                r.audio = buf; r.peaks = V.peaks(buf); r.status = "ready";
+                toast(`${m.name} has sound but no picture, so it was added as audio.`);
+                app.emit("media"); app.emit("change", { media: true });
+                return r;
+              }
+              throw Object.assign(new Error(`${m.name} could not be read. It may be damaged or incomplete, or it is not really a video. If it plays in another player, export it again as MP4 (H.264) and try again.`), { code: "E-VIDEO-CORRUPT" });
+            }
             const codec = d && d.videoCodecName;
             if (codec === "hevc" && !(d.video && (await V.DecoderSource.supported(d.video)))) {
               throw Object.assign(new Error("This video is HEVC (H.265), which this browser cannot play. Safari and Chrome with hardware HEVC can; or convert it to H.264 first."), { code: "E-VIDEO-HEVC" });
             }
             const target = codec === "h264" || codec === "hevc" ? "mp4" : codec ? "webm" : null;
-            if (!target) throw Object.assign(new Error("This browser cannot play this video file."), { code: "E-VIDEO-UNPLAYABLE" });
+            if (!target) throw Object.assign(new Error(`This browser cannot play ${m.name}, and the engine does not know its video format. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-UNPLAYABLE" });
             r.status = "converting"; app.emit("media");
-            const conv = await engineRemux(blob instanceof File ? blob : new File([blob], m.name), target);
+            let conv;
+            try { conv = await engineRemux(blob instanceof File ? blob : new File([blob], m.name), target); }
+            catch (e) { throw Object.assign(new Error(`This browser cannot play ${m.name}, and converting it did not work (${(e && e.message) || "engine error"}). The file may be damaged. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-REMUX" }); }
             URL.revokeObjectURL(r.url);
             r.blob = conv; r.url = URL.createObjectURL(conv);
             cleanups.push(() => URL.revokeObjectURL(r.url));
             setMeta(m, { size: conv.size, converted: target });
             v = await loadVideoEl(r.url).catch(() => null);
-            if (!v || !v.videoWidth) throw Object.assign(new Error(`This video uses ${codec ? codec.toUpperCase() : "a codec"} that this browser cannot play.`), { code: "E-VIDEO-UNPLAYABLE" });
+            if (!v || !v.videoWidth) throw Object.assign(new Error(`${m.name} uses ${codec ? codec.toUpperCase() : "a codec"} that this browser cannot play, even after the engine repacked it. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-UNPLAYABLE" });
             DB.put("blobs", m.id, { blob: conv, name: m.name, type: conv.type }).catch(() => {});
           }
           setMeta(m, { duration: v.duration, width: v.videoWidth, height: v.videoHeight });
@@ -603,6 +641,7 @@
     };
 
     /* ---------------- live player */
+    const prepEl = h("div", { class: "ed-video-prep", role: "status", "aria-live": "polite", hidden: true }, h("i", { class: "ed-video-prep__spin", "aria-hidden": "true" }), h("span", { text: " Preparing…" }));
     const player = createPlayer();
     app.player = player;
     function createPlayer() {
@@ -610,7 +649,6 @@
       let nodes = [];
       let clock = null; // {t0, ac0 | p0}
       const stretched = new Map();
-      const pendingStretch = new Set();
       function elFor(c) {
         let e = els.get(c.id);
         const r = app.rt.get(c.media);
@@ -683,33 +721,133 @@
         for (const n of nodes) { try { if (n.stop) n.stop(); n.disconnect(); } catch { /* done */ } }
         nodes = [];
       }
+      /* ---- pitch-preserving speed (WSOLA in a worker; see timestretch.js) */
+      const needsStretch = (c) => (c.type === "video" || c.type === "audio") && Math.abs(c.speed - 1) > 1e-6 && c.keepPitch !== false;
+      const stretchKey = (c) => `${c.media}|${c.speed}|${c.in}|${c.out}`;
+      const stretchJobs = new Map(); // key -> { clipId, job, promise, progress }
+      let exportHold = new Map();    // key -> AudioBuffer, kept for the export that is running
+      function refreshPrep() {
+        const n = stretchJobs.size;
+        prepEl.hidden = n === 0;
+        if (!n) return;
+        let pr = 0;
+        for (const j of stretchJobs.values()) pr += j.progress || 0;
+        prepEl.lastChild.textContent = ` Preparing ${n > 1 ? `${n} clips` : "speed change"}… ${Math.round((pr / n) * 100)}%`;
+      }
+      /** Start (or join) the pitch-true stretch of clip c; resolves with its AudioBuffer (null: nothing to stretch). */
+      function requestStretch(c) {
+        const key = stretchKey(c);
+        const have = stretched.get(key);
+        if (have) return Promise.resolve(have);
+        const running = stretchJobs.get(key);
+        if (running) return running.promise;
+        const r = app.rt.get(c.media);
+        const TS = window.OXI_TIMESTRETCH;
+        if (!r || !r.audio || !TS) return Promise.resolve(null);
+        for (const [k, j] of stretchJobs) if (j.clipId === c.id && k !== key) { j.job && j.job.cancel(); stretchJobs.delete(k); }
+        const buf = r.audio, sr = buf.sampleRate;
+        const f0 = Math.max(0, Math.min(buf.length, Math.floor(c.in * sr)));
+        const f1 = Math.max(f0, Math.min(buf.length, Math.ceil(c.out * sr)));
+        const chans = [];
+        for (let k = 0; k < Math.min(2, buf.numberOfChannels); k++) chans.push(buf.getChannelData(k).slice(f0, f1));
+        if (!chans.length || !chans[0].length) return Promise.resolve(null);
+        const entry = { clipId: c.id, job: null, promise: null, progress: 0 };
+        stretchJobs.set(key, entry);
+        entry.job = TS.job(chans, sr, c.speed, { onProgress: (x) => { entry.progress = x; refreshPrep(); } });
+        entry.promise = entry.job.promise.then((out) => {
+          const ab = new AudioBuffer({ length: out[0].length, numberOfChannels: out.length, sampleRate: sr });
+          out.forEach((d, i) => ab.copyToChannel(d, i));
+          stretched.set(key, ab);
+          while (stretched.size > 24) stretched.delete(stretched.keys().next().value);
+          return ab;
+        });
+        const done = () => { if (stretchJobs.get(key) === entry) stretchJobs.delete(key); refreshPrep(); };
+        entry.promise.then(() => { done(); if (app.playing && app.rate === 1) reschedule(); app.dirty = true; }, (e) => { done(); if (e && e.message !== "cancelled") toast("Could not change the speed while keeping the pitch. The clip plays at its original speed.", "warn"); });
+        refreshPrep();
+        return entry.promise.catch(() => null);
+      }
+      /** Ask for every stretch the project needs, soon after an edit, so Play does not wait. */
+      let prefetchTimer = 0;
+      function prefetch() {
+        clearTimeout(prefetchTimer);
+        prefetchTimer = setTimeout(() => {
+          for (const c of app.project.clips) if (needsStretch(c) && app.rt.get(c.media)?.audio) requestStretch(c);
+        }, 200);
+      }
+      /** Resolve once every stretched clip that overlaps [a, b) is ready; keeps them for exportBuffer. */
+      async function prepareAudio(a, b) {
+        const hold = new Map();
+        const waits = [];
+        for (const c of app.project.clips) {
+          if (!needsStretch(c) || c.start >= b || V.clipEnd(c) <= a || !app.rt.get(c.media)?.audio) continue;
+          waits.push(requestStretch(c).then((ab) => { if (ab) hold.set(stretchKey(c), ab); }));
+        }
+        if (waits.length) await Promise.all(waits);
+        exportHold = hold;
+      }
       function bufferFor(c) {
         const r = app.rt.get(c.media);
         if (!r || !r.audio) return null;
         if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
-        const key = `${c.media}|${c.speed}|${c.in}|${c.out}`;
-        const st = stretched.get(key);
+        if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        const st = stretched.get(stretchKey(c));
         if (st) return { buffer: st, offset0: 0 };
-        if (!pendingStretch.has(key)) {
-          pendingStretch.add(key);
-          setTimeout(() => {
-            try { stretched.set(key, V.timeStretch(r.audio, c.in, c.out, c.speed)); } catch { /* keep the fallback */ }
-            pendingStretch.delete(key);
-            if (stretched.size > 24) stretched.delete(stretched.keys().next().value);
-            if (app.playing && app.rate === 1) reschedule();
-          }, 30);
-        }
-        return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        requestStretch(c); // silent until the pitch-true buffer is ready: never the wrong pitch
+        return null;
       }
-      /** For the exporter: the stretched buffer, computed now. */
+      /** For the exporter and the shuttle: the stretched buffer (await prepareAudio first). */
       function exportBuffer(c) {
         const r = app.rt.get(c.media);
         if (!r || !r.audio) return null;
         if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
-        const key = `${c.media}|${c.speed}|${c.in}|${c.out}`;
-        let st = stretched.get(key);
-        if (!st) { st = V.timeStretch(r.audio, c.in, c.out, c.speed); stretched.set(key, st); }
-        return { buffer: st, offset0: 0 };
+        if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        const key = stretchKey(c);
+        let st = exportHold.get(key) || stretched.get(key);
+        if (!st && window.OXI_TIMESTRETCH) {
+          st = V.timeStretch(r.audio, c.in, c.out, c.speed);
+          stretched.set(key, st);
+        }
+        return st ? { buffer: st, offset0: 0 } : null;
+      }
+      /* ---- shuttle sound: a pre-rendered mix of the next ~20 s, reversed for J, played at |rate| (tape style) */
+      let shTok = 0, shSrc = null, shLast = null;
+      function stopShuttleAudio() {
+        shTok++;
+        if (shSrc) { try { shSrc.onended = null; shSrc.stop(); shSrc.disconnect(); } catch { /* done */ } shSrc = null; }
+      }
+      async function startShuttleAudio(rate) {
+        const tok = ++shTok;
+        const fwd = rate > 0;
+        const t0 = now();
+        const span = Math.min(80, 20 * Math.abs(rate));
+        const a = fwd ? t0 : Math.max(0, t0 - span), b = fwd ? Math.min(endTime(), t0 + span) : t0;
+        if (b - a < 0.05 || !app.project.clips.some((c) => c.type !== "image" && c.type !== "text")) return;
+        const env = { project: app.project, audioOf: (id) => app.rt.get(id)?.audio, bufferFor: exportBuffer };
+        try {
+          await prepareAudio(a, b);
+          if (tok !== shTok) return;
+          const mix = await V.renderMix(env, a, b, 48000);
+          if (tok !== shTok || !app.playing || app.rate !== rate) return;
+          const ac = app.audioCtx();
+          const out = ac.createBuffer(2, mix.length, 48000);
+          for (let k = 0; k < 2; k++) {
+            const d = mix.getChannelData(Math.min(k, mix.numberOfChannels - 1));
+            const o = out.getChannelData(k);
+            if (fwd) o.set(d); else for (let i = 0, n = d.length; i < n; i++) o[i] = d[n - 1 - i];
+          }
+          const t1 = now();
+          const off = fwd ? t1 - a : b - t1;
+          if (off < 0 || off >= out.duration - 0.02) { if (tok === shTok && app.playing && app.rate === rate) startShuttleAudio(rate); return; }
+          const src = ac.createBufferSource();
+          src.buffer = out;
+          src.playbackRate.value = Math.abs(rate);
+          src.connect(app.master);
+          src.onended = () => { if (tok === shTok && app.playing && app.rate === rate) startShuttleAudio(rate); };
+          if (ac.state !== "running") ac.resume().catch(() => {});
+          src.start(0, off);
+          shSrc = src;
+          shLast = { rate, a, b, t1, off, buffer: out };
+        } catch { /* the shuttle just stays silent */ }
       }
       function endTime() {
         const L = app.project.loop;
@@ -737,12 +875,14 @@
         app.rate = rate;
         app.playing = true;
         clock = null;
+        stopShuttleAudio();
         if (rate === 1) {
           const a = app.audioCtx();
           if (a.state !== "running") a.resume().catch(() => {});
           scheduleFrom(app.t);
         }
         if (!clock) clock = { t0: app.t, p0: performance.now() };
+        if (rate !== 1) startShuttleAudio(rate);
         app.emit("time");
       }
       function pause() {
@@ -751,6 +891,7 @@
         app.playing = false;
         app.rate = 1;
         stopAudio();
+        stopShuttleAudio();
         for (const e of els.values()) if (!e.v.paused) e.v.pause();
         app.dirty = true;
         app.emit("time");
@@ -775,8 +916,8 @@
         if (!e || e.v.readyState < 2 || !e.v.videoWidth) return null;
         return { img: e.v, w: e.v.videoWidth, h: e.v.videoHeight };
       }
-      function destroy() { stopAudio(); for (const id of [...els.keys()]) dropEl(id); }
-      return { play, pause, tick, frameSource, reschedule, destroy, exportBuffer, bufferFor, elFor, syncVideos, now };
+      function destroy() { stopAudio(); stopShuttleAudio(); for (const j of stretchJobs.values()) j.job && j.job.cancel(); for (const id of [...els.keys()]) dropEl(id); }
+      return { play, pause, tick, frameSource, reschedule, destroy, exportBuffer, bufferFor, elFor, syncVideos, now, prepareAudio, prefetch, stretched: stretchKey, cache: stretched, shuttleInfo: () => (shSrc ? { ...shLast } : null) };
     }
     cleanups.push(() => player.destroy());
 
@@ -789,8 +930,10 @@
       app.emit("time", opts);
       if (was && opts.resume) player.play(1);
     };
+    let kHeld = false;
     app.shuttle = (dir) => {
       if (dir === 0) { player.pause(); return; }
+      if (kHeld) { app.seek(app.t + dir / (app.project.settings.fps || 30)); return; } // K held: frame step
       const cur = app.playing ? app.rate : 0;
       let next;
       if (dir > 0) next = cur <= 0 ? 1 : Math.min(4, cur * 2);
@@ -799,6 +942,7 @@
       player.play(next);
       if (next !== 1) toast(`${next > 0 ? "Forward" : "Reverse"} ${Math.abs(next)}×`);
     };
+    app.isKHeld = () => kHeld;
 
     /* ---------------- layout */
     root.textContent = "";
@@ -850,7 +994,7 @@
     const selBox = h("div", { class: "ed-video-selbox", hidden: true }, h("span", { class: "ed-video-selbox-h", "aria-hidden": "true" }));
     const empty = h("div", { class: "ed-video-empty" });
     const frame = h("div", { class: "ed-video-frame" }, canvas, guides, selBox);
-    stage.append(frame, empty);
+    stage.append(frame, empty, prepEl);
     const timeEl = h("span", { class: "ed-video-time", "aria-live": "off" });
     const playBtn = iconBtn("play", "Play", () => app.togglePlay(), { kbd: "Space", class: "ed-video-play", size: 20 });
     const loopBtn = iconBtn("loop", "Loop range", () => app.setLoop("toggle"), { kbd: "I / O to set" });
@@ -1012,7 +1156,7 @@
     app.timeline = timeline;
 
     /* ---------------- main loop */
-    let raf = 0, lastT = -1, lastPlaying = null;
+    let raf = 0, lastT = -1, lastD = -1, lastPlaying = null;
     function loop() {
       if (!isAlive()) return;
       raf = requestAnimationFrame(loop);
@@ -1021,8 +1165,9 @@
       empty.hidden = hasClips || app.project.media.length > 0;
       frame.hidden = !hasClips && app.project.media.length === 0 ? true : false;
       if (app.dirty || app.playing) { app.dirty = false; drawPreview(); }
-      if (app.t !== lastT || lastPlaying !== app.playing) {
-        lastT = app.t;
+      const durNow = app.duration();
+      if (app.t !== lastT || lastPlaying !== app.playing || durNow !== lastD) {
+        lastT = app.t; lastD = durNow;
         timeEl.textContent = `${fmtTime(app.t, app.project.settings.fps)} / ${fmtTime(app.duration(), app.project.settings.fps)}`;
         timeline.updatePlayhead(app.playing);
         if (lastPlaying !== app.playing) {
@@ -1043,22 +1188,28 @@
       loopBtn.setAttribute("aria-pressed", String(Boolean(app.project.loop && app.project.loop.on)));
     });
     app.on("select", () => { app.dirty = true; });
+    app.on("change", () => player.prefetch());
+    app.on("media", () => player.prefetch());
     app.resizePreview = sizeCanvas;
 
     /* ---------------- drop / paste anywhere in the editor */
+    const shellFiles = typeof ctx.acceptFiles === "function";
+    if (shellFiles) { try { ctx.acceptFiles((files) => app.importFiles(Array.from(files || []), { quiet: true })); /* the shell already toasts what it received */ } catch { /* old shell */ } }
     root.addEventListener("dragover", (e) => {
+      if (shellFiles) return;
       if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); root.classList.add("is-over"); }
     });
     root.addEventListener("dragleave", (e) => { if (e.target === root || !root.contains(e.relatedTarget)) root.classList.remove("is-over"); });
     root.addEventListener("drop", (e) => {
       root.classList.remove("is-over");
+      if (shellFiles) return;
       const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
       if (!files.length || e.defaultPrevented) return;
       e.preventDefault();
       app.importFiles(files);
     });
     onWin("paste", (e) => {
-      if (isTyping(e)) return;
+      if (isTyping(e) || shellFiles) return;
       const files = [...((e.clipboardData && e.clipboardData.files) || [])];
       if (files.length) { e.preventDefault(); app.importFiles(files); }
     });
@@ -1066,8 +1217,14 @@
     /* ---------------- keyboard */
     onWin("keydown", (e) => {
       if (!root.isConnected) return;
-      if (document.querySelector(".ed-video-dialog[open]") && e.key !== "Escape") return;
-      if (isTyping(e)) { if (e.key === "Escape") e.target.blur(); return; }
+      const openDlg = document.querySelector(".ed-video-dialog[open]");
+      if (openDlg && e.key !== "Escape") return;
+      if (openDlg) { // Esc closes the dialog (not while an export runs) and is ours, so the shell stays
+        e.preventDefault();
+        if (!(app.exporting && app.exporting())) openDlg.close();
+        return;
+      }
+      if (isTyping(e)) { if (e.key === "Escape") { e.target.blur(); e.preventDefault(); } return; }
       if ((e.key === " " || e.key === "Enter") && e.target && e.target.closest && e.target.closest("button, summary, a, [role=button]:not(.ed-video-clip)")) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key;
@@ -1082,7 +1239,7 @@
       else if (mod && k === "-") timeline.zoom(0.8);
       else if (mod) handled = false;
       else if (k === " ") app.togglePlay();
-      else if (k === "k" || k === "K") app.shuttle(0);
+      else if (k === "k" || k === "K") { kHeld = true; app.shuttle(0); }
       else if (k === "l" || k === "L") app.shuttle(1);
       else if (k === "j" || k === "J") app.shuttle(-1);
       else if (k === "ArrowLeft") app.seek(app.t - (e.shiftKey ? 1 : 1 / fps));
@@ -1104,10 +1261,19 @@
       else if (k === "?" || (k === "/" && e.shiftKey)) app.openShortcuts();
       else if (k === "=" || k === "+") timeline.zoom(1.25);
       else if (k === "-") timeline.zoom(0.8);
-      else if (k === "Escape") { if (app.sel.size) app.select([]); else handled = false; }
+      else if (k === "Escape") {
+        if (timeline.closeMenu && timeline.closeMenu()) { /* clip menu closed */ }
+        else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else if (app.sel.size) app.select([]);
+        else if (app.playing) player.pause();
+        else handled = false; // nothing to dismiss: the shell leaves the editor
+      }
       else handled = false;
       if (handled) e.preventDefault();
-    });
+    }, true); // capture: runs before the shell's Esc handler, which only leaves when Esc was not handled
+
+    onWin("keyup", (e) => { if (e.key === "k" || e.key === "K") kHeld = false; });
+    onWin("blur", () => { kHeld = false; });
 
     /* ---------------- new project / restore / sample */
     app.newProject = async (force) => {

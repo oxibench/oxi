@@ -42,7 +42,7 @@ export function exporter(b, dl, work) {
     await b.ev(`document.querySelector('dialog[open] .ed-audio-seg button[data-v=${fmt}]').click(); true`);
     if (opts.scope) await b.ev(`document.querySelector('dialog[open] [aria-label="What to export"] button[data-v=${opts.scope}]').click(); true`);
     if (opts.ch) await b.ev(`document.querySelector('dialog[open] [aria-label=Channels] button[data-v="${opts.ch}"]').click(); true`);
-    for (const [label, v] of [['Sample rate', opts.rate], ['Bit depth', opts.bits], ['Opus bitrate', opts.bitrate], ['Vorbis quality', opts.quality]]) {
+    for (const [label, v] of [['Sample rate', opts.rate], ['Bit depth', opts.bits], ['Opus bitrate', opts.bitrate], ['MP3 bitrate', opts.mp3rate], ['Vorbis quality', opts.quality]]) {
       if (v) await b.ev(`(() => { const s = document.querySelector('dialog[open] select[aria-label="${label}"]'); s.value = '${v}'; s.dispatchEvent(new Event('change')); })()`);
     }
     if (opts.norm) await b.ev(`(() => { const c = document.querySelector('dialog[open] input[aria-label="Normalize loudness"]'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);

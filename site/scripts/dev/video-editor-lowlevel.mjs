@@ -4,7 +4,7 @@ import fs from 'node:fs'; import path from 'node:path';
 import { launch } from './video-editor-cdp.mjs';
 const [,, fx, out] = process.argv;
 const b = await launch();
-await b.send('Page.navigate', { url: 'http://localhost:8103/' }); await new Promise((r) => setTimeout(r, 1500));
+await b.send('Page.navigate', { url: (process.env.BASE || 'http://localhost:8103/') }); await new Promise((r) => setTimeout(r, 1500));
 await b.ev(`(async()=>{for(const f of ['video-media','video-mux','video-core','video-export']){await new Promise((res,rej)=>{const s=document.createElement('script');s.src='editors/'+f+'.js';s.onload=res;s.onerror=rej;document.head.append(s)})}})()`);
 for (const f of ['a.mp4', 'b.webm', 'hevc.mp4', 'a.mkv']) {
   const b64 = fs.readFileSync(path.join(fx, f)).toString('base64');

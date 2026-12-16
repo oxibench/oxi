@@ -153,6 +153,7 @@
 
   /* ------------------------------------------------------------ audio mix */
   async function renderMix(env, a, b, sampleRate = 48000) {
+    if (env.prepareAudio) await env.prepareAudio(a, b); // pitch-true speed changes are rendered first
     const len = Math.max(1, Math.ceil((b - a) * sampleRate));
     const oac = new OfflineAudioContext(2, len, sampleRate);
     NS.scheduleAudio(oac, oac.destination, env.project, a, b, 0, (id) => env.audioOf(id), (c) => env.bufferFor(c, oac));

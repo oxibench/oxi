@@ -35,7 +35,7 @@
     };
   }
   const CLIP_DEFAULTS = {
-    in: 0, out: 3, start: 0, speed: 1, volume: 1, muted: false, detached: false,
+    in: 0, out: 3, start: 0, speed: 1, keepPitch: true, volume: 1, muted: false, detached: false,
     afadeIn: 0, afadeOut: 0, vfadeIn: 0, vfadeOut: 0,
     fit: "fit", x: 0, y: 0, scale: 1, rotate: 0, flipH: false, flipV: false,
     crop: { l: 0, t: 0, r: 0, b: 0 }, brightness: 1, contrast: 1, saturation: 1, opacity: 1,
@@ -363,49 +363,16 @@
     return nodes;
   }
 
-  /** WSOLA time stretch of buffer[a..b] seconds by `speed` (pitch kept). */
+  /** Pitch-keeping time stretch of buffer[a..b] seconds by `speed` (same WSOLA as the audio editor, editors/timestretch.js). Synchronous: used by the exporter as a fallback. */
   function timeStretch(buffer, a, b, speed) {
-    const sr = buffer.sampleRate, ch = buffer.numberOfChannels;
+    const TS = window.OXI_TIMESTRETCH;
+    const sr = buffer.sampleRate;
     const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(buffer.length, Math.ceil(b * sr));
-    const inLen = Math.max(0, i1 - i0);
-    const outLen = Math.max(1, Math.round(inLen / speed));
-    const out = new AudioBuffer({ numberOfChannels: ch, length: outLen, sampleRate: sr });
-    const N = 2048, Hs = N / 2, tol = 512;
-    const win = new Float32Array(N);
-    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
-    const ins = [], outs = [];
-    for (let k = 0; k < ch; k++) { ins.push(buffer.getChannelData(k).subarray(i0, i1)); outs.push(out.getChannelData(k)); }
-    const mono = ins[0];
-    const norm = new Float32Array(outLen + N);
-    let prevPos = 0;
-    for (let o = 0; o < outLen; o += Hs) {
-      const ideal = Math.round(o * speed);
-      let best = ideal;
-      if (o > 0) {
-        // Match the continuation of the previous grain.
-        const ref = prevPos + Hs;
-        let bestScore = -Infinity;
-        for (let d = -tol; d <= tol; d += 8) {
-          const cand = ideal + d;
-          if (cand < 0 || cand + N > inLen) continue;
-          let s = 0;
-          for (let i = 0; i < N; i += 16) { const r = ref + i < inLen ? mono[ref + i] : 0; s += r * mono[cand + i]; }
-          if (s > bestScore) { bestScore = s; best = cand; }
-        }
-      }
-      best = clamp(best, 0, Math.max(0, inLen - 1));
-      for (let k = 0; k < ch; k++) {
-        const src = ins[k], dst = outs[k];
-        for (let i = 0; i < N && o + i < outLen; i++) {
-          const si = best + i;
-          if (si >= inLen) break;
-          dst[o + i] += src[si] * win[i];
-        }
-      }
-      for (let i = 0; i < N && o + i < outLen; i++) norm[o + i] += win[i];
-      prevPos = best;
-    }
-    for (let k = 0; k < ch; k++) { const d = outs[k]; for (let i = 0; i < outLen; i++) if (norm[i] > 1e-3) d[i] /= norm[i]; }
+    const chans = [];
+    for (let k = 0; k < Math.min(2, buffer.numberOfChannels); k++) chans.push(buffer.getChannelData(k).slice(i0, Math.max(i0 + 1, i1)));
+    const res = TS.stretch(chans, sr, speed);
+    const out = new AudioBuffer({ numberOfChannels: res.length, length: Math.max(1, res[0].length), sampleRate: sr });
+    res.forEach((d, k) => out.copyToChannel(d, k));
     return out;
   }
 

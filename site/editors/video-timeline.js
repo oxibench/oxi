@@ -328,6 +328,7 @@
 
     content.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      if (e.pointerType === "touch" && touches.size > 1) return; // a pinch or two-finger pan owns the gesture
       const target = e.target;
       if (target.closest(".ed-video-tl-head")) return;
       if (target.closest(".ed-video-tl-corner")) return;
@@ -344,21 +345,109 @@
       const handle = target.closest(".ed-video-clip-h");
       const ce = target.closest(".ed-video-clip");
       if (handle && ce) { startTrim(e, ce.dataset.clip, handle.dataset.edge); return; }
-      if (ce) { startMove(e, ce.dataset.clip); return; }
+      if (ce) { armLongPress(e, ce.dataset.clip); startMove(e, ce.dataset.clip); return; }
+      if (e.pointerType === "touch") { startTouchPan(e); return; }
       if (!e.shiftKey && !e.metaKey && !e.ctrlKey) app.select([]);
       startScrub(e, null);
     });
 
+    /* ---------------- touch: pinch zoom, two-finger pan, one-finger pan, long-press menu */
+    const touches = new Map(); // pointerId -> {x, y} of the fingers on the timeline
+    let pinchEpoch = 0;        // bumps when a second finger lands: running one-finger gestures are cancelled
+    let pinch = null;
+    const mid = () => { const p = [...touches.values()]; return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2, d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1 }; };
+    scroller.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "touch") return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 2) { pinchEpoch++; cancelLongPress(); pinch = mid(); app.root.classList.remove("is-dragging"); }
+    }, true);
+    scroller.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size !== 2 || !pinch) return;
+      const m = mid();
+      if (Math.abs(m.d - pinch.d) > 0.5) zoom(m.d / pinch.d, m.x);
+      scroller.scrollLeft -= m.x - pinch.x;
+      scroller.scrollTop -= m.y - pinch.y;
+      pinch = m;
+      drawRuler(); drawArt();
+    }, true);
+    const endTouch = (e) => { if (e.pointerType !== "touch") return; touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
+    scroller.addEventListener("pointerup", endTouch, true);
+    scroller.addEventListener("pointercancel", endTouch, true);
+    /** One finger on empty timeline: drag pans (time and tracks); a tap deselects and moves the playhead. */
+    function startTouchPan(e) {
+      const x0 = e.clientX, y0 = e.clientY;
+      let lx = x0, ly = y0, moved = false;
+      capture(e, (ev) => {
+        if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+        moved = true;
+        scroller.scrollLeft -= ev.clientX - lx; scroller.scrollTop -= ev.clientY - ly;
+        lx = ev.clientX; ly = ev.clientY;
+      }, (ev, cancelled) => {
+        if (moved || cancelled) return;
+        app.select([]);
+        app.seek(Math.min(tOf(ev.clientX), app.duration()));
+      });
+    }
+
+    /* ---------------- long-press (touch) or right-click: the clip menu */
+    let lpTimer = 0, menuEl = null;
+    function cancelLongPress() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = 0; } }
+    function closeMenu() {
+      if (!menuEl) return false;
+      menuEl.remove(); menuEl = null;
+      return true;
+    }
+    function openMenu(clientX, clientY, clipId) {
+      closeMenu();
+      if (!app.sel.has(clipId)) app.select([clipId]);
+      const t = Math.min(tOf(clientX), app.duration());
+      const act = (fn) => () => { closeMenu(); fn(); };
+      const items = [
+        ["Split here", () => { app.seek(t); app.splitAt(); }],
+        ["Duplicate", () => app.duplicateSelected()],
+        ["Add marker here", () => { app.seek(t); app.addMarker(); }],
+        ["Delete", () => app.deleteSelected()],
+      ];
+      menuEl = h("div", { class: "ed-video-menu", role: "menu", "aria-label": "Clip actions" },
+        ...items.map(([label, fn]) => h("button", { type: "button", role: "menuitem", class: label === "Delete" ? "is-danger" : "", text: label, onClick: act(fn) })));
+      app.root.append(menuEl);
+      const rr = app.root.getBoundingClientRect(), mr = menuEl.getBoundingClientRect();
+      menuEl.style.left = `${Math.max(8, Math.min(clientX - rr.left, rr.width - mr.width - 8))}px`;
+      menuEl.style.top = `${Math.max(8, Math.min(clientY - rr.top - mr.height - 10, rr.height - mr.height - 8))}px`;
+      const away = (ev) => { if (menuEl && !menuEl.contains(ev.target)) { closeMenu(); document.removeEventListener("pointerdown", away, true); } };
+      setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+      const first = menuEl.querySelector("button");
+      if (first && !navigator.maxTouchPoints) first.focus();
+    }
+    function armLongPress(e, id) {
+      cancelLongPress();
+      if (e.pointerType === "mouse") return;
+      const x0 = e.clientX, y0 = e.clientY;
+      const stop = () => { cancelLongPress(); content.removeEventListener("pointermove", mv, true); content.removeEventListener("pointerup", stop, true); content.removeEventListener("pointercancel", stop, true); };
+      const mv = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) stop(); };
+      content.addEventListener("pointermove", mv, true); content.addEventListener("pointerup", stop, true); content.addEventListener("pointercancel", stop, true);
+      lpTimer = setTimeout(() => { lpTimer = 0; stop(); pinchEpoch++; openMenu(x0, y0, id); }, 520);
+    }
+    content.addEventListener("contextmenu", (e) => {
+      const ce = e.target.closest && e.target.closest(".ed-video-clip");
+      if (!ce) return;
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, ce.dataset.clip);
+    });
+
     function capture(e, move, up) {
       const id = e.pointerId;
+      const epoch = pinchEpoch;
       try { content.setPointerCapture(id); } catch { /* not capturable */ }
-      const mv = (ev) => { if (ev.pointerId === id) move(ev); };
+      const mv = (ev) => { if (ev.pointerId === id && pinchEpoch === epoch) move(ev); };
       const fin = (ev) => {
         if (ev.pointerId !== id) return;
         content.removeEventListener("pointermove", mv);
         content.removeEventListener("pointerup", fin);
         content.removeEventListener("pointercancel", fin);
-        up(ev, ev.type === "pointercancel");
+        up(ev, ev.type === "pointercancel" || pinchEpoch !== epoch);
       };
       content.addEventListener("pointermove", mv);
       content.addEventListener("pointerup", fin);
@@ -607,6 +696,6 @@
     app.on("media", () => drawArt());
     app.on("time", () => { if (!app.playing) updatePlayhead(false); });
 
-    return { el, render, updatePlayhead, zoom, fit, resize, drawArt };
+    return { el, render, updatePlayhead, zoom, fit, resize, drawArt, closeMenu };
   };
 })();

@@ -321,7 +321,9 @@
       if (c.type === "video" || c.type === "audio") {
         timing.push(slider("Speed", { min: 0.25, max: 4, step: 0.05, get: () => C(app.project).speed, set: (p, v) => { C(p).speed = v; }, fmt: (v) => `${Math.round(v * 100) / 100}×` }),
           h("div", { class: "sx-seg ed-video-seg ed-video-speedpresets", role: "group", "aria-label": "Speed presets" },
-            ...[0.5, 1, 1.5, 2].map((v) => h("button", { type: "button", "aria-pressed": String(c.speed === v), text: `${v}×`, onClick: () => app.edit((p) => { C(p).speed = v; }) }))));
+            ...[0.5, 1, 1.5, 2].map((v) => h("button", { type: "button", "aria-pressed": String(c.speed === v), text: `${v}×`, onClick: () => app.edit((p) => { C(p).speed = v; }) }))),
+          c.type === "audio" || (m && m.hasAudio) ? check("Keep pitch", () => C(app.project).keepPitch !== false, (p, v) => { C(p).keepPitch = v; }) : null,
+          c.speed !== 1 && (c.type === "audio" || (m && m.hasAudio)) ? h("p", { class: "ed-video-hint", text: c.keepPitch === false ? "Off: sound plays faster or slower and changes pitch, like tape." : "On: sound keeps its pitch at any speed." }) : null);
       }
       if (timing.length) rightBody.append(section("Timing", true, ...timing));
 
@@ -456,7 +458,7 @@
 
     /* ---------------- shortcuts overlay */
     const SHORTCUTS = [
-      ["Space", "Play / pause"], ["J  K  L", "Reverse, stop, forward (press again for faster)"], ["← →", "Previous / next frame"], ["⇧ ← →", "Back / forward one second"],
+      ["Space", "Play / pause"], ["J  K  L", "Reverse, pause, forward. Press J or L again for 2× and 4×; sound follows the speed like tape (higher when faster)"], ["K + J  or  K + L", "Hold K and tap J or L: one frame back / forward"], ["← →", "Previous / next frame"], ["⇧ ← →", "Back / forward one second"],
       ["↑ ↓", "Previous / next edit point"], ["Home  End", "Start / end"], ["S", "Split at playhead"], ["Delete", "Delete selected clips"], ["⇧ Delete", "Ripple delete (close the gap)"],
       ["⌘ D", "Duplicate"], ["⌘ A", "Select all"], ["⌘ Z", "Undo"], ["⇧ ⌘ Z  or  Ctrl Y", "Redo"], ["T", "Add text at playhead"], ["M", "Add marker"], ["I  O", "Loop range start / end"],
       ["F", "Full-screen preview"], ["+  −  or  ⌘ scroll", "Zoom the timeline"], ["⌘ E", "Export"], ["Esc", "Deselect / close"], ["?", "This list"],
@@ -465,14 +467,15 @@
     kbdDlg.append(
       h("div", { class: "ed-video-dlg-head" }, h("h2", { text: "Keyboard shortcuts" }), iconBtn("close", "Close", () => kbdDlg.close())),
       h("dl", { class: "ed-video-kbdlist" }, ...SHORTCUTS.flatMap(([k, v]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: v })])),
-      h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl where this list shows ⌘." }));
+      h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl where this list shows ⌘. Reverse (J) plays a pre-rendered backwards mix of the next 20 seconds; if a clip is still being prepared it is silent until ready." }));
     app.root.append(kbdDlg);
     app.openShortcuts = () => { if (!kbdDlg.open) kbdDlg.showModal(); };
 
     /* ---------------- export dialog */
     const dlg = h("dialog", { class: "ed-video-dialog ed-video-export", "aria-label": "Export" });
     app.root.append(dlg);
-    const ex = { format: "mp4", res: null, quality: "standard", range: "all", gifW: 480, gifFps: 12, busy: false, abort: null, caps: {} };
+    app.exporting = () => ex.busy;
+    const ex = { format: "mp4", res: null, quality: "standard", range: "all", mp3rate: 192, gifW: 480, gifFps: 12, busy: false, abort: null, caps: {} };
     const QUAL = { low: [0.045, 96000, "Low"], standard: [0.08, 128000, "Standard"], high: [0.13, 160000, "High"], max: [0.2, 192000, "Max"] };
     async function probeCaps() {
       const s = app.project.settings;
@@ -486,6 +489,8 @@
       caps.mr = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
       caps.mrMp4 = caps.mr && ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
       caps.mrWebm = caps.mr && ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+      caps.mp3 = await app.engineHasMp3();
+      if (!caps.mp3 && ex.format === "mp3") ex.format = "mp4";
       ex.caps = caps;
       return caps;
     }
@@ -515,7 +520,8 @@
         for (const [v, text, dis] of opts) wrap.append(h("button", { type: "button", text, disabled: dis || null, "aria-pressed": String(ex[key] === v), onClick: () => { ex[key] = v; if (onPick) onPick(v); renderExport(); } }));
         return h("div", { class: "ed-video-field" }, h("div", { class: "ed-video-field-top" }, h("span", { class: "ed-video-label", text: label })), wrap);
       };
-      body.append(segEx("Format", [["mp4", "MP4"], ["webm", "WebM"], ["gif", "GIF"], ["png", "PNG frame"]], "format"));
+      body.append(segEx("Format", [["mp4", "MP4"], ["webm", "WebM"], ["gif", "GIF"], ["png", "PNG frame"], ...(caps.mp3 ? [["mp3", "MP3 (sound only)"]] : [])], "format"));
+      if (!caps.mp3) body.append(h("p", { class: "ed-video-hint ed-video-mp3note", text: "MP3 (sound only) is not offered: the engine has no MP3 encoder yet." }));
       if (ex.format === "mp4" || ex.format === "webm") {
         const resSel = h("select", { class: "ed-video-select" });
         for (const r of V.RESOLUTIONS) {
@@ -527,6 +533,8 @@
         resSel.addEventListener("change", () => { ex.res = Number(resSel.value); renderExport(); });
         body.append(field("Resolution", resSel));
         body.append(segEx("Quality", Object.entries(QUAL).map(([k, v]) => [k, v[2]]), "quality"));
+      } else if (ex.format === "mp3") {
+        body.append(segEx("MP3 bitrate", [128, 192, 256, 320].map((k) => [k, `${k} kbps`]), "mp3rate"));
       } else if (ex.format === "gif") {
         const wSel = h("select", { class: "ed-video-select" });
         for (const w of [320, 480, 640, 800]) { const hh = Math.round((w * H) / W / 2) * 2; wSel.append(h("option", { value: String(w), text: `${w}×${hh}` })); }
@@ -542,6 +550,10 @@
       let summary = "", note = "", disabled = false;
       if (ex.format === "png") {
         summary = `${W}×${H} PNG of the frame at ${fmtTime(app.t, s.fps)}`;
+      } else if (ex.format === "mp3") {
+        summary = `MP3 · ${ex.mp3rate} kbps · stereo 48 kHz · ${fmtDur(dur)} · about ${fmtBytes(Math.round((dur * ex.mp3rate * 1000) / 8))}`;
+        note = "Sound only. The Rust engine encodes it in this tab; the first time loads the audio module (about 6 MB).";
+        if (dur <= 0 || !app.project.clips.some((c) => (c.type === "audio" || c.type === "video") && !c.muted)) { disabled = true; note = "There is no sound in this project to export."; }
       } else if (ex.format === "gif") {
         const gh = Math.round((ex.gifW * H) / W / 2) * 2;
         summary = `${ex.gifW}×${gh} · ${ex.gifFps} fps · ${fmtDur(dur)} · ${Math.round(dur * ex.gifFps)} frames, no sound`;
@@ -571,6 +583,19 @@
       const cancelBtn = h("button", { type: "button", class: "btn btn--ghost", text: "Cancel", onClick: () => { if (ex.busy && ex.abort) ex.abort.abort(); else dlg.close(); } });
       dlg.append(h("div", { class: "ed-video-dlg-foot" }, meter, status, h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, cancelBtn, goBtn)));
     }
+    /** 16-bit PCM WAV of a rendered AudioBuffer (the engine's MP3 encoder reads WAV). */
+    function wavOf(buf) {
+      const ch = Math.min(2, buf.numberOfChannels), n = buf.length;
+      const out = new ArrayBuffer(44 + n * ch * 2), v = new DataView(out);
+      const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+      str(0, "RIFF"); v.setUint32(4, 36 + n * ch * 2, true); str(8, "WAVE"); str(12, "fmt ");
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, buf.sampleRate, true);
+      v.setUint32(28, buf.sampleRate * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * ch * 2, true);
+      const d = []; for (let k = 0; k < ch; k++) d.push(buf.getChannelData(k));
+      let o = 44;
+      for (let i = 0; i < n; i++) for (let k = 0; k < ch; k++) { const x = Math.max(-1, Math.min(1, d[k][i])); v.setInt16(o, x < 0 ? x * 32768 : x * 32767, true); o += 2; }
+      return out;
+    }
     function stemName() {
       const n = (app.project.name && app.project.name !== "Untitled project") ? app.project.name : (app.project.media[0] ? app.project.media[0].name.replace(/\.[^.]+$/, "") : "video");
       return (n.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "video") + "-edit";
@@ -581,6 +606,7 @@
         media: (id) => app.rtOf(id),
         audioOf: (id) => app.rtOf(id)?.audio,
         bufferFor: (c) => app.player.exportBuffer(c),
+        prepareAudio: (a, b) => app.player.prepareAudio(a, b),
         signal,
       };
     }
@@ -605,6 +631,22 @@
           status.textContent = "Rendering the frame…";
           blob = await V.exportFrame(env(ex.abort.signal), app.t, W, H);
           name = `${stemName()}-${fmtTime(app.t).replace(":", "m")}s.png`;
+        } else if (fmt === "mp3") {
+          const sig = ex.abort.signal;
+          status.textContent = "Mixing the sound…";
+          const mix = await V.renderMix(env(sig), a, b, 48000);
+          if (sig.aborted) throw Object.assign(new Error("Export cancelled."), { code: "E-CANCELLED" });
+          setP(0.4);
+          status.textContent = "Loading the engine to encode MP3…";
+          const wav = wavOf(mix);
+          const out = await app.engineRun({ pipeline: { steps: [{ tool: "audio.encode.mp3", opts: { bitrate: ex.mp3rate } }] } }, "mix.wav", wav, {
+            inFmt: "wav", outFmt: "mp3", tools: ["audio.encode.mp3"],
+            onHandle: (hnd) => { sig.addEventListener("abort", () => { try { hnd.cancel(); } catch { /* done */ } }, { once: true }); },
+            onEvent: (ev) => { if (ev && ev.event === "progress" && Number(ev.total)) { setP(0.5 + 0.48 * (Number(ev.done) / Number(ev.total))); status.textContent = "Encoding MP3…"; } else if (ev && ev.event === "started") status.textContent = "Encoding MP3…"; },
+          });
+          blob = new Blob([out.data], { type: "audio/mpeg" });
+          name = `${stemName()}.mp3`;
+          extra = `${ex.mp3rate} kbps`;
         } else if (fmt === "gif") {
           const gw = ex.gifW, gh = Math.round((ex.gifW * H) / W / 2) * 2;
           blob = await V.exportGif(env(ex.abort.signal), { W: gw, H: gh, fps: ex.gifFps, a, b, onProgress: (pr) => {
@@ -644,7 +686,7 @@
         goBtn.onclick = (e) => { e.stopImmediatePropagation(); app.ctx.download(blob, name, blob.type); };
       } catch (e) {
         meter.hidden = true;
-        const cancelled = (e && (e.code === "E-CANCELLED" || e.name === "AbortError"));
+        const cancelled = (e && (e.code === "E-CANCELLED" || e.name === "AbortError")) || Boolean(ex.abort && ex.abort.signal.aborted);
         status.textContent = "";
         if (cancelled) status.append(h("span", { text: "Cancelled. Nothing was saved." }));
         else {
@@ -704,8 +746,8 @@
           raf = requestAnimationFrame(draw);
         };
         app.seek(a);
-        // Give the video elements a moment to reach the first frame.
-        setTimeout(() => { rec.start(250); app.player.play(1); raf = requestAnimationFrame(draw); }, 400);
+        // Speed changes are prepared first, then the video elements get a moment to reach the first frame.
+        app.player.prepareAudio(a, b).catch(() => {}).then(() => setTimeout(() => { if (done) return; rec.start(250); app.player.play(1); raf = requestAnimationFrame(draw); }, 400));
       });
     }
     app.openExport = async () => {

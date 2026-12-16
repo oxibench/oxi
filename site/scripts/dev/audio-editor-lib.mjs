@@ -50,15 +50,16 @@ export async function launch({ width = 1440, height = 900, mobile = false, downl
   const logs = [];
   listeners.push((m) => {
     if (m.sessionId !== sessionId) return;
+    if (m.method === 'Inspector.targetCrashed') { errors.push('RENDERER CRASHED'); console.error('RENDERER CRASHED'); }
     if (m.method === 'Runtime.exceptionThrown') errors.push(`exception: ${m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text}`);
     if (m.method === 'Runtime.consoleAPICalled') {
       const text = m.params.args.map((a) => a.value ?? a.description ?? '').join(' ');
       if (m.params.type === 'error') errors.push(`console.error: ${text}`);
-      else logs.push(`${m.params.type}: ${text}`);
+      else { logs.push(`${m.params.type}: ${text}`); if (process.env.TRACE) console.error('page>', text); }
     }
     if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`log.error: ${m.params.entry.text} ${m.params.entry.url || ''}`);
   });
-  await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('DOM.enable');
+  await cdp('Page.enable'); await cdp('Inspector.enable'); await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('DOM.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
   if (mobile) await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
@@ -71,6 +72,7 @@ export async function launch({ width = 1440, height = 900, mobile = false, downl
   };
   const api = {
     cdp, ev, errors, logs, proc,
+    on: (fn) => listeners.push((m) => { if (m.sessionId === sessionId) fn(m); }),
     async goto(url, settle = 1200) { await cdp('Page.navigate', { url }); await sleep(settle); },
     async waitFor(expr, ms = 15000, what = expr) {
       const t0 = Date.now();
