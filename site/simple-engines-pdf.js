@@ -2672,4 +2672,445 @@
 
     mount.append(el("div", { class: "sx-msg sx-msg--warn", text: `Unknown PDF mode “${mode}”.` }));
   };
+
+  /* ================================================================ PDF editor library (used by site/editors/pdf.js)
+   * Builds one PDF from pages of several PDFs, blank pages and images, in any order, with extra rotation and
+   * annotations burned in as vector text, paths and embedded images. Reuses the reader, copier and writer above. */
+  const HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584];
+  const TEXT_ASCENT = 0.86, TEXT_LEADING = 1.2;
+
+  function edTextWidth(str, size, bold, mono) {
+    const { bytes } = encodeWinAnsi(str);
+    if (mono) return bytes.length * 0.6 * size;
+    const T = bold ? HELV_B : HELV;
+    let w = 0;
+    for (const b of bytes) w += b >= 32 && b <= 126 ? T[b - 32] : b >= 0xa0 ? 556 : 500;
+    return (w * size) / 1000;
+  }
+  /** The text as the PDF will hold it: characters outside WinAnsi become "?". */
+  function edToWin(text) {
+    const s = String(text == null ? "" : text);
+    let out = "";
+    for (const ch of s) out += encodeWinAnsi(ch).replaced ? "?" : ch === "\t" ? "    " : ch;
+    return out;
+  }
+  function edWrap(text, maxW, size, bold, mono) {
+    maxW = Math.max(maxW, size * 0.6);
+    const meas = (s) => edTextWidth(s, size, bold, mono);
+    const out = [];
+    const hardBreak = (line) => {
+      while (line.length > 1 && meas(line) > maxW) {
+        let lo = 1, hi = line.length, fit = 1;
+        while (lo <= hi) { const mid = (lo + hi) >> 1; if (meas(line.slice(0, mid)) <= maxW) { fit = mid; lo = mid + 1; } else hi = mid - 1; }
+        out.push(line.slice(0, fit));
+        line = line.slice(fit);
+      }
+      return line;
+    };
+    for (const para of String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n")) {
+      if (!para.length) { out.push(""); continue; }
+      let line = "";
+      for (const tok of para.split(/( +)/)) {
+        if (tok === "") continue;
+        if (line === "" || meas((line + tok).replace(/ +$/, "")) <= maxW) { line += tok; continue; }
+        out.push(line.replace(/ +$/, ""));
+        line = hardBreak(/^ +$/.test(tok) ? "" : tok);
+      }
+      line = hardBreak(line);
+      out.push(line.replace(/ +$/, ""));
+    }
+    return out;
+  }
+  function edTextLayout(a) {
+    const size = Math.max(1, Number(a.size) || 12);
+    const lines = edWrap(edToWin(a.text), Number(a.w) || 100, size, Boolean(a.bold), a.font === "mono");
+    const lh = size * TEXT_LEADING;
+    return { lines, lh, size, h: Math.max(1, lines.length) * lh, ascent: size * TEXT_ASCENT };
+  }
+  const edHex = (hex) => {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+    const n = m ? parseInt(m[1], 16) : 0;
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  };
+  /** Smooth a hand-drawn polyline into [op, ...numbers] segments (M, L, C); the same list feeds SVG and PDF. */
+  function edSmooth(pts) {
+    if (!pts.length) return [];
+    const p = pts;
+    if (p.length === 1) return [["M", p[0][0], p[0][1]], ["L", p[0][0] + 0.01, p[0][1]]];
+    if (p.length === 2) return [["M", p[0][0], p[0][1]], ["L", p[1][0], p[1][1]]];
+    const seg = [["M", p[0][0], p[0][1]]];
+    let cur = p[0];
+    for (let i = 1; i < p.length - 1; i++) {
+      const end = [(p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2];
+      const c = p[i];
+      seg.push(["C", cur[0] + (2 / 3) * (c[0] - cur[0]), cur[1] + (2 / 3) * (c[1] - cur[1]), end[0] + (2 / 3) * (c[0] - end[0]), end[1] + (2 / 3) * (c[1] - end[1]), end[0], end[1]]);
+      cur = end;
+    }
+    seg.push(["L", p[p.length - 1][0], p[p.length - 1][1]]);
+    return seg;
+  }
+  /** Arrowhead triangle points for a line from a to b. */
+  function edArrowHead(a, b, width) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const L = Math.min(len * 0.9, Math.max(8, width * 4.5));
+    const half = 0.46; // ~26 degrees
+    const rot = (ang) => [b[0] - L * (ux * Math.cos(ang) - uy * Math.sin(ang)), b[1] - L * (ux * Math.sin(ang) + uy * Math.cos(ang))];
+    return { tip: b, left: rot(half), right: rot(-half), base: [b[0] - ux * L * 0.8, b[1] - uy * L * 0.8] };
+  }
+
+  const FONT_BASE = { sans: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"], mono: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] };
+
+  /* Operators for one annotation, in the page's visual space (y down, origin top-left, points).
+   * `R` hands out resource names: font(a), multiply(), image(id). */
+  function edAnnotOps(a, H, R) {
+    const f = fmtNum;
+    const colour = (hex, stroke) => `${edHex(hex).map(f).join(" ")} ${stroke ? "RG" : "rg"}`;
+    const boxCm = () => {
+      const t = (-(a.rot || 0) * Math.PI) / 180;
+      const c = Math.cos(t), s = Math.sin(t);
+      return `${f(c)} ${f(s)} ${f(-s)} ${f(c)} ${f(a.cx)} ${f(H - a.cy)} cm`;
+    };
+    const Y = (y) => H - y;
+    const hw = (a.w || 0) / 2, hh = (a.h || 0) / 2;
+    switch (a.type) {
+      case "text": {
+        const lay = edTextLayout(a);
+        if (!lay.lines.some((l) => l.length)) return "";
+        const fk = R.font(a);
+        const ops = ["q", boxCm(), "BT", `/${fk} ${f(lay.size)} Tf`, colour(a.color || "#000000")];
+        lay.lines.forEach((line, i) => {
+          if (!line.length) return;
+          const e = encodeWinAnsi(line);
+          const tw = edTextWidth(line, lay.size, a.bold, a.font === "mono");
+          const x = a.align === "center" ? -tw / 2 : a.align === "right" ? hw - tw : -hw;
+          const y = lay.h / 2 - lay.ascent - i * lay.lh;
+          ops.push(`1 0 0 1 ${f(x)} ${f(y)} Tm`, `${pdfLiteral(e.bytes)} Tj`);
+        });
+        ops.push("ET", "Q");
+        return ops.join("\n");
+      }
+      case "highlight":
+        return ["q", `/${R.multiply()} gs`, boxCm(), colour(a.color || "#fff200"), `${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re f`, "Q"].join("\n");
+      case "whiteout":
+        return ["q", boxCm(), "1 g", `${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re f`, "Q"].join("\n");
+      case "rect": {
+        const sw = Number(a.width) || 0;
+        const ops = ["q", boxCm()];
+        if (sw > 0) ops.push(`${f(sw)} w`, colour(a.color || "#000000", true), "0 j");
+        if (a.fill) ops.push(colour(a.fill));
+        ops.push(`${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re`, a.fill && sw > 0 ? "B" : a.fill ? "f" : sw > 0 ? "S" : "n", "Q");
+        return ops.join("\n");
+      }
+      case "ellipse": {
+        const sw = Number(a.width) || 0;
+        const k = 0.5522847498;
+        const ops = ["q", boxCm()];
+        if (sw > 0) ops.push(`${f(sw)} w`, colour(a.color || "#000000", true));
+        if (a.fill) ops.push(colour(a.fill));
+        ops.push(`${f(hw)} 0 m`,
+          `${f(hw)} ${f(hh * k)} ${f(hw * k)} ${f(hh)} 0 ${f(hh)} c`,
+          `${f(-hw * k)} ${f(hh)} ${f(-hw)} ${f(hh * k)} ${f(-hw)} 0 c`,
+          `${f(-hw)} ${f(-hh * k)} ${f(-hw * k)} ${f(-hh)} 0 ${f(-hh)} c`,
+          `${f(hw * k)} ${f(-hh)} ${f(hw)} ${f(-hh * k)} ${f(hw)} 0 c`, "h",
+          a.fill && sw > 0 ? "B" : a.fill ? "f" : sw > 0 ? "S" : "n", "Q");
+        return ops.join("\n");
+      }
+      case "line":
+      case "arrow": {
+        const [p1, p2] = a.pts;
+        const sw = Math.max(0.25, Number(a.width) || 1);
+        const ops = ["q", "1 J 1 j", `${f(sw)} w`, colour(a.color || "#000000", true)];
+        if (a.type === "arrow") {
+          const hd = edArrowHead(p1, p2, sw);
+          ops.push(`${f(p1[0])} ${f(Y(p1[1]))} m ${f(hd.base[0])} ${f(Y(hd.base[1]))} l S`, colour(a.color || "#000000"),
+            `${f(hd.tip[0])} ${f(Y(hd.tip[1]))} m ${f(hd.left[0])} ${f(Y(hd.left[1]))} l ${f(hd.right[0])} ${f(Y(hd.right[1]))} l h f`);
+        } else ops.push(`${f(p1[0])} ${f(Y(p1[1]))} m ${f(p2[0])} ${f(Y(p2[1]))} l S`);
+        ops.push("Q");
+        return ops.join("\n");
+      }
+      case "ink": {
+        if (!a.pts || !a.pts.length) return "";
+        const ops = ["q", "1 J 1 j", `${f(Math.max(0.25, Number(a.width) || 2))} w`, colour(a.color || "#000000", true)];
+        for (const s of edSmooth(a.pts)) {
+          if (s[0] === "M") ops.push(`${f(s[1])} ${f(Y(s[2]))} m`);
+          else if (s[0] === "L") ops.push(`${f(s[1])} ${f(Y(s[2]))} l`);
+          else ops.push(`${f(s[1])} ${f(Y(s[2]))} ${f(s[3])} ${f(Y(s[4]))} ${f(s[5])} ${f(Y(s[6]))} c`);
+        }
+        ops.push("S", "Q");
+        return ops.join("\n");
+      }
+      case "sig": {
+        const ops = ["q", boxCm(), "1 J 1 j", `${f(Math.max(0.2, (a.lw || 0.012) * a.w))} w`, colour(a.color || "#111111", true)];
+        for (const stroke of a.strokes || []) {
+          const loc = stroke.map(([u, v]) => [(u - 0.5) * a.w, (0.5 - v) * a.h]);
+          for (const s of edSmooth(loc)) {
+            if (s[0] === "M") ops.push(`${f(s[1])} ${f(s[2])} m`);
+            else if (s[0] === "L") ops.push(`${f(s[1])} ${f(s[2])} l`);
+            else ops.push(s.slice(1).map(f).join(" ") + " c");
+          }
+          ops.push("S");
+        }
+        ops.push("Q");
+        return ops.join("\n");
+      }
+      case "image": {
+        const nm = R.image(a.img);
+        if (!nm) return "";
+        return ["q", boxCm(), `${f(a.w)} 0 0 ${f(a.h)} ${f(-hw)} ${f(-hh)} cm`, `/${nm} Do`, "Q"].join("\n");
+      }
+      default: return "";
+    }
+  }
+
+  function edCancelled() { return new PdfError("CANCELLED", "The export was cancelled.", ""); }
+  async function edTick(o, done, total) {
+    if (o.cancelled && o.cancelled()) throw edCancelled();
+    if (o.onProgress) o.onProgress(done, total);
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  const edDocCache = new WeakMap();
+  async function edOpen(bytes) {
+    let d = edDocCache.get(bytes);
+    if (!d) { d = await openDoc(bytes); edDocCache.set(bytes, d); }
+    return d;
+  }
+
+  /* spec: {
+   *   sources: { id: Uint8Array },                       PDFs
+   *   images:  { id: {w,h,comps,filter,data,alpha?} },   pictures ready to embed (pages and annotations)
+   *   pages:   [ {kind:"pdf",src,idx,rot,annots} | {kind:"blank",w,h,rot,annots} | {kind:"image",img,w,h,rot,annots} ]
+   *   opts:    { title, keepCatalog, onProgress(done,total), cancelled() }
+   * } → Uint8Array */
+  async function edBuild(spec) {
+    try {
+      const o = spec.opts || {};
+      const pagesIn = spec.pages || [];
+      if (!pagesIn.length) throw ERR.arg("There are no pages to export.");
+      if (pagesIn.length > LIMITS.maxPages) throw ERR.limit("Too many pages.");
+      const w = new PdfWriter();
+      const catRef = w.alloc();
+      const pagesRef = w.alloc();
+      const docs = new Map();
+      const docFor = async (id) => {
+        let d = docs.get(id);
+        if (!d) {
+          const bytes = spec.sources[id];
+          if (!(bytes instanceof Uint8Array)) throw ERR.arg("A source file is missing.");
+          const doc = await edOpen(bytes);
+          const pageMap = new Map();
+          d = { doc, pages: doc.pages(), pageMap, copier: new Copier(doc, w, pageMap) };
+          docs.set(id, d);
+        }
+        return d;
+      };
+      // Pass 1: one page object per output page; link targets resolve to the first copy of a page.
+      const plan = [];
+      for (const p of pagesIn) {
+        const nr = w.alloc();
+        if (p.kind === "pdf") {
+          const d = await docFor(p.src);
+          const page = d.pages[p.idx];
+          if (!page) throw ERR.arg("A page of a source file is missing.");
+          if (page.ref && !d.pageMap.has(page.ref.num)) d.pageMap.set(page.ref.num, nr);
+          plan.push({ p, nr, d, page });
+        } else plan.push({ p, nr });
+      }
+      const imgRefs = new Map();
+      const imageRef = (id) => {
+        if (imgRefs.has(id)) return imgRefs.get(id);
+        const im = spec.images && spec.images[id];
+        if (!im) { imgRefs.set(id, null); return null; }
+        const dict = new PdfDict({ Type: N("XObject"), Subtype: N("Image"), Width: im.w, Height: im.h, ColorSpace: N(im.comps === 1 ? "DeviceGray" : "DeviceRGB"), BitsPerComponent: 8, Filter: N(im.filter) });
+        if (im.alpha) dict.set("SMask", w.add(new PdfStream(new PdfDict({ Type: N("XObject"), Subtype: N("Image"), Width: im.w, Height: im.h, ColorSpace: N("DeviceGray"), BitsPerComponent: 8, Filter: N("FlateDecode") }), im.alpha)));
+        const r = w.add(new PdfStream(dict, im.data));
+        imgRefs.set(id, r);
+        return r;
+      };
+      const fontRefs = new Map();
+      const fontRef = (base) => {
+        if (!fontRefs.has(base)) fontRefs.set(base, w.add(new PdfDict({ Type: N("Font"), Subtype: N("Type1"), BaseFont: N(base), Encoding: N("WinAnsiEncoding") })));
+        return fontRefs.get(base);
+      };
+      let multiplyRef = null;
+      let openRef = null;
+      const kids = [];
+      let maxVer = "1.4";
+      for (let i = 0; i < plan.length; i++) {
+        const { p, nr, d, page } = plan[i];
+        const dict = new PdfDict();
+        dict.set("Type", N("Page"));
+        dict.set("Parent", pagesRef);
+        let geo, srcContents = [], srcRes = null;
+        let res = new PdfDict();
+        if (p.kind === "pdf") {
+          geo = pageGeometry(d.doc, page);
+          for (const [k, x] of page.dict.map) {
+            if (k === "Parent" || k === "Type" || k === "MediaBox" || k === "CropBox" || k === "Rotate") continue;
+            dict.set(k, d.copier.value(x, 0));
+          }
+          srcRes = d.doc.resolve(page.dict.has("Resources") ? page.dict.get("Resources") : page.inh.Resources);
+          res = srcRes instanceof PdfDict ? d.copier.value(srcRes, 0) : new PdfDict();
+          if (!dict.has("Resources")) dict.set("Resources", res);
+          dict.set("MediaBox", geo.media);
+          if (page.dict.has("CropBox") || page.inh.CropBox !== undefined) dict.set("CropBox", geo.crop);
+          const cv = dict.get("Contents");
+          if (cv instanceof PdfRef) {
+            const srcV = d.doc.resolve(page.dict.get("Contents"));
+            if (Array.isArray(srcV)) { for (const x of srcV) { const r = d.copier.value(x, 0); if (r instanceof PdfRef) srcContents.push(r); } } else if (srcV instanceof PdfStream) srcContents.push(cv);
+          } else if (Array.isArray(cv)) for (const x of cv) if (x instanceof PdfRef) srcContents.push(x);
+          maxVer = maxVersion(maxVer, d.doc.version);
+        } else {
+          geo = { media: [0, 0, p.w, p.h], crop: [0, 0, p.w, p.h], rotate: 0 };
+          dict.set("MediaBox", geo.media);
+          dict.set("Resources", res);
+          if (p.kind === "image") {
+            const nm = "OxiBg";
+            const ir = imageRef(p.img);
+            if (!ir) throw ERR.arg("An image is missing.");
+            res.set("XObject", new PdfDict({ [nm]: ir }));
+            srcContents.push(w.add(contentStream(`q ${fmtNum(p.w)} 0 0 ${fmtNum(p.h)} 0 0 cm /${nm} Do Q\n`)));
+          }
+        }
+        const rotate = normRotate(geo.rotate + (p.rot || 0));
+        if (rotate) dict.set("Rotate", rotate);
+        const annots = p.annots || [];
+        if (annots.length) {
+          const vm = visualMatrix({ crop: geo.crop, rotate });
+          const sub = (key) => {
+            let nd;
+            if (d) { const cur = d.doc.resolve(srcRes instanceof PdfDict ? srcRes.get(key) : null); nd = cur instanceof PdfDict ? d.copier.value(cur, 0) : new PdfDict(); } else nd = res.get(key) instanceof PdfDict ? res.get(key) : new PdfDict();
+            res.set(key, nd);
+            return nd;
+          };
+          const fonts = sub("Font"), gss = sub("ExtGState"), xos = sub("XObject");
+          const R = {
+            font: (a) => {
+              const fam = a.font === "mono" ? FONT_BASE.mono : FONT_BASE.sans;
+              const base = fam[(a.bold ? 1 : 0) + (a.italic ? 2 : 0)];
+              const key = "OxiF_" + base.replace(/-/g, "");
+              if (!fonts.has(key)) fonts.set(key, fontRef(base));
+              return key;
+            },
+            multiply: () => {
+              if (!multiplyRef) multiplyRef = w.add(new PdfDict({ Type: N("ExtGState"), BM: N("Multiply"), ca: 1, CA: 1 }));
+              if (!gss.has("OxiMul")) gss.set("OxiMul", multiplyRef);
+              return "OxiMul";
+            },
+            image: (id) => {
+              const r = imageRef(id);
+              if (!r) return null;
+              const key = "OxiI_" + String(id).replace(/[^A-Za-z0-9]/g, "");
+              if (!xos.has(key)) xos.set(key, r);
+              return key;
+            },
+          };
+          const ops = ["Q", "q", `${vm.m.map(fmtNum).join(" ")} cm`];
+          for (const a of annots) { const s = edAnnotOps(a, vm.H, R); if (s) ops.push(s); }
+          ops.push("Q");
+          if (!openRef) openRef = w.add(contentStream("q\n"));
+          dict.set("Resources", res);
+          dict.set("Contents", [openRef, ...srcContents, w.add(contentStream(ops.join("\n") + "\n"))]);
+          if (annots.some((a) => a.type === "highlight" || a.type === "image")) maxVer = maxVersion(maxVer, "1.4");
+        } else if (p.kind === "image") dict.set("Contents", srcContents[0]);
+        w.set(nr, dict);
+        kids.push(nr);
+        if (i % 8 === 7) await edTick(o, i + 1, plan.length);
+      }
+      for (const d of docs.values()) d.copier.drain();
+      const cat = new PdfDict({ Type: N("Catalog"), Pages: pagesRef });
+      if (o.keepCatalog && docs.size === 1 && !plan.some((x) => x.p.kind !== "pdf")) {
+        const [only] = docs.values();
+        for (const [k, x] of only.doc.catalog().map) {
+          if (k === "Pages" || k === "Type") continue;
+          cat.set(k, only.copier.value(x, 0));
+        }
+        only.copier.drain();
+      }
+      w.set(catRef, cat);
+      w.set(pagesRef, new PdfDict({ Type: N("Pages"), Kids: kids, Count: kids.length }));
+      const info = new PdfDict({ Producer: strFromText("Oxibench PDF editor") });
+      if (o.title) info.set("Title", strFromText(String(o.title).slice(0, 500)));
+      const out = w.finish(catRef, { info: w.add(info), version: maxVer });
+      if (o.onProgress) o.onProgress(plan.length, plan.length);
+      return out;
+    } catch (e) { throw wrapErr(e); }
+  }
+
+  /* Pages that are pictures: [{jpeg, wPx, hPx, wPt, hPt}] */
+  async function edBuildFromJpegs(items, o) {
+    try {
+      const opts = o || {};
+      if (!items.length) throw ERR.arg("There are no pages to export.");
+      const w = new PdfWriter();
+      const catRef = w.alloc(), pagesRef = w.alloc();
+      const kids = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const ir = w.add(new PdfStream(new PdfDict({ Type: N("XObject"), Subtype: N("Image"), Width: it.wPx, Height: it.hPx, ColorSpace: N("DeviceRGB"), BitsPerComponent: 8, Filter: N("DCTDecode") }), it.jpeg));
+        kids.push(w.add(new PdfDict({
+          Type: N("Page"), Parent: pagesRef, MediaBox: [0, 0, it.wPt, it.hPt],
+          Resources: new PdfDict({ XObject: new PdfDict({ Im0: ir }), ProcSet: [N("PDF"), N("ImageC")] }),
+          Contents: w.add(contentStream(`q ${fmtNum(it.wPt)} 0 0 ${fmtNum(it.hPt)} 0 0 cm /Im0 Do Q\n`)),
+        })));
+        if (i % 4 === 3) await edTick(opts, i + 1, items.length);
+      }
+      w.set(pagesRef, new PdfDict({ Type: N("Pages"), Kids: kids, Count: kids.length }));
+      w.set(catRef, new PdfDict({ Type: N("Catalog"), Pages: pagesRef }));
+      const info = new PdfDict({ Producer: strFromText("Oxibench PDF editor") });
+      if (opts.title) info.set("Title", strFromText(String(opts.title).slice(0, 500)));
+      return w.finish(catRef, { info: w.add(info), version: "1.4" });
+    } catch (e) { throw wrapErr(e); }
+  }
+
+  /** [{w,h,rotate}] for every page; w and h are the displayed size in points (rotation applied). */
+  async function edPageInfo(bytes) {
+    try {
+      const doc = await edOpen(bytes);
+      return doc.pages().map((pg) => { const g = pageGeometry(doc, pg); const vm = visualMatrix(g); return { w: vm.W, h: vm.H, rotate: g.rotate }; });
+    } catch (e) { throw wrapErr(e); }
+  }
+
+  /** A made-up multi-page document for "Try a sample": distinct colours, a landscape page, unique text per page. */
+  function edSample(count) {
+    const n = Math.max(1, Math.min(40, count || 6));
+    const w = new PdfWriter();
+    const catRef = w.alloc(), pagesRef = w.alloc();
+    const f1 = w.add(helvFont(false)), f2 = w.add(helvFont(true));
+    const hues = [[0.38, 0.31, 0.86], [0.06, 0.6, 0.5], [0.85, 0.35, 0.2], [0.15, 0.45, 0.8], [0.7, 0.25, 0.55], [0.3, 0.55, 0.2]];
+    const t = (font, size, x, y, s) => `BT /${font} ${size} Tf ${x} ${y} Td ${pdfLiteral(encodeWinAnsi(s).bytes)} Tj ET`;
+    const kids = [];
+    for (let i = 0; i < n; i++) {
+      const landscape = i === 3;
+      const [W, H] = landscape ? [792, 612] : [612, 792];
+      const [r, g, b] = hues[i % hues.length];
+      const ops = [
+        `${r} ${g} ${b} rg 0 ${H - 90} ${W} 90 re f`, "1 g", t("F2", 28, 48, H - 56, `Oxibench sample page ${i + 1}`),
+        "0.15 g", t("F2", 64, 48, H - 190, String(i + 1)),
+        t("F1", 13, 48, H - 240, `This is page ${i + 1} of ${n} of the sample document.`),
+        t("F1", 13, 48, H - 260, "It was generated in your browser. Nothing was uploaded."),
+        t("F1", 13, 48, H - 280, "Drag pages to reorder them, rotate them, add text and sign."),
+        `${r} ${g} ${b} RG 2 w 48 ${H - 300} m ${W - 48} ${H - 300} l S`,
+        `${r} ${g} ${b} rg`,
+      ];
+      for (let k = 0; k < 5; k++) ops.push(`${48 + k * 60} 120 40 ${40 + ((i + k * 3) % 5) * 28} re f`);
+      ops.push("0.4 g", t("F1", 10, 48, 60, `oxibench-sample · page ${i + 1}`));
+      kids.push(w.add(new PdfDict({
+        Type: N("Page"), Parent: pagesRef, MediaBox: [0, 0, W, H],
+        Resources: new PdfDict({ Font: new PdfDict({ F1: f1, F2: f2 }), ProcSet: [N("PDF"), N("Text")] }),
+        Contents: w.add(contentStream(ops.join("\n") + "\n")),
+      })));
+    }
+    w.set(pagesRef, new PdfDict({ Type: N("Pages"), Kids: kids, Count: kids.length }));
+    w.set(catRef, new PdfDict({ Type: N("Catalog"), Pages: pagesRef }));
+    return w.finish(catRef, { info: w.add(new PdfDict({ Title: strFromText("Oxibench sample"), Producer: strFromText("Oxibench PDF editor") })), version: "1.4" });
+  }
+
+  root.OXI_PDF_LIB = {
+    PdfError, build: edBuild, buildFromJpegs: edBuildFromJpegs, pageInfo: edPageInfo, makeSample: edSample,
+    textLayout: edTextLayout, wrapText: edWrap, textWidth: edTextWidth, toWin: edToWin, smooth: edSmooth, arrowHead: edArrowHead,
+    jpegInfo, zipStore, extractText: extractPdfText, annotOps: edAnnotOps, TEXT_ASCENT, TEXT_LEADING,
+  };
 })();
