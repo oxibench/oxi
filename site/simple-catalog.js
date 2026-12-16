@@ -103,7 +103,7 @@ window.OXI_CATS = [
   add("video-strip", "media", "Remove video metadata", "Drop GPS location, device tags, chapters and cover art from a video.", "privacy gps location metadata clean iphone", M, "oxi video strip clip.mov -o clean.mov");
   add("video-info", "media", "Video info", "Duration, codecs, resolution, frame rate, audio and GPS of a video.", "metadata codec resolution fps duration probe inspect", M, "oxi video metadata clip.mp4");
   add("gif-to-video", "media", "GIF to MP4 / WebM", "Turn an animated GIF into a much smaller AV1 video.", "gif mp4 webm av1 convert animation", M, "oxi video from-gif anim.gif --format mp4 -o anim.mp4");
-  add("audio-convert", "media", "Convert audio", "MP3, M4A, AAC, WAV, FLAC, Ogg or Opus to WAV, FLAC, Ogg Vorbis or Opus.", "mp3 m4a wav flac ogg opus convert voice memo", M, "oxi song.mp3 song.flac", P);
+  add("audio-convert", "media", "Convert audio", "MP3, M4A, AAC, WAV, FLAC, Ogg or Opus to MP3, WAV, FLAC, Ogg Vorbis or Opus.", "mp3 m4a wav flac ogg opus convert voice memo", M, "oxi song.mp3 song.flac", P);
   add("audio-trim", "media", "Trim audio", "Keep the part of a song or recording between two times.", "cut clip shorten ringtone mp3 m4a wav", M, "oxi audio trim song.mp3 --start 0:30 --end 1:00 -o clip.wav");
   add("audio-fade", "media", "Fade in / fade out", "Fade the start and the end of a track, linear or equal-power.", "fade in out smooth ending", M, "oxi audio fade song.wav --fade-in 2 --fade-out 3 -o faded.wav");
   add("audio-volume", "media", "Change volume", "Make audio louder or quieter by a number of decibels.", "volume louder quieter gain boost db", M, "oxi audio gain song.wav --db 6 -o louder.wav");

@@ -1009,17 +1009,42 @@
     csv: () => new File(["name,team,score\nAda,blue,91\nGrace,red,87\nAlan,blue,78\nGrace,red,87\n"], "sample.csv", { type: "text/csv" }),
     md: () => new File(["# Sample notes\n\nThis **Markdown** file was made in your browser.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"], "sample.md", { type: "text/markdown" }),
     text: () => new File(["Oxibench sample text.\nContact: ada@example.com or https://example.com\nEverything stays on this device.\n"], "sample.txt", { type: "text/plain" }),
+    html: () => new File(["<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sample page</title></head>\n<body><h1>Sample page</h1><p>Made in your browser by <b>Oxibench</b>.</p><ul><li>one</li><li>two</li></ul></body></html>\n"], "sample.html", { type: "text/html" }),
+    yaml: () => new File(["project: Oxibench\nlocal: true\nfamilies:\n  - pdf\n  - image\n  - data\n"], "sample.yaml", { type: "application/yaml" }),
+    toml: () => new File(["project = \"Oxibench\"\nlocal = true\nfamilies = [\"pdf\", \"image\", \"data\"]\n"], "sample.toml", { type: "application/toml" }),
+    svg: () => new File(['<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160"><rect width="240" height="160" rx="18" fill="#fde7dc"/><circle cx="80" cy="80" r="44" fill="#d9480f"/><rect x="138" y="44" width="72" height="72" rx="12" fill="#1c7ed6"/><text x="120" y="148" font-family="sans-serif" font-size="14" text-anchor="middle" fill="#333">Oxibench</text></svg>'], "sample.svg", { type: "image/svg+xml" }),
   };
+  /** A small ZIP of the text samples (needs the media engine's zip writer). */
+  async function sampleZip() {
+    if (typeof window.OXI_BUILD_ZIP !== "function") return null;
+    const parts = [SAMPLE_TEXT.text(), SAMPLE_TEXT.csv(), SAMPLE_TEXT.md()];
+    const zip = await window.OXI_BUILD_ZIP(await Promise.all(parts.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))));
+    return new File([zip], "sample.zip", { type: "application/zip" });
+  }
+  /** An office document made by the engine from the Markdown sample (downloads the office module once). */
+  async function sampleOffice(fmt) {
+    const conv = window.OXI_CONVERT;
+    if (!conv || typeof conv.convert !== "function") return null;
+    const out = await conv.convert(SAMPLE_TEXT.md(), fmt);
+    return new File([out.blob], `sample.${fmt}`, { type: out.mime });
+  }
   /* A sample the tool can take, or null. groups = format groups the tool accepts. */
   async function makeSampleFor(groups) {
     const g = new Set(groups);
+    if (g.has("svg") && !g.has("image")) return SAMPLE_TEXT.svg();
     if (g.has("image") || g.has("any")) return samplePng();
     if (g.has("pdf")) return samplePdf();
     if (g.has("audio")) return sampleWav();
     if (g.has("json")) return SAMPLE_TEXT.json();
     if (g.has("csv")) return SAMPLE_TEXT.csv();
     if (g.has("md")) return SAMPLE_TEXT.md();
+    if (g.has("html")) return SAMPLE_TEXT.html();
+    if (g.has("yaml")) return SAMPLE_TEXT.yaml();
+    if (g.has("toml")) return SAMPLE_TEXT.toml();
     if (g.has("text")) return SAMPLE_TEXT.text();
+    if (g.has("svg")) return SAMPLE_TEXT.svg();
+    if (g.has("zip")) return sampleZip().catch(() => null);
+    for (const fmt of ["docx", "xlsx", "pptx"]) if (g.has(fmt)) return sampleOffice(fmt).catch(() => null);
     return null;
   }
   let sampleIdx = 0;

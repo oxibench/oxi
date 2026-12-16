@@ -231,7 +231,7 @@ async function withChrome(mode, fn) {
   await new Promise((r) => server.stdout.once('data', r));
   server.stdout.on('data', (d) => { for (const l of String(d).split('\n')) if (l.startsWith('GET ')) requests.push(l.slice(4)); });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-site-chrome-'));
-  const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const browser = spawn(chrome, ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = '';
     browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });
@@ -253,7 +253,7 @@ async function withChrome(mode, fn) {
     } else if (msg.method === 'Runtime.exceptionThrown') {
       problems.push(`exception: ${msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text}`);
     } else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
-      problems.push(`log: ${msg.params.entry.text} ${msg.params.entry.url ?? ''}`);
+      problems.push(`log: ${msg.params.entry.text} ${msg.params.entry.url ?? ''}${globalThis.__case ? ` (during ${globalThis.__case})` : ''}`);
     }
   });
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
@@ -324,6 +324,34 @@ window.__t = {
     const dt = new DataTransfer(); for (const f of files) dt.items.add(f);
     input.files = dt.files; input.dispatchEvent(new Event('change'));
   },
+  /** Press the primary action and wait until the run settles. Returns the status line and results. */
+  async run(root, ms = 240000) {
+    const act = root.querySelector('.sx-act--rail');
+    await __t.waitFor(() => !act.disabled, 20000);
+    const statuses = new Set();
+    const st = () => root.querySelector('.sx-status');
+    const obs = new MutationObserver(() => { const s = st(); if (s && !s.hidden && s.textContent) statuses.add(s.textContent); });
+    obs.observe(root, { subtree: true, childList: true, characterData: true });
+    const t0 = performance.now();
+    act.click();
+    await __t.sleep(60);
+    await __t.waitFor(() => !act.classList.contains('is-busy') && !(st() && /sx-status--busy/.test(st().className)), ms);
+    obs.disconnect();
+    const s = st();
+    const kind = s && !s.hidden ? (/sx-status--(\\w+)/.exec(s.className) || [])[1] : null;
+    return { ms: Math.round(performance.now() - t0), kind, text: s && !s.hidden ? s.textContent : '', statuses: [...statuses] };
+  },
+  /** Click the Download button of result i (or "Download all (.zip)" with zip) and return the file. */
+  async download(root, zip = false, i = 0) {
+    __t.downloads.length = 0;
+    const btn = zip ? [...root.querySelectorAll('.sx-res__head button')].find((b) => /Download all/.test(b.textContent))
+      : root.querySelectorAll('.sx-res__item')[i]?.querySelector('.sx-res__acts button');
+    if (!btn) return null;
+    btn.click();
+    await __t.waitFor(() => __t.downloads.length, 20000);
+    const d = __t.downloads[0];
+    return { name: d.name, b64: await __t.blobB64(d.url) };
+  },
   blobs: new Map(),
   async blobB64(url) {
     const buf = new Uint8Array(await __t.blobs.get(url).arrayBuffer());
@@ -341,11 +369,11 @@ HTMLAnchorElement.prototype.click = function () {
 true`;
 
 async function runCase(evaluate, c) {
+  globalThis.__case = c.label ?? c.id;
   const files = c.files.map((n) => [n, fixture(n).toString('base64')]);
   return evaluate(`(async () => {
     await __t.open(${JSON.stringify(c.id)});
     const root = document.querySelector('#sx-tool');
-    const note0 = root.querySelector('.sx-panel p.muted')?.textContent || '';
     __t.setFiles(${JSON.stringify(files)}.map(([n, b]) => __t.b64ToFile(n, b)));
     const pws = [...root.querySelectorAll('input[type=password]')];
     const want = ${JSON.stringify(c.pw || [])};
@@ -356,31 +384,16 @@ async function runCase(evaluate, c) {
       if (f.type === 'checkbox') f.checked = Boolean(v); else f.value = v;
       f.dispatchEvent(new Event('input')); f.dispatchEvent(new Event('change'));
     }
-    const statuses = new Set();
-    const obs = new MutationObserver(() => { const s = root.querySelector('[aria-live=polite]'); if (s && s.textContent) statuses.add(s.textContent); });
-    obs.observe(root, { subtree: true, childList: true, characterData: true });
-    const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
-    await __t.waitFor(() => !runBtn.disabled, 20000);
-    const note = [...root.querySelectorAll('p.muted')].map((p) => p.textContent).find((t) => /engine module/i.test(t)) || note0;
-    const t0 = performance.now();
-    runBtn.click();
     await __t.sleep(30);
-    await __t.waitFor(() => !runBtn.disabled && /Done\\.|Failed\\.|Cancelled\\.|failed\\./.test(root.textContent));
-    const ms = Math.round(performance.now() - t0);
-    obs.disconnect();
-    const err = root.querySelector('.sx-msg--err');
-    if (err) return { ok: false, error: err.textContent, note, ms };
+    const note = root.querySelector('.xw-note')?.textContent || '';
+    const r = await __t.run(root);
+    if (r.kind === 'err' || r.kind === 'warn') return { ok: false, error: r.text, note, ms: r.ms };
     const preview = ${JSON.stringify(c.preview || null)};
-    if (preview && !root.querySelector(preview + '[src^="blob:"]')) return { ok: false, error: 'no ' + preview + ' preview', note, ms };
-    if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('.sx-kv')?.textContent || '', note, ms, statuses: [...statuses] };
-    __t.downloads.length = 0;
-    const btns = [...root.querySelectorAll('button')];
-    const dl = ${c.zip ? "btns.find((b) => /as \\.zip$/.test(b.textContent))" : "btns.find((b) => /^Download /.test(b.textContent) && b.classList.contains('btn--primary'))"};
-    if (!dl) return { ok: false, error: 'no download button', note, ms };
-    dl.click();
-    await __t.waitFor(() => __t.downloads.length, 10000);
-    const d = __t.downloads[0];
-    return { ok: true, name: d.name, b64: await __t.blobB64(d.url), note, ms, statuses: [...statuses] };
+    if (preview && !root.querySelector('.xw-prev ' + preview + '[src^="blob:"]')) return { ok: false, error: 'no ' + preview + ' preview', note, ms: r.ms };
+    if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('.sx-kv')?.textContent || '', note, ms: r.ms, statuses: r.statuses };
+    const d = await __t.download(root, ${Boolean(c.zip)});
+    if (!d) return { ok: false, error: 'no download button', note, ms: r.ms };
+    return { ok: true, name: d.name, b64: d.b64, note, ms: r.ms, statuses: r.statuses };
   })()`);
 }
 
@@ -450,6 +463,7 @@ for (const mode of modes) {
       }
     }
 
+    globalThis.__case = 'big video';
     // A ~49 MB screen-recording-sized MP4 through Trim video: read once, transferred, progress shown.
     if (media.ok && (!only || only.has('big-video'))) {
       ff(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30,noise=alls=30:allf=t', '-f', 'lavfi', '-i', 'sine=duration=12', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '32M', '-maxrate', '33M', '-bufsize', '33M', '-g', '30', '-c:a', 'aac', '-shortest', 'big.mp4']);
@@ -462,30 +476,20 @@ for (const mode of modes) {
         __t.setFiles([new File(window.__big, 'ScreenRecording.mp4', { type: 'video/mp4' })]);
         window.__big = null;
         for (const [k, v] of [['start', '2'], ['end', '0:06']]) { const f = root.querySelector('[name=' + k + ']'); f.value = v; f.dispatchEvent(new Event('input')); }
-        const statuses = new Set();
-        const obs = new MutationObserver(() => { const s = root.querySelector('[aria-live=polite]'); if (s && s.textContent) statuses.add(s.textContent); });
-        obs.observe(root, { subtree: true, childList: true, characterData: true });
-        const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
-        await __t.waitFor(() => !runBtn.disabled, 20000);
-        const t0 = performance.now();
-        runBtn.click();
-        await __t.sleep(30);
-        await __t.waitFor(() => !runBtn.disabled && /Done\.|Failed\./.test(root.textContent));
-        obs.disconnect();
-        const err = root.querySelector('.sx-msg--err');
+        const r = await __t.run(root, 600000);
+        if (r.kind !== 'ok') return { ok: false, error: r.text, statuses: r.statuses };
         __t.downloads.length = 0;
-        const dl = [...root.querySelectorAll('button')].find((b) => /^Download /.test(b.textContent) && b.classList.contains('btn--primary'));
-        if (err || !dl) return { ok: false, error: err ? err.textContent : 'no download', statuses: [...statuses] };
-        dl.click();
+        root.querySelector('.sx-res__item .sx-res__acts button').click();
         await __t.waitFor(() => __t.downloads.length, 10000);
         const blob = __t.blobs.get(__t.downloads[0].url);
         const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
-        return { ok: true, ms: Math.round(performance.now() - t0), size: blob.size, ftyp: String.fromCharCode(...head.subarray(4, 8)), statuses: [...statuses] };
+        return { ok: true, ms: r.ms, size: blob.size, ftyp: String.fromCharCode(...head.subarray(4, 8)), statuses: r.statuses };
       })()`, 600000);
       report(r.ok && r.ftyp === 'ftyp' && r.size > 1e6 && r.size < big.length / 2, `big video: ${(big.length / 1e6).toFixed(1)} MB MP4 trimmed to ${r.size ? (r.size / 1e6).toFixed(1) + ' MB' : r.error} in ${r.ms} ms`);
       report(r.statuses.some((t) => /^Reading 4\d\.\d MB/.test(t)) && r.statuses.some((t) => /Working on ScreenRecording\.mp4/.test(t)), `big video: progress shown (${r.statuses.join(' | ').slice(0, 200)})`);
     }
 
+    globalThis.__case = '390 px media';
     // Phone width: no Audio & Video page is wider than a 390 px screen, with a result shown.
     if (media.ok && (!only || only.has('narrow'))) {
       await setWidth(390, true);
@@ -503,32 +507,32 @@ for (const mode of modes) {
       await setWidth(1280);
     }
 
+    globalThis.__case = 'cancel';
     // Cancel: start DOCX to PDF and cancel at once, then run it again.
     if (!only || only.has('cancel')) {
       const r = await evaluate(`(async () => {
         await __t.open('md-to-pdf');
         const root = document.querySelector('#sx-tool');
         __t.setFiles([new File(['# Big\\n\\n' + 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.\\n\\n'.repeat(40000)], 'big.md')]);
-        const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
-        await __t.waitFor(() => !runBtn.disabled, 20000);
-        runBtn.click();
-        const cancel = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Cancel');
-        await __t.waitFor(() => !cancel.hidden || !runBtn.disabled, 60000);
+        const act = root.querySelector('.sx-act--rail');
+        await __t.waitFor(() => !act.disabled, 20000);
+        act.click();
+        const cancel = await __t.waitFor(() => [...root.querySelectorAll('button')].find((b) => b.textContent === 'Cancel' && b.offsetParent), 60000);
         await __t.sleep(400);
         cancel.click();
-        await __t.waitFor(() => !runBtn.disabled, 60000);
-        const first = /Cancelled\\./.test(root.textContent);
+        await __t.waitFor(() => !act.classList.contains('is-busy'), 60000);
+        const status = root.querySelector('.sx-status');
+        const first = /Cancelled\\./.test(status.textContent) && !root.querySelector('.sx-res__item');
+        root.querySelector('.xw-files li button').click();
         __t.setFiles([new File(['# Small\\n\\nAgain.'], 'small.md')]);
-        await __t.waitFor(() => !runBtn.disabled, 20000);
-        runBtn.click();
-        await __t.sleep(30);
-        await __t.waitFor(() => !runBtn.disabled && /Done\\.|Failed\\./.test(root.textContent));
-        return { first, second: /Done\\./.test(root.textContent) && !root.querySelector('.sx-msg--err'), text: root.querySelector('.sx-msg--err')?.textContent || '' };
+        const r = await __t.run(root);
+        return { first, second: r.kind === 'ok' && root.querySelectorAll('.sx-res__item').length === 1, text: r.kind === 'ok' ? '' : r.text };
       })()`);
       report(r.first, 'cancel: a running Markdown to PDF job stops with "Cancelled."');
       report(r.second, `cancel: the next run succeeds${r.text ? ` (${r.text})` : ''}`);
     }
 
+    globalThis.__case = 'ML tools';
     // ML tools: with an ML module and the model files present, add the models through the
     // Models panel and run each tool; otherwise check the panel says what is missing.
     const hasMl = await evaluate(`window.OXI_WASM_BRIDGE.loadManifest().then((m) => m.modules.some((x) => x.tools.includes('ml.ocr')))`);
@@ -551,9 +555,10 @@ for (const mode of modes) {
           await __t.open(${JSON.stringify(c.id)});
           await __t.sleep(400);
           const root = document.querySelector('#sx-tool');
-          return { models: /Not installed|Installed/.test(root.textContent), coming: /Model support is coming/.test(root.textContent), err: root.querySelector('.sx-msg--err')?.textContent || '' };
+          const act = root.querySelector('.sx-act--rail');
+          return { models: /Not installed|Installed/.test(root.textContent), coming: /has no ML module/.test(root.textContent), err: root.querySelector('.sx-msg--err, .sx-status--err')?.textContent || '', disabled: act.disabled };
         })()`);
-        report(r.models && !r.err && (hasMl || r.coming), `${c.id}: models panel shows${r.coming ? ' ("model support coming")' : ''}; not run (${hasMl ? 'model files not in ' + modelDir : 'no ML module'})`);
+        report(r.models && !r.err && r.disabled && (hasMl || r.coming), `${c.id}: models panel shows, action waits for the model${r.coming ? ' ("no ML module")' : ''}; not run (${hasMl ? 'model files not in ' + modelDir : 'no ML module'})`);
         continue;
       }
       try {
@@ -570,23 +575,13 @@ for (const mode of modes) {
           await __t.waitFor(() => /Installed/.test(root.textContent) && !/Not installed/.test(root.textContent), 60000);
           const reload = /Installed/.test(root.textContent);
           __t.setFiles([__t.b64ToFile(${JSON.stringify(c.input)}, ${JSON.stringify(fixture(c.input).toString('base64'))})]);
-          const runBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Run in this browser');
-          await __t.waitFor(() => !runBtn.disabled, 20000);
-          const note = [...root.querySelectorAll('p.muted')].map((p) => p.textContent).find((t) => /engine module/i.test(t)) || '';
-          const t0 = performance.now();
-          runBtn.click();
-          await __t.sleep(30);
-          await __t.waitFor(() => !runBtn.disabled && /Done\\.|Failed\\.|failed\\./.test(root.textContent), 600000);
-          const ms = Math.round(performance.now() - t0);
-          const err = root.querySelector('.sx-msg--err');
-          if (err) return { ok: false, error: err.textContent, note, ms };
-          if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('textarea').value, note, ms, reload };
-          __t.downloads.length = 0;
-          const dl = [...root.querySelectorAll('button')].find((b) => /^Download /.test(b.textContent) && b.classList.contains('btn--primary'));
-          dl.click();
-          await __t.waitFor(() => __t.downloads.length, 10000);
-          const d = __t.downloads[0];
-          return { ok: true, name: d.name, b64: await __t.blobB64(d.url), note, ms, reload };
+          const note = root.querySelector('.xw-note')?.textContent || '';
+          const r = await __t.run(root, 600000);
+          const ms = r.ms;
+          if (r.kind !== 'ok' && !(${Boolean(c.text)} && root.querySelector('textarea.xw-text'))) return { ok: false, error: r.text, note, ms };
+          if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('textarea.xw-text').value, note, ms, reload };
+          const d = await __t.download(root);
+          return { ok: true, name: d.name, b64: d.b64, note, ms, reload };
         })()`, 700000);
         await shot(c.id);
         if (!r.ok) { report(false, `${c.id}: ${r.error}`); continue; }

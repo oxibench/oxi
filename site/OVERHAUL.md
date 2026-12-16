@@ -8,18 +8,32 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 | Phase | Work | Owner (file ownership) | State |
 | --- | --- | --- | --- |
 | 1 | Shell (Claude Opus): workbench layout, `ctx` API, URL routing, command palette, drop/paste anywhere, results + "Use in…", design polish, mobile | Shell agent: `simple.js`, `simple.css`, `styles.css`, `index.html` (Simple mode), `boot.js`, `coi-sw.js`, `manifest.webmanifest` | in progress |
-| 1 | Image editor (Claude Opus; Antigravity run hit its quota and was restarted on Claude) | `editors/image.js`, `editors/image.css` | done (61f90b61); feature test + fix pass running (Sonnet: touch, clipboard, curves, redact, blend maths, 6000×4000) |
-| 1 | Video editor (Claude Opus) | `editors/video*.js`, `editors/video.css` | done (ce57c88b); gap fixes running (Sonnet, with audio) |
+| 1 | Image editor (Claude Opus; Antigravity run hit its quota and was restarted on Claude) | `editors/image.js`, `editors/image.css` | done (61f90b61, 95562611: touch, levels, sharp zoom, merge/blend fixes) |
+| 1 | Video editor (Claude Opus) | `editors/video*.js`, `editors/video.css` | done (ce57c88b, 1eecd00c: keep-pitch speed, MP3, touch, J/K/L) |
 | 1 | MP3 encoder in the engine (Claude Opus) | `crates/oxi-audio` | done (6d07c7f9) |
-| 1 | PDF editor (Claude Sonnet) | `editors/pdf.js`, `editors/pdf.css` | done (d06be4fe); gap fixes running (real redaction, bundled signature fonts, engine progress) |
-| 1 | Audio editor (Claude Sonnet) | `editors/audio.js`, `editors/audio.css` | done (71956021) |
+| 1 | PDF editor (Claude Sonnet) | `editors/pdf.js`, `editors/pdf.css` | done (d06be4fe, 4f776000: real redaction, signature fonts, engine progress) |
+| 1 | Audio editor (Claude Sonnet) | `editors/audio.js`, `editors/audio.css` | done (71956021, 1eecd00c) |
 | 1 | Universal converter + conversion matrix test, engine fixes (Claude Opus) | `convert.js`, `scripts/test-convert.mjs`, Rust crates as needed | done (8237b541) |
-| 2 | Move every tool onto the workbench `ctx` API, fix each tool's bugs | one agent per engine file | not started |
+| 2 | Move every tool onto the workbench `ctx` API, fix each tool's bugs | wasm runner (Opus), PDF tools (Sonnet), image/QR/zip/inspect (Opus), text/data/dev/design/calc (Sonnet); brief below | in progress |
 | 3 | Full QA sweep (every tool, 5 widths, both themes), performance, offline | QA | not started |
 
 ## Completed
 
 (newest first)
+
+- Audio/video editor fixes (1eecd00c): WSOLA keep-pitch speed (440 Hz stays 440 Hz at 1.5×/0.75×), MP3 export, touch gestures, J/K/L shuttle with reverse sound, mono/sample-rate export; re-run by me: audio 37, video 56, shell 18+18.
+
+- Image editor pass (95562611): touch, clipboard, eyedropper, curves + new Levels, redact, anchors, merge/flatten, 16 blend modes vs W3C, 6000×4000 (241 ms open, 33 ms slider), sharp zoomed crops; re-run by me: features 127, shell 25.
+
+- Unicode watermark/page numbers (b512400a): Type0 subset fonts, shaping, missing-glyph warning; oxi-pdf 138 tests, tools-pdf 173/173 re-run by me.
+
+- Image/QR/zip/hex/inspect tools on the workbench (7b834a8b): 30 tools, real samples, lossless EXIF strip, off-main-thread decode; tools-media 384/384 re-run by me.
+
+- PDF tools on the workbench (6e5c2adb): all 8 migrated; merge/split/rotate page grids and thumbnails, live watermark preview, Markdown→PDF via engine; 168/168 re-run by me. Shell: fileDrop `sample`, results `thumb` (77b35905). Non-Latin watermark/page numbers: engine Type0 font work delegated (Opus).
+
+- PDF editor fixes (4f776000): true redaction (rasterized at 220 dpi, text verified gone via engine extraction), bundled OFL signature fonts (preview vs export correlation 0.99), byte-level engine download progress, shell integration. redact 24, sign 15, shell 34 checks re-run by me.
+
+- Shell + design system (9642fc22): workbench layout and ctx API, routing, palette, drop/paste anywhere, editor mount + ctx.close, PWA; shell-check 31/31, shell-ctx 24/24, shell-editor 51/51 re-run by me.
 
 - Universal converter (8237b541): 430/430 advertised pairs, 15/15 chains (e.g. md→html→docx→odt→pdf, mp3→wav→ogg→flac→mp3), 11 option cases; re-run by me. Targets come from planner routes in manifest.json. Engine: lossy WebP quality, TOML wrap_key, single-object NDJSON, nested XML tables.
 

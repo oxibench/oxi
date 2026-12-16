@@ -1,10 +1,13 @@
 /* Oxibench Simple mode · the Rust engine in this browser tab.
  *
- * E.wasm  runs the "wasm:*" tools (PDF compress / protect / unlock / to SVG / to Word /
- *         strip, Office to PDF and Markdown, Excel to CSV, tar, 7z, Zstandard, age)
- *         through OxiClient (crates/oxi-wasm) in a Web Worker.
+ * E.wasm  runs the "wasm:*" tools (PDF, Office, archives, age, audio and video) through
+ *         OxiClient (crates/oxi-wasm) in a Web Worker.
  * E.ml    runs the local-ML tools (OCR, background removal) through the engine's ML
  *         module, with model files the user adds once (kept in OPFS or IndexedDB).
+ * Both draw the same workbench page from a declarative spec (SPECS, ML_SPECS): the drop
+ * zone and file list in the main column, options and the engine note in the rail, one
+ * primary action, the engine download in bytes and per-file progress in the status line,
+ * Cancel, and the outputs through ctx.results (DESIGN.md §3).
  *
  * Nothing is downloaded until a tool is opened: then only engine/manifest.json
  * (a few KB). The engine module itself loads when the user presses Run, and the
@@ -123,7 +126,7 @@
   const stemOf = (name) => String(name || "file").replace(/\.(tar\.(gz|zst|xz|bz2)|[^.]+)$/i, "") || "file";
   // Engine hints are written for the CLI; say the same thing for this page.
   const webHint = (h) => (h ? String(h)
-    .replace(/pass --password,? or set OXI_PASSWORD/i, "check the password field above")
+    .replace(/pass --password,? or set OXI_PASSWORD/i, "check the password field")
     .replace(/oxi models download ([\w-]+)(?: --accept-licence)?/i, "add the $1 model above") : null);
   const errInfo = (e) => {
     const info = {
@@ -160,9 +163,6 @@
     }
     return {};
   }
-  function shellQuote(s) {
-    return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
-  }
 
   async function sha256Hex(buf) {
     const h = await crypto.subtle.digest("SHA-256", buf);
@@ -170,12 +170,25 @@
   }
 
   /* ------------------------------------------------ tool specs
-   * job(v, files) returns the job JSON (docs/engine-api.md §3); tools/outFmt describe it
-   * for the size estimate. opts: UI fields. password: "new" | "open" | "age". */
+   * Declarative: the shared runner below draws every spec the same way.
+   *   accept, multiple, minFiles   what the drop zone takes
+   *   tools                        engine tool ids (or fn(values)), to pick the module
+   *   inFmt, outFmt                formats for module choice; outFmt is also "Makes" in About
+   *   label                        the primary action (or fn(values))
+   *   opts                         fields: { key, label, type: check|range|select|text|color, def,
+   *                                choices, min, max, step, fmt, placeholder, inputmode, show(v), remember }
+   *   password                     "new" | "open" | "age"
+   *   job(values, files)           the job JSON (docs/engine-api.md §3); throw siteErr for bad input
+   *   render                       "inspect" (key/value tables) | "ocr-text"; more: extra inspect jobs
+   *   preview                      show the first result large (image, audio, video)
+   *   scrub                        { field: label } buttons that copy the input player's time
+   *   manual                       never run on its own when opened with a file
+   *   sample                       our own "Try a sample" generator (see SAMPLES) */
   const PDF_IN = ".pdf,application/pdf";
   const VIDEO_IN = ".mp4,.m4v,.mov,.webm,.mkv,video/*";
   const AUDIO_IN = ".mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,audio/*";
-  const siteErr = (code, message) => Object.assign(new Error(message), { code });
+  const DOC_IN = ".docx,.odt,.rtf,.epub,.html,.htm";
+  const siteErr = (code, message, hint) => Object.assign(new Error(message), { code, hint: hint || null });
   /** "83.5", "1:23.5" or "1:02:03" to seconds as a string, or "" for blank. */
   function parseTime(s) {
     const t = String(s == null ? "" : s).trim();
@@ -187,35 +200,79 @@
     const sec = parts.reduce((acc, p) => acc * 60 + Number(p), 0);
     return String(Math.round(sec * 1000) / 1000);
   }
+  /** Seconds to "m:ss.s" (the form parseTime reads back). */
+  function fmtTime(sec) {
+    const t = Math.max(0, Math.round(Number(sec) * 10) / 10);
+    const m = Math.floor(t / 60);
+    const s = (t - m * 60).toFixed(1).replace(/\.0$/, "");
+    return m ? `${m}:${s.padStart(s.includes(".") ? 4 : 2, "0")}` : s;
+  }
   /** The named time fields that are filled in, as engine options (seconds). */
   function timeOpts(v, keys) {
     const o = {};
     for (const k of keys) { const t = parseTime(v[k]); if (t !== "") o[k] = t; }
     return o;
   }
-  const TIME = (key, label, def) => ({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal" });
+  /** A start/end pair: at least one cut, and the end after the start. */
+  function cutOpts(v) {
+    const o = timeOpts(v, ["start", "end"]);
+    if (!(Number(o.start) > 0) && !o.end) throw siteErr("E-SITE-TIME", "Enter a start after 0 or an end time: as it is, nothing would be cut.");
+    if (!(Number(o.start) > 0)) delete o.start;
+    if (o.end && Number(o.end) <= Number(o.start || 0)) throw siteErr("E-SITE-TIME", "The end must come after the start.");
+    return o;
+  }
+  const TIME = (key, label, def, extra) => Object.assign({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal", remember: false }, extra || {});
   const IMG_OUT = { key: "img", label: "Image format", type: "select", def: "png", choices: [["png", "PNG (sharp)"], ["jpeg", "JPEG (smaller)"]] };
   // The engine writes WAV, FLAC, Ogg Vorbis, Opus and MP3; M4A and AAC can be read but not written.
   const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (WAV for M4A, AAC)"], ["wav", "WAV"], ["mp3", "MP3"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
   const AUDIO_WRITES = new Set(["wav", "flac", "ogg", "oga", "opus", "mp3"]);
+  /** Encoder settings for the audio formats that have them (passed to the implicit encode step). */
+  const AUDIO_QUALITY = [
+    { key: "mp3_bitrate", label: "MP3 bitrate", type: "select", def: "192", choices: [["128", "128 kbit/s (small)"], ["192", "192 kbit/s (good)"], ["256", "256 kbit/s"], ["320", "320 kbit/s (best)"]], show: (v) => (v.to || v.out) === "mp3" },
+    { key: "opus_bitrate", label: "Opus bitrate", type: "select", def: "96", choices: [["48", "48 kbit/s (speech)"], ["96", "96 kbit/s (music)"], ["128", "128 kbit/s"], ["192", "192 kbit/s (best)"]], show: (v) => (v.to || v.out) === "opus" },
+    { key: "ogg_quality", label: "Ogg Vorbis quality", type: "select", def: "5", choices: [["3", "3 (small)"], ["5", "5 (good)"], ["7", "7"], ["9", "9 (best)"]], show: (v) => (v.to || v.out) === "ogg" },
+  ];
+  function audioConvertOpts(v, format) {
+    if (format === "mp3") return { bitrate: Number(v.mp3_bitrate) };
+    if (format === "opus") return { bitrate: Number(v.opus_bitrate) };
+    if (format === "ogg") return { quality: Number(v.ogg_quality) };
+    return null;
+  }
+  const extOf = (name) => { const n = String(name || "").toLowerCase(); const i = n.lastIndexOf("."); return i < 0 ? "" : n.slice(i + 1); };
+  /** An audio edit. "Same as input" names the input's own format when every file has the
+   *  same writable one, so the encoder settings apply (the engine takes convert_opts only
+   *  with an explicit format); mixed inputs keep their formats with default settings. */
   function audioJob(v, files, steps) {
     let format = v.out;
-    if (format === "auto") format = files.every((f) => AUDIO_WRITES.has(String(f.name).toLowerCase().split(".").pop())) ? null : "wav";
+    if (format === "auto") {
+      const exts = [...new Set(files.map((f) => { const e = extOf(f.name); return e === "oga" ? "ogg" : e; }))];
+      format = exts.every((e) => AUDIO_WRITES.has(e)) ? (exts.length === 1 ? exts[0] : null) : "wav";
+    }
     const job = { pipeline: { steps } };
     if (format) job.format = format;
+    const enc = format ? audioConvertOpts(v, format) : null;
+    if (enc) job.convert_opts = enc;
     return job;
   }
+  /** Archive outputs: the long extensions people know (.tar.gz, not .tgz), and "archive" for several files. */
+  const LONG_EXT = { tgz: "tar.gz", tzst: "tar.zst", txz: "tar.xz", tbz2: "tar.bz2" };
+  function archiveName(name, inputs) {
+    const ext = extOf(name);
+    const stem = inputs.length > 1 ? "archive" : String(name).slice(0, -(ext.length + 1));
+    return `${stem}.${LONG_EXT[ext] || ext}`;
+  }
+  const PAGES_RE = /^\s*\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*\s*$/;
   const SPECS = {
     "pdf-compress": {
-      accept: PDF_IN, multiple: true, tools: ["pdf.compress"],
+      accept: PDF_IN, multiple: true, tools: ["pdf.compress"], label: "Compress",
       opts: [
-        { key: "quality", label: "Image quality", type: "range", min: 10, max: 100, def: 75 },
-        { key: "max_dpi", label: "Downsample images above (DPI)", type: "select", def: "150", choices: [["300", "300 (print)"], ["150", "150 (screen)"], ["96", "96 (smallest)"]] },
+        { key: "quality", label: "Image quality", type: "range", min: 10, max: 100, def: 75, fmt: (x) => `${x}%` },
+        { key: "max_dpi", label: "Downsample images above", type: "select", def: "150", choices: [["300", "300 DPI (print)"], ["150", "150 DPI (screen)"], ["96", "96 DPI (smallest)"]] },
       ],
       job: (v) => ({ pipeline: { steps: [{ tool: "pdf.compress", opts: { quality: Number(v.quality), max_dpi: Number(v.max_dpi) } }] } }),
     },
     "pdf-protect": {
-      accept: PDF_IN, multiple: true, tools: ["pdf.protect"], password: "new",
+      accept: PDF_IN, multiple: true, tools: ["pdf.protect"], password: "new", label: "Protect", manual: true,
       opts: [
         { key: "no_print", label: "Forbid printing", type: "check" },
         { key: "no_copy", label: "Forbid copying text", type: "check" },
@@ -228,62 +285,77 @@
       },
     },
     "pdf-unlock": {
-      accept: PDF_IN, multiple: true, tools: ["pdf.unlock"], password: "open",
+      accept: PDF_IN, multiple: true, tools: ["pdf.unlock"], password: "open", label: "Unlock", manual: true,
       job: (v) => ({ password: v.password, pipeline: { steps: [{ tool: "pdf.unlock" }] } }),
     },
     "pdf-to-svg": {
-      accept: PDF_IN, tools: ["pdf.to-svg"], fonts: true,
-      opts: [{ key: "pages", label: "Pages (blank = all, e.g. 1-3,7)", type: "text", def: "" }],
-      job: (v) => ({ pipeline: { steps: [{ tool: "pdf.to-svg", opts: v.pages.trim() ? { pages: v.pages.trim() } : {} }] } }),
+      accept: PDF_IN, tools: ["pdf.to-svg"], fonts: true, label: "Convert to SVG",
+      opts: [{ key: "pages", label: "Pages (blank = all)", type: "text", def: "", placeholder: "e.g. 1-3, 7", remember: false }],
+      job: (v) => {
+        const pages = String(v.pages || "").trim();
+        if (pages && !PAGES_RE.test(pages)) throw siteErr("E-SITE-PAGES", `“${pages}” is not a page list. Use numbers and ranges such as 1-3, 7.`);
+        return { pipeline: { steps: [{ tool: "pdf.to-svg", opts: pages ? { pages: pages.replace(/\s+/g, "") } : {} }] } };
+      },
     },
     "pdf-to-word": {
-      accept: PDF_IN, multiple: true, inFmt: "pdf", outFmt: "docx",
+      accept: PDF_IN, multiple: true, inFmt: "pdf", outFmt: "docx", label: "Convert to Word",
       job: () => ({ format: "docx" }),
     },
     "pdf-strip": {
-      accept: PDF_IN, multiple: true, tools: ["pdf.strip"],
-      opts: [{ key: "keep_metadata", label: "Keep title and author (only remove scripts, attachments, thumbnails)", type: "check" }],
+      accept: PDF_IN, multiple: true, tools: ["pdf.strip"], label: "Clean",
+      opts: [{ key: "keep_metadata", label: "Keep title and author (remove only scripts, attachments, thumbnails)", type: "check" }],
       job: (v) => ({ pipeline: { steps: [{ tool: "pdf.strip", opts: v.keep_metadata ? { keep_metadata: true } : {} }] } }),
     },
     "docx-to-pdf": {
-      accept: ".docx,.odt,.rtf,.epub,.html,.htm", multiple: true, outFmt: "pdf", fonts: true,
+      accept: DOC_IN, multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF", sample: "docx",
       job: () => ({ format: "pdf" }),
     },
     "md-to-pdf": {
-      accept: ".md,.markdown,.txt", multiple: true, outFmt: "pdf", fonts: true,
+      accept: ".md,.markdown,.txt", multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF",
       job: () => ({ format: "pdf" }),
     },
     "docx-to-md": {
-      accept: ".docx,.odt,.rtf,.epub,.html,.htm", multiple: true, outFmt: "markdown",
+      accept: DOC_IN, multiple: true, outFmt: "markdown", label: "Convert to Markdown", sample: "docx",
       job: () => ({ format: "markdown" }),
     },
     "pptx-to-pdf": {
-      accept: ".pptx,.odp", multiple: true, outFmt: "pdf", fonts: true,
+      accept: ".pptx,.odp", multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF", sample: "pptx",
       job: () => ({ format: "pdf" }),
     },
     "xlsx-to-csv": {
-      accept: ".xlsx,.ods,.tsv", multiple: true, outFmt: "csv",
+      accept: ".xlsx,.ods,.tsv", multiple: true, outFmt: "csv", label: "Convert to CSV", sample: "xlsx",
       job: () => ({ format: "csv" }),
     },
     "tar-create": {
-      multiple: true, tools: ["archive.create"], minFiles: 1,
-      opts: [{ key: "format", label: "Archive", type: "select", def: "tgz", choices: [["tgz", ".tar.gz"], ["tar", ".tar"], ["tzst", ".tar.zst"], ["txz", ".tar.xz"], ["tbz2", ".tar.bz2"], ["7z", ".7z"]] }],
-      job: (v) => ({ pipeline: { steps: [{ tool: "archive.create", opts: { format: v.format } }] } }),
+      multiple: true, tools: ["archive.create"], minFiles: 1, label: "Create archive", rename: archiveName,
+      opts: [
+        { key: "format", label: "Archive", type: "select", def: "tgz", choices: [["tgz", ".tar.gz (works everywhere)"], ["tar", ".tar (no compression)"], ["tzst", ".tar.zst (fast, small)"], ["txz", ".tar.xz (smallest, slow)"], ["tbz2", ".tar.bz2"], ["7z", ".7z"]] },
+        { key: "level", label: "Compression", type: "range", min: 0, max: 9, def: 6, fmt: (x) => (Number(x) === 0 ? "0 (store)" : Number(x) === 9 ? "9 (smallest)" : String(x)), show: (v) => v.format !== "tar" },
+      ],
+      job: (v) => ({ pipeline: { steps: [{ tool: "archive.create", opts: v.format === "tar" ? { format: "tar" } : { format: v.format, level: Number(v.level) } }] } }),
     },
     "7z-extract": {
-      accept: ".7z,.zip,.tar,.tgz,.gz,.zst,.tzst,.xz,.txz,.bz2,.tbz2,.tbz", tools: ["archive.extract"],
+      accept: ".7z,.zip,.tar,.tgz,.gz,.zst,.tzst,.xz,.txz,.bz2,.tbz2,.tbz", tools: ["archive.extract"], label: "Extract", sample: "zip",
       job: () => ({ pipeline: { steps: [{ tool: "archive.extract", opts: { skip_unsafe: true } }] } }),
     },
     "zstd-compress": {
-      multiple: true, tools: ["archive.create"],
-      opts: [{ key: "level", label: "Level (0 fastest, 9 smallest)", type: "range", min: 0, max: 9, def: 6 }],
-      job: (v) => ({ pipeline: { steps: [{ tool: "archive.create", opts: { format: "zstd", level: Number(v.level) } }] } }),
+      multiple: true, tools: ["archive.create"], label: "Compress", rename: archiveName,
+      opts: [{ key: "level", label: "Level", type: "range", min: 0, max: 9, def: 6, fmt: (x) => (Number(x) === 0 ? "0 (fastest)" : Number(x) === 9 ? "9 (smallest)" : String(x)) }],
+      // Several files go into one .tar.zst (a bare .zst holds a single file).
+      job: (v, files) => ({ pipeline: { steps: [{ tool: "archive.create", opts: { format: files.length > 1 ? "tzst" : "zstd", level: Number(v.level) } }] } }),
     },
     "age-encrypt": {
-      multiple: true, tools: ["crypto.encrypt"], password: "age",
-      job: (v) => {
-        if (v.mode === "decrypt") return { password: v.password, pipeline: { steps: [{ tool: "crypto.decrypt" }] } };
-        const recipients = v.recipients.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      multiple: true, tools: (v) => [v.mode === "decrypt" ? "crypto.decrypt" : "crypto.encrypt"], password: "age", manual: true,
+      label: (v) => (v.mode === "decrypt" ? "Decrypt" : "Encrypt"),
+      job: (v, files) => {
+        if (v.mode === "decrypt") {
+          const plain = (files || []).find((f) => !/\.age$/i.test(f.name));
+          if (plain) throw siteErr("E-SITE-NOT-AGE", `${plain.name} is not an .age file. Remove it, or switch to Encrypt.`);
+          return { password: v.password, pipeline: { steps: [{ tool: "crypto.decrypt" }] } };
+        }
+        const recipients = String(v.recipients || "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+        const bad = recipients.find((r) => !/^age1[02-9ac-hj-np-z]{58}$/.test(r));
+        if (bad) throw siteErr("E-SITE-RECIPIENT", `“${bad.length > 24 ? `${bad.slice(0, 24)}…` : bad}” is not an age public key. Keys start with age1 and are 62 characters long.`);
         const opts = {};
         if (v.armor) opts.armor = true;
         if (recipients.length) opts.recipients = recipients;
@@ -293,30 +365,25 @@
       },
     },
     /* ---------------- Audio & Video. Option names are the engine's (Engine.tools() schemas).
-     * The `video` module rewrites containers only (trim, remux, extract-audio, strip,
-     * metadata): it has no image codecs, so every tool that decodes or encodes pictures
-     * (to-gif, thumbnail, extract-frames, from-gif) declares outFmt "png" and runs on a
-     * module that also has the image family (today `all`). Audio edits run on `audio`;
-     * the waveform image needs PNG too (the `ml` module has audio + PNG). */
+     * The `video` module has the containers and the picture codecs (trim, remux, GIF, frames);
+     * audio edits run on `audio`; the waveform image needs PNG too, which `ml` has. */
     "video-trim": {
-      accept: VIDEO_IN, tools: ["video.trim"], preview: true,
+      accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video",
+      help: "Nothing is re-encoded, so the cut starts at the key frame at or before your start time (often up to a second or two early).",
+      scrub: { start: "Set start", end: "Set end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
-      job: (v) => {
-        const opts = timeOpts(v, ["start", "end"]);
-        if (!opts.start && !opts.end) throw siteErr("E-SITE-TIME", "Enter a start or an end time.");
-        return { pipeline: { steps: [{ tool: "video.trim", opts }] } };
-      },
+      job: (v) => ({ pipeline: { steps: [{ tool: "video.trim", opts: cutOpts(v) }] } }),
     },
     "video-convert": {
-      accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true,
-      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 \u2194 MOV, WebM \u2194 MKV"], ["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"]] }],
+      accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true, label: "Convert", sample: "video",
+      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 ↔ MOV, WebM ↔ MKV"], ["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"]] }],
       job: (v, files) => {
         // The engine copies the streams without re-encoding into any of the four
         // containers. When the target cannot hold a codec (H.264 or HEVC in WebM, VP9 in
         // MOV) it refuses, and friendlyMedia explains. Automatic picks the family partner.
         if (v.format === "auto") {
           const partner = (f) => {
-            const ext = String((f && f.name) || "").toLowerCase().split(".").pop();
+            const ext = extOf(f && f.name);
             if (["mp4", "m4v", "mov", "qt"].includes(ext)) return ext === "mov" || ext === "qt" ? "mp4" : "mov";
             if (["webm", "mkv"].includes(ext)) return ext === "webm" ? "mkv" : "webm";
             return null;
@@ -326,102 +393,117 @@
           if (new Set(targets).size > 1) throw siteErr("E-SITE-REMUX", "These files would go to different formats. Choose the target format instead.");
           return { pipeline: { steps: [{ tool: "video.remux", opts: { format: targets[0] } }] } };
         }
+        const same = (files || []).find((f) => extOf(f.name) === v.format || (v.format === "mp4" && extOf(f.name) === "m4v"));
+        if (same) throw siteErr("E-SITE-REMUX", `${same.name} is already ${v.format.toUpperCase()}. Choose another format.`);
         return { pipeline: { steps: [{ tool: "video.remux", opts: { format: v.format } }] } };
       },
     },
     "video-extract-audio": {
-      accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true,
+      accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true, label: "Extract audio", sample: "video",
       job: () => ({ pipeline: { steps: [{ tool: "video.extract-audio" }] } }),
     },
     "video-strip": {
-      accept: VIDEO_IN, multiple: true, tools: ["video.strip"],
+      accept: VIDEO_IN, multiple: true, tools: ["video.strip"], label: "Remove metadata", sample: "video",
       job: () => ({ pipeline: { steps: [{ tool: "video.strip" }] } }),
     },
     "video-info": {
-      accept: VIDEO_IN, multiple: true, tools: ["video.metadata"], render: "inspect",
+      accept: VIDEO_IN, multiple: true, tools: ["video.metadata"], render: "inspect", label: "Read info", sample: "video",
       job: () => ({ pipeline: { steps: [{ tool: "video.metadata" }] } }),
     },
     "video-to-gif": {
-      accept: VIDEO_IN, tools: ["video.trim", "video.to-gif"], outFmt: "png", preview: true,
-      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("duration", "Length in seconds", "3")],
+      accept: VIDEO_IN, tools: ["video.trim", "video.to-gif"], outFmt: "gif", preview: true, label: "Make GIF", sample: "video",
+      scrub: { start: "Set start" },
+      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("duration", "Length in seconds", "3", { inputmode: "decimal", placeholder: "e.g. 3" })],
       job: (v) => {
         const opts = timeOpts(v, ["start", "duration"]);
-        if (!opts.duration) throw siteErr("E-SITE-TIME", "Enter a length: the GIF keeps every frame at full size, so keep it short.");
+        if (!(Number(opts.duration) > 0)) throw siteErr("E-SITE-TIME", "Enter a length: the GIF keeps every frame at full size, so keep it short.");
+        if (Number(opts.duration) > 30) throw siteErr("E-SITE-TIME", "Keep the GIF to 30 seconds or less: longer GIFs get very large. Use Trim video for long clips.");
+        if (!(Number(opts.start) > 0)) delete opts.start;
         return { pipeline: { steps: [{ tool: "video.trim", opts }, { tool: "video.to-gif" }] } };
       },
     },
     "video-thumbnail": {
-      accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true,
+      accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true, label: "Grab frame", sample: "video",
+      scrub: { time: "Use current time" },
       opts: [TIME("time", "Time (seconds or m:ss)", "0"), IMG_OUT],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: Number(timeOpts(v, ["time"]).time || 0) } }] }, format: v.img }),
     },
     "video-frames": {
-      accept: VIDEO_IN, tools: ["video.extract-frames"], outFmt: "png",
+      accept: VIDEO_IN, tools: ["video.extract-frames"], outFmt: "png", label: "Extract frames", sample: "video",
       opts: [
-        { key: "times", label: "At these times (blank = use the step)", type: "text", def: "", placeholder: "0, 1.5, 0:03" },
-        { key: "step", label: "Or every Nth frame", type: "text", def: "30", inputmode: "numeric" },
+        { key: "times", label: "At these times (blank = use the step)", type: "text", def: "", placeholder: "0, 1.5, 0:03", remember: false },
+        { key: "step", label: "Or every Nth frame", type: "text", def: "30", inputmode: "numeric", show: (v) => !String(v.times || "").trim() },
         IMG_OUT,
       ],
       job: (v) => {
         const times = String(v.times || "").split(/[,\s]+/).filter(Boolean).map((t) => Number(parseTime(t)));
         const step = Number(v.step);
-        if (!times.length && !(Number.isInteger(step) && step >= 1)) throw siteErr("E-SITE-STEP", "Enter times, or a whole number of frames for the step.");
+        if (!times.length && !(Number.isInteger(step) && step >= 1)) throw siteErr("E-SITE-STEP", "Enter times, or a whole number of frames (1 or more) for the step.");
+        if (times.length > 500) throw siteErr("E-SITE-STEP", "That is more than 500 times. Use the step instead.");
         const opts = times.length ? { timestamps: times } : { step };
         return { pipeline: { steps: [{ tool: "video.extract-frames", opts }] }, format: v.img };
       },
     },
     "gif-to-video": {
-      accept: ".gif,image/gif", multiple: true, tools: ["video.from-gif"], outFmt: "png", preview: true,
+      accept: ".gif,image/gif", multiple: true, tools: ["video.from-gif"], outFmt: "mp4", preview: true, label: "Convert", sample: "gif",
       opts: [{ key: "format", label: "Save as", type: "select", def: "mp4", choices: [["mp4", "MP4 (AV1)"], ["webm", "WebM (AV1)"], ["mov", "MOV (AV1)"], ["mkv", "MKV (AV1)"]] }],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.from-gif", opts: { format: v.format } }] } }),
     },
     "audio-convert": {
-      accept: AUDIO_IN, multiple: true, preview: true, tools: (v) => [`audio.encode.${v.to}`],
-      opts: [{ key: "to", label: "Convert to", type: "select", def: "wav", choices: [["wav", "WAV (lossless, plays everywhere)"], ["flac", "FLAC (lossless, smaller)"], ["ogg", "Ogg Vorbis"], ["opus", "Opus (smallest)"]] }],
-      job: (v) => ({ format: v.to }),
-    },
-    "audio-trim": {
-      accept: AUDIO_IN, tools: ["audio.trim"], preview: true,
-      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", ""), AUDIO_OUT],
+      accept: AUDIO_IN, multiple: true, preview: true, tools: (v) => [`audio.encode.${v.to}`], label: "Convert",
+      opts: [{ key: "to", label: "Convert to", type: "select", def: "mp3", choices: [["mp3", "MP3 (plays everywhere)"], ["wav", "WAV (lossless, large)"], ["flac", "FLAC (lossless, smaller)"], ["ogg", "Ogg Vorbis"], ["opus", "Opus (smallest)"]] }, ...AUDIO_QUALITY],
       job: (v, files) => {
-        const opts = timeOpts(v, ["start", "end"]);
-        if (!opts.start && !opts.end) throw siteErr("E-SITE-TIME", "Enter a start or an end time.");
-        return audioJob(v, files, [{ tool: "audio.trim", opts }]);
+        const same = files.find((f) => extOf(f.name) === v.to || (v.to === "ogg" && extOf(f.name) === "oga"));
+        if (same) throw siteErr("E-SITE-SAME", `${same.name} is already ${v.to === "ogg" ? "Ogg Vorbis" : v.to.toUpperCase()}. ${files.length > 1 ? "Remove it, or choose" : "Choose"} another format.`);
+        const job = { format: v.to };
+        const enc = audioConvertOpts(v, v.to);
+        if (enc) job.convert_opts = enc;
+        return job;
       },
     },
+    "audio-trim": {
+      accept: AUDIO_IN, tools: ["audio.trim"], preview: true, label: "Trim", manual: true,
+      scrub: { start: "Set start", end: "Set end" },
+      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", ""), AUDIO_OUT, ...AUDIO_QUALITY],
+      job: (v, files) => audioJob(v, files, [{ tool: "audio.trim", opts: cutOpts(v) }]),
+    },
     "audio-fade": {
-      accept: AUDIO_IN, multiple: true, tools: ["audio.fade"], preview: true,
-      opts: [TIME("fade_in", "Fade in (seconds)", "2"), TIME("fade_out", "Fade out (seconds)", "2"),
-        { key: "curve", label: "Curve", type: "select", def: "linear", choices: [["linear", "Linear"], ["equal-power", "Equal power (smoother)"]] }, AUDIO_OUT],
+      accept: AUDIO_IN, multiple: true, tools: ["audio.fade"], preview: true, label: "Apply fades",
+      opts: [TIME("fade_in", "Fade in (seconds)", "2", { placeholder: "e.g. 2" }), TIME("fade_out", "Fade out (seconds)", "2", { placeholder: "e.g. 3" }),
+        { key: "curve", label: "Curve", type: "select", def: "linear", choices: [["linear", "Linear"], ["equal-power", "Equal power (smoother)"]] }, AUDIO_OUT, ...AUDIO_QUALITY],
       job: (v, files) => {
         const opts = timeOpts(v, ["fade_in", "fade_out"]);
+        for (const k of ["fade_in", "fade_out"]) if (!(Number(opts[k]) > 0)) delete opts[k];
         if (!opts.fade_in && !opts.fade_out) throw siteErr("E-SITE-TIME", "Enter a fade-in or a fade-out length.");
         opts.curve = v.curve;
         return audioJob(v, files, [{ tool: "audio.fade", opts }]);
       },
     },
     "audio-volume": {
-      accept: AUDIO_IN, multiple: true, tools: ["audio.gain"], preview: true,
-      opts: [{ key: "db", label: "Change (dB; 6 dB is about twice as loud)", type: "range", min: -24, max: 24, def: 6 }, AUDIO_OUT],
-      job: (v, files) => audioJob(v, files, [{ tool: "audio.gain", opts: { db: Number(v.db) } }]),
+      accept: AUDIO_IN, multiple: true, tools: ["audio.gain"], preview: true, label: "Change volume",
+      opts: [{ key: "db", label: "Change (6 dB is about twice as loud)", type: "range", min: -24, max: 24, def: 6, fmt: (x) => `${Number(x) > 0 ? "+" : Number(x) < 0 ? "−" : ""}${Math.abs(Number(x))} dB` }, AUDIO_OUT, ...AUDIO_QUALITY],
+      job: (v, files) => {
+        if (Number(v.db) === 0) throw siteErr("E-SITE-NOTHING", "0 dB leaves the volume as it is. Move the slider up or down.");
+        return audioJob(v, files, [{ tool: "audio.gain", opts: { db: Number(v.db) } }]);
+      },
     },
     "audio-normalize": {
-      accept: AUDIO_IN, multiple: true, tools: ["audio.normalize"], preview: true,
-      opts: [{ key: "target", label: "Loudness target", type: "select", def: "-16", choices: [["-14", "−14 LUFS (Spotify, YouTube)"], ["-16", "−16 LUFS (podcasts, Apple Music)"], ["-23", "−23 LUFS (EBU R128 broadcast)"]] }, AUDIO_OUT],
+      accept: AUDIO_IN, multiple: true, tools: ["audio.normalize"], preview: true, label: "Normalize",
+      opts: [{ key: "target", label: "Loudness target", type: "select", def: "-16", choices: [["-14", "−14 LUFS (Spotify, YouTube)"], ["-16", "−16 LUFS (podcasts, Apple Music)"], ["-23", "−23 LUFS (EBU R128 broadcast)"]] }, AUDIO_OUT, ...AUDIO_QUALITY],
       job: (v, files) => audioJob(v, files, [{ tool: "audio.normalize", opts: { target: Number(v.target), true_peak: -1 } }]),
     },
     "audio-silence": {
-      accept: AUDIO_IN, multiple: true, tools: ["audio.silence-trim"], preview: true,
-      opts: [{ key: "threshold", label: "Silence is quieter than (dBFS)", type: "range", min: -80, max: -20, def: -50 }, AUDIO_OUT],
+      accept: AUDIO_IN, multiple: true, tools: ["audio.silence-trim"], preview: true, label: "Cut silence",
+      opts: [{ key: "threshold", label: "Silence is quieter than", type: "range", min: -80, max: -20, def: -50, fmt: (x) => `${String(x).replace("-", "−")} dBFS` }, AUDIO_OUT, ...AUDIO_QUALITY],
       job: (v, files) => audioJob(v, files, [{ tool: "audio.silence-trim", opts: { threshold: Number(v.threshold) } }]),
     },
     "audio-resample": {
-      accept: AUDIO_IN, multiple: true, preview: true,
+      accept: AUDIO_IN, multiple: true, preview: true, label: "Convert",
       tools: (v) => [...(v.rate !== "keep" ? ["audio.resample"] : []), ...(v.channels !== "keep" ? ["audio.channels"] : [])],
       opts: [
         { key: "rate", label: "Sample rate", type: "select", def: "44100", choices: [["keep", "Keep"], ["8000", "8 kHz (phone)"], ["16000", "16 kHz (speech)"], ["22050", "22.05 kHz"], ["44100", "44.1 kHz (CD)"], ["48000", "48 kHz (video)"], ["96000", "96 kHz"]] },
         { key: "channels", label: "Channels", type: "select", def: "keep", choices: [["keep", "Keep"], ["mono", "Mono (mix down)"], ["stereo", "Stereo"], ["swap", "Swap left and right"]] },
-        AUDIO_OUT,
+        AUDIO_OUT, ...AUDIO_QUALITY,
       ],
       job: (v, files) => {
         const steps = [];
@@ -432,38 +514,42 @@
       },
     },
     "audio-tags": {
-      accept: AUDIO_IN, tools: ["audio.set-tags"],
-      opts: ["title", "artist", "album", "year", "track", "genre", "comment"].map((k) => ({ key: k, label: k[0].toUpperCase() + k.slice(1), type: "text", def: "" }))
-        .concat([{ key: "replace", label: "Remove every other tag first (cover art is kept)", type: "check" }]),
+      accept: AUDIO_IN, tools: ["audio.set-tags"], label: "Save tags", manual: true,
+      opts: [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["year", "Year"], ["track", "Track number"], ["genre", "Genre"], ["comment", "Comment"]]
+        .map(([key, label]) => ({ key, label, type: "text", def: "", remember: false, inputmode: key === "year" || key === "track" ? "numeric" : null }))
+        .concat([{ key: "replace", label: "Remove every other tag first (cover art is kept)", type: "check", remember: false }]),
       job: (v) => {
         const opts = {};
         for (const k of ["title", "artist", "album", "year", "track", "genre", "comment"]) if (String(v[k] || "").trim()) opts[k] = String(v[k]).trim();
+        if (opts.year && !/^\d{4}$/.test(opts.year)) throw siteErr("E-SITE-TAG", "Year: use four digits, such as 2024.");
+        if (opts.track && !/^\d{1,3}(\/\d{1,3})?$/.test(opts.track)) throw siteErr("E-SITE-TAG", "Track number: a number such as 3, or 3/12.");
         if (v.replace) opts.replace = true;
         if (!Object.keys(opts).length) throw siteErr("E-SITE-NOTHING", "Fill in at least one tag.");
         return { pipeline: { steps: [{ tool: "audio.set-tags", opts }] } };
       },
     },
     "audio-strip": {
-      accept: AUDIO_IN, multiple: true, tools: ["audio.strip"],
+      accept: AUDIO_IN, multiple: true, tools: ["audio.strip"], label: "Remove tags",
       job: () => ({ pipeline: { steps: [{ tool: "audio.strip" }] } }),
     },
     "audio-info": {
-      accept: AUDIO_IN, tools: ["audio.loudness", "audio.tags"], render: "inspect",
+      accept: AUDIO_IN, tools: ["audio.loudness", "audio.tags"], render: "inspect", label: "Analyze",
       job: () => ({ pipeline: { steps: [{ tool: "audio.loudness" }] } }),
       // Inspect steps cannot be chained, so the tags are a second run.
       more: [{ pipeline: { steps: [{ tool: "audio.tags" }] } }],
     },
     "audio-waveform": {
-      accept: AUDIO_IN, tools: ["audio.waveform"], outFmt: "png", preview: true,
+      accept: AUDIO_IN, tools: ["audio.waveform"], outFmt: "png", preview: true, label: "Draw waveform",
       opts: [
         { key: "size", label: "Size", type: "select", def: "1200x300", choices: [["800x200", "800 × 200"], ["1200x300", "1200 × 300"], ["2000x400", "2000 × 400"], ["3000x600", "3000 × 600"]] },
-        { key: "color", label: "Wave color", type: "text", def: "#2563eb" },
-        { key: "background", label: "Background (#00000000 = transparent)", type: "text", def: "#ffffff" },
+        { key: "color", label: "Wave color", type: "color", def: "#2563eb" },
+        { key: "background", label: "Background", type: "color", def: "#ffffff", show: (v) => !v.transparent },
+        { key: "transparent", label: "Transparent background", type: "check" },
       ],
       job: (v) => {
         const [width, height] = v.size.split("x").map(Number);
-        for (const k of ["color", "background"]) if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(String(v[k]).trim())) throw siteErr("E-SITE-COLOR", `${k === "color" ? "Wave color" : "Background"}: use #rrggbb or #rrggbbaa.`);
-        return { pipeline: { steps: [{ tool: "audio.waveform", opts: { width, height, color: v.color.trim(), background: v.background.trim() } }] } };
+        for (const k of ["color", "background"]) if (!/^#[0-9a-f]{6}$/i.test(String(v[k]).trim())) throw siteErr("E-SITE-COLOR", `${k === "color" ? "Wave color" : "Background"}: use #rrggbb.`);
+        return { pipeline: { steps: [{ tool: "audio.waveform", opts: { width, height, color: v.color.trim(), background: v.transparent ? "#00000000" : v.background.trim() } }] } };
       },
     },
   };
@@ -595,185 +681,279 @@
     }
   }
 
-  /* ------------------------------------------------ shared UI pieces */
-  function makeUi(ctx) {
-    const { el } = ctx;
-    const errBox = (info) => el("div", { class: "sx-msg sx-msg--err", role: "alert" },
-      el("b", { text: info.code }), " ", info.message,
-      info.hint ? el("div", { style: { marginTop: "4px", color: "var(--text-secondary)" } }, "Hint: ", info.hint) : null);
-    function field(o, values) {
-      if (o.type === "check") {
-        const input = el("input", { type: "checkbox", name: o.key, checked: Boolean(o.def), onChange: () => { values[o.key] = input.checked; } });
-        values[o.key] = Boolean(o.def);
-        return el("label", { class: "sx-check" }, input, o.label);
-      }
-      if (o.type === "range") {
-        const out = el("output", { text: String(o.def) });
-        const input = el("input", { type: "range", name: o.key, min: String(o.min), max: String(o.max), value: String(o.def), onInput: () => { values[o.key] = input.value; out.textContent = input.value; } });
-        values[o.key] = String(o.def);
-        return el("label", { class: "sx-field sx-field--grow" }, el("span", {}, `${o.label} `, out), input);
-      }
-      if (o.type === "select") {
-        const sel = el("select", { name: o.key, onChange: () => { values[o.key] = sel.value; } }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
-        sel.value = o.def;
-        values[o.key] = o.def;
-        return el("label", { class: "sx-field" }, el("span", { text: o.label }), sel);
-      }
-      const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, onInput: () => { values[o.key] = input.value; } });
-      values[o.key] = o.def || "";
-      return el("label", { class: "sx-field sx-field--grow" }, el("span", { text: o.label }), input);
+  /* ------------------------------------------------ samples, made in this tab
+   * For the kinds the shell has no sample for. Office files are stored ZIPs written here;
+   * the GIF has its own LZW encoder; the video is H.264 + AAC from WebCodecs, muxed by the
+   * video editor's OXI_VIDEO.Mp4Muxer (editors/video-mux.js, loaded on demand). */
+  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
+  function zipStore(entries) {
+    const te = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let off = 0;
+    for (const [name, content] of entries) {
+      const n = te.encode(name);
+      const d = typeof content === "string" ? te.encode(content) : content;
+      const c = crc32(d);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, 0, true);
+      h.setUint32(14, c, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+      ch.setUint32(16, c, true); ch.setUint32(20, d.length, true); ch.setUint32(24, d.length, true); ch.setUint16(28, n.length, true); ch.setUint32(42, off, true);
+      parts.push(new Uint8Array(h.buffer), n, d);
+      central.push(new Uint8Array(ch.buffer), n);
+      off += 30 + n.length + d.length;
     }
-    return { errBox, field };
+    const cdLen = central.reduce((s, p) => s + p.length, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true); e.setUint32(12, cdLen, true); e.setUint32(16, off, true);
+    return new Blob([...parts, ...central, new Uint8Array(e.buffer)]);
   }
-
-  /** The run box: size note, Run / Cancel, progress, status. Shared by E.wasm and E.ml. */
-  function runBox(ctx, { describe, start }) {
-    const { el } = ctx;
-    const note = el("p", { class: "muted", style: { fontSize: "13px", lineHeight: "19px", margin: "0 0 10px" } });
-    const runBtn = el("button", { type: "button", class: "btn btn--primary", text: "Run in this browser" });
-    const cancelBtn = el("button", { type: "button", class: "btn btn--ghost", text: "Cancel", hidden: true });
-    const bar = el("i", {});
-    const meter = el("div", { class: "sx-meter", hidden: true, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, bar);
-    const status = el("p", { class: "muted", "aria-live": "polite", style: { fontSize: "13px", margin: "8px 0 0" } });
-    bar.style.background = "var(--accent-primary)";
-    let handle = null;
-    let busy = false;
-    const setPct = (pct) => {
-      meter.hidden = false;
-      if (pct == null) { bar.style.width = "100%"; bar.style.opacity = "0.35"; meter.removeAttribute("aria-valuenow"); return; }
-      bar.style.opacity = "1";
-      bar.style.width = `${Math.max(2, Math.min(100, pct))}%`;
-      meter.setAttribute("aria-valuenow", String(Math.round(pct)));
-    };
-    const api = {
-      note, runBtn, status, setPct,
-      setStatus(t) { status.textContent = t; },
-      setHandle(h) { handle = h; cancelBtn.hidden = !h; },
-      get busy() { return busy; },
-      setEnabled(on) { runBtn.disabled = !on || busy; },
-      async refresh() { try { await describe(api); } catch { /* note stays */ } },
-    };
-    runBtn.addEventListener("click", async () => {
-      if (busy) return;
-      busy = true;
-      runBtn.disabled = true;
-      status.textContent = "";
-      setPct(null);
-      try { await start(api); } finally {
-        busy = false;
-        handle = null;
-        cancelBtn.hidden = true;
-        runBtn.disabled = false;
-        meter.hidden = true;
-        api.refresh();
+  const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const RELS = (...r) => `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${r.map(([id, t, tg]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${t}" Target="${tg}"/>`).join("")}</Relationships>`;
+  const CT = (over) => `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${over.map(([p, t]) => `<Override PartName="${p}" ContentType="${t}"/>`).join("")}</Types>`;
+  function sampleDocx() {
+    const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const p = (text, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+    const doc = `${XML}<w:document xmlns:w="${W}"><w:body>${p("Quarterly report", "Heading1")}${p("This Word document was made in your browser by Oxibench.")}${p("Sales grew 12% and costs fell 3%.")}${p("Next steps", "Heading2")}${p("Ship the new tools, then measure.")}<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Quarter</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Sales</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>120</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>`;
+    const styles = `${XML}<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>`;
+    const blob = zipStore([
+      ["[Content_Types].xml", CT([["/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"], ["/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"]])],
+      ["_rels/.rels", RELS(["rId1", "officeDocument", "word/document.xml"])],
+      ["word/_rels/document.xml.rels", RELS(["rId1", "styles", "styles.xml"])],
+      ["word/document.xml", doc],
+      ["word/styles.xml", styles],
+    ]);
+    return new File([blob], "sample-report.docx", { type: MIME.docx });
+  }
+  function samplePptx() {
+    const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    const ns = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="${P}"`;
+    const tree = (inner = "") => `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${inner}</p:spTree></p:cSld>`;
+    const box = (id, y, size, text) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="T${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="${y}"/><a:ext cx="8229600" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="${size}"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    const ct = "application/vnd.openxmlformats-officedocument.presentationml.";
+    const blob = zipStore([
+      ["[Content_Types].xml", CT([["/ppt/presentation.xml", `${ct}presentation.main+xml`], ["/ppt/slides/slide1.xml", `${ct}slide+xml`], ["/ppt/slideLayouts/slideLayout1.xml", `${ct}slideLayout+xml`], ["/ppt/slideMasters/slideMaster1.xml", `${ct}slideMaster+xml`]])],
+      ["_rels/.rels", RELS(["rId1", "officeDocument", "ppt/presentation.xml"])],
+      ["ppt/presentation.xml", `${XML}<p:presentation ${ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`],
+      ["ppt/_rels/presentation.xml.rels", RELS(["rId1", "slideMaster", "slideMasters/slideMaster1.xml"], ["rId2", "slide", "slides/slide1.xml"])],
+      ["ppt/slideMasters/slideMaster1.xml", `${XML}<p:sldMaster ${ns}>${tree()}<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>`],
+      ["ppt/slideMasters/_rels/slideMaster1.xml.rels", RELS(["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"])],
+      ["ppt/slideLayouts/slideLayout1.xml", `${XML}<p:sldLayout ${ns}>${tree()}</p:sldLayout>`],
+      ["ppt/slideLayouts/_rels/slideLayout1.xml.rels", RELS(["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"])],
+      ["ppt/slides/slide1.xml", `${XML}<p:sld ${ns}>${tree(box(2, 914400, 4400, "Hello from Oxibench") + box(3, 2743200, 2400, "A slide made in your browser"))}</p:sld>`],
+      ["ppt/slides/_rels/slide1.xml.rels", RELS(["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"])],
+    ]);
+    return new File([blob], "sample-deck.pptx", { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" });
+  }
+  function sampleXlsx() {
+    const S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const rows = [["Fruit", "Qty", "Price"], ["apple", 3, 0.5], ["pear", 5, 0.75], ["plum", 12, 0.2]];
+    const col = (i) => String.fromCharCode(65 + i);
+    const cell = (v, r, c) => (typeof v === "number" ? `<c r="${col(c)}${r}"><v>${v}</v></c>` : `<c r="${col(c)}${r}" t="inlineStr"><is><t>${v}</t></is></c>`);
+    const sheet = `${XML}<worksheet xmlns="${S}"><sheetData>${rows.map((row, i) => `<row r="${i + 1}">${row.map((v, c) => cell(v, i + 1, c)).join("")}</row>`).join("")}</sheetData></worksheet>`;
+    const ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    const blob = zipStore([
+      ["[Content_Types].xml", CT([["/xl/workbook.xml", `${ct}sheet.main+xml`], ["/xl/worksheets/sheet1.xml", `${ct}worksheet+xml`]])],
+      ["_rels/.rels", RELS(["rId1", "officeDocument", "xl/workbook.xml"])],
+      ["xl/workbook.xml", `${XML}<workbook xmlns="${S}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Fruit" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+      ["xl/_rels/workbook.xml.rels", RELS(["rId1", "worksheet", "worksheets/sheet1.xml"])],
+      ["xl/worksheets/sheet1.xml", sheet],
+    ]);
+    return new File([blob], "sample-book.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+  function sampleZip() {
+    return new File([zipStore([
+      ["sample/readme.txt", "This archive was made in your browser by Oxibench.\n"],
+      ["sample/data/fruit.csv", "fruit,qty\napple,3\npear,5\n"],
+      ["sample/notes.md", "# Notes\n\n- one\n- two\n"],
+    ])], "sample-archive.zip", { type: "application/zip" });
+  }
+  /** GIF89a, palette images, LZW (as in omggif). frames: Uint8Array of palette indices. */
+  function encodeGif(w, h, palette, frames, delayCs) {
+    const out = [];
+    const u16 = (n) => out.push(n & 255, (n >> 8) & 255);
+    const bits = Math.max(1, Math.ceil(Math.log2(palette.length)));
+    const size = 1 << bits;
+    out.push(...[..."GIF89a"].map((c) => c.charCodeAt(0)));
+    u16(w); u16(h); out.push(0x80 | 0x70 | (bits - 1), 0, 0);
+    for (let i = 0; i < size; i++) { const c = palette[i] || [0, 0, 0]; out.push(c[0], c[1], c[2]); }
+    out.push(0x21, 0xff, 11, ...[..."NETSCAPE2.0"].map((c) => c.charCodeAt(0)), 3, 1, 0, 0, 0);
+    const minCode = Math.max(2, bits);
+    for (const px of frames) {
+      out.push(0x21, 0xf9, 4, 0, delayCs & 255, (delayCs >> 8) & 255, 0, 0);
+      out.push(0x2c); u16(0); u16(0); u16(w); u16(h); out.push(0);
+      out.push(minCode);
+      const data = [];
+      let cur = 0, nbits = 0;
+      const clear = 1 << minCode, eoi = clear + 1;
+      let codeSize = minCode + 1, next = eoi + 1;
+      let table = new Map();
+      const emit = (code) => { cur |= code << nbits; nbits += codeSize; while (nbits >= 8) { data.push(cur & 255); cur >>>= 8; nbits -= 8; } };
+      emit(clear);
+      let prefix = px[0];
+      for (let i = 1; i < px.length; i++) {
+        const k = px[i];
+        const key = (prefix << 8) | k;
+        const hit = table.get(key);
+        if (hit !== undefined) { prefix = hit; continue; }
+        emit(prefix);
+        if (next === 4096) { emit(clear); next = eoi + 1; codeSize = minCode + 1; table = new Map(); }
+        else { if (next >= 1 << codeSize) codeSize++; table.set(key, next++); }
+        prefix = k;
       }
-    });
-    cancelBtn.addEventListener("click", () => {
-      if (handle) { handle.cancel(); status.textContent = "Cancelling…"; }
-    });
-    const box = el("div", {}, note, el("div", { class: "sx-btns" }, runBtn, cancelBtn), el("div", { style: { marginTop: "10px" } }, meter), status);
-    return { box, api };
+      emit(prefix);
+      emit(eoi);
+      if (nbits > 0) data.push(cur & 255);
+      for (let i = 0; i < data.length; i += 255) { const blk = data.slice(i, i + 255); out.push(blk.length, ...blk); }
+      out.push(0);
+    }
+    out.push(0x3b);
+    return new Uint8Array(out);
   }
-
-  /** Watch module and font downloads while a run starts. */
-  function trackDownloads(manifest, api) {
-    const sizes = new Map();
-    for (const m of manifest.modules) sizes.set(new URL(m.wasm, engineUrl("")).pathname, { name: m.name, bytes: m.bytes });
-    if (manifest.fonts) sizes.set(new URL(manifest.fonts.file, engineUrl("")).pathname, { name: "fonts", bytes: manifest.fonts.bytes });
-    const fn = ({ path, loaded, done }) => {
-      const info = sizes.get(path);
-      if (!info) return;
-      const what = info.name === "fonts" ? "font pack" : `engine module “${info.name}”`;
-      if (done) { api.setStatus(`Loaded ${what}. Starting…`); api.setPct(null); return; }
-      api.setStatus(`Downloading ${what}: ${mb(loaded)} of ${mb(info.bytes)}`);
-      api.setPct((loaded / info.bytes) * 100);
-    };
-    const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
-    fetchListeners.add(fn);
-    return () => fetchListeners.delete(fn);
-  }
-
-  function onEngineEvent(api) {
-    return (ev) => {
-      if (ev.event === "started") { api.setStatus(`Working on ${ev.input || "your file"}…`); api.setPct(null); }
-      else if (ev.event === "progress") {
-        const total = Number(ev.total) || 0;
-        const done = Number(ev.done) || 0;
-        api.setStatus(total ? `${done} of ${total} ${ev.unit || ""}${total === 1 ? "" : "s"}` : `${done} ${ev.unit || ""}…`);
-        api.setPct(total ? (done / total) * 100 : null);
-      } else if (ev.event === "warning") {
-        api.warnings.push(`${ev.code}: ${ev.message}`);
+  function sampleGif() {
+    const w = 160, h = 120, n = 12;
+    const palette = [[250, 250, 252], [37, 99, 235], [234, 88, 12], [22, 163, 74], [15, 23, 42], [250, 204, 21], [147, 51, 234], [226, 232, 240]];
+    const frames = [];
+    for (let f = 0; f < n; f++) {
+      const px = new Uint8Array(w * h);
+      const cx = 20 + (f * (w - 40)) / (n - 1), cy = h / 2 + Math.sin((f / n) * Math.PI * 2) * 30;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let c = y > h - 14 ? 7 : 0;
+        if ((x - cx) ** 2 + (y - cy) ** 2 < 15 * 15) c = 1 + (f % 3);
+        if (x > w - 30 && x < w - 12 && y > 12 && y < 30) c = 5;
+        px[y * w + x] = c;
       }
-    };
+      frames.push(px);
+    }
+    return new File([encodeGif(w, h, palette, frames, 8)], "sample-bounce.gif", { type: "image/gif" });
   }
+  let muxP = null;
+  function loadMuxer() {
+    if (window.OXI_VIDEO && window.OXI_VIDEO.Mp4Muxer) return Promise.resolve(window.OXI_VIDEO);
+    if (!muxP) {
+      muxP = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = new URL("editors/video-mux.js", document.baseURI).href;
+        s.onload = () => (window.OXI_VIDEO && window.OXI_VIDEO.Mp4Muxer ? resolve(window.OXI_VIDEO) : reject(new Error("no muxer")));
+        s.onerror = () => reject(new Error("could not load the muxer"));
+        document.head.append(s);
+      });
+      muxP.catch(() => { muxP = null; });
+    }
+    return muxP;
+  }
+  /** A 3-second 320×240 H.264 + AAC MP4 with a moving ball and a 440 Hz tone. */
+  async function sampleVideo() {
+    if (typeof VideoEncoder === "undefined" || typeof OffscreenCanvas === "undefined") return null;
+    const W = 320, H = 240, fps = 25, secs = 3;
+    let vcfg = null;
+    for (const codec of ["avc1.42001e", "avc1.4d001e", "avc1.64001e"]) {
+      const cfg = { codec, width: W, height: H, bitrate: 600000, framerate: fps, avc: { format: "avc" } };
+      try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) { vcfg = cfg; break; } } catch { /* next */ }
+    }
+    if (!vcfg) return null;
+    let acfg = null;
+    if (typeof AudioEncoder !== "undefined") {
+      for (const codec of ["mp4a.40.2", "opus"]) {
+        const cfg = { codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 96000 };
+        try { if ((await AudioEncoder.isConfigSupported(cfg)).supported) { acfg = cfg; break; } } catch { /* next */ }
+      }
+    }
+    const NS = await loadMuxer();
+    const mux = new NS.Mp4Muxer({ video: { codec: vcfg.codec, width: W, height: H }, audio: acfg ? { codec: acfg.codec, sampleRate: 48000, channels: 2, duration: secs } : null });
+    let err = null;
+    if (acfg) {
+      const ae = new AudioEncoder({ output: (c, m) => mux.addAudio(c, m), error: (e) => { err = e; } });
+      ae.configure(acfg);
+      const total = 48000 * secs;
+      for (let i = 0; i < total; i += 960) {
+        const n = Math.min(960, total - i);
+        const d = new Float32Array(n * 2);
+        for (let k = 0; k < n; k++) d[k] = d[k + n] = 0.3 * Math.sin((2 * Math.PI * 440 * (i + k)) / 48000);
+        const ad = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((i / 48000) * 1e6), data: d });
+        ae.encode(ad);
+        ad.close();
+      }
+      await ae.flush();
+      ae.close();
+    }
+    const ve = new VideoEncoder({ output: (c, m) => mux.addVideo(c, m), error: (e) => { err = e; } });
+    ve.configure(vcfg);
+    const cv = new OffscreenCanvas(W, H);
+    const g = cv.getContext("2d", { alpha: false });
+    for (let i = 0; i < fps * secs; i++) {
+      const t = i / fps;
+      g.fillStyle = `hsl(${210 + t * 30},60%,${30 + t * 8}%)`; g.fillRect(0, 0, W, H);
+      g.fillStyle = "#f8fafc"; g.beginPath(); g.arc(40 + (t / secs) * (W - 80), H / 2 + Math.sin(t * 4) * 50, 22, 0, Math.PI * 2); g.fill();
+      g.font = "600 20px system-ui, sans-serif"; g.fillText(`Oxibench sample ${t.toFixed(1)} s`, 12, H - 14);
+      const vf = new VideoFrame(cv, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
+      ve.encode(vf, { keyFrame: i % fps === 0 });
+      vf.close();
+    }
+    await ve.flush();
+    ve.close();
+    if (err) throw err;
+    return new File([mux.finish()], "sample-video.mp4", { type: "video/mp4" });
+  }
+  /** A white page with a line of black text, for OCR. */
+  async function sampleTextPng() {
+    const c = document.createElement("canvas");
+    c.width = 900; c.height = 300;
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, 900, 300);
+    g.fillStyle = "#000"; g.font = "72px Arial, Helvetica, sans-serif"; g.fillText("HELLO OXIBENCH", 40, 170);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    return blob ? new File([blob], "sample-text.png", { type: "image/png" }) : null;
+  }
+  const SAMPLES = { docx: sampleDocx, pptx: samplePptx, xlsx: sampleXlsx, zip: sampleZip, gif: sampleGif, video: sampleVideo, "text-png": sampleTextPng };
 
-  function sizeNote(ctx, manifest, mod, { fonts }) {
-    if (!mod) return null;
-    const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
+  /* ------------------------------------------------ the shared runner (DESIGN.md §3)
+   * Input: one drop zone and the chosen files. Options in the rail, with the engine note.
+   * The primary action runs the job; the status line shows the engine download in bytes,
+   * then per-file progress; Cancel sits under it. Files come back through ctx.results. */
+  function acceptMatches(accept, file) {
+    if (!accept) return true;
+    const name = String(file.name || "").toLowerCase();
+    const type = String(file.type || "").toLowerCase();
+    return accept.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).some((a) => {
+      if (a.startsWith(".")) return name.endsWith(a);
+      if (a.endsWith("/*")) return type.startsWith(a.slice(0, -1));
+      return type === a;
+    });
+  }
+  const acceptWords = (accept) => [...new Set(String(accept || "").split(",").map((a) => a.trim()).filter((a) => a.startsWith(".")).map((a) => a.slice(1).toUpperCase()))].slice(0, 6).join(", ");
+  const mbs = (n) => `${(n / 1e6).toFixed(1)} MB`;
+  /** An error as plain sentences: "file.pdf: The password does not open this PDF. Check the password field." */
+  function sentences(info, input) {
+    // Capitalise engine phrases ("the password does not open…"), never a leading file name.
+    const cap = (t) => {
+      const x = String(t || "").trim();
+      if (!x) return "";
+      const first = x.split(/\s/)[0];
+      return (/[./_@\d]/.test(first) ? x : x[0].toUpperCase() + x.slice(1)) + (/[.!?…)]$/.test(x) ? "" : ".");
+    };
+    const msg = cap(info.message || "Something went wrong");
+    const who = input && !msg.includes(input) ? `${input}: ` : "";
+    return `${who}${msg}${info.hint ? ` ${cap(info.hint)}` : ""}`;
+  }
+  const toolsOf = (spec, values) => (typeof spec.tools === "function" ? spec.tools(values) : spec.tools || []);
+  const labelOf = (spec, values) => (typeof spec.label === "function" ? spec.label(values) : spec.label || "Run");
+
+  function sizeNote(manifest, mod, { fonts }) {
+    if (!mod) return "";
     const wire = mod.gzip_bytes || mod.bytes;
     if (loadedThisSession.has(mod.name)) return `Engine module “${mod.name}” is loaded. Files stay in this tab.`;
     const seen = fetchedBefore().has(mod.name);
-    const fontsNote = fonts && mod.fonts && mod.fonts.used && manifest.fonts ? ` Text rendering adds the ${mb(manifest.fonts.bytes)} font pack once.` : "";
+    const fontsNote = fonts && mod.fonts && mod.fonts.used && manifest.fonts ? ` Text rendering adds the ${mbs(manifest.fonts.bytes)} font pack once.` : "";
     return seen
-      ? `Uses engine module “${mod.name}” (${mb(wire)}, downloaded before, usually from your browser cache).${fontsNote} Files stay in this tab.`
-      : `First run downloads the Rust engine module “${mod.name}”: about ${mb(wire)} (${mb(mod.bytes)} unpacked), once.${fontsNote} Your files are processed in this tab and never uploaded.`;
+      ? `Uses engine module “${mod.name}” (${mbs(wire)}, downloaded before, usually from your browser cache).${fontsNote} Files stay in this tab.`
+      : `First run downloads the Rust engine module “${mod.name}”: about ${mbs(wire)} (${mbs(mod.bytes)} unpacked), once.${fontsNote} Your files are processed in this tab and never uploaded.`;
   }
 
-  async function showOutputs(ctx, results, outputs, extra) {
-    const { el } = ctx;
-    results.textContent = "";
-    const files = outputs.filter((o) => o.data);
-    const items = files.map((o) => {
-      const mime = MIME[o.format] || "application/octet-stream";
-      return el("li", {},
-        el("span", { text: o.name }),
-        el("span", { class: "muted", text: ctx.fmtBytes(o.size || o.data.byteLength) }),
-        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Download", onClick: () => ctx.download(new Blob([o.data], { type: mime }), o.name, mime) }));
-    });
-    const btns = [];
-    if (files.length > 1 && typeof window.OXI_BUILD_ZIP === "function") {
-      btns.push(el("button", {
-        type: "button", class: "btn btn--primary", text: `Download all ${files.length} as .zip`,
-        onClick: async () => {
-          const zip = await window.OXI_BUILD_ZIP(files.map((o) => ({ name: o.name, bytes: new Uint8Array(o.data) })));
-          ctx.download(zip, `${extra.zipName || "oxibench-output"}.zip`, "application/zip");
-        },
-      }));
-    } else if (files.length === 1) {
-      const o = files[0];
-      const mime = MIME[o.format] || "application/octet-stream";
-      btns.push(el("button", { type: "button", class: "btn btn--primary", text: `Download ${o.name}`, onClick: () => ctx.download(new Blob([o.data], { type: mime }), o.name, mime) }));
-    }
-    results.append(ctx.panel(files.length ? `Result${files.length > 1 ? `s (${files.length})` : ""}` : "Result",
-      files.length ? el("div", { class: "sx-msg sx-msg--ok", text: `Done in ${extra.elapsed} ms. ${files.length} file${files.length === 1 ? "" : "s"} ready.` }) : null,
-      btns.length ? el("div", { class: "sx-btns" }, ...btns) : null,
-      files.length > 1 || extra.alwaysList ? el("ul", { class: "sx-files" }, ...items) : null,
-      ...(extra.preview ? previews(ctx, files) : []),
-      ...(extra.after || []),
-      ...(extra.failures || []).map((f) => makeUi(ctx).errBox(errInfo(f))),
-      extra.warnings && extra.warnings.length ? el("details", { class: "sx-cli" }, el("summary", { text: `${extra.warnings.length} warning${extra.warnings.length === 1 ? "" : "s"}` }), el("pre", { class: "sx-out", text: extra.warnings.join("\n") })) : null,
-    ));
-  }
-
-  /** Inline players for the first few results the browser can show (cheap: object URLs). */
-  function previews(ctx, files) {
-    const { el } = ctx;
-    const out = [];
-    for (const o of files.slice(0, 3)) {
-      const mime = MIME[o.format] || "";
-      const kind = mime.split("/")[0];
-      if (!["video", "audio", "image"].includes(kind)) continue;
-      if (kind !== "image" && !document.createElement(kind).canPlayType(o.format === "opus" ? "audio/ogg; codecs=opus" : mime)) continue;
-      const url = URL.createObjectURL(new Blob([o.data], { type: mime }));
-      const style = { display: "block", maxWidth: "100%", marginTop: "10px", borderRadius: "var(--radius-md)" };
-      out.push(kind === "image"
-        ? el("img", { src: url, alt: `Preview of ${o.name}`, style: Object.assign({ height: "auto", maxHeight: "360px", background: "var(--bg-sunken)" }, style) })
-        : el(kind, { src: url, controls: true, playsinline: true, preload: "metadata", "aria-label": `Preview of ${o.name}`, style: Object.assign({ width: kind === "audio" ? "100%" : null, maxHeight: "360px" }, style) }));
-    }
-    return out;
-  }
-
-  /** Inspect results (video.metadata, audio.loudness, audio.tags) as key/value tables. */
+  /** Inspect results (video.metadata, audio.loudness, audio.tags) as key/value rows. */
   const LABELS = {
     duration: "Duration", video_codec: "Video codec", audio_codec: "Audio codec", width: "Width", height: "Height",
     frame_rate: "Frame rate", frame_count: "Frames", sample_rate: "Sample rate", channels: "Channels", gps: "GPS location",
@@ -797,13 +977,14 @@
         rows.push(...flatPairs(val, key));
         continue;
       }
-      if (val == null || val === "" || (k.endsWith("codec") && !val)) continue;
+      if (val == null || val === "" || (Array.isArray(val) && !val.length)) continue;
       let text = Array.isArray(val) ? val.join(", ") : String(val);
       const unit = Object.entries(UNITS).find(([suf]) => k.endsWith(suf));
       if (k === "duration" || k === "duration_secs") text = fmtSeconds(val);
-      else if (unit && typeof val === "number") text = `${val.toFixed(1)} ${unit[1]}`;
+      else if (unit && typeof val === "number") text = Number.isFinite(val) ? `${val.toFixed(1)} ${unit[1]}` : "silent";
       else if (k === "sample_rate" && val) text = `${val} Hz`;
       else if (k === "frame_rate" && val) text = `${Math.round(val * 1000) / 1000} fps`;
+      else if ((k === "width" || k === "height") && typeof val === "number") text = `${val} px`;
       else if (k === "gps") text = val ? "Yes (Remove video metadata drops it)" : "No";
       else if (/codec$/.test(k)) text = String(val).toUpperCase() === "HEVC" ? "HEVC (H.265)" : String(val).toUpperCase() === "H264" ? "H.264" : String(val).toUpperCase();
       else if (typeof val === "boolean") text = val ? "Yes" : "No";
@@ -811,284 +992,536 @@
     }
     return rows;
   }
-  function showInspect(ctx, results, items, extra) {
-    const { el } = ctx;
-    results.textContent = "";
-    const byInput = new Map();
-    for (const it of items) {
-      const k = it.input || "file";
-      if (!byInput.has(k)) byInput.set(k, []);
-      byInput.get(k).push(...flatPairs(it.result));
-    }
-    const json = JSON.stringify(items.map((i) => ({ input: i.input, tool: i.tool, result: i.result })), null, 2);
-    results.append(ctx.panel("Result",
-      ...[...byInput].map(([name, rows]) => el("div", { style: { marginBottom: "12px" } },
-        byInput.size > 1 ? el("p", { class: "label", text: name }) : null,
-        rows.length ? el("dl", { class: "sx-kv" }, ...rows.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))))
-          : el("p", { class: "muted", text: "Nothing to report." }))),
-      ...(extra.failures || []).map((f) => makeUi(ctx).errBox(errInfo(f))),
-      items.length ? el("div", { class: "sx-btns" },
-        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Copy as JSON", onClick: () => ctx.copy(json) }),
-        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Download .json", onClick: () => ctx.download(new Blob([json], { type: MIME.json }), `${extra.zipName || "info"}.json`, MIME.json) })) : null,
-      extra.warnings && extra.warnings.length ? el("details", { class: "sx-cli" }, el("summary", { text: `${extra.warnings.length} warning${extra.warnings.length === 1 ? "" : "s"}` }), el("pre", { class: "sx-out", text: extra.warnings.join("\n") })) : null));
+
+  /** Per-tool styles that the field helpers do not cover (preview boxes, the model card). */
+  function injectStyles() {
+    if (document.getElementById("oxi-wasm-css")) return;
+    const s = document.createElement("style");
+    s.id = "oxi-wasm-css";
+    s.textContent = [
+      ".xw-note{margin:0;font-size:12.5px;line-height:18px;color:var(--text-tertiary)}",
+      ".xw-media{display:grid;gap:8px}",
+      ".xw-media video,.xw-media audio{width:100%;max-height:320px;border-radius:var(--radius-md);background:var(--bg-sunken)}",
+      ".xw-media audio{height:40px;background:transparent}",
+      ".xw-prev{display:grid;place-items:center;border-radius:var(--radius-md);background:var(--bg-sunken);padding:8px;min-width:0}",
+      ".xw-prev img,.xw-prev video{display:block;max-width:100%;max-height:420px;height:auto;border-radius:var(--radius-sm,6px)}",
+      ".xw-prev audio{width:100%}",
+      ".xw-prev--checker{background:repeating-conic-gradient(var(--bg-sunken) 0 25%, var(--bg-elevated) 0 50%) 0 0/20px 20px}",
+      ".xw-cancel{display:flex;justify-content:flex-end}",
+      ".xw-model{display:grid;gap:10px;padding:12px;border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--bg-canvas)}",
+      ".xw-model__h{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline}",
+      ".xw-text{width:100%;min-height:180px;resize:vertical;font:400 14px/21px var(--font-sans)}",
+      ".xw-colors{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end}",
+      ".xw-field-color input[type=color]{width:56px;height:40px;padding:2px;border-radius:var(--radius-md);border:1px solid var(--border-control);background:var(--bg-elevated)}",
+      "@media (pointer: coarse){.xw-tap{min-height:40px;min-width:40px}}",
+    ].join("\n");
+    document.head.append(s);
   }
 
-  /** Run one job: load the client, install models, run, show outputs or the engine's error. */
-  async function runJob(ctx, api, { manifest, module, job, files, models, results, zipName, onResult, preview, inspect, more }) {
-    const { errBox } = makeUi(ctx);
-    results.textContent = "";
-    api.warnings = [];
-    const stopTracking = trackDownloads(manifest, api);
-    try {
-      api.setStatus("Starting the engine…");
-      const { client } = await getClient();
-      if (models && models.length) {
-        if (typeof client.installModel !== "function") {
-          throw { code: "E-WASM-ML", message: "This build of the in-browser engine cannot load models yet.", hint: "Model support is coming; until then use the CLI command below." };
-        }
-        api.setStatus("Loading models into the engine…");
-        await installModels(client, models);
+  /** Build the tool page for one spec. models: MODELS ids the tool needs (E.ml). */
+  function mountTool(mount, ctx, spec, { models: modelIds = null } = {}) {
+    const { el } = ctx;
+    injectStyles();
+    registerIsolation();
+    const values = {};
+    const files = [];
+    let manifest = null;
+    let mod = null;
+    let modelsReady = !modelIds;
+    let running = null; // { cancel(), cancelled }
+    const objectUrls = new Set();
+    const keepUrl = (blob) => { const u = URL.createObjectURL(blob); objectUrls.add(u); return u; };
+    /** Stop media elements that play a blob URL before the URL goes (else they log load errors). */
+    const unload = (root) => { for (const m of root.querySelectorAll("video, audio")) { m.pause(); m.removeAttribute("src"); m.load(); } };
+    const dropUrls = () => { for (const u of objectUrls) URL.revokeObjectURL(u); objectUrls.clear(); };
+    ctx.onCleanup(() => { unload(viewBody); dropUrls(); if (running) running.cancel(); });
+
+    /* ---------------- options */
+    const fieldNodes = [];
+    const inputsByKey = {};
+    function optField(o) {
+      const remember = o.remember !== false && ["select", "range", "check", "color"].includes(o.type);
+      const pref = remember ? ctx.prefs(o.key, o.def) : null;
+      let start = pref ? pref.get() : o.def;
+      if (o.type === "select" && !o.choices.some(([v]) => v === String(start))) start = o.def;
+      if (o.type === "range" && !(Number(start) >= o.min && Number(start) <= o.max)) start = o.def;
+      const save = (v) => { if (pref) pref.set(v); };
+      let node;
+      if (o.type === "check") {
+        const input = el("input", { type: "checkbox", name: o.key, checked: Boolean(start) });
+        values[o.key] = Boolean(start);
+        input.addEventListener("change", () => { values[o.key] = input.checked; save(input.checked); changed(); });
+        node = el("label", { class: "sx-check" }, input, el("span", { text: o.label }));
+      } else if (o.type === "range") {
+        const fmt = o.fmt || String;
+        const out = el("output", { text: fmt(start) });
+        const input = el("input", { type: "range", name: o.key, min: String(o.min), max: String(o.max), step: String(o.step || 1), value: String(start), "aria-label": o.label });
+        values[o.key] = String(start);
+        input.addEventListener("input", () => { values[o.key] = input.value; out.textContent = fmt(input.value); save(input.value); changed(); });
+        node = el("label", { class: "sx-field" }, el("span", {}, `${o.label} `, out), input);
+      } else if (o.type === "select") {
+        const sel = el("select", { name: o.key }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
+        sel.value = String(start);
+        values[o.key] = sel.value;
+        sel.addEventListener("change", () => { values[o.key] = sel.value; save(sel.value); changed(); });
+        node = el("label", { class: "sx-field" }, el("span", { text: o.label }), sel);
+      } else if (o.type === "color") {
+        const input = el("input", { type: "color", name: o.key, value: String(start) });
+        values[o.key] = String(start);
+        input.addEventListener("input", () => { values[o.key] = input.value; save(input.value); changed(); });
+        node = el("label", { class: "sx-field xw-field-color" }, el("span", { text: o.label }), input);
+      } else {
+        const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, autocomplete: "off", spellcheck: "false" });
+        values[o.key] = o.def || "";
+        input.addEventListener("input", () => { values[o.key] = input.value; changed(); });
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act.run(); } });
+        inputsByKey[o.key] = input;
+        node = el("label", { class: "sx-field" }, el("span", { text: o.label }), input);
       }
-      // Each input is read into one fresh ArrayBuffer that the client transfers (moves) to
-      // the worker, so a 50 MB video is not copied again on this side.
-      const total = files.reduce((n, f) => n + (f.size || (f.data && f.data.byteLength) || 0), 0);
-      const readInputs = () => {
-        if (total > 8e6) api.setStatus(`Reading ${(total / 1e6).toFixed(1)} MB…`);
-        return Promise.all(files.map(async (f) => ({ name: f.name, data: f.data ? f.data.slice(0) : await f.arrayBuffer() })));
+      fieldNodes.push([o, node]);
+      return node;
+    }
+    const setField = (key, v) => {
+      values[key] = v;
+      if (inputsByKey[key]) inputsByKey[key].value = v;
+    };
+
+    const pwd = el("input", { type: "password", name: "password", autocomplete: spec.password === "new" ? "new-password" : "current-password" });
+    const pwd2 = el("input", { type: "password", name: "password2", autocomplete: "new-password" });
+    const recip = el("textarea", { name: "recipients", rows: "2", placeholder: "age1… (one per line)", spellcheck: "false" });
+    values.mode = "encrypt";
+    const pwdNodes = [];
+    let modeSeg = null;
+    if (spec.password === "new") {
+      pwdNodes.push(el("label", { class: "sx-field" }, el("span", { text: "Password" }), pwd), el("label", { class: "sx-field" }, el("span", { text: "Repeat password" }), pwd2));
+    } else if (spec.password === "open") {
+      pwdNodes.push(el("label", { class: "sx-field" }, el("span", { text: "Current password" }), pwd));
+    } else if (spec.password === "age") {
+      modeSeg = el("div", { class: "sx-seg", role: "group", "aria-label": "Mode" });
+      for (const [v, t] of [["encrypt", "Encrypt"], ["decrypt", "Decrypt .age"]]) {
+        modeSeg.append(el("button", { type: "button", dataset: { v }, "aria-pressed": String(v === "encrypt"), text: t, onClick: () => setMode(v) }));
+      }
+      const armorNode = optField({ key: "armor", label: "ASCII armor (text output)", type: "check" });
+      fieldNodes.pop();
+      const pwd2Wrap = el("label", { class: "sx-field" }, el("span", { text: "Repeat passphrase" }), pwd2);
+      const recipWrap = el("label", { class: "sx-field" }, el("span", { text: "Or encrypt to age public keys" }), recip);
+      const pwdLabel = el("span", { text: "Passphrase" });
+      pwdNodes.push(el("div", { class: "sx-field" }, el("span", { text: "Mode" }), modeSeg),
+        el("label", { class: "sx-field" }, pwdLabel, pwd), pwd2Wrap, recipWrap, armorNode);
+      function setMode(m) {
+        values.mode = m;
+        for (const b of modeSeg.children) b.setAttribute("aria-pressed", String(b.dataset.v === m));
+        pwd2Wrap.hidden = recipWrap.hidden = armorNode.hidden = m === "decrypt";
+        pwdLabel.textContent = m === "decrypt" ? "Passphrase of the file" : "Passphrase";
+        pwd.autocomplete = m === "decrypt" ? "current-password" : "new-password";
+        ctx.results(null);
+        ctx.status(null);
+        changed();
+      }
+      recip.addEventListener("input", () => { pwd2Wrap.hidden = values.mode === "decrypt" || Boolean(recip.value.trim()); changed(); });
+    }
+    for (const n of [pwd, pwd2]) n.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act.run(); } });
+    const optNodes = (spec.opts || []).map(optField);
+    const engineNote = el("p", { class: "xw-note", text: "Checking the in-browser engine…" });
+    const helpNote = spec.help ? el("p", { class: "xw-note", text: spec.help }) : null;
+
+    /* ---------------- input */
+    const listEl = el("ul", { class: "sx-files xw-files", hidden: true });
+    const media = el("div", { class: "xw-media", hidden: true });
+    const sameFile = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+    function addFiles(incoming) {
+      const fs = Array.from(incoming || []).filter(Boolean);
+      if (!fs.length) return;
+      if (running) { ctx.toast("Wait for this run to finish, or cancel it, before adding files.", "info"); return; }
+      const ok = fs.filter((f) => acceptMatches(spec.accept, f));
+      const wrong = fs.filter((f) => !ok.includes(f));
+      const empty = ok.filter((f) => f.size === 0);
+      const take = ok.filter((f) => f.size > 0);
+      if (wrong.length) ctx.status("warn", `${wrong.map((f) => f.name).slice(0, 3).join(", ")}${wrong.length > 3 ? "…" : ""}: not a file this tool takes. It takes ${acceptWords(spec.accept)}.`, { code: "E-SITE-TYPE" });
+      else if (empty.length) ctx.status("warn", `${empty[0].name} is empty (0 bytes).`, { code: "E-SITE-EMPTY" });
+      else ctx.status(null);
+      if (!take.length) return;
+      if (!spec.multiple) files.length = 0;
+      for (const f of spec.multiple ? take : take.slice(0, 1)) if (!files.some((g) => sameFile(f, g))) files.push(f);
+      ctx.results(null);
+      clearView();
+      drawFiles();
+      changed();
+    }
+    function drawFiles() {
+      listEl.textContent = "";
+      files.forEach((f, i) => listEl.append(el("li", {},
+        el("span", { text: f.name, title: f.name }),
+        el("span", { class: "muted", text: ctx.fmtBytes(f.size) }),
+        el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Remove", "aria-label": `Remove ${f.name}`, onClick: () => { files.splice(i, 1); drawFiles(); changed(); } }))));
+      if (files.length > 1) listEl.append(el("li", { class: "xw-files__all" }, el("span", { class: "muted", text: `${files.length} files · ${ctx.fmtBytes(files.reduce((s, f) => s + f.size, 0))}` }),
+        el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Remove all", onClick: () => { files.length = 0; drawFiles(); changed(); } })));
+      listEl.hidden = files.length === 0;
+      drawMedia();
+    }
+    /** The input player for tools with time fields: play, then copy the time into a field. */
+    let mediaUrl = null;
+    let mediaFile = null;
+    function drawMedia() {
+      const f = files[0];
+      if (f && f === mediaFile && !media.hidden) return;
+      unload(media);
+      media.textContent = "";
+      if (mediaUrl) { URL.revokeObjectURL(mediaUrl); mediaUrl = null; }
+      mediaFile = f || null;
+      if (!spec.scrub || !f) { media.hidden = true; return; }
+      const isVideo = /^video\//.test(f.type) || /\.(mp4|m4v|mov|webm|mkv)$/i.test(f.name);
+      mediaUrl = URL.createObjectURL(f);
+      const player = el(isVideo ? "video" : "audio", { src: mediaUrl, controls: true, playsinline: true, preload: "metadata", "aria-label": `Preview of ${f.name}` });
+      const btns = el("div", { class: "sx-btns" }, ...Object.entries(spec.scrub).map(([key, label]) => el("button", {
+        type: "button", class: "btn btn--ghost btn--sm xw-tap", text: label,
+        onClick: () => { setField(key, fmtTime(player.currentTime)); changed(); ctx.toast(`${label.replace(/^Set |^Use /, "")}: ${fmtTime(player.currentTime)}`, "info"); },
+      })));
+      player.addEventListener("error", () => { media.hidden = true; }, { once: true });
+      media.append(player, btns);
+      media.hidden = false;
+    }
+    ctx.onCleanup(() => { unload(media); if (mediaUrl) URL.revokeObjectURL(mediaUrl); });
+
+    const drop = ctx.fileDrop({
+      accept: spec.accept || "", multiple: Boolean(spec.multiple),
+      label: spec.multiple ? "Drop files here or click to browse" : "Drop a file here or click to browse",
+      hint: "Processed in this tab by the Rust engine. Nothing is uploaded.",
+      onFiles: addFiles,
+      // Our own sample for kinds the shell cannot make (video, GIF, Office files, archives).
+      sample: spec.sample && SAMPLES[spec.sample] ? () => SAMPLES[spec.sample]() : undefined,
+    });
+    ctx.input(spec.multiple ? "Files" : "File", drop, listEl, media);
+
+    /* ---------------- models (E.ml) */
+    let modelsUi = null;
+    if (modelIds) {
+      modelsUi = modelsPanel(ctx, modelIds, async () => { await checkModels(); changed(); });
+      ctx.input(`Model${modelIds.length > 1 || MODELS[modelIds[0]].files.length > 1 ? "s" : ""} (one-time setup)`, modelsUi.node);
+    }
+    async function checkModels() {
+      if (!modelIds) return;
+      let ok = true;
+      for (const id of modelIds) if (!(await modelInstalled(id))) ok = false;
+      modelsReady = ok;
+    }
+
+    ctx.options(optNodes.length || pwdNodes.length ? "Options" : "Engine", ...pwdNodes, ...optNodes, helpNote, engineNote);
+
+    /* ---------------- output */
+    const cancelBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Cancel", onClick: () => { if (running) running.cancel(); } });
+    const runSec = ctx.output(null);
+    const runBody = runSec.querySelector(".sx-sec__b") || runSec;
+    const viewSec = ctx.output("Preview");
+    const viewBody = viewSec.querySelector(".sx-sec__b") || viewSec;
+    const viewTitle = viewSec.querySelector(".sx-sec__h");
+    const showCancel = (on) => {
+      runBody.textContent = "";
+      if (on) runBody.append(el("div", { class: "xw-cancel" }, cancelBtn));
+      runSec.hidden = !on;
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "Cancel";
+    };
+    function clearView() { unload(viewBody); viewBody.textContent = ""; viewSec.hidden = true; dropUrls(); }
+    function showView(title, ...nodes) {
+      unload(viewBody);
+      viewBody.textContent = "";
+      if (viewTitle) viewTitle.textContent = title;
+      viewBody.append(...nodes.filter(Boolean));
+      viewSec.hidden = false;
+    }
+
+    /* ---------------- the action */
+    const act = ctx.action({ label: labelOf(spec, values), run: () => run() });
+    function currentModule() {
+      if (!manifest) return null;
+      const inFmts = spec.inFmt ? [spec.inFmt] : files.map((f) => formatOf(manifest, f.name));
+      const tools = toolsOf(spec, values);
+      return pickModule(manifest, { tools, inFmts: inFmts.length ? inFmts : [spec.inFmt || null], outFmt: spec.outFmt || null });
+    }
+    function changed() {
+      act.setLabel(labelOf(spec, values));
+      for (const [o, node] of fieldNodes) if (o.show) node.hidden = !o.show(values);
+      if (!manifest) { act.setDisabled(true); return; }
+      mod = currentModule();
+      const guess = mod || pickModule(manifest, { tools: toolsOf(spec, values), inFmts: [spec.inFmt || formatOf(manifest, `x${String(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
+      if (files.length && !mod && toolsOf(spec, values).length + (spec.outFmt ? 1 : 0) > 0) {
+        engineNote.textContent = "This engine build has no module for these files and options. Check the file types, or use the command line in About.";
+      } else if (modelIds && !modelsReady) {
+        engineNote.textContent = "Add the model first (above). It is stored on this device and reused.";
+      } else {
+        engineNote.textContent = sizeNote(manifest, mod || guess, spec) || "";
+      }
+      act.setDisabled(running ? false : !files.length || files.length < (spec.minFiles || 1) || !mod || !modelsReady);
+    }
+
+    function showErr(e) {
+      const info = errInfo(e);
+      ctx.status("err", sentences(info), { code: info.code });
+      ctx.sound("error");
+    }
+
+    async function run() {
+      if (running) return;
+      if (!files.length) { showErr(siteErr("E-SITE-NOFILE", "Add a file first.")); return; }
+      const encrypting = spec.password === "new" || (spec.password === "age" && values.mode === "encrypt" && !recip.value.trim());
+      if (encrypting) {
+        if (!pwd.value) { showErr(siteErr("E-SITE-PASSWORD", `Enter a ${spec.password === "age" ? "passphrase or an age public key" : "password"} first.`)); pwd.focus(); return; }
+        if (pwd.value !== pwd2.value) { showErr(siteErr("E-SITE-PASSWORD", "The two passwords differ. Type the same one twice.")); pwd2.focus(); return; }
+      }
+      if ((spec.password === "open" || (spec.password === "age" && values.mode === "decrypt")) && !pwd.value) {
+        showErr(siteErr("E-SITE-PASSWORD", "Enter the password of the file.")); pwd.focus(); return;
+      }
+      values.password = pwd.value;
+      values.recipients = recip.value;
+      let job;
+      try { job = spec.job(values, files.slice()); } catch (e) { showErr(e); return; }
+      mod = currentModule();
+      const tools = toolsOf(spec, values);
+      if (!mod) { showErr(siteErr("E-SITE-MODULE", "This engine build has no module for these files and options.", "Check the file types, or use the command line in About.")); return; }
+      const extraJobs = spec.render === "inspect" ? spec.more || [] : [];
+      await execute(job, extraJobs, tools.length ? mod.name : null);
+    }
+
+    /** Run the job(s), with download progress in bytes, per-file progress and Cancel. */
+    async function execute(job, extraJobs, moduleName) {
+      const inputs = files.slice();
+      const state = { cancelled: false, handle: null, cancel() { this.cancelled = true; cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…"; if (this.handle) this.handle.cancel(); } };
+      running = state;
+      const checkCancel = () => { if (state.cancelled) throw { code: "E-CANCELLED", message: "Cancelled." }; };
+      ctx.results(null);
+      clearView();
+      showCancel(true);
+      act.setDisabled(false);
+      const setBusy = (text, frac) => {
+        ctx.status("busy", text, typeof frac === "number" ? { progress: frac } : undefined);
+        act.setProgress(typeof frac === "number" ? frac : null);
       };
-      const runOne = async (j) => {
-        // Tool jobs name their module (the tool lists in manifest.json are exact); plain
-        // conversions let the worker choose from the input and target formats.
-        const inputs = await readInputs();
-        const handle = client.run(j, inputs, module ? { onEvent: onEngineEvent(api), module } : { onEvent: onEngineEvent(api) });
-        api.setHandle(handle);
-        const r = await handle.result;
-        api.setHandle(null);
-        if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
-        return r;
+      setBusy("Starting the engine…");
+      // Engine and font downloads, in bytes.
+      const sizes = new Map();
+      for (const m of manifest.modules) sizes.set(new URL(m.wasm, engineUrl("")).pathname, { name: m.name, bytes: m.bytes });
+      if (manifest.fonts) sizes.set(new URL(manifest.fonts.file, engineUrl("")).pathname, { name: "fonts", bytes: manifest.fonts.bytes });
+      const onFetch = ({ path, loaded, done }) => {
+        const info = sizes.get(path);
+        if (!info || state.cancelled) return;
+        const what = info.name === "fonts" ? "Downloading fonts" : "Downloading engine";
+        if (done) { setBusy(info.name === "fonts" ? "Fonts ready. Working…" : "Engine ready. Working…"); return; }
+        setBusy(`${what}: ${(loaded / 1e6).toFixed(1)} of ${mbs(info.bytes)}`, info.bytes ? Math.min(1, loaded / info.bytes) : null);
+        act.setBusy(true, "Downloading…");
       };
-      const res = await runOne(job);
-      const failures = (res.summary && res.summary.failures) || [];
-      if (inspect) {
-        const items = [...((res.summary && res.summary.inspect) || [])];
-        for (const j of more || []) {
+      fetchListeners.add(onFetch);
+      const warnings = [];
+      let started = 0;
+      const n = inputs.length;
+      const onEvent = (ev) => {
+        if (state.cancelled) return;
+        if (ev.event === "started") {
+          started = Math.min(n, started + 1);
+          act.setBusy(true, "Working…");
+          setBusy(`Working on ${ev.input || "your file"}${n > 1 ? ` (${started} of ${n})` : ""}…`, n > 1 ? (started - 1) / n : null);
+        } else if (ev.event === "progress") {
+          const total = Number(ev.total) || 0;
+          const done = Number(ev.done) || 0;
+          const inner = total ? Math.min(1, done / total) : null;
+          const unit = ev.unit ? (total === 1 ? ev.unit : /[^aeiou]y$/.test(ev.unit) ? `${ev.unit.slice(0, -1)}ies` : /s$/.test(ev.unit) ? ev.unit : `${ev.unit}s`) : "";
+          const file = n > 1 ? `File ${started} of ${n}: ` : "";
+          setBusy(`${file}${total ? `${done} of ${total} ${unit}` : `${done} ${unit}`}`.trim() + "…", inner == null ? null : n > 1 ? (Math.max(0, started - 1) + inner) / n : inner);
+        } else if (ev.event === "warning") {
+          warnings.push(`${ev.code}: ${ev.message}`);
+        }
+      };
+      const t0 = performance.now();
+      try {
+        const { client } = await getClient();
+        checkCancel();
+        if (modelIds) {
+          if (typeof client.installModel !== "function") throw siteErr("E-WASM-ML", "This build of the in-browser engine cannot load models.", "Use the command line in About.");
+          setBusy("Loading the model into the engine…");
+          await installModels(client, modelIds);
+          checkCancel();
+        }
+        const total = inputs.reduce((s, f) => s + f.size, 0);
+        const runOne = async (j) => {
+          if (total > 8e6) setBusy(`Reading ${mbs(total)}…`);
+          // Each input is read into one fresh ArrayBuffer that the client transfers (moves) to
+          // the worker, so a 50 MB video is not copied again on this side.
+          const data = await Promise.all(inputs.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
+          checkCancel();
+          started = 0;
+          state.handle = client.run(j, data, moduleName ? { onEvent, module: moduleName } : { onEvent });
+          const r = await state.handle.result;
+          state.handle = null;
+          if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
+          return r;
+        };
+        const res = await runOne(job);
+        const failures = [...((res.summary && res.summary.failures) || [])];
+        const inspect = [...((res.summary && res.summary.inspect) || [])];
+        for (const j of extraJobs) {
+          checkCancel();
           const r2 = await runOne(j);
-          items.push(...((r2.summary && r2.summary.inspect) || []));
+          inspect.push(...((r2.summary && r2.summary.inspect) || []));
           failures.push(...((r2.summary && r2.summary.failures) || []));
         }
-        showInspect(ctx, results, items, { failures, warnings: api.warnings, zipName });
-      } else if (onResult) {
-        await onResult(res, { failures, warnings: api.warnings });
-      } else {
-        await showOutputs(ctx, results, res.outputs || [], { elapsed: res.summary ? res.summary.elapsed_ms : 0, failures, warnings: api.warnings, zipName, preview });
+        const elapsed = Math.round(performance.now() - t0);
+        showCancel(false);
+        const outs = (res.outputs || []).filter((o) => o.data);
+        if (spec.render === "inspect") showInspect(inspect);
+        else if (spec.render === "ocr-text") showOcrText(res, inputs[0]);
+        else if (outs.length) showFiles(outs, inputs);
+        finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length);
+      } catch (e) {
+        showCancel(false);
+        const info = errInfo(e);
+        if (info.code === "E-CANCELLED" || state.cancelled) ctx.status("warn", "Cancelled. Nothing was saved.", { code: "E-CANCELLED" });
+        else showErr(e);
+      } finally {
+        fetchListeners.delete(onFetch);
+        running = null;
+        act.setProgress(null);
+        changed();
       }
-      api.setStatus(failures.length ? `${failures.length} file${failures.length === 1 ? "" : "s"} failed.` : "Done.");
-      ctx.sound(failures.length ? "error" : "success");
-    } catch (e) {
-      api.setHandle(null);
-      const info = errInfo(e);
-      if (info.code === "E-CANCELLED") {
-        api.setStatus("Cancelled.");
-        results.append(ctx.el("div", { class: "sx-msg sx-msg--warn", text: "Cancelled. Nothing was saved." }));
-      } else {
-        api.setStatus("Failed.");
-        results.append(errBox(info));
+    }
+
+    function finish(failures, warnings, elapsed, made) {
+      const secs = elapsed < 1000 ? `${elapsed} ms` : `${(elapsed / 1000).toFixed(1)} s`;
+      if (failures.length) {
+        const f = errInfo(failures[0]);
+        const lead = made ? `${failures.length} of ${files.length} file${files.length === 1 ? "" : "s"} failed. ` : "";
+        ctx.status(made ? "warn" : "err", `${lead}${sentences(f, failures[0].input)}`, { code: f.code });
         ctx.sound("error");
+      } else if (!made) {
+        ctx.status("warn", "The engine finished but made no file.", { code: "E-SITE-EMPTY" });
+      } else {
+        ctx.status("ok", `Done in ${secs}.${warnings.length ? ` ${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings[0]}${warnings.length > 1 ? " …" : ""}` : ""}`, { autoHide: warnings.length ? false : 8000 });
       }
-    } finally {
-      stopTracking();
     }
-  }
 
-  function engineMissing(ctx, why) {
-    return ctx.el("div", { class: "sx-msg sx-msg--warn" },
-      "The in-browser engine is not deployed on this copy of the site (", why, "). Run the same tool on your computer with the command below.");
-  }
-
-  function cliHint(ctx, files) {
-    const { el } = ctx;
-    let cmd = ctx.tool.cli || "oxi --help";
-    if (files && files.length) {
-      const q = shellQuote(files[0].name);
-      cmd = cmd.replace(/\b(?:a\.pdf|big\.pdf|report\.pdf|scan\.pdf|in\.pdf|locked\.pdf|letter\.docx|notes\.md|deck\.pptx|book\.xlsx|pack\.7z|big\.log|in\.txt|page\.jpg|photo\.jpg)\b/, () => q);
+    function showFiles(outs, inputs) {
+      const byName = new Map(inputs.map((f) => [f.name, f]));
+      const list = outs.map((o) => {
+        const mime = MIME[o.format] || undefined;
+        const src = o.input ? byName.get(o.input) : inputs.length === 1 && outs.length === 1 ? inputs[0] : null;
+        const sameKind = src && extOf(src.name) === extOf(o.name);
+        return { name: spec.rename ? spec.rename(o.name, inputs) : o.name, bytes: new Uint8Array(o.data), mime, before: sameKind ? src.size : undefined };
+      });
+      const stem = stemOf(inputs[0] && inputs[0].name);
+      ctx.results(list, { zipName: `${stem}-${ctx.tool.id}.zip`, title: list.length > 1 ? `${list.length} files are ready` : undefined });
+      if (spec.preview || modelIds) {
+        const first = list[0];
+        const mime = first.mime || "";
+        const k = mime.split("/")[0];
+        const playable = k === "image" || (["audio", "video"].includes(k) && document.createElement(k).canPlayType(first.name.endsWith(".opus") ? "audio/ogg; codecs=opus" : mime));
+        if (playable) {
+          const url = keepUrl(new Blob([first.bytes], { type: mime }));
+          const node = k === "image"
+            ? el("img", { src: url, alt: `Preview of ${first.name}` })
+            : el(k, { src: url, controls: true, playsinline: true, preload: "metadata", "aria-label": `Preview of ${first.name}` });
+          showView(`Preview · ${first.name}`, el("div", { class: `xw-prev${mime === "image/png" && modelIds ? " xw-prev--checker" : ""}` }, node));
+        }
+      }
     }
-    const cmds = Array.isArray(ctx.tool.cmds) && ctx.tool.cmds.length ? ctx.tool.cmds.map(([label, c], i) => [label, i === 0 ? cmd : c]) : [["", cmd]];
-    return el("details", { class: "sx-cli" },
-      el("summary", { text: "Do it on your computer instead" }),
-      el("div", { class: "sx-cli__body" },
-        el("p", { class: "muted", text: "Same engine, as a single binary: no download per tool, no size limits, multi-core." }),
-        ...cmds.map(([label, c]) => el("div", { style: { marginTop: "8px" } },
-          label ? el("span", { class: "label", text: label }) : null,
-          el("pre", { class: "sx-out", style: { marginTop: "4px" }, text: c }),
-          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Copy command", onClick: () => ctx.copy(c) }))),
-        el("div", { class: "sx-btns", style: { marginTop: "10px" } },
-          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Install the CLI →", onClick: () => ctx.gotoAdvanced("install") }))));
-  }
 
-  /* ------------------------------------------------ file list */
-  function fileList(ctx, { accept, multiple, onChange, label }) {
-    const { el } = ctx;
-    const files = [];
-    const ul = el("ul", { class: "sx-files" });
-    const draw = () => {
-      ul.textContent = "";
-      files.forEach((f, i) => ul.append(el("li", {},
-        el("span", { text: f.name }),
-        el("span", { class: "muted", text: ctx.fmtBytes(f.size) }),
-        el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Remove", "aria-label": `Remove ${f.name}`, onClick: () => { files.splice(i, 1); draw(); onChange(files); } }))));
-      ul.hidden = files.length === 0;
-    };
-    const add = (fs) => {
-      if (!multiple) files.length = 0;
-      files.push(...(multiple ? fs : fs.slice(0, 1)));
-      draw();
-      onChange(files);
-    };
-    draw();
-    const drop = ctx.fileDrop({ accept, multiple, label: label || (multiple ? "Drop files here or click to browse" : "Drop a file here or click to browse"), hint: "Processed in this tab by the Rust engine. Nothing is uploaded.", onFiles: add });
-    return { node: el("div", {}, drop, ul), files, add };
-  }
+    function showInspect(items) {
+      const byInput = new Map();
+      for (const it of items) {
+        const k = it.input || "file";
+        if (!byInput.has(k)) byInput.set(k, []);
+        byInput.get(k).push(...flatPairs(it.result));
+      }
+      if (!byInput.size) return;
+      const json = JSON.stringify(items.map((i) => ({ input: i.input, tool: i.tool, result: i.result })), null, 2);
+      const stem = stemOf(files[0] && files[0].name);
+      showView(byInput.size > 1 ? `Details of ${byInput.size} files` : "Details",
+        ...[...byInput].map(([name, rows]) => el("div", { class: "sx-field" },
+          byInput.size > 1 ? el("span", { text: name }) : null,
+          rows.length ? el("dl", { class: "sx-kv" }, ...rows.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { class: v.length > 18 ? "is-small" : null, text: v }))))
+            : el("p", { class: "muted", text: "Nothing to report." }))),
+        el("div", { class: "sx-btns" },
+          el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Copy as JSON", onClick: () => ctx.copy(json, "details") }),
+          el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Download .json", onClick: () => ctx.download(new Blob([json], { type: MIME.json }), `${stem}-info.json`, MIME.json) })));
+    }
 
-  const toolsOf = (spec, values) => (typeof spec.tools === "function" ? spec.tools(values) : spec.tools || []);
+    function showOcrText(res, file) {
+      const item = ((res.summary && res.summary.inspect) || [])[0];
+      let text = "";
+      if (item && item.result) text = typeof item.result.text === "string" ? item.result.text : (item.result.words || []).map((w) => w.text).join(" ");
+      if (!item) {
+        const out = (res.outputs || []).find((o) => o.data);
+        if (out) { try { text = JSON.parse(new TextDecoder().decode(out.data)).text || ""; } catch { text = new TextDecoder().decode(out.data); } }
+      }
+      const stem = stemOf(file.name);
+      const ta = el("textarea", { class: "xw-text", rows: "8", "aria-label": "Recognised text", spellcheck: "false" });
+      ta.value = text;
+      const files2 = () => [
+        { name: `${stem}.txt`, bytes: new TextEncoder().encode(ta.value), mime: "text/plain" },
+        { name: `${stem}.md`, bytes: new TextEncoder().encode(ta.value), mime: "text/markdown" },
+      ];
+      const docxBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Make .docx" });
+      docxBtn.addEventListener("click", async () => {
+        docxBtn.disabled = true;
+        docxBtn.textContent = "Making .docx…";
+        try {
+          const { client } = await getClient();
+          const r = await client.run({ format: "docx" }, [{ name: `${stem}.md`, data: new TextEncoder().encode(ta.value).buffer }]).result;
+          if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
+          const out = (r.outputs || []).find((o) => o.data);
+          if (!out) throw (r.summary && r.summary.failures && r.summary.failures[0]) || siteErr("E-SITE-EMPTY", "No document was made.");
+          ctx.results([...files2(), { name: `${stem}.docx`, bytes: new Uint8Array(out.data), mime: MIME.docx }], { zipName: `${stem}-text.zip` });
+        } catch (e) { showErr(e); } finally { docxBtn.disabled = false; docxBtn.textContent = "Make .docx"; }
+      });
+      showView("Recognised text",
+        text ? null : el("div", { class: "sx-msg sx-msg--warn", text: "No text was found on this image." }),
+        ta,
+        el("div", { class: "sx-btns" },
+          el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Copy text", onClick: () => ctx.copy(ta.value, "text") }),
+          el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Update files", onClick: () => ctx.results(files2(), { zipName: `${stem}-text.zip` }) }),
+          docxBtn));
+      if (text) ctx.results(files2(), { zipName: `${stem}-text.zip` });
+    }
+
+    /* ---------------- start */
+    // Opened with files (home, "Use in…", a share): take them and start when nothing is missing.
+    const autoRun = Boolean(ctx.files && ctx.files.length);
+    act.setDisabled(true);
+    viewSec.hidden = true;
+    runSec.hidden = true;
+    drawFiles();
+    Promise.all([loadManifest(), checkModels()]).then(([m]) => {
+      manifest = m;
+      if (modelIds && !pickModule(manifest, { tools: toolsOf(spec, values), outFmt: spec.outFmt || null })) {
+        engineNote.textContent = "";
+        ctx.status("warn", `This engine build has no ML module (${toolsOf(spec, values).join(" + ")}). Add the model now; until then, use the command line in About.`, { code: "E-WASM-ML" });
+      }
+      changed();
+      if (autoRun && files.length && !spec.manual && modelsReady && mod) {
+        try { spec.job(Object.assign({}, values, { password: "" }), files.slice()); } catch { return; }
+        act.run();
+      }
+    }, (e) => {
+      engineNote.textContent = "";
+      ctx.status("warn", `The in-browser engine is not on this copy of the site (${e && e.message ? e.message : e}). Run the same tool on your computer: see Command line in About.`, { code: "E-SITE-ENGINE" });
+    });
+    if (autoRun) addFiles(ctx.files);
+  }
 
   /* ------------------------------------------------ E.wasm */
   E.wasm = function runWasm(mount, ctx) {
-    const { el } = ctx;
-    registerIsolation();
     const spec = SPECS[ctx.tool.id];
-    const { field, errBox } = makeUi(ctx);
     if (!spec) {
-      mount.append(errBox({ code: "E-SITE", message: `No in-browser recipe for ${ctx.tool.id}.` }), cliHint(ctx));
+      ctx.status("err", `No in-browser recipe for ${ctx.tool.id}. Use the command line in About.`, { code: "E-SITE" });
       return;
     }
-    const values = {};
-    const results = el("div", {});
-    let manifest = null;
-    let mod = null;
-    const pwd = el("input", { type: "password", autocomplete: spec.password === "new" ? "new-password" : "current-password" });
-    const pwd2 = el("input", { type: "password", autocomplete: "new-password" });
-    const recip = el("textarea", { rows: "2", placeholder: "age1… (one per line; leave empty to use the passphrase)", style: { minHeight: "60px" } });
-    values.mode = "encrypt";
-
-    const optFields = (spec.opts || []).map((o) => field(o, values));
-    const pwdFields = [];
-    if (spec.password === "new") {
-      pwdFields.push(el("div", { class: "sx-row" },
-        el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Password" }), pwd),
-        el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Repeat password" }), pwd2)));
-    } else if (spec.password === "open") {
-      pwdFields.push(el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Current password" }), pwd));
-    } else if (spec.password === "age") {
-      const recipWrap = el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Or encrypt to age public keys" }), recip);
-      const armor = field({ key: "armor", label: "ASCII armor (text output)", type: "check" }, values);
-      const seg = el("div", { class: "sx-seg", role: "group", "aria-label": "Mode" });
-      const pwdWrap2 = el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Repeat passphrase" }), pwd2);
-      const setMode = (m) => {
-        values.mode = m;
-        for (const b of seg.children) b.setAttribute("aria-pressed", String(b.dataset.v === m));
-        recipWrap.hidden = m === "decrypt";
-        armor.hidden = m === "decrypt";
-        pwdWrap2.hidden = m === "decrypt";
-        box.api.refresh();
-      };
-      for (const [v, t] of [["encrypt", "Encrypt"], ["decrypt", "Decrypt .age"]]) seg.append(el("button", { type: "button", dataset: { v }, "aria-pressed": String(v === "encrypt"), text: t, onClick: () => setMode(v) }));
-      pwdFields.push(el("div", { class: "sx-field" }, el("span", { text: "Mode" }), seg),
-        el("div", { class: "sx-row" },
-          el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Passphrase" }), pwd),
-          pwdWrap2),
-        recipWrap, armor);
-    }
-
-    const picker = fileList(ctx, {
-      accept: spec.accept, multiple: Boolean(spec.multiple),
-      onChange: () => { box.api.refresh(); },
-    });
-
-    function currentModule() {
-      if (!manifest) return null;
-      const names = picker.files.map((f) => f.name);
-      const inFmts = spec.inFmt ? [spec.inFmt] : names.map((n) => formatOf(manifest, n));
-      let tools = toolsOf(spec, values);
-      if (ctx.tool.id === "age-encrypt" && values.mode === "decrypt") tools = ["crypto.decrypt"];
-      return pickModule(manifest, { tools, inFmts: inFmts.length ? inFmts : [spec.inFmt || null], outFmt: spec.outFmt || null });
-    }
-
-    const box = runBox(ctx, {
-      async describe(api) {
-        if (!manifest) { api.setEnabled(false); return; }
-        mod = currentModule();
-        if (!picker.files.length) {
-          const guess = mod || pickModule(manifest, { tools: toolsOf(spec, values), inFmts: [spec.inFmt || formatOf(manifest, `x${(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
-          api.note.textContent = guess ? sizeNote(ctx, manifest, guess, spec) : "Add a file to start.";
-          api.setEnabled(false);
-          return;
-        }
-        if (!mod) {
-          api.note.textContent = "This engine build has no module for these files. Check the file types, or use the CLI below.";
-          api.setEnabled(false);
-          return;
-        }
-        api.note.textContent = sizeNote(ctx, manifest, mod, spec);
-        api.setEnabled(true);
-      },
-      async start(api) {
-        if (spec.password === "new" || (spec.password === "age" && values.mode === "encrypt" && !recip.value.trim())) {
-          if (!pwd.value) { results.textContent = ""; results.append(errBox({ code: "E-SITE-PASSWORD", message: "Enter a password first." })); return; }
-          if (pwd.value !== pwd2.value) { results.textContent = ""; results.append(errBox({ code: "E-SITE-PASSWORD", message: "The two passwords differ." })); return; }
-        }
-        if ((spec.password === "open" || (spec.password === "age" && values.mode === "decrypt")) && !pwd.value) {
-          results.textContent = ""; results.append(errBox({ code: "E-SITE-PASSWORD", message: "Enter the password of the file." })); return;
-        }
-        values.password = pwd.value;
-        values.recipients = recip.value;
-        let job;
-        try { job = spec.job(values, picker.files); } catch (e) {
-          results.textContent = "";
-          results.append(errBox(errInfo(e)));
-          api.setStatus("Failed.");
-          return;
-        }
-        const tools = toolsOf(spec, values);
-        mod = currentModule(); // options such as "Convert to" can change the module
-        if (tools.length && !mod) {
-          results.textContent = "";
-          results.append(errBox({ code: "E-SITE-MODULE", message: "This engine build has no module for these options." }));
-          return;
-        }
-        await runJob(ctx, api, {
-          manifest, module: tools.length && mod ? mod.name : null, job, files: picker.files, results,
-          zipName: `${stemOf(picker.files[0] && picker.files[0].name)}-${ctx.tool.id}`,
-          preview: Boolean(spec.preview), inspect: spec.render === "inspect", more: spec.more,
-        });
-      },
-    });
-
-    const optsPanel = optFields.length || pwdFields.length
-      ? ctx.panel("Options", ...pwdFields, optFields.length ? el("div", { class: "sx-row", style: { marginTop: pwdFields.length ? "12px" : null } }, ...optFields) : null)
-      : null;
-    const engineMsg = el("div", {});
-    // The page's own "CLI equivalent" disclosure (simple.js) is the do-it-on-your-computer hint.
-    mount.append(...[
-      ctx.panel(spec.multiple ? "Choose files" : "Choose a file", picker.node),
-      optsPanel,
-      ctx.panel("Run", engineMsg, box.box),
-      results,
-    ].filter(Boolean));
-    box.api.setEnabled(false);
-    box.api.note.textContent = "Checking the in-browser engine…";
-    loadManifest().then((m) => { manifest = m; box.api.refresh(); }, (e) => {
-      box.api.note.textContent = "";
-      engineMsg.append(engineMissing(ctx, e.message));
-    });
-    if (ctx.file) picker.add([ctx.file]);
+    mountTool(mount, ctx, spec);
   };
 
   /* ------------------------------------------------ Models panel */
   function modelsPanel(ctx, ids, onChange) {
     const { el } = ctx;
-    const { errBox } = makeUi(ctx);
-    const wrap = el("div", { class: "sx-engine" });
+    const wrap = el("div", { class: "sx-sec__b" });
     const msg = el("div", {});
+    const showErr = (code, message, hint) => { msg.textContent = ""; msg.append(el("div", { class: "sx-msg sx-msg--err", role: "alert" }, `${message}${hint ? ` ${hint}` : ""} `, el("code", { text: code }))); };
     async function draw() {
       wrap.textContent = "";
       const kind = await modelStore.kind();
@@ -1098,8 +1531,8 @@
         const total = m.files.reduce((s, f) => s + f.bytes, 0);
         const accept = el("input", { type: "checkbox" });
         const input = el("input", { type: "file", accept: ".onnx", multiple: m.files.length > 1, hidden: true });
-        const pickBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: installed ? "Replace file…" : `Choose file${m.files.length > 1 ? "s" : ""}…`, onClick: () => input.click() });
-        const dlBtn = m.cors ? el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Download in browser", onClick: () => download(id) }) : null;
+        const pickBtn = el("button", { type: "button", class: `btn btn--sm xw-tap ${installed ? "btn--ghost" : "btn--primary"}`, text: installed ? "Replace file…" : `Choose file${m.files.length > 1 ? "s" : ""}…`, onClick: () => input.click() });
+        const dlBtn = m.cors ? el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Download in browser", onClick: () => download(id) }) : null;
         const gate = () => { const ok = !m.needsAccept || accept.checked; pickBtn.disabled = !ok; if (dlBtn) dlBtn.disabled = !ok; };
         accept.addEventListener("change", gate);
         gate();
@@ -1108,20 +1541,20 @@
           input.value = "";
           await addFiles(id, fs);
         });
-        wrap.append(el("div", { class: "sx-panel", style: { padding: "12px", margin: "0" } },
-          el("div", { style: { display: "flex", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", alignItems: "baseline" } },
+        wrap.append(el("div", { class: "xw-model" },
+          el("div", { class: "xw-model__h" },
             el("b", { text: m.title }),
             el("span", { class: installed ? "fmt fmt--sheets" : "fmt", text: installed ? "Installed" : "Not installed" })),
-          el("dl", { class: "sx-kv", style: { marginTop: "8px" } },
-            el("div", {}, el("dt", { text: "Size" }), el("dd", { text: ctx.fmtBytes(total) })),
-            el("div", {}, el("dt", { text: "Licence" }), el("dd", { text: m.licence })),
-            ...m.files.map((f) => el("div", {}, el("dt", { text: "File" }), el("dd", { class: "is-small" }, el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer", text: f.path.split("/").pop() }), ` → ${f.path}`)))),
-          m.cors ? null : el("p", { class: "muted", style: { fontSize: "12.5px", lineHeight: "18px", margin: "8px 0" } },
-            "The host of this model does not allow downloads from web pages (no CORS headers), so: click the file link", m.files.length > 1 ? "s" : "", " above to save ", m.files.length > 1 ? "them" : "it", ", then choose ", m.files.length > 1 ? "them" : "it", " here. Each file is checked against its SHA-256 from MODELS.md."),
-          m.needsAccept ? el("label", { class: "sx-check", style: { height: "auto", alignItems: "flex-start" } }, accept,
-            el("span", {}, "I accept the ", el("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer", text: "CC-BY-SA-4.0" }), " licence of these weights (like the CLI's ", el("code", { text: "--accept-licence" }), ").")) : null,
-          el("div", { class: "sx-btns", style: { marginTop: "8px" } }, pickBtn, dlBtn,
-            installed ? el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Remove", onClick: async () => {
+          el("dl", { class: "sx-kv" },
+            el("div", {}, el("dt", { text: "Size" }), el("dd", { class: "is-small", text: ctx.fmtBytes(total) })),
+            el("div", {}, el("dt", { text: "Licence" }), el("dd", { class: "is-small", text: m.licence })),
+            ...m.files.map((f) => el("div", {}, el("dt", { text: "File" }), el("dd", { class: "is-small" }, el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer", text: f.path.split("/").pop() }))))),
+          installed || m.cors ? null : el("p", { class: "xw-note" },
+            "The model's host does not allow downloads from web pages, so save the file", m.files.length > 1 ? "s" : "", " with the link", m.files.length > 1 ? "s" : "", " above, then choose ", m.files.length > 1 ? "them" : "it", " here. Each file is checked against its SHA-256."),
+          m.needsAccept && !installed ? el("label", { class: "sx-check" }, accept,
+            el("span", {}, "I accept the ", el("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer", text: "CC-BY-SA-4.0" }), " licence of these weights")) : null,
+          el("div", { class: "sx-btns" }, pickBtn, dlBtn,
+            installed ? el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Remove", onClick: async () => {
               for (const f of m.files) await modelStore.remove(f.path);
               if (clientP) {
                 try {
@@ -1134,7 +1567,7 @@
             } }) : null),
           input));
       }
-      wrap.append(el("p", { class: "muted", style: { fontSize: "12.5px", margin: "0" }, text: `Models are stored on this device only (${kind === "opfs" ? "Origin Private File System" : "IndexedDB"}) and survive reloads.` }), msg);
+      wrap.append(el("p", { class: "xw-note", text: `Models are stored on this device only (${kind === "opfs" ? "Origin Private File System" : "IndexedDB"}) and survive reloads.` }), msg);
     }
     async function addFiles(id, fs) {
       const m = MODELS[id];
@@ -1145,18 +1578,20 @@
         const target = m.files.find((f) => f.bytes === buf.byteLength);
         const hash = target ? await sha256Hex(buf) : null;
         if (!target || hash !== target.sha256) {
-          msg.append(errBox({ code: "E-ML-MODEL-HASH", message: `${file.name} is not one of the ${m.title} files (size or SHA-256 differs).`, hint: `Expected ${m.files.map((f) => `${f.path.split("/").pop()} (${f.bytes} bytes)`).join(" or ")}.` }));
+          showErr("E-ML-MODEL-HASH", `${file.name} is not one of the ${m.title} files (its size or SHA-256 differs).`, `Expected ${m.files.map((f) => `${f.path.split("/").pop()} (${f.bytes} bytes)`).join(" or ")}.`);
           continue;
         }
         try {
           await modelStore.put(target.path, buf);
           added++;
         } catch (e) {
-          msg.append(errBox({ code: "E-ML-STORE", message: `Could not store ${file.name}: ${e && e.message ? e.message : e}`, hint: "Private windows may block site storage." }));
+          showErr("E-ML-STORE", `Could not store ${file.name}: ${e && e.message ? e.message : e}.`, "Private windows may block site storage.");
         }
       }
+      const errNode = msg.firstChild;
       if (added) ctx.toast(`Stored ${added} model file${added === 1 ? "" : "s"}`);
       await draw();
+      if (errNode) msg.append(errNode);
       onChange();
     }
     async function download(id) {
@@ -1171,8 +1606,7 @@
         }
         await addFiles(id, fs);
       } catch (e) {
-        msg.textContent = "";
-        msg.append(errBox({ code: "E-ML-DOWNLOAD", message: `The browser could not download it: ${e && e.message ? e.message : e}`, hint: "The host may not allow web-page downloads. Save the file with the link and choose it here." }));
+        showErr("E-ML-DOWNLOAD", `The browser could not download it: ${e && e.message ? e.message : e}.`, "Save the file with the link and choose it here.");
       }
     }
     draw();
@@ -1182,157 +1616,34 @@
   /* ------------------------------------------------ E.ml (local ML tools) */
   const ML_SPECS = {
     "ocr-pdf": {
-      accept: PDF_IN, models: ["ocrs-en"], tools: ["pdf.ocr", "ml.ocr"], fonts: true,
-      opts: [{ key: "dpi", label: "Recognition resolution (DPI)", type: "select", def: "300", choices: [["200", "200 (faster)"], ["300", "300"], ["400", "400 (small print)"]] },
+      accept: PDF_IN, models: ["ocrs-en"], tools: ["pdf.ocr", "ml.ocr"], fonts: true, label: "Make searchable", outFmt: "pdf",
+      opts: [{ key: "dpi", label: "Recognition resolution", type: "select", def: "300", choices: [["200", "200 DPI (faster)"], ["300", "300 DPI"], ["400", "400 DPI (small print)"]] },
         { key: "force", label: "Also re-read pages that already have text", type: "check" }],
       job: (v) => ({ pipeline: { steps: [{ tool: "pdf.ocr", opts: Object.assign({ engine: "ml", dpi: Number(v.dpi) }, v.force ? { force: true } : {}) }] } }),
     },
     "ocr-doc": {
-      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", models: ["ocrs-en"], tools: ["ml.ocr"],
+      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", models: ["ocrs-en"], tools: ["ml.ocr"], label: "Recognize text", render: "ocr-text", sample: "text-png",
       job: () => ({ pipeline: { steps: [{ tool: "ml.ocr", opts: { lang: "eng" } }] } }),
     },
     "lift": {
-      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff", models: ["u2netp"], tools: ["ml.remove-background"], outFmt: "png",
+      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff", models: ["u2netp"], tools: ["ml.remove-background"], outFmt: "png", label: "Remove background", preview: true,
       opts: [{ key: "edge", label: "Edges", type: "select", def: "soft", choices: [["soft", "Soft (keeps hair and fur)"], ["hard", "Hard cut-out"]] }],
       job: (v) => ({ format: "png", pipeline: { steps: [{ tool: "ml.remove-background", opts: v.edge === "hard" ? { threshold: 0.5 } : {} }] } }),
     },
   };
 
   E.ml = function runMl(mount, ctx) {
-    const { el } = ctx;
-    registerIsolation();
     const mode = (ctx.tool.kind || "").split(":")[1];
     const spec = ML_SPECS[mode];
-    const { field, errBox } = makeUi(ctx);
-    const values = {};
-    const results = el("div", {});
-    const engineMsg = el("div", {});
-    const cliSlot = el("div", {});
-    let manifest = null;
-    let mod = null;
-    let modelsReady = false;
-
-    const picker = fileList(ctx, { accept: spec.accept, multiple: false, onChange: (fs) => { box.api.refresh(); cliSlot.textContent = ""; cliSlot.append(cliHint(ctx, fs)); } });
-    const models = modelsPanel(ctx, spec.models, async () => { await checkModels(); box.api.refresh(); });
-    async function checkModels() {
-      modelsReady = true;
-      for (const id of spec.models) if (!(await modelInstalled(id))) modelsReady = false;
+    if (!spec) {
+      ctx.status("err", `No in-browser recipe for ${ctx.tool.id}. Use the command line in About.`, { code: "E-SITE" });
+      return;
     }
-
-    const box = runBox(ctx, {
-      async describe(api) {
-        if (!manifest) { api.setEnabled(false); return; }
-        if (!mod) {
-          api.note.textContent = "";
-          api.setEnabled(false);
-          return;
-        }
-        if (!modelsReady) { api.note.textContent = "Add the model above first. It is stored on this device and reused."; api.setEnabled(false); return; }
-        api.note.textContent = sizeNote(ctx, manifest, mod, spec);
-        api.setEnabled(picker.files.length > 0);
-      },
-      async start(api) {
-        const file = picker.files[0];
-        if (mode === "ocr-doc") {
-          await runJob(ctx, api, {
-            manifest, module: mod.name, job: spec.job(values), files: [file], models: spec.models, results,
-            onResult: async (res, { failures, warnings }) => showOcrText(res, file, failures, warnings),
-          });
-          return;
-        }
-        await runJob(ctx, api, {
-          manifest, module: mod.name, job: spec.job(values), files: [file], models: spec.models, results, zipName: stemOf(file.name),
-          onResult: async (res, extra) => {
-            const after = [];
-            if (mode === "lift") {
-              const png = (res.outputs || []).find((o) => o.data);
-              if (png) {
-                const url = URL.createObjectURL(new Blob([png.data], { type: "image/png" }));
-                ctx.onCleanup(() => URL.revokeObjectURL(url));
-                after.push(el("div", { class: "sx-preview__box", style: { marginTop: "12px", background: "repeating-conic-gradient(var(--bg-sunken) 0 25%, var(--bg-elevated) 0 50%) 0 0 / 20px 20px", borderRadius: "var(--radius-md)", padding: "8px", textAlign: "center" } },
-                  el("img", { src: url, alt: "Cut-out preview", style: { maxWidth: "100%", maxHeight: "360px" } })));
-              }
-            }
-            await showOutputs(ctx, results, res.outputs || [], { elapsed: res.summary ? res.summary.elapsed_ms : 0, failures: extra.failures, warnings: extra.warnings, after });
-          },
-        });
-      },
-    });
-
-    function showOcrText(res, file, failures, warnings) {
-      results.textContent = "";
-      const item = ((res.summary && res.summary.inspect) || [])[0];
-      let text = "";
-      if (item && item.result) text = typeof item.result.text === "string" ? item.result.text : (item.result.words || []).map((w) => w.text).join(" ");
-      if (!item) {
-        const out = (res.outputs || []).find((o) => o.data);
-        if (out) { try { const j = JSON.parse(new TextDecoder().decode(out.data)); text = j.text || ""; } catch { text = new TextDecoder().decode(out.data); } }
-      }
-      const stem = stemOf(file.name);
-      const ta = el("textarea", { value: text, rows: "10", "aria-label": "Recognised text" });
-      const docxBtn = el("button", { type: "button", class: "btn btn--ghost", text: "Download .docx" });
-      docxBtn.addEventListener("click", () => toDocx(ta.value, stem, docxBtn));
-      results.append(ctx.panel("Recognised text",
-        failures.length ? failures.map((f) => errBox(errInfo(f))) : null,
-        text ? null : el("div", { class: "sx-msg sx-msg--warn", text: "No text was found on this image." }),
-        ta,
-        el("div", { class: "sx-btns", style: { marginTop: "10px" } },
-          el("button", { type: "button", class: "btn btn--primary", text: "Download .md", onClick: () => ctx.download(new Blob([ta.value], { type: "text/markdown" }), `${stem}.md`, "text/markdown") }),
-          docxBtn,
-          el("button", { type: "button", class: "btn btn--ghost", text: "Download .txt", onClick: () => ctx.download(new Blob([ta.value], { type: "text/plain" }), `${stem}.txt`, "text/plain") }),
-          el("button", { type: "button", class: "btn btn--ghost", text: "Copy", onClick: () => ctx.copy(ta.value) })),
-        warnings.length ? el("details", { class: "sx-cli" }, el("summary", { text: `${warnings.length} warning(s)` }), el("pre", { class: "sx-out", text: warnings.join("\n") })) : null));
-    }
-
-    async function toDocx(text, stem, btn) {
-      btn.disabled = true;
-      const old = btn.textContent;
-      btn.textContent = "Building .docx…";
-      try {
-        const { client } = await getClient();
-        const data = new TextEncoder().encode(text).buffer;
-        const res = await client.run({ format: "docx" }, [{ name: `${stem}.md`, data }]).result;
-        if (res.module) { loadedThisSession.add(res.module); markFetched(res.module); }
-        const out = (res.outputs || []).find((o) => o.data);
-        if (!out) throw (res.summary && res.summary.failures && res.summary.failures[0]) || new Error("no output");
-        ctx.download(new Blob([out.data], { type: MIME.docx }), `${stem}.docx`, MIME.docx);
-      } catch (e) {
-        results.append(errBox(errInfo(e)));
-      } finally {
-        btn.disabled = false;
-        btn.textContent = old;
-      }
-    }
-
-    const optFields = (spec.opts || []).map((o) => field(o, values));
-    mount.append(...[
-      ctx.panel(mode === "ocr-pdf" ? "Choose a scanned PDF" : "Choose an image", picker.node),
-      ctx.panel(`Model${spec.models.length > 1 || MODELS[spec.models[0]].files.length > 1 ? "s" : ""} (one-time setup)`, models.node),
-      optFields.length ? ctx.panel("Options", el("div", { class: "sx-row" }, ...optFields)) : null,
-      ctx.panel("Run", engineMsg, box.box),
-      results,
-      cliSlot,
-    ].filter(Boolean));
-    cliSlot.append(cliHint(ctx));
-    box.api.setEnabled(false);
-    box.api.note.textContent = "Checking the in-browser engine…";
-    Promise.all([loadManifest(), checkModels()]).then(([m]) => {
-      manifest = m;
-      mod = pickModule(manifest, { tools: spec.tools, outFmt: spec.outFmt || null });
-      if (!mod) {
-        engineMsg.append(el("div", { class: "sx-msg sx-msg--warn" },
-          "Model support is coming to the in-browser engine: this build has no ML module yet (", el("code", { text: spec.tools.join(" + ") }), "). You can add the model now; until then, run it on your computer with the command below."));
-      }
-      box.api.refresh();
-    }, (e) => {
-      box.api.note.textContent = "";
-      engineMsg.append(engineMissing(ctx, e.message));
-    });
-    if (ctx.file) picker.add([ctx.file]);
+    mountTool(mount, ctx, spec, { models: spec.models });
   };
 
   /** Engine download progress for editors: cb({ name, kind: "module" | "fonts", loaded, total, done }) for every
-   *  module or font-pack download (the same worker reports trackDownloads uses). Returns an unsubscribe function. */
+   *  module or font-pack download (the same worker reports the tool pages use). Returns an unsubscribe function. */
   function onDownloadProgress(cb) {
     let off = null, dead = false;
     loadManifest().then((manifest) => {
@@ -1351,5 +1662,5 @@
   }
 
   // For tests and the console: the pieces above, without the DOM.
-  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress };
+  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, zipStore };
 })();
