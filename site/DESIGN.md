@@ -82,9 +82,10 @@ ctx.options(title, ...nodes)  // rail on desktop; a collapsible <details> when s
 ctx.output(title, ...nodes)   // main column under input. Called with no nodes it stays hidden until
                               // something is appended to its body (.sx-sec__b).
 ctx.panel(title, ...nodes)    // legacy: returns a .sx-panel to append to mount. Do not use in new code.
-ctx.fileDrop({ accept, multiple, label, hint, onFiles })
+ctx.fileDrop({ accept, multiple, label, hint, onFiles, sample })
                               // the standard drop box (accept chips, "or paste", "Try a sample").
                               // The first one on a page also receives drops/pastes made anywhere on the page.
+                              // sample(): optional; returns File | File[] (or a promise) for "Try a sample".
 ctx.acceptFiles(handler)      // explicit page-wide drop/paste target: handler(files[]). Editors use this.
 
 // The primary action
@@ -97,7 +98,8 @@ act.run()                                     // what ⌘↵ calls
 // Feedback
 ctx.status(kind, text, { code, progress, autoHide })   // inline, top of the output area.
                               // kind: "info" | "ok" | "warn" | "err" | "busy"; ctx.status(null) clears.
-ctx.results(list, opts)       // standard result list. list: [{ name, blob | bytes, mime?, before?: number }]
+ctx.results(list, opts)       // standard result list. list: [{ name, blob | bytes, mime?, before?: number, note?, thumb? }]
+                              // thumb: Blob | image URL | Node | () => (promise of) one — overrides the preview
                               // → thumbnail, name, size, before → after %, Download, Copy (text),
                               // "Use in…" (tools that accept the file, editors, Convert anything),
                               // and "Download all (.zip)" via OXI_BUILD_ZIP when there are several.

@@ -1109,6 +1109,24 @@
     });
   }
 
+  /** Result thumbnail. item.thumb (optional) overrides the built-in preview: a Blob, an image URL, a Node,
+   *  or a function returning (a promise of) one of those, e.g. a rendered first page of a PDF. */
+  function thumbFor(item, url, track) {
+    const box = el("span", { class: "sx-res__thumb" }, previewFor(item, url));
+    const put = (t) => {
+      if (!t) return;
+      if (t instanceof Node) { box.replaceChildren(t); return; }
+      let src = t;
+      if (t instanceof Blob) { src = URL.createObjectURL(t); track(src); }
+      if (typeof src === "string") box.replaceChildren(el("img", { src, alt: "", loading: "lazy", decoding: "async" }));
+    };
+    try {
+      const t = typeof item.thumb === "function" ? item.thumb() : item.thumb;
+      if (t && typeof t.then === "function") t.then(put, () => {}); else put(t);
+    } catch { /* keep the built-in preview */ }
+    return box;
+  }
+
   function previewFor(item, url) {
     const { mime, name, blob } = item;
     if (/^image\/(png|jpeg|webp|gif|bmp|avif|svg\+xml|x-icon)$/.test(mime)) return el("img", { src: url, alt: "", loading: "lazy", decoding: "async" });
@@ -1130,7 +1148,7 @@
       const name = String(f.name || "result");
       const mime = f.mime || (f.blob && f.blob.type) || mimeOf(name);
       const blob = f.blob instanceof Blob ? (f.blob.type ? f.blob : new Blob([f.blob], { type: mime })) : new Blob([f.bytes || f.data || ""], { type: mime });
-      return { name, mime, blob, before: typeof f.before === "number" ? f.before : null, note: f.note || null };
+      return { name, mime, blob, before: typeof f.before === "number" ? f.before : null, note: f.note || null, thumb: f.thumb || null };
     });
     const total = items.reduce((s, i) => s + i.blob.size, 0);
     const before = items.every((i) => i.before !== null) ? items.reduce((s, i) => s + i.before, 0) : null;
@@ -1146,7 +1164,7 @@
       const file = new File([it.blob], it.name, { type: it.mime });
       const textual = isTextual(it.mime, it.name) && it.blob.size < 2_000_000;
       ul.append(el("li", { class: "sx-res__item" },
-        el("span", { class: "sx-res__thumb" }, previewFor(it, url)),
+        thumbFor(it, url, track),
         el("span", { class: "sx-res__meta" },
           el("b", { class: "sx-res__name", title: it.name, text: it.name }),
           el("span", { class: "sx-res__size" },
@@ -1603,7 +1621,7 @@
       },
 
       /* Legacy file box; also registers the tool's drop/paste target. */
-      fileDrop({ accept, multiple, label, hint, onFiles }) {
+      fileDrop({ accept, multiple, label, hint, onFiles, sample }) {
         if (!legacyDrop) legacyDrop = { accept: accept || "", multiple: Boolean(multiple), onFiles };
         const input = el("input", { type: "file", accept: accept || null, multiple: Boolean(multiple), hidden: true });
         const take = (fs) => { if (fs.length) { playSound("drop"); onFiles(fs); } };
@@ -1613,6 +1631,11 @@
           type: "button", class: "sx-file__sample",
           onClick: async (e) => {
             e.stopPropagation();
+            if (typeof sample === "function") {
+              // The tool's own sample (e.g. a multi-page PDF for split): File, [File] or a promise of either.
+              try { const got = await sample(); const fs = (Array.isArray(got) ? got : [got]).filter(Boolean); if (fs.length) { take(fs); return; } }
+              catch { /* fall back to the generic sample */ }
+            }
             const groups = accept ? [...new Set(accept.split(",").flatMap((a) => {
               const s = a.trim().toLowerCase();
               if (s === "image/*" || s.startsWith("image/")) return s === "image/svg+xml" ? ["svg"] : ["image"];
