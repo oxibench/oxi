@@ -2795,6 +2795,8 @@
         return ["q", `/${R.multiply()} gs`, boxCm(), colour(a.color || "#fff200"), `${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re f`, "Q"].join("\n");
       case "whiteout":
         return ["q", boxCm(), "1 g", `${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re f`, "Q"].join("\n");
+      case "redact": // the black box itself; the editor rasterizes the page under it first (the PDF text is removed, not covered)
+        return ["q", boxCm(), "0 g", `${f(-hw)} ${f(-hh)} ${f(a.w)} ${f(a.h)} re f`, "Q"].join("\n");
       case "rect": {
         const sw = Number(a.width) || 0;
         const ops = ["q", boxCm()];

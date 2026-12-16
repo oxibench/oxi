@@ -8,6 +8,7 @@
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
   const SVGNS = "http://www.w3.org/2000/svg";
   const LIB = () => window.OXI_PDF_LIB;
+  const FONT_DIR = new URL("fonts/", (document.currentScript && document.currentScript.src) || new URL("editors/pdf.js", document.baseURI)).href;
 
   /* ================================================================ small helpers */
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -69,6 +70,7 @@
     line: "M5 19L19 5",
     arrow: "M5 19L19 5 M9 5h10v10",
     whiteout: "M7 20l-3.5-3.5a2 2 0 010-2.8L14 3.2a2 2 0 012.8 0l4 4a2 2 0 010 2.8L11 20 M7 20h13 M8 9l7 7",
+    redact: "M4 5.5h16 M4 18.5h9 M4 9.5h16v5H4z M8 12h8",
     image: "M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M9 9.5h.01",
     sign: "M3 15c2-5 3-8 5-8s1 6 3 6 3-6 4-6 1 4 3 4 M3 20h18",
     date: "M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4",
@@ -218,16 +220,33 @@
   const TOOLS = [
     ["select", "select", "Select", "V"], ["text", "text", "Text", "T"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
     ["rect", "rect", "Rectangle", "U"], ["ellipse", "ellipse", "Ellipse", "O"], ["line", "line", "Line", "L"], ["arrow", "arrow", "Arrow", "A"],
-    ["whiteout", "whiteout", "White-out", "W"], ["image", "image", "Image", "I"], ["sign", "sign", "Signature", "S"], ["date", "date", "Date", "D"],
+    ["redact", "redact", "Redact", "X", "removes what is under it when you export"], ["whiteout", "whiteout", "White-out", "W", "cosmetic: covers with white, the text stays in the file"],
+    ["image", "image", "Image", "I"], ["sign", "sign", "Signature", "S"], ["date", "date", "Date", "D"],
   ];
   const SWATCHES = ["#111111", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#1d4ed8", "#7c3aed", "#ffffff"];
   const HL_SWATCHES = ["#fff200", "#9dff7a", "#7ae7ff", "#ff9ad5", "#ffb866"];
-  const SCRIPT_FONTS = [
-    ["Signature", '"Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", "Lucida Handwriting", cursive'],
-    ["Casual", '"Bradley Hand", "Segoe Print", "Marker Felt", "Comic Sans MS", cursive'],
-    ["Formal", '"Apple Chancery", "Palace Script MT", "Zapfino", "Times New Roman", serif'],
-    ["Quick", '"Noteworthy", "Ink Free", "Chalkboard SE", "Brush Script MT", cursive'],
+  /* Typed signatures use two bundled OFL handwriting fonts (site/editors/fonts, see README.md there), so they look the same on every
+   * device. `has` lists the code points each subset really contains: a letter outside it would fall back to some other font. */
+  const SIG_FONTS = [
+    { id: "vibes", name: "Formal", family: "Oxi Great Vibes", file: "GreatVibes-Regular.subset.woff2", px: 230,
+      has: "20-7E A0-AC AE-148 14A-17E 2013-2014 2018-2019 201C-201D 2026" },
+    { id: "beanie", name: "Casual", family: "Oxi Reenie Beanie", file: "ReenieBeanie.subset.woff2", px: 260,
+      has: "20-7E A0-107 10C-113 116-11B 122-123 12A-12B 12E-12F 131 136-137 139-13E 141-148 14C-14D 150-15B 160-165 16A-16B 16E-173 178-17E 2013-2014 2018-2019 201C-201D 2026" },
   ];
+  const sigFontHas = (f, ch) => {
+    const cp = ch.codePointAt(0);
+    return f.has.split(" ").some((r) => { const [a, b] = r.split("-").map((x) => parseInt(x, 16)); return cp >= a && cp <= (b === undefined ? a : b); });
+  };
+  const sigFontLoads = new Map();
+  /** Load one bundled signature font with the FontFace API (same origin, once per page). Resolves true when it is ready. */
+  function loadSigFont(f) {
+    if (!sigFontLoads.has(f.id)) {
+      let face;
+      try { face = new FontFace(f.family, `url(${JSON.stringify(FONT_DIR + f.file)})`, { display: "block" }); } catch { return Promise.resolve(false); }
+      sigFontLoads.set(f.id, face.load().then(() => { document.fonts.add(face); return true; }, () => { sigFontLoads.delete(f.id); return false; }));
+    }
+    return sigFontLoads.get(f.id);
+  }
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const DATE_FORMATS = [["iso", "2026-12-17"], ["dmy", "17 Dec 2026"], ["mdy", "Dec 17, 2026"], ["us", "12/17/2026"]];
   function fmtDate(kind, d) {
@@ -241,7 +260,9 @@
   }
   const THUMB_STEPS = [112, 140, 168, 208, 260, 320];
   const DPI_LADDER = [16, 24, 36, 54, 80, 120, 170, 240, 340, 480];
-  const BOX_TYPES = new Set(["text", "highlight", "rect", "ellipse", "whiteout", "image", "sig"]);
+  const BOX_TYPES = new Set(["text", "highlight", "rect", "ellipse", "whiteout", "redact", "image", "sig"]);
+  const REDACT_DPI = 220; // pages with a redaction are rebuilt as pictures at this resolution (never below 200, see rasterDpi)
+  const mb1 = (n) => `${(n / 1e6).toFixed(1)}`;
   const TEXT_FAMILY = { sans: 'Helvetica, "Helvetica Neue", Arial, "Liberation Sans", sans-serif', mono: 'Courier, "Courier New", "Liberation Mono", monospace' };
   const DEFAULT_OPTS = {
     text: { color: "#111111", size: 14, bold: false, italic: false, font: "sans", align: "left" },
@@ -409,7 +430,61 @@
         }
       }
     }
-    const saveSignatures = () => idb.set("signatures", S.sigs.map((g) => (g.kind === "img" ? { id: g.id, kind: "img", bytes: g.bytes, mime: g.mime, ar: g.ar } : g)));
+    const saveSignatures = () => idb.set("signatures", S.sigs.map((g) => (g.kind === "img" ? { id: g.id, kind: "img", bytes: g.bytes, mime: g.mime, ar: g.ar, ppp: g.ppp, typed: g.typed } : g)));
+
+    /* ------------------------------------------------ engine progress: bytes while a module downloads, then "Working…" */
+    const EP = {
+      active: 0, since: 0, dl: new Map(), meters: new Set(), timer: 0, warm: false,
+      /** What to show now: null when idle, else {text, frac (0..1 or null), downloading}. */
+      state() {
+        if (EP.dl.size) {
+          let loaded = 0, total = 0, fontsOnly = true;
+          for (const [k, d] of EP.dl) { loaded += d.loaded; total += d.total; if (!k.startsWith("fonts:")) fontsOnly = false; }
+          return { downloading: true, frac: total ? clamp(loaded / total, 0, 1) : null, text: `Downloading ${fontsOnly ? "fonts" : "engine"}: ${mb1(loaded)} of ${mb1(total)} MB` };
+        }
+        // before the first byte arrives we cannot know if a module has to be fetched; once one has loaded (or a run has finished) it is plain work
+        return EP.active ? { downloading: false, frac: null, text: EP.warm ? "Working…" : "Starting the engine…" } : null;
+      },
+      begin() { if (!EP.active++) EP.since = performance.now(); EP.emit(); },
+      end() { EP.active = Math.max(0, EP.active - 1); EP.warm = true; if (!EP.active) EP.dl.clear(); EP.emit(); },
+      onDownload(e) { if (e.done) { EP.dl.delete(`${e.kind}:${e.name}`); if (e.kind === "module") EP.warm = true; } else EP.dl.set(`${e.kind}:${e.name}`, { loaded: e.loaded, total: Math.max(e.total, e.loaded) }); EP.emit(); },
+      emit() {
+        clearTimeout(EP.timer);
+        let wait = 0;
+        for (const m of [...EP.meters]) { if (!m.el.isConnected && !m.keep) EP.meters.delete(m); else wait = Math.max(wait, m.paint(EP.state(), performance.now() - EP.since)); }
+        if (wait > 0 && EP.active) EP.timer = setTimeout(() => EP.emit(), wait);
+      },
+      /** A progress strip. `quiet`: show "Working…" only after 600 ms (thumbnails render in many short runs); `dlOnly`: bytes only. */
+      meter(o) {
+        const opts = o || {};
+        const txt = h("span", { class: "ed-pdf-eng-txt" });
+        const bar = h("span", { class: "ed-pdf-eng-bar", role: "progressbar", "aria-label": "Engine progress", "aria-valuemin": 0, "aria-valuemax": 100 }, h("i"));
+        const el = h("div", { class: `ed-pdf-eng${opts.stage ? " ed-pdf-eng--stage" : ""}`, role: "status", "aria-live": "polite", hidden: true }, h("span", { class: "ed-pdf-spin", "aria-hidden": "true" }), h("span", { class: "ed-pdf-eng-body" }, txt, bar));
+        const m = {
+          el, keep: Boolean(opts.stage),
+          paint(st, ms) {
+            let show = Boolean(st) && !(opts.dlOnly && !st.downloading);
+            let wait = 0;
+            if (show && opts.quiet && !st.downloading && ms < 600) { show = false; wait = 620 - ms; }
+            el.hidden = !show;
+            if (!show) return wait;
+            if (txt.textContent !== st.text) txt.textContent = st.text;
+            bar.classList.toggle("is-indet", st.frac === null);
+            if (st.frac === null) bar.removeAttribute("aria-valuenow"); else bar.setAttribute("aria-valuenow", String(Math.round(st.frac * 100)));
+            bar.firstChild.style.width = st.frac === null ? "" : `${Math.round(st.frac * 100)}%`;
+            return 0;
+          },
+        };
+        EP.meters.add(m);
+        m.paint(EP.state(), performance.now() - EP.since);
+        return el;
+      },
+    };
+    {
+      const B = window.OXI_WASM_BRIDGE;
+      if (B && typeof B.onDownloadProgress === "function") cleanups.push(B.onDownloadProgress((e) => EP.onDownload(e)));
+    }
+    cleanups.push(() => clearTimeout(EP.timer));
 
     /* ------------------------------------------------ the engine: page pictures, unlock, compress, protect */
     const engine = {
@@ -435,6 +510,8 @@
           handle = client.run(job, [{ name: name || "in.pdf", data: bytes.slice().buffer }], { module });
           return handle.result;
         })();
+        EP.begin();
+        promise.then(() => EP.end(), () => EP.end());
         return { promise, cancel: () => { cancelled = true; if (handle) handle.cancel(); } };
       },
     };
@@ -707,6 +784,10 @@
           place();
           g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: "#ffffff", class: "ed-pdf-whiteout" }));
           break;
+        case "redact":
+          place();
+          g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: "#000000", class: "ed-pdf-redact" }));
+          break;
         case "rect":
           place();
           g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: a.fill || "none", stroke: a.width > 0 ? a.color : "none", "stroke-width": a.width, "pointer-events": a.fill ? "all" : "stroke" }));
@@ -774,6 +855,7 @@
     ui.root = root;
 
     const goBack = () => {
+      if (typeof ctx.close === "function") return ctx.close();
       if (typeof ctx.back === "function") return ctx.back();
       if (typeof ctx.goHome === "function") return ctx.goHome();
       if (history.length > 1) history.back();
@@ -827,7 +909,8 @@
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary", onClick: () => emptyInput.click() }, ico("plus", 16), h("span", { text: "Choose files" })),
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
 
-    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.veil, emptyInput);
+    ui.engMeter = EP.meter({ stage: true, quiet: true });
+    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.engMeter, ui.veil, emptyInput);
     ui.inspector = h("aside", { class: "ed-pdf-inspector", "aria-label": "Properties" });
     ui.sheetHandle = h("button", { type: "button", class: "ed-pdf-sheethandle", "aria-label": "Close properties", onClick: () => { S.sheet = false; refreshInspector(); } }, h("span"));
     ui.strip = h("div", { class: "ed-pdf-strip", role: "tablist", "aria-label": "Pages" });
@@ -883,8 +966,10 @@
           toolBtn("split", "Split", "", () => openSplit(), undefined, !has),
         );
       } else {
-        for (const [id, icon, label, key] of TOOLS) {
-          ui.tools.append(toolBtn(icon, label, key, () => chooseTool(id), S.tool === id, !has));
+        for (const [id, icon, label, key, note] of TOOLS) {
+          const b = toolBtn(icon, label, key, () => chooseTool(id), S.tool === id, !has);
+          if (note) b.title = `${label} (${key}): ${note}`;
+          ui.tools.append(b);
         }
       }
       ui.tools.append(h("span", { class: "ed-pdf-grow" }), h("button", { type: "button", class: "ed-pdf-tool ed-pdf-tool--sheet", title: "Properties", "aria-label": "Properties", onClick: () => { S.sheet = !S.sheet; refreshInspector(); } }, ico("sliders", 20), h("span", { class: "ed-pdf-tool-lbl", text: "Options" })));
@@ -1771,7 +1856,7 @@
           if (ev.shiftKey && (tool === "rect" || tool === "ellipse")) { w = hh = Math.max(w, hh); }
           const cx = pt[0] + (q[0] >= pt[0] ? w / 2 : -w / 2), cy = pt[1] + (q[1] >= pt[1] ? hh / 2 : -hh / 2);
           if (tool === "text") { gesture.box = { cx, cy, w, h: hh, dragged: Math.hypot(q[0] - pt[0], q[1] - pt[1]) * k > 6 }; return; }
-          const a = { id, type: tool, cx: round1(cx), cy: round1(cy), w: round1(w), h: round1(hh), rot: 0, ...(tool === "highlight" ? { color: o.color } : tool === "whiteout" ? {} : { color: o.color, width: o.width, fill: o.fill || null }) };
+          const a = { id, type: tool, cx: round1(cx), cy: round1(cy), w: round1(w), h: round1(hh), rot: 0, ...(tool === "highlight" ? { color: o.color } : tool === "whiteout" || tool === "redact" ? {} : { color: o.color, width: o.width, fill: o.fill || null }) };
           if (!selFound(id)) addAnnot(a); else updateAnnot(a);
           liveRedraw();
         },
@@ -1795,8 +1880,8 @@
           }
           const cur = selFound(id);
           if (!cur || (cur.w < 4 && cur.h < 4)) { if (cur) removeAnnot(id); liveRedraw(); return; }
-          const label = { highlight: "Highlight", rect: "Add rectangle", ellipse: "Add ellipse", whiteout: "White-out" }[tool];
-          if (tool === "highlight") S.annSel = null; else { S.annSel = id; S.tool = "select"; }
+          const label = { highlight: "Highlight", rect: "Add rectangle", ellipse: "Add ellipse", whiteout: "White-out", redact: "Add redaction" }[tool];
+          if (tool === "highlight" || tool === "redact") S.annSel = null; else { S.annSel = id; S.tool = "select"; }
           commit(label);
         },
       });
@@ -1893,12 +1978,12 @@
       root.append(input);
       input.click();
     }
-    function placeImageAsset(asset, label, maxFrac) {
+    function placeImageAsset(asset, label, maxFrac, ptPerPx) {
       const p = pageById(S.cur);
       if (!p) return;
       const ps = pageSize(p);
       const c = visibleCenter();
-      let w = Math.min(asset.w * 0.75, ps.w * (maxFrac || 0.4));
+      let w = Math.min(asset.w * (ptPerPx || 0.75), ps.w * (maxFrac || 0.4));
       let hh = (w * asset.h) / asset.w;
       if (hh > ps.h * 0.5) { hh = ps.h * 0.5; w = (hh * asset.w) / asset.h; }
       placeAnnot({ id: newId(), type: "image", img: asset.id, cx: round1(c.x), cy: round1(c.y), w: round1(w), h: round1(hh), rot: 0 }, label);
@@ -1915,7 +2000,7 @@
         (async () => {
           let asset = sig.assetId && S.assets.get(sig.assetId);
           if (!asset) { asset = await makeAsset(sig.bytes, sig.mime, "signature"); sig.assetId = asset.id; }
-          placeImageAsset(asset, "Add signature", 0.4);
+          placeImageAsset(asset, "Add signature", sig.ppp ? 0.55 : 0.4, sig.ppp);
         })().catch(() => toast("That signature could not be placed."));
       }
     }
@@ -2018,7 +2103,8 @@
       }
       return out;
     }
-    const MARK_NAMES = { text: "Text", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", image: "Image", sig: "Signature" };
+    const REDACT_COPY = `Removes what is under the box for good, but only when you export. Each page with a redaction becomes a ${REDACT_DPI} dpi picture with the black box burned in, so the text, images and marks under it are gone from the file, not just hidden. The rest of that page can then no longer be selected or searched. Other pages keep their text. Until you export, undo still works.`;
+    const MARK_NAMES = { text: "Text", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature" };
 
     function inspOrganize() {
       const ids = selectedIds();
@@ -2068,7 +2154,8 @@
         const ctl = markControls(a.type, acc);
         out.push(section(a.dateFmt ? "Date" : MARK_NAMES[a.type], ...ctl,
           a.dateFmt ? fld("Format", segField(DATE_FORMATS.map(([v]) => [v, fmtDate(v)]), a.dateFmt, (v) => patchAnnot({ text: fmtDate(v), dateFmt: v }, "Change date", undefined, true))) : null,
-          a.type === "whiteout" ? h("p", { class: "ed-pdf-hint", text: "Covers what is under it with white. Text under a white-out stays in the file; use a redact tool to remove it for good." }) : null,
+          a.type === "whiteout" ? h("p", { class: "ed-pdf-hint", text: "Cosmetic only: it paints white over the page. The text under it stays in the file and can still be selected or copied. Use Redact to remove it for good." }) : null,
+          a.type === "redact" ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: REDACT_COPY }) : null,
           h("div", { class: "ed-pdf-actgrid" },
             a.type === "text" ? actBtn("pencil", "Edit text", () => startEdit(a.id)) : null,
             actBtn("copy", "Duplicate", () => duplicateAnnot(), { title: "Duplicate (⌘D)" }),
@@ -2076,6 +2163,7 @@
             actBtn("trash", "Delete", () => deleteAnnot(), { danger: true, title: "Delete (Del)" }))));
         return out;
       }
+      if (S.tool === "redact") out.push(section("Redact settings", h("p", { class: "ed-pdf-hint", text: "Drag over the text, picture or mark you want to remove. You can draw several boxes." }), h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: REDACT_COPY })));
       if (S.tool !== "select" && S.opts[S.tool]) {
         const t = S.tool;
         const acc = { get: (k) => S.opts[t][k], set: (patch, final) => { Object.assign(S.opts[t], patch); saveOpts(); if (final) refreshInspector(true); } };
@@ -2086,6 +2174,7 @@
       const src = srcOf(p);
       out.push(section(`Page ${idx + 1} of ${S.pages.length}`,
         h("p", { class: "ed-pdf-hint", text: `${Math.round(ps.w)} × ${Math.round(ps.h)} pt${p.rot ? ` · turned ${p.rot}°` : ""}${src ? ` · ${src.name}` : p.blank ? " · blank page" : ""}` }),
+        pageHasRedact(p) ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: `${plural(p.annots.filter(isRedact).length, "redaction")} on this page. On export it becomes a ${REDACT_DPI} dpi picture and the covered content is removed.` }) : null,
         h("div", { class: "ed-pdf-actgrid" },
           actBtn("rotL", "Rotate left", () => rotatePages([p.id], -90)),
           actBtn("rotR", "Rotate right", () => rotatePages([p.id], 90)),
@@ -2176,7 +2265,7 @@
     function openShortcuts() {
       const rows = [
         ["Pages", [["Select all", "⌘A"], ["Range / add to selection", "⇧ click · ⌘ click"], ["Move selected pages", "Drag · ⌥ + arrows"], ["Rotate right / left", "R · ⇧R"], ["Delete", "Del"], ["Duplicate", "⌘D"], ["Open the page", "Double-click · Enter"]]],
-        ["Writing on a page", [["Select · Text · Draw · Highlight", "V · T · P · H"], ["Rectangle · Ellipse · Line · Arrow", "U · O · L · A"], ["White-out · Image · Signature · Date", "W · I · S · D"], ["Nudge a mark", "Arrows · ⇧ arrows"], ["Delete a mark", "Del"], ["Previous / next page", "PgUp · PgDn"], ["Zoom", "+ · − · 0 (fit) · ⌘ scroll"], ["Back to all pages", "Esc"]]],
+        ["Writing on a page", [["Select · Text · Draw · Highlight", "V · T · P · H"], ["Rectangle · Ellipse · Line · Arrow", "U · O · L · A"], ["Redact · White-out", "X · W"], ["Image · Signature · Date", "I · S · D"], ["Nudge a mark", "Arrows · ⇧ arrows"], ["Delete a mark", "Del"], ["Previous / next page", "PgUp · PgDn"], ["Zoom", "+ · − · 0 (fit) · ⌘ scroll"], ["Back to all pages", "Esc"]]],
         ["Everywhere", [["Undo · Redo", "⌘Z · ⇧⌘Z · Ctrl+Y"], ["Add files", "⌘O"], ["Export", "⌘E"], ["This list", "?"]]],
       ];
       dialog({
@@ -2195,7 +2284,7 @@
         const finish = (v) => { if (!done) { done = true; resolve(v); } };
         const dlg = dialog({
           title: "This PDF is password-protected", cls: "ed-pdf-dlg--sm",
-          body: h("div", {}, h("p", { class: "ed-pdf-dlg-text", text: `${name} needs a password before its pages can be shown. It is checked here, in this tab.` }), input, err),
+          body: h("div", {}, h("p", { class: "ed-pdf-dlg-text", text: `${name} needs a password before its pages can be shown. It is checked here, in this tab.` }), input, err, EP.meter({})),
           onClose: () => finish(null),
           actions: [
             { label: "Skip file", onClick: (c) => c.close() },
@@ -2233,19 +2322,44 @@
       sv.append(grp);
       return sv;
     }
+    /** A typed signature as a transparent PNG drawn from the bundled font at about 4x the size it prints, so it matches the preview. */
+    async function renderTypedSignature(text, f, color) {
+      if (!(await loadSigFont(f))) throw new Error("The handwriting font could not be loaded, so the signature was not made. Check your connection and try again.");
+      const spec = (px) => `${px}px "${f.family}"`;
+      await document.fonts.load(spec(f.px), text);
+      const cv = document.createElement("canvas");
+      const c2 = cv.getContext("2d");
+      let px = f.px;
+      c2.font = spec(px);
+      let m = c2.measureText(text);
+      const inkW = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+      if (inkW > 3600) { px = Math.max(24, Math.floor((px * 3600) / inkW)); c2.font = spec(px); m = c2.measureText(text); }
+      const pad = Math.ceil(px * 0.1);
+      const asc = Math.ceil(m.actualBoundingBoxAscent), desc = Math.ceil(m.actualBoundingBoxDescent);
+      cv.width = Math.ceil(m.actualBoundingBoxLeft + m.actualBoundingBoxRight) + pad * 2;
+      cv.height = asc + desc + pad * 2;
+      c2.font = spec(px); c2.fillStyle = color; c2.textBaseline = "alphabetic";
+      c2.fillText(text, pad + m.actualBoundingBoxLeft, pad + asc);
+      const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
+      // 0.2 pt per pixel: a 230 px font prints at about 46 pt, so the same name is the same size whatever the font file measures
+      return { id: uid("g"), kind: "img", bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/png", ar: round2(cv.width / cv.height), ppp: (f.px / px) * 0.2, typed: { text, font: f.id } };
+    }
     function openSignature() {
       let tab = "draw";
       let color = "#111111";
       let strokes = [];
       let typed = "";
       let fontIdx = 0;
+      let fontsOk = null; // null while the bundled fonts load, then true or false
+      let chips = [];
+      const badChars = () => [...new Set([...typed.trim()].filter((ch) => !sigFontHas(SIG_FONTS[fontIdx], ch)))];
       let upload = null;
       let whiteOff = true;
       const panel = h("div", { class: "ed-pdf-sig-panel" });
       const savedBox = h("div", { class: "ed-pdf-sig-saved" });
       const saveChk = h("input", { type: "checkbox", checked: true, id: "ed-pdf-sig-save" });
       let canvas = null, cx = null;
-      const usable = () => (tab === "draw" ? strokes.length > 0 : tab === "type" ? typed.trim().length > 0 : Boolean(upload));
+      const usable = () => (tab === "draw" ? strokes.length > 0 : tab === "type" ? typed.trim().length > 0 && fontsOk === true && !badChars().length : Boolean(upload));
       const dlg = dialog({
         title: "Add a signature", cls: "ed-pdf-dlg--wide",
         body: h("div", {},
@@ -2279,7 +2393,9 @@
         if (tab === "draw") {
           canvas = h("canvas", { class: "ed-pdf-sig-canvas", "aria-label": "Draw your signature here with the mouse, a pen or your finger", role: "img" });
           panel.append(canvas, h("div", { class: "ed-pdf-sig-bar" }, inkSwatches(), h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { strokes = []; drawCanvas(); syncTabs(); } }, "Clear")), h("p", { class: "ed-pdf-hint", text: "Sign above the line. It is kept as vector strokes, so it stays sharp at any size." }));
+          const cvs = canvas;
           requestAnimationFrame(() => {
+            if (canvas !== cvs || !cvs.isConnected) return;
             const r = canvas.getBoundingClientRect();
             canvas.width = Math.round(r.width * DPR); canvas.height = Math.round(r.height * DPR);
             cx = canvas.getContext("2d");
@@ -2293,9 +2409,23 @@
           const end = () => { cur = null; };
           canvas.addEventListener("pointerup", end); canvas.addEventListener("pointercancel", end);
         } else if (tab === "type") {
-          const input = h("input", { type: "text", class: "ed-pdf-input", "aria-label": "Your name", placeholder: "Type your name", value: typed, maxlength: "40", autocomplete: "off", onInput: () => { typed = input.value; chips.forEach((c, i) => { c.firstChild.textContent = typed.trim() || "Signature"; void i; }); syncTabs(); } });
-          const chips = SCRIPT_FONTS.map(([name, fam], i) => h("button", { type: "button", class: "ed-pdf-sig-font", "aria-pressed": String(i === fontIdx), title: name, onClick: () => { fontIdx = i; chips.forEach((c, j) => c.setAttribute("aria-pressed", String(i === j))); } }, h("span", { style: { fontFamily: fam }, text: typed.trim() || "Signature" })));
-          panel.append(input, h("div", { class: "ed-pdf-sig-fonts" }, chips), inkSwatches(), h("p", { class: "ed-pdf-hint", text: "Typed signatures are saved as a picture with a clear background." }));
+          const warn = h("p", { class: "ed-pdf-warn", role: "alert", hidden: true });
+          const note = h("p", { class: "ed-pdf-hint" });
+          const paint = () => {
+            const word = typed.trim() || "Signature";
+            chips.forEach((c, i) => { const t = c.querySelector(".ed-pdf-sig-fonttxt"); t.textContent = word; t.style.color = color; c.setAttribute("aria-pressed", String(i === fontIdx)); });
+            const bad = badChars();
+            warn.hidden = !bad.length;
+            if (bad.length) warn.textContent = `${bad.join(" ")} ${bad.length === 1 ? "is" : "are"} not in the ${SIG_FONTS[fontIdx].name.toLowerCase()} handwriting font, so ${bad.length === 1 ? "it" : "they"} would look different. Try the other style, or use Draw or Upload.`;
+            note.textContent = fontsOk === null ? "Loading the handwriting fonts…" : fontsOk ? "Typed signatures use two bundled handwriting fonts, so they look the same on every device. They are saved as a sharp picture with a clear background." : "The handwriting fonts could not be loaded, so a typed signature would not look like the preview. Check your connection and reopen this dialog, or use Draw or Upload.";
+            syncTabs();
+          };
+          const input = h("input", { type: "text", class: "ed-pdf-input", "aria-label": "Your name", placeholder: "Type your name", value: typed, maxlength: "40", autocomplete: "off", onInput: () => { typed = input.value; paint(); } });
+          chips = SIG_FONTS.map((f, i) => h("button", { type: "button", class: "ed-pdf-sig-font", "aria-pressed": String(i === fontIdx), title: `${f.name} handwriting`, dataset: { font: f.id }, onClick: () => { fontIdx = i; paint(); } },
+            h("span", { class: "ed-pdf-sig-fonttxt", style: { fontFamily: `"${f.family}", cursive` } }), h("span", { class: "ed-pdf-sig-fontname", text: f.name })));
+          panel.append(input, h("div", { class: "ed-pdf-sig-fonts" }, chips), inkSwatches(), warn, note);
+          paint();
+          if (fontsOk === null) Promise.all(SIG_FONTS.map(loadSigFont)).then((r) => { fontsOk = r.every(Boolean); if (tab === "type" && panel.isConnected) paint(); else syncTabs(); });
         } else {
           const prev = h("div", { class: "ed-pdf-sig-up" });
           const input = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", "aria-label": "Choose a picture of your signature", onChange: async () => {
@@ -2334,18 +2464,7 @@
             const bw = Math.max(20, x1 - x0), bh = Math.max(12, y1 - y0);
             sig = { id: uid("g"), kind: "draw", color, ar: round2(bw / bh), lw: round2((2.6 / bw) * 1000) / 1000, strokes: strokes.map((st) => st.map(([x, y]) => [round2((x - x0) / bw), round2((y - y0) / bh)])) };
           } else if (tab === "type") {
-            const fam = SCRIPT_FONTS[fontIdx][1];
-            const size = 120;
-            const cv = document.createElement("canvas");
-            const c2 = cv.getContext("2d");
-            c2.font = `${size}px ${fam}`;
-            const m = c2.measureText(typed.trim());
-            const pad = 24;
-            cv.width = Math.ceil(m.width + pad * 2); cv.height = Math.ceil(size * 1.5);
-            c2.font = `${size}px ${fam}`; c2.fillStyle = color; c2.textBaseline = "alphabetic";
-            c2.fillText(typed.trim(), pad, size * 1.08);
-            const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
-            sig = { id: uid("g"), kind: "img", bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/png", ar: round2(cv.width / cv.height) };
+            sig = await renderTypedSignature(typed.trim(), SIG_FONTS[fontIdx], color);
           } else {
             const prep = await prepareImage(upload.bytes, upload.mime, { whiteToAlpha: !whiteOff });
             sig = { id: uid("g"), kind: "img", bytes: prep.bytes || upload.bytes, mime: prep.mime || upload.mime, ar: round2(prep.w / prep.h) };
@@ -2365,8 +2484,8 @@
     }
 
     /* ================================================================ building PDFs */
-    const pdfImages = (pages) => {
-      const images = {};
+    const pdfImages = (pages, extra) => {
+      const images = { ...(extra || {}) };
       for (const p of pages) {
         const src = srcOf(p);
         if (src && src.kind === "image") { const a = S.assets.get(src.asset); if (a) images[a.id] = a.pdf; }
@@ -2374,89 +2493,158 @@
       }
       return images;
     };
-    function vectorSpec(pages) {
+    const cancelledErr = () => Object.assign(new Error("Cancelled"), { code: "E-CANCELLED" });
+
+    /* ---- redaction: a page with a redaction is rebuilt as a picture, so what is under the box is gone, not covered */
+    const isRedact = (a) => a.type === "redact";
+    const pageHasRedact = (p) => p.annots.some(isRedact);
+    const redactCount = (pages) => pages.reduce((n, p) => n + p.annots.filter(isRedact).length, 0);
+    /** Box around a mark in the page's displayed space (turned boxes use their corners; strokes get half their width). */
+    function markBounds(a) {
+      if (a.pts) {
+        const xs = a.pts.map((q) => q[0]), ys = a.pts.map((q) => q[1]);
+        const pad = (Number(a.width) || 1) / 2 + (a.type === "arrow" ? 8 : 0) + 1;
+        return { x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad };
+      }
+      const t = ((a.rot || 0) * Math.PI) / 180, c = Math.abs(Math.cos(t)), sn = Math.abs(Math.sin(t));
+      const hw = (a.w * c + a.h * sn) / 2 + (Number(a.width) || 0) / 2, hh = (a.w * sn + a.h * c) / 2 + (Number(a.width) || 0) / 2;
+      return { x0: a.cx - hw, y0: a.cy - hh, x1: a.cx + hw, y1: a.cy + hh };
+    }
+    const boundsHit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+    /** Which marks go into the picture: the redactions, and every mark below one it touches (z-order stays right); the rest stay vector on top. */
+    function splitRedacted(p) {
+      const n = p.annots.length, bounds = p.annots.map(markBounds), inPic = new Array(n).fill(false);
+      for (let i = n - 1; i >= 0; i--) {
+        if (isRedact(p.annots[i])) { inPic[i] = true; continue; }
+        for (let j = i + 1; j < n && !inPic[i]; j++) if (inPic[j] && boundsHit(bounds[i], bounds[j])) inPic[i] = true;
+      }
+      return { burn: p.annots.filter((_, i) => inPic[i]), keep: p.annots.filter((_, i) => !inPic[i]) };
+    }
+
+    async function dataUrlOf(asset) {
+      if (asset.dataUrl) return asset.dataUrl;
+      asset.dataUrl = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(new Blob([asset.bytes], { type: asset.mime })); });
+      return asset.dataUrl;
+    }
+    /** Draw marks onto a canvas that shows the page at W x H pixels. */
+    async function drawMarks(c2, annots, ps, W, H) {
+      if (!annots.length) return;
+      for (const a of annots) if (a.type === "image") { const as = S.assets.get(a.img); if (as) await dataUrlOf(as); }
+      const svg = s("svg", { xmlns: SVGNS, viewBox: `0 0 ${ps.w} ${ps.h}`, width: W, height: H });
+      for (const a of annots) svg.append(annotSvg(a, { inline: true }));
+      const xml = new XMLSerializer().serializeToString(svg);
+      const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml" }));
+      try {
+        const im = new Image();
+        await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error("The marks could not be drawn.")); im.src = url; });
+        c2.drawImage(im, 0, 0, W, H);
+      } finally { URL.revokeObjectURL(url); }
+    }
+    /** Paint pages one at a time as they look (engine picture of the source page, turned), then hand each canvas to `each`.
+     *  list: [{p, dpi}]. Pictures from the engine are fetched in small batches and released once no later page needs them. */
+    async function paintPages(list, o, each) {
+      const bmps = new Map();
+      const lastUse = new Map();
+      list.forEach((it, i) => { const sc = srcOf(it.p); if (sc && sc.kind === "pdf") lastUse.set(`${sc.id}:${it.p.idx}`, i); });
+      try {
+        for (let i = 0; i < list.length; i++) {
+          if (o.cancelled()) throw cancelledErr();
+          const { p, dpi } = list[i];
+          const ps = pageSize(p), base = baseSize(p);
+          const k = Math.min(dpi / 72, 6000 / Math.max(ps.w, ps.h));
+          const W = Math.max(1, Math.round(ps.w * k)), H = Math.max(1, Math.round(ps.h * k));
+          const cv = document.createElement("canvas");
+          cv.width = W; cv.height = H;
+          const c2 = cv.getContext("2d");
+          c2.fillStyle = "#ffffff"; c2.fillRect(0, 0, W, H);
+          const sc = srcOf(p);
+          let bmp = null, key = null;
+          if (sc && sc.kind === "pdf") {
+            key = `${sc.id}:${p.idx}`;
+            if (!bmps.has(key)) {
+              const want = [];
+              for (let j = i; j < list.length && want.length < 6; j++) { const q = list[j].p; if (q.src === sc.id && !bmps.has(`${sc.id}:${q.idx}`) && !want.includes(q.idx)) want.push(q.idx); }
+              want.sort((a, b) => a - b);
+              const run = engine.run(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: Math.round(k * 72), pages: want.map((x) => x + 1).join(",") } }] } }, sc.bytes, "in.pdf");
+              o.setCancel(run.cancel);
+              const outs = engineOutputs(await run.promise);
+              if (outs.length !== want.length) throw new Error("The renderer returned an unexpected number of pages.");
+              for (let j = 0; j < want.length; j++) bmps.set(`${sc.id}:${want[j]}`, await createImageBitmap(new Blob([outs[j].data], { type: "image/png" })));
+            }
+            bmp = bmps.get(key);
+          } else if (sc && sc.kind === "image") {
+            bmp = await createImageBitmap(new Blob([S.assets.get(sc.asset).bytes], { type: S.assets.get(sc.asset).mime }));
+          }
+          if (bmp) {
+            c2.save();
+            c2.translate(W / 2, H / 2);
+            c2.rotate((p.rot * Math.PI) / 180);
+            c2.drawImage(bmp, (-base.w * k) / 2, (-base.h * k) / 2, base.w * k, base.h * k);
+            c2.restore();
+            if (!key && bmp.close) bmp.close();
+          }
+          await each(i, p, cv, c2, { ps, k, W, H });
+          if (key && lastUse.get(key) === i) { const b = bmps.get(key); if (b && b.close) b.close(); bmps.delete(key); }
+          await tick();
+        }
+      } finally { for (const b of bmps.values()) if (b.close) b.close(); }
+    }
+    const jpegOf = async (cv, q) => new Uint8Array(await (await new Promise((r) => cv.toBlob(r, "image/jpeg", q))).arrayBuffer());
+
+    /** For every page of `pages` that has a redaction: the page as one JPEG with the black boxes burned in (>= 200 dpi), plus the marks that stay vector. */
+    async function redactPages(pages, o) {
+      const todo = pages.filter(pageHasRedact);
+      const out = new Map();
+      if (!todo.length) return out;
+      const lowDpi = [];
+      const parts = todo.map((p) => ({ p, ...splitRedacted(p) }));
+      await paintPages(todo.map((p) => ({ p, dpi: REDACT_DPI })), o, async (i, p, cv, c2, g) => {
+        await drawMarks(c2, parts[i].burn, g.ps, g.W, g.H);
+        if (g.k * 72 < 199.5) lowDpi.push(p.id);
+        const imgId = `rdx:${p.id}`;
+        out.set(p.id, { imgId, img: { w: g.W, h: g.H, comps: 3, filter: "DCTDecode", data: await jpegOf(cv, 0.92) }, keep: parts[i].keep, w: round1(g.ps.w), h: round1(g.ps.h), dpi: Math.round(g.k * 72) });
+        o.onRedact(i + 1, todo.length);
+      });
+      o.lowDpiPages = lowDpi.length;
+      return out;
+    }
+    function vectorSpec(pages, red) {
       const sources = {};
+      const extra = {};
       const specPages = pages.map((p) => {
         const src = srcOf(p);
+        const r = red && red.get(p.id);
+        if (r) { extra[r.imgId] = r.img; return { kind: "image", img: r.imgId, w: r.w, h: r.h, rot: 0, annots: r.keep }; }
         if (p.blank) return { kind: "blank", w: p.blank.w, h: p.blank.h, rot: p.rot, annots: p.annots };
         if (src.kind === "pdf") { sources[src.id] = src.bytes; return { kind: "pdf", src: src.id, idx: p.idx, rot: p.rot, annots: p.annots }; }
         return { kind: "image", img: src.asset, w: src.sizes[0].w, h: src.sizes[0].h, rot: p.rot, annots: p.annots };
       });
       const pdfSrcs = Object.keys(sources);
       const single = pdfSrcs.length === 1 && specPages.every((x) => x.kind === "pdf") && specPages.length === S.sources.get(pdfSrcs[0]).n;
-      return { sources, images: pdfImages(pages), pages: specPages, keepCatalog: single };
+      return { sources, images: pdfImages(pages, extra), pages: specPages, keepCatalog: single };
     }
-    async function buildVector(pages, o) {
-      const spec = vectorSpec(pages);
+    const buildOpts = (o) => ({ cancelled: () => false, setCancel: () => {}, onProgress: () => {}, onRedact: () => {}, ...o });
+    async function buildVector(pages, opts) {
+      const o = buildOpts(opts);
+      const red = await redactPages(pages, o);
+      if (opts) opts.lowDpiPages = o.lowDpiPages || 0;
+      if (o.cancelled()) throw cancelledErr();
+      const spec = vectorSpec(pages, red);
       return L.build({ sources: spec.sources, images: spec.images, pages: spec.pages, opts: { title: o.title, keepCatalog: spec.keepCatalog, onProgress: o.onProgress, cancelled: o.cancelled } });
     }
     const unlockedWarn = () => {
       const bad = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "text" && L.toWin(a.text) !== a.text.replace(/\t/g, "    ")).length, 0);
       return bad;
     };
-    async function dataUrlOf(asset) {
-      if (asset.dataUrl) return asset.dataUrl;
-      asset.dataUrl = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(new Blob([asset.bytes], { type: asset.mime })); });
-      return asset.dataUrl;
-    }
     /** Every page as one picture: engine pictures, then marks drawn on top. */
-    async function buildFlattened(pages, o) {
+    async function buildFlattened(pages, opts) {
+      const o = buildOpts(opts);
       const items = [];
-      const byIdx = new Map();
-      for (let i = 0; i < pages.length; i++) {
-        if (o.cancelled()) throw new Error("Cancelled");
-        const p = pages[i];
-        const ps = pageSize(p), base = baseSize(p);
-        const k = Math.min(o.dpi / 72, 6000 / Math.max(ps.w, ps.h));
-        const W = Math.max(1, Math.round(ps.w * k)), H = Math.max(1, Math.round(ps.h * k));
-        const cv = document.createElement("canvas");
-        cv.width = W; cv.height = H;
-        const c2 = cv.getContext("2d");
-        c2.fillStyle = "#ffffff"; c2.fillRect(0, 0, W, H);
-        const src = srcOf(p);
-        let bmp = null;
-        if (src && src.kind === "pdf") {
-          const key = `${src.id}:${p.idx}`;
-          if (!byIdx.has(key)) {
-            const want = [];
-            for (let j = i; j < pages.length && want.length < 6; j++) { const q = pages[j]; if (q.src === src.id && !byIdx.has(`${src.id}:${q.idx}`) && !want.includes(q.idx)) want.push(q.idx); }
-            want.sort((a, b) => a - b);
-            const run = engine.run(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: Math.round(k * 72), pages: want.map((x) => x + 1).join(",") } }] } }, src.bytes, "in.pdf");
-            o.setCancel(run.cancel);
-            const res = await run.promise;
-            const outs = engineOutputs(res);
-            if (outs.length !== want.length) throw new Error("The renderer returned an unexpected number of pages.");
-            for (let j = 0; j < want.length; j++) byIdx.set(`${src.id}:${want[j]}`, await createImageBitmap(new Blob([outs[j].data], { type: "image/png" })));
-          }
-          bmp = byIdx.get(key);
-        } else if (src && src.kind === "image") {
-          bmp = await createImageBitmap(new Blob([S.assets.get(src.asset).bytes], { type: S.assets.get(src.asset).mime }));
-        }
-        if (bmp) {
-          c2.save();
-          c2.translate(W / 2, H / 2);
-          c2.rotate((p.rot * Math.PI) / 180);
-          c2.drawImage(bmp, (-base.w * k) / 2, (-base.h * k) / 2, base.w * k, base.h * k);
-          c2.restore();
-        }
-        if (p.annots.length) {
-          for (const a of p.annots) if (a.type === "image") { const as = S.assets.get(a.img); if (as) await dataUrlOf(as); }
-          const svg = s("svg", { xmlns: SVGNS, viewBox: `0 0 ${ps.w} ${ps.h}`, width: W, height: H });
-          for (const a of p.annots) svg.append(annotSvg(a, { inline: true }));
-          const xml = new XMLSerializer().serializeToString(svg);
-          const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml" }));
-          try {
-            const im = new Image();
-            await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error("The marks could not be drawn.")); im.src = url; });
-            c2.drawImage(im, 0, 0, W, H);
-          } finally { URL.revokeObjectURL(url); }
-        }
-        const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.86));
-        items.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), wPx: W, hPx: H, wPt: round1(ps.w), hPt: round1(ps.h) });
+      await paintPages(pages.map((p) => ({ p, dpi: o.dpi })), o, async (i, p, cv, c2, g) => {
+        await drawMarks(c2, p.annots, g.ps, g.W, g.H);
+        items.push({ jpeg: await jpegOf(cv, 0.86), wPx: g.W, hPx: g.H, wPt: round1(g.ps.w), hPt: round1(g.ps.h) });
         o.onProgress(i + 1, pages.length);
-        await tick();
-      }
-      for (const b of byIdx.values()) if (b.close) b.close();
+      });
       return L.buildFromJpegs(items, { title: o.title });
     }
 
@@ -2534,7 +2722,8 @@
       const qr = rangeField(20, 100, 5, 75, "%", (v) => { o.quality = v; }, (v) => { o.quality = v; });
       const pwIn = h("input", { type: "password", class: "ed-pdf-input", autocomplete: "new-password", "aria-label": "Password to open the file", placeholder: "Leave empty for no password", onInput: () => { o.password = pwIn.value; } });
       const note = h("p", { class: "ed-pdf-hint" });
-      const annCount = S.pages.reduce((n, p) => n + p.annots.length, 0);
+      const redNote = h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", role: "note", hidden: true });
+      const annCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => !isRedact(a)).length, 0);
       const warnChars = unlockedWarn();
       const dpiFld = fld("Picture quality", dpiSeg);
       const qFld = fld("Image quality", qr);
@@ -2547,6 +2736,7 @@
         qFld,
         fld("Password (optional)", pwIn),
         note,
+        redNote,
         warnChars ? h("p", { class: "ed-pdf-warn", text: `${plural(warnChars, "text box")} use characters outside the standard PDF fonts. Those characters will show as ?.` }) : null);
       function syncUi() {
         dpiFld.hidden = !o.flatten;
@@ -2555,11 +2745,16 @@
         note.textContent = o.flatten
           ? `${plural(pages, "page")} become pictures. The text can no longer be selected or searched.`
           : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}. Text stays selectable.`;
+        const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
+        redNote.hidden = !redPages;
+        if (redPages) redNote.textContent = o.flatten
+          ? `${plural(redPages, "page")} with a redaction: the black boxes are burned into the picture, so what is under them is gone.`
+          : `${plural(redPages, "page")} with a redaction will be rebuilt as ${REDACT_DPI} dpi pictures with the boxes burned in. The text, images and marks under the boxes are removed from the file. Those pages can no longer be selected or searched; your other pages keep their text. Bookmarks and form fields are not kept in a file with redactions.`;
         for (const b of modeSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.textContent === "Flatten to images") === o.flatten));
         if (rangeSeg) for (const b of rangeSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((o.range === "sel") === /selected/.test(b.textContent)));
         for (const b of dpiSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.textContent === `${o.dpi} dpi`));
       }
-      let running = false, cancelled = false, cancelFn = null, resultBytes = null, resultName = "";
+      let running = false, cancelled = false, cancelFn = null, resultBytes = null, resultName = "", lowDpi = 0;
       const bar = h("div", { class: "ed-pdf-progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": 0 }, h("span"));
       const status = h("p", { class: "ed-pdf-dlg-text", role: "status" });
       const dlg = dialog({
@@ -2576,7 +2771,7 @@
         S.name = name; ui.name.value = name; scheduleSave();
         running = true; cancelled = false;
         dlg.body.textContent = "";
-        dlg.body.append(status, bar);
+        dlg.body.append(status, bar, EP.meter({ dlOnly: true }));
         dlg.btns.go.hidden = true;
         const steps = 1 + (o.compress ? 1 : 0) + (o.password ? 1 : 0);
         let stepNo = 0;
@@ -2585,9 +2780,15 @@
           const before = pages.length;
           setProg(0, "Building the PDF…");
           let bytes;
-          const common = { title: name, cancelled: () => cancelled, onProgress: (d, t) => stepProg(d / t, `Building page ${Math.min(d + 1, t)} of ${t}…`) };
-          if (o.flatten) bytes = await buildFlattened(pages, { ...common, dpi: o.dpi, setCancel: (f) => { cancelFn = f; } });
+          const hasRed = !o.flatten && redactCount(pages) > 0;
+          const common = {
+            title: name, cancelled: () => cancelled, setCancel: (f) => { cancelFn = f; },
+            onProgress: (d, t) => stepProg(hasRed ? 0.7 + (0.3 * d) / t : d / t, `Building page ${Math.min(d + 1, t)} of ${t}…`),
+            onRedact: (d, t) => stepProg((0.7 * d) / t, `Removing redacted content: page ${d} of ${t}…`),
+          };
+          if (o.flatten) bytes = await buildFlattened(pages, { ...common, dpi: o.dpi });
           else bytes = await buildVector(pages, common);
+          lowDpi = common.lowDpiPages || 0;
           if (cancelled) throw new Error("Cancelled");
           stepNo++;
           if (o.compress) {
@@ -2607,12 +2808,13 @@
             bytes = new Uint8Array(engineOutputs(res)[0].data);
             stepNo++;
           }
+          const redCount = pages.filter(pageHasRedact).length;
           resultBytes = bytes; resultName = `${name}.pdf`;
           setProg(1, "");
           running = false;
           download(bytes, resultName);
           dlg.body.textContent = "";
-          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}` }))));
+          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }))));
           dlg.foot.textContent = "";
           dlg.foot.append(
             h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => dlg.close() }, "Close"),
@@ -2653,8 +2855,9 @@
       if (mod) return;
       if (k === "?" ) { e.preventDefault(); openShortcuts(); return; }
       if (k === "Escape") {
-        if (menuEl) { closeMenu(); return; }
-        if (S.view === "page") { if (S.annSel) { S.annSel = null; refreshAnnSel(); } else if (S.tool !== "select") chooseTool("select"); else setView("organize"); } else if (S.sel.size) { S.sel = new Set(); refreshSelection(); }
+        // Handled here, so the shell must not also leave the editor; with nothing to close or clear, Esc is left to the shell (back to the previous page).
+        if (menuEl) { e.preventDefault(); closeMenu(); return; }
+        if (S.view === "page") { e.preventDefault(); if (S.annSel) { S.annSel = null; refreshAnnSel(); } else if (S.tool !== "select") chooseTool("select"); else setView("organize"); } else if (S.sel.size) { e.preventDefault(); S.sel = new Set(); refreshSelection(); }
         return;
       }
       if (k === "Delete" || k === "Backspace") {
@@ -2682,11 +2885,14 @@
         const tool = TOOLS.find((t) => t[3].toLowerCase() === key);
         if (tool && !e.altKey) { e.preventDefault(); chooseTool(tool[0]); }
       }
-    });
+    }, true); // capture: runs before the shell's own Esc handler, which skips events we already handled
     // drop files
     let dragDepth = 0;
     const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-    listen(root, "dragenter", (e) => { if (!hasFiles(e)) return; dragDepth++; root.classList.add("is-over"); });
+    // The shell shows its own "Drop to add" overlay for editors that register ctx.acceptFiles; ours is only for hosts without it.
+    const shellDrop = typeof ctx.acceptFiles === "function";
+    if (shellDrop) ctx.acceptFiles((files) => { if (!disposed && files.length) addFilesAt(files, insertAfterSelection()); });
+    listen(root, "dragenter", (e) => { if (!hasFiles(e)) return; dragDepth++; if (!shellDrop) root.classList.add("is-over"); });
     listen(root, "dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
     listen(root, "dragleave", (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) root.classList.remove("is-over"); });
     listen(root, "drop", (e) => {
@@ -2704,7 +2910,7 @@
       }
       addFilesAt(files, at);
     });
-    listen(window, "paste", (e) => {
+    if (!shellDrop) listen(window, "paste", (e) => { // with ctx.acceptFiles the shell routes pasted files to the handler above
       if (disposed || !visibleEditor() || isTyping(e.target) || dialogOpen()) return;
       const files = [...((e.clipboardData && e.clipboardData.files) || [])];
       if (files.length) { e.preventDefault(); addFilesAt(files, S.pages.length); }

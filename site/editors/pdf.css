@@ -315,7 +315,10 @@
 .ed-pdf-sig-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ed-pdf-sig-ink { display: flex; align-items: center; gap: 10px; }
 .ed-pdf-sig-fonts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.ed-pdf-sig-font { height: 64px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--ed-paper); color: #111; font-size: 28px; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ed-pdf-sig-font { position: relative; height: 72px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--ed-paper); color: #111; cursor: pointer; overflow: hidden; display: grid; place-items: center; }
+.ed-pdf-sig-fonttxt { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 34px; line-height: 1.5; padding: 0 4px; }
+.ed-pdf-sig-font[data-font="beanie"] .ed-pdf-sig-fonttxt { font-size: 40px; line-height: 1.3; }
+.ed-pdf-sig-fontname { position: absolute; left: 8px; top: 4px; font: 500 10px var(--font-sans); color: #6b7280; letter-spacing: 0.02em; }
 .ed-pdf-sig-font[aria-pressed="true"] { border-color: var(--accent-primary); box-shadow: 0 0 0 1px var(--accent-primary); }
 .ed-pdf-sig-up { display: grid; place-items: center; min-height: 80px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: var(--ed-paper); }
 .ed-pdf-sig-up:empty { display: none; }
@@ -389,3 +392,18 @@
 @media (prefers-reduced-motion: reduce) {
   .ed-pdf *, .ed-pdf *::before, .ed-pdf *::after { transition: none !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* ------------------------------------------------ engine progress (bytes while a module downloads, then "Working…") */
+.ed-pdf-eng { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); font-size: 13px; color: var(--text-primary); }
+.ed-pdf-eng[hidden] { display: none; }
+.ed-pdf-eng--stage { position: absolute; left: 12px; bottom: 12px; z-index: 9; max-width: min(360px, calc(100% - 24px)); box-shadow: var(--shadow-2); }
+.ed-pdf-eng-body { display: grid; gap: 6px; min-width: 0; flex: 1; }
+.ed-pdf-eng-txt { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ed-pdf-eng-bar { display: block; height: 6px; border-radius: 999px; background: var(--bg-sunken); overflow: hidden; position: relative; }
+.ed-pdf-eng-bar i { display: block; height: 100%; width: 0; background: var(--accent-primary); transition: width var(--dur-fast) var(--ease-standard); }
+.ed-pdf-eng-bar.is-indet i { position: absolute; width: 40%; animation: ed-pdf-indet 1.1s var(--ease-standard) infinite; }
+@keyframes ed-pdf-indet { from { left: -40%; } to { left: 100%; } }
+.ed-pdf-hint--strong { color: var(--text-primary); padding: 8px 10px; border-left: 3px solid var(--accent-primary); background: var(--accent-surface); border-radius: var(--radius-sm); }
+.ed-pdf-redact { shape-rendering: crispEdges; }
+@media (max-width: 760px) { .ed-pdf-eng--stage { right: 12px; bottom: 64px; max-width: none; } }
+.ed-pdf:has(dialog[open]) .ed-pdf-eng--stage { display: none; } /* the dialog shows its own strip */

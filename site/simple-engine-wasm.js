@@ -158,9 +158,6 @@
     if (code === "E-VIDEO-REMUX-PAIR") {
       return { hint: "Pick MP4, MOV, MKV or WebM as the target." };
     }
-    if (code === "E-NO-ROUTE" && /to mp3\b/.test(message)) {
-      return { message: "This engine cannot write MP3 (there is no pure-Rust MP3 encoder yet).", hint: "Save as WAV, FLAC, Ogg Vorbis or Opus instead." };
-    }
     return {};
   }
   function shellQuote(s) {
@@ -198,9 +195,9 @@
   }
   const TIME = (key, label, def) => ({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal" });
   const IMG_OUT = { key: "img", label: "Image format", type: "select", def: "png", choices: [["png", "PNG (sharp)"], ["jpeg", "JPEG (smaller)"]] };
-  // The engine writes WAV, FLAC, Ogg Vorbis and Opus; MP3, M4A and AAC can be read but not written.
-  const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (WAV for MP3, M4A, AAC)"], ["wav", "WAV"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
-  const AUDIO_WRITES = new Set(["wav", "flac", "ogg", "oga", "opus"]);
+  // The engine writes WAV, FLAC, Ogg Vorbis, Opus and MP3; M4A and AAC can be read but not written.
+  const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (WAV for M4A, AAC)"], ["wav", "WAV"], ["mp3", "MP3"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
+  const AUDIO_WRITES = new Set(["wav", "flac", "ogg", "oga", "opus", "mp3"]);
   function audioJob(v, files, steps) {
     let format = v.out;
     if (format === "auto") format = files.every((f) => AUDIO_WRITES.has(String(f.name).toLowerCase().split(".").pop())) ? null : "wav";
@@ -1334,6 +1331,25 @@
     if (ctx.file) picker.add([ctx.file]);
   };
 
+  /** Engine download progress for editors: cb({ name, kind: "module" | "fonts", loaded, total, done }) for every
+   *  module or font-pack download (the same worker reports trackDownloads uses). Returns an unsubscribe function. */
+  function onDownloadProgress(cb) {
+    let off = null, dead = false;
+    loadManifest().then((manifest) => {
+      if (dead) return;
+      const sizes = new Map();
+      for (const m of manifest.modules) sizes.set(new URL(m.wasm, engineUrl("")).pathname, { name: m.name, kind: "module", bytes: m.bytes });
+      if (manifest.fonts) sizes.set(new URL(manifest.fonts.file, engineUrl("")).pathname, { name: "fonts", kind: "fonts", bytes: manifest.fonts.bytes });
+      const fn = ({ path, loaded, done }) => {
+        const info = sizes.get(path);
+        if (info) cb({ name: info.name, kind: info.kind, loaded, total: info.bytes, done: Boolean(done) });
+      };
+      fetchListeners.add(fn);
+      off = () => fetchListeners.delete(fn);
+    }, () => {});
+    return () => { dead = true; if (off) off(); };
+  }
+
   // For tests and the console: the pieces above, without the DOM.
-  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore };
+  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress };
 })();

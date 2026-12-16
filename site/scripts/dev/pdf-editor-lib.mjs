@@ -61,6 +61,8 @@ check('blank-page text present', /On a blank page/.test(r.pages[2]));
 check('page 4 is sample page 6 rotated 180', /sample page 6/.test(r.pages[3]) && r.info2[3][2] === 180);
 check('page 5 from second source', /Page two/.test(r.pages[4]) || /second/i.test(r.pages[4]) || r.pages[4].length > 0);
 check('engine renders all 5', r.rendered === 5);
+const ops = await b.ev(`OXI_PDF_LIB.annotOps({ type:'redact', cx:100, cy:100, w:50, h:20, rot:0 }, 792, { font(){return 'F'}, multiply(){return 'M'}, image(){return null} })`);
+check('redact annotation is a solid black fill (0 g ... re f)', /0 g/.test(ops) && /re f/.test(ops) && !/1 g/.test(ops), ops);
 console.log('console errors:', b.errors);
 b.close();
 process.exit(fails || b.errors.length ? 1 : 0);
