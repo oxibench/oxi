@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use oxi_core::format::{FLAC, MP3, OGG, OPUS, WAV};
+use oxi_core::format::{FLAC, OGG, OPUS, WAV};
 use oxi_core::{Blob, IrKind, Kind, Value};
 use serde_json::json;
 
@@ -250,7 +250,7 @@ fn opus_inside_an_ogg_file_decodes_through_the_ogg_decoder() {
     assert_eq!(back.frames(), a.frames());
 }
 
-// ---------------------------------------------------------------- MP3, AAC, M4A (decode only)
+// ---------------------------------------------------------------- MP3, AAC, M4A decoding
 
 #[test]
 fn mp3_fixture_decodes_with_tags() {
@@ -288,9 +288,9 @@ fn adts_aac_fixture_decodes() {
 }
 
 #[test]
-fn mp3_and_aac_encoding_has_no_route() {
+fn aac_encoding_has_no_route() {
     let ctx = ctx();
-    for target in [MP3, oxi_core::format::AAC, oxi_core::format::M4A] {
+    for target in [oxi_core::format::AAC, oxi_core::format::M4A] {
         let err =
             oxi_core::planner::plan(&ctx.registry, Kind::Ir(IrKind::Audio), Kind::Format(target))
                 .unwrap_err();
@@ -299,7 +299,9 @@ fn mp3_and_aac_encoding_has_no_route() {
         assert!(hint.contains("wav") && hint.contains("flac"), "{hint}");
     }
     let wav = encode(&ctx, &sine(1.0, 8000, 0.1, 0.1, 1), "wav", json!({})).unwrap();
-    let err = ctx.to_format(wav.into(), MP3).unwrap_err();
+    let err = ctx
+        .to_format(wav.into(), oxi_core::format::AAC)
+        .unwrap_err();
     assert_eq!(err.code, "E-NO-ROUTE");
 }
 

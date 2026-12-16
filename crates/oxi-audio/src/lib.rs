@@ -7,9 +7,9 @@
 //! - Decoding: `symphonia` (WAV including RF64/BW64, FLAC, Ogg Vorbis, MP3, and
 //!   the ADTS and MP4 containers), `aac-decoder-symphonia` (AAC-LC, HE-AAC and
 //!   HE-AAC v2) and `opus-pure` (Ogg Opus), all pure Rust.
-//! - Encoding: our own WAV writer, `flacenc` (FLAC), `vorbis-enc` (Ogg Vorbis) and
-//!   `opus-pure` (Ogg Opus). MP3 and AAC encoders are patent-encumbered and are not
-//!   registered, so the planner answers `E-NO-ROUTE` for them.
+//! - Encoding: our own WAV writer, `flacenc` (FLAC), `vorbis-enc` (Ogg Vorbis),
+//!   `opus-pure` (Ogg Opus) and `rusty_mp3` (MP3, MPEG-1/2/2.5 Layer III, CBR and
+//!   VBR). AAC has no encoder, so the planner answers `E-NO-ROUTE` for it.
 //! - Tags: `lofty`. Loudness: `ebur128`. Resampling, mixing and drawing are our own.
 
 #![forbid(unsafe_code)]
@@ -18,6 +18,7 @@ mod aac;
 mod decode;
 mod dsp;
 mod encode;
+mod mp3;
 mod probe;
 mod tags;
 mod tools;
@@ -41,6 +42,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(encode::EncodeFlac);
     reg.add(encode::EncodeVorbis);
     reg.add(encode::EncodeOpus);
+    reg.add(mp3::EncodeMp3);
 
     reg.add(tools::Trim);
     reg.add(tools::Concat);

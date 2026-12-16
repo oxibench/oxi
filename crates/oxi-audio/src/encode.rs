@@ -1,7 +1,6 @@
-//! Encoders: `Audio` to WAV, FLAC, Ogg Vorbis and Ogg Opus.
+//! Encoders: `Audio` to WAV, FLAC, Ogg Vorbis and Ogg Opus. MP3 is in `mp3.rs`.
 //!
-//! MP3 and AAC encoders are deliberately absent: the spec keeps patent-encumbered
-//! encoders out of the default build, so the planner reports `E-NO-ROUTE`.
+//! AAC has no encoder, so the planner reports `E-NO-ROUTE` for it.
 
 use crate::{audio_input, dsp, tags, tick};
 use oxi_core::format::{FLAC, FormatId, OGG, OPUS, WAV};
@@ -53,12 +52,12 @@ fn ogg_serial(audio: &Audio) -> u32 {
     h
 }
 
-fn out(data: Vec<u8>, format: FormatId) -> Vec<Value> {
+pub(crate) fn out(data: Vec<u8>, format: FormatId) -> Vec<Value> {
     vec![Blob::new(data, format).into()]
 }
 
 /// Write the audio's tags into an encoded file, unless metadata is being stripped.
-fn with_tags(ctx: &Ctx, audio: &Audio, data: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn with_tags(ctx: &Ctx, audio: &Audio, data: Vec<u8>) -> Result<Vec<u8>> {
     let pairs = tags::writable(&audio.tags);
     if ctx.strip_metadata || pairs.is_empty() {
         return Ok(data);

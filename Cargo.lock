@@ -6281,6 +6281,7 @@ dependencies = [
  "opus-pure",
  "oxi-core",
  "proptest",
+ "rusty_mp3",
  "serde_json",
  "symphonia",
  "vorbis-enc",
@@ -8370,6 +8371,12 @@ dependencies = [
  "to_method",
  "zerocopy 0.7.35",
 ]
+
+[[package]]
+name = "rusty_mp3"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34a78560a3fa6fac0c238c761a7c5a26a32a16201cec443dec51a165414b050c"
 
 [[package]]
 name = "rusty_vp9"
