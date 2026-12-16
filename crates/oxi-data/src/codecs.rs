@@ -39,11 +39,21 @@ pub(crate) struct NdjsonEncOpts {
     ascii: bool,
 }
 
-/// YAML and TOML encoder options.
+/// YAML encoder options.
 #[derive(ToolOptions)]
 pub(crate) struct SortOpts {
     /// Sort object keys
     sort_keys: bool,
+}
+
+/// TOML encoder options.
+#[derive(ToolOptions)]
+pub(crate) struct TomlEncOpts {
+    /// Sort object keys
+    sort_keys: bool,
+    /// Write data whose root is not a table (rows from a spreadsheet) under this
+    /// key, such as `rows`; without it such data is refused
+    wrap_key: Option<String>,
 }
 
 /// XML encoder options.
@@ -161,8 +171,13 @@ pub(crate) fn encode_cfg(fmt: Fmt, opts: &Options) -> Result<EncodeCfg> {
             cfg.sort_keys = o.sort_keys;
             cfg.ascii = o.ascii;
         }
-        Fmt::Yaml | Fmt::Toml => {
+        Fmt::Yaml => {
             cfg.sort_keys = SortOpts::from_options(opts)?.sort_keys;
+        }
+        Fmt::Toml => {
+            let o = TomlEncOpts::from_options(opts)?;
+            cfg.sort_keys = o.sort_keys;
+            cfg.wrap_key = o.wrap_key.filter(|k| !k.is_empty());
         }
         Fmt::Xml => {
             let o = XmlEncOpts::from_options(opts)?;
@@ -201,7 +216,8 @@ impl Tool for Encoder {
         match self.0 {
             Fmt::Json => JsonEncOpts::schema(),
             Fmt::Ndjson => NdjsonEncOpts::schema(),
-            Fmt::Yaml | Fmt::Toml => SortOpts::schema(),
+            Fmt::Yaml => SortOpts::schema(),
+            Fmt::Toml => TomlEncOpts::schema(),
             Fmt::Xml => XmlEncOpts::schema(),
         }
     }

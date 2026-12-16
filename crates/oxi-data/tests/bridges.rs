@@ -156,6 +156,40 @@ fn non_tabular_data_is_an_error() {
 }
 
 #[test]
+fn rows_inside_one_key_wrappers_make_a_table() {
+    // What XML like <fruits><fruit>..</fruit>..</fruits> decodes to.
+    let d =
+        j(json!({"fruits": {"fruit": [{"name": "apple", "qty": 3}, {"name": "pear", "qty": 5}]}}));
+    let out = run(
+        &ctx(),
+        "data.convert.data-table",
+        vec![Value::from(d)],
+        json!({}),
+    )
+    .unwrap();
+    let Value::Table(t) = &out[0] else {
+        panic!("not a table")
+    };
+    assert_eq!(t.sheets.len(), 1);
+    assert_eq!(t.sheets[0].name, "fruit");
+    assert_eq!(t.sheets[0].columns.len(), 2);
+    // A wrapper around something that is not rows is still refused.
+    for d in [
+        json!({"a": {"b": 1}}),
+        json!({"a": {"b": []}}),
+        json!({"a": {"b": [1, 2]}}),
+    ] {
+        let r = run(
+            &ctx(),
+            "data.convert.data-table",
+            vec![Value::from(j(d.clone()))],
+            json!({}),
+        );
+        assert_eq!(r.unwrap_err().code, "E-DATA-NOT-TABULAR", "{d}");
+    }
+}
+
+#[test]
 fn planner_routes_json_to_csv_and_csv_to_yaml() {
     let c = ctx_with_csv();
     let json_in = blob(r#"[{"name": "a", "n": 1}, {"name": "b", "n": 2}]"#, JSON);

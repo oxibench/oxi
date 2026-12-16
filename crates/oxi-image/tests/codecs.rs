@@ -411,3 +411,41 @@ fn planner_converts_between_formats() {
     let back = decode(&ctx, &png, "png").unwrap();
     assert_eq!((back.width, back.height), (16, 8));
 }
+
+#[test]
+fn webp_encoder_takes_quality_for_lossy_output() {
+    let ctx = ctx();
+    let r = smooth(64, 48);
+    let lossless = encode(&ctx, &r, "webp", json!({}));
+    let lossy = encode(&ctx, &r, "webp", json!({"quality": 30}));
+    // Lossless WebP is VP8L, lossy is VP8.
+    assert!(contains(&lossless.data, b"VP8L"));
+    assert!(contains(&lossy.data, b"VP8 "));
+    assert!(lossy.data.len() < lossless.data.len());
+    let back = decode(&ctx, &lossy, "webp").unwrap();
+    assert_eq!((back.width, back.height), (64, 48));
+    let alias = encode(&ctx, &r, "webp", json!({"q": 30}));
+    assert_eq!(alias.data, lossy.data);
+}
+
+#[test]
+fn webp_encoder_rejects_bad_quality() {
+    let ctx = ctx();
+    let tool = ctx.registry.get("image.encode.webp").unwrap();
+    for bad in [json!({"quality": 0}), json!({"quality": 101})] {
+        assert_eq!(
+            tool.options()
+                .resolve(bad.as_object().unwrap())
+                .unwrap_err()
+                .code,
+            "E-OPT-RANGE"
+        );
+    }
+    assert_eq!(
+        tool.options()
+            .resolve(json!({"quality": "high"}).as_object().unwrap())
+            .unwrap_err()
+            .code,
+        "E-OPT-TYPE"
+    );
+}

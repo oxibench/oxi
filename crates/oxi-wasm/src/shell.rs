@@ -256,7 +256,52 @@ pub fn module_info(reg: &Registry) -> Json {
         "reads": reads,
         "writes": writes,
         "formats": formats,
+        "routes": routes(reg),
     })
+}
+
+/// Plain conversions this module's planner finds: for every format a tool
+/// reads, the formats a tool writes that it reaches, cheapest first. A target
+/// whose route loses information carries a `~` prefix (`"~jpeg"`). The site
+/// shows "Convert to" choices from this table without loading a module.
+pub fn routes(reg: &Registry) -> Json {
+    let mut reads = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for t in reg.tools() {
+        let sig = t.signature();
+        if !sig.is_edge() {
+            continue;
+        }
+        if let Kind::Format(f) = sig.input {
+            reads.insert(f);
+        }
+        if let Kind::Format(f) = sig.output {
+            writes.insert(f);
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for from in reads {
+        let mut targets = Vec::new();
+        for (kind, _) in oxi::planner::reachable(reg, Kind::Format(from)) {
+            let Kind::Format(to) = kind else { continue };
+            if to == from || !writes.contains(&to) {
+                continue;
+            }
+            let Ok(route) = oxi::planner::plan(reg, Kind::Format(from), kind) else {
+                continue;
+            };
+            let id = to.as_str();
+            targets.push(Json::String(if route.lossy {
+                format!("~{id}")
+            } else {
+                id.to_string()
+            }));
+        }
+        if !targets.is_empty() {
+            out.insert(from.as_str().to_string(), Json::Array(targets));
+        }
+    }
+    Json::Object(out)
 }
 
 /// An error as the object JavaScript receives: `code`, `message`, `hint`,
@@ -554,6 +599,30 @@ mod tests {
         assert!(!info["tools"].as_array().unwrap().is_empty());
         assert!(info["reads"].is_array() && info["writes"].is_array());
         assert_eq!(info["formats"]["jpeg"][0], "jpg");
+        assert!(info["routes"].is_object());
+    }
+
+    #[test]
+    fn routes_list_reachable_targets_and_mark_lossy_ones() {
+        let r = routes(&registry());
+        let json_targets: Vec<&str> = r["json"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            json_targets
+                .iter()
+                .any(|t| t.trim_start_matches('~') == "yaml")
+        );
+        assert!(!json_targets.contains(&"json"));
+        for list in r.as_object().unwrap().values() {
+            for t in list.as_array().unwrap() {
+                let id = t.as_str().unwrap().trim_start_matches('~');
+                assert!(oxi::FormatId::from_id(id).is_some(), "{id}");
+            }
+        }
     }
 
     #[test]

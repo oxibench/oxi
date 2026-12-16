@@ -191,10 +191,18 @@ fn ndjson_round_trip_and_errors() {
     let err = decode("{\"a\":1}\n{bad}\n", NDJSON).unwrap_err();
     assert_eq!(err.code, "E-DATA-JSON-PARSE");
     assert!(err.message.starts_with("line 2:"), "{}", err.message);
-    assert_eq!(
-        code(encode(&j(json!({"a": 1})), NDJSON)),
-        "E-DATA-NOT-ARRAY"
+    // A single value is one line, with a warning.
+    let (c, warnings) = ctx_warn();
+    let out = encode_with(&c, &j(json!({"a": 1})), NDJSON, json!({})).unwrap();
+    assert_eq!(out, "{\"a\":1}\n");
+    assert!(
+        warnings
+            .0
+            .lock()
+            .unwrap()
+            .contains(&"W-DATA-NDJSON-SINGLE".to_string())
     );
+    assert_eq!(decode(&out, NDJSON).unwrap(), j(json!([{"a": 1}])));
 }
 
 // ---------------------------------------------------------------- YAML
@@ -373,9 +381,33 @@ fn toml_encode_keeps_key_order_and_round_trips() {
 }
 
 #[test]
+fn toml_wraps_a_root_that_is_not_a_table() {
+    let (c, warnings) = ctx_warn();
+    let rows = j(json!([{"name": "apple", "qty": 3}, {"name": "pear", "qty": 5}]));
+    assert_eq!(code(encode(&rows, TOML)), "E-DATA-TOML-ROOT");
+    let out = encode_with(&c, &rows, TOML, json!({"wrap_key": "rows"})).unwrap();
+    assert!(out.contains("[[rows]]"), "{out}");
+    assert_eq!(decode(&out, TOML).unwrap(), j(json!({"rows": rows_json()})));
+    assert!(
+        warnings
+            .0
+            .lock()
+            .unwrap()
+            .contains(&"W-DATA-TOML-WRAPPED".to_string())
+    );
+    let out = encode_with(&ctx(), &j(json!(42)), TOML, json!({"wrap_key": "rows"})).unwrap();
+    assert_eq!(decode(&out, TOML).unwrap(), j(json!({"rows": 42})));
+}
+
+fn rows_json() -> serde_json::Value {
+    json!([{"name": "apple", "qty": 3}, {"name": "pear", "qty": 5}])
+}
+
+#[test]
 fn toml_rejects_what_it_cannot_hold() {
     let e = encode(&j(json!([1, 2])), TOML).unwrap_err();
     assert_eq!(e.code, "E-DATA-TOML-ROOT");
+    assert!(e.hint.as_deref().unwrap_or("").contains("wrap_key"));
     let e = encode(&j(json!({"a": {"b": [1, null]}})), TOML).unwrap_err();
     assert_eq!(e.code, "E-DATA-TOML-NULL");
     assert!(e.message.contains("/a/b/1"), "{}", e.message);

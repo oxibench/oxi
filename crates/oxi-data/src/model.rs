@@ -95,6 +95,8 @@ pub(crate) struct EncodeCfg {
     pub root: String,
     /// XML: element name for items of arrays that have no key of their own.
     pub item: String,
+    /// TOML: key to write a root that is not a table under; `None` refuses it.
+    pub wrap_key: Option<String>,
 }
 
 impl Default for EncodeCfg {
@@ -105,6 +107,7 @@ impl Default for EncodeCfg {
             ascii: false,
             root: "root".into(),
             item: "item".into(),
+            wrap_key: None,
         }
     }
 }

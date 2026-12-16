@@ -236,6 +236,8 @@ async function main() {
       tools: info.tools,
       reads: info.reads,
       writes: info.writes,
+      // Plain conversions the planner finds: {from: [to, "~lossy-to", ...]}.
+      routes: info.routes ?? {},
     });
     console.log(`${name}: ${fmt(built.before)} -> ${fmt(built.bytes)} -> ${fmt(built.gzip)} gzipped (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
   }

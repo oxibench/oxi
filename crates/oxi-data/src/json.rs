@@ -448,15 +448,20 @@ pub(crate) fn encode(ctx: &Ctx, d: &Data, cfg: &EncodeCfg) -> Result<Vec<u8>> {
 /// Encode NDJSON: one compact line per array item.
 pub(crate) fn encode_ndjson(ctx: &Ctx, d: &Data, cfg: &EncodeCfg) -> Result<Vec<u8>> {
     crate::model::check_data_depth(ctx, d)?;
-    let Data::Array(items) = d else {
-        return Err(OxiError::corrupt(
-            "E-DATA-NOT-ARRAY",
-            format!(
-                "NDJSON holds a list of values, but the data is a single {}",
-                crate::model::type_name(d)
-            ),
-        )
-        .with_hint("wrap the value in an array, or write JSON instead"));
+    let single;
+    let items = match d {
+        Data::Array(items) => items.as_slice(),
+        other => {
+            ctx.warn(
+                "W-DATA-NDJSON-SINGLE",
+                format!(
+                    "the data is a single {}, written as one NDJSON line",
+                    crate::model::type_name(other)
+                ),
+            );
+            single = [other.clone()];
+            &single[..]
+        }
     };
     let compact = EncodeCfg {
         indent: 0,

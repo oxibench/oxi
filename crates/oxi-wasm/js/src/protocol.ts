@@ -305,6 +305,11 @@ export interface ManifestModule {
   secondary?: boolean;
   /** Has the ML tools and an in-memory model store (`installModel`). */
   ml?: boolean;
+  /**
+   * Plain conversions this module's planner finds: for each format it reads,
+   * the formats it reaches, cheapest first; `~` marks a lossy route (`"~jpeg"`).
+   */
+  routes?: Record<string, string[]>;
 }
 
 /** The font pack shared by every module built with external fonts. */

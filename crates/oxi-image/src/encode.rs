@@ -837,6 +837,14 @@ pub(crate) struct JpegOpts {
     quality: u8,
 }
 
+/// WebP encoder options: lossless unless a quality is given.
+#[derive(ToolOptions)]
+pub(crate) struct WebpOpts {
+    /// Lossy quality, 1 (smallest) to 100 (best); default lossless
+    #[opt(range = 1..=100, alias = "q")]
+    quality: Option<u8>,
+}
+
 /// AVIF encoder options.
 #[cfg(feature = "avif")]
 #[derive(ToolOptions)]
@@ -982,6 +990,11 @@ impl EncodeTool {
             }
         } else if f == AVIF {
             avif_params(opts)?
+        } else if f == WEBP {
+            Params {
+                quality: WebpOpts::from_options(opts)?.quality,
+                ..Params::default()
+            }
         } else if f == PNG {
             Params {
                 effort: effort(&PngOpts::from_options(opts)?.compression),
@@ -1035,6 +1048,8 @@ impl Tool for EncodeTool {
         }
         if f == JPEG {
             JpegOpts::schema()
+        } else if f == WEBP {
+            WebpOpts::schema()
         } else if f == PNG {
             PngOpts::schema()
         } else if f == TIFF {

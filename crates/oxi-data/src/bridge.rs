@@ -6,7 +6,8 @@
 //!   (`2024-01-31T12:00:00Z`, with milliseconds when nonzero).
 //! - `data.convert.data-table`: an array of objects becomes one sheet named
 //!   `data`; an object whose values are all arrays of objects becomes one sheet
-//!   per key. Columns are the union of keys in first-seen order. Each column's
+//!   per key; rows inside objects with one key (`{"fruits": {"fruit": [...]}}`,
+//!   as XML decodes) become one sheet named by the innermost key. Columns are the union of keys in first-seen order. Each column's
 //!   type is inferred from its non-null values: all booleans give `bool`, all
 //!   integers `int`, integers and floats `float`, anything else `string`
 //!   (numbers and booleans written as text). Nested arrays and objects are
@@ -182,7 +183,36 @@ fn is_rows(d: &Data) -> bool {
     matches!(d, Data::Array(items) if items.iter().all(|i| matches!(i, Data::Object(_))))
 }
 
+/// Objects with one key around the rows (`{"fruits": {"fruit": [...]}}`, as XML
+/// decodes): the rows and their key, so such data still makes a table. Looks
+/// through at most 8 such wrappers.
+fn unwrap_rows(d: &Data) -> Option<(&str, &[Data])> {
+    let mut cur = d;
+    for _ in 0..8 {
+        let Data::Object(entries) = cur else {
+            return None;
+        };
+        let [(key, value)] = entries.as_slice() else {
+            return None;
+        };
+        if let Data::Array(items) = value {
+            return (!items.is_empty() && is_rows(value))
+                .then_some((key.as_str(), items.as_slice()));
+        }
+        cur = value;
+    }
+    None
+}
+
 pub(crate) fn data_to_table(ctx: &Ctx, d: &Data) -> Result<Table> {
+    if let Data::Object(entries) = d
+        && !(entries.iter().all(|(_, v)| is_rows(v)) && !entries.is_empty())
+        && let Some((name, items)) = unwrap_rows(d)
+    {
+        return Ok(Table {
+            sheets: vec![rows_to_sheet(ctx, name, items)?],
+        });
+    }
     match d {
         Data::Array(items) => {
             if !is_rows(d) {

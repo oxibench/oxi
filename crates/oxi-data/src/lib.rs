@@ -35,7 +35,8 @@
 //!   Non-finite floats (from YAML `.nan` or `.inf`) are written as `null` with
 //!   warning `W-DATA-NONFINITE`.
 //! - **NDJSON** decodes to an array with one item per non-blank line and encodes
-//!   only an array (`E-DATA-NOT-ARRAY` otherwise).
+//!   an array as one line per item; any other value is written as one line, with
+//!   warning `W-DATA-NDJSON-SINGLE`.
 //! - **YAML** is read with `serde_yaml_ng`. Anchors and aliases are expanded,
 //!   `<<` merge keys are applied (explicit keys win, earlier merge sources win
 //!   over later ones), custom tags are dropped with warning `W-DATA-YAML-TAG`,
@@ -48,7 +49,8 @@
 //! - **TOML** datetimes have no `Data` variant: they decode to strings holding
 //!   their TOML text (`1979-05-27T07:32:00Z`) and encode back as strings, so a
 //!   TOML to TOML round trip turns datetimes into quoted strings. Encoding needs
-//!   an object at the root (`E-DATA-TOML-ROOT`) and fails on `null` anywhere
+//!   an object at the root (`E-DATA-TOML-ROOT`), unless the `wrap_key` option names
+//!   a key to write any other root under (warning `W-DATA-TOML-WRAPPED`), and fails on `null` anywhere
 //!   (`E-DATA-TOML-NULL`). Key order is kept: a table is written as a `[header]`
 //!   section only when no plain value follows it, otherwise inline.
 //! - **XML** follows the mapping in [`xml`]. DTDs are never processed and

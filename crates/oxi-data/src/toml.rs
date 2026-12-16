@@ -136,18 +136,39 @@ pub(crate) fn bracket_depth(text: &str) -> u32 {
 
 // ---------------------------------------------------------------- encoding
 
-/// Encode as a TOML document. The root must be an object and no value may be null.
+/// Encode as a TOML document. A TOML document is a table: an object is written
+/// as it is; any other root (a list of rows from a spreadsheet, a scalar) is
+/// written under `cfg.wrap_key` with a warning, or refused without one. No value
+/// may be null.
 pub(crate) fn encode(ctx: &Ctx, d: &Data, cfg: &EncodeCfg) -> Result<Vec<u8>> {
     crate::model::check_data_depth(ctx, d)?;
-    let Data::Object(entries) = d else {
-        return Err(OxiError::corrupt(
-            "E-DATA-TOML-ROOT",
-            format!(
-                "TOML documents are tables, but the data is a {}",
-                crate::model::type_name(d)
-            ),
-        )
-        .with_hint("wrap the value in an object, or write JSON or YAML instead"));
+    let wrapped;
+    let entries = match (d, cfg.wrap_key.as_deref()) {
+        (Data::Object(entries), _) => entries,
+        (other, Some(key)) => {
+            ctx.warn(
+                "W-DATA-TOML-WRAPPED",
+                format!(
+                    "TOML documents are tables, so the {} is written under the key `{key}`",
+                    crate::model::type_name(other)
+                ),
+            );
+            wrapped = vec![(key.to_string(), other.clone())];
+            &wrapped
+        }
+        (other, None) => {
+            return Err(OxiError::corrupt(
+                "E-DATA-TOML-ROOT",
+                format!(
+                    "TOML documents are tables, but the data is a {}",
+                    crate::model::type_name(other)
+                ),
+            )
+            .with_hint(
+                "set wrap_key (such as rows) to write it under a key, wrap the value in an \
+                 object, or write JSON or YAML instead",
+            ));
+        }
     };
     let root = build_table(entries, "", cfg)?;
     let mut doc = DocumentMut::new();
