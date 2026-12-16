@@ -455,7 +455,11 @@
   /* ------------------------------------------------------------ public: convert */
   const stemOf = (name) => String(name || "file").replace(/\.(tar\.(gz|zst|xz|bz2)|[^.]+)$/i, "") || "file";
   function outName(o, file, to) {
-    if (o.name && /\.[a-z0-9]+$/i.test(o.name)) return o.name;
+    if (o.name && /\.[a-z0-9]+$/i.test(o.name)) {
+      // The engine names some tar outputs with short aliases (x.tgz); use the long form people expect.
+      const m = o.name.match(/\.(tgz|tbz2|tbz|txz|tzst)$/i);
+      return m ? `${o.name.slice(0, -m[0].length)}.${EXT[m[1].toLowerCase() === "tbz" ? "tbz2" : m[1].toLowerCase()]}` : o.name;
+    }
     const f = o.format || to;
     return `${stemOf(file.name)}.${EXT[f] || f}`;
   }
