@@ -148,7 +148,7 @@ async function withChrome(mode, fn) {
   await new Promise((r) => server.stdout.once('data', r));
   server.stdout.on('data', (d) => { for (const l of String(d).split('\n')) if (l.startsWith('GET ')) requests.push(l.slice(4)); });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-site-chrome-'));
-  const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const browser = spawn(chrome, ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = '';
     browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });

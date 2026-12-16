@@ -997,6 +997,9 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-star { width: 40px; height: 40px; top: 4px; right: 4px; }
   .sx-toast__x, .sx-toast__act { min-height: 36px; min-width: 36px; }
   .sx-file__sample { padding: 10px 6px; }
+  /* Tool pages: every field and small button is a 40 px target (editors keep their compact chrome). */
+  .sx-wb .btn--sm, .sx-wb .btn, .sx-wb select,
+  .sx-wb input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]) { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-mode="simple"] *, [data-mode="simple"] *::before, [data-mode="simple"] *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
