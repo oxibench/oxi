@@ -991,11 +991,14 @@ impl Md<'_> {
                     escape_line_start(&t)
                 }
             }
-            Block::Heading { level, inlines } => format!(
-                "{} {}",
-                "#".repeat(usize::from(*level.clamp(&1, &6))),
-                self.inlines(inlines).replace('\n', " ")
-            ),
+            Block::Heading { level, inlines } => {
+                let plain = plain_heading(inlines);
+                format!(
+                    "{} {}",
+                    "#".repeat(usize::from(*level.clamp(&1, &6))),
+                    self.inlines(&plain).replace('\n', " ")
+                )
+            }
             Block::List {
                 ordered,
                 start,
@@ -1171,6 +1174,52 @@ impl Md<'_> {
     }
 }
 
+/// Visit every text run of `list`, including link text.
+fn each_text(list: &[Inline], f: &mut impl FnMut(&str, &TextStyle)) {
+    for i in list {
+        match i {
+            Inline::Text { text, style } => f(text, style),
+            Inline::Link { inlines, .. } => each_text(inlines, f),
+            _ => {}
+        }
+    }
+}
+
+fn clear_emphasis(list: &mut [Inline], bold: bool, italic: bool) {
+    for i in list {
+        match i {
+            Inline::Text { style, .. } => {
+                if bold {
+                    style.bold = false;
+                }
+                if italic {
+                    style.italic = false;
+                }
+            }
+            Inline::Link { inlines, .. } => clear_emphasis(inlines, bold, italic),
+            _ => {}
+        }
+    }
+}
+
+/// A heading is already emphasised: drop bold or italic that covers all of
+/// its text (Word headings are often bold runs), keep partial emphasis.
+fn plain_heading(inlines: &[Inline]) -> Vec<Inline> {
+    let (mut any, mut bold, mut italic) = (false, true, true);
+    each_text(inlines, &mut |text, style| {
+        if !text.trim().is_empty() {
+            any = true;
+            bold &= style.bold;
+            italic &= style.italic;
+        }
+    });
+    let mut out = inlines.to_vec();
+    if any && (bold || italic) {
+        clear_emphasis(&mut out, bold, italic);
+    }
+    out
+}
+
 fn escape(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     for c in t.chars() {
@@ -1306,6 +1355,80 @@ mod tests {
         let md = encode(&ctx(), &doc).unwrap();
         let back = decode(&ctx(), &Bytes::from(md)).unwrap();
         assert_eq!(back.blocks, doc.blocks);
+    }
+
+    fn run(text: &str, bold: bool, italic: bool) -> Inline {
+        Inline::Text {
+            text: text.into(),
+            style: TextStyle {
+                bold,
+                italic,
+                ..TextStyle::default()
+            },
+        }
+    }
+
+    fn heading_md(inlines: Vec<Inline>) -> String {
+        let doc = Doc {
+            blocks: vec![Block::Heading { level: 2, inlines }],
+            ..Doc::default()
+        };
+        String::from_utf8(encode(&ctx(), &doc).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn whole_heading_emphasis_is_dropped() {
+        let out = heading_md(vec![run("Title", true, false)]);
+        assert_eq!(out.trim(), "## Title");
+        let out = heading_md(vec![run("Big ", true, true), run("idea", true, true)]);
+        assert_eq!(out.trim(), "## Big idea");
+        // Whitespace-only runs do not count.
+        let out = heading_md(vec![run("Title", true, false), run(" ", false, false)]);
+        assert_eq!(out.trim(), "## Title");
+    }
+
+    #[test]
+    fn partial_heading_emphasis_is_kept() {
+        let out = heading_md(vec![run("A ", false, false), run("bold", true, false)]);
+        assert_eq!(out.trim(), "## A **bold**");
+        // All bold, partly italic: bold goes, italic stays.
+        let out = heading_md(vec![run("Mostly ", true, false), run("this", true, true)]);
+        assert_eq!(out.trim(), "## Mostly *this*");
+        // Bold paragraphs are untouched.
+        let doc = Doc {
+            blocks: vec![Block::Para {
+                style: Default::default(),
+                inlines: vec![run("Body", true, false)],
+            }],
+            ..Doc::default()
+        };
+        let out = String::from_utf8(encode(&ctx(), &doc).unwrap()).unwrap();
+        assert_eq!(out.trim(), "**Body**");
+    }
+
+    #[test]
+    fn docx_bold_heading_converts_without_markers() {
+        let doc = Doc {
+            blocks: vec![
+                Block::Heading {
+                    level: 2,
+                    inlines: vec![run("Quarterly report", true, false)],
+                },
+                Block::Heading {
+                    level: 3,
+                    inlines: vec![run("Plain and ", false, false), run("loud", true, false)],
+                },
+            ],
+            ..Doc::default()
+        };
+        let c = ctx();
+        let docx = crate::docx::write::encode(&c, &doc).unwrap();
+        let back = crate::docx::read::decode(&c, &Bytes::from(docx)).unwrap();
+        let out = String::from_utf8(encode(&c, &back).unwrap()).unwrap();
+        assert!(out.contains("## Quarterly report\n"), "{out}");
+        assert!(out.contains("### Plain and **loud**"), "{out}");
+        // A heading with no text at all still encodes.
+        assert!(heading_md(Vec::new()).starts_with("##"));
     }
 
     fn md(text: &str) -> Doc {

@@ -257,9 +257,12 @@
   /** Archive outputs: the long extensions people know (.tar.gz, not .tgz), and "archive" for several files. */
   const LONG_EXT = { tgz: "tar.gz", tzst: "tar.zst", txz: "tar.xz", tbz2: "tar.bz2" };
   function archiveName(name, inputs) {
-    const ext = extOf(name);
-    const stem = inputs.length > 1 ? "archive" : String(name).slice(0, -(ext.length + 1));
-    return `${stem}.${LONG_EXT[ext] || ext}`;
+    const n = String(name);
+    // The engine now names outputs archive.tar.gz etc.; older builds used .tgz. Handle both.
+    const multi = MULTI_EXT.find(([e]) => n.toLowerCase().endsWith(e));
+    const ext = multi ? multi[0].slice(1) : extOf(n);
+    const stem = inputs.length > 1 ? "archive" : n.slice(0, -(ext.length + 1));
+    return `${stem}.${multi ? ext : (LONG_EXT[ext] || ext)}`;
   }
   const PAGES_RE = /^\s*\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*\s*$/;
   const SPECS = {

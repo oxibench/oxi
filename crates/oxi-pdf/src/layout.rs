@@ -627,11 +627,16 @@ pub(crate) fn plain_text(layout: &Layout) -> String {
     let mut parts = Vec::new();
     for item in &layout.items {
         match item {
-            Item::Block(b) => parts.push(b.text()),
+            Item::Block(b) => parts.push(crate::bidi::logical_text(&b.text())),
             Item::Table(t) => parts.push(
                 t.rows
                     .iter()
-                    .map(|r| r.join("\t"))
+                    .map(|r| {
+                        r.iter()
+                            .map(|c| crate::bidi::logical_text(c))
+                            .collect::<Vec<_>>()
+                            .join("\t")
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),

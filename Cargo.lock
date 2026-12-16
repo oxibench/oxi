@@ -6471,6 +6471,7 @@ dependencies = [
  "serde_json",
  "subsetter",
  "ttf-parser",
+ "unicode-bidi",
 ]
 
 [[package]]

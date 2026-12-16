@@ -152,7 +152,7 @@ pub(crate) fn write_entries(
                 },
             };
             let bytes = streams::compress(codec, &entry.data, opts.level, meta)?;
-            let name = (!base.is_empty()).then(|| format!("{base}.{}", fmt.id().extension()));
+            let name = (!base.is_empty()).then(|| format!("{base}.{}", fmt.file_ext()));
             (bytes, name)
         }
         Fmt::Rar => {

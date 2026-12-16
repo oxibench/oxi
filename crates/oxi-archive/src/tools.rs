@@ -100,6 +100,11 @@ impl Tool for Create {
         if ctx.deterministic {
             entries.sort_by(|a, b| a.path.cmp(&b.path));
         }
+        // Several files make `archive.tar.gz`; one file `notes.tar.gz`.
+        let stem = match entries.as_slice() {
+            [one] => util::basename(util::strip_ext(&one.path)).to_string(),
+            _ => "archive".to_string(),
+        };
         let archive = Archive { entries };
         let write = WriteOpts {
             level: o.level,
@@ -117,7 +122,10 @@ impl Tool for Create {
         };
         let (bytes, name) = dispatch::write_entries(ctx, fmt, &archive, &write)?;
         let mut blob = Blob::new(bytes, fmt.id());
-        blob.name = name;
+        blob.name = name.or_else(|| {
+            let stem = if stem.is_empty() { "archive" } else { &stem };
+            Some(format!("{stem}.{}", fmt.file_ext()))
+        });
         Ok(vec![blob.into()])
     }
 }

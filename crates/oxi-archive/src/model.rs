@@ -64,6 +64,18 @@ impl Fmt {
         }
     }
 
+    /// The file extension outputs get: the long forms people know for
+    /// compressed TARs (`.tar.gz`, not `.tgz`). Readers accept every alias.
+    pub fn file_ext(self) -> &'static str {
+        match self {
+            Fmt::Tgz => "tar.gz",
+            Fmt::Tbz2 => "tar.bz2",
+            Fmt::Txz => "tar.xz",
+            Fmt::Tzst => "tar.zst",
+            other => other.id().extension(),
+        }
+    }
+
     pub fn from_id(id: FormatId) -> Option<Fmt> {
         Fmt::ALL.into_iter().find(|f| f.id() == id)
     }

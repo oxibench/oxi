@@ -60,6 +60,7 @@ macro_rules! pdf_tool {
     };
 }
 
+mod bidi;
 mod content;
 mod doc;
 mod extract;

@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use lopdf::{Document, Object};
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 use oxi_core::ErrorKind;
 use serde_json::json;
 use std::path::PathBuf;
@@ -289,8 +289,8 @@ fn arabic_page_numbers_with_system_fonts() {
     );
     let t = text(&c, &out);
     eprintln!("Arabic page numbers: {} bytes, text {t:?}", out.len());
-    // Glyphs are drawn in visual order, and extraction reads left to right,
-    // so compare the letters, not their order.
+    // Glyphs are drawn in visual order; extraction reorders RTL lines back
+    // to logical order.
     for ch in "صفحة".chars() {
         if !t.contains(ch) {
             if cfg!(target_os = "macos") {
@@ -300,7 +300,136 @@ fn arabic_page_numbers_with_system_fonts() {
             return;
         }
     }
-    assert!(t.contains('1') && t.contains('3'));
+    assert!(t.contains("صفحة 1"), "{t:?}");
+    assert!(t.contains("صفحة 3"), "{t:?}");
+    assert!(!t.contains("ةحفص"), "{t:?}");
+}
+
+#[test]
+fn arabic_watermark_reads_in_logical_order() {
+    let Some(c) = ctx_with_system_fonts() else {
+        eprintln!("no system font directory; skipped");
+        return;
+    };
+    let out = run_pdf(
+        &c,
+        "pdf.watermark",
+        three_pages(),
+        json!({"text": "سري للغاية", "angle": 0}),
+    );
+    let t = text(&c, &out);
+    if !t.contains('س') {
+        if cfg!(target_os = "macos") {
+            panic!("{t}");
+        }
+        eprintln!("no Arabic face on this machine: {t}");
+        return;
+    }
+    assert!(t.contains("سري للغاية"), "{t:?}");
+    // The Latin body text is untouched.
+    assert!(t.contains("Alpha"), "{t:?}");
+}
+
+/// A page drawing Arabic, Hebrew and Latin glyphs in visual (left-to-right)
+/// order through an Identity-H font whose ToUnicode maps each code to one
+/// character. Needs no font file.
+fn visual_rtl_pdf() -> Vec<u8> {
+    // code -> character
+    let map = [
+        (1u16, 'ص'),
+        (2, 'ف'),
+        (3, 'ح'),
+        (4, 'ة'),
+        (5, ' '),
+        (6, '1'),
+        (7, '2'),
+        (8, 'ש'),
+        (9, 'ל'),
+        (10, 'ו'),
+        (11, 'ם'),
+        (12, 'P'),
+        (13, 'D'),
+        (14, 'F'),
+    ];
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+         /CMapName /Test def /CMapType 2 def\n\
+         1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
+    );
+    cmap.push_str(&format!("{} beginbfchar\n", map.len()));
+    for (code, ch) in map {
+        cmap.push_str(&format!("<{code:04X}> <{:04X}>\n", ch as u32));
+    }
+    cmap.push_str("endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end\n");
+    let hexs = |codes: &[u16]| {
+        let mut s = String::from("<");
+        for c in codes {
+            s.push_str(&format!("{c:04X}"));
+        }
+        s.push('>');
+        s
+    };
+    // Line 1: "صفحة" drawn as ة ح ف ص. Line 2: "שלום 12" drawn as "12 םולש".
+    // Line 3: the RTL line "صفحة PDF" is drawn as "PDF ةحفص".
+    let content = format!(
+        "BT /F2 12 Tf 72 720 Td {} Tj ET\n\
+         BT /F2 12 Tf 72 700 Td {} Tj ET\n\
+         BT /F2 12 Tf 72 680 Td {} Tj ET\n\
+         BT /F1 12 Tf 72 660 Td (Plain LTR line, 3.14) Tj ET\n",
+        hexs(&[4, 3, 2, 1]),
+        hexs(&[6, 7, 5, 11, 10, 9, 8]),
+        hexs(&[12, 13, 14, 5, 4, 3, 2, 1]),
+    );
+    let mut b = Builder::new();
+    let to_unicode = b
+        .doc
+        .add_object(Stream::new(Dictionary::new(), cmap.into_bytes()));
+    let cid = b.doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType2",
+        "BaseFont" => "TestSans",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "DW" => 500,
+    });
+    let type0 = b.doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "TestSans",
+        "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![cid.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let page = b.page_raw(content.into_bytes());
+    if let Ok(Object::Dictionary(d)) = b.doc.get_object_mut(page)
+        && let Ok(Object::Dictionary(r)) = d.get_mut(b"Resources")
+        && let Ok(Object::Dictionary(f)) = r.get_mut(b"Font")
+    {
+        f.set("F2", type0);
+    }
+    b.finish()
+}
+
+#[test]
+fn rtl_lines_extract_in_logical_order() {
+    let c = ctx();
+    let t = text(&c, &visual_rtl_pdf());
+    let lines: Vec<&str> = t.lines().filter(|l| !l.is_empty()).collect();
+    assert!(lines.contains(&"صفحة"), "{t:?}");
+    assert!(lines.contains(&"שלום 12"), "{t:?}");
+    assert!(lines.contains(&"صفحة PDF"), "{t:?}");
+    assert!(lines.contains(&"Plain LTR line, 3.14"), "{t:?}");
+}
+
+#[test]
+fn ltr_extraction_is_unchanged() {
+    // Byte-identical to the plain join of the drawn lines.
+    let c = ctx();
+    let t = text(&c, &simple(&[&["Alpha (1)", "Beta - 2.5%", "Gamma"]]));
+    assert_eq!(t, "Alpha (1)\nBeta - 2.5%\nGamma\n");
 }
 
 #[test]

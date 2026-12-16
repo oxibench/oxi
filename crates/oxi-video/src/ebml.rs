@@ -35,6 +35,7 @@ const CLUSTER_TC: u64 = 0xE7;
 const SIMPLE_BLOCK: u64 = 0xA3;
 const BLOCK_GROUP: u64 = 0xA0;
 const BLOCK: u64 = 0xA1;
+const REFERENCE_BLOCK: u64 = 0xFB;
 const TAGS: u64 = 0x1254C367;
 const TAG: u64 = 0x7373;
 const SIMPLE_TAG: u64 = 0x67C8;
@@ -59,12 +60,78 @@ const PROJECTION: u64 = 0x7670;
 const PROJECTION_ROLL: u64 = 0x7675;
 const CODEC_DELAY: u64 = 0x56AA;
 const SEEK_PRE_ROLL: u64 = 0x56BB;
+const SEEK_HEAD: u64 = 0x114D9B74;
 
+/// IDs that end an unknown-size Cluster: the EBML header, a Segment, or any
+/// element that lives at the Segment's top level (Matroska spec, section 6.2).
+fn ends_cluster(id: u64) -> bool {
+    matches!(
+        id,
+        EBML | SEGMENT | SEEK_HEAD | INFO | TRACKS | CLUSTER | CUES | ATTACHMENTS | CHAPTERS | TAGS
+    )
+}
+
+/// Where an unknown-size Cluster that starts its payload at `start` ends: at
+/// the next top-level ID, or at `end`. Every child must have a known size;
+/// the scan advances at least two bytes per element, so it terminates.
+fn cluster_end(data: &[u8], start: usize, end: usize) -> Result<usize> {
+    let mut at = start;
+    while at + 2 <= end {
+        let (id, _) = read_raw(data, at, end)?;
+        if ends_cluster(id) {
+            return Ok(at);
+        }
+        let child = read_element(data, at, end)?;
+        if child.unknown {
+            return Err(corrupt(
+                "EBML",
+                "an element inside an unknown-size cluster has an unknown size",
+            )
+            .at_offset(at as u64));
+        }
+        if child.end <= at {
+            return Err(corrupt("EBML", "an element did not advance").at_offset(at as u64));
+        }
+        at = child.end;
+    }
+    Ok(end)
+}
+
+/// Timestamps seen per track while demuxing, to recover durations when the
+/// file has no `Duration` and no `DefaultDuration` (live recordings).
+#[derive(Clone, Copy)]
+struct Timing {
+    track: u32,
+    first: u64,
+    last: u64,
+    /// The latest positive gap between consecutive timestamps, in ms.
+    step: u64,
+}
+
+fn note_time(timing: &mut Vec<Timing>, track: u32, ms: u64) {
+    if let Some(t) = timing.iter_mut().find(|t| t.track == track) {
+        if ms > t.last {
+            t.step = ms - t.last;
+            t.last = ms;
+        }
+        t.first = t.first.min(ms);
+    } else {
+        timing.push(Timing {
+            track,
+            first: ms,
+            last: ms,
+            step: 0,
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
 struct El {
     id: u64,
     data_start: usize,
     data_end: usize,
     end: usize,
+    unknown: bool,
 }
 
 fn element_size(at: usize, size: u64) -> oxi_core::OxiError {
@@ -102,7 +169,10 @@ fn read_element(data: &[u8], pos: usize, end: usize) -> Result<El> {
     let value = raw & marker.saturating_sub(1);
     let unknown = marker > 1 && value == marker - 1;
     let data_start = size_at + size_len;
-    let data_end = if unknown {
+    let data_end = if unknown && id == CLUSTER {
+        // Live writers (browser MediaRecorder) leave cluster sizes unknown.
+        cluster_end(data, data_start.min(end), end)?
+    } else if unknown {
         end
     } else {
         let n = usize::try_from(value).map_err(|_| element_size(pos, value))?;
@@ -122,6 +192,7 @@ fn read_element(data: &[u8], pos: usize, end: usize) -> Result<El> {
         data_start,
         data_end,
         end: data_end,
+        unknown,
     })
 }
 
@@ -199,6 +270,7 @@ pub fn parse(ctx: &Ctx, file: &[u8], hint: Container, load: Load) -> Result<Movi
         cover: None,
     };
     let mut saw = false;
+    let mut timing = Vec::new();
     let mut at = 0usize;
     while at + 2 <= file.len() {
         let el = read_element(file, at, file.len())?;
@@ -208,7 +280,7 @@ pub fn parse(ctx: &Ctx, file: &[u8], hint: Container, load: Load) -> Result<Movi
             }
         } else if el.id == SEGMENT {
             saw = true;
-            walk_segment(ctx, file, &el, 1, load, &mut movie)?;
+            walk_segment(ctx, file, &el, 1, load, &mut movie, &mut timing)?;
         } else if is_master(el.id) {
             // A master that contains itself still has to honour the depth limit.
             walk_nested(ctx, file, &el, 1)?;
@@ -227,7 +299,66 @@ pub fn parse(ctx: &Ctx, file: &[u8], hint: Container, load: Load) -> Result<Movi
     for track in &movie.tracks {
         check_track(ctx, track)?;
     }
+    fill_timing(&mut movie, &timing);
     Ok(movie)
+}
+
+/// Live recordings carry no `Duration` and no `DefaultDuration`: derive
+/// sample durations from timestamp gaps and the movie duration from the last
+/// block. Files that state them keep their values.
+fn fill_timing(movie: &mut Movie, timing: &[Timing]) {
+    let mut end_ms = 0u64;
+    for track in &mut movie.tracks {
+        let Some(t) = timing.iter().find(|t| t.track == track.id) else {
+            continue;
+        };
+        if track.default_duration == 0 {
+            // Matroska blocks are 1 ms ticks here (`timescale` 1000).
+            let step = t.step.max(1);
+            if track.samples.is_empty() {
+                track.duration_ticks = t.last.saturating_sub(t.first).saturating_add(step);
+            } else {
+                gap_durations(track, step);
+                track.duration_ticks = track.samples.iter().map(|s| u64::from(s.duration)).sum();
+            }
+        }
+        let tail = if track.default_duration == 0 {
+            t.step.max(1)
+        } else {
+            u64::from(track.default_duration)
+        };
+        end_ms = end_ms.max(t.last.saturating_add(tail));
+    }
+    if movie.duration == 0 {
+        movie.duration = end_ms;
+    }
+}
+
+/// Each sample lasts until the next one in presentation order; the last one
+/// gets `step`.
+fn gap_durations(track: &mut Track, step: u64) {
+    let mut order: Vec<usize> = (0..track.samples.len()).collect();
+    order.sort_by_key(|&i| track.samples.get(i).map_or(0, |s| s.pts));
+    let clamp = |d: u64| u32::try_from(d.max(1)).unwrap_or(u32::MAX);
+    let mut prev_gap = step;
+    for pair in order.windows(2) {
+        let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
+        let pa = track.samples.get(a).map_or(0, |s| s.pts);
+        let pb = track.samples.get(b).map_or(0, |s| s.pts);
+        let gap = pb.saturating_sub(pa);
+        let gap = if gap == 0 { prev_gap } else { gap };
+        prev_gap = gap;
+        if let Some(s) = track.samples.get_mut(a) {
+            s.duration = clamp(gap);
+        }
+    }
+    if let Some(&last) = order.last()
+        && let Some(s) = track.samples.get_mut(last)
+    {
+        s.duration = clamp(step);
+    }
 }
 
 fn walk_nested(ctx: &Ctx, file: &[u8], el: &El, depth: u32) -> Result<()> {
@@ -278,6 +409,7 @@ fn walk_segment(
     depth: u32,
     load: Load,
     movie: &mut Movie,
+    timing: &mut Vec<Timing>,
 ) -> Result<()> {
     ctx.limits.check_depth(depth)?;
     ctx.check_cancelled()?;
@@ -285,10 +417,10 @@ fn walk_segment(
     while at + 2 <= el.data_end {
         let child = read_element(file, at, el.data_end)?;
         match child.id {
-            SEGMENT => walk_segment(ctx, file, &child, depth + 1, load, movie)?,
+            SEGMENT => walk_segment(ctx, file, &child, depth + 1, load, movie, timing)?,
             INFO => walk_info(ctx, file, &child, depth + 1, movie)?,
             TRACKS => walk_tracks(ctx, file, &child, depth + 1, movie)?,
-            CLUSTER => walk_cluster(ctx, file, &child, depth + 1, load, movie)?,
+            CLUSTER => walk_cluster(ctx, file, &child, depth + 1, load, movie, timing)?,
             TAGS => walk_tags(ctx, file, &child, depth + 1, movie)?,
             CHAPTERS => walk_chapters(ctx, file, &child, depth + 1, movie)?,
             ATTACHMENTS => walk_attachments(ctx, file, &child, depth + 1, movie)?,
@@ -545,6 +677,7 @@ fn walk_cluster(
     depth: u32,
     load: Load,
     movie: &mut Movie,
+    timing: &mut Vec<Timing>,
 ) -> Result<()> {
     ctx.limits.check_depth(depth)?;
     let mut cluster_ms = 0u64;
@@ -555,13 +688,22 @@ fn walk_cluster(
         if child.id == CLUSTER_TC {
             cluster_ms = uint_of(bytes(file, &child)?)?;
         } else if child.id == SIMPLE_BLOCK {
-            push_block(ctx, file, &child, cluster_ms, movie, load)?;
+            push_block(ctx, file, &child, cluster_ms, movie, load, timing, None)?;
             seen += 1;
         } else if child.id == BLOCK_GROUP {
-            push_group(ctx, file, &child, depth + 1, cluster_ms, load, movie)?;
+            push_group(
+                ctx,
+                file,
+                &child,
+                depth + 1,
+                cluster_ms,
+                load,
+                movie,
+                timing,
+            )?;
             seen += 1;
         } else if child.id == CLUSTER {
-            walk_cluster(ctx, file, &child, depth + 1, load, movie)?;
+            walk_cluster(ctx, file, &child, depth + 1, load, movie, timing)?;
         }
         if seen.is_multiple_of(32) {
             ctx.check_cancelled()?;
@@ -571,6 +713,7 @@ fn walk_cluster(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_group(
     ctx: &Ctx,
     file: &[u8],
@@ -579,19 +722,31 @@ fn push_group(
     cluster_ms: u64,
     load: Load,
     movie: &mut Movie,
+    timing: &mut Vec<Timing>,
 ) -> Result<()> {
     ctx.limits.check_depth(depth)?;
     let mut at = el.data_start;
+    let mut blocks = Vec::new();
+    let mut referenced = false;
     while at + 2 <= el.data_end {
         let child = read_element(file, at, el.data_end)?;
         if child.id == BLOCK || child.id == SIMPLE_BLOCK {
-            push_block(ctx, file, &child, cluster_ms, movie, load)?;
+            blocks.push(child);
+        } else if child.id == REFERENCE_BLOCK {
+            referenced = true;
         }
         at = child.end;
+    }
+    // A Block has no keyframe flag: it is a keyframe when the group names
+    // no ReferenceBlock (Chrome's MediaRecorder writes video this way).
+    for block in &blocks {
+        let key = (block.id == BLOCK).then_some(!referenced);
+        push_block(ctx, file, block, cluster_ms, movie, load, timing, key)?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_block(
     ctx: &Ctx,
     file: &[u8],
@@ -599,9 +754,12 @@ fn push_block(
     cluster_ms: u64,
     movie: &mut Movie,
     load: Load,
+    timing: &mut Vec<Timing>,
+    group_key: Option<bool>,
 ) -> Result<()> {
     let payload = bytes(file, el)?;
-    let (track_no, rel, key, data) = split_block(payload)?;
+    let (track_no, rel, flag_key, data) = split_block(payload)?;
+    let key = group_key.unwrap_or(flag_key);
     let track = movie
         .tracks
         .iter_mut()
@@ -613,6 +771,7 @@ fn push_block(
         .unwrap_or(i64::MAX)
         .saturating_add(i64::from(rel));
     let ms = u64::try_from(ms).unwrap_or(0);
+    note_time(timing, track.id, ms);
     let pts = ms.saturating_mul(u64::from(track.timescale.max(1))) / 1000;
     let dur = track.default_duration.max(1);
     if load == Load::Samples {

@@ -26,6 +26,7 @@ hayro = { version = "0.10.0", optional = true, default-features = false }
 lopdf = { version = "0.48.0", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 subsetter = { version = "0.2.6", default-features = false }
+unicode-bidi = "0.3.18"
 
 [lints]
 workspace = true

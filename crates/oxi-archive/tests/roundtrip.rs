@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use oxi_core::ir::{Archive, Data, EntryKind};
 use oxi_core::probe::{Detection, flags};
-use oxi_core::{Blob, ErrorKind, Kind, ProbeReport, Value};
+use oxi_core::{Blob, ErrorKind, FormatId, Kind, ProbeReport, Value};
 use serde_json::json;
 
 const MULTI: [&str; 7] = ["zip", "tar", "tgz", "tbz2", "txz", "tzst", "7z"];
@@ -181,8 +181,69 @@ fn create_uses_blob_names_and_format_option_and_level() {
     assert_eq!(back.entries[1].path, "sub/two.txt");
     assert_eq!(back.entries[0].mtime, Some(NOW));
 
-    let tgz = run(&ctx, "archive.create", inputs, json!({"format": "tgz"})).unwrap();
+    let tgz = run(
+        &ctx,
+        "archive.create",
+        inputs.clone(),
+        json!({"format": "tgz"}),
+    )
+    .unwrap();
     assert_eq!(tgz[0].as_blob().unwrap().format, Some(fid("tgz")));
+    // Outputs carry the long extensions; several files are `archive.*`.
+    for (format, name) in [
+        ("tgz", "archive.tar.gz"),
+        ("tbz2", "archive.tar.bz2"),
+        ("txz", "archive.tar.xz"),
+        ("tzst", "archive.tar.zst"),
+        ("tar", "archive.tar"),
+        ("zip", "archive.zip"),
+        ("7z", "archive.7z"),
+    ] {
+        let out = run(
+            &ctx,
+            "archive.create",
+            inputs.clone(),
+            json!({"format": format}),
+        )
+        .unwrap();
+        let blob = out[0].as_blob().unwrap();
+        assert_eq!(blob.name.as_deref(), Some(name), "{format}");
+        // The name maps back to the same format, so pipelines keep it.
+        assert_eq!(FormatId::from_file_name(name), blob.format, "{format}");
+    }
+    // Every alias still reads, whatever the file is called.
+    for (format, names) in [
+        ("tgz", ["x.tgz", "x.tar.gz", "x.TAR.GZ"]),
+        ("tbz2", ["x.tbz2", "x.tbz", "x.tar.bz2"]),
+        ("txz", ["x.txz", "x.tar.xz", "X.Tar.Xz"]),
+        ("tzst", ["x.tzst", "x.tar.zst", "x.TZST"]),
+    ] {
+        let out = run(
+            &ctx,
+            "archive.create",
+            inputs.clone(),
+            json!({"format": format}),
+        )
+        .unwrap();
+        let data = out[0].as_blob().unwrap().data.clone();
+        for name in names {
+            let blob = Blob::unknown(data.clone()).named(name);
+            let files = run(&ctx, "archive.extract", vec![blob.into()], json!({})).unwrap();
+            assert_eq!(files.len(), 2, "{name}");
+        }
+    }
+    // One file is named after it.
+    let one = run(
+        &ctx,
+        "archive.create",
+        inputs[..1].to_vec(),
+        json!({"format": "tzst"}),
+    )
+    .unwrap();
+    assert_eq!(
+        one[0].as_blob().unwrap().name.as_deref(),
+        Some("one.tar.zst")
+    );
 
     let bad: Vec<Value> = vec![Blob::unknown(b"x".to_vec()).named("../evil").into()];
     assert_eq!(
