@@ -1,0 +1,140 @@
+// Headless Chrome driver for the image editor checks (no npm packages). Mounts editors/image.js
+// straight into the served page with a minimal ctx, so the checks do not depend on the shell.
+//   import { launch, mountEditor } from './image-editor-cdp.mjs'
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const BASE = process.env.BASE || 'http://localhost:8102/';
+
+function findChrome() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  const cache = path.join(os.homedir(), 'Library/Caches/ms-playwright');
+  for (const d of fs.readdirSync(cache).filter((x) => x.startsWith('chromium-')).sort().reverse()) {
+    for (const sub of ['chrome-mac-arm64', 'chrome-mac', 'chrome-mac-x64']) {
+      const p = path.join(cache, d, sub, 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  throw new Error('Chrome for Testing not found');
+}
+
+export async function launch({ width = 1440, height = 900, mobile = false, scheme = 'dark', profile } = {}) {
+  const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-imged-'));
+  const proc = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const wsUrl = await new Promise((res, rej) => {
+    let b = '';
+    proc.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });
+    proc.on('exit', () => rej(new Error('chrome exited')));
+  });
+  const ws = new WebSocket(wsUrl);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let seq = 0;
+  const wait = new Map();
+  const listeners = [];
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && wait.has(m.id)) { const w = wait.get(m.id); wait.delete(m.id); m.error ? w.rej(new Error(m.error.message)) : w.res(m.result); }
+    else if (m.method) for (const l of listeners) l(m);
+  });
+  const fail = (why) => { for (const w of wait.values()) w.rej(new Error(why)); wait.clear(); };
+  ws.addEventListener('close', () => fail('devtools connection closed'));
+  proc.on('exit', () => fail('chrome exited'));
+  // Every command times out, so a hung renderer fails the check instead of hanging it.
+  const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
+    const id = ++seq;
+    const t = setTimeout(() => { if (wait.delete(id)) rej(new Error(`${method} timed out`)); }, 120000);
+    wait.set(id, { res: (v) => { clearTimeout(t); res(v); }, rej: (e) => { clearTimeout(t); rej(e); } });
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const S = (method, params) => send(method, params, sessionId);
+  await S('Page.enable'); await S('Runtime.enable'); await S('Log.enable'); await S('Inspector.enable').catch(() => {});
+  await S('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
+  const errors = [];
+  listeners.push((m) => {
+    if (m.sessionId !== sessionId) return;
+    if (m.method === 'Runtime.exceptionThrown') errors.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push('console.error: ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
+    if (m.method === 'Inspector.targetCrashed') { errors.push('renderer crashed'); fail('renderer crashed'); }
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
+  });
+  const api = {
+    errors, S,
+    async size(w, h, mob = mobile) {
+      await S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: mob ? 2 : 1, mobile: mob });
+      await S('Emulation.setTouchEmulationEnabled', { enabled: mob });
+    },
+    async scheme(s) { await S('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: s }] }); },
+    async goto(url) { await S('Page.navigate', { url }); await new Promise((r) => setTimeout(r, 1000)); },
+    async ev(expr) {
+      const r = await S('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+      return r.result.value;
+    },
+    async until(expr, timeout = 30000) {
+      const t0 = Date.now();
+      for (;;) {
+        if (await api.ev(`(()=>{try{return !!(${expr})}catch(e){return false}})()`)) return true;
+        if (Date.now() - t0 > timeout) throw new Error('timeout waiting for: ' + expr);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    },
+    async shot(file) { const s = await S('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(file, Buffer.from(s.data, 'base64')); },
+    async mouse(type, x, y, extra = {}) { await S('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1, ...extra }); },
+    async click(x, y, extra = {}) { await api.mouse('mouseMoved', x, y, extra); await api.mouse('mousePressed', x, y, extra); await api.mouse('mouseReleased', x, y, extra); },
+    async drag(x1, y1, x2, y2, steps = 14, extra = {}) {
+      await api.mouse('mouseMoved', x1, y1, extra); await api.mouse('mousePressed', x1, y1, extra);
+      for (let i = 1; i <= steps; i++) { await api.mouse('mouseMoved', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps, { buttons: 1, ...extra }); await new Promise((r) => setTimeout(r, 16)); }
+      await api.mouse('mouseReleased', x2, y2, extra);
+    },
+    async path(points, extra = {}) {
+      const [x0, y0] = points[0];
+      await api.mouse('mouseMoved', x0, y0, extra); await api.mouse('mousePressed', x0, y0, extra);
+      for (const [x, y] of points.slice(1)) { await api.mouse('mouseMoved', x, y, { buttons: 1, ...extra }); await new Promise((r) => setTimeout(r, 8)); }
+      const [xn, yn] = points[points.length - 1];
+      await api.mouse('mouseReleased', xn, yn, extra);
+    },
+    async key(key, { code, modifiers = 0, text } = {}) {
+      const vk = { Delete: 46, Backspace: 8, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32, '\\': 220 }[key] || key.toUpperCase().charCodeAt(0);
+      const c = code || (key.length === 1 && /[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : key === ' ' ? 'Space' : key === '\\' ? 'Backslash' : key);
+      await S('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code: c, windowsVirtualKeyCode: vk, modifiers, text });
+      await S('Input.dispatchKeyEvent', { type: 'keyUp', key, code: c, windowsVirtualKeyCode: vk, modifiers });
+    },
+    async type(text) { await S('Input.insertText', { text }); },
+    close() { try { proc.kill(); } catch { /* gone */ } },
+  };
+  await api.size(width, height, mobile);
+  await api.scheme(scheme);
+  return api;
+}
+
+/** Load the site, then mount the image editor full-screen with a minimal ctx. Downloads land in window.__dl. */
+export async function mountEditor(b, { file = null, theme } = {}) {
+  await b.goto(BASE);
+  await b.until('window.OXI_LOAD_EDITOR && window.OXI_WASM_BRIDGE', 20000);
+  await b.ev(`(async () => {
+    ${theme ? `document.documentElement.dataset.theme = ${JSON.stringify(theme)};` : ''}
+    document.body.style.overflow = 'hidden';
+    const host = document.createElement('div');
+    host.id = 'edhost';
+    host.className = 'sx-editor-mount';
+    host.style.cssText = 'position:fixed;inset:0;height:100dvh;z-index:9999;background:var(--bg-canvas)';
+    document.body.append(host);
+    window.__dl = []; window.__toasts = [];
+    const ctx = { tool: { id: 'image-editor', kind: 'editor:image' }, file: ${file ? 'window.__file || null' : 'null'},
+      onCleanup() {}, download(blob, name, mime) { window.__dl.push({ blob, name, mime }); }, toast(t) { window.__toasts.push(String(t)); } };
+    const open = await window.OXI_LOAD_EDITOR('image');
+    window.__close = open(host, ctx);
+    return true;
+  })()`);
+  await b.until(`document.querySelector('.ed-image')`, 10000);
+  await new Promise((r) => setTimeout(r, 400));
+}
+
+/** Rect of a selector, in CSS pixels. */
+export async function rect(b, sel) {
+  return b.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }; })()`);
+}
