@@ -9,8 +9,12 @@
 <meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Oxibench">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="simple.css">
 
@@ -143,7 +147,7 @@
     <section class="sx-page sx-home" id="sx-home" aria-labelledby="sx-title">
       <div class="sx-hero">
         <h1 class="sx-hero__title" id="sx-title">Every file tool you need, right on your&nbsp;device.</h1>
-        <p class="sx-hero__lede">Convert, compress, edit and protect files in this tab. Nothing is uploaded, nothing to install, no sign-up.</p>
+        <p class="sx-hero__lede">Convert, compress, edit and protect files right in this tab. No uploads, no sign-up.</p>
 
         <div class="sx-drop" id="sx-drop" tabindex="0" role="button" aria-labelledby="sx-drop-h" aria-describedby="sx-drop-d">
           <div class="sx-drop__icon" aria-hidden="true"><svg><use href="#i-upload"/></svg></div>
@@ -753,5 +757,6 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
 <script src="shell/formats.js" defer></script>
 <script src="simple.js" defer></script>
 <script src="shell/palette.js" defer></script>
+<script src="offline.js" defer></script>
 </body>
 </html>

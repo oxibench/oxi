@@ -61,17 +61,20 @@
 
   const toolItem = (t, hits, tag) => {
     const c = catOf(t);
-    return { kind: "tool", label: t.name, hits, sub: t.desc, tag: tag || c.name, iconNode: () => iconBox(c.icon, c.cls, "sm"), run: () => S.openTool(t.id) };
+    return { kind: "tool", label: t.name, hits, sub: t.desc, tag: tag === "" ? null : tag || c.name, iconNode: () => (S.toolIcon ? S.toolIcon(t, "sm") : iconBox(c.icon, c.cls, "sm")), run: () => S.openTool(t.id) };
   };
 
   function compute(q) {
     const groups = [];
     const query = q.trim();
     if (!query) {
-      const rec = S.recent().map((id) => S.byId.get(id)).filter(Boolean).slice(0, 5);
-      if (rec.length) groups.push(["Recent", rec.map((t) => toolItem(t, null, "Recent"))]);
+      const favIds = S.favorites();
+      const favs = favIds.map((id) => S.byId.get(id)).filter(Boolean).slice(0, 6);
+      if (favs.length) groups.push(["Favorites", favs.map((t) => toolItem(t, null))]);
+      const rec = S.recent().filter((id) => !favIds.includes(id)).map((id) => S.byId.get(id)).filter(Boolean).slice(0, 5);
+      if (rec.length) groups.push(["Recent", rec.map((t) => toolItem(t, null))]);
       const studio = ["convert-any", "image-editor", "video-editor", "pdf-editor", "audio-editor"].map((id) => S.byId.get(id)).filter(Boolean);
-      groups.push(["Studio", studio.map((t) => toolItem(t, null, "Studio"))]);
+      groups.push(["Studio", studio.map((t) => toolItem(t, null, ""))]);
       groups.push(["Actions", actions().map((a) => ({ kind: "action", label: a.label, hint: a.hint, iconNode: () => iconBox(a.icon, "c-all", "sm"), run: a.run }))]);
       groups.push(["Categories", S.cats.map((c) => ({ kind: "cat", label: c.name, sub: c.desc, iconNode: () => iconBox(c.icon, c.cls, "sm"), run: () => S.go(S.hashForView(`cat:${c.id}`)) }))]);
       return groups;
@@ -158,6 +161,8 @@
     input.focus();
   }
   function close() { if (dlg.open) dlg.close(); }
+  // Back/forward while the palette is open: the page under it changed, so close it.
+  window.addEventListener("popstate", close);
 
   window.OXI_PALETTE = { open, close, toggle: () => (dlg.open ? close() : open()) };
 })();

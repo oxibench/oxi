@@ -31,6 +31,11 @@ the same change.
 - Controls: height 36 px (32 px `--sm`), radius `--radius-md`. Touch targets at least 40 px on
   touch devices (`@media (pointer: coarse)`).
 - Light and dark themes must both work; test both.
+- Icons: categories have a glyph (`OXI_CATS[].icon`); every tool shows a **verb glyph** (merge, crop, lock,
+  scissors…) tinted with its category colour, from `TOOL_GLYPH` in `simple.js`
+  (`OXI_SHELL.toolIcon(tool, size)`). Add a rule there when you add a tool whose verb has no glyph; never
+  show a grid of identical icons.
+- Copy on cards fits: descriptions clamp at 3 lines (cards) / 2 (categories). Write descriptions that fit.
 
 ## 3. Tool workspace (every non-editor tool)
 
@@ -57,7 +62,8 @@ Workbench ≥ 860 px wide (.sx-wb.is-rail)            Narrower (tablet portrait,
   1150 px; with the sidebar in its drawer (below 1200 px) a landscape tablet gets the rail too.
 - Main column = the user's content: **input on top, output below**. Never side by side at the panel
   level. (Inside a panel, a before/after pair of previews may sit side by side.)
-- Right rail (320 px, 340 px at ≥ 1440) = **options, then the primary action, then About** (accepted
+- Right rail (320 px, 340 px at ≥ 1440; sticky only while it fits the window, `.is-tallrail` otherwise)
+  = **options, then the primary action, then About** (accepted
   formats, output formats, how it runs, CLI equivalent with copy, related tools). It is always there,
   even for tools with no options, so every tool page has the same frame. Stacked, the order is
   input → options → output → About (CSS `order` on `display: contents` columns).
@@ -79,8 +85,8 @@ ctx.params                    // extra route data, e.g. { format: "pdf" } from a
 // Layout (sections are <section class="sx-sec">; a title of null gives an untitled section)
 ctx.input(title, ...nodes)    // main column, top. Returns the <section>.
 ctx.options(title, ...nodes)  // rail on desktop; a collapsible <details> when stacked (always open in the rail).
-ctx.output(title, ...nodes)   // main column under input. Called with no nodes it stays hidden until
-                              // something is appended to its body (.sx-sec__b).
+ctx.output(title, ...nodes)   // main column under input. Hidden while its body has no text, media or
+                              // controls (e.g. an empty results host); shows when content arrives.
 ctx.panel(title, ...nodes)    // legacy: returns a .sx-panel to append to mount. Do not use in new code.
 ctx.fileDrop({ accept, multiple, label, hint, onFiles, sample })
                               // the standard drop box (accept chips, "or paste", "Try a sample").
@@ -129,6 +135,7 @@ Field helpers (`.sx-field`, `.sx-row`, `.sx-seg`, `.sx-check`, `.sx-btns`, `.btn
 
 - **Empty**: the input section shows a drop zone with what it accepts and a "Try a sample" button.
 - **Loading the engine**: progress with bytes (`Downloading engine: 1.2 of 3.4 MB`), then "Working…".
+- **Not ready** (no file yet): the primary button is disabled and neutral grey, never a faded accent.
 - **Working**: the primary button shows a spinner and progress; Cancel is available for long runs.
 - **Success**: result list with before → after sizes and a clear Download.
 - **Error**: one sentence saying what went wrong and what to do, plus the error code in small mono text.
@@ -182,8 +189,8 @@ clicks render synchronously with a short CSS enter animation (`prefers-reduced-m
 
 **Command palette** (`⌘K`/`Ctrl+K`, `/`, the nav search box): fuzzy search over names, descriptions,
 tags, categories and file formats (`OXI_FORMATS.search`, which knows synonyms such as jpg → image,
-word → docx), recent tools ranked up, matches highlighted. Empty query shows Recent, Studio, Actions and
-Categories. `window.OXI_PALETTE = { open, close, toggle }`.
+word → docx), recent tools ranked up, matches highlighted. Empty query shows Favorites, Recent, Studio, Actions and
+Categories. Back/forward closes it. `window.OXI_PALETTE = { open, close, toggle }`.
 
 **Keyboard**: `?` shortcuts overlay · `⌘↵` primary action · `Esc` close / back · `g h` home ·
 `g a` all tools · `g f` favourites · `g r` recent · `f` favourite the current tool.

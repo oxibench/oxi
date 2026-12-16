@@ -14,7 +14,8 @@ html[data-route="deep"]:not(.sx-ready) #sx-home { visibility: hidden; }
 
 .sx-vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .sx-i { width: 16px; height: 16px; flex: none; }
-mark { background: var(--accent-surface); color: var(--accent-text); border-radius: 3px; padding: 0 1px; box-shadow: 0 0 0 1px var(--accent-border); }
+/* Search matches: accent text with a soft underline, not a boxed highlight. */
+mark { background: transparent; color: var(--accent-text); font-weight: 650; text-decoration: underline; text-decoration-color: var(--accent-border); text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
 /* ---------- Mode switch + nav (Simple mode) ---------- */
 .mode-seg {
@@ -126,7 +127,7 @@ kbd {
 /* ---------- Home ---------- */
 .sx-hero { position: relative; padding: 24px 0 0; isolation: isolate; overflow-x: clip; text-align: center; }
 .sx-hero::before {
-  content: ""; position: absolute; z-index: -1; left: 50%; top: -180px; width: 1000px; height: 560px; transform: translateX(-50%);
+  content: ""; position: absolute; z-index: -1; left: 50%; top: -180px; width: min(1000px, 100%); height: 560px; transform: translateX(-50%);
   background: radial-gradient(closest-side, var(--glow), transparent 72%); pointer-events: none;
 }
 .sx-hero::after {
@@ -136,8 +137,8 @@ kbd {
   -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 10%, #000 20%, transparent 70%);
   mask-image: radial-gradient(ellipse 60% 70% at 50% 10%, #000 20%, transparent 70%);
 }
-.sx-hero__title { margin: 8px auto 0; font-size: clamp(30px, 4.4vw, 52px); line-height: 1.05; letter-spacing: -0.04em; font-weight: 650; max-width: 860px; }
-.sx-hero__lede { margin: 16px auto 0; max-width: 620px; font-size: 17px; line-height: 27px; color: var(--text-secondary); }
+.sx-hero__title { margin: 8px auto 0; font-size: clamp(30px, 4.4vw, 52px); line-height: 1.08; letter-spacing: -0.03em; text-wrap: balance; font-weight: 650; max-width: 860px; }
+.sx-hero__lede { margin: 16px auto 0; max-width: 620px; text-wrap: pretty; font-size: 17px; line-height: 27px; color: var(--text-secondary); }
 
 .sx-drop {
   position: relative; margin: 32px auto 0; max-width: 960px; padding: 40px 24px 28px; cursor: pointer;
@@ -243,7 +244,7 @@ kbd {
 .sx-studio__card.is-hero { grid-column: 1 / -1; }
 .sx-studio__body { display: grid; gap: 4px; padding: 14px 16px 16px; }
 .sx-studio__t { font-weight: 600; font-size: 15px; line-height: 20px; letter-spacing: -0.01em; }
-.sx-studio__d { font-size: 13px; line-height: 19px; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sx-studio__d { font-size: 13px; line-height: 19px; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sx-studio__go { margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; color: var(--accent-text); }
 .sx-studio__go svg { width: 14px; height: 14px; transition: transform var(--dur-base) var(--ease-spring); }
 .sx-studio__card:hover .sx-studio__go svg { transform: translateX(3px); }
@@ -342,7 +343,7 @@ kbd {
 .sx-cat:active { transform: scale(0.99); }
 .sx-cat .sx-ico { grid-row: span 2; }
 .sx-cat__t { font-weight: 600; font-size: 15px; line-height: 20px; }
-.sx-cat__d { grid-column: 2 / -1; font-size: 12.5px; line-height: 17px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sx-cat__d { grid-column: 2 / -1; font-size: 12.5px; line-height: 17px; color: var(--text-tertiary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 .sx-trust {
   margin-top: 56px; padding: 16px 0 0; border-top: 1px solid var(--border-subtle);
@@ -358,6 +359,8 @@ kbd {
 .sx-list__head h1 { font-size: clamp(26px, 3vw, 32px); line-height: 1.15; letter-spacing: -0.025em; }
 .sx-list__head p { margin-top: 4px; font-size: 15px; line-height: 22px; color: var(--text-secondary); }
 .sx-list__tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.sx-list__note { font-size: 13px; color: var(--text-tertiary); }
+.sx-list__tools:has(> .sx-list__note) { flex-direction: row !important; align-items: center !important; }
 .sx-chipbar { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .sx-chip {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; white-space: nowrap;
@@ -413,7 +416,7 @@ kbd {
 .sx-card__main .sx-ico { grid-row: span 2; }
 .sx-card__t { display: block; font-weight: 600; font-size: 14.5px; line-height: 20px; letter-spacing: -0.01em; min-width: 0; }
 .sx-card__t .sx-badge { margin-left: 6px; vertical-align: 1px; }
-.sx-card__d { font-size: 13px; line-height: 19px; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sx-card__d { font-size: 13px; line-height: 19px; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sx-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--radius-pill); font: 600 10.5px/1 var(--font-sans); letter-spacing: 0.02em; background: var(--info-surface); color: var(--info); white-space: nowrap; }
 .sx-badge--new { background: var(--accent-surface); color: var(--accent-text); }
 .sx-badge--local { background: var(--success-surface); color: var(--success); }
@@ -474,9 +477,10 @@ kbd {
 .sx-wb.is-rail .sx-wb__main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .sx-wb.is-rail .sx-wb__rail {
   display: flex; flex-direction: column; gap: 16px; position: sticky; top: calc(var(--nav-h) + 16px);
-  max-height: calc(100dvh - var(--nav-h) - 32px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
   margin: -4px; padding: 4px; /* room for focus rings */
 }
+/* A rail taller than the window scrolls with the page (simple.js sets .is-tallrail), so About is never cut off. */
+.sx-wb.is-rail.is-tallrail .sx-wb__rail { position: static; }
 .sx-wb.is-rail .sx-wb__act { display: block; }
 @media (min-width: 1440px) { .sx-wb.is-rail { grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; } }
 
@@ -493,7 +497,9 @@ details.sx-sec:not([open]) > summary svg { transform: rotate(-90deg); }
 
 /* The one primary action */
 .sx-act { position: relative; overflow: hidden; width: 100%; height: 44px; justify-content: center; font-size: 15px; font-weight: 600; border-radius: var(--radius-md); }
-.sx-act:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+/* Disabled (e.g. no file yet): a calm neutral button, not a washed-out accent that looks broken. */
+.sx-act:disabled:not(.is-busy) { opacity: 1; cursor: not-allowed; transform: none; background: var(--bg-elevated); color: var(--text-tertiary); border-color: var(--border-subtle); box-shadow: none; }
+.sx-act:disabled:not(.is-busy) .sx-act__kbd { opacity: 0.5; background: transparent; }
 .sx-act__kbd { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: rgb(0 0 0 / 0.14); border-color: rgb(0 0 0 / 0.12); color: inherit; opacity: 0.75; }
 .sx-act__spin { display: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: sx-spin 700ms linear infinite; }
 .sx-act.is-busy .sx-act__spin { display: inline-block; }
@@ -950,7 +956,7 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-drop__actions .btn { flex: 1 1 auto; justify-content: center; }
   .sx-result { padding: 16px; }
   .sx-block { margin-top: 36px; }
-  .sx-grid, .sx-cats { grid-template-columns: minmax(0, 1fr); }
+  .sx-grid, .sx-cats { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
   .sx-card { min-height: 0; }
   .sx-quick { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 6px; scrollbar-width: none; scroll-snap-type: x proximity; }
   .sx-quick::-webkit-scrollbar { display: none; }
@@ -1007,5 +1013,7 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .js .bench.reveal .bench__bar { transform: none; }
 }
 
+/* The nav "Local only" pill says it from 1280 px; the sidebar line covers narrower windows and the drawer. */
+@media (min-width: 1280px) { .sx:not(.is-editor) .sx-side__foot { display: none; } }
 /* The nav search covers desktop; the sidebar search only shows in the drawer. */
 @media (min-width: 1200px) { #sx-side-search { display: none; } }

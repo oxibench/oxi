@@ -154,6 +154,102 @@
   const FALLBACK_CAT = { id: "all", name: "Tools", cls: "c-all", icon: NAV_ICONS.all, desc: "" };
   const catOf = (tool) => catById.get(tool.cat) || FALLBACK_CAT;
 
+  /* Per-tool glyphs: one picture per verb (merge, crop, lock…), tinted by the category colour, so a
+   * grid of tools is scannable instead of 17 copies of the category icon. 16×16 stroke paths.
+   * First matching rule wins; tools that match none keep their category icon. */
+  const G = {
+    convert: ["M2.5 5.5h10l-2.5-2.5", "M13.5 10.5h-10l2.5 2.5"],
+    merge: ["M3 2.5v2.5a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V2.5", "M8 8v5.5", "M5.8 11.3 8 13.5l2.2-2.2"],
+    split: ["M8 2.5V8", "M8 8 4 12v1.5M8 8l4 4v1.5", "M5.8 4.7 8 2.5l2.2 2.2"],
+    compress: ["M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5"],
+    resize: ["M2.5 9.5v4h4M2.5 13.5l4.5-4.5", "M13.5 6.5v-4h-4M13.5 2.5 9 7"],
+    crop: ["M4.5 1.5v10h10", "M1.5 4.5h10v10"],
+    rotate: ["M13.2 8.5a5.2 5.2 0 1 1-1.6-4.3", "M13.2 2.5v3h-3"],
+    stamp: ["M8 2c2.6 3 4 5.1 4 7.1a4 4 0 0 1-8 0C4 7.1 5.4 5 8 2Z"],
+    hash: ["M6.2 2.5 5 13.5M11 2.5l-1.2 11M2.5 6h11M2 10h11"],
+    lock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0v2.3", "M8 10v1.5"],
+    unlock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 4.8-1", "M8 10v1.5"],
+    lines: ["M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"],
+    info: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 7.5v4", "M8 5h.01"],
+    eraser: ["M9.5 2.8 13.2 6.5 7 12.7H3.6L2.8 11.9a1.2 1.2 0 0 1 0-1.7Z", "M6.2 6.2l3.6 3.6", "M7 12.7h6.5"],
+    scissors: ["M4.5 6a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM4.5 13.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z", "M5.9 5.2 14 12M5.9 10.8 14 4"],
+    wave: ["M2 8h1.2M4.6 5.5v5M7 3v10M9.4 5v6M11.8 6.5v3M14 8h-.8"],
+    volume: ["M2.5 6h2.5l3.5-3v10L5 10H2.5Z", "M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"],
+    fade: ["M2 13.5h2.5l9-10.5", "M2 13.5h12"],
+    note: ["M6 12.5V3.5l7-1.5v9", "M6 12.5a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 6 12.5ZM13 11a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 13 11Z"],
+    film: ["M2 3h12v10H2Z", "M5 3v10M11 3v10M2 6h3M2 10h3M11 6h3M11 10h3"],
+    camera: ["M2 5h2.5L6 3h4l1.5 2H14v8H2Z", "M8 11a2.2 2.2 0 1 0 0-4.4A2.2 2.2 0 0 0 8 11Z"],
+    frames: ["M2 4h5v4H2ZM9 4h5v4H9ZM2 10h5v2.5H2ZM9 10h5v2.5H9Z"],
+    key: ["M5.5 13.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z", "M7.6 8.4 13 3M11 5l1.7 1.7"],
+    asterisk: ["M8 2.5v11M3.2 5.2l9.6 5.6M12.8 5.2 3.2 10.8"],
+    dice: ["M2.5 2.5h11v11h-11Z", "M5.5 5.5h.01M10.5 10.5h.01M8 8h.01M10.5 5.5h.01M5.5 10.5h.01"],
+    clock: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 4.5V8l2.5 1.5"],
+    calendar: ["M2.5 3.5h11v10h-11Z", "M2.5 6.5h11M5.5 2v3M10.5 2v3"],
+    calc: ["M3.5 1.5h9v13h-9Z", "M5.5 4h5v2.5h-5Z", "M5.5 9h.01M8 9h.01M10.5 9h.01M5.5 11.5h.01M8 11.5h.01M10.5 11.5h.01"],
+    ruler: ["M1.5 10.5 10.5 1.5l4 4-9 9Z", "M4 8l1.5 1.5M6 6l1.5 1.5M8 4l1.5 1.5"],
+    braces: ["M5.5 2.5c-1.5 0-2 .7-2 2V6c0 1-.5 2-1.5 2 1 0 1.5 1 1.5 2v1.5c0 1.3.5 2 2 2", "M10.5 2.5c1.5 0 2 .7 2 2V6c0 1 .5 2 1.5 2-1 0-1.5 1-1.5 2v1.5c0 1.3-.5 2-2 2"],
+    table: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.5h12M6.5 2.5v11"],
+    diff: ["M2.5 2.5h4.5v11H2.5ZM9 2.5h4.5v11H9Z", "M4.2 6h1.2M10.6 8h1.2M11.2 7.4v1.2"],
+    search: ["M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z", "M10.6 10.6 14 14"],
+    link: ["M7 9a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 9 3.5l-.7.7", "M9 7a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.5l.7-.7"],
+    unbox: ["M2 6.5h12v7.5H2Z", "M8 11V2M5.5 4.5 8 2l2.5 2.5"],
+    box: ["M2 4.5h12v9.5H2Z", "M1.5 2h13v2.5h-13Z", "M6.5 7.5h3"],
+    wifi: ["M1.8 6.2a8.8 8.8 0 0 1 12.4 0M3.9 8.7a5.8 5.8 0 0 1 8.2 0M6 11.2a2.8 2.8 0 0 1 4 0", "M8 13.5h.01"],
+    person: ["M8 8a2.8 2.8 0 1 0 0-5.6A2.8 2.8 0 0 0 8 8Z", "M2.8 14c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"],
+    sparkle: ["M8 1.5c.4 3.2 1.3 4.1 4.5 4.5-3.2.4-4.1 1.3-4.5 4.5-.4-3.2-1.3-4.1-4.5-4.5 3.2-.4 4.1-1.3 4.5-4.5Z", "M12.5 10.5v3M11 12h3"],
+    eye: ["M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z", "M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"],
+    bars: ["M3 13.5V8.5M6.5 13.5v-9M10 13.5V7M13.5 13.5v-11"],
+    scan: ["M2 5V2.5h2.5M11.5 2.5H14V5M14 11v2.5h-2.5M4.5 13.5H2V11", "M5 6h6M5 8h6M5 10h4"],
+    pixel: ["M2.5 2.5h11v11h-11Z", "M2.5 6.2h11M2.5 9.8h11M6.2 2.5v11M9.8 2.5v11"],
+    corner: ["M2.5 13.5V7.5a5 5 0 0 1 5-5h6", "M13.5 13.5h-4"],
+    pen: ["M3.5 12.5C6 12 8.5 8.5 9 3.5", "M2.5 11.5h2v2h-2ZM8 1.5h2v2H8Z", "M10 2.5h3.5"],
+    tiles: ["M2.5 2.5h5v5h-5ZM8.5 8.5h5v5h-5Z", "M8.5 2.5h5v5h-5"],
+    gradient: ["M2.5 2.5h11v11h-11Z", "M2.5 13.5 13.5 2.5M2.5 8 8 2.5M8 13.5 13.5 8"],
+    layers: ["M2.5 2.5h8v8h-8Z", "M5.5 13.5h8v-8"],
+    contrast: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 1.5v13", "M8 4h4M8 7h6M8 10h5.5M8 13h2.5"],
+    circles: ["M8 7.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM5 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM11 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"],
+    dropper: ["M10.3 2.3a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L12 7.4 8.6 4Z", "M9.8 5.2 3.6 11.4l-.6 2.6 2.6-.6 6.2-6.2"],
+    redact: ["M2.5 4h11M2.5 12h11M2.5 8h3", "M7.5 6.5h6v3h-6Z"],
+    barcode: ["M2.5 3v10M4.5 3v10M7 3v10M9 3v10M11.5 3v10M13.5 3v10"],
+    globe: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M1.5 8h13", "M8 1.5c1.9 2 2.8 4.2 2.8 6.5S9.9 12.5 8 14.5C6.1 12.5 5.2 10.3 5.2 8S6.1 3.5 8 1.5Z"],
+    tag: ["M2.5 2.5h5.5l6 6-5.5 5.5-6-6Z", "M5.3 5.3h.01"],
+    window: ["M2 3.5h12v9H2Z", "M2 6h12", "M4 4.8h.01M5.6 4.8h.01"],
+    type: ["M2.5 3.5h11M8 3.5v10M5.5 13.5h5"],
+    code: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
+    quote: ["M3 9.5c0-3 1-5 3.5-6M3 9.5h3v3.5H3ZM9.5 9.5c0-3 1-5 3.5-6M9.5 9.5h3v3.5h-3Z"],
+    qr: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"],
+  };
+  const TOOL_GLYPH = [
+    [/img-to-svg/, "pen"], [/trim/, "scissors"], [/image-bg-remove/, "sparkle"],
+    [/^convert-any$|heic|^image-convert$|-to-|^json-yaml$|^json-toml$|^html-to-|^gif-to|^xlsx-to|^svg-to-png$|^images-to-pdf$|^text-to-pdf$|^video-convert$|^audio-convert$|^case-convert$/, "convert"],
+    [/^image-editor$/, "crop"], [/^video-editor$/, "film"], [/^pdf-editor$/, "pen"], [/^audio-editor$/, "wave"],
+    [/merge|zip-create|tar-create/, "merge"], [/split|frames$/, "split"],
+    [/compress|minify|zstd|svg-optimize/, "compress"], [/resize|aspect/, "resize"], [/crop/, "crop"],
+    [/rotate|deskew/, "rotate"], [/watermark/, "stamp"], [/numbers|checksum|number-base|hex/, "hash"],
+    [/unlock|decrypt/, "unlock"], [/protect|encrypt|chmod/, "lock"], [/strip|exif|clean|link-cleaner/, "eraser"],
+    [/extract-text|^text-extract$|lorem|line-tools/, "lines"], [/ocr|barcode/, "scan"],
+    [/info|inspect|-tags$|http-status/, "info"],
+    [/fade/, "fade"], [/volume|normalize/, "volume"], [/waveform|silence|resample/, "wave"], [/extract-audio|^audio-/, "note"],
+    [/thumbnail|screenshot/, "camera"], [/^video-/, "film"], [/password|passphrase|uuid/, "asterisk"],
+    [/secret-key|jwt|^age-/, "key"], [/random/, "dice"], [/timer|timestamp|cron/, "clock"], [/date/, "calendar"],
+    [/loan|percent/, "calc"], [/diff|compare/, "diff"], [/word-count|csv-stats/, "bars"], [/unit|byte-size|px-rem|clamp/, "ruler"], [/^json-|regex|base64|url-encode|entities|encodings|sql/, "braces"],
+    [/^csv-/, "table"], [/diff|compare/, "diff"], [/find-replace/, "search"], [/^zip-extract$|7z-extract/, "unbox"],
+    [/wifi/, "wifi"], [/vcard|avatar/, "person"], [/bg-remove|lift|filters|fancy/, "sparkle"], [/preview/, "eye"],
+    [/word-count|csv-stats/, "bars"], [/pixelate/, "pixel"], [/rounded/, "corner"], [/img-to-svg/, "pen"],
+    [/icon/, "tiles"], [/gradient|shades/, "gradient"], [/shadow|glass/, "layers"], [/contrast/, "contrast"],
+    [/harmony/, "circles"], [/palette|color-picker/, "dropper"], [/redact/, "redact"], [/cidr/, "globe"],
+    [/smart-quotes/, "quote"], [/slugify/, "link"], [/^qr-/, "qr"], [/pdf-to-word|to-md$/, "convert"],
+  ];
+  const glyphCache = new Map();
+  function toolGlyph(tool) {
+    if (glyphCache.has(tool.id)) return glyphCache.get(tool.id);
+    const hit = TOOL_GLYPH.find(([re]) => re.test(tool.id));
+    const g = hit ? G[hit[1]] : catOf(tool).icon;
+    glyphCache.set(tool.id, g);
+    return g;
+  }
+  const toolIcon = (tool, size) => iconBox(toolGlyph(tool), catOf(tool).cls, size);
+
   /* ------------------------------------------------ subtle Web Audio cues */
   let audioCtx = null;
   function playSound(kind) {
@@ -680,7 +776,7 @@
           openTool(tool.id);
         },
       },
-        iconBox(cat.icon, cat.cls, "md"),
+        toolIcon(tool, "md"),
         el("span", { class: "sx-card__t" }, ...(hits ? marked(tool.name, hits) : [tool.name]), badgeOf(tool)),
         el("span", { class: "sx-card__d", text: tool.desc }),
       ),
@@ -690,6 +786,14 @@
 
   /* ------------------------------------------------ home */
   const STUDIO = ["convert-any", "image-editor", "video-editor", "pdf-editor", "audio-editor"];
+  // Short card copy (the catalog descriptions are written for tool pages and get clipped here).
+  const STUDIO_BLURB = {
+    "convert-any": "Drop any file and turn it into another format: documents, images, audio, video, data.",
+    "image-editor": "Crop, adjust, add text and layers.",
+    "video-editor": "Cut clips, add titles and music.",
+    "pdf-editor": "Reorder pages, annotate, sign.",
+    "audio-editor": "Cut, fade and clean up sound.",
+  };
 
   function studioArt(id) {
     const art = el("span", { class: `sx-art sx-art--${id}`, "aria-hidden": "true" });
@@ -738,7 +842,7 @@
         studioArt(t.id),
         el("span", { class: "sx-studio__body" },
           el("span", { class: "sx-studio__t", text: t.name }),
-          el("span", { class: "sx-studio__d", text: t.desc }),
+          el("span", { class: "sx-studio__d", text: STUDIO_BLURB[t.id] || t.desc }),
           el("span", { class: "sx-studio__go" }, i === 0 ? "Convert a file" : "Open editor", svgUse("i-arrow")),
         ),
       ));
@@ -751,7 +855,7 @@
       href: toolHash(tool.id),
       class: `sx-qchip ${cat.cls}`,
       onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); playSound("click"); openTool(tool.id); },
-    }, iconBox(cat.icon, cat.cls, "sm"), el("span", { text: tool.name }), opts.star ? el("span", { class: "sx-qchip__star" }, svgUse("i-star")) : null);
+    }, toolIcon(tool, "sm"), el("span", { text: tool.name }), opts.star ? el("span", { class: "sx-qchip__star" }, svgUse("i-star")) : null);
   }
 
   function renderQuick() {
@@ -884,6 +988,22 @@
         toolsEl.append(chips, sort);
         if (keys.length <= 1) chips.hidden = true;
       }
+    }
+
+    if (toolsEl && route.name === "recent" && items.length) {
+      toolsEl.hidden = false;
+      toolsEl.append(el("span", { class: "sx-list__note", text: "Kept only in this browser" }),
+        el("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => {
+          const was = recent.slice();
+          recent = [];
+          store.set("oxi-recent", "[]");
+          renderSidebar();
+          renderList(route);
+          toast("Recent tools cleared", { kind: "info", action: { label: "Undo", run: () => {
+            recent = was; store.set("oxi-recent", JSON.stringify(was)); renderSidebar();
+            if (current && current.view === "recent") renderList(route);
+          } } });
+        } }, svgUse("i-close"), el("span", { text: "Clear history" })));
     }
 
     let shown = items;
@@ -1119,13 +1239,13 @@
       const conv = byId.get("convert-any");
       if (eds.length || (conv && (!fromTool || fromTool.id !== conv.id))) {
         items.push({ heading: "Studio" });
-        for (const t of eds) items.push({ label: t.name, iconNode: iconBox(catOf(t).icon, catOf(t).cls, "sm"), onClick: () => openTool(t.id, [file]) });
-        if (conv && (!fromTool || fromTool.id !== conv.id)) items.push({ label: "Convert to another format", iconNode: iconBox(catOf(conv).icon, catOf(conv).cls, "sm"), onClick: () => openTool(conv.id, [file]) });
+        for (const t of eds) items.push({ label: t.name, iconNode: toolIcon(t, "sm"), onClick: () => openTool(t.id, [file]) });
+        if (conv && (!fromTool || fromTool.id !== conv.id)) items.push({ label: "Convert to another format", iconNode: toolIcon(conv, "sm"), onClick: () => openTool(conv.id, [file]) });
       }
       const rest = tools.filter((t) => !eds.includes(t) && t.id !== "convert-any");
       if (rest.length) {
         items.push({ heading: "Tools" });
-        for (const t of rest.slice(0, 9)) items.push({ label: t.name, iconNode: iconBox(catOf(t).icon, catOf(t).cls, "sm"), onClick: () => openTool(t.id, [file]) });
+        for (const t of rest.slice(0, 9)) items.push({ label: t.name, iconNode: toolIcon(t, "sm"), onClick: () => openTool(t.id, [file]) });
       }
       if (!items.length) items.push({ node: el("div", { class: "sx-menu__loading", text: "No other tool takes this file." }) });
       m.update(items);
@@ -1277,7 +1397,7 @@
         el("h3", { text: `More ${cat.name}` }),
         el("ul", { class: "sx-about__rel" }, ...related.map((t) => el("li", {},
           el("a", { href: toolHash(t.id), onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); openTool(t.id); } },
-            iconBox(cat.icon, cat.cls, "xs"), el("span", { text: t.name }))))),
+            toolIcon(t, "xs"), el("span", { text: t.name }))))),
         el("a", { class: "sx-link sx-about__all", href: hashForView(`cat:${cat.id}`), dataset: { view: `cat:${cat.id}` } }, `All ${countByCat.get(cat.id)} tools`, svgUse("i-arrow"))) : null,
     );
   }
@@ -1322,7 +1442,7 @@
           el("span", { "aria-current": "page", text: tool.name })),
         el("div", { class: "sx-th__acts" }, starButton(tool, "sx-hbtn sx-hbtn--icon"), shareBtn, moreBtn)),
       el("div", { class: "sx-th__head" },
-        iconBox(cat.icon, cat.cls, "xl"),
+        toolIcon(tool, "xl"),
         el("div", { class: "sx-th__txt" },
           el("h1", {}, tool.name, badgeOf(tool)),
           el("p", { text: tool.desc }))),
@@ -1381,10 +1501,15 @@
       mount = wb.legacy;
       // Rail or stacked: decided by the width the workbench gets, not the window.
       if ("ResizeObserver" in window) {
-        const ro = new ResizeObserver((entries) => {
-          for (const en of entries) wb.root.classList.toggle("is-rail", en.contentRect.width >= 860);
+        const rail = $(".sx-wb__rail", wb.root);
+        const ro = new ResizeObserver(() => {
+          wb.root.classList.toggle("is-rail", wb.root.clientWidth >= 860);
+          // Sticky only while the rail fits the window; a taller rail scrolls with the page.
+          const navH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--nav-h")) || 60;
+          wb.root.classList.toggle("is-tallrail", Boolean(rail) && rail.scrollHeight > window.innerHeight - navH - 32);
         });
         ro.observe(wb.root);
+        if (rail) ro.observe(rail);
         activeCleanups.push(() => ro.disconnect());
       } else wb.root.classList.add("is-rail");
     }
@@ -1536,10 +1661,13 @@
       output(title, ...nodes) {
         const s = section(title, nodes, "sx-sec--out");
         const body = $(".sx-sec__b", s);
-        if (!nodes.length) {
+        // Hidden while it has nothing to show (no nodes, or only empty containers such as a results
+        // host the tool fills later), so the page never shows an empty "Results" box.
+        const empty = () => !body.textContent.trim() && !body.querySelector("img, canvas, svg, video, audio, iframe, input, textarea, select, button");
+        if (!nodes.length || empty()) {
           s.hidden = true;
-          const mo = new MutationObserver(() => { if (body.childNodes.length) { s.hidden = false; mo.disconnect(); } });
-          mo.observe(body, { childList: true });
+          const mo = new MutationObserver(() => { s.hidden = empty(); });
+          mo.observe(body, { childList: true, subtree: true, characterData: true });
           activeCleanups.push(() => mo.disconnect());
         }
         if (wb) wb.output.insertBefore(s, wb.results); else mount.append(s);
@@ -1767,7 +1895,7 @@
       const t = byId.get(id);
       if (!t) continue;
       const cat = catOf(t);
-      actions.append(el("button", { type: "button", class: `sx-action ${cat.cls}`, onClick: () => openTool(t.id, files) }, iconBox(cat.icon, cat.cls, "sm"), t.name));
+      actions.append(el("button", { type: "button", class: `sx-action ${cat.cls}`, onClick: () => openTool(t.id, files) }, toolIcon(t, "sm"), t.name));
     }
 
     // Several files: offer the tools that take many at once.
@@ -1814,7 +1942,11 @@
             el("span", { class: info.badgeClass || "fmt", text: info.format || "FILE" }),
             el("span", { text: fmtBytes(file.size) }),
             files.length > 1 ? el("span", { text: `+ ${files.length - 1} more ${files.length === 2 ? "file" : "files"}` }) : null)),
-        el("button", { type: "button", class: "icon-btn", "aria-label": "Clear", title: "Clear", onClick: () => { clearFileCard(); playSound("click"); } }, svgUse("i-close")),
+        el("button", { type: "button", class: "icon-btn", "aria-label": "Clear", title: "Clear", onClick: () => {
+          clearFileCard();
+          playSound("click");
+          toast(files.length === 1 ? `Cleared ${file.name}` : `Cleared ${files.length} files`, { kind: "info", action: { label: "Undo", run: () => handleUniversalFiles(files) } });
+        } }, svgUse("i-close")),
       ),
       el("dl", { class: "sx-facts" }, ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
       convertBox,
@@ -1823,7 +1955,7 @@
         el("div", { class: "sx-actions" }, ...multi.map((id) => {
           const t = byId.get(id);
           const cat = catOf(t);
-          return el("button", { type: "button", class: `sx-action sx-action--multi ${cat.cls}`, onClick: () => openTool(id, files) }, iconBox(cat.icon, cat.cls, "sm"), t.name);
+          return el("button", { type: "button", class: `sx-action sx-action--multi ${cat.cls}`, onClick: () => openTool(id, files) }, toolIcon(t, "sm"), t.name);
         }))) : null,
       el("p", { class: "label sx-result__label", text: "Best tools for this file" }),
       actions,
@@ -2121,7 +2253,7 @@
 
   /* ------------------------------------------------ public shell API (palette, editors, converter) */
   window.OXI_SHELL = {
-    el, svgUse, iconBox, marked, fmtBytes, toast, copyText, playSound, catOf, MOD,
+    el, svgUse, iconBox, toolIcon, marked, fmtBytes, toast, copyText, playSound, catOf, MOD,
     tools: TOOLS, cats: CATS, byId, catById,
     go, back, openTool, hashForView, toolHash,
     recent: () => recent.slice(),

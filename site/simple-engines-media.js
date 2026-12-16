@@ -1429,7 +1429,7 @@
 
     /* --- output format & quality (most modes) */
     const FMT_LISTS = {
-      compress: [["smart", "Smart: JPEG stays JPEG, others become WebP"], ["image/jpeg", "JPEG (.jpg)"], ["image/webp", "WebP (.webp)"], ["image/png", "PNG (lossless)"]],
+      compress: [["smart", "Auto (JPEG stays JPEG, else WebP)"], ["image/jpeg", "JPEG (.jpg)"], ["image/webp", "WebP (.webp)"], ["image/png", "PNG (lossless)"]],
       convert: [["image/jpeg", "JPEG (.jpg)"], ["image/png", "PNG (.png)"], ["image/webp", "WebP (.webp)"], ["image/bmp", "BMP (.bmp)"], ["image/x-icon", "ICO (.ico, up to 256 px)"]],
       alpha: [["image/png", "PNG (keeps transparency)"], ["image/webp", "WebP (keeps transparency)"]],
       opaque: [["image/png", "PNG"], ["image/jpeg", "JPEG"], ["image/webp", "WebP"]],
