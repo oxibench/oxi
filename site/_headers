@@ -1,4 +1,4 @@
-# Response headers for Cloudflare Pages (and Netlify). GitHub Pages ignores this file;
+# Response headers for Cloudflare (Workers static assets / Pages) and Netlify. GitHub Pages ignores this file;
 # there coi-sw.js adds COOP/COEP from the second page load on, and the engine works
 # without them anyway (cancel restarts the worker instead of flipping a flag).
 #
@@ -9,6 +9,15 @@
 # today none of them send CORS headers, so the page offers a file picker instead,
 # but a host that adds CORS works without a deploy. Styles allow 'unsafe-inline'
 # because index.html uses style="" attributes (no script can run through it).
+#
+# Caching. Everything is revalidated by default (Cloudflare serves an ETag, so a repeat request is a 304), which can
+# never leave anyone on old code; the service worker (coi-sw.js) is what makes repeat visits instant, and it updates
+# itself per deploy. Only files whose NAME contains a content hash are cached for a year: the engine modules and the
+# font pack (node site/scripts/stage-engine.mjs --out ... renames them). A plain checkout has unhashed names, which
+# do not match these patterns, so local testing never sees a stale module. Cache-Control is set on non-overlapping
+# paths only: Cloudflare joins the values of every matching rule.
+# The hosts compress text, JS, JSON and wasm with Brotli on the fly; the font pack is already compressed, and the
+# 15 MB `all` module is stored gzipped (oxi_all_bg.<hash>.wasm.gz, inflated in the worker by engine-fetch.js).
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
@@ -18,11 +27,42 @@
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
-/engine/*
-  Cache-Control: public, max-age=3600
+# The app and the service worker: always check with the server. A new coi-sw.js is what ships a new version.
+/
+  Cache-Control: no-cache
 
-/engine/modules/*.wasm
-  Content-Type: application/wasm
+/index.html
+  Cache-Control: no-cache
 
 /coi-sw.js
   Cache-Control: no-cache
+
+# The engine: the manifest and the small glue files name the hashed modules, so they must be fresh.
+/engine/manifest.json
+  Cache-Control: no-cache
+
+/engine/js/*
+  Cache-Control: no-cache
+
+# Content-hashed engine files: a name never changes its bytes.
+/engine/modules/*.*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=31536000, immutable
+
+/engine/modules/*.*.wasm.gz
+  Cache-Control: public, max-age=31536000, immutable
+
+/engine/modules/*.*.js
+  Cache-Control: public, max-age=31536000, immutable
+
+/engine/fonts/*.pack
+  Cache-Control: public, max-age=31536000, immutable
+
+# Unhashed engine files (a plain checkout, or --no-hash): revalidate, and still serve .wasm as wasm.
+/engine/modules/*_bg.wasm
+  Content-Type: application/wasm
+  Cache-Control: no-cache
+
+# Editor fonts (subsets, named by family): a week; the service worker keeps them for offline use.
+/editors/fonts/*
+  Cache-Control: public, max-age=604800

@@ -80,7 +80,7 @@ jobs:
         run: |
           mkdir -p _site
           cp -r site/. _site/
-          rm -rf _site/scripts _site/engine _site/.gitignore
+          rm -rf _site/scripts _site/engine _site/.gitignore _site/*.md
           cp install.sh install.ps1 _site/
           # dist/{js,modules,fonts,manifest.json} into _site/engine. Every file stays under
           # Cloudflare Pages' 25 MiB limit: the 39 MB `all` module (only needed for PDF to

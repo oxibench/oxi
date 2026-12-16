@@ -14,12 +14,20 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 | 1 | PDF editor (Claude Sonnet) | `editors/pdf.js`, `editors/pdf.css` | done (d06be4fe, 4f776000: real redaction, signature fonts, engine progress) |
 | 1 | Audio editor (Claude Sonnet) | `editors/audio.js`, `editors/audio.css` | done (71956021, 1eecd00c) |
 | 1 | Universal converter + conversion matrix test, engine fixes (Claude Opus) | `convert.js`, `scripts/test-convert.mjs`, Rust crates as needed | done (8237b541) |
-| 2 | Move every tool onto the workbench `ctx` API, fix each tool's bugs | wasm runner (Opus), PDF tools (Sonnet), image/QR/zip/inspect (Opus), text/data/dev/design/calc (Sonnet); brief below | in progress |
-| 3 | Full QA sweep (every tool, 5 widths, both themes), performance, offline | QA | not started |
+| 2 | Move every tool onto the workbench `ctx` API, fix each tool's bugs | wasm runner (Opus), PDF tools (Sonnet), image/QR/zip/inspect (Opus), text/data/dev/design/calc (Sonnet); brief below | done: 8 + 38 + 30 + 68 tools (6e5c2adb, 8640fef4, 7b834a8b, 6a5d13be) |
+| 3 | Full QA sweep (every tool, 5 widths, both themes), performance, offline | offline/PWA/perf (Sonnet); design review + shell polish (Opus); full-tool QA sweep + master runner qa-all.mjs (Opus) | in progress |
 
 ## Completed
 
 (newest first)
+
+- Text/data/dev/design/calc tools on the workbench (6a5d13be): 68 tools, workers for big inputs, many correctness fixes; tools-text 1574/1574 re-run by me. Phase 2 complete: all 149 tools on the workbench.
+
+- Design review + shell polish (da045b17): DESIGN-REVIEW.md, 12/15 fixed (per-tool icons, grey not-ready button, untruncated copy, rail scroll, palette order, hidden empty outputs, Undo for clearing). Every suite re-run green by me afterwards.
+
+- Engine fixes (fa1936d1, 5772ca51): MediaRecorder WebM (unknown sizes), RTL order in PDF text extraction, no bold inside Markdown headings, .tar.* output names; crate tests 373 pass, matrix 430/430.
+
+- Engine-backed tools on the workbench (8640fef4): 38 wasm/ML tools, own samples, progress, Cancel; tools-wasm 74, test-engine 151.
 
 - Audio/video editor fixes (1eecd00c): WSOLA keep-pitch speed (440 Hz stays 440 Hz at 1.5×/0.75×), MP3 export, touch gestures, J/K/L shuttle with reverse sound, mono/sample-rate export; re-run by me: audio 37, video 56, shell 18+18.
 
@@ -93,3 +101,31 @@ Write `site/scripts/dev/tools-<area>.mjs` (CDP against headless Chrome for Testi
 - You own only the files named below plus new `site/scripts/dev/tools-<area>*.mjs`. Several agents edit other files right now: do not edit `simple.js`, `simple.css`, `styles.css`, `index.html`, `simple-catalog.js`, other engine files, `editors/*`, `convert.js`. If the shell or catalog needs a change, list it precisely in your report (or, for a blocking shell bug, describe the minimal fix).
 - No git commands. Do not build Rust (the wasm engine in `site/engine/` is already staged). Never use the user's real files; generate fixtures. Delete your screenshots and temp files at the end.
 - Final report: tools migrated (count/ids), bugs found and fixed (one line each), anything not done and why, test script name and its result (N/N), changes needed in files you don't own.
+
+## Deploy
+
+Written 2026-12-17 with Phase 3 (offline + performance). Verified by running the commands below into a scratch folder (141 MB, 46 files precached, no file over 25 MiB) and by serving that kind of folder in `site/scripts/dev/offline-check.mjs` (70/70) and `perf-check.mjs`.
+
+The site is static. `site/engine/` is never committed (`site/.gitignore`); the deploy folder is `site/` plus an engine staged next to it. Nothing here uploads anything.
+
+1. Build the engine once (needs the Rust toolchain, `wasm-bindgen-cli`, `wasm-opt`): `cd crates/oxi-wasm && npm ci && npm run build`. It writes `crates/oxi-wasm/dist`.
+2. From the repo root, make the deploy folder (this is what `.github/workflows/pages.yml` does, so CI already matches):
+
+   ```sh
+   rm -rf _site && mkdir -p _site
+   cp -r site/. _site/
+   rm -rf _site/scripts _site/engine _site/.gitignore _site/*.md
+   node site/scripts/stage-engine.mjs --out _site/engine
+   find _site -type f -size +25M -print        # must print nothing (Cloudflare's per-file limit)
+   ```
+
+   `stage-engine.mjs --out <dir>` does three things when `<dir>` is not `site/engine`:
+   - copies `dist/{js,modules,fonts,manifest.json}` into `<dir>`; the 40 MB `all` module is stored gzipped (`--drop-all` leaves it out);
+   - gives every module, glue file and font pack a content hash in its name (`modules/oxi_pdf_bg.8ef607a87a.wasm`) and rewrites `engine/manifest.json` to match, so `_headers` can mark them `immutable` for a year;
+   - stamps `<site>/coi-sw.js` (`<site>` is the folder above `--out`, or `--site <dir>`): `BUILD` is a hash of every shipped file, `PRECACHE` lists the ~46 shell files (no engine modules, no editors, no fonts). Run it last, after any other file is copied in (for example `install.sh`), so the build id covers them.
+3. Upload `_site` as the static assets of the Cloudflare Workers project (or GitHub Pages: `actions/upload-pages-artifact` with `path: _site`). Cloudflare reads `_site/_headers` (CSP, COOP/COEP, cache rules). GitHub Pages ignores `_headers`; `coi-sw.js` then adds the isolation headers itself.
+4. After deploying, open the site once online, then switch the network off and reload: the shell and every tool page must open. Run `node site/scripts/dev/offline-check.mjs` and `node site/scripts/dev/perf-check.mjs` before a release; both stage the site the same way and fail on a regression.
+
+What a release does for visitors: `coi-sw.js` changes with every build, so the browser installs the new worker beside the old one. The open tab keeps a consistent set of files and shows "New version available. Reload"; Reload (or closing every tab and opening the app again) switches to the new build and deletes the old shell cache. Engine files keep their names when their content is unchanged, so an update does not download them again. Old engine files are removed when the new `manifest.json` no longer names them.
+
+Local development is unchanged: `PORT=8128 node site/scripts/serve.mjs` serves `site/` with `BUILD = "dev"` (network first, no precache), so edits show at once. `node site/scripts/stage-engine.mjs` without `--out` stages into `site/engine/` with plain names and leaves `coi-sw.js` unstamped.

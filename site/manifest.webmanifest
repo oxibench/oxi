@@ -6,32 +6,65 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "lang": "en",
+  "dir": "ltr",
   "background_color": "#0b0c0f",
   "theme_color": "#0b0c0f",
   "categories": ["productivity", "utilities"],
   "launch_handler": { "client_mode": ["focus-existing", "auto"] },
+  "prefer_related_applications": false,
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
-    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+    { "src": "icons/icon-48.png", "sizes": "48x48", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-72.png", "sizes": "72x72", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-128.png", "sizes": "128x128", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-144.png", "sizes": "144x144", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-152.png", "sizes": "152x152", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-384.png", "sizes": "384x384", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/monochrome-512.png", "sizes": "512x512", "type": "image/png", "purpose": "monochrome" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ],
   "file_handlers": [
-    { "action": "./", "accept": { "application/pdf": [".pdf"] } },
-    { "action": "./", "accept": { "image/*": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".svg", ".ico"] } },
-    { "action": "./", "accept": { "video/*": [".mp4", ".m4v", ".mov", ".webm", ".mkv"] } },
-    { "action": "./", "accept": { "audio/*": [".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus"] } },
-    { "action": "./", "accept": {
+    { "action": "./", "name": "PDF", "accept": { "application/pdf": [".pdf"] } },
+    { "action": "./", "name": "Image", "accept": { "image/*": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".svg", ".ico", ".tif", ".tiff", ".qoi"] } },
+    { "action": "./", "name": "Video", "accept": { "video/*": [".mp4", ".m4v", ".mov", ".webm", ".mkv"] } },
+    { "action": "./", "name": "Audio", "accept": { "audio/*": [".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus"] } },
+    { "action": "./", "name": "Office document", "accept": {
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
       "application/vnd.openxmlformats-officedocument.presentationml.presentation": [".pptx"],
+      "application/vnd.oasis.opendocument.text": [".odt"],
+      "application/vnd.oasis.opendocument.spreadsheet": [".ods"],
+      "application/vnd.oasis.opendocument.presentation": [".odp"],
+      "application/rtf": [".rtf"],
+      "application/epub+zip": [".epub"]
+    } },
+    { "action": "./", "name": "Text and data", "accept": {
       "text/markdown": [".md", ".markdown"],
       "text/csv": [".csv"],
+      "text/tab-separated-values": [".tsv"],
       "application/json": [".json"],
+      "application/xml": [".xml"],
+      "application/yaml": [".yaml", ".yml"],
+      "application/toml": [".toml"],
       "text/plain": [".txt"]
     } },
-    { "action": "./", "accept": { "application/zip": [".zip"], "application/x-7z-compressed": [".7z"] } }
+    { "action": "./", "name": "Archive", "accept": {
+      "application/zip": [".zip"],
+      "application/x-7z-compressed": [".7z"],
+      "application/x-tar": [".tar"],
+      "application/gzip": [".gz", ".tgz"],
+      "application/zstd": [".zst"],
+      "application/x-xz": [".xz"],
+      "application/x-bzip2": [".bz2"]
+    } },
+    { "action": "./", "name": "Font", "accept": { "font/*": [".ttf", ".otf", ".woff", ".woff2"] } }
   ],
   "share_target": {
     "action": "./share-target",
@@ -41,13 +74,14 @@
       "title": "title",
       "text": "text",
       "url": "url",
-      "files": [{ "name": "files", "accept": ["application/pdf", "image/*", "video/*", "audio/*", "text/*", "application/json", "application/zip", ".docx", ".xlsx", ".pptx", ".md", ".csv"] }]
+      "files": [{ "name": "files", "accept": ["application/pdf", "image/*", "video/*", "audio/*", "text/*", "application/json", "application/zip", "font/*", ".docx", ".xlsx", ".pptx", ".odt", ".md", ".csv", ".7z"] }]
     }
   },
   "shortcuts": [
-    { "name": "Convert anything", "short_name": "Convert", "url": "./#/t/convert-any", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
-    { "name": "Image editor", "short_name": "Image", "url": "./#/t/image-editor", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
-    { "name": "Video editor", "short_name": "Video", "url": "./#/t/video-editor", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
-    { "name": "PDF editor", "short_name": "PDF", "url": "./#/t/pdf-editor", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+    { "name": "Convert anything", "short_name": "Convert", "description": "Pick a file, pick a format", "url": "./#/t/convert-any", "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png" }, { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Compress PDF", "short_name": "Compress PDF", "description": "Make a PDF smaller", "url": "./#/t/pdf-compress", "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png" }, { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Image editor", "short_name": "Image", "description": "Layers, adjustments, crop, text", "url": "./#/t/image-editor", "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png" }, { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Video editor", "short_name": "Video", "description": "Trim, join, add text and music", "url": "./#/t/video-editor", "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png" }, { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "PDF editor", "short_name": "PDF", "description": "Organise, annotate, sign", "url": "./#/t/pdf-editor", "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96", "type": "image/png" }, { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }
