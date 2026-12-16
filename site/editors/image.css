@@ -18,10 +18,12 @@
   font-size: 13px;
   line-height: 1.4;
   -webkit-tap-highlight-color: transparent;
+  touch-action: pan-x pan-y; /* the browser may scroll the inspector but never pinch-zooms the page; the canvas takes every gesture itself */
+  overscroll-behavior: none;
 }
 .sx-editor-mount > .ed-image { height: 100%; min-height: 0; }
 .ed-image *, .ed-image *::before, .ed-image *::after { box-sizing: border-box; }
-.ed-image button { font: inherit; color: inherit; }
+:where(.ed-image) button { font: inherit; color: inherit; } /* :where() keeps this reset below every component class */
 .ed-image :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .ed-image-ico { flex: none; display: block; }
 
@@ -53,6 +55,8 @@
 .ed-image-b:active:not(:disabled) { transform: scale(0.98); }
 .ed-image-b:disabled { opacity: 0.45; cursor: default; }
 .ed-image-b--primary { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
+/* In the light theme white on --accent-primary measures 3.9:1; the editor darkens its own primary button to reach 4.5:1. */
+[data-theme="light"] .ed-image-b--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); border-color: color-mix(in oklab, var(--accent-primary) 84%, black); }
 .ed-image-b--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 /* ------------------------------------------------------------ top bar */
@@ -505,14 +509,31 @@
   .ed-image-drop { padding: 28px 16px; }
 }
 @media (pointer: coarse) {
-  .ed-image-ib { width: 40px; height: 40px; }
-  .ed-image-ib--sm { width: 40px; height: 40px; }
+  /* Touch targets are at least 40 px (DESIGN.md section 2). */
+  .ed-image-ib, .ed-image-ib--sm { width: 40px; height: 40px; }
   .ed-image-b, .ed-image-segb { min-height: 40px; }
-  .ed-image-range { height: 32px; }
-  .ed-image-range::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -9px; }
-  .ed-image-sw { width: 28px; height: 28px; }
+  .ed-image-back { min-width: 40px; height: 40px; justify-content: center; }
+  .ed-image-zoomlbl { height: 40px; min-width: 56px; }
+  .ed-image-grip { height: 40px; }
+  .ed-image-grip::after { top: 18px; }
+  .ed-image-in, .ed-image-select, .ed-image-hex { height: 40px; }
+  .ed-image-color { width: 40px; height: 40px; }
+  .ed-image-colorrow { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .ed-image-slider-top { min-height: 40px; }
+  .ed-image-num { height: 40px; width: 60px; }
+  .ed-image-range { height: 40px; }
+  .ed-image-range::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -10px; }
+  .ed-image-range::-moz-range-thumb { width: 24px; height: 24px; }
+  .ed-image-recents { gap: 8px; }
+  .ed-image-sw { width: 32px; height: 32px; }
+  .ed-image-check { min-height: 40px; }
+  .ed-image-anchor { grid-template-columns: repeat(3, 40px); gap: 4px; }
+  .ed-image-anchorb { width: 40px; height: 40px; }
   .ed-image-tab { height: 40px; }
   .ed-image-histb, .ed-image-menui { min-height: 40px; }
+  .ed-image-lrow { grid-template-columns: 32px 40px minmax(0, 1fr) auto auto; min-height: 52px; }
+  .ed-image-lgrip { height: 44px; }
+  .ed-image-mini .ed-image-in { height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ed-image *, .ed-image *::before, .ed-image *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }

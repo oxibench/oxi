@@ -964,9 +964,29 @@ void main() {
       const sw = Math.max(1, Math.ceil(rw / k)), sh = Math.max(1, Math.ceil(rh / k));
       const small = newCanvas(sw, sh);
       const sc = small.getContext("2d");
-      sc.imageSmoothingEnabled = true;
-      sc.imageSmoothingQuality = "medium";
-      sc.drawImage(tmp, 0, 0, sw, sh);
+      if (rw * rh <= 12e6) {
+        // A true average of every k × k block, aligned to the top-left of the region (a scaled-down draw only samples a few pixels).
+        const src = tmp.getContext("2d").getImageData(0, 0, rw, rh).data;
+        const acc = new Float64Array(sw * sh * 4), cnt = new Uint32Array(sw * sh);
+        for (let y = 0; y < rh; y++) {
+          const row = Math.min(sh - 1, Math.floor(y / k)) * sw;
+          for (let x = 0; x < rw; x++) {
+            const cell = row + Math.min(sw - 1, Math.floor(x / k)), i = (y * rw + x) * 4, a = src[i + 3], j = cell * 4;
+            acc[j] += src[i] * a; acc[j + 1] += src[i + 1] * a; acc[j + 2] += src[i + 2] * a; acc[j + 3] += a; cnt[cell]++;
+          }
+        }
+        const img = sc.createImageData(sw, sh);
+        for (let cell = 0; cell < sw * sh; cell++) {
+          const j = cell * 4, a = acc[j + 3];
+          if (a > 0) { img.data[j] = Math.round(acc[j] / a); img.data[j + 1] = Math.round(acc[j + 1] / a); img.data[j + 2] = Math.round(acc[j + 2] / a); }
+          img.data[j + 3] = cnt[cell] ? Math.round(a / cnt[cell]) : 0;
+        }
+        sc.putImageData(img, 0, 0);
+      } else {
+        sc.imageSmoothingEnabled = true;
+        sc.imageSmoothingQuality = "medium";
+        sc.drawImage(tmp, 0, 0, sw, sh);
+      }
       o.imageSmoothingEnabled = false;
       o.drawImage(small, 0, 0, sw * k, sh * k);
     } else if (hasCtxFilter) {
@@ -993,7 +1013,7 @@ void main() {
 
   /** Draw a document into context x: sx, sy are output pixels per document pixel; get(L) returns
    *  { img, mx, my } (the layer's pixels covering its box grown by mx, my) or null. */
-  function compose(x, doc, sx, sy, get, skipId) {
+  function compose(x, doc, sx, sy, get, skipId, ox = 0, oy = 0) {
     const c = x.canvas;
     x.setTransform(1, 0, 0, 1, 0, 0);
     x.globalAlpha = 1;
@@ -1006,7 +1026,7 @@ void main() {
       const r = get(L);
       if (!r || !r.img) continue;
       x.save();
-      x.setTransform(sx, 0, 0, sy, 0, 0);
+      x.setTransform(sx, 0, 0, sy, -ox * sx, -oy * sy);
       x.translate(L.x, L.y);
       x.rotate(rad(L.rot || 0));
       x.scale(L.flipX ? -1 : 1, L.flipY ? -1 : 1);
@@ -1194,7 +1214,7 @@ void main() {
     const helpB = ibtn("help", "Keyboard shortcuts", () => openHelp(), { title: "Keyboard shortcuts (?)", cls: "ed-image-hide-sm" });
     const fileB = ibtn("more", "File and more", () => openMenu(fileB, fileItems()), { title: "File", attrs: { "aria-haspopup": "menu" } });
     const exportB = tbtn("Export", () => openExport(), { primary: true, icon: "export", title: `Export (${MOD}E)`, cls: "ed-image-exportb" });
-    const backB = h("button", { type: "button", class: "ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 18), h("span", { class: "ed-image-hide-sm", text: "Tools" }));
+    const backB = h("button", { type: "button", class: "ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 18), h("span", { class: "ed-image-backlbl", text: "Tools" }));
     const topEl = h("header", { class: "ed-image-top" },
       backB,
       h("div", { class: "ed-image-file" }, nameEl, metaEl),
@@ -1319,6 +1339,7 @@ void main() {
       const w = Math.max(1, Math.round(D.w * ps)), hh = Math.max(1, Math.round(D.h * ps));
       if (docCanvas.width !== w || docCanvas.height !== hh) { docCanvas.width = w; docCanvas.height = hh; }
       compose(dctx, D, w / D.w, hh / D.h, previewContent, S.editing);
+      detail.stale = true; detail.gen++; // the sharp zoomed-in render no longer matches the document
       sideSoon();
     }
     const cache = new Map();   // layer id → { key, val } for text and shapes
@@ -1378,7 +1399,7 @@ void main() {
       const U = uniformsOf(effAdj(L));
       const lut = buildLut(L);
       if (isNeutral(U) && !lut) return raw;
-      const key = src.id + JSON.stringify([L.adj, L.filter, L.curves]);
+      const key = src.id + JSON.stringify([L.adj, L.filter, L.curves, L.levels]);
       let e = pcache.get(L.id);
       if (!e) { e = {}; pcache.set(L.id, e); }
       if (e.key === key && e.canvas) return { img: e.canvas, ver: key };
@@ -1427,7 +1448,7 @@ void main() {
     }
     function pruneCaches() {
       const ids = new Set(S.doc ? S.doc.layers.map((l) => l.id) : []);
-      for (const m of [cache, pcache, mcache, dcache]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
+      for (const m of [cache, pcache, mcache, dcache, detail.layers]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
     }
 
     /* ---------------------------------------------------------- stage drawing */
@@ -1462,9 +1483,110 @@ void main() {
       x.imageSmoothingEnabled = V.z / ps < 3;
       x.imageSmoothingQuality = "high";
       x.drawImage(docCanvas, 0, 0, D.w, D.h);
+      if (detail.canvas && !detail.stale && detailEligible()) {
+        x.imageSmoothingEnabled = true;
+        x.drawImage(detail.canvas, detail.x, detail.y, detail.w, detail.h);
+      }
       x.restore();
       drawOverlays(x);
       if (S.editing) positionTextEd();
+      detailSoon();
+    }
+
+    /* ---------------------------------------------------------- sharp detail when zoomed in
+       The preview is capped (PREVIEW_LONG), so a tight crop of a big photo would show an upscaled, soft
+       picture. When the screen shows the document at a higher resolution than the preview, the visible
+       part is re-rendered from the full-size sources at screen resolution and drawn over the preview.
+       It runs after the view and the document have been still for a moment, never during a gesture, and
+       a stale result is never shown. Photos above DETAIL_MAX_PIXELS are left on the preview. */
+    const DETAIL_MAX_PIXELS = 64e6, DETAIL_REGION_AREA = 9e6, DETAIL_STEPS = [0.25, 0.35, 0.5, 0.7, 1];
+    const detail = { canvas: null, x: 0, y: 0, w: 0, h: 0, s: 0, stale: true, gen: 0, timer: 0, running: false, layers: new Map() };
+    function detailScale() { return Math.min(1, V.z * (window.devicePixelRatio || 1)); }
+    const detailWanted = () => detailEligible() && !act;
+    function detailEligible() {
+      const D = S.doc;
+      if (!D || !alive || ps >= 1 || S.crop || S.compare || S.editing || S.busy) return false;
+      if (detailScale() <= ps * 1.2) return false;
+      for (const L of D.layers) {
+        if (!L.visible) continue;
+        if (L.type === "redact") return false;
+        if (L.type === "image") { const s = sources.get(L.src); if (!s || s.w * s.h > DETAIL_MAX_PIXELS) return false; }
+      }
+      return true;
+    }
+    function dropDetail() {
+      detail.gen++;
+      detail.canvas = null; detail.stale = true; detail.layers.clear();
+      if (detail.timer) { clearTimeout(detail.timer); detail.timer = 0; }
+    }
+    /** The part of the document on screen (document units), padded, clipped to the document. */
+    function detailRect() {
+      const D = S.doc;
+      const [ax, ay] = toD(0, 0), [bx, by] = toD(stageW, stageH);
+      const pw = (bx - ax) * 0.12, ph = (by - ay) * 0.12;
+      const x0 = clamp(ax - pw, 0, D.w), y0 = clamp(ay - ph, 0, D.h), x1 = clamp(bx + pw, 0, D.w), y1 = clamp(by + ph, 0, D.h);
+      return { x0, y0, x1, y1 };
+    }
+    const detailCovers = () => {
+      if (!detail.canvas || detail.stale) return false;
+      const D = S.doc, [ax, ay] = toD(0, 0), [bx, by] = toD(stageW, stageH);
+      const e = 0.5 / Math.max(detail.s, 1e-3);
+      return detail.x <= Math.max(0, ax) + e && detail.y <= Math.max(0, ay) + e && detail.x + detail.w >= Math.min(D.w, bx) - e && detail.y + detail.h >= Math.min(D.h, by) - e
+        && Math.abs(detail.s - detailStep()) < 1e-6;
+    };
+    const detailStep = () => { const need = detailScale(); return DETAIL_STEPS.find((v) => v >= need - 1e-6) || 1; };
+    function detailSoon() {
+      if (!detailEligible()) { if (detail.canvas || detail.layers.size) { detail.canvas = null; detail.layers.clear(); } return; }
+      if (detailCovers()) return;
+      if (detail.timer) clearTimeout(detail.timer);
+      detail.timer = setTimeout(() => { detail.timer = 0; if (act) detailSoon(); else renderDetail(); }, act ? 300 : 160);
+    }
+    async function renderDetail() {
+      if (!detailWanted() || detail.running) { if (detail.running) detailSoon(); return; }
+      const D = S.doc, gen = ++detail.gen, s = detailStep();
+      const r = detailRect();
+      // Whole pixels at scale s; shrink the padded region if the canvas would be too big.
+      let px0 = Math.floor(r.x0 * s), py0 = Math.floor(r.y0 * s), px1 = Math.ceil(r.x1 * s), py1 = Math.ceil(r.y1 * s);
+      if ((px1 - px0) * (py1 - py0) > DETAIL_REGION_AREA) { detail.stale = true; return; }
+      const cw = px1 - px0, ch = py1 - py0;
+      if (cw < 1 || ch < 1) return;
+      detail.running = true;
+      try {
+        const contents = new Map();
+        const ver = JSON.stringify(D.layers.map((l) => l.id));
+        for (const L of D.layers) {
+          if (!L.visible) continue;
+          if (L.type === "image") {
+            const key = JSON.stringify([L.src, s, L.w, L.h, L.adj, L.filter, L.curves, L.levels, (L.mask || []).map((m) => m.id)]);
+            let e = detail.layers.get(L.id);
+            if (!e || e.key !== key) {
+              const c = await fullImageContent(L, s, s);
+              if (gen !== detail.gen || !detailWanted()) return;
+              e = { key, c };
+              detail.layers.set(L.id, e);
+            }
+            contents.set(L.id, e.c);
+          } else if (L.type === "text") contents.set(L.id, renderText(L, s));
+          else if (L.type === "shape") contents.set(L.id, renderShape(L, s));
+          else if (L.type === "draw") {
+            if (L.w * s * L.h * s > 40e6) return;
+            const c = newCanvas(Math.max(1, Math.round(L.w * s)), Math.max(1, Math.round(L.h * s)));
+            const x = c.getContext("2d");
+            for (const st of L.strokes || []) drawStroke(x, st, c.width, c.height);
+            contents.set(L.id, { img: c, mx: 0, my: 0 });
+          }
+        }
+        for (const k of [...detail.layers.keys()]) if (!D.layers.some((l) => l.id === k && l.visible)) detail.layers.delete(k);
+        if (gen !== detail.gen || !detailWanted() || ver !== JSON.stringify(S.doc.layers.map((l) => l.id))) return;
+        const out = detail.canvas && detail.canvas.width === cw && detail.canvas.height === ch ? detail.canvas : newCanvas(cw, ch);
+        compose(out.getContext("2d"), D, s, s, (L) => contents.get(L.id), null, px0 / s, py0 / s);
+        detail.canvas = out; detail.x = px0 / s; detail.y = py0 / s; detail.w = cw / s; detail.h = ch / s; detail.s = s;
+        detail.stale = false;
+        requestDraw(false);
+      } catch { /* keep the preview */ } finally {
+        detail.running = false;
+        if (gen !== detail.gen) detailSoon();
+      }
     }
     function handlesShown(L) {
       if (!L || !L.visible || S.editing) return false;
@@ -1488,11 +1610,11 @@ void main() {
         out.push({ k: "scale", hx: 0, hy: -1, p: P(0, -hh) }, { k: "scale", hx: 0, hy: 1, p: P(0, hh) });
         out.push({ k: "scale", hx: -1, hy: 0, p: P(-hw, 0) }, { k: "scale", hx: 1, hy: 0, p: P(hw, 0) });
       }
-      out.push({ k: "rot", p: P(0, -hh - 26 / V.z), base: P(0, -hh) });
+      out.push({ k: "rot", p: P(0, -hh - (coarse ? 40 : 26) / V.z), base: P(0, -hh) });
       return out;
     }
     function hitHandle(L, p) {
-      const tol = coarse ? 18 : 9;
+      const tol = coarse ? 24 : 9; // 48 px target on touch screens, 18 px with a mouse
       let best = null, bd = Infinity;
       for (const hd of handlesOf(L)) {
         const d = dist(hd.p, p);
@@ -1516,14 +1638,15 @@ void main() {
         else { outlinePath(x, L); x.stroke(); }
         if (handlesShown(L) && !L.locked) {
           for (const hd of handlesOf(L)) {
+            const q = coarse ? 1.6 : 1; // bigger marks under a finger (the touch target is larger still)
             if (hd.k === "rot") {
               x.beginPath(); x.moveTo(...hd.base); x.lineTo(...hd.p); x.stroke();
-              x.beginPath(); x.arc(hd.p[0], hd.p[1], 5.5, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
+              x.beginPath(); x.arc(hd.p[0], hd.p[1], 5.5 * q, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
             } else if (hd.k === "end") {
-              x.beginPath(); x.arc(hd.p[0], hd.p[1], 6, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
+              x.beginPath(); x.arc(hd.p[0], hd.p[1], 6 * q, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
             } else {
               x.fillStyle = "#ffffff";
-              x.beginPath(); x.rect(hd.p[0] - 4.5, hd.p[1] - 4.5, 9, 9); x.fill(); x.stroke();
+              x.beginPath(); x.rect(hd.p[0] - 4.5 * q, hd.p[1] - 4.5 * q, 9 * q, 9 * q); x.fill(); x.stroke();
             }
           }
         }
@@ -2942,7 +3065,7 @@ void main() {
         h("div", { class: "ed-image-grid3" },
           tbtn("Auto", () => autoAdjust(L), { icon: "wand", title: "Balance exposure, contrast and colour automatically" }),
           holdB,
-          tbtn("Reset", () => { L.adj = {}; L.curves = null; commit("Reset adjustments"); }, { title: "Reset all adjustments" })),
+          tbtn("Reset", () => { L.adj = {}; L.curves = null; L.levels = null; commit("Reset adjustments"); }, { title: "Reset all adjustments" })),
       ];
       for (const [gname, items] of ADJ_GROUPS) {
         out.push(section(gname, items.map(([key, label, min, max]) => slider({
@@ -2950,9 +3073,38 @@ void main() {
           onInput: (v) => setAdj(L, key, v), onCommit: () => commit(label, { panel: false }),
         })), { open: gname !== "Effects" || ["vignette", "grain", "fade"].some((k) => L.adj && L.adj[k]) }));
       }
+      out.push(section("Levels", levelsEditor(L), { open: !isIdentityLevels(L.levels) }));
       out.push(section("Curves", [curvesEditor(L)], { open: Boolean(L.curves) }));
       out.push(note("Double-click a slider to reset it. Adjustments never change the original pixels."));
       return out;
+    }
+    /** Levels: input black/white points, midtone gamma, output range. Runs before the curve. */
+    function levelsEditor(L) {
+      const lv = () => L.levels || DEFAULT_LEVELS();
+      const rows = {};
+      const set = (key, v) => {
+        const n = { ...lv(), [key]: v };
+        // The black point stays below the white point, in and out (one level apart at least).
+        if (key === "inBlack") n.inBlack = Math.min(v, n.inWhite - 1);
+        if (key === "inWhite") n.inWhite = Math.max(v, n.inBlack + 1);
+        L.levels = isIdentityLevels(n) ? null : n;
+        if (rows[key] && n[key] !== v) rows[key].setValue(n[key]);
+        requestDraw(true);
+      };
+      const row = (key, label, min, max, o = {}) => {
+        rows[key] = slider({
+          label, min, max, step: o.step || 1, def: o.def, value: lv()[key],
+          onInput: (v) => set(key, v), onCommit: () => commit(`Levels: ${label}`, { panel: false }),
+        });
+        return rows[key];
+      };
+      return [
+        row("inBlack", "Input black", 0, 254, { def: 0 }),
+        row("gamma", "Midtones", 0.1, 5, { step: 0.01, def: 1 }),
+        row("inWhite", "Input white", 1, 255, { def: 255 }),
+        row("outBlack", "Output black", 0, 254, { def: 0 }),
+        row("outWhite", "Output white", 1, 255, { def: 255 }),
+      ];
     }
     function curvesEditor(L) {
       let ch = "rgb";
@@ -3088,7 +3240,7 @@ void main() {
       const src = L && sources.get(L.src);
       if (!src) return;
       const th = thumbOf(src);
-      const base = JSON.stringify([L.adj, L.curves]);
+      const base = JSON.stringify([L.adj, L.curves, L.levels]);
       const els = [...panel.querySelectorAll(".ed-image-fcanvas")];
       const job = ++thumbJob;
       if (tcache.size > 240) tcache.clear();
@@ -3312,18 +3464,23 @@ void main() {
       commit("Add drawing layer");
       setTool("brush");
     }
-    async function rasterizeInto(layers, at, count, name, label, withBg) {
+    /** Rasterise `layers` into one photo layer that replaces them. withBg: flatten (replace everything, bake the background
+     *  colour in); bakeBg: keep the other layers but bake the colour in (merging into the bottom layer); blend: the blend
+     *  mode the merged layer gets. */
+    async function rasterizeInto(layers, at, count, name, label, withBg, o = {}) {
+      if (S.busy) return;
       setBusy("Merging layers…");
       try {
         const D = S.doc;
-        const tmp = { ...D, bg: withBg ? D.bg : null, layers: layers.filter((l) => l.visible) };
+        const tmp = { ...D, bg: withBg || o.bakeBg ? D.bg : null, layers: layers.filter((l) => l.visible) };
         const c = await renderDocAt(tmp, D.w, D.h, null);
         const blob = await canvasBlob(c, "image/png");
         const src = await addSource(blob, `${name}.png`, true);
-        const L = mkLayer("image", { src: src.id, name, x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, adj: {}, filter: null, curves: null, mask: [] });
+        const L = mkLayer("image", { src: src.id, name, x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, adj: {}, filter: null, curves: null, mask: [], blend: o.blend || "source-over" });
         if (withBg) { D.layers = [L]; D.bg = null; } else D.layers.splice(at, count, L);
         S.sel = L.id;
         commit(label);
+        if (o.note) toast(o.note);
       } catch (err) {
         toast(`Could not merge: ${err && err.message ? err.message : err}`, "err");
       } finally { setBusy(null); }
@@ -3332,7 +3489,15 @@ void main() {
       const i = idxOf(S.sel);
       if (i <= 0) { toast("There is no layer below to merge into."); return; }
       const A = S.doc.layers[i - 1], B = S.doc.layers[i];
-      rasterizeInto([A, B], i - 1, 2, A.name, "Merge down", false);
+      const normal = (l) => !l.blend || l.blend === "source-over";
+      // Into the bottom layer nothing lies beneath that a blend mode could act on, so the result is exact. Elsewhere the
+      // merged layer keeps the lower layer's blend mode (its opacity is baked in) and the upper layer is blended into it.
+      const bottom = i - 1 === 0;
+      const exact = bottom || (normal(A) && normal(B));
+      rasterizeInto([A, B], i - 1, 2, A.name, "Merge down", false, {
+        bakeBg: bottom, blend: bottom ? "source-over" : A.blend || "source-over",
+        note: exact ? null : "Merged. A blend mode was involved, so the merged layer can look a little different.",
+      });
     }
     function flattenDoc() {
       if (!S.doc || S.doc.layers.length < 1) return;
@@ -3869,6 +4034,7 @@ void main() {
     }
     function goBack() {
       saveNow();
+      if (typeof ctx.close === "function") { ctx.close(); return; }
       if (typeof ctx.back === "function") { ctx.back(); return; }
       const b = document.querySelector(".sx-back");
       if (b && !root.contains(b)) { b.click(); return; }
@@ -3878,9 +4044,10 @@ void main() {
     /* ---------------------------------------------------------- keyboard, paste, drop */
     const typing = (t) => t && ((t.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "color"].includes(t.type)) || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     const visible = () => alive && root.isConnected && root.offsetParent !== null;
-    on(window, "keydown", (e) => {
+    // On document, not window: the shell's own Esc ("leave the editor") listens on window and must see defaultPrevented.
+    on(document, "keydown", (e) => {
       if (!visible() || root.querySelector("dialog[open]")) return;
-      if (menuEl && e.key === "Escape") { closeMenu(); return; }
+      if (menuEl && e.key === "Escape") { e.preventDefault(); closeMenu(); return; }
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key;
       if (typing(e.target)) return;
@@ -3898,7 +4065,11 @@ void main() {
       if (k === " ") { if (!spaceDown) { spaceDown = true; setCursor("grab"); } e.preventDefault(); return; }
       if (k === "\\") { e.preventDefault(); if (!e.repeat) setCompare(true, true); return; }
       if (k === "?") { e.preventDefault(); openHelp(); return; }
-      if (k === "Escape") { if (act) cancelAct(); else if (S.crop) cancelCrop(); else if (S.sel) select(null); return; }
+      if (k === "Escape") {
+        // Handled Esc must say so (preventDefault), otherwise the shell takes it as "leave the editor".
+        if (act) { e.preventDefault(); cancelAct(); } else if (S.crop) { e.preventDefault(); cancelCrop(); } else if (S.sel) { e.preventDefault(); select(null); }
+        return;
+      }
       if (k === "Enter" && S.crop) { e.preventDefault(); applyCrop(); return; }
       if (k === "Enter" && S.sel && selLayer().type === "text" && S.tool !== "crop") { e.preventDefault(); startTextEdit(selLayer(), true); return; }
       if ((k === "Delete" || k === "Backspace") && S.sel && !S.crop) { e.preventDefault(); deleteLayer(); return; }
@@ -3928,8 +4099,10 @@ void main() {
       if (e.key === "\\" && S.compareHold) setCompare(false);
     });
     on(window, "blur", () => { spaceDown = false; if (S.compareHold) setCompare(false); });
+    // With the shell, pasted images arrive through ctx.acceptFiles (below); without it (a bare page) this listener takes them.
+    const viaShell = Boolean(ctx && typeof ctx.acceptFiles === "function");
     on(window, "paste", (e) => {
-      if (!visible() || typing(e.target) || root.querySelector("dialog[open]")) return;
+      if (viaShell || !visible() || typing(e.target) || root.querySelector("dialog[open]")) return;
       const files = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => /^image\//.test(f.type));
       if (!files.length) return;
       e.preventDefault();
@@ -3953,6 +4126,8 @@ void main() {
     on(document, "visibilitychange", () => { if (document.visibilityState === "hidden") saveNow(); });
 
     /* ---------------------------------------------------------- start */
+    // Images dropped or pasted anywhere on the page (the shell routes them here): open, or add as layers when a document is open.
+    if (viaShell) ctx.acceptFiles((files) => openFiles([...files].filter(Boolean), Boolean(S.doc)));
     readTheme();
     renderTabs();
     setTool("move");
@@ -3969,13 +4144,13 @@ void main() {
     })();
 
     /* Test hook (dev scripts only read it). */
-    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist };
+    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist };
 
     return () => {
       alive = false;
       saveNow();
       closeMenu();
-      clearTimeout(sideT); clearTimeout(saveT);
+      clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer);
       if (rafId) cancelAnimationFrame(rafId);
       for (const f of offs.splice(0)) { try { f(); } catch { /* already gone */ } }
       try { if (gfx) gfx.dropSource(); } catch { /* lost */ }

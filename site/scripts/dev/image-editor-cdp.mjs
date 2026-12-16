@@ -1,7 +1,7 @@
 // Headless Chrome driver for the image editor checks (no npm packages). Mounts editors/image.js
 // straight into the served page with a minimal ctx, so the checks do not depend on the shell.
 //   import { launch, mountEditor } from './image-editor-cdp.mjs'
-import { spawn } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,9 +20,9 @@ function findChrome() {
   throw new Error('Chrome for Testing not found');
 }
 
-export async function launch({ width = 1440, height = 900, mobile = false, scheme = 'dark', profile } = {}) {
+export async function launch({ width = 1440, height = 900, mobile = false, scheme = 'dark', profile, gpu = process.env.OXI_GPU === '1', args = [] } = {}) {
   const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-imged-'));
-  const proc = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', ...(gpu ? ['--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']), '--enable-precise-memory-info', ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res, rej) => {
     let b = '';
     proc.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });
@@ -96,6 +96,40 @@ export async function launch({ width = 1440, height = 900, mobile = false, schem
       for (const [x, y] of points.slice(1)) { await api.mouse('mouseMoved', x, y, { buttons: 1, ...extra }); await new Promise((r) => setTimeout(r, 8)); }
       const [xn, yn] = points[points.length - 1];
       await api.mouse('mouseReleased', xn, yn, extra);
+    },
+    async dblclick(x, y, extra = {}) {
+      await api.mouse('mouseMoved', x, y, extra);
+      for (const n of [1, 2]) { await api.mouse('mousePressed', x, y, { clickCount: n, ...extra }); await api.mouse('mouseReleased', x, y, { clickCount: n, ...extra }); }
+    },
+    /** Touch input (needs mobile emulation, which launch({ mobile: true }) turns on). pts are [x, y] pairs; ids are their indexes + 1. */
+    async touch(type, pts = []) { await S('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1, radiusX: 1, radiusY: 1, force: 1 })) }); },
+    async tap(x, y) { await api.touch('touchStart', [[x, y]]); await new Promise((r) => setTimeout(r, 30)); await api.touch('touchEnd'); },
+    async touchDrag(x1, y1, x2, y2, steps = 12) {
+      await api.touch('touchStart', [[x1, y1]]);
+      for (let i = 1; i <= steps; i++) { await api.touch('touchMove', [[x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps]]); await new Promise((r) => setTimeout(r, 16)); }
+      await api.touch('touchEnd');
+    },
+    /** Two fingers: from (a1, b1) to (a2, b2), each a [x, y] pair. */
+    async twoFinger(a1, b1, a2, b2, steps = 12, release = true) {
+      await api.touch('touchStart', [a1, b1]);
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps, l = (p, q) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+        await api.touch('touchMove', [l(a1, a2), l(b1, b2)]);
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      if (release) await api.touch('touchEnd');
+    },
+    /** Resident memory of the whole browser process tree, in MB. */
+    rss() {
+      try {
+        const rows = execSync('ps -A -o pid=,ppid=,rss=', { encoding: 'utf8' }).trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+        const kids = new Map();
+        for (const [pid, ppid, rss] of rows) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push([pid, rss]); }
+        let sum = 0; const walk = (pid) => { for (const [c, r] of kids.get(pid) || []) { sum += r; walk(c); } };
+        const self = rows.find((r) => r[0] === proc.pid); if (self) sum += self[2];
+        walk(proc.pid);
+        return Math.round(sum / 1024);
+      } catch { return -1; }
     },
     async key(key, { code, modifiers = 0, text } = {}) {
       const vk = { Delete: 46, Backspace: 8, Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32, '\\': 220 }[key] || key.toUpperCase().charCodeAt(0);
