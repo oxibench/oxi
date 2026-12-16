@@ -1,0 +1,612 @@
+/* Oxibench video editor · the timeline: ruler, tracks, clips with filmstrips and waveforms,
+ * drag to arrange (magnetic main track), trim handles, snapping, zoom, scrubbing, markers,
+ * loop range, drop from the media bin or the desktop. */
+"use strict";
+
+(function () {
+  const NS = (window.OXI_VIDEO = window.OXI_VIDEO || {});
+
+  NS.Timeline = function Timeline(app) {
+    const V = app.V, { h, icon, iconBtn } = app;
+    const el = h("div", { class: "ed-video-tl-inner" });
+    const grip = h("div", { class: "ed-video-tl-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize timeline", tabindex: "0" });
+    const zoomRange = h("input", { type: "range", min: "0", max: "1000", value: "500", class: "ed-video-zoom", "aria-label": "Timeline zoom" });
+    const snapBtn = iconBtn("magnet", "Snapping", () => { app.snap = !app.snap; snapBtn.setAttribute("aria-pressed", String(app.snap)); }, { attrs: { "aria-pressed": "true" } });
+    const splitBtn = iconBtn("split", "Split at playhead", () => app.splitAt(), { kbd: "S" });
+    const delBtn = iconBtn("trash", "Delete (Shift: ripple delete)", (e) => app.deleteSelected(e.shiftKey), { kbd: "Del" });
+    const dupBtn = iconBtn("copy", "Duplicate", () => app.duplicateSelected(), { kbd: "⌘D" });
+    const detachBtn = iconBtn("link", "Detach audio", () => { const c = app.selected()[0]; if (c) app.detachAudio(c); });
+    const bar = h("div", { class: "ed-video-tl-bar" },
+      h("div", { class: "ed-video-tgroup" }, splitBtn, delBtn, dupBtn, detachBtn,
+        iconBtn("marker", "Add marker", () => app.addMarker(), { kbd: "M" }), snapBtn),
+      h("div", { class: "ed-video-tgroup ed-video-hide-phone" },
+        h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-addtrack", onClick: () => app.addTrack("overlay"), title: "Add an overlay track" }, icon("plus", 14), "Overlay"),
+        h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-addtrack", onClick: () => app.addTrack("audio"), title: "Add an audio track" }, icon("plus", 14), "Audio")),
+      h("div", { class: "ed-video-tgroup ed-video-zoomgroup" },
+        iconBtn("zout", "Zoom out", () => zoom(0.8), { kbd: "−" }), zoomRange, iconBtn("zin", "Zoom in", () => zoom(1.25), { kbd: "+" }),
+        iconBtn("fit", "Fit timeline", () => fit())),
+    );
+    const scroller = h("div", { class: "ed-video-tl-scroll", tabindex: "0", "aria-label": "Timeline tracks" });
+    const content = h("div", { class: "ed-video-tl-content" });
+    const ruler = h("canvas", { class: "ed-video-tl-ruler", "aria-label": "Time ruler: click or drag to move the playhead" });
+    const corner = h("div", { class: "ed-video-tl-corner" });
+    const rulerRow = h("div", { class: "ed-video-tl-rulerrow" }, corner, ruler);
+    const rows = h("div", { class: "ed-video-tl-rows" });
+    const playhead = h("div", { class: "ed-video-tl-playhead", "aria-hidden": "true" });
+    const snapLine = h("div", { class: "ed-video-tl-snap", hidden: true, "aria-hidden": "true" });
+    const insLine = h("div", { class: "ed-video-tl-ins", hidden: true, "aria-hidden": "true" });
+    content.append(rulerRow, rows, playhead, snapLine, insLine);
+    scroller.append(content);
+    el.append(grip, bar, scroller);
+
+    let headW = 112;
+    const MINPPS = 4, MAXPPS = 600;
+    const ppsToRange = (p) => Math.round((Math.log(p / MINPPS) / Math.log(MAXPPS / MINPPS)) * 1000);
+    const rangeToPps = (v) => MINPPS * (MAXPPS / MINPPS) ** (v / 1000);
+    const laneW = () => Math.max(0, scroller.clientWidth - headW);
+    const xOf = (t) => t * app.pps;
+    const tOf = (clientX) => {
+      const r = scroller.getBoundingClientRect();
+      return Math.max(0, (clientX - r.left - headW + scroller.scrollLeft) / app.pps);
+    };
+    let clipEls = new Map();
+    let fitted = false;
+
+    /* ---------------- render */
+    function contentWidth() {
+      const d = app.duration();
+      return headW + Math.max(laneW() * 1.2, (d + Math.max(10, d * 0.25)) * app.pps);
+    }
+    function render() {
+      headW = parseFloat(getComputedStyle(app.root).getPropertyValue("--ed-video-head-w")) || 112;
+      const p = app.project;
+      const W = contentWidth();
+      content.style.width = `${W}px`;
+      rows.textContent = "";
+      clipEls = new Map();
+      const mainIdx = new Map(V.mainClips(p).map((c, i) => [c.id, i]));
+      for (const tr of p.tracks) {
+        const lane = h("div", { class: "ed-video-tl-lane", dataset: { track: tr.id }, style: { width: `${W - headW}px` } });
+        const clips = p.clips.filter((c) => c.track === tr.id);
+        const isEmpty = !clips.length;
+        const head = h("div", { class: "ed-video-tl-head" },
+          h("span", { class: "ed-video-tl-tname", text: tr.name, title: tr.name }),
+          h("span", { class: "ed-video-tl-tbtns" },
+            tr.kind !== "audio" ? iconBtn(tr.hidden ? "eyeoff" : "eye", tr.hidden ? `Show ${tr.name}` : `Hide ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.hidden = !t.hidden; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.hidden) } }) : null,
+            iconBtn(tr.muted ? "mute" : "vol", tr.muted ? `Unmute ${tr.name}` : `Mute ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.muted = !t.muted; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.muted) } }),
+            tr.kind !== "main" && isEmpty && p.tracks.filter((x) => x.kind === tr.kind).length > 1
+              ? iconBtn("close", `Remove ${tr.name}`, () => app.edit((pp) => { pp.tracks = pp.tracks.filter((x) => x.id !== tr.id); }), { size: 14, class: "ed-video-ib--xs" })
+              : null),
+        );
+        const row = h("div", { class: `ed-video-tl-row ed-video-tl-row--${tr.kind}${tr.hidden ? " is-hidden" : ""}${tr.muted ? " is-muted" : ""}`, dataset: { track: tr.id } }, head, lane);
+        for (const c of clips) {
+          const ce = clipEl(c, tr, mainIdx);
+          lane.append(ce);
+          clipEls.set(c.id, ce);
+        }
+        rows.append(row);
+      }
+      if (!fitted && app.duration() > 0 && laneW() > 0) { fitted = true; fit(); return; }
+      zoomRange.value = String(ppsToRange(app.pps));
+      updateButtons();
+      drawRuler();
+      drawArt();
+      updatePlayhead(false);
+    }
+    function clipName(c) {
+      if (c.type === "text") return (c.text && c.text.content ? c.text.content : "Text").replace(/\s+/g, " ");
+      const m = app.media(c.media);
+      return m ? m.name : "Missing media";
+    }
+    function clipEl(c, tr, mainIdx) {
+      const d = V.clipDur(c);
+      const m = c.media ? app.media(c.media) : null;
+      const r = c.media ? app.rtOf(c.media) : null;
+      const sel = app.sel.has(c.id);
+      const ce = h("div", {
+        class: `ed-video-clip ed-video-clip--${c.type}${sel ? " is-sel" : ""}${r && r.status === "error" ? " is-err" : ""}${c.muted ? " is-muted" : ""}`,
+        dataset: { clip: c.id },
+        role: "button", tabindex: "0",
+        "aria-label": `${c.type} clip ${clipName(c)}, ${app.fmtDur(d)} at ${app.fmtTime(c.start)}`,
+        "aria-pressed": String(sel),
+        style: { left: `${xOf(c.start)}px`, width: `${Math.max(2, xOf(d))}px`, zIndex: String(10 + (mainIdx.get(c.id) || 0)) },
+      });
+      ce.append(h("canvas", { class: "ed-video-clip-art", "aria-hidden": "true" }));
+      const badges = [];
+      if (c.speed !== 1) badges.push(`${Math.round(c.speed * 100) / 100}×`);
+      if (c.type === "video" && c.detached) badges.push("audio detached");
+      if (c.type === "video" && m && m.hasAudio === false) badges.push("no audio");
+      const label = h("span", { class: "ed-video-clip-label" },
+        c.type === "text" ? icon("text", 12) : c.type === "audio" ? icon("audio", 12) : c.type === "image" ? icon("image", 12) : icon("video", 12),
+        h("span", { class: "ed-video-clip-name", text: clipName(c) }),
+        h("span", { class: "ed-video-clip-dur", text: app.fmtDur(d) }),
+        ...badges.map((b) => h("span", { class: "ed-video-clip-badge", text: b })));
+      // The incoming clip of a transition starts under the previous one: keep its name visible.
+      if (c.track === "main" && c.trans && (mainIdx.get(c.id) || 0) > 0) {
+        const prev = V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1];
+        const ov = Math.max(0, V.clipEnd(prev) - c.start);
+        if (ov > 0) label.style.left = `${Math.round(xOf(ov)) + 4}px`;
+      }
+      ce.append(label);
+      ce.append(h("span", { class: "ed-video-clip-h ed-video-clip-h--l", dataset: { edge: "l" }, "aria-hidden": "true" }), h("span", { class: "ed-video-clip-h ed-video-clip-h--r", dataset: { edge: "r" }, "aria-hidden": "true" }));
+      if (c.track === "main" && (mainIdx.get(c.id) || 0) > 0) {
+        const td = c.trans ? Math.max(0, V.clipEnd(V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1]) - c.start) : 0;
+        const tb = h("button", { type: "button", class: `ed-video-trans${c.trans ? " has" : ""}`, dataset: { trans: c.id }, title: c.trans ? `Transition: ${c.trans.type} (${c.trans.dur} s)` : "Add a transition", "aria-label": c.trans ? `Transition ${c.trans.type}` : "Add a transition" }, icon("trans", 12));
+        tb.style.left = `${xOf(td / 2)}px`;
+        ce.append(tb);
+        if (td > 0) ce.append(h("span", { class: "ed-video-clip-overlap", style: { width: `${xOf(td)}px` }, "aria-hidden": "true" }));
+      }
+      return ce;
+    }
+    function updateButtons() {
+      const sel = app.selected();
+      delBtn.disabled = dupBtn.disabled = !sel.length;
+      detachBtn.disabled = !(sel.length === 1 && sel[0].type === "video" && !sel[0].detached && app.media(sel[0].media)?.hasAudio);
+      splitBtn.disabled = !app.project.clips.length;
+    }
+
+    /* ---------------- clip art: filmstrip and waveform for the visible slice only */
+    let artRaf = 0;
+    function drawArt() {
+      cancelAnimationFrame(artRaf);
+      artRaf = requestAnimationFrame(drawArtNow);
+    }
+    function drawArtNow() {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const vis0 = scroller.scrollLeft, vis1 = vis0 + laneW();
+      const waveCol = "rgba(255,255,255,0.82)";
+      for (const [id, ce] of clipEls) {
+        const c = app.clip(id);
+        const cv = ce.firstChild;
+        if (!c || !cv) continue;
+        const cl = xOf(c.start), cr = xOf(V.clipEnd(c));
+        const a = Math.max(cl, vis0 - 50), b = Math.min(cr, vis1 + 50);
+        if (b <= a || c.type === "text") { cv.hidden = true; continue; }
+        cv.hidden = false;
+        const w = Math.ceil(b - a), hh = ce.clientHeight || 40;
+        cv.style.left = `${a - cl}px`; cv.style.width = `${w}px`;
+        const bw = Math.max(1, Math.round(w * dpr)), bh = Math.max(1, Math.round(hh * dpr));
+        if (cv.width !== bw) cv.width = bw;
+        if (cv.height !== bh) cv.height = bh;
+        const g = cv.getContext("2d");
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, w, hh);
+        const r = app.rtOf(c.media);
+        if (!r) continue;
+        const m = app.media(c.media);
+        const showWave = c.type === "audio" || (c.type === "video" && !c.detached && m && m.hasAudio && r.peaks);
+        const filmH = c.type === "audio" ? 0 : showWave ? Math.round(hh * 0.66) : hh;
+        if (filmH > 0 && r.thumbs && r.thumbs.length) {
+          const th = r.thumbs;
+          const tw = Math.max(8, (filmH * th[0].bmp.width) / th[0].bmp.height);
+          const off = a - cl;
+          for (let x = Math.floor(off / tw) * tw; x < off + w; x += tw) {
+            const st = c.in + (x / app.pps) * c.speed;
+            let lo = 0, hi = th.length - 1;
+            while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (th[mid].t <= st + 1e-3) lo = mid; else hi = mid - 1; }
+            g.drawImage(th[lo].bmp, x - off, 0, tw, filmH);
+          }
+        }
+        if (showWave && r.peaks) {
+          const top = filmH, wh = hh - filmH;
+          g.fillStyle = waveCol;
+          g.globalAlpha = c.muted ? 0.35 : 0.9;
+          const pk = r.peaks;
+          const vol = Math.min(2, c.volume ?? 1);
+          for (let x = 0; x < w; x++) {
+            const t0 = c.in + ((a - cl + x) / app.pps) * c.speed, t1 = c.in + ((a - cl + x + 1) / app.pps) * c.speed;
+            let mx = 0;
+            for (let i = Math.floor(t0 * 100), e = Math.max(i + 1, Math.ceil(t1 * 100)); i < e && i < pk.length; i++) if (pk[i] > mx) mx = pk[i];
+            const bar = Math.min(1, Math.sqrt(mx * vol)) * (wh - 2); // sqrt: quiet audio stays visible
+            g.fillRect(x, top + (wh - bar) / 2, 1, Math.max(0.5, bar));
+          }
+          g.globalAlpha = 1;
+        }
+        // Fades as shaded wedges.
+        const fadeIn = Math.max(c.afadeIn || 0, c.vfadeIn || 0), fadeOut = Math.max(c.afadeOut || 0, c.vfadeOut || 0);
+        g.fillStyle = "rgba(0,0,0,0.38)";
+        if (fadeIn > 0) { const fx = xOf(fadeIn) - (a - cl); g.beginPath(); g.moveTo(-(a - cl), 0); g.lineTo(fx, 0); g.lineTo(-(a - cl), hh); g.closePath(); g.fill(); }
+        if (fadeOut > 0) { const ex = cr - a, fx = ex - xOf(fadeOut); g.beginPath(); g.moveTo(ex, 0); g.lineTo(fx, 0); g.lineTo(ex, hh); g.closePath(); g.fill(); }
+      }
+    }
+
+    /* ---------------- ruler */
+    function drawRuler() {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = laneW(), hh = ruler.clientHeight || 26;
+      ruler.style.width = `${w}px`;
+      if (ruler.width !== Math.round(w * dpr)) ruler.width = Math.round(w * dpr);
+      if (ruler.height !== Math.round(hh * dpr)) ruler.height = Math.round(hh * dpr);
+      const g = ruler.getContext("2d");
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, hh);
+      const css = getComputedStyle(app.root);
+      const tx = css.getPropertyValue("--text-tertiary").trim() || "#888";
+      const acc = css.getPropertyValue("--accent-primary").trim() || "#3b82f6";
+      const s0 = scroller.scrollLeft / app.pps, s1 = (scroller.scrollLeft + w) / app.pps;
+      const fps = app.project.settings.fps || 30;
+      const steps = [1 / fps, 2 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+      const major = steps.find((s) => s * app.pps >= 72) || 600;
+      const minor = major / (major >= 1 ? 5 : major * fps >= 5 ? 5 : 2);
+      const L = app.project.loop;
+      if (L) {
+        g.fillStyle = acc; g.globalAlpha = L.on ? 0.22 : 0.08;
+        g.fillRect(xOf(L.a) - scroller.scrollLeft, 0, xOf(L.b - L.a), hh);
+        g.globalAlpha = 1;
+      }
+      g.strokeStyle = tx; g.fillStyle = tx; g.lineWidth = 1;
+      g.font = `500 10.5px ${css.getPropertyValue("--font-mono") || "monospace"}`;
+      g.textBaseline = "top";
+      g.beginPath();
+      const per = Math.round(major / minor);
+      for (let i = Math.floor(s0 / minor); i * minor <= s1; i++) {
+        const t = i * minor;
+        const x = Math.round(xOf(t) - scroller.scrollLeft) + 0.5;
+        const isMajor = i % per === 0;
+        g.moveTo(x, hh); g.lineTo(x, hh - (isMajor ? 9 : 4));
+        if (isMajor) {
+          const fr = major < 1 ? `.${String(Math.round((t % 1) * fps)).padStart(2, "0")}` : "";
+          g.fillText(app.fmtTime(t) + fr, x + 3, 4);
+        }
+      }
+      g.globalAlpha = 0.7; g.stroke(); g.globalAlpha = 1;
+      for (const mk of app.project.markers) {
+        const x = xOf(mk.t) - scroller.scrollLeft;
+        if (x < -10 || x > w + 10) continue;
+        g.fillStyle = "#f59e0b";
+        g.beginPath(); g.moveTo(x - 5, 0); g.lineTo(x + 5, 0); g.lineTo(x + 5, 8); g.lineTo(x, 13); g.lineTo(x - 5, 8); g.closePath(); g.fill();
+      }
+    }
+
+    /* ---------------- playhead */
+    function updatePlayhead(playing) {
+      const x = headW + xOf(app.t);
+      playhead.style.transform = `translateX(${x}px)`;
+      playhead.style.height = `${content.scrollHeight}px`;
+      if (playing) {
+        const vx = xOf(app.t) - scroller.scrollLeft, w = laneW();
+        if (vx > w * 0.88 || vx < 0) scroller.scrollLeft = Math.max(0, xOf(app.t) - w * 0.12);
+      }
+    }
+
+    /* ---------------- zoom */
+    function zoom(k, anchorClientX) {
+      const r = scroller.getBoundingClientRect();
+      const ax = anchorClientX !== undefined ? anchorClientX - r.left - headW : xOf(app.t) - scroller.scrollLeft;
+      const at = (scroller.scrollLeft + ax) / app.pps;
+      app.pps = Math.max(MINPPS, Math.min(MAXPPS, app.pps * k));
+      render();
+      scroller.scrollLeft = Math.max(0, at * app.pps - ax);
+      drawRuler(); drawArt();
+    }
+    function fit() {
+      const d = Math.max(1, app.duration());
+      app.pps = Math.max(MINPPS, Math.min(MAXPPS, (laneW() - 24) / d));
+      render();
+      scroller.scrollLeft = 0;
+    }
+    zoomRange.addEventListener("input", () => {
+      const r = scroller.getBoundingClientRect();
+      const target = rangeToPps(Number(zoomRange.value));
+      zoom(target / app.pps, r.left + headW + (xOf(app.t) - scroller.scrollLeft));
+    });
+    scroller.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        zoom(Math.exp(-e.deltaY * 0.0025), e.clientX);
+      } else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && scroller.scrollHeight <= scroller.clientHeight + 2) {
+        // No vertical overflow: wheel scrolls time.
+        scroller.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+    scroller.addEventListener("scroll", () => { drawRuler(); drawArt(); }, { passive: true });
+
+    /* ---------------- pointer: scrub, select, move, trim */
+    const SNAP_PX = 8;
+    function snapTime(t, exceptIds, frozen) {
+      if (!app.snap) return { t, hit: null };
+      const pts = frozen || app.snapPoints(exceptIds);
+      let best = null, bd = SNAP_PX / app.pps;
+      for (const p of pts) { const d = Math.abs(p - t); if (d < bd) { bd = d; best = p; } }
+      return best === null ? { t, hit: null } : { t: best, hit: best };
+    }
+    function showSnap(t) {
+      if (t === null || t === undefined) { snapLine.hidden = true; return; }
+      snapLine.hidden = false;
+      snapLine.style.transform = `translateX(${headW + xOf(t)}px)`;
+      snapLine.style.height = `${content.scrollHeight}px`;
+    }
+    function rowAt(clientY) {
+      for (const row of rows.children) {
+        const r = row.getBoundingClientRect();
+        if (clientY >= r.top && clientY < r.bottom) return row;
+      }
+      return null;
+    }
+    const trackKind = (id) => (app.project.tracks.find((t) => t.id === id) || {}).kind;
+
+    content.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const target = e.target;
+      if (target.closest(".ed-video-tl-head")) return;
+      if (target.closest(".ed-video-tl-corner")) return;
+      const transBtn = target.closest(".ed-video-trans");
+      if (transBtn) { app.select([transBtn.dataset.trans]); app.emit("focus", "transition"); e.preventDefault(); return; }
+      if (target === ruler) {
+        // Markers: click jumps, Alt+click deletes.
+        const t = tOf(e.clientX);
+        const mk = app.project.markers.find((m) => Math.abs(xOf(m.t) - xOf(t)) < 6) || null;
+        if (mk && e.altKey) { app.edit((p) => { p.markers = p.markers.filter((x) => x.id !== mk.id); }); return; }
+        startScrub(e, mk ? mk.t : null);
+        return;
+      }
+      const handle = target.closest(".ed-video-clip-h");
+      const ce = target.closest(".ed-video-clip");
+      if (handle && ce) { startTrim(e, ce.dataset.clip, handle.dataset.edge); return; }
+      if (ce) { startMove(e, ce.dataset.clip); return; }
+      if (!e.shiftKey && !e.metaKey && !e.ctrlKey) app.select([]);
+      startScrub(e, null);
+    });
+
+    function capture(e, move, up) {
+      const id = e.pointerId;
+      try { content.setPointerCapture(id); } catch { /* not capturable */ }
+      const mv = (ev) => { if (ev.pointerId === id) move(ev); };
+      const fin = (ev) => {
+        if (ev.pointerId !== id) return;
+        content.removeEventListener("pointermove", mv);
+        content.removeEventListener("pointerup", fin);
+        content.removeEventListener("pointercancel", fin);
+        up(ev, ev.type === "pointercancel");
+      };
+      content.addEventListener("pointermove", mv);
+      content.addEventListener("pointerup", fin);
+      content.addEventListener("pointercancel", fin);
+    }
+
+    function startScrub(e, fixed) {
+      e.preventDefault();
+      const was = app.playing;
+      if (was) app.player.pause();
+      const go = (ev) => {
+        let t = fixed !== null ? fixed : tOf(ev.clientX);
+        if (app.snap && fixed === null && ev.shiftKey) t = snapTime(t).t;
+        app.seek(Math.min(t, app.duration()));
+      };
+      go(e);
+      capture(e, (ev) => { fixed = null; go(ev); }, () => { if (was) app.player.play(1); });
+    }
+
+    function startMove(e, id) {
+      const c = app.clip(id);
+      if (!c) return;
+      e.preventDefault();
+      const multi = e.shiftKey || e.metaKey || e.ctrlKey;
+      if (multi) { app.select([id], "toggle"); return; }
+      if (!app.sel.has(id)) app.select([id]);
+      const x0 = e.clientX, y0 = e.clientY;
+      const t0 = tOf(e.clientX);
+      let started = false;
+      const moving = app.selected().filter((x) => x.track !== "main" || x.id === id);
+      const movingIds = new Set(moving.map((x) => x.id));
+      const isMain = c.track === "main";
+      const row0 = rowAt(y0);
+      let drop = null;
+      const move = (ev) => {
+        if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+        if (!started) { started = true; app.root.classList.add("is-dragging"); if (app.playing) app.player.pause(); }
+        const row = rowAt(ev.clientY);
+        const targetTrack = row ? row.dataset.track : c.track;
+        const tk = trackKind(targetTrack);
+        let dt = tOf(ev.clientX) - t0;
+        // Compatible target? Pictures go to main or overlays; text to overlays; audio to audio.
+        const fits = (x, kind) => (x.type === "audio" ? kind === "audio" : x.type === "text" ? kind === "overlay" : kind === "main" || kind === "overlay");
+        const toTrack = moving.length === 1 && fits(c, tk) ? targetTrack : c.track;
+        const toKind = trackKind(toTrack);
+        insLine.hidden = true;
+        if (toKind === "main") {
+          // Magnetic: insert between main clips.
+          const others = V.mainClips(app.project).filter((x) => x.id !== id);
+          const center = c.start + dt + V.clipDur(c) / 2;
+          let ins = others.filter((x) => (x.start + V.clipEnd(x)) / 2 < center).length;
+          const at = ins < others.length ? others[ins].start : others.length ? V.clipEnd(others[others.length - 1]) : 0;
+          const lane = row ? row.querySelector(".ed-video-tl-lane") : null;
+          if (lane) {
+            const lr = lane.getBoundingClientRect(), cr = content.getBoundingClientRect();
+            insLine.hidden = false;
+            insLine.style.transform = `translate(${headW + xOf(at) - 1}px, ${lr.top - cr.top}px)`;
+            insLine.style.height = `${lr.height}px`;
+          }
+          drop = { track: "main", ins, others };
+          showSnap(null);
+        } else {
+          // Free placement with snapping on either edge.
+          let ns = Math.max(0, c.start + dt);
+          const sa = snapTime(ns, movingIds), sb = snapTime(ns + V.clipDur(c), movingIds);
+          let hit = null;
+          if (sa.hit !== null && (sb.hit === null || Math.abs(sa.t - ns) <= Math.abs(sb.t - (ns + V.clipDur(c))))) { ns = sa.t; hit = sa.hit; }
+          else if (sb.hit !== null) { ns = sb.t - V.clipDur(c); hit = sb.hit; }
+          dt = Math.max(-Math.min(...moving.map((x) => x.start)), ns - c.start);
+          drop = { track: toTrack, dt };
+          showSnap(hit);
+        }
+        // Visual: shift the dragged elements.
+        const dy = row && row0 && toTrack !== c.track ? row.getBoundingClientRect().top - row0.getBoundingClientRect().top : 0;
+        for (const x of moving) {
+          const ce = clipEls.get(x.id);
+          if (!ce) continue;
+          ce.classList.add("is-moving");
+          ce.style.transform = toKind === "main" && x.id === id ? `translate(${xOf(tOf(ev.clientX) - t0)}px, ${dy}px)` : `translate(${xOf(drop.dt || 0)}px, ${x.id === id ? dy : 0}px)`;
+        }
+      };
+      const up = (ev, cancelled) => {
+        app.root.classList.remove("is-dragging");
+        showSnap(null); insLine.hidden = true;
+        for (const x of moving) { const ce = clipEls.get(x.id); if (ce) { ce.classList.remove("is-moving"); ce.style.transform = ""; } }
+        if (!started || cancelled || !drop) {
+          // A click without a drag also moves the playhead when it is outside the clip.
+          if (!started && !cancelled) { const t = tOf(ev.clientX); if (t < c.start || t > V.clipEnd(c)) app.seek(t); }
+          return;
+        }
+        app.edit((p) => {
+          const clip = p.clips.find((x) => x.id === id);
+          if (drop.track === "main") {
+            const order = V.mainClips(p).filter((x) => x.id !== id);
+            order.splice(drop.ins, 0, clip);
+            if (clip.track !== "main") { clip.track = "main"; clip.fit = "fit"; clip.x = 0; clip.y = 0; clip.scale = 1; }
+            order.forEach((x, i) => { x.start = i; });
+          } else {
+            const wasMain = clip.track === "main";
+            for (const x of p.clips) if (movingIds.has(x.id)) x.start = Math.max(0, x.start + (drop.dt || 0));
+            if (drop.track !== clip.track) {
+              clip.track = drop.track;
+              if (wasMain) { clip.trans = null; if (clip.fit !== "custom") { clip.fit = "custom"; clip.scale = 0.5; } }
+            }
+            // Resolve overlaps: move a clip that collides to a free track of the same kind.
+            for (const x of p.clips) {
+              if (!movingIds.has(x.id) || x.track === "main") continue;
+              const kind = trackKind(x.track);
+              const others = p.clips.filter((o) => o !== x && o.track === x.track && o.start < V.clipEnd(x) - 1e-6 && V.clipEnd(o) > x.start + 1e-6);
+              if (others.length) x.track = app.freeTrack(p, kind, x.start, V.clipEnd(x), null, [x]);
+            }
+          }
+        });
+      };
+      capture(e, move, up);
+    }
+
+    function startTrim(e, id, edge) {
+      const c = app.clip(id);
+      if (!c) return;
+      e.preventDefault();
+      if (!app.sel.has(id)) app.select([id]);
+      if (app.playing) app.player.pause();
+      const m = c.media ? app.media(c.media) : null;
+      const maxOut = c.type === "video" || c.type === "audio" ? (m ? m.duration : c.out) : Infinity;
+      const MIN = 0.1;
+      const s0 = c.start, in0 = c.in, out0 = c.out, end0 = V.clipEnd(c);
+      const t0 = tOf(e.clientX);
+      // Snap targets are taken now: the playhead follows the edge while trimming.
+      const pts = app.snapPoints(new Set([id]));
+      app.begin();
+      let raf = 0;
+      const move = (ev) => {
+        const clip = app.clip(id);
+        if (!clip) return;
+        let dt = tOf(ev.clientX) - t0;
+        let hit = null;
+        if (edge === "l") {
+          if (clip.track !== "main") { const s = snapTime(s0 + dt, null, pts); if (s.hit !== null) { dt = s.t - s0; hit = s.hit; } }
+          let nin = in0 + dt * clip.speed;
+          if (clip.type === "image" || clip.type === "text") {
+            // Pictures have no source range: the left edge changes the start and the length.
+            const ns = Math.max(0, Math.min(end0 - MIN, s0 + dt));
+            clip.in = 0; clip.out = end0 - ns; clip.start = clip.track === "main" ? clip.start : ns;
+          } else {
+            nin = Math.max(0, Math.min(out0 - MIN * clip.speed, nin));
+            clip.in = nin;
+            if (clip.track !== "main") clip.start = Math.max(0, s0 + (nin - in0) / clip.speed);
+          }
+        } else {
+          const s = snapTime(end0 + dt, null, pts);
+          if (s.hit !== null) { dt = s.t - end0; hit = s.hit; }
+          const nout = Math.max(clip.in + MIN * clip.speed, Math.min(maxOut, out0 + dt * clip.speed));
+          clip.out = nout;
+        }
+        // Keep fades and the transition inside the clip.
+        const d = V.clipDur(clip);
+        clip.vfadeIn = Math.min(clip.vfadeIn, d); clip.vfadeOut = Math.min(clip.vfadeOut, d);
+        clip.afadeIn = Math.min(clip.afadeIn, d); clip.afadeOut = Math.min(clip.afadeOut, d);
+        V.layout(app.project);
+        showSnap(hit);
+        if (edge === "l" && clip.type !== "image" && clip.type !== "text") app.seek(clip.start, { quiet: true });
+        else if (edge === "r") app.seek(Math.max(clip.start, V.clipEnd(clip) - 1 / (app.project.settings.fps || 30)), { quiet: true });
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => { app.dirty = true; app.emit("change", { live: true }); });
+      };
+      const up = () => { cancelAnimationFrame(raf); showSnap(null); app.commit(); };
+      capture(e, move, up);
+    }
+
+    // Keyboard on a focused clip: Enter selects.
+    content.addEventListener("keydown", (e) => {
+      const ce = e.target.closest && e.target.closest(".ed-video-clip");
+      if (ce && (e.key === "Enter" || e.key === " ") && e.target === ce) { e.preventDefault(); e.stopPropagation(); app.select([ce.dataset.clip], e.shiftKey ? "toggle" : "set"); }
+    });
+
+    /* ---------------- drops from the media bin and the desktop */
+    const hasMedia = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("text/x-oxi-media");
+    const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+    content.addEventListener("dragover", (e) => {
+      if (!hasMedia(e) && !hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      const row = rowAt(e.clientY);
+      const t = tOf(e.clientX);
+      const lane = row && row.querySelector(".ed-video-tl-lane");
+      if (lane) {
+        const lr = lane.getBoundingClientRect(), cr = content.getBoundingClientRect();
+        insLine.hidden = false;
+        insLine.style.transform = `translate(${headW + xOf(snapTime(t).t) - 1}px, ${lr.top - cr.top}px)`;
+        insLine.style.height = `${lr.height}px`;
+      }
+    });
+    content.addEventListener("dragleave", (e) => { if (!content.contains(e.relatedTarget)) insLine.hidden = true; });
+    content.addEventListener("drop", async (e) => {
+      insLine.hidden = true;
+      const row = rowAt(e.clientY);
+      const track = row ? row.dataset.track : null;
+      const t = snapTime(tOf(e.clientX)).t;
+      if (hasMedia(e)) {
+        e.preventDefault();
+        const m = app.media(e.dataTransfer.getData("text/x-oxi-media"));
+        if (m) app.addMediaClip(m, track, t);
+      } else if (hasFiles(e)) {
+        e.preventDefault();
+        const files = [...e.dataTransfer.files];
+        const added = await app.importFiles(files, { addToTimeline: false, quiet: true });
+        let at = t;
+        for (const m of added) { const c = app.addMediaClip(m, track, at); if (c) at = V.clipEnd(c); }
+      }
+    });
+
+    /* ---------------- resize grip */
+    grip.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const h0 = app.layout.tl.getBoundingClientRect().height;
+      const maxH = app.root.getBoundingClientRect().height - 48 - 160;
+      grip.setPointerCapture(e.pointerId);
+      const mv = (ev) => {
+        const nh = Math.max(140, Math.min(maxH, h0 - (ev.clientY - startY)));
+        app.root.style.setProperty("--ed-video-tl-h", `${Math.round(nh)}px`);
+      };
+      const upf = () => {
+        grip.removeEventListener("pointermove", mv); grip.removeEventListener("pointerup", upf);
+        try { localStorage.setItem("oxi-video-tl-h", app.root.style.getPropertyValue("--ed-video-tl-h")); } catch { /* blocked */ }
+        app.resizePreview(); resize();
+      };
+      grip.addEventListener("pointermove", mv);
+      grip.addEventListener("pointerup", upf);
+    });
+    grip.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      const cur = app.layout.tl.getBoundingClientRect().height;
+      app.root.style.setProperty("--ed-video-tl-h", `${Math.max(140, cur + (e.key === "ArrowUp" ? 20 : -20))}px`);
+      app.resizePreview(); resize();
+    });
+    try { const saved = localStorage.getItem("oxi-video-tl-h"); if (saved) app.root.style.setProperty("--ed-video-tl-h", saved); } catch { /* blocked */ }
+
+    function resize() { render(); }
+    app.on("change", (o) => { if (o && o.preview) return; if (o && o.live) { renderSoon(); return; } render(); });
+    let rs = 0;
+    function renderSoon() { cancelAnimationFrame(rs); rs = requestAnimationFrame(render); }
+    app.on("select", () => render());
+    app.on("media", () => drawArt());
+    app.on("time", () => { if (!app.playing) updatePlayhead(false); });
+
+    return { el, render, updatePlayhead, zoom, fit, resize, drawArt };
+  };
+})();
