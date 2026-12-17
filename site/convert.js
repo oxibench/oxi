@@ -699,13 +699,10 @@
 
     /* ---- sections */
     const listEl = h("ul", { class: "cv-files", "aria-label": "Files to convert" });
-    const addMore = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Add files" });
+    // "Add more files" is the drop box itself, which shrinks to one line once files are in.
     const clearBtn = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear" });
-    const picker = h("input", { type: "file", multiple: true, hidden: true });
-    addMore.addEventListener("click", () => picker.click());
-    picker.addEventListener("change", () => { addFiles([...(picker.files || [])]); picker.value = ""; });
     clearBtn.addEventListener("click", () => { if (!state.running) { state.items = []; renderAll(); } });
-    const listBar = h("div", { class: "sx-btns cv-listbar" }, addMore, clearBtn, picker);
+    const listBar = h("div", { class: "sx-btns cv-listbar" }, clearBtn);
     const drop = typeof ctx.fileDrop === "function"
       ? ctx.fileDrop({ multiple: true, label: "Drop files here or click to browse", hint: "Any mix of documents, images, audio, video, data, archives and fonts. Nothing is uploaded.", onFiles: addFiles })
       : ownDrop(addFiles);

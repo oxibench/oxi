@@ -1280,6 +1280,7 @@
 
     function filesChanged() {
       rh.clear();
+      drop.classList.toggle("is-loaded", files.length > 0);
       list.draw(files, sel, true);
       syncAct();
       loadSelected();

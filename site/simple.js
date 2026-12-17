@@ -23,6 +23,13 @@
   const root = document.documentElement;
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
   const MOD = IS_MAC ? "⌘" : "Ctrl";
+  const TOUCH = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  /** "Drop a PDF here or click to browse" reads wrong on a phone: "Tap to choose a PDF". */
+  function touchLabel(s) {
+    const m = /^(or )?drop (.+?) here or (?:click|tap) to (?:browse|pick|add)$/i.exec(s);
+    if (m) return m[1] ? `Or tap to choose ${m[2]}` : (/^files$/i.test(m[2]) ? "Tap to choose files" : `Tap to choose ${m[2]}`);
+    return s.replace(/^(or )?drop /i, (_, or) => (or ? "Or choose " : "Choose "));
+  }
 
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -1795,7 +1802,14 @@
       fileDrop({ accept, multiple, label, hint, onFiles, sample }) {
         if (!legacyDrop) legacyDrop = { accept: accept || "", multiple: Boolean(multiple), onFiles };
         const input = el("input", { type: "file", accept: accept || null, multiple: Boolean(multiple), hidden: true });
-        const take = (fs) => { if (fs.length) { playSound("drop"); onFiles(fs); } };
+        // Once a file is in, the box shrinks to one line. Tools with a file list beside the box
+        // (a sibling <ul>) shrink it from CSS while the list has rows, so Remove brings it back.
+        const take = (fs) => {
+          if (!fs.length) return;
+          playSound("drop");
+          if (!box.parentElement || !box.parentElement.querySelector(":scope > ul")) box.classList.add("is-loaded");
+          onFiles(fs);
+        };
         const kinds = acceptLabel(accept);
         const ins = F.inputsOf(tool);
         const sampleBtn = el("button", {
@@ -1835,7 +1849,9 @@
           },
         },
           el("span", { class: "sx-file__ico" }, svgUse("i-upload")),
-          el("b", { text: label || "Drop a file here or click to browse" }),
+          el("b", { class: "sx-file__full", text: TOUCH ? touchLabel(label || "Drop a file here or click to browse") : label || "Drop a file here or click to browse" }),
+          // Shown instead of the full box once a file is in (CSS :has on the file list below).
+          el("b", { class: "sx-file__again", text: multiple ? (TOUCH ? "Tap to add more files" : "Add more files") : (TOUCH ? "Tap to choose another file" : "Choose another file") }),
           el("small", { text: hint || "Processed in this tab. Nothing is uploaded." }),
           el("span", { class: "sx-file__foot" },
             kinds.length ? el("span", { class: "sx-file__kinds" }, ...kinds.map((k) => el("span", { class: "fmt", text: k }))) : null,

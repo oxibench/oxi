@@ -606,6 +606,13 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-file__kinds .fmt { height: 20px; font-size: 10.5px; padding: 0 6px; }
 .sx-file__sample { border: 0; background: none; padding: 4px 2px; color: var(--accent-text); font-size: 12.5px; font-weight: 550; text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 3px; }
 .sx-file__sample:hover { text-decoration-color: currentColor; }
+.sx-file__again { display: none; }
+/* A file is in: the box shrinks to one line, so the file, preview and options are on screen. */
+.sx-file:is(.is-loaded, :has(~ ul:not([hidden]) > li)) { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 14px; }
+.sx-file:is(.is-loaded, :has(~ ul:not([hidden]) > li)) .sx-file__ico { width: 30px; height: 30px; margin: 0; border-radius: 9px; }
+.sx-file:is(.is-loaded, :has(~ ul:not([hidden]) > li)) .sx-file__ico svg { width: 16px; height: 16px; }
+.sx-file:is(.is-loaded, :has(~ ul:not([hidden]) > li)) :is(.sx-file__full, small, .sx-file__foot) { display: none; }
+.sx-file:is(.is-loaded, :has(~ ul:not([hidden]) > li)) .sx-file__again { display: inline; font-size: 14px; font-weight: 550; }
 .sx-files { margin-top: 12px; display: grid; gap: 6px; list-style: none; padding: 0; }
 .sx-files li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--bg-sunken); border: 1px solid var(--border-subtle); font-size: 13.5px; min-width: 0; animation: sx-in var(--dur-base) var(--ease-emphasized); }
 .sx-files li span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1006,6 +1013,8 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-star { width: 40px; height: 40px; top: 4px; right: 4px; }
   .sx-toast__x, .sx-toast__act { min-height: 36px; min-width: 36px; }
   .sx-file__sample { padding: 10px 6px; }
+  .sx-file__or { display: none; }
+  .sx-file { padding-top: 24px; }
   /* Tool pages: every field and small button is a 40 px target (editors keep their compact chrome). */
   .sx-wb .btn--sm, .sx-wb .btn, .sx-wb select,
   .sx-wb input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]) { min-height: 40px; }

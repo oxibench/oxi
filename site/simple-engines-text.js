@@ -3020,7 +3020,7 @@
       const upper = C.check("upper", "Uppercase hex", false);
       const expected = C.text("expected", "Compare with a known checksum", "", { grow: true, remember: false, placeholder: "Paste the checksum from the download page" });
       const fileInfo = el("p", { class: "tx-note", hidden: true });
-      const clearFile = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Use the text box instead", onClick: () => { fileState = null; fileInfo.hidden = true; lt.exec(); } });
+      const clearFile = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Use the text box instead", onClick: () => { fileState = null; fileInfo.hidden = true; fileRow.hidden = true; drop.classList.remove("is-loaded"); lt.exec(); } });
       const fileRow = el("div", { class: "tx-bar", hidden: true }, fileInfo, clearFile);
       const hashFiles = async (fs) => {
         const f = fs[0];
