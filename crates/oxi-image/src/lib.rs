@@ -19,6 +19,7 @@ mod encode;
 mod exifutil;
 mod fileops;
 mod geometry;
+mod gifenc;
 mod header;
 mod probe;
 mod raster;

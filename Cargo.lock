@@ -6381,7 +6381,9 @@ dependencies = [
 name = "oxi-image"
 version = "0.1.0"
 dependencies = [
+ "color_quant",
  "fast_image_resize",
+ "gif",
  "heifer",
  "image",
  "image-webp",

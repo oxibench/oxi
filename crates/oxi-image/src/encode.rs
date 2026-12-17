@@ -494,33 +494,7 @@ fn encode_gif(ctx: &Ctx, r: &Raster) -> Result<Vec<u8>> {
     check_max(GIF, r, 65_535)?;
     warn_dropped(ctx, r, GIF, true, true, true);
     let r = convert_format(ctx, r, PixelFormat::Rgba8)?;
-    let mut out = Vec::new();
-    {
-        let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10);
-        if r.frames.len() > 1 {
-            let repeat = match u16::try_from(r.loop_count) {
-                Ok(0) => image::codecs::gif::Repeat::Infinite,
-                Ok(n) => image::codecs::gif::Repeat::Finite(n),
-                Err(_) => image::codecs::gif::Repeat::Infinite,
-            };
-            enc.set_repeat(repeat).map_err(|e| image_err(GIF, e))?;
-        }
-        let total = r.frames.len() as u64;
-        for (i, f) in r.frames.iter().enumerate() {
-            ctx.check_cancelled()?;
-            let buf = image::RgbaImage::from_raw(r.width, r.height, f.data.clone())
-                .ok_or_else(|| OxiError::internal("frame size mismatch"))?;
-            let frame = image::Frame::from_parts(
-                buf,
-                0,
-                0,
-                image::Delay::from_numer_denom_ms(f.delay_ms, 1),
-            );
-            enc.encode_frame(frame).map_err(|e| image_err(GIF, e))?;
-            ctx.progress(i as u64 + 1, total, "frame");
-        }
-    }
-    Ok(out)
+    crate::gifenc::encode(ctx, &r)
 }
 
 // ---------------------------------------------------------------- TIFF
