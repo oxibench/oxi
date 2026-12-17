@@ -166,6 +166,15 @@ if (ffmpeg) {
     }
     // A portrait phone clip: landscape pixels with a display rotation.
     if (media.hevc) { try { ff(['-display_rotation', '90', '-i', 'clip.mov', '-c', 'copy', 'portrait.mov']); } catch { /* old ffmpeg: no portrait case */ } }
+    // What an iPhone records by default: 10-bit HEVC, BT.2020 colours, HLG HDR.
+    if (media.hevc) {
+      try {
+        ff([...src(3), '-vf', 'scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le', '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p10le',
+          '-x265-params', 'colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc',
+          '-c:a', 'aac', '-shortest', 'hdr.mov']);
+        media.hdr = true;
+      } catch { /* no 10-bit x265 */ }
+    }
   } catch (e) { media.why = e.message.split('\n')[0]; }
 }
 for (const f of ['sine.mp3', 'sine.m4a']) fs.copyFileSync(path.join(repo, 'crates/oxi-audio/tests/fixtures', f), path.join(fx, f));
@@ -235,11 +244,16 @@ const HEVC_CASES = [
     check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 2 },
   { id: 'video-thumbnail', label: 'video-thumbnail (portrait HEVC comes out upright)', files: ['portrait.mov'], opts: { time: '1', img: 'png' }, browser: true,
     check: (o) => o.name === 'portrait.png' && o.bytes.readUInt32BE(16) === 240 && o.bytes.readUInt32BE(20) === 320 && psnrTruth(saved('p.png', o.bytes), 1, 'transpose=2') > Math.max(23, psnrTruth('p.png', 1, 'transpose=1') + 10) },
+  { id: 'video-thumbnail', label: 'video-thumbnail (10-bit HLG HDR HEVC, like an iPhone)', files: ['hdr.mov'], opts: { time: '2', img: 'png' }, browser: true, hdr: true,
+    // HLG is tone-mapped to the screen's colours, so it sits a few dB under SDR; still clearly the right frame.
+    check: (o) => o.name === 'hdr.png' && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrTruth(saved('hdr.png', o.bytes), 2) > Math.max(18, psnrTruth('hdr.png', 1) + 5) },
+  { id: 'video-to-gif', label: 'video-to-gif (10-bit HLG HDR HEVC)', files: ['hdr.mov'], opts: { start: '0', duration: '1' }, browser: true, hdr: true,
+    check: (o) => o.name === 'hdr.gif' && starts(o.bytes, 'GIF89a') },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC in a browser without a decoder explains)', files: ['clip.mov'],
     setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
     expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
 ];
-if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES : []));
+if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES.filter((c) => !c.hdr || media.hdr) : []));
 const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
 
 /* ------------------------------------------------------------ CDP */
