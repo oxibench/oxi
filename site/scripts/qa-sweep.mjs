@@ -7,7 +7,7 @@
 //
 // Serves site/ with serve.mjs on PORT (default 8131) unless BASE points at a running server.
 // Phases (each can be skipped with --skip <name>):
-//   layout   every catalog tool (150, editors included) at 1440, 1024, 768, 390 and 320 px, light
+//   layout   every catalog tool (148, editors included) at 1440, 1024, 768, 390 and 320 px, light
 //            and dark: frame (header, breadcrumb or back, input → options → output order, rail at a
 //            ≥ 860 px workbench, at most one primary action, no legacy .sx-panel, no horizontal
 //            overflow), visibility (clipped or overlapping text, cut button labels, the bottom bar
@@ -17,6 +17,8 @@
 //   samples  "Try a sample" on every tool that takes files, then the primary action; the tool must
 //            produce a result without an error (engine tools: capped, module download allowed).
 //   routes   every #/t/<id> deep link, and Back returns to the page the tool was opened from.
+//   search   shell/formats.js search() on the real catalog: top result of ~100 queries (both directions of
+//            conversions, verbs, plurals, typos, other languages), no filler, no command-line-only tools
 //   flows    home drop → Convert to chip → result → Use in… → result; favourites; recent; command
 //            palette (20 queries, expected tool in the top 3); keyboard-only use of 5 tools; unknown
 //            route and tool id; reload on a tool route; a 50 MB file on a size-limited tool;
@@ -219,7 +221,7 @@ const PREP = {
   'file-encrypt': PW,
   'age-encrypt': PW,
   'pdf-split': `document.querySelector('#sx-tool .pt-grid .pt-page')?.click()`,
-  'video-trim': `__qaFill([__qaField(/^End/)], '1')`,
+  // video-trim: its sample fills Start 1 and End 2.5 itself (sampleValues), so nothing to fill.
   'audio-trim': `__qaFill([__qaField(/^End/)], '0.5')`,
   'audio-tags': `__qaFill([__qaField(/^Title/)], 'QA sweep')`,
   'convert-any': `document.querySelector('#sx-tool .cv-target')?.click()`,
@@ -431,7 +433,7 @@ const QUERIES = [
   ['compress pdf', 'pdf-compress'], ['compress video', 'video-compress'], ['mute video', 'video-compress'], ['video to mp3', 'video-extract-audio'], ['mov to mp3', 'video-extract-audio'], ['jpg to png', 'image-convert'], ['merge', 'pdf-merge'], ['mp3', 'audio-convert'], ['qr', 'qr-code'],
   ['json', 'json-format'], ['resize image', 'image-resize'], ['pdf to word', 'pdf-to-word'], ['split pdf', 'pdf-split'], ['remove background', 'image-bg-remove'],
   ['password', 'password-gen'], ['word count', 'word-count'], ['unzip', 'zip-extract'], ['base64', 'base64'], ['heic', 'apple-heic'],
-  ['gif', 'video-to-gif'], ['ocr', 'apple-ocr-pdf'], ['csv to json', 'csv-to-json'], ['uuid', 'uuid-gen'], ['trim video', 'video-trim'],
+  ['gif', 'video-to-gif'], ['ocr', 'apple-ocr-pdf'], ['mp4 to gif', 'video-to-gif'], ['png to svg', 'img-to-svg'], ['pdf to jpg', 'convert-any'], ['crop video', 'video-editor'], ['scan qr code', 'qr-code'], ['csv to json', 'csv-to-json'], ['uuid', 'uuid-gen'], ['trim video', 'video-trim'],
   ['rotate pdf', 'pdf-rotate'], ['color picker', 'color-picker'], ['regex', 'regex-tester'], ['watermark', 'pdf-watermark'],
   // One broad word: the curated best answers in shell/formats.js (BEST).
   ['pdf', 'pdf-merge'], ['image', 'image-editor'], ['heic to jpg', 'apple-heic'], ['mp4', 'video-convert'], ['sign', 'pdf-editor'], ['zip', 'zip-extract'],
@@ -562,6 +564,141 @@ flow('prefers-reduced-motion turns animation off', async (p) => {
   return bad.join('; ') || null;
 });
 
+
+/* ------------------------------------------------ search ranking (pure function, no browser)
+ * shell/formats.js search() on the real catalog: the top result for each query, and no filler. */
+const SEARCH_TOP1 = [
+  ['jpg to png','image-convert'],
+    ['png to jpg','image-convert'],
+    ['webp to jpg','image-convert'],
+    ['jpg to webp','image-convert'],
+  ['heic to png','apple-heic'],
+    ['heic to jpg','apple-heic'],
+    ['png to pdf','images-to-pdf'],
+    ['jpg to pdf','images-to-pdf'],
+    ['photo to pdf','images-to-pdf'],
+  ['pdf to word','pdf-to-word'],
+    ['pdf to docx','pdf-to-word'],
+    ['convert pdf to word online','pdf-to-word'],
+    ['docx to pdf','docx-to-pdf'],
+    ['word to pdf','docx-to-pdf'],
+  ['ppt to pdf','pptx-to-pdf'],
+    ['powerpoint to pdf','pptx-to-pdf'],
+    ['markdown to pdf','md-to-pdf'],
+    ['pdf to text','pdf-extract-text'],
+  ['excel to csv','xlsx-to-csv'],
+    ['csv to excel','convert-any'],
+    ['csv to json','csv-to-json'],
+    ['json to csv','json-to-csv'],
+    ['yaml to json','json-yaml'],
+    ['json to yaml','json-yaml'],
+  ['mp4 to mp3','video-extract-audio'],
+    ['video to mp3','video-extract-audio'],
+    ['mov to mp4','video-convert'],
+    ['mkv to mp4','video-convert'],
+    ['webm to mp4','video-convert'],
+    ['mp4 to webm','video-convert'],
+  ['gif to mp4','gif-to-video'],
+    ['mp4 to gif','video-to-gif'],
+    ['wav to mp3','audio-convert'],
+    ['flac to mp3','audio-convert'],
+    ['m4a to mp3','audio-convert'],
+    ['mp3 to wav','audio-convert'],
+  ['svg to png','svg-to-png'],
+    ['png to svg','img-to-svg'],
+    ['pdf to jpg','convert-any'],
+    ['pdf to png','convert-any'],
+    ['excel to pdf','convert-any'],
+    ['html to markdown','html-to-md'],
+    ['pdf to svg','pdf-to-svg'],
+  ['compress image','image-compress'],
+    ['compress jpg','image-compress'],
+    ['compress mp4','video-compress'],
+    ['compress pdf','pdf-compress'],
+    ['reduce pdf size','pdf-compress'],
+    ['reduce video size','video-compress'],
+    ['reduce file size','pdf-compress'],
+  ['rotate pdf','pdf-rotate'],
+    ['rotate image','image-rotate'],
+    ['rotate video','video-editor'],
+    ['crop video','video-editor'],
+    ['crop image','image-crop'],
+    ['resize image','image-resize'],
+    ['resize photo','image-resize'],
+  ['merge pdf','pdf-merge'],
+    ['merge pdfs','pdf-merge'],
+    ['combine pdf files','pdf-merge'],
+    ['split pdf','pdf-split'],
+    ['sign pdf','pdf-editor'],
+    ['unlock pdf','pdf-unlock'],
+    ['remove pdf password','pdf-unlock'],
+    ['password protect pdf','pdf-protect'],
+  ['remove background','apple-lift'],
+    ['remove background from photo','apple-lift'],
+    ['blur faces','image-pixelate'],
+    ['trim audio','audio-trim'],
+    ['cut mp3','audio-trim'],
+    ['trim video','video-trim'],
+  ['extract audio from video','video-extract-audio'],
+    ['jpeg to pgn','image-convert'],
+    ['convertir jpg a png','image-convert'],
+    ['JPG TO PNG','image-convert'],
+    ['PDF TO WORD','pdf-to-word'],
+  ['scan qr code','qr-code'],
+    ['qr code','qr-code'],
+    ['video to gif','video-to-gif'],
+    ['make gif','video-to-gif'],
+    ['unzip','zip-extract'],
+    ['ocr','apple-ocr-pdf'],
+    ['image to text','apple-ocr-doc'],
+  ['count words','word-count'],
+    ['format json','json-format'],
+    ['minify json','json-minify'],
+    ['pdf to excel','convert-any'],
+    ['remove exif','strip-exif'],
+    ['generate password','password-gen'],
+    ['pdfs to word','pdf-to-word'],
+    ['mp4 → gif','video-to-gif'],
+    ['png2jpg','image-convert'],
+    ['gifs to mp4','gif-to-video'],
+  ['mov to mp3','video-extract-audio'],
+    ['qr scanner','qr-code'],
+    ['split pdf into pages','pdf-split'],
+    ['video to mp4','video-convert'],
+    ['tiff to jpg','convert-any'],
+    ['avif to png','convert-any'],
+    ['image to pdf','images-to-pdf'],
+    ['pdf to image','convert-any'],
+    ['pdf to html','convert-any'],
+    ['compress pdfs','pdf-compress'],
+];
+/* Related tools only: these must not appear in the results for the query. */
+const SEARCH_ABSENT = [
+  ['word to pdf', ['pdf-protect', 'pdf-unlock', 'pdf-merge']], ['reduce file size', ['byte-size']], ['pdf to jpg', ['pdf-merge', 'pdf-compress', 'pdf-protect']],
+  ['mp4 to gif', ['video-compress', 'image-convert']], ['excel to pdf', ['pdf-compress', 'pdf-editor']], ['scan qr code', ['apple-barcode', 'apple-deskew']],
+];
+async function searchPhase() {
+  const sb = { window: {} };
+  sb.window = sb;
+  vm.createContext(sb);
+  for (const f of ['simple-catalog.js', 'shell/formats.js']) vm.runInContext(fs.readFileSync(path.join(site, f), 'utf8'), sb, { filename: f });
+  const S = sb.OXI_FORMATS.search;
+  const ids = new Set(sb.OXI_TOOLS.map((t) => t.id));
+  for (const [q, id] of SEARCH_TOP1) {
+    const r = S(q).map((x) => x.tool.id);
+    record('search', `"${q}"`, null, ids.has(id) && r[0] === id, `top ${r.slice(0, 3).join(' / ') || 'nothing'}, wanted ${id}`);
+  }
+  for (const [q, no] of SEARCH_ABSENT) {
+    const r = S(q).map((x) => x.tool.id);
+    const hit = no.filter((x) => r.includes(x));
+    record('search', `"${q}" has no filler`, null, !hit.length, `unrelated: ${hit.join(', ')}`);
+  }
+  const cli = sb.OXI_TOOLS.filter((t) => String(t.kind).startsWith('apple:'));
+  record('search', 'no command-line-only tool in the web catalog', null, !cli.length, cli.map((t) => t.id).join(', '));
+  const lone = SEARCH_TOP1.length;
+  record('search', `${lone} queries covered`, null, lone >= 60, `only ${lone}`);
+}
+
 async function flowsPhase() {
   for (const f of flowsDef) {
     const p = await browser.page({ width: 1440, height: 900, theme: 'light' });
@@ -581,6 +718,7 @@ async function flowsPhase() {
 /* ================================================= run */
 const t0 = Date.now();
 try {
+  if (!skip.has('search')) await searchPhase();
   if (!skip.has('layout')) await layoutPhase();
   if (!skip.has('routes')) await routesPhase();
   if (!skip.has('samples')) await samplePhase();

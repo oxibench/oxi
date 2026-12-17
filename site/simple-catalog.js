@@ -1,8 +1,8 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 12 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: 149 tools. kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ * OXI_TOOLS: the tools that run in the browser (148; OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
- *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only and show the CLI command.
+ *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only: they are left out of OXI_TOOLS.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
  */
 "use strict";
@@ -32,8 +32,8 @@ window.OXI_CATS = [
     icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
   { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
     icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
-  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "OCR and background removal in your browser with local models, plus Apple Vision tools for macOS",
-    icon: ["M10.6 1.6c-.1 1.1-1 2.1-2.1 2.1-.1-1.1.9-2.1 2.1-2.1Z", "M12.8 10.9c-.5 1.2-1.4 2.9-2.5 2.9-.9 0-1.1-.5-2.2-.5s-1.4.5-2.2.5c-1.1 0-2.3-2-2.8-3.6-.7-2.4.1-4.7 2-5 .9-.1 1.6.5 2.2.5.6 0 1.4-.6 2.5-.5.5 0 1.8.2 2.6 1.4-2.2 1.3-1.7 4 .4 4.3Z"] },
+  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "OCR and background removal in your browser with local models",
+    icon: ["M8 1.5 9.4 5.6 13.5 7 9.4 8.4 8 12.5 6.6 8.4 2.5 7 6.6 5.6Z", "M12.5 11v3M11 12.5h3"] },
 ];
 
 (function () {
@@ -45,9 +45,9 @@ window.OXI_CATS = [
   /* ---------------- Studio: editors and the universal converter (5) ---------------- */
   // "editor:*" kinds load site/editors/<name>.js on demand (editors/loader.js) and get a full-screen workspace.
   const ED = { layout: "editor", popular: true, badge: "NEW" };
-  add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export", "convert:any", "oxi in.docx out.pdf", { popular: true, badge: "NEW" });
+  add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export pdf to png jpg image excel xlsx word docx powerpoint pptx csv json html markdown epub rtf", "convert:any", "oxi in.docx out.pdf", { popular: true, badge: "NEW" });
   add("image-editor", "studio", "Image editor", "Layers, adjustments, crop, text and shapes. Export to any image format.", "photo picture edit crop filter adjust text layers draw annotate", "editor:image", "oxi image resize in.png --width 1200 -o out.png", ED);
-  add("video-editor", "studio", "Video editor", "Cut and arrange clips, add titles, transitions and music. Export MP4 or WebM.", "video edit timeline cut split trim merge join text music transitions", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
+  add("video-editor", "studio", "Video editor", "Cut and arrange clips, add titles, transitions and music. Export MP4 or WebM.", "video edit timeline cut split trim merge join text music transitions crop rotate flip resize speed reverse", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
   add("pdf-editor", "studio", "PDF editor", "Rearrange pages, add text, highlights and signatures, redact for real.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);
   add("audio-editor", "studio", "Audio editor", "Multitrack timeline: cut, fade, mix and add effects. Export MP3, WAV or FLAC.", "audio sound edit waveform cut trim fade volume join mp3 wav podcast", "editor:audio", "oxi audio trim in.wav --start 1 --end 9 -o clip.wav", ED);
 
@@ -233,5 +233,9 @@ window.OXI_CATS = [
   add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents (macOS: oxi CLI or desktop app).", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
   add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);
 
-  window.OXI_TOOLS = T;
+  /* Command-line-only tools (kind "apple:*": the page can only show a Terminal command) are not tools of the web app:
+   * they stay out of search, categories, Popular and the palette. They are kept in OXI_CLI_ONLY for developer listings. */
+  const cliOnly = (t) => String(t.kind || "").startsWith("apple:");
+  window.OXI_CLI_ONLY = T.filter(cliOnly);
+  window.OXI_TOOLS = T.filter((t) => !cliOnly(t));
 })();

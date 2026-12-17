@@ -59,9 +59,9 @@
     return out;
   }
 
-  const toolItem = (t, hits, tag) => {
+  const toolItem = (t, hits, tag, params) => {
     const c = catOf(t);
-    return { kind: "tool", label: t.name, hits, sub: t.desc, tag: tag === "" ? null : tag || c.name, iconNode: () => (S.toolIcon ? S.toolIcon(t, "sm") : iconBox(c.icon, c.cls, "sm")), run: () => S.openTool(t.id) };
+    return { kind: "tool", label: t.name, hits, sub: t.desc, tag: tag === "" ? null : tag || c.name, iconNode: () => (S.toolIcon ? S.toolIcon(t, "sm") : iconBox(c.icon, c.cls, "sm")), run: () => S.openTool(t.id, null, params) };
   };
 
   function compute(q) {
@@ -80,7 +80,9 @@
       return groups;
     }
     const res = F.search(query, { recent: S.recent() }).slice(0, 24);
-    if (res.length) groups.push(["Tools", res.map((r) => toolItem(r.tool, r.hits))]);
+    // "pdf to jpg" opens Convert anything with JPG already picked.
+    const to = typeof F.targetOf === "function" ? F.targetOf(query) : null;
+    if (res.length) groups.push(["Tools", res.map((r) => toolItem(r.tool, r.hits, undefined, to && r.tool.id === "convert-any" ? { format: to } : undefined))]);
     const nq = F.norm(query);
     const toks = F.words(query);
     const cats = S.cats.filter((c) => toks.some((t) => F.norm(c.name).split(/\W+/).some((w) => w.startsWith(t))) || F.norm(c.name).includes(nq));
