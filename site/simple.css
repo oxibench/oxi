@@ -508,6 +508,12 @@ details.sx-sec:not([open]) > summary svg { transform: rotate(-90deg); }
 .sx-wb.is-rail details.sx-sec > summary { cursor: default; }
 .sx-wb.is-rail details.sx-sec > summary svg { display: none; }
 .sx-sec__b { display: grid; gap: 12px; min-width: 0; }
+/* An options section with nothing to set (simple.js markNoteSections): a quiet note, no box, no heading. */
+.sx-sec--note { padding: 0 4px; border: 0; background: none; box-shadow: none; }
+.sx-sec--note > .sx-sec__h, details.sx-sec--note > summary { display: none; }
+.sx-sec--note .sx-sec__b, .sx-sec--note .sx-sec__b :is(p, small, div) { font-size: 12.5px; line-height: 18px; color: var(--text-tertiary); }
+/* State transitions: output and result sections ease in when they appear (≤ 200 ms; off with reduced motion). */
+.sx-wb__out > .sx-sec, .sx-wb__in > .sx-sec + .sx-sec { animation: sx-in var(--dur-base) var(--ease-emphasized); }
 
 /* The one primary action */
 .sx-act { position: relative; overflow: hidden; width: 100%; height: 44px; justify-content: center; font-size: 15px; font-weight: 600; border-radius: var(--radius-md); }

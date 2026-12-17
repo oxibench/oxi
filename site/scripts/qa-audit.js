@@ -103,7 +103,7 @@
         if (r.left < main.right - 1) out.frame.push('rail is not to the right of the main column');
         for (const x of opts) if (!rail.contains(x)) out.frame.push(`options outside the rail: ${desc(x)}`);
       } else {
-        // Live tools (output that follows the input as you type, .is-live) put the output before the options on phones.
+        // Live and generate tools (.is-live, from the archetype) put the output before the options on phones.
         const live = wb.classList.contains('is-live');
         out.info.live = live;
         const order = (live ? [['input', ins[0]], ['output', outs[0]], ['options', opts[0]], ['about', about]] : [['input', ins[0]], ['options', opts[0]], ['output', outs[0]], ['about', about]]).filter(([, e]) => e && shown(e));
@@ -111,6 +111,80 @@
           if (top(order[i][1]) < top(order[i - 1][1]) - 1) out.frame.push(`stacked order: ${order[i][0]} above ${order[i - 1][0]}`);
         }
       }
+      /* ---- layout archetype (DESIGN.md §3): the arrangement must follow the tool's archetype ---- */
+      const arch = wb.dataset.arch;
+      out.info.arch = arch;
+      const ARCH = ['process', 'inspect', 'live', 'generate'];
+      if (!ARCH.includes(arch)) out.frame.push(`archetype: none or unknown (data-arch="${arch || ''}")`);
+      else {
+        const A = (m) => out.frame.push(`archetype ${arch}: ${m}`);
+        const inEl = wb.querySelector('.sx-wb__in');
+        const fileBox = inEl && [...inEl.querySelectorAll('.sx-file')].find(shown);
+        const anyFile = [...wb.querySelectorAll('.sx-file')].find(shown);
+        const railAct = wb.querySelector('.sx-wb__act > .sx-act');
+        const barAct = tool.querySelector('.sx-actionbar > .sx-act');
+        const outShown = outs.length > 0;
+        const typed = inEl && [...inEl.querySelectorAll('textarea, input[type=text], input[type=search], input[type=number], input[type=url], input:not([type])')].find(shown);
+        const liveCls = wb.classList.contains('is-live');
+        if (liveCls !== (arch === 'live' || arch === 'generate')) A(`.is-live is ${liveCls}`);
+        if (anyFile && !fileBox) A('the drop zone is outside the input column');
+        if (arch === 'process') {
+          if (!fileBox) A('no drop zone in the input column');
+          if (!railAct) A('no primary action (ctx.action)');
+          else if (isRail && !shown(railAct)) A('primary action not shown in the rail');
+          else if (!isRail && !barAct) A('primary action not in the bottom bar when stacked');
+          if (!o.loaded && outShown) A(`output shows before a file is in: ${desc(outs[0])}`);
+        } else if (arch === 'inspect') {
+          if (!fileBox) A('no drop zone in the input column');
+          if (railAct) A('an inspector reports by itself; it has no primary action');
+        } else if (arch === 'live') {
+          if (!typed) A('no text field in the input column');
+          if (railAct) A('a live tool has no primary action');
+          if (!outShown) A('output not shown at load (it follows the input as you type)');
+        } else if (arch === 'generate') {
+          if (anyFile) A('a generator takes no file');
+          if (!outShown) A('output not shown at load (a generator shows its result straight away)');
+        }
+        // Column structure: panels in one column never sit side by side.
+        const mainSecs = [...wb.querySelectorAll('.sx-wb__in > .sx-sec, .sx-wb__out > .sx-sec, .sx-wb__out > .sx-status')].filter(shown);
+        const railSecs = [...wb.querySelectorAll('.sx-wb__opts > .sx-sec:not(.sx-sec--note), .sx-wb__act, .sx-about')].filter(shown);
+        const wbR = wb.getBoundingClientRect();
+        const colOf = isRail ? wb.querySelector('.sx-wb__main').getBoundingClientRect() : wbR;
+        for (const s of mainSecs) {
+          const b = s.getBoundingClientRect();
+          if (Math.abs(b.left - colOf.left) > 1.5 || Math.abs(b.width - colOf.width) > 1.5) { A(`${desc(s)} is not full width of its column (${Math.round(b.left)}+${Math.round(b.width)} vs ${Math.round(colOf.left)}+${Math.round(colOf.width)})`); break; }
+        }
+        if (isRail) {
+          const rw = rail.getBoundingClientRect().width - 8; // the rail has 4 px of room for focus rings each side
+          const want = innerWidth >= 1440 ? 340 : 320;
+          if (Math.abs(rw - want) > 1.5) A(`rail is ${Math.round(rw)} px wide, expected ${want}`);
+          for (const s of railSecs) { const b = s.getBoundingClientRect(); if (Math.abs(b.width - rw) > 1.5) { A(`${desc(s)} does not fill the rail`); break; } }
+        } else {
+          for (const s of railSecs) { const b = s.getBoundingClientRect(); if (Math.abs(b.left - wbR.left) > 1.5 || Math.abs(b.width - wbR.width) > 1.5) { A(`${desc(s)} is not full width when stacked`); break; } }
+        }
+        // Sections: one heading style; an options panel holds controls (a sentence alone is a .sx-sec--note).
+        for (const s of [...wb.querySelectorAll('.sx-sec')].filter((x) => shown(x) && !x.classList.contains('sx-sec--note'))) {
+          const h = s.querySelector(':scope > .sx-sec__h');
+          if (h && shown(h)) {
+            const cs = getComputedStyle(h);
+            if (cs.fontSize !== '13px' || cs.fontWeight !== '600') A(`section heading ${desc(h)} is ${cs.fontSize}/${cs.fontWeight}, not 13px/600`);
+          }
+          if (s.classList.contains('sx-sec--opts') && !s.querySelector('input, select, textarea, button, [role=radio], canvas, img')) A(`options section without controls: ${desc(h || s)}`);
+          if (s.classList.contains('sx-sec--opts') && h && /^(Settings|Engine)$/.test(h.textContent.trim())) A(`options heading "${h.textContent.trim()}" (use "Options" or a task word)`);
+        }
+        // Fields: labels, text controls, checkbox rows.
+        const fieldLabels = [...wb.querySelectorAll('.sx-field > span:first-child')].filter(shown);
+        for (const l of fieldLabels) { const cs = getComputedStyle(l); if (cs.fontSize !== '13px' || cs.fontWeight !== '500' || cs.textTransform !== 'none') { A(`field label ${desc(l)} is ${cs.fontSize}/${cs.fontWeight}/${cs.textTransform}`); break; } }
+        const minH = o.coarse ? 40 : 36;
+        for (const c of [...wb.querySelectorAll('.sx-sec select, .sx-sec input[type=text], .sx-sec input[type=number], .sx-sec input[type=search], .sx-sec input[type=password], .sx-sec input[type=url], .sx-sec input[type=email], .sx-sec input[type=date], .sx-sec input[type=time]')].filter((x) => shown(x) && !x.closest('table, .sx-res'))) {
+          const hgt = c.getBoundingClientRect().height;
+          if (Math.abs(hgt - minH) > 1.5 && !(o.coarse && hgt >= minH)) { A(`control ${desc(c)} is ${Math.round(hgt)} px tall, expected ${minH}`); break; }
+        }
+        for (const c of [...wb.querySelectorAll('.sx-wb__opts input[type=checkbox]')].filter((x) => x.closest('label') && shown(x.closest('label')))) {
+          if (!c.closest('.sx-check')) { A(`checkbox row ${desc(c.closest('label'))} is not a .sx-check`); break; }
+        }
+      }
+
       // at most one visible primary action (the rail button and its bottom-bar mirror never both)
       const prim = [...tool.querySelectorAll('.btn--primary')].filter((b) => shown(b) && !b.closest('.sx-wb__res, .sx-res, .sx-menu, dialog, .sx-toasts'));
       out.info.primaries = prim.length;

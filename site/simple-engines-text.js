@@ -2420,7 +2420,7 @@
 .tx-edit,.tx-out{display:grid;gap:0;min-width:0}
 .tx-ta{width:100%}
 .tx-view:empty{display:none}
-.tx-view{margin-top:12px;display:grid;gap:12px;min-width:0}
+.tx-view{margin:0;display:grid;gap:12px;min-width:0}
 .tx-list{display:grid;border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden;background:var(--bg-canvas)}
 .tx-row{display:grid;grid-template-columns:minmax(96px,170px) minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle)}
 .tx-row:first-child{border-top:0}
@@ -2467,6 +2467,7 @@
 .tx-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .tx-fig{margin:0;display:grid;gap:6px;min-width:0}
 .tx-nosample .sx-file__sample{display:none}
+.tx-clock{padding:8px 0 4px;text-align:center;font:600 clamp(44px,8vw,72px)/1.1 var(--font-mono);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .tx-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;align-items:end}
 .tx-perm{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .tx-mini{width:100%;height:12px;border-radius:6px;border:1px solid var(--border-subtle)}
@@ -2747,7 +2748,12 @@
 
     const inNodes = [...(cfg.before || []), ...(editors.length > 1 ? [el("div", { class: "sx-split" }, ...editors.map((e) => e.node))] : editors.map((e) => e.node)), ...(cfg.after || [])];
     if (inNodes.length) ctx.input(cfg.inTitle || (editors.length > 1 ? "Inputs" : "Input"), ...inNodes);
-    ctx.output((cfg.out && cfg.out.title) || "Output", ...(outTa ? [outTa, cut] : []), tbar, view);
+    // Generators with a visual result (a shadow, a gradient) show it first, in the output: the input
+    // column only holds what the user types or picks (DESIGN.md §3, archetype "generate").
+    if (cfg.preview && cfg.preview.length) ctx.output(cfg.previewTitle || "Preview", ...cfg.preview);
+    // The readable result (a big value, swatches, a table, a rendered preview) comes first; the
+    // copyable text and its Copy / Download bar follow, the same order in every live tool.
+    ctx.output((cfg.out && cfg.out.title) || "Output", view, ...(outTa ? [outTa, cut] : []), tbar);
 
     // Files from the home screen, "Use in…" or a drop/paste anywhere.
     let focused = editors[0];
@@ -2784,6 +2790,7 @@
 
   /* ================================================ 4a. DATA */
   E.data = function runData(mount, ctx) {
+    injectStyles(); // every runner owns its styles: a tool opened first (deep link) must not look unstyled
     const mode = ctx.tool.kind.split(":")[1] || "json";
     const { el } = ctx;
     const C = controls(ctx);
@@ -2892,6 +2899,7 @@
   const strengthOf = (bits) => (bits < 40 ? ["Weak", "var(--danger)"] : bits < 60 ? ["Fair", "var(--warning)"] : bits < 80 ? ["Strong", "var(--success)"] : ["Very strong", "var(--success)"]);
 
   E.crypto = function runCrypto(mount, ctx) {
+    injectStyles(); // every runner owns its styles: a tool opened first (deep link) must not look unstyled
     const mode = ctx.tool.kind.split(":")[1] || "password";
     const { el } = ctx;
     const C = controls(ctx);
@@ -3138,13 +3146,16 @@
         onFiles: (fs) => { if (fs.length > 1) { set("A", fs[0]); set("B", fs[1]); } else set(which, fs[0]); },
         sample: () => [new File(["Oxibench\nversion 1\nsame line\n"], "notes-a.txt", { type: "text/plain" }), new File(["Oxibench\nversion 2\nsame line\n"], "notes-b.txt", { type: "text/plain" })],
       });
-      ctx.input("Two files", el("div", { class: "sx-split" }, el("div", {}, mkDrop("A"), infoA), el("div", {}, mkDrop("B"), infoB)));
+      const dropA = mkDrop("A"), dropB = mkDrop("B");
+      ctx.input("Two files", el("div", { class: "sx-split" }, el("div", {}, dropA, infoA), el("div", {}, dropB, infoB)));
       const body = ctx.output("Result");
       const host = body.querySelector(".sx-sec__b");
       let seq = 0;
       function set(which, f) {
         if (!f) return;
         if (which === "A") { A = f; infoA.textContent = `${f.name} · ${ctx.fmtBytes(f.size)}`; } else { B = f; infoB.textContent = `${f.name} · ${ctx.fmtBytes(f.size)}`; }
+        // Both boxes shrink to one line once they hold a file, whichever box the files were dropped on.
+        dropA.classList.toggle("is-loaded", Boolean(A)); dropB.classList.toggle("is-loaded", Boolean(B));
         check();
       }
       async function check() {
@@ -3190,6 +3201,7 @@
 
   /* ================================================ 4c. TEXT */
   E.text = function runText(mount, ctx) {
+    injectStyles(); // every runner owns its styles: a tool opened first (deep link) must not look unstyled
     const mode = ctx.tool.kind.split(":")[1] || "count";
     const { el } = ctx;
     const C = controls(ctx);
@@ -3412,6 +3424,7 @@
   }
 
   E.dev = function runDev(mount, ctx) {
+    injectStyles(); // every runner owns its styles: a tool opened first (deep link) must not look unstyled
     const mode = ctx.tool.kind.split(":")[1] || "base64";
     const { el } = ctx;
     const C = controls(ctx);
@@ -4064,7 +4077,7 @@
       const prev = el("div", { class: "tx-preview", "data-tx": "preview", role: "img", "aria-label": "Gradient preview" });
       ctx.options("Options", type.node, angle.node, note("Position is a percentage along the gradient line. Stops are sorted by position in the CSS."));
       liveTool(ctx, {
-        runEmpty: true, noChain: true, code: "GRADIENT", controls: { type, angle, stops: stopCtl }, inTitle: "Gradient", before: [prev, presetRow, stopCtl.node], inputs: [], out: { title: "CSS", ext: "css", rows: 5 },
+        runEmpty: true, noChain: true, code: "GRADIENT", controls: { type, angle, stops: stopCtl }, inTitle: "Gradient", preview: [prev], before: [presetRow, stopCtl.node], inputs: [], out: { title: "CSS", ext: "css", rows: 5 },
         compute(_, o) {
           const list = o.stops.map((s, i) => { const p = needColor(s.c, `stop ${i + 1}`); if (!Number.isFinite(s.p) || s.p < 0 || s.p > 100) fail(`Stop ${i + 1} needs a position from 0 to 100.`, "E-GRADIENT-INPUT"); return { hex: rgbToHex(p.rgb, p.a), p: s.p }; }).sort((a, b) => a.p - b.p);
           const parts = list.map((s) => `${s.hex} ${rnd(s.p, 1)}%`).join(", ");
@@ -4091,7 +4104,7 @@
       const box = el("div", { class: "tx-shadowbox", "data-tx": "box" }, el("span", { text: "Preview" }));
       const stage = el("div", { class: "tx-stage", "data-tx": "preview" }, box);
       liveTool(ctx, {
-        runEmpty: true, noChain: true, code: "SHADOW", controls: { x, y, blur, spread, color, opacity, inset, smooth, bg: bgc }, inTitle: "Preview", before: [stage], inputs: [], out: { title: "CSS", ext: "css", rows: 4 },
+        runEmpty: true, noChain: true, code: "SHADOW", controls: { x, y, blur, spread, color, opacity, inset, smooth, bg: bgc }, preview: [stage], inputs: [], out: { title: "CSS", ext: "css", rows: 4 },
         compute(_, o) {
           const p = needColor(o.color, "shadow");
           const bgp = needColor(o.bg, "background");
@@ -4118,7 +4131,7 @@
       const card = el("div", { class: "tx-glass", "data-tx": "glass" }, el("strong", { text: "Frosted glass" }), el("span", { text: "Blurs what is behind it." }));
       const stage = el("div", { class: "tx-stage tx-stage--art", "data-tx": "preview" }, el("i", { class: "tx-blob tx-blob--a" }), el("i", { class: "tx-blob tx-blob--b" }), card);
       liveTool(ctx, {
-        runEmpty: true, noChain: true, code: "GLASS", controls: { tint, alpha, blur, sat, border, radius, shadow }, inTitle: "Preview", before: [stage], inputs: [], out: { title: "CSS", ext: "css", rows: 9 },
+        runEmpty: true, noChain: true, code: "GLASS", controls: { tint, alpha, blur, sat, border, radius, shadow }, preview: [stage], inputs: [], out: { title: "CSS", ext: "css", rows: 9 },
         compute(_, o) {
           const p = needColor(o.tint, "glass");
           const rgb = p.rgb.map(Math.round).join(", ");
@@ -4140,7 +4153,7 @@
       ctx.options("Options", min.node, max.node, unit.node, vmin.node, vmax.node, root.node, note("The size grows in a straight line between the two widths and stays fixed outside them. The result is always written in rem, so it respects the reader's font size setting, plus a vw part."));
       const sample = el("div", { class: "tx-clampbox", "data-tx": "preview" }, el("span", { class: "tx-clampbox__t", text: "The quick brown fox" }), el("span", { class: "tx-note", "data-tx": "at" }));
       liveTool(ctx, {
-        runEmpty: true, noChain: true, code: "CLAMP", controls: { min, max, unit, vmin, vmax, root, vw }, inTitle: "Preview", before: [sample, vw.node], inputs: [], out: { title: "CSS", ext: "css", rows: 3 },
+        runEmpty: true, noChain: true, code: "CLAMP", controls: { min, max, unit, vmin, vmax, root, vw }, preview: [sample, vw.node], inputs: [], out: { title: "CSS", ext: "css", rows: 3 },
         compute(_, o) {
           const r = clampCss({ min: o.min, max: o.max, unit: o.unit, vmin: o.vmin, vmax: o.vmax, root: o.root });
           const css = r.css;
@@ -4586,7 +4599,7 @@
       kind.listen(modeChange);
       for (const c of [cdMin, cdSec, focus, rest]) c.listen(() => { if (!running) paint(); });
       ctx.onCleanup(() => { clearInterval(timerId); });
-      ctx.input("Timer", disp, phaseEl, el("div", { class: "tx-bar", style: { justifyContent: "center" } }, lapBtn, resetBtn));
+      ctx.output("Timer", disp, phaseEl, el("div", { class: "tx-bar", style: { justifyContent: "center" } }, lapBtn, resetBtn));
       ctx.output("Laps", lapList);
       lapBtn.hidden = kind.get() !== "sw";
       paint();

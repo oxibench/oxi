@@ -1583,6 +1583,33 @@
       el("div", { class: "sx-sec__b" }, ...nodes));
   }
 
+  /* Layout archetypes (DESIGN.md §3). Every non-editor tool is exactly one of:
+   *   process   file(s) in → options → primary action → result files
+   *   inspect   file in → a report or derived value appears by itself (no primary action)
+   *   live      text in → result updates as you type (no primary action)
+   *   generate  nothing to load: values and options → a live preview or result (action optional)
+   * A catalog entry may set `arch` explicitly; otherwise it follows from its engine and mode. */
+  const ARCHES = ["process", "inspect", "live", "generate"];
+  const ARCH_BY_ENGINE = {
+    wasm: "process", ml: "process", convert: "process", zip: "process", pdf: "process", image: "process",
+    inspect: "inspect", hex: "inspect",
+    text: "live", data: "live", dev: "live",
+    design: "generate", calc: "generate", qr: "generate", crypto: "generate",
+  };
+  const ARCH_BY_KIND = {
+    "image:base64": "inspect", "image:palette": "inspect", "pdf:text": "inspect", "crypto:compare": "inspect",
+    "crypto:encrypt": "process", "crypto:decrypt": "process",
+    "crypto:hash": "live", "crypto:redact": "live", "calc:bytes": "live", "calc:timestamp": "live", "design:svg": "live",
+    "dev:chmod": "generate", "text:lorem": "generate",
+  };
+  function archetypeOf(tool) {
+    if (!tool) return null;
+    if (tool.layout === "editor") return "editor";
+    if (ARCHES.includes(tool.arch)) return tool.arch;
+    const kind = String(tool.kind || "");
+    return ARCH_BY_KIND[kind] || ARCH_BY_ENGINE[kind.split(":")[0]] || "process";
+  }
+
   function renderTool(tool, files, params) {
     if (!tool || !toolSec) return;
     recordRecent(tool.id);
@@ -1615,7 +1642,9 @@
       const about = aboutCard(tool, cat);
       wb.detailsEl = $(".sx-details", about);
       wb.details = $(".sx-details__b", about);
-      wb.root = el("div", { class: "sx-wb" },
+      const arch = archetypeOf(tool);
+      wb.arch = arch;
+      wb.root = el("div", { class: `sx-wb sx-wb--${arch}${arch === "live" || arch === "generate" ? " is-live" : ""}`, dataset: { arch } },
         el("div", { class: "sx-wb__main" }, wb.input, wb.legacy, wb.output),
         el("aside", { class: "sx-wb__rail", "aria-label": "Options and details" }, wb.options, wb.action, about));
       toolSec.append(el("div", { class: `sx-tool ${cat.cls}` }, toolHeader(tool, cat), wb.root, wb.bar));
@@ -1672,7 +1701,7 @@
     } else {
       mount.append(el("div", { class: "sx-msg sx-msg--warn", text: "This tool is still loading. Reload the page if it does not appear." }));
     }
-    if (wb) { enhanceLegacy(tool, wb, ctx); detectLive(wb); }
+    if (wb) { enhanceLegacy(tool, wb, ctx); markNoteSections(wb); }
     // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
     if (files && files.length > 1) {
       const h = current.dropHandler && current.dropHandler(files);
@@ -1759,17 +1788,28 @@
     });
   }
 
-  /* Instant tools (output shows as soon as the tool opens, no file to add) put the output before the
-   * options when stacked, so a phone shows the password, QR code or count without scrolling. */
-  function detectLive(wb) {
+  /* An options section with no control in it (only a sentence such as "First run downloads 2 MB")
+   * is a note, not options: it loses its heading and its box (.sx-sec--note), so the rail never shows
+   * an "Engine" or "Report" panel with nothing to set. Re-checked when the section's content changes.
+   * (Live and generate tools put the output before the options when stacked: .is-live, set from the
+   * archetype in renderTool.) */
+  function markNoteSections(wb) {
+    const CTRL = "input, select, textarea, button, [role=button], [role=radio], [role=tab], canvas, img";
+    let raf = 0;
     const check = () => {
-      if (!wb.root.isConnected || wb.root.classList.contains("is-live") || (current && current.hasFileDrop)) return;
-      const shown = [...wb.output.children].some((c) => c !== wb.status && c !== wb.results && !c.hidden && c.textContent.trim());
-      if (shown) wb.root.classList.add("is-live");
+      raf = 0;
+      for (const s of $$(".sx-wb__opts > .sx-sec", wb.root)) {
+        const body = $(".sx-sec__b", s);
+        const note = Boolean(body) && !body.querySelector(CTRL);
+        if (s.classList.contains("sx-sec--note") === note) continue;
+        s.classList.toggle("sx-sec--note", note);
+        if (note && s.tagName === "DETAILS") s.open = true;
+      }
     };
-    requestAnimationFrame(check);
-    const t = setTimeout(check, 500);
-    activeCleanups.push(() => clearTimeout(t));
+    check();
+    const mo = new MutationObserver(() => { if (!raf) raf = requestAnimationFrame(check); });
+    mo.observe(wb.options, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    activeCleanups.push(() => { mo.disconnect(); cancelAnimationFrame(raf); });
   }
 
   /* Give legacy (ctx.panel) tools the shared frame: a mirrored primary action on narrow
@@ -2594,7 +2634,7 @@
 
   /* ------------------------------------------------ public shell API (palette, editors, converter) */
   window.OXI_SHELL = {
-    el, svgUse, iconBox, toolIcon, marked, fmtBytes, toast, copyText, playSound, catOf, MOD,
+    el, svgUse, iconBox, toolIcon, marked, fmtBytes, toast, copyText, playSound, catOf, MOD, archetypeOf, ARCHES,
     tools: TOOLS, cats: CATS, byId, catById,
     go, back, openTool, hashForView, toolHash,
     recent: () => recent.slice(),

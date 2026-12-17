@@ -7,15 +7,18 @@
 //
 // Serves site/ with serve.mjs on PORT (default 8131) unless BASE points at a running server.
 // Phases (each can be skipped with --skip <name>):
-//   layout   every catalog tool (148, editors included) at 1440, 1024, 768, 390 and 320 px, light
+//   layout   every catalog tool (150, editors included) at 1440, 1024, 768, 390 and 320 px, light
 //            and dark: frame (header, breadcrumb or back, input → options → output order, rail at a
 //            ≥ 860 px workbench, at most one primary action, no legacy .sx-panel, no horizontal
-//            overflow), visibility (clipped or overlapping text, cut button labels, the bottom bar
+//            overflow), the layout archetype (process / inspect / live / generate, DESIGN.md §3: where
+//            the drop zone, primary action and output are, panels full width of their column, rail
+//            320/340 px, one heading, label and control style), visibility (clipped or overlapping text, cut button labels, the bottom bar
 //            covering the end of the page), accessibility (WCAG AA contrast, 40 px touch targets on
 //            coarse pointers, an accessible name on every control) and console errors / warnings.
 //            Writes one labelled contact sheet per width and theme (--sheets DIR, default a temp dir).
 //   samples  "Try a sample" on every tool that takes files, then the primary action; the tool must
 //            produce a result without an error (engine tools: capped, module download allowed).
+//            Then the archetype check again with the file in (arch-loaded): results in the output column.
 //   routes   every #/t/<id> deep link, and Back returns to the page the tool was opened from.
 //   search   shell/formats.js search() on the real catalog: top result of ~100 queries (both directions of
 //            conversions, verbs, plurals, typos, other languages), no filler, no command-line-only tools
@@ -128,6 +131,7 @@ const settle = (p) => p.ev(`Promise.race([
 ])`).catch(() => {});
 
 /* ================================================= phase 1: layout at every width and theme */
+const archOf = new Map(); // tool id → layout archetype as the page declared it (data-arch)
 async function layoutPhase() {
   const thumbs = path.join(sheetDir, 'thumbs');
   await pool(CONFIGS, jobs, async (cfg) => {
@@ -145,6 +149,7 @@ async function layoutPhase() {
         await showTool(p, t);
         const r = await p.ev(`(${AUDIT})(${JSON.stringify({ coarse, editor: isEditor(t) })})`);
         const fr = r.frame, vis = r.visibility, a11y = [...r.a11y];
+        archOf.set(t.id, isEditor(t) ? 'editor' : r.info.arch || '?');
         if (names) {
           const un = await p.unnamed('#sx-tool');
           for (const u of un.slice(0, 6)) a11y.push(`no accessible name: ${u.role} ${u.desc}`);
@@ -291,6 +296,13 @@ async function samplePhase() {
       if (!produced && !s.err.length) why.push(`no result${s.busy ? ' (still busy at the cap)' : ''}${s.act ? ` (action "${s.act.label}" ${s.act.disabled ? 'disabled' : 'enabled'})` : ''}`);
       for (const l of con) why.push(`[${l.level}] ${l.text}`);
       record('sample', t.id, null, produced && !s.err.length && !con.length, why.join(' | ') || `${s.res} result(s)`);
+      // With the sample in and its result shown, the page still follows its archetype, and every
+      // result row sits in the output column (never in the input or the rail).
+      const fr = await p.ev(`(${AUDIT})({ coarse: false, loaded: true })`);
+      const stray = await p.ev(`[...document.querySelectorAll('#sx-tool .sx-res__item')].filter((e) => !e.closest('.sx-wb__out')).length`);
+      const archFr = fr.frame.filter((m) => /^archetype /.test(m));
+      if (stray) archFr.push(`${stray} result row(s) outside the output column`);
+      record('arch-loaded', t.id, null, !archFr.length, archFr.join(' | '));
     } catch (err) {
       record('sample', t.id, null, false, `crashed: ${err.message}`);
     } finally {
@@ -733,6 +745,11 @@ for (const ph of phases) {
   const bad = rs.filter((r) => !r.ok).length;
   fails += bad;
   console.log(`${bad ? 'FAIL' : 'ok  '} ${ph.padEnd(10)} ${rs.length - bad}/${rs.length}`);
+}
+if (archOf.size) {
+  const n = {};
+  for (const a of archOf.values()) n[a] = (n[a] || 0) + 1;
+  console.log(`archetypes: ${Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(' · ')}`);
 }
 const total = results.length;
 console.log(`qa-sweep: ${total - fails}/${total} checks passed in ${Math.round((Date.now() - t0) / 1000)} s${fs.existsSync(sheetDir) ? `; contact sheets in ${sheetDir}` : ''}`);

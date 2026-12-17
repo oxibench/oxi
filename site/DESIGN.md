@@ -39,6 +39,10 @@ the same change.
 
 ## 3. Tool workspace (every non-editor tool)
 
+Every non-editor tool page has the same frame (header, workbench, About) and **one of four layout
+archetypes**. The archetype decides what goes in each column and in what order; nothing else does.
+A tool never invents its own arrangement.
+
 ```
 Workbench ≥ 860 px wide (.sx-wb.is-rail)            Narrower (tablet portrait, phone)
 ┌──────────────────────────────────────────────┐    ┌──────────────────────┐
@@ -47,28 +51,77 @@ Workbench ≥ 860 px wide (.sx-wb.is-rail)            Narrower (tablet portrait,
 │        One-line description                   │    │        description   │
 ├────────────────────────────┬─────────────────┤    ├──────────────────────┤
 │ INPUT                      │ OPTIONS (sticky)│    │ INPUT                │
-│  drop zone / file list /   │  grouped fields │    │ OPTIONS (<details>)  │
-│  text editor               │                 │    │ OUTPUT               │
+│  drop zone / file list /   │  grouped fields │    │ OPTIONS ┐ order set  │
+│  text editor               │                 │    │ OUTPUT  ┘ by archetype│
 │                            │ [ Primary  ⌘↵ ] │    │ ABOUT THIS TOOL      │
 ├────────────────────────────┤                 │    ├──────────────────────┤
 │ OUTPUT                     │ ABOUT THIS TOOL │    │ [ Primary action   ] │ ← fixed bar,
-│  status, result list,      │  takes, makes,  │    └──────────────────────┘   safe-area aware
+│  status, preview, results, │  takes, makes,  │    └──────────────────────┘   safe-area aware
 │  Download, Use in…         │  CLI, related   │
 └────────────────────────────┴─────────────────┘
 ```
 
+### Columns (all archetypes)
+
 - The rail appears when the **workbench itself** is at least 860 px wide (a ResizeObserver sets
   `.is-rail`), not at a viewport breakpoint: with the 248 px sidebar that is a viewport of about
   1150 px; with the sidebar in its drawer (below 1200 px) a landscape tablet gets the rail too.
-- Main column = the user's content: **input on top, output below**. Never side by side at the panel
-  level. (Inside a panel, a before/after pair of previews may sit side by side.)
-- Right rail (320 px, 340 px at ≥ 1440; sticky only while it fits the window, `.is-tallrail` otherwise)
-  = **options, then the primary action, then About** (accepted
-  formats, output formats, how it runs, CLI equivalent with copy, related tools). It is always there,
-  even for tools with no options, so every tool page has the same frame. Stacked, the order is
-  input → options → output → About (CSS `order` on `display: contents` columns).
-- One primary action per tool. In the rail when there is one, in the fixed bottom bar otherwise.
-  `⌘/Ctrl + Enter` runs it. Live tools (most text and data tools) have none.
+- Rail: **320 px** (**340 px** at a viewport ≥ 1440), gap 24 (28). Main column: the rest. Sticky only
+  while it fits the window (`.is-tallrail` otherwise; the action then sticks to its bottom edge).
+- Main column = **input on top, output below**. Panels (`.sx-sec`) are always the full width of their
+  column; two panels never sit side by side. Inside one panel a pair may (A/B inputs: `.sx-split`;
+  before/after previews: `.sx-previews`), and collapses to one column under 700 px of panel width.
+- Rail = **options, then the primary action, then About** (takes, makes, how it runs, CLI with copy,
+  related tools, Details). It is there even for tools with no options.
+- Stacked, every panel is full width, 16 px apart, in the archetype's order (below), then About.
+  `display: contents` columns + CSS `order`; `.is-live` (set from the archetype) swaps options and
+  output.
+
+### The four archetypes
+
+`OXI_SHELL.archetypeOf(tool)` (simple.js) gives each tool its archetype from its engine and mode
+(`ARCH_BY_ENGINE`, `ARCH_BY_KIND`); a catalog entry may override it with `arch: "<name>"`. The shell
+writes it on the workbench as `data-arch` and `.sx-wb--<name>`. Count at the time of writing (144
+non-editor tools): process 68, live 43, generate 25, inspect 8 — the QA sweep prints the current count.
+
+| Archetype | What it is | Input column | Rail | Output column | Stacked order | Primary action |
+|---|---|---|---|---|---|---|
+| **process** | file(s) in → options → run → result files (compress, convert, merge, trim…) | drop zone (`ctx.fileDrop`), then the file list; an *interactive* preview of the input (page picker, video scrubber, audio player with Set start/end) sits here, under the file list | options | hidden until there is something: status, then a result preview (before / after), then `ctx.results` | input → options → output | **required** (`ctx.action`): rail button; bottom bar when stacked; disabled grey until a file is in |
+| **inspect** | file in → a report or value appears by itself (file facts, palette, hex, PDF text, compare) | drop zone + file list | view options, or nothing | the report (key/value list, table, text with Copy) | input → options → output | none: loading the file is the action |
+| **live** | text in → result follows as you type (formatters, encoders, converters, counters) | the text editor (`textarea` with Paste · Try a sample · Open file · Clear · count), or a single field (search, number) | options | shown from the start: readable result first (big value, table, preview), then the copyable text and its Copy / Download / Use as input bar | input → **output** → options | none; Copy is the output's primary button |
+| **generate** | nothing to load: values and options → a result (passwords, QR codes, colours, CSS, calculators, timer) | only the values a user types or picks, if any (colour wells, numbers, a list); never a preview | options | shown from the start: the preview or result first, then the code/text with Copy / Download | (input) → **output** → options | optional (`Generate new`, `Start`, `Pick`); when present it is the page's only primary and Copy goes ghost |
+
+Placement rules that follow from the table:
+
+- **Preview of the result** (what the output will look like: a compressed image, a shadow, a
+  gradient, a QR code) belongs in the **output**, titled "Preview". **Preview of the input** that the
+  user acts on (choose pages, scrub to a cut point) belongs in the **input**, under the file list.
+- **Results** (`ctx.results`) are always in the output column, never in the input or rail.
+- A drop zone is always in the input column. Generators have none.
+- An options panel holds controls. A sentence alone (a first-run download note) is not options: the
+  shell turns such a panel into a quiet note without a box or heading (`.sx-sec--note`).
+
+### Spacing, type and controls (every archetype)
+
+- Spacing scale: 4 · 8 · 12 · 16 · 20 · 24. Panel padding 20 (16 on phones). Gap between panels 16.
+  Gap between fields in a panel 12. Field label to control 6.
+- Headings: the tool title is the page's only `h1`. A panel heading is an `h2.sx-sec__h`, **13 px /
+  600, sentence case**, one or two words: "Input", "Options", or the task noun ("Watermark",
+  "Passphrase"). Never "Settings" (use "Options") or "Engine". Small caps labels (11–12 px, 600,
+  uppercase, tracked) are only for About and key/value keys (`.sx-kv dt`, `.tx-row__k`).
+- Field: `.sx-field` = label `span` (13 px / 500, secondary colour, sentence case) above the control.
+  Several short fields in a row: `.sx-row` (wraps). Value read-outs next to a label: `output`.
+- Text controls and selects: 36 px tall (40 on coarse pointers), radius `--radius-md`, sunken fill.
+- Checkbox rows: `label.sx-check` (16 px box, 8 px gap, 36 / 40 px row). Choice of 2–4 values:
+  segmented `.sx-seg` with `aria-pressed`; more than 4: a `select`.
+- File rows: `.sx-files li` (name, size in mono, `Remove`); the previewed row is tinted only when a
+  tool holds two or more files. Once a file is in, the drop zone shrinks to one line
+  ("Choose another file" / "Add more files").
+- Buttons in a panel: ghost `btn--sm` in a `.sx-btns`/`.tx-bar` row under what they act on.
+- The QA sweep (`site/scripts/qa-audit.js`, frame phase, every tool at 1440, 1024, 768, 390 and
+  320 px) fails when a page breaks any rule above that can be measured: archetype slots and order,
+  panel widths, rail width, heading / label / control sizes, checkbox rows, note-only options.
+
 - Legacy engines (everything that still calls `ctx.panel` / appends to `mount`) render into the main
   column. The shell then: remembers named `select`/`range`/`checkbox`/`number`/`radio` fields per tool,
   mirrors the first `.btn--primary` whose label looks like a run action into the bottom bar while the
@@ -133,13 +186,24 @@ Field helpers (`.sx-field`, `.sx-row`, `.sx-seg`, `.sx-check`, `.sx-btns`, `.btn
 
 ### States every tool must handle
 
-- **Empty**: the input section shows a drop zone with what it accepts and a "Try a sample" button.
+Every state has one place, the same in every archetype: **status line at the top of the output
+column** (`ctx.status`), **progress in the primary button** (`act.setProgress`), **results under the
+status** (`ctx.results`).
+
+- **Empty**: process / inspect: the drop zone says what it accepts and has "Try a sample". Live: the
+  editor's placeholder says what to paste and "Try a sample" is in its bar; the output panel shows
+  its empty text field. Generate: never empty, it shows a result for the default values.
 - **Loading the engine**: progress with bytes (`Downloading engine: 1.2 of 3.4 MB`), then "Working…".
 - **Not ready** (no file yet): the primary button is disabled and neutral grey, never a faded accent.
 - **Working**: the primary button shows a spinner and progress; Cancel is available for long runs.
-- **Success**: result list with before → after sizes and a clear Download.
-- **Error**: one sentence saying what went wrong and what to do, plus the error code in small mono text.
-  Never a raw stack trace.
+  Live tools show "Working…" in the status line only after 250 ms (most runs never show it).
+- **Success**: result list with before → after sizes and a clear Download; the "Done" line moves into
+  the result header (one success message, not two). On phones the bottom bar becomes Download.
+- **Error**: one sentence saying what went wrong and what to do, plus the error code in small mono text
+  (`sx-status--err`). Never a raw stack trace. Non-fatal notes: `warn`.
+- **Transitions**: status lines, result lists, output panels and file rows ease in with `sx-in`
+  (opacity + 8 px, `--dur-base` 200 ms, `--ease-emphasized`); controls change colour in
+  `--dur-fast`. `prefers-reduced-motion` cuts every animation and transition to 1 ms.
 
 ## 4. Editors (image, video, PDF, audio, …)
 

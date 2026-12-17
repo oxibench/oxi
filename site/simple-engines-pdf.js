@@ -2590,20 +2590,20 @@
         current = null;
         card.hidden = true;
         card.textContent = "";
-        drop.style.display = "";
+        drop.classList.remove("is-loaded");
         ctx.status(null);
         if (onClear) onClear();
       }
       function showCard(entry) {
         card.textContent = "";
-        drop.style.display = "none";
+        // Like every file tool: the drop zone shrinks to one line ("Choose another file") above the file row.
+        drop.classList.add("is-loaded");
         const ok = entry.info.ok;
         const meta = ok ? `${plural(entry.info.pages, "page")} · ${ctx.fmtBytes(entry.size)}${entry.info.version ? ` · PDF ${entry.info.version}` : ""}${entry.info.repaired ? " · damaged, repaired" : ""}` : ctx.fmtBytes(entry.size);
         card.append(el("div", { class: "pt-card" },
           el("span", { class: "pt-thumb", text: "PDF" }),
           el("span", { class: "pt-main" }, el("span", { class: "pt-name", title: entry.name, text: entry.name }), el("span", { class: "pt-meta", text: meta })),
-          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Replace", onClick: () => picker.click() }),
-          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: clear })));
+          el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Remove", "aria-label": `Remove ${entry.name}`, onClick: clear })));
         if (!ok) card.append(unreadableNotice(entry));
         else if (entry.info.repaired) card.append(el("div", { class: "sx-msg sx-msg--warn", style: { marginTop: "10px" }, role: "status", text: "This file's structure was damaged. It was repaired to read it, but some pages may be missing. Check the page count." }));
         card.hidden = false;

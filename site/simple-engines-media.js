@@ -590,7 +590,7 @@
 .mx-files__pick { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; min-height: 36px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mx-files__pick > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mx-files__pick > span + span { color: var(--text-tertiary); font: 500 12px/1 var(--font-mono); }
-.mx-files__x { flex: none; min-width: 36px; }
+.mx-files__x { flex: none; }
 .mx-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 13px; color: var(--text-secondary); }
 .mx-sub { margin: 0; font-size: 12.5px; color: var(--text-tertiary); line-height: 18px; }
 .mx-stack { display: grid; gap: 12px; min-width: 0; }
@@ -702,10 +702,12 @@
         head.hidden = files.length < Math.max(2, min);
         ul.hidden = files.length < min;
         sum.textContent = `${files.length} files · ${ctx.fmtBytes(files.reduce((a, f) => a + f.size, 0))}`;
-        files.forEach((f, i) => ul.append(el("li", { class: i === sel && showPick ? "is-on" : null },
-          el("button", { type: "button", class: "mx-files__pick", title: showPick ? `Preview ${f.name}` : f.name, "aria-current": i === sel && showPick ? "true" : null, onClick: () => onPick(i) },
+        // The previewed row is marked only when there is a choice (two or more files); one file is a plain row.
+        const marked = showPick && files.length > 1;
+        files.forEach((f, i) => ul.append(el("li", { class: i === sel && marked ? "is-on" : null },
+          el("button", { type: "button", class: "mx-files__pick", title: showPick ? `Preview ${f.name}` : f.name, "aria-current": i === sel && marked ? "true" : null, onClick: () => onPick(i) },
             el("span", { text: f.name }), el("span", { text: ctx.fmtBytes(f.size) })),
-          el("button", { type: "button", class: "btn btn--ghost btn--sm mx-files__x", "aria-label": `Remove ${f.name}`, title: "Remove", text: "×", onClick: () => onRemove(i) }),
+          el("button", { type: "button", class: "btn btn--ghost btn--sm mx-files__x", "aria-label": `Remove ${f.name}`, title: `Remove ${f.name}`, text: "Remove", onClick: () => onRemove(i) }),
         )));
       },
     };
@@ -1599,7 +1601,7 @@
     syncQuality();
     optsBox.addEventListener("input", changed);
     optsBox.addEventListener("change", changed);
-    ctx.options("Settings", optsBox);
+    ctx.options("Options", optsBox);
 
     /* --- rendering */
     async function drawScaled(s, tw, th) {

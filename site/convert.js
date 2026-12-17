@@ -751,7 +751,7 @@
     /* ---- sections */
     const listEl = h("ul", { class: "cv-files", "aria-label": "Files to convert" });
     // "Add more files" is the drop box itself, which shrinks to one line once files are in.
-    const clearBtn = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear" });
+    const clearBtn = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear all" });
     clearBtn.addEventListener("click", () => { if (!state.running) { state.items = []; renderAll(); } });
     const listBar = h("div", { class: "sx-btns cv-listbar" }, clearBtn);
     const drop = typeof ctx.fileDrop === "function"
@@ -835,7 +835,7 @@
 
     function renderFiles() {
       listEl.textContent = "";
-      listBar.hidden = !state.items.length;
+      listBar.hidden = state.items.length < 2; // one file: its own Remove is enough (shared file-row pattern)
       drop.classList.toggle("cv-drop--compact", state.items.length > 0);
       for (const it of state.items) {
         const can = state.target ? it.targets.some((x) => x.format === state.target) : true;
@@ -849,7 +849,7 @@
           h("span", { class: "cv-file__name", text: it.file.name, title: it.file.name }),
           h("span", { class: "cv-file__size", text: fmtBytes(it.file.size) }),
           why ? h("span", { class: "cv-file__why", text: why }) : st ? h("span", { class: `cv-file__st cv-st--${it.status}`, text: st }) : null,
-          h("button", { type: "button", class: "btn btn--ghost btn--sm cv-file__x", "aria-label": `Remove ${it.file.name}`, text: "×", disabled: state.running, onClick: () => { state.items = state.items.filter((x) => x !== it); renderAll(); } }),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm cv-file__x", "aria-label": `Remove ${it.file.name}`, text: "Remove", disabled: state.running, onClick: () => { state.items = state.items.filter((x) => x !== it); renderAll(); } }),
         ));
       }
     }
