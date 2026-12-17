@@ -643,8 +643,12 @@
     };
   }
 
+  let fieldSeq = 0;
   function fieldOf(el, label, control, out) {
-    return el("label", { class: "sx-field" }, el("span", {}, label, out ? " " : null, out || null), control);
+    // An <output> in the label is itself labelable, so without "for" the label would name the
+    // output and leave the slider nameless.
+    if (out && control && !control.id) control.id = `mx-f${++fieldSeq}`;
+    return el("label", { class: "sx-field", for: out && control ? control.id : null }, el("span", {}, label, out ? " " : null, out || null), control);
   }
   function groupOf(el, label, control) {
     return el("div", { class: "sx-field", role: "group", "aria-label": label }, el("span", { text: label }), control);
@@ -1722,7 +1726,8 @@
         return c;
       }
       if (mode === "bgremove") {
-        c = makeCanvas(W, H); g = c.getContext("2d");
+        // Read back strip by strip below: a CPU-backed canvas avoids Chrome's slow-readback path (and its warning).
+        c = makeCanvas(W, H); g = c.getContext("2d", { willReadFrequently: true });
         g.drawImage(s.draw, 0, 0, W, H);
         await removeBackground(c, cancelled);
         return c;

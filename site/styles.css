@@ -103,7 +103,7 @@
     --text-primary: oklch(0.210 0.008 265); --text-secondary: oklch(0.440 0.012 265); --text-tertiary: oklch(0.530 0.012 265);
     --accent-primary: oklch(0.560 0.175 41); --accent-hover: oklch(0.520 0.165 40); --accent-text: oklch(0.530 0.165 40);
     --on-accent: oklch(1 0 0);
-    --success: oklch(0.520 0.130 152); --warning: oklch(0.535 0.115 68); --danger: oklch(0.550 0.190 25); --info: oklch(0.520 0.130 250);
+    --success: oklch(0.500 0.130 152); --warning: oklch(0.515 0.115 68); --danger: oklch(0.530 0.190 25); --info: oklch(0.505 0.130 250); /* AA (4.5:1) on their own -surface tints */
     --accent-surface: oklch(0.585 0.175 41 / 0.1); --accent-border: oklch(0.585 0.175 41 / 0.26);
     --success-surface: oklch(0.520 0.130 152 / 0.1); --warning-surface: oklch(0.535 0.115 68 / 0.1);
     --danger-surface: oklch(0.550 0.190 25 / 0.1); --info-surface: oklch(0.520 0.130 250 / 0.1);

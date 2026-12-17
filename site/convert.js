@@ -1003,7 +1003,13 @@
             h("div", { class: "sx-btns" },
               h("button", { type: "button", class: "btn btn--primary btn--sm", text: r.files.length > 1 && r.format === "zip" ? "Download .zip" : "Download", onClick: () => download(r) }),
               r.files.length > 1 ? h("details", { class: "cv-each" }, h("summary", { text: "Each file" }), h("ul", {}, ...r.files.map((f) => h("li", {}, h("button", { type: "button", class: "btn btn--ghost btn--sm", text: `${f.name} (${fmtBytes(f.blob.size)})`, onClick: () => download(f) }))))) : null,
-              again),
+              again,
+              // "Use in…": hand the result to another tool or an editor (the shell's menu).
+              r.files.length === 1 && window.OXI_SHELL && typeof window.OXI_SHELL.useIn === "function"
+                ? h("button", {
+                  type: "button", class: "btn btn--ghost btn--sm sx-usein", text: "Use in…", "aria-haspopup": "menu", "aria-expanded": "false",
+                  onClick: (e) => { const f = r.files[0]; window.OXI_SHELL.useIn(e.currentTarget, new File([f.blob], f.name, { type: f.mime }), "convert-any"); },
+                }) : null),
           )));
       }
       for (const it of errs) {

@@ -245,13 +245,17 @@
     for (const tool of tools) {
       const e = entry(tool);
       let matched = 0;
+      let inName = 0;
       let score = 0;
       for (const t of req) {
         const s = scoreToken(e, t);
         if (s) { matched++; score += s; }
+        if (s >= 8) inName++;
       }
       if (!matched) continue;
-      for (const t of all) if (STOP.has(t) && e.nameWords.includes(t)) score += 2;
+      // "pdf to word" should favour "PDF to Word", but the "to" alone must not lift every
+      // "X to Y" tool over a better match for "jpg to png" (Convert image).
+      if (inName === req.length) for (const t of all) if (STOP.has(t) && e.nameWords.includes(t)) score += 2;
       if (e.name === q) score += 40;
       else if (e.name.startsWith(q)) score += 24;
       else if (e.name.includes(q)) score += 16;

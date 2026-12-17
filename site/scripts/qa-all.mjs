@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+// Master test runner for the Oxibench web app: one server, every browser suite in sequence, one
+// line per suite and a total. Exit code 0 only when every suite passes.
+//
+//   node site/scripts/qa-all.mjs                         # everything (about 30 to 45 minutes)
+//   node site/scripts/qa-all.mjs --only shell-check,qa-sweep
+//   node site/scripts/qa-all.mjs --skip test-engine --verbose
+//   node site/scripts/qa-all.mjs --list
+//
+// Ports: the shared server on PORT (default 8133); test-convert.mjs and test-engine.mjs serve
+// the site themselves (with and without the _headers file) on 8134 and 8135. Each suite runs with
+// TMPDIR pointed at a private directory, so the Chrome profiles and fixtures they make are
+// removed with it at the end. Full logs: the directory printed at the end (kept only on failure).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const arg = (n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : null; };
+const verbose = argv.includes('--verbose');
+const PORT = Number(process.env.PORT || 8133);
+const BASE = `http://localhost:${PORT}/`;
+
+const dev = (f) => path.join(here, 'dev', f);
+// name, script, args, extra env, time limit (minutes)
+const SUITES = [
+  ['shell-check', dev('shell-check.mjs'), [], {}, 5],
+  ['shell-ctx', dev('shell-ctx.mjs'), [], {}, 5],
+  ['shell-editor', dev('shell-editor.mjs'), [], {}, 5],
+  ['tools-text', dev('tools-text.mjs'), [], {}, 25],
+  ['tools-pdf', dev('tools-pdf.mjs'), [], {}, 25],
+  ['tools-media', dev('tools-media.mjs'), [], {}, 25],
+  ['tools-wasm', dev('tools-wasm.mjs'), [], {}, 40],
+  ['audio-editor-shell', dev('editors-shell-check.mjs'), ['audio-editor'], {}, 10],
+  ['video-editor-shell', dev('editors-shell-check.mjs'), ['video-editor'], {}, 10],
+  ['image-editor-shell', dev('image-editor-shell.mjs'), [], {}, 10],
+  ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
+  ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
+  ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
+  ['qa-sweep', path.join(here, 'qa-sweep.mjs'), [], {}, 120],
+  // These two stage the site like a deploy and serve it themselves.
+  ['offline-check', dev('offline-check.mjs'), [], { BASE: '' }, 30],
+  ['perf-check', dev('perf-check.mjs'), ['--runs', '3'], { BASE: '' }, 30],
+];
+
+if (argv.includes('--list')) { for (const [n] of SUITES) console.log(n); process.exit(0); }
+const only = arg('only') ? new Set(arg('only').split(',')) : null;
+const skip = new Set((arg('skip') || '').split(',').filter(Boolean));
+const run = SUITES.filter(([n]) => (!only || only.has(n)) && !skip.has(n));
+for (const n of only || []) if (!SUITES.some(([s]) => s === n)) { console.log(`unknown suite: ${n} (see --list)`); process.exit(2); }
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-qa-all-'));
+const logs = path.join(tmp, 'logs');
+fs.mkdirSync(logs);
+
+async function up(url) { try { const r = await fetch(url, { method: 'HEAD' }); return r.ok; } catch { return false; } }
+if (await up(BASE)) { console.log(`port ${PORT} is already in use; set PORT to a free one`); process.exit(2); }
+const server = spawn(process.execPath, [path.join(here, 'serve.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
+await new Promise((r) => server.stdout.once('data', r));
+
+const children = new Set();
+function stopAll() {
+  for (const c of children) { try { process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone */ } } }
+  try { server.kill(); } catch { /* gone */ }
+}
+process.on('SIGINT', () => { stopAll(); process.exit(130); });
+
+const fmtTime = (ms) => { const s = Math.round(ms / 1000); return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`; };
+/** The suite's own tally, if it prints one ("173/173", "PASS 12 FAIL 0", "x passed"). */
+function tally(out) {
+  const lines = out.split('\n').map((l) => l.trim()).filter(Boolean);
+  const pass = lines.filter((l) => /^(PASS|ok)\b/.test(l)).length;
+  const fail = lines.filter((l) => /^(FAIL|not ok)\b/.test(l)).length;
+  const last = [...lines].reverse().find((l) => /\d+\s*\/\s*\d+|passed|failed|checks|cases/i.test(l)) || lines[lines.length - 1] || '';
+  return { pass, fail, last: last.slice(0, 120) };
+}
+
+const results = [];
+const t0 = Date.now();
+console.log(`qa-all: ${run.length} suites against ${BASE} (logs in ${logs})`);
+for (const [name, script, args, env, minutes] of run) {
+  const start = Date.now();
+  const logFile = path.join(logs, `${name}.log`);
+  const out = fs.createWriteStream(logFile);
+  let text = '';
+  const suiteTmp = fs.mkdtempSync(path.join(tmp, `${name}-`));
+  const childEnv = { ...process.env, BASE, PORT: String(PORT), TMPDIR: suiteTmp, ...env };
+  if (childEnv.BASE === '') delete childEnv.BASE;
+  const code = await new Promise((resolve) => {
+    const c = spawn(process.execPath, [script, ...args], { cwd: path.resolve(here, '../..'), env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    children.add(c);
+    const onData = (d) => { const s = String(d); text += s; out.write(s); if (verbose) process.stdout.write(s); };
+    c.stdout.on('data', onData);
+    c.stderr.on('data', onData);
+    const timer = setTimeout(() => { onData(`\nqa-all: ${name} hit its ${minutes} minute limit\n`); try { process.kill(-c.pid, 'SIGKILL'); } catch { c.kill('SIGKILL'); } }, minutes * 60000);
+    c.on('exit', (code, sig) => { clearTimeout(timer); children.delete(c); resolve(code ?? (sig ? 1 : 0)); });
+  });
+  out.end();
+  // A suite's leftovers (Chrome it left running, profiles, fixtures) are all under suiteTmp.
+  await new Promise((r) => { const k = spawn('pkill', ['-9', '-f', suiteTmp]); k.on('exit', r); k.on('error', r); });
+  try { fs.rmSync(suiteTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still busy */ }
+  const t = tally(text);
+  const ok = code === 0;
+  results.push({ name, ok, code, ms: Date.now() - start, ...t });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(19)} ${fmtTime(Date.now() - start).padStart(6)}  ${t.last}${ok ? '' : `  (exit ${code}, ${t.fail} failing line${t.fail === 1 ? '' : 's'})`}`);
+  if (!ok && !verbose) {
+    const failing = text.split('\n').filter((l) => /^(FAIL|not ok)\b|Error|error:/i.test(l.trim())).slice(0, 12);
+    for (const l of failing) console.log(`      ${l.trim().slice(0, 240)}`);
+  }
+}
+stopAll();
+const failed = results.filter((r) => !r.ok);
+console.log(`\nqa-all: ${results.length - failed.length}/${results.length} suites passed in ${fmtTime(Date.now() - t0)}${failed.length ? ` — failed: ${failed.map((r) => r.name).join(', ')}` : ''}`);
+if (failed.length) console.log(`logs: ${logs}`);
+else fs.rmSync(tmp, { recursive: true, force: true });
+process.exit(failed.length ? 1 : 0);

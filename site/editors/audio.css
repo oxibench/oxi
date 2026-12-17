@@ -268,3 +268,18 @@ select.ed-audio-in { padding-right: 6px; }
 .ed-audio-menu__i { height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: 500 13px var(--font-sans); text-align: left; cursor: pointer; }
 .ed-audio-menu__i:hover, .ed-audio-menu__i:focus-visible { background: var(--accent-surface); color: var(--accent-text); outline: none; }
 @media (pointer: coarse) { .ed-audio-menu__i { height: 44px; font-size: 15px; } }
+
+/* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
+@media (pointer: coarse) {
+  .ed-audio-name { height: 40px; }
+  .ed-audio-drop__b .ed-audio-btn, .ed-audio-dlg__f .ed-audio-btn { height: 42px; }
+}
+/* Phones: the top bar must fit without the left group running under Undo (it did at 320 px). */
+@media (max-width: 400px) {
+  .ed-audio-top .ed-audio-primary span { display: none; }
+  .ed-audio-top .ed-audio-primary { width: 42px; padding: 0; justify-content: center; margin-left: 2px; }
+  .ed-audio-name { min-width: 64px; }
+}
+@media (max-width: 360px) {
+  .ed-audio-top [data-id="new"] { display: none; }
+}

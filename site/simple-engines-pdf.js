@@ -2789,7 +2789,11 @@
       draw();
     }
     ctx.input("PDFs to merge",
-      ctx.fileDrop({ accept: PDF_ACCEPT, multiple: true, label: "Drop PDFs here or click to add", hint: "Processed in this tab. Nothing is uploaded.", onFiles: add }),
+      ctx.fileDrop({
+        accept: PDF_ACCEPT, multiple: true, label: "Drop PDFs here or click to add", hint: "Processed in this tab. Nothing is uploaded.", onFiles: add,
+        // Merging needs two files: the sample is a pair, so Merge works right after "Try a sample".
+        sample: () => [new File([kit.sampleBytes(3)], "sample-report.pdf", { type: "application/pdf" }), new File([kit.sampleBytes(2)], "sample-appendix.pdf", { type: "application/pdf" })],
+      }),
       ul, tools, hint, note, live);
     ctx.options("Output", kit.field("File name", nameIn));
     ctx.output("Result");

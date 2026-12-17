@@ -538,3 +538,17 @@
 @media (prefers-reduced-motion: reduce) {
   .ed-image *, .ed-image *::before, .ed-image *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }
+
+/* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
+@media (pointer: coarse) {
+  .ed-image-tool { min-width: 40px; min-height: 40px; }
+}
+/* Inspector tabs: icon over label, so "Eyedropper", "Adjust" and "Filters" fit a 280 px inspector uncut. */
+.ed-image-tab { flex-direction: column; gap: 2px; height: 44px; padding: 0 2px; font-size: 11px; line-height: 13px; }
+.ed-image-tab svg { flex: none; }
+@media (pointer: coarse) { .ed-image-tab { height: 44px; } }
+/* Very narrow phones: Export becomes an icon button instead of squeezing its label to nothing. */
+@media (max-width: 360px) {
+  .ed-image-exportb > span { display: none; }
+  .ed-image-exportb { flex: none; width: 40px; min-width: 40px; padding: 0; justify-content: center; margin-left: 2px; }
+}

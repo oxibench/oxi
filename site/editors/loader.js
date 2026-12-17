@@ -24,7 +24,9 @@
       s.src = `${base}.js`;
       s.async = true;
       s.onload = () => (EDITORS[name] ? resolve(EDITORS[name]) : reject(new Error(`editors/${name}.js did not register an editor`)));
-      s.onerror = () => reject(new Error(`Could not load editors/${name}.js. Check your connection and try again.`));
+      s.onerror = () => reject(new Error(navigator.onLine === false
+        ? "This editor has not been opened on this device yet. Connect once to use it offline."
+        : `Could not load editors/${name}.js. Check your connection and try again.`));
       document.head.append(s);
     });
     loading.set(name, p);

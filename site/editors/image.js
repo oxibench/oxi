@@ -1213,7 +1213,7 @@ void main() {
     const compareB = ibtn("compare", "Compare with the original", () => setCompare(!S.compare), { title: "Before / after (hold \\)", cls: "ed-image-hide-sm", attrs: { "aria-pressed": "false" } });
     const helpB = ibtn("help", "Keyboard shortcuts", () => openHelp(), { title: "Keyboard shortcuts (?)", cls: "ed-image-hide-sm" });
     const fileB = ibtn("more", "File and more", () => openMenu(fileB, fileItems()), { title: "File", attrs: { "aria-haspopup": "menu" } });
-    const exportB = tbtn("Export", () => openExport(), { primary: true, icon: "export", title: `Export (${MOD}E)`, cls: "ed-image-exportb" });
+    const exportB = tbtn("Export", () => openExport(), { primary: true, icon: "export", title: `Export (${MOD}E)`, cls: "ed-image-exportb", attrs: { "aria-label": "Export" } });
     const backB = h("button", { type: "button", class: "ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 18), h("span", { class: "ed-image-backlbl", text: "Tools" }));
     const topEl = h("header", { class: "ed-image-top" },
       backB,

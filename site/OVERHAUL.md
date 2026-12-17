@@ -15,11 +15,15 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 | 1 | Audio editor (Claude Sonnet) | `editors/audio.js`, `editors/audio.css` | done (71956021, 1eecd00c) |
 | 1 | Universal converter + conversion matrix test, engine fixes (Claude Opus) | `convert.js`, `scripts/test-convert.mjs`, Rust crates as needed | done (8237b541) |
 | 2 | Move every tool onto the workbench `ctx` API, fix each tool's bugs | wasm runner (Opus), PDF tools (Sonnet), image/QR/zip/inspect (Opus), text/data/dev/design/calc (Sonnet); brief below | done: 8 + 38 + 30 + 68 tools (6e5c2adb, 8640fef4, 7b834a8b, 6a5d13be) |
-| 3 | Full QA sweep (every tool, 5 widths, both themes), performance, offline | offline/PWA/perf (Sonnet); design review + shell polish (Opus); full-tool QA sweep + master runner qa-all.mjs (Opus) | in progress |
+| 3 | Full QA sweep (every tool, 5 widths, both themes), performance, offline | offline/PWA/perf (Sonnet); design review + shell polish (Opus); full-tool QA sweep + master runner qa-all.mjs (Opus) | done (da045b17, ff900953, QA commit below) |
 
 ## Completed
 
 (newest first)
+
+- Full QA sweep + master runner (Phase 3): `qa-sweep.mjs` covers all 149 tools × 5 widths × 2 themes (layout, contrast, touch targets, names, console), "Try a sample" on every file tool, every deep link and the main flows; 6267/6267. `qa-all.mjs` runs all 16 suites (shell, 4 editors, 4 tool areas, converter, engine, sweep, offline, perf). Fixes from it: merge sample is now a real pair of PDFs, back button names its category, the mobile bottom bar no longer covers the page end, result `<video>`/`<audio>` are unloaded before their blob URLs are revoked (they kept requesting after the tool closed), clear offline errors for an uncached engine file or editor. test-engine now checks that page load and tool open fetch no engine *module* (the service worker precaches the 60 KB engine shell on purpose).
+
+- Offline, PWA and performance (ff900953): works offline after first use, engine prefetch, update toast, hashed immutable engine files, full icon set; cold LCP 338 ms, warm 60 ms, CLS 0 at 4× CPU / Fast 4G; offline-check 70/70 and perf-check re-run by me.
 
 - Text/data/dev/design/calc tools on the workbench (6a5d13be): 68 tools, workers for big inputs, many correctness fixes; tools-text 1574/1574 re-run by me. Phase 2 complete: all 149 tools on the workbench.
 
@@ -58,6 +62,10 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 ## Known gaps and next priorities
 
 - HEVC video cannot be decoded in the browser engine (no pure-Rust decoder).
+- Arabic lam-alef ligatures (لا) in PDF watermarks may come out in the wrong order; Latin, CJK, Hebrew and other Arabic are right.
+- zip → tar.gz routes: the engine names outputs from `FormatId` in frozen `oxi-core`; the site renames them (`.tar.gz`, `.tar.zst`, `.tar.xz`, `.tar.bz2`).
+- Download size: the pdf-render, office-pdf, video, ml and all modules are each over 3 MB gzipped. They load only when a tool needs them and are cached after, but a first run on a slow line takes a while.
+- Home blocks (Studio, Popular, categories) stay invisible until simple.js has filled them (at most 4 s) instead of reserving fixed heights; measured CLS is 0, so this stays.
 
 ## Resume after restart (written 2026-12-17)
 

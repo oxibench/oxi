@@ -21,7 +21,8 @@
 }
 .ed-pdf *, .ed-pdf *::before, .ed-pdf *::after { box-sizing: border-box; }
 .ed-pdf [hidden] { display: none !important; }
-.ed-pdf button { font: inherit; color: inherit; }
+.ed-pdf button { font: inherit; }
+:where(.ed-pdf button) { color: inherit; } /* zero specificity: .ed-pdf-btn--primary keeps its on-accent text */
 .ed-pdf .ed-pdf-ico { flex: none; display: block; }
 .ed-pdf-grow { flex: 1 1 0; min-width: 0; }
 
@@ -407,3 +408,10 @@
 .ed-pdf-redact { shape-rendering: crispEdges; }
 @media (max-width: 760px) { .ed-pdf-eng--stage { right: 12px; bottom: 64px; max-width: none; } }
 .ed-pdf:has(dialog[open]) .ed-pdf-eng--stage { display: none; } /* the dialog shows its own strip */
+
+/* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
+@media (pointer: coarse) {
+  .ed-pdf-name { height: 40px; }
+  .ed-pdf-back { min-width: 40px; justify-content: center; }
+  .ed-pdf-empty-actions .ed-pdf-btn, .ed-pdf-dlg-foot .ed-pdf-btn { height: 40px; }
+}

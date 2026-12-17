@@ -100,13 +100,12 @@ export async function merge(T) {
   // sample button + mobile bottom bar
   await openTool(p, T.base, 'pdf-merge');
   await click(p, '.sx-file__sample'); await p.sleep(900);
-  await click(p, '.sx-file__sample'); await p.sleep(900);
-  T.ok('merge: "Try a sample" twice gives two rows to merge', (await p.ev(`document.querySelectorAll('.pt-row').length`)) === 2 && (await railBtn(p)).disabled === false);
+  T.ok('merge: "Try a sample" gives a pair of PDFs to merge', (await p.ev(`document.querySelectorAll('.pt-row').length`)) === 2 && (await railBtn(p)).disabled === false);
   await clearBlobs(p);
   await p.key('Enter', { meta: true, code: 13 });
   await p.sleep(1500);
   const out2 = (await pdfBlobs(p)).pop();
-  T.ok('merge: ⌘↵ runs it; two 3-page samples merge to 6 pages', out2 && readPdf(out2).pages.length === 6, out2 ? String(readPdf(out2).pages.length) : 'no output');
+  T.ok('merge: ⌘↵ runs it; the 3-page and 2-page samples merge to 5 pages', out2 && readPdf(out2).pages.length === 5, out2 ? String(readPdf(out2).pages.length) : 'no output');
 
   // big input: 400 pages + 400 pages
   await openTool(p, T.base, 'pdf-merge');

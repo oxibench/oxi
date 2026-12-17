@@ -1534,7 +1534,7 @@
         const total = m.files.reduce((s, f) => s + f.bytes, 0);
         const accept = el("input", { type: "checkbox" });
         const input = el("input", { type: "file", accept: ".onnx", multiple: m.files.length > 1, hidden: true });
-        const pickBtn = el("button", { type: "button", class: `btn btn--sm xw-tap ${installed ? "btn--ghost" : "btn--primary"}`, text: installed ? "Replace file…" : `Choose file${m.files.length > 1 ? "s" : ""}…`, onClick: () => input.click() });
+        const pickBtn = el("button", { type: "button", class: "btn btn--sm xw-tap btn--ghost", text: installed ? "Replace file…" : `Choose file${m.files.length > 1 ? "s" : ""}…`, onClick: () => input.click() });
         const dlBtn = m.cors ? el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Download in browser", onClick: () => download(id) }) : null;
         const gate = () => { const ok = !m.needsAccept || accept.checked; pickBtn.disabled = !ok; if (dlBtn) dlBtn.disabled = !ok; };
         accept.addEventListener("change", gate);

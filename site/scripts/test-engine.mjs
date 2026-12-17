@@ -225,7 +225,8 @@ const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
 async function withChrome(mode, fn) {
   const chrome = findChrome();
   if (!chrome) { console.log('no Chrome found; set CHROME_BIN. NOT run.'); process.exit(2); }
-  const port = 9000 + Math.floor(Math.random() * 900);
+  // PORT (qa-all.mjs sets it) serves the _headers mode there and the plain mode one port lower.
+  const port = process.env.PORT ? Number(process.env.PORT) - (mode === 'plain' ? 1 : 0) : 9000 + Math.floor(Math.random() * 900);
   const server = spawn(process.execPath, [path.join(here, 'serve.mjs'), ...(mode === 'plain' ? ['--no-headers'] : [])], { env: { ...process.env, PORT: String(port), OXI_SERVE_LOG: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
   const requests = [];
   await new Promise((r) => server.stdout.once('data', r));
@@ -413,14 +414,17 @@ for (const mode of modes) {
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);
     report(problems.length === 0, `no console errors on load${problems.length ? `: ${problems.join(' | ')}` : ''}`);
-    report(!requests.some((r) => r.startsWith('/engine/')), 'page load fetches nothing from engine/');
+    // The service worker precaches the small engine shell (manifest + js glue, ~60 KB) for offline use. Modules
+    // (megabytes of wasm) and the font pack must wait until a tool needs them.
+    const SHELL_ENGINE = /^\/engine\/(manifest\.json|js\/[\w-]+\.js)$/;
+    const heavy = () => requests.filter((r) => r.startsWith('/engine/') && !SHELL_ENGINE.test(r));
+    report(heavy().length === 0, `page load fetches no engine module (${heavy().join(', ') || 'none'})`);
     await evaluate(HELPERS);
 
-    // Opening a tool fetches only the manifest.
+    // Opening a tool fetches the manifest, not a module (an idle prefetch may follow later, with a service worker).
     await evaluate(`__t.open('pdf-compress')`);
     await new Promise((r) => setTimeout(r, 400));
-    const engineReqs = requests.filter((r) => r.startsWith('/engine/'));
-    report(engineReqs.length === 1 && engineReqs[0] === '/engine/manifest.json', `opening a tool fetches only engine/manifest.json (${engineReqs.join(', ')})`);
+    report(requests.includes('/engine/manifest.json') && heavy().length === 0, `opening a tool fetches engine/manifest.json and no module (${heavy().join(', ') || 'none'})`);
 
     for (const c of CASES) {
       if (only && !only.has(c.id)) continue;

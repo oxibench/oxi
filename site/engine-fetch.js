@@ -59,6 +59,12 @@ async function sniffGzip(body) {
 globalThis.fetch = async function oxiFetch(input, init) {
   const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, globalThis.location.href);
   const res = await nativeFetch(input, init);
+  if (res.status === 503 && res.headers.get("X-Oxi-Offline") === "1") {
+    // coi-sw.js answers this way for an engine file it has not cached; without it the error would be a MIME-type one.
+    const err = new Error(`You're offline, and ${url.pathname.split("/").pop()} has not been downloaded on this device yet. Connect once, run the tool, and it works offline from then on.`);
+    err.code = "E-OFFLINE";
+    throw err;
+  }
   if (!TRACKED.test(url.pathname) || !res.ok || !res.body) return res;
   const path = url.pathname;
   if (path.endsWith(".wasm.gz")) {

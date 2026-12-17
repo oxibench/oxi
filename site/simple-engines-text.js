@@ -2651,6 +2651,9 @@
     const cut = el("p", { class: "tx-note", hidden: true });
     const sb = (text, fn, cls) => el("button", { type: "button", class: `btn ${cls || "btn--ghost"} btn--sm`, text, onClick: fn });
     const copyBtn = sb("Copy", () => ctx.copy(fullText(), "result"), "btn--primary");
+    // Copy is the main button of a live tool; when the tool also has a primary action (generators:
+    // "Generate new"), that one is the page's only primary and Copy goes ghost.
+    queueMicrotask(() => { if (copyBtn.closest(".sx-wb")?.querySelector(".sx-wb__act .sx-act")) copyBtn.classList.replace("btn--primary", "btn--ghost"); });
     const dlBtn = sb("Download", () => download());
     const useBtn = cfg.noChain || !editors.length ? null : sb("Use as input", () => { editors[0].set(fullText()); editors[0].ta.focus(); });
     const cancelBtn = sb("Cancel", () => { runner.cancel(); ++seq; busy(false); ctx.status("info", "Cancelled. Change the input to run again."); });

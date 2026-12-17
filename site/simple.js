@@ -1433,7 +1433,7 @@
     }, svgUse("i-more"));
     return el("header", { class: "sx-th" },
       el("div", { class: "sx-th__bar" },
-        el("button", { type: "button", class: "sx-th__back", "aria-label": `Back`, onClick: () => { playSound("click"); back(hashForView(`cat:${cat.id}`)); } }, svgUse("i-back"), el("span", { text: cat.name })),
+        el("button", { type: "button", class: "sx-th__back", "aria-label": `Back to ${cat.name}`, onClick: () => { playSound("click"); back(hashForView(`cat:${cat.id}`)); } }, svgUse("i-back"), el("span", { text: cat.name })),
         el("nav", { class: "sx-crumbs", "aria-label": "Breadcrumb" },
           el("a", { href: "#/", dataset: { view: "home" }, text: "Home" }),
           svgUse("i-chevron-r"),
@@ -1512,6 +1512,16 @@
         if (rail) ro.observe(rail);
         activeCleanups.push(() => ro.disconnect());
       } else wb.root.classList.add("is-rail");
+      // While the fixed bottom bar shows, <html> gets .sx-barpad so the footer and toasts clear it.
+      // (A CSS :has(… ~ .sx-actionbar) rule did this before, but Chrome did not always re-evaluate
+      // it after in-app navigation, and the bar then covered the end of the page.)
+      const html = document.documentElement;
+      const syncPad = () => html.classList.toggle("sx-barpad", wb.root.isConnected && !wb.root.classList.contains("is-rail") && !wb.bar.hidden);
+      const padObs = new MutationObserver(syncPad);
+      padObs.observe(wb.bar, { attributes: true, attributeFilter: ["hidden"] });
+      padObs.observe(wb.root, { attributes: true, attributeFilter: ["class"] });
+      syncPad();
+      activeCleanups.push(() => { padObs.disconnect(); html.classList.remove("sx-barpad"); });
     }
 
     const ctx = makeCtx(tool, files, params, wb, mount, track);
@@ -1519,7 +1529,15 @@
     current.ctx = ctx;
     current.isEditor = isEditor;
     current.wb = wb;
-    current.revoke = () => { for (const u of urls) URL.revokeObjectURL(u); urls.clear(); };
+    current.revoke = () => {
+      // A <video>/<audio> keeps issuing range requests after it leaves the page; stop it before its URL goes.
+      for (const m of document.querySelectorAll("video[src^='blob:'], audio[src^='blob:']")) {
+        if (!urls.has(m.src)) continue;
+        try { m.pause(); m.removeAttribute("src"); m.load(); } catch { /* already gone */ }
+      }
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls.clear();
+    };
 
     const [engineKey] = String(tool.kind || "").split(":");
     const runner = (window.OXI_ENGINES || {})[engineKey];
@@ -1806,7 +1824,8 @@
           tabindex: "0",
           "aria-label": label || "Choose a file",
           onClick: () => input.click(),
-          onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
+          // Only the box itself: Enter on "Try a sample" inside it must press that button, not open the picker.
+          onKeydown: (e) => { if (e.target === box && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); input.click(); } },
           onDragover: (e) => { e.preventDefault(); box.classList.add("is-over"); },
           onDragleave: () => box.classList.remove("is-over"),
           onDrop: (e) => {
@@ -2264,6 +2283,8 @@
     toggleTheme: () => { const b = $("#theme-toggle"); if (b) b.click(); },
     showShortcuts,
     openFiles: (files) => handleUniversalFiles(Array.from(files || [])),
+    /** The "Use in…" menu of a result, for tools that draw their own result rows (Convert anything). */
+    useIn: (anchor, file, fromId) => useInMenu(anchor, file, fromId ? byId.get(fromId) : null),
     setMode,
   };
 

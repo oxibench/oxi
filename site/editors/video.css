@@ -30,7 +30,8 @@
 }
 .ed-video.is-dragging, .ed-video.is-dragging * { cursor: grabbing !important; user-select: none; }
 .ed-video-ic { flex: none; display: block; }
-.ed-video button { font: inherit; color: inherit; }
+.ed-video button { font: inherit; }
+:where(.ed-video button) { color: inherit; } /* zero specificity: .btn--primary keeps its on-accent text */
 .ed-video :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 
 /* icon buttons */
@@ -371,4 +372,23 @@
 @media (prefers-reduced-motion: reduce) {
   .ed-video-prep__spin { animation-duration: 2.4s; }
   .ed-video *, .ed-video *::before, .ed-video *::after { transition: none !important; animation: none !important; }
+}
+
+/* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
+@media (pointer: coarse) {
+  .ed-video-name { height: 40px; }
+  .ed-video-play { height: 40px; }
+  .ed-video-ib--xs { min-width: 40px; height: 40px; }
+  .ed-video-zoom { height: 40px; }
+  .ed-video-tl-grip { top: -20px; height: 40px; }
+  .ed-video-tl-grip::after { top: 19px; opacity: 1; }
+}
+@media (max-width: 760px) {
+  /* Small phones: the empty state scrolls inside the stage instead of losing its top. */
+  .ed-video-empty { overflow-y: auto; align-content: safe center; gap: 10px; padding: 12px; }
+}
+@media (max-width: 400px) {
+  /* Six labels in 320 px: size each column to its label so "Transitions" is never cut. */
+  .ed-video-phonebar { grid-template-columns: repeat(6, minmax(40px, auto)); justify-content: space-between; padding-left: 4px; padding-right: 4px; }
+  .ed-video-pbtn { padding: 0 2px; }
 }
