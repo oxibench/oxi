@@ -161,6 +161,23 @@
     if (code === "E-VIDEO-REMUX-PAIR") {
       return { hint: "Pick MP4, MOV, MKV or WebM as the target." };
     }
+    // Safety limits: the engine stops before it would use more memory than a tab can safely hold. The CLI hint
+    // (a --limit-* flag) means nothing here; say what to change on this page instead.
+    if (/^E-LIMIT-/.test(code)) {
+      const what = {
+        "E-LIMIT-PIXELS": "The picture data is too large to process safely in a browser tab.",
+        "E-LIMIT-PAGES": "This document has more pages than a browser tab can safely process.",
+        "E-LIMIT-ENTRIES": "This archive holds more files than a browser tab can safely process.",
+        "E-LIMIT-DEPTH": "This file is nested too deeply to process safely.",
+        "E-LIMIT-RATIO": "This file expands far more than real files do, which is how decompression bombs work, so it was stopped.",
+        "E-LIMIT-DECOMPRESSED": "This file unpacks to more data than a browser tab can safely hold.",
+        "E-LIMIT-INPUT": "This file is larger than a browser tab can safely process.",
+      }[code] || "This file is too large to process safely in a browser tab.";
+      const hint = code === "E-LIMIT-PIXELS"
+        ? "For a video, use a shorter stretch, a lower frame rate or a smaller width. For an image, shrink it first."
+        : "Split the file into smaller parts and run them one at a time.";
+      return { message: what, hint };
+    }
     return {};
   }
 
@@ -211,6 +228,17 @@
   function timeOpts(v, keys) {
     const o = {};
     for (const k of keys) { const t = parseTime(v[k]); if (t !== "") o[k] = t; }
+    return o;
+  }
+  /** Video to GIF: an exact start and length (no keyframe snap), frame rate and width. */
+  function gifOpts(v, cut) {
+    const o = { fps: Number(v.fps) || 15, width: Number(v.width) || 480 };
+    if (!cut) return o;
+    const t = timeOpts(v, ["start", "duration"]);
+    if (!(Number(t.duration) > 0)) throw siteErr("E-SITE-TIME", "Enter how many seconds the GIF should last, for example 3.");
+    if (Number(t.duration) > 60) throw siteErr("E-SITE-TIME", "Keep the GIF to 60 seconds or less: longer GIFs get very large. Use Trim video for long clips.");
+    o.duration = String(t.duration);
+    if (Number(t.start) > 0) o.start = String(t.start);
     return o;
   }
   /** A start/end pair: at least one cut, and the end after the start. */
@@ -414,21 +442,22 @@
       job: () => ({ pipeline: { steps: [{ tool: "video.metadata" }] } }),
     },
     "video-to-gif": {
-      accept: VIDEO_IN, tools: ["video.trim", "video.to-gif"], outFmt: "gif", preview: true, label: "Make GIF", sample: "video",
+      accept: VIDEO_IN, tools: ["video.to-gif"], outFmt: "gif", preview: true, label: "Make GIF", sample: "video",
       scrub: { start: "Set start" },
-      opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("duration", "Length in seconds", "3", { inputmode: "decimal", placeholder: "e.g. 3" })],
-      job: (v) => {
-        const opts = timeOpts(v, ["start", "duration"]);
-        if (!(Number(opts.duration) > 0)) throw siteErr("E-SITE-TIME", "Enter a length: the GIF keeps every frame at full size, so keep it short.");
-        if (Number(opts.duration) > 30) throw siteErr("E-SITE-TIME", "Keep the GIF to 30 seconds or less: longer GIFs get very large. Use Trim video for long clips.");
-        if (!(Number(opts.start) > 0)) delete opts.start;
-        return { pipeline: { steps: [{ tool: "video.trim", opts }, { tool: "video.to-gif" }] } };
-      },
+      opts: [
+        TIME("start", "Start (seconds or m:ss)", "0"),
+        TIME("duration", "Length in seconds", "3", { inputmode: "decimal", placeholder: "e.g. 3" }),
+        { key: "fps", label: "Frame rate", type: "select", def: "15", choices: [["10", "10 fps (smallest)"], ["15", "15 fps (smooth)"], ["20", "20 fps"], ["25", "25 fps (smoothest)"]] },
+        { key: "width", label: "Width", type: "select", def: "480", choices: [["320", "320 px (small)"], ["480", "480 px (good for chats)"], ["640", "640 px"], ["800", "800 px (large file)"]] },
+      ],
+      job: (v) => ({ pipeline: { steps: [{ tool: "video.to-gif", opts: gifOpts(v, true) }] } }),
       // A video the engine cannot decode (iPhone HEVC): the browser decodes just this stretch.
       browserDecode: (v) => {
-        const o = timeOpts(v, ["start", "duration"]);
-        const start = Number(o.start) > 0 ? Number(o.start) : 0;
-        return { start, end: start + Number(o.duration), job: { pipeline: { steps: [{ tool: "video.to-gif" }] } } };
+        const o = gifOpts(v, true);
+        const start = Number(o.start) || 0;
+        const g = gifOpts(v, false);
+        // The browser encodes at the GIF's size and rate, so the engine never sees full-size 4K frames.
+        return { start, end: start + Number(o.duration), maxWidth: g.width, fps: g.fps, job: { pipeline: { steps: [{ tool: "video.to-gif", opts: g }] } } };
       },
     },
     "video-thumbnail": {
@@ -1317,7 +1346,7 @@
     async function decodeInBrowser(file, plan, setBusy, cancelled) {
       await loadTranscoder();
       return window.OXI_VIDEO.toH264(file, {
-        start: plan.start, end: plan.end, cancelled,
+        start: plan.start, end: plan.end, maxWidth: plan.maxWidth, fps: plan.fps, cancelled,
         onProgress: (i, n) => setBusy(`Decoding with your browser: frame ${i} of ${n}…`, i / n),
       });
     }

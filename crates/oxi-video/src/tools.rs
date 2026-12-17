@@ -8,7 +8,7 @@ use crate::ogg;
 use crate::util::{parse_time, usage};
 use oxi_core::IrKind;
 use oxi_core::format::GIF;
-use oxi_core::ir::{PixelFormat, Raster};
+use oxi_core::ir::{Frame, PixelFormat, Raster};
 use oxi_core::{
     Blob, Cost, Ctx, Kind, OptionSchema, Options, ProbeReport, Result, Role, Signature, Tool,
     ToolOptions, Value,
@@ -598,6 +598,20 @@ fn av1_movie(track: crate::model::Track, container: Container) -> Movie {
     }
 }
 
+#[derive(ToolOptions)]
+struct GifOpts {
+    /// Start time, seconds or mm:ss (the GIF starts exactly here, not at a keyframe)
+    start: Option<String>,
+    /// Length to keep, seconds or mm:ss (default: to the end)
+    duration: Option<String>,
+    /// Frames per second in the GIF (fewer frames, smaller file)
+    #[opt(default = 15, range = 1..=50)]
+    fps: u32,
+    /// Largest width in pixels; the video is never enlarged (0 keeps its size)
+    #[opt(default = 480, range = 0..=8192)]
+    width: u32,
+}
+
 pub struct ToGif;
 
 impl Tool for ToGif {
@@ -605,45 +619,246 @@ impl Tool for ToGif {
         "video.to-gif"
     }
     fn summary(&self) -> &'static str {
-        "Decode a video and encode it as an animated GIF"
+        "Decode a video and encode it as an animated GIF, scaled to a GIF-sized width and frame rate"
     }
     fn signature(&self) -> Signature {
         Signature::new(Kind::Any, Kind::Format(GIF), Role::Transform)
     }
+    fn options(&self) -> &'static OptionSchema {
+        GifOpts::schema()
+    }
     fn estimate(&self, _: Option<&ProbeReport>) -> Cost {
         Cost::LOSSY
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        let o = GifOpts::from_options(opts)?;
         let blob = one_blob(&inputs)?;
         let movie = open_in(ctx, blob, Load::Samples)?;
         let video = movie::video_track(&movie)?;
-        let indices = decode::presentation_order(video);
-        let frames = decode::decode_indices(ctx, video, &indices)?;
-        let raster = stack_rasters(frames)?;
+        let (out_w, out_h) = gif_size(video.width, video.height, o.width);
+
+        // Frames on an fps grid of presentation times; each keeps the time until the next one.
+        let start = o
+            .start
+            .as_deref()
+            .map(parse_time)
+            .transpose()?
+            .unwrap_or(0.0);
+        let length = o.duration.as_deref().map(parse_time).transpose()?;
+        if length.is_some_and(|l| l <= 0.0) {
+            return Err(usage("TIME", "the GIF length must be more than 0 seconds"));
+        }
+        let picked = gif_frames(video, o.fps, start, length);
+        if picked.is_empty() {
+            return Err(usage("TIME", format!("the video ends before {start} s"))
+                .with_hint("Pick a start time inside the video."));
+        }
+        let n = u32::try_from(picked.len()).unwrap_or(u32::MAX);
+        if let Err(e) = ctx.limits.check_pixels(out_w, out_h, n) {
+            return Err(usage(
+                "GIF-TOO-BIG",
+                format!(
+                    "a GIF of {n} frames at {out_w}x{out_h} is too large to make here ({})",
+                    e.message
+                ),
+            )
+            .with_hint(
+                "Use a shorter stretch of the video, a lower frame rate or a smaller width.",
+            ));
+        }
+
+        // Decode one keyframe group at a time and shrink the kept frames at once, so a long
+        // or large video never holds more than one group of full-size frames.
+        let groups = keyframe_groups(video, &picked);
+        let mut frames: Vec<Frame> = Vec::with_capacity(picked.len());
+        let mut done = 0u64;
+        for group in &groups {
+            ctx.check_cancelled()?;
+            let indices: Vec<usize> = group.iter().map(|&(i, _)| i).collect();
+            let decoded = decode::decode_indices(ctx, video, &indices)?;
+            for (raster, &(_, delay_ms)) in decoded.into_iter().zip(group) {
+                let Some(frame) = raster.frames.into_iter().next() else {
+                    continue;
+                };
+                let data = scale_rgb(&frame.data, video.width, video.height, out_w, out_h)?;
+                frames.push(Frame { data, delay_ms });
+                done += 1;
+            }
+            ctx.progress(done, picked.len() as u64, "frame");
+        }
+        if frames.is_empty() {
+            return Err(usage("EMPTY", "the video has no frames"));
+        }
+        let raster = Raster {
+            width: out_w,
+            height: out_h,
+            format: PixelFormat::Rgb8,
+            color: oxi_core::ir::ColorSpace::Srgb,
+            icc: None,
+            exif: None,
+            xmp: None,
+            dpi: None,
+            frames,
+            loop_count: 0,
+        };
         let mut out = ctx.to_format(raster.into(), GIF)?;
         out.name = blob.stem().map(|stem| format!("{stem}.gif"));
         Ok(vec![Value::Bytes(out)])
     }
 }
 
-fn stack_rasters(frames: Vec<Raster>) -> Result<Raster> {
-    let first = frames
-        .first()
-        .ok_or_else(|| usage("EMPTY", "the video has no frames"))?;
-    let mut stacked = Raster {
-        width: first.width,
-        height: first.height,
-        format: PixelFormat::Rgb8,
-        color: first.color,
-        icc: None,
-        exif: None,
-        xmp: None,
-        dpi: None,
-        frames: Vec::new(),
-        loop_count: 0,
-    };
-    for raster in frames {
-        stacked.frames.extend(raster.frames);
+/// Output size: at most `max_w` wide (0 = no limit), never enlarged, aspect kept.
+fn gif_size(w: u32, h: u32, max_w: u32) -> (u32, u32) {
+    if max_w == 0 || w <= max_w || w == 0 {
+        return (w.max(1), h.max(1));
     }
-    Ok(stacked)
+    let oh = (u64::from(h) * u64::from(max_w) + u64::from(w) / 2) / u64::from(w);
+    (max_w, u32::try_from(oh).unwrap_or(u32::MAX).max(1))
+}
+
+/// (sample index, delay in ms) of the frames to keep, in presentation order: frames on screen
+/// between `start` and `start + length` seconds, at most `fps` a second.
+pub(crate) fn gif_frames(
+    track: &crate::model::Track,
+    fps: u32,
+    start: f64,
+    length: Option<f64>,
+) -> Vec<(usize, u32)> {
+    let ts = f64::from(track.timescale.max(1));
+    let order = decode::presentation_order(track);
+    let span = |i: usize| {
+        track.samples.get(i).map(|s| {
+            (
+                s.present() as f64,
+                s.present() as f64 + f64::from(s.duration),
+            )
+        })
+    };
+    let t0 = order
+        .iter()
+        .filter_map(|&i| span(i))
+        .map(|(t, _)| t)
+        .fold(f64::INFINITY, f64::min);
+    if !t0.is_finite() {
+        return Vec::new();
+    }
+    let from = t0 + start * ts;
+    let to = length.map_or(f64::INFINITY, |l| from + l * ts);
+    let step = ts / f64::from(fps.max(1));
+    // Frames on screen inside the window, in presentation order.
+    let mut shown: Vec<(usize, f64)> = Vec::new();
+    let mut end = from;
+    for i in order {
+        let Some((t, until)) = span(i) else { continue };
+        if until <= from || t >= to {
+            continue;
+        }
+        end = end.max(until.min(to));
+        shown.push((i, t.max(from)));
+    }
+    // Sample the frame on screen at each tick of the GIF clock; a frame seen at several ticks is
+    // kept once and stays until the next kept frame (or the window end).
+    let mut kept: Vec<(usize, f64)> = Vec::new();
+    let mut tick = from;
+    let mut k = 0usize;
+    while tick < end && k < shown.len() {
+        while shown.get(k + 1).is_some_and(|&(_, at)| at <= tick + 0.5) {
+            k += 1;
+        }
+        if let Some(&(i, at)) = shown.get(k)
+            && kept.last().is_none_or(|&(last, _)| last != i)
+        {
+            kept.push((i, at));
+        }
+        // Skip the ticks that would see the same frame again (a hostile file can hold an hours-long
+        // frame; stepping through it tick by tick would never end).
+        match shown.get(k + 1) {
+            Some(&(_, at)) if at > tick + step => {
+                tick = from + ((at - 0.5 - from) / step).ceil() * step;
+            }
+            Some(_) => tick += step,
+            None => break,
+        }
+    }
+    // GIF delays are whole hundredths of a second: round the frame boundaries, not each delay, so the
+    // rounding never adds up (15 fps is 70, 60, 70 ms… and 10 s stays 10 s). Browsers show delays under
+    // 20 ms as 100 ms, so none is shorter.
+    let cs = |ticks: f64| ((ticks - from).max(0.0) * 100.0 / ts).round();
+    let mut out = Vec::with_capacity(kept.len());
+    for (k, &(i, at)) in kept.iter().enumerate() {
+        let until = kept.get(k + 1).map_or(end, |&(_, n)| n);
+        let delay = (cs(until) - cs(at)) * 10.0;
+        out.push((i, delay.clamp(20.0, f64::from(u32::MAX)) as u32));
+    }
+    out
+}
+
+/// The kept frames split by the keyframe each one decodes from (sample order).
+fn keyframe_groups(track: &crate::model::Track, picked: &[(usize, u32)]) -> Vec<Vec<(usize, u32)>> {
+    let mut key_of = Vec::with_capacity(track.samples.len());
+    let mut key = 0usize;
+    for (i, s) in track.samples.iter().enumerate() {
+        if s.keyframe {
+            key = i;
+        }
+        key_of.push(key);
+    }
+    let mut groups: Vec<(usize, Vec<(usize, u32)>)> = Vec::new();
+    for &(i, d) in picked {
+        let k = key_of.get(i).copied().unwrap_or(0);
+        match groups.iter_mut().find(|(gk, _)| *gk == k) {
+            Some((_, g)) => g.push((i, d)),
+            None => groups.push((k, vec![(i, d)])),
+        }
+    }
+    groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// Area-average downscale of packed RGB; returns the input unchanged at the same size.
+fn scale_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Result<Vec<u8>> {
+    let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    let need = sw
+        .checked_mul(sh)
+        .and_then(|p| p.checked_mul(3))
+        .unwrap_or(usize::MAX);
+    if src.len() < need {
+        return Err(crate::util::corrupt(
+            "DECODE",
+            "a decoded frame is shorter than its size",
+        ));
+    }
+    if sw == dw && sh == dh {
+        return Ok(src.get(..need).unwrap_or(src).to_vec());
+    }
+    let mut out = vec![0u8; dw * dh * 3];
+    for y in 0..dh {
+        let y0 = y * sh / dh;
+        let y1 = ((y + 1) * sh / dh).max(y0 + 1).min(sh);
+        for x in 0..dw {
+            let x0 = x * sw / dw;
+            let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
+            let mut acc = [0u32; 3];
+            let mut n = 0u32;
+            for sy in y0..y1 {
+                let row = sy * sw * 3;
+                for sx in x0..x1 {
+                    let p = row + sx * 3;
+                    if let Some(px) = src.get(p..p + 3) {
+                        acc[0] += u32::from(px[0]);
+                        acc[1] += u32::from(px[1]);
+                        acc[2] += u32::from(px[2]);
+                        n += 1;
+                    }
+                }
+            }
+            let n = n.max(1);
+            let o = (y * dw + x) * 3;
+            if let Some(dst) = out.get_mut(o..o + 3) {
+                for c in 0..3 {
+                    dst[c] = u8::try_from((acc[c] + n / 2) / n).unwrap_or(255);
+                }
+            }
+        }
+    }
+    Ok(out)
 }

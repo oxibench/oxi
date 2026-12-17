@@ -152,6 +152,12 @@ const ffprobe = (name, entries, extra = []) => {
   const r = spawnSync(bin, ['-v', 'error', ...extra, '-show_entries', entries, '-of', 'default=nw=1', path.join(fx, name)], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout : '';
 };
+/** Size, frame count and length (s) of a GIF, as ffprobe reads it. */
+const gifStats = (name, bytes) => {
+  saved(name, bytes);
+  const out = ffprobe(name, 'stream=nb_read_frames:format=duration', ['-count_frames']);
+  return { w: bytes.readUInt16LE(6), h: bytes.readUInt16LE(8), frames: Number((/nb_read_frames=(\d+)/.exec(out) || [])[1]), secs: Number((/duration=([\d.]+)/.exec(out) || [])[1]) };
+};
 const media = { ok: false, hevc: false, why: 'no ffmpeg on PATH' };
 if (ffmpeg) {
   try {
@@ -159,11 +165,15 @@ if (ffmpeg) {
     ff([...src(4), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '25', '-c:a', 'aac', '-shortest', 'clip.mp4']);
     ff([...src(2, '160x120', 10), '-c:v', 'libvpx-vp9', '-c:a', 'libopus', '-shortest', 'clip.webm']);
     ff(['-f', 'lavfi', '-i', 'testsrc=size=120x90:rate=10:duration=1', 'anim.gif']);
+    // A phone-sized clip: 10 s of it at full size is over the engine's pixel limit, so the GIF must be scaled as it decodes.
+    ff([...src(12, '1920x1080', 30), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '35', '-pix_fmt', 'yuv420p', '-g', '60', '-bf', '2', '-c:a', 'aac', '-shortest', 'long.mp4']);
     ff(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ac', '2', 'tone.wav']);
     media.ok = true;
     try { ff([...src(3), '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch {
       try { ff([...src(3), '-c:v', 'hevc_videotoolbox', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch { /* no HEVC encoder */ }
     }
+    // A 1080p HEVC clip: the browser path must encode at the GIF's size, not full size.
+    if (media.hevc) { try { ff([...src(3, '1920x1080', 30), '-c:v', 'libx265', '-preset', 'ultrafast', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'hevc1080.mov']); } catch { /* covered by clip.mov */ } }
     // A portrait phone clip: landscape pixels with a display rotation.
     if (media.hevc) { try { ff(['-display_rotation', '90', '-i', 'clip.mov', '-c', 'copy', 'portrait.mov']); } catch { /* old ffmpeg: no portrait case */ } }
     // What an iPhone records by default: 10-bit HEVC, BT.2020 colours, HLG HDR.
@@ -204,6 +214,8 @@ const MEDIA_CASES = [
   { id: 'video-thumbnail', label: 'video-thumbnail (JPEG from VP9 at 1 s)', files: ['clip.webm'], opts: { time: '1', img: 'jpeg' }, check: (o) => /\.jpe?g$/.test(o.name) && o.bytes[0] === 0xff && o.bytes[1] === 0xd8 },
   { id: 'video-frames', files: ['clip.webm'], opts: { step: '5' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 4 },
   { id: 'video-to-gif', label: 'video-to-gif (H.264 MP4 with B-frames)', files: ['clip.mp4'], opts: { start: '0', duration: '1' }, check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
+  { id: 'video-to-gif', label: 'video-to-gif (10 s of 1080p30: 480 px, 15 fps, cut exactly)', files: ['long.mp4'], opts: { start: '1', duration: '10' },
+    check: (o) => { const g = gifStats('l.gif', o.bytes); return o.name === 'long.gif' && g.w === 480 && g.h === 270 && Math.abs(g.frames - 150) <= 1 && Math.abs(g.secs - 10) < 0.15; } },
   { id: 'video-frames', label: 'video-frames (H.264 MP4)', files: ['clip.mp4'], opts: { step: '10' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length >= 2 },
   { id: 'gif-to-video', files: ['anim.gif'], opts: { format: 'mp4' }, check: (o) => o.name === 'anim.mp4' && isMp4(o.bytes) && /codec_name=av1/.test(ffprobe(saved('g.mp4', o.bytes), 'stream=codec_name')) },
   { id: 'audio-convert', files: ['sine.mp3'], opts: { to: 'flac' }, preview: 'audio', check: (o) => o.name === 'sine.flac' && starts(o.bytes, 'fLaC') },
@@ -237,7 +249,10 @@ const HEVC_CASES = [
   { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },
   // The engine cannot decode HEVC; a browser that can (Chrome on macOS, Safari) decodes the stretch into H.264 first.
   { id: 'video-to-gif', label: 'video-to-gif (HEVC, decoded by the browser)', files: ['clip.mov'], opts: { start: '1', duration: '1' }, browser: true,
-    check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Number((/nb_read_frames=(\d+)/.exec(ffprobe(saved('h.gif', o.bytes), 'stream=nb_read_frames', ['-count_frames'])) || [])[1]) >= 20 },
+    check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Math.abs(gifStats('h.gif', o.bytes).frames - 15) <= 1 },
+  { id: 'video-to-gif', label: 'video-to-gif (1080p HEVC: the browser encodes at GIF size)', files: ['hevc1080.mov'], opts: { start: '0.5', duration: '2' }, browser: true,
+    check: (o) => o.name === 'hevc1080.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 480 && o.bytes.readUInt16LE(8) === 270
+      && Math.abs(gifStats('h1.gif', o.bytes).frames - 30) <= 1 },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC at 2 s, decoded by the browser)', files: ['clip.mov'], opts: { time: '2', img: 'png' }, browser: true,
     check: (o) => o.name === 'clip.png' && isPng(o.bytes) && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrTruth(saved('h.png', o.bytes), 2) > Math.max(23, psnrTruth('h.png', 1) + 5) },
   { id: 'video-frames', label: 'video-frames (HEVC at 0.5 s and 2 s, decoded by the browser)', files: ['clip.mov'], opts: { times: '0.5, 2' }, zip: true, browser: true,
@@ -253,7 +268,7 @@ const HEVC_CASES = [
     setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
     expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
 ];
-if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES.filter((c) => !c.hdr || media.hdr) : []));
+if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES.filter((c) => (!c.hdr || media.hdr) && c.files.every((f) => fs.existsSync(path.join(fx, f)))) : []));
 const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
 
 /* ------------------------------------------------------------ CDP */

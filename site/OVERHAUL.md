@@ -63,6 +63,9 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 - Audio editor (71956021): multitrack timeline, effects, WAV/FLAC/Opus export verified by ffprobe and loudness; 36 + 45 checks pass. Gaps: no MP3 encoder, speed changes pitch, touch gestures untested on a real phone.
 
+- Video to GIF on real phone videos (reported from a phone: `E-LIMIT-PIXELS`, 653 M pixels). `video.to-gif` decoded every frame of the stretch at full size, and the keyframe-snapped trim before it turned "3 s" into ~10 s. Now it cuts exactly (`start`, `duration`), samples a GIF clock (`fps`, default 15), decodes one keyframe group at a time, shrinks each frame at once (`width`, default 480, never enlarged), rounds delays on frame boundaries so 10 s stays 10 s, and checks the limit on the small output with a plain `E-VIDEO-GIF-TOO-BIG` hint. The HEVC browser path encodes at GIF size and rate. Simple mode has Frame rate and Width choices; `E-LIMIT-*` errors say what to change on the page instead of naming a CLI flag. Tests: 8 new Rust cases (one hostile), test-engine 10 s of 1080p30 → 480×270, 150 frames, 10 s, and 1080p HEVC → 480 px.
+- The screenshot showed the pre-overhaul UI: a tab opened before the update flow existed. The current worker and boot.js update on the next load.
+
 ## Known gaps and next priorities
 
 - HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Stills (Grab frame, Extract frames at times) come straight from the browser's decoder, within ~2 dB PSNR of ffmpeg's own decode against the true test pattern; GIF and every-Nth-frame go through an H.264 copy.

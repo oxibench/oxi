@@ -72,7 +72,9 @@
     const t0 = pts[0] || 0;
     const length = Math.max(0, lastSample.pts + (lastSample.dur || 0) - t0);
     const rate = length > 0 ? pts.length / length : 30;
-    const fps = Math.min(60, Math.max(1, Math.round(rate * 1000) / 1000));
+    // opts.fps caps the rate (a GIF needs no more than it shows).
+    const cap = Number(opts.fps) > 0 ? Number(opts.fps) : 60;
+    const fps = Math.min(60, cap, Math.max(1, Math.round(rate * 1000) / 1000));
     const a = Math.max(0, Math.min(Number(opts.start) || 0, length));
     const b = Math.min(length, Number.isFinite(Number(opts.end)) ? Number(opts.end) : length);
     if (!(b > a)) {
@@ -84,9 +86,15 @@
     const swap = rot === 90 || rot === 270;
     const srcW = info.width || 0, srcH = info.height || 0;
     if (!(srcW > 0 && srcH > 0)) return null;
-    const W = (swap ? srcH : srcW) & ~1, H = (swap ? srcW : srcH) & ~1;
+    let W = (swap ? srcH : srcW) & ~1, H = (swap ? srcW : srcH) & ~1;
     if (W < 2 || H < 2 || W * H > 8192 * 8192) {
       throw Object.assign(new Error(`The video is ${srcW} × ${srcH}, which this browser decoder cannot handle.`), { code: "E-VIDEO-SIZE" });
+    }
+    // opts.maxWidth scales down (never up): a GIF of a 4K phone clip needs only GIF-sized frames.
+    const maxW = Number(opts.maxWidth) || 0;
+    if (maxW >= 2 && W > maxW) {
+      H = Math.max(2, Math.round((H * maxW) / W) & ~1);
+      W = maxW & ~1;
     }
     const vbps = Math.min(40e6, Math.max(2e6, Math.round(W * H * fps * 0.2)));
     const picked = await NS.pickCodecs("mp4", W, H, fps, vbps, 128000);

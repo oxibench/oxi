@@ -131,7 +131,7 @@
   const SPECIAL = [];
   for (const from of VIDEO) {
     for (const to of VIDEO) if (to !== from) SPECIAL.push({ from, to, lossy: false, tools: ["video.remux"], note: "copies the streams, no re-encoding" });
-    SPECIAL.push({ from, to: "gif", lossy: true, tools: ["video.trim", "video.to-gif"] });
+    SPECIAL.push({ from, to: "gif", lossy: true, tools: ["video.to-gif"], note: "480 px wide, 15 fps" });
     SPECIAL.push({ from, to: "png", lossy: true, tools: ["video.thumbnail", "image.encode.png"], note: "one frame" });
     SPECIAL.push({ from, to: "jpeg", lossy: true, tools: ["video.thumbnail", "image.encode.jpeg"], note: "one frame" });
     SPECIAL.push({ from, to: "audio-track", lossy: false, tools: ["video.extract-audio"], note: "M4A or Opus, as recorded" });
@@ -363,10 +363,11 @@
       else if (to === "gif") {
         const start = seconds(o.start, "start") || 0;
         const dur = seconds(o.seconds, "length");
-        const trim = { start: String(start) };
-        if (dur) trim.duration = String(dur);
-        if (start || dur) steps.push({ tool: "video.trim", opts: trim });
-        steps.push({ tool: "video.to-gif" });
+        // to-gif cuts exactly and scales to a GIF-sized width and rate itself; no keyframe-snapped trim.
+        const gif = {};
+        if (start) gif.start = String(start);
+        if (dur) gif.duration = String(dur);
+        steps.push({ tool: "video.to-gif", opts: gif });
       } else if (to === "png" || to === "jpeg") {
         steps.push({ tool: "video.thumbnail", opts: { time: seconds(o.time, "time") || 0 } });
         tools.push(`image.encode.${to}`);
@@ -561,10 +562,14 @@
       message = `This file's ${m[2] || "video"} is ${m[1] || "a codec"} that ${(m[3] || "this container").toUpperCase()} cannot hold. Converting copies the streams without re-encoding.`;
       hint = "Pick MKV: it holds every codec. WebM holds only VP8, VP9 and AV1 with Opus or Vorbis.";
     } else if (code === "E-VIDEO-CODEC-UNSUPPORTED") {
-      message = "This video's codec cannot be decoded in the browser engine (it decodes H.264, VP8, VP9 and AV1), so it cannot become a GIF or a picture.";
-      hint = "Changing the container (MP4, MOV, MKV) and extracting the audio still work: they copy without decoding.";
-    } else if (code === "E-LIMIT-INPUT" || code === "E-LIMIT-PIXELS" || code === "E-LIMIT-PAGES") {
-      hint = hint || "The file is larger than this page's safety limits. The oxi command-line tool has no such limit.";
+      message = "This video's codec cannot be decoded in the browser engine (it decodes H.264, VP8, VP9 and AV1), so it cannot become a GIF or a picture here.";
+      hint = "Video to GIF and Grab frame can use this browser's own decoder for iPhone (HEVC) videos where the browser supports it. Changing the container (MP4, MOV, MKV) and extracting the audio work here: they copy without decoding.";
+    } else if (/^E-LIMIT-/.test(code)) {
+      // The engine's hint names a CLI flag; on this page, say what to change instead.
+      message = code === "E-LIMIT-PIXELS" ? "The picture data is too large to process safely in a browser tab."
+        : code === "E-LIMIT-RATIO" ? "This file expands far more than real files do, which is how decompression bombs work, so it was stopped."
+        : "This file is too large to process safely in a browser tab.";
+      hint = code === "E-LIMIT-PIXELS" ? "For a video to GIF, give a shorter length. For an image, shrink it first (Resize image)." : "Split the file into smaller parts and convert them one at a time.";
     } else if (/password|encrypted/i.test(message) && !hint) {
       hint = "Unlock the file first (PDF unlock tool), then convert it.";
     }

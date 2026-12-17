@@ -558,6 +558,180 @@ fn to_gif_uses_the_image_encoder() {
     assert_eq!(u16::from_be_bytes([blob.data[10], blob.data[11]]), 12);
 }
 
+fn run_with(c: &Ctx, id: &str, inputs: Vec<Value>, raw: serde_json::Value) -> Result<Vec<Value>> {
+    let tool = c.registry.get(id).unwrap();
+    let map = raw.as_object().cloned().unwrap_or_default();
+    let opts = tool.options().resolve(&map)?;
+    tool.run(c, inputs, &opts)
+}
+
+fn gif_header(out: &[Value]) -> (u16, u16, u16, Vec<u16>) {
+    let d = &out[0].as_blob().unwrap().data;
+    let w = u16::from_be_bytes([d[6], d[7]]);
+    let h = u16::from_be_bytes([d[8], d[9]]);
+    let n = u16::from_be_bytes([d[10], d[11]]);
+    let mut delays = Vec::new();
+    let mut at = 12usize;
+    for _ in 0..n {
+        delays.push(u16::from_be_bytes([d[at], d[at + 1]]));
+        at += 2 + usize::from(w) * usize::from(h) * 3;
+    }
+    (w, h, n, delays)
+}
+
+#[test]
+fn to_gif_drops_frames_to_the_requested_rate() {
+    // The clip is 12 frames at 10 fps; at 5 fps every other frame stays, shown twice as long.
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"fps": 5}),
+    )
+    .unwrap();
+    let (_, _, n, delays) = gif_header(&out);
+    assert_eq!(n, 6);
+    assert!(delays.iter().all(|&d| d == 200), "{delays:?}");
+    // A rate above the source keeps every frame and never duplicates one.
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"fps": 50}),
+    )
+    .unwrap();
+    assert_eq!(gif_header(&out).2, 12);
+}
+
+#[test]
+fn to_gif_cuts_exactly_at_the_asked_times() {
+    // 0.35 s to 0.85 s of a 10 fps clip: half of frame 3, frames 4 to 7, half of frame 8.
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"start": "0.35", "duration": "0.5"}),
+    )
+    .unwrap();
+    let (_, _, n, delays) = gif_header(&out);
+    assert_eq!(n, 6);
+    assert_eq!(
+        delays.iter().map(|&d| u32::from(d)).sum::<u32>(),
+        500,
+        "{delays:?}"
+    );
+    let err = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"start": "9"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-TIME");
+    let err = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"duration": "0"}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-TIME");
+}
+
+#[test]
+fn to_gif_frame_picking_survives_hours_long_frames() {
+    // A hostile clip whose frames each last ~136 years at 1 tick a second, sampled at 50 fps:
+    // picking frames must not walk the GIF clock tick by tick.
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let track = &mut movie.tracks[0];
+    track.timescale = 1;
+    let mut pts = 0u64;
+    for s in &mut track.samples {
+        s.duration = u32::MAX;
+        s.cto = 0;
+        s.pts = pts;
+        pts += u64::from(u32::MAX);
+    }
+    let picked = crate::tools::gif_frames(track, 50, 0.0, None);
+    assert_eq!(picked.len(), 12);
+}
+
+#[test]
+fn to_gif_delays_add_up_to_the_clip_length() {
+    // 12 frames at 30 fps (0.4 s) sampled at 15 fps: 66.7 ms a frame cannot be one GIF delay, so
+    // they alternate 70 and 60 ms and still total 400 ms.
+    let mut movie = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let track = &mut movie.tracks[0];
+    track.timescale = 3000;
+    let picked = crate::tools::gif_frames(track, 15, 0.0, None);
+    assert_eq!(picked.len(), 6);
+    assert!(
+        picked.iter().all(|&(_, d)| d == 60 || d == 70),
+        "{picked:?}"
+    );
+    assert_eq!(picked.iter().map(|&(_, d)| d).sum::<u32>(), 400);
+}
+
+#[test]
+fn to_gif_scales_down_but_never_up() {
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"width": 8}),
+    )
+    .unwrap();
+    let (w, h, n, _) = gif_header(&out);
+    assert_eq!((w, h, n), (8, 8, 12));
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"width": 64}),
+    )
+    .unwrap();
+    assert_eq!(gif_header(&out).0, 16);
+    let out = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"width": 0}),
+    )
+    .unwrap();
+    assert_eq!(gif_header(&out).0, 16);
+}
+
+#[test]
+fn to_gif_decodes_a_long_clip_one_keyframe_group_at_a_time() {
+    // The whole clip (12 frames) is over the limit at full size; each 4-frame group is not,
+    // and the 8x8 GIF fits. Decoding everything at once used to fail here.
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 5;
+    let out = run_with(
+        &c,
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"width": 8}),
+    )
+    .unwrap();
+    assert_eq!(gif_header(&out).2, 12);
+}
+
+#[test]
+fn to_gif_too_big_for_the_limit_says_how_to_fix_it() {
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 5;
+    let err = run_with(&c, "video.to-gif", vec![blob(mp4_clip(), MP4)], json!({})).unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-GIF-TOO-BIG");
+    assert!(err.hint.as_deref().unwrap_or("").contains("shorter"));
+    let err = run(
+        "video.to-gif",
+        vec![blob(b"not a video at all", MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&err), "");
+    let err = run(
+        "video.to-gif",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"fps": 0}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
 #[test]
 fn muxer_is_deterministic() {
     let c = ctx();
