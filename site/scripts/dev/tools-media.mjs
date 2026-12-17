@@ -13,7 +13,7 @@ const only = process.argv.slice(2);
 const ALL = ['image-compress', 'image-convert', 'image-resize', 'image-crop', 'image-avatar', 'image-rounded', 'image-rotate', 'image-filters',
   'img-to-svg', 'image-bg-remove', 'screenshot-studio', 'image-watermark', 'image-pixelate', 'image-palette', 'image-base64', 'svg-to-png',
   'image-icon', 'strip-exif', 'qr-code', 'qr-wifi', 'qr-vcard', 'zip-create', 'zip-extract', 'hex-viewer', 'file-inspect', 'office-inspect',
-  'pdf-info', 'apple-heic', 'apple-deskew', 'apple-barcode'];
+  'pdf-info', 'apple-heic'];
 const want = (id) => !only.length || only.includes(id);
 
 let fails = 0, passes = 0;
@@ -131,7 +131,7 @@ async function runAction() {
   await sleep(150);
   return 'ok';
 }
-const previewReady = () => waitFor('(() => { const b = document.querySelector(".sx-wb .sx-save"); return b && !b.hidden && b.dataset.after ? Object.assign({}, b.dataset) : null; })()', 20000);
+const previewReady = () => waitFor('(() => { const b = document.querySelector(".sx-wb .sx-save"); return b && b.dataset.after ? Object.assign({}, b.dataset) : null; })()', 20000);
 const layoutChecks = async (id) => {
   const r = await p.ev(`({ legacy: document.querySelector(".sx-ws__body")?.childElementCount ?? -1, panels: document.querySelectorAll(".sx-wb .sx-panel:not(.sx-sec)").length, opts: !!document.querySelector(".sx-wb__rail .sx-sec--opts") })`);
   ok(`${id}: on the ctx API (no legacy panels, options in the rail)`, r.legacy === 0 && r.panels === 0 && r.opts, r);
@@ -498,7 +498,7 @@ if (want('hex-viewer')) {
   await p.ev('__T.seg("32")'); await sleep(300);
   ok('hex: 32 bytes per row', /^[0-9a-f]{8}  (\S\S ){31}\S\S  \|/.test(await p.ev('document.querySelector(".mx-hex").textContent')));
   await T(`__T.drop([new File([], "empty.bin")])`);
-  ok('hex: empty file says so', /empty/.test(await waitFor('document.querySelector(".mx-hex").textContent')));
+  ok('hex: empty file says so', /empty/.test(await waitFor('/empty/.test(document.querySelector(".mx-hex").textContent) && document.querySelector(".mx-hex").textContent', 5000) || ''));
   await layoutChecks('hex');
 }
 if (want('file-inspect')) {
@@ -562,17 +562,10 @@ if (want('apple-heic')) {
   ok('heic: …and writes WebP 1200 × 800', o.w === 1200 && o.h === 800 && /\.webp$/.test(o.name), o);
   await layoutChecks('apple-heic');
 }
-for (const [id, cmd, dropped] of [['apple-deskew', 'oxi apple deskew scan.jpg --enhance -o scan-straight.jpg', "oxi apple deskew 'my photo.heic' --enhance -o 'my photo-straight.jpg'"], ['apple-barcode', 'oxi apple barcode photo.jpg --json', "oxi apple barcode 'my photo.heic' --json"]]) {
-  if (!want(id)) continue;
-  await open(id);
-  const c = await p.ev('document.querySelector(".mx-cmd code").textContent');
-  ok(`${id}: shows the exact CLI command`, c === cmd, c);
-  ok(`${id}: no run button`, await p.ev('!document.querySelector(".sx-act") && !document.querySelector(".sx-wb .sx-file")'));
-  await T(`const dt = new DataTransfer(); dt.items.add(new File(["x"], "my photo.heic")); document.querySelector(".sx-th").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }))`);
-  await sleep(300);
-  const c2 = await p.ev('document.querySelector(".mx-cmd code").textContent');
-  ok(`${id}: a dropped file fills in its (quoted) name`, c2 === dropped, c2);
-  await layoutChecks(id);
+// Auto-deskew and the barcode scanner need macOS and the oxi CLI, so the web app does not list them.
+if (!only.length) {
+  const cli = await p.ev('(window.OXI_TOOLS || []).filter((t) => /^apple-(deskew|barcode)$/.test(t.id)).map((t) => t.id)');
+  ok('CLI-only tools (apple-deskew, apple-barcode) are not in the web catalog', Array.isArray(cli) && cli.length === 0, cli);
 }
 
 /* ------------------------------------------------ 390 px, both themes: overflow, bottom bar */

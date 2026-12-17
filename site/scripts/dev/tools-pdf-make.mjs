@@ -38,7 +38,7 @@ export async function watermark(T) {
   T.ok('watermark: diagonal text matrix is used', r && /0\.\d+ 0\.\d+ -0\.\d+ 0\.\d+ [\d.]+ [\d.]+ Tm/.test(r.pages[1].content), r ? r.pages[1].content.slice(-260) : '');
   const eng = o && await engineProbe(p, o);
   T.ok('watermark: the Rust engine reads it and sees the watermark', eng && eng.ok && /D\s*R\s*A\s*F\s*T|T\s*F\s*A\s*R\s*D/.test(eng.text), eng && (eng.error || JSON.stringify(eng.text.slice(0, 300))));
-  T.ok('watermark: result has before → after sizes', /B[\s\S]*B/.test(await text(p, '.sx-res__size')));
+  T.ok('watermark: result shows its size, not a before → after', /\d\s?(B|KB|MB)$/.test(await text(p, '.sx-res__size')) && !/→/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__size'));
   // slider and non-Latin text
   await setValue(p, `${opts} input[type=range][aria-label=Opacity]`, '70');
   await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, 'Конфиденциально');
@@ -197,7 +197,7 @@ export async function images(T) {
   T.ok('images: the JPEG is embedded untouched (byte-identical)', o && o.includes(jpg));
   const eng = o && await engineProbe(p, o, 'pdf.validate');
   T.ok('images: the Rust engine can open and validate it', eng && eng.ok !== undefined && !/CORRUPT|Corrupt/.test(eng.error), eng && eng.error);
-  T.ok('images: result shows before → after and a 3-page title', /3-page PDF/.test(await text(p, '.sx-res__title')) && /B[\s\S]*B/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__title'));
+  T.ok('images: result shows its size and a 3-page title', /3-page PDF/.test(await text(p, '.sx-res__title')) && /\d\s?(B|KB|MB)$/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__title'));
   // rotate b.jpg (row 3) → re-encoded, 200x100 pixels
   await click(p, '.pt-row--img:nth-child(3) .pt-acts .pt-rm:first-child'); await p.sleep(200);
   T.ok('images: the row shows it was turned', /turned 90/.test(await text(p, '.pt-row--img:nth-child(3) .pt-meta')));

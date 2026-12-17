@@ -350,12 +350,14 @@
       toast(what ? `Copied ${what}` : "Copied to clipboard");
       return true;
     } catch {
-      toast(`Select the text and press ${MOD}+C to copy`, "warn");
+      toast(TOUCH ? "Copying was blocked. Select the text and choose Copy." : `Select the text and press ${MOD}+C to copy`, "warn");
       return false;
     }
   }
 
-  function downloadFile(data, filename, mime = "application/octet-stream") {
+  /** Save a file. opts.button: confirm on that button ("Saved") instead of a toast, so nothing
+   *  covers the result the user is looking at. */
+  function downloadFile(data, filename, mime = "application/octet-stream", opts) {
     const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = el("a", { href: url, download: filename });
@@ -364,7 +366,29 @@
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
     playSound("save");
-    toast(`Saved ${filename} · ${fmtBytes(blob.size)}`);
+    const btn = opts && opts.button;
+    if (btn && btn.isConnected) savedFeedback(btn, `Saved ${filename}`);
+    else toast(`Saved ${filename} · ${fmtBytes(blob.size)}`);
+  }
+  /** A button says "Saved" with a check for a moment; screen readers hear it through a live region. */
+  function savedFeedback(btn, spoken) {
+    const t = btn.querySelector(".sx-act__t, span:not(.sx-act__spin):not(.sx-act__bar)");
+    if (!t) return;
+    if (!btn.dataset.label) btn.dataset.label = t.textContent;
+    clearTimeout(Number(btn.dataset.savedTimer || 0));
+    t.textContent = "Saved";
+    btn.classList.add("is-saved");
+    announce(spoken);
+    btn.dataset.savedTimer = String(setTimeout(() => {
+      t.textContent = btn.dataset.label;
+      btn.classList.remove("is-saved");
+    }, 2200));
+  }
+  let liveEl = null;
+  function announce(text) {
+    if (!liveEl) { liveEl = el("div", { class: "sx-vh", role: "status", "aria-live": "polite" }); document.body.append(liveEl); }
+    liveEl.textContent = "";
+    setTimeout(() => { liveEl.textContent = text; }, 30);
   }
 
   /* ------------------------------------------------ menus (popover on desktop, bottom sheet on phones) */
@@ -457,7 +481,14 @@
     store.set("oxi-mode", next);
     clearToasts();
     closeMenu(false);
-    $$("[data-set-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.setMode === next)));
+    // A ?mode= in the address would bring the old mode back on reload; the choice is saved instead.
+    if (prev && prev !== next && /[?&]mode=/.test(location.search)) {
+      try {
+        const u = new URL(location.href);
+        u.searchParams.delete("mode");
+        history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+      } catch { /* keep the address */ }
+    }
     if (!opts.silent) playSound("click");
     if (next === "advanced") {
       if (current) teardownView();
@@ -769,7 +800,7 @@
     return el("span", { class: `sx-badge sx-badge--${kind}`, text: b.toUpperCase() === "NEW" ? "New" : b });
   }
 
-  function makeCard(tool, idx, hits) {
+  function makeCard(tool, idx, hits, params) {
     const cat = catOf(tool);
     return el("article", { class: `sx-card ${cat.cls}`, style: { "--i": String(Math.min(idx || 0, 16)) } },
       el("a", {
@@ -780,7 +811,7 @@
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
           e.preventDefault();
           playSound("click");
-          openTool(tool.id);
+          openTool(tool.id, null, params);
         },
       },
         toolIcon(tool, "md"),
@@ -904,6 +935,8 @@
     const allLink = $("#sx-all-link");
     if (allLink) allLink.textContent = `All ${TOOLS.length} tools`;
   }
+  // The developer page quotes the CLI's own tool count; it also names this app's count, from the catalog.
+  for (const n of $$("[data-web-count]")) n.textContent = String(TOOLS.length);
 
   /* ------------------------------------------------ list views: all, category, search, recent, favorites */
   const listState = { filter: "all", sort: "popular" };
@@ -1044,7 +1077,9 @@
       }
     } else {
       gridEl.className = "sx-grid";
-      shown.forEach((t, i) => gridEl.append(makeCard(t, i, hitsFor ? hitsFor(t) : null)));
+      // "pdf to jpg" opens Convert anything with JPG already picked.
+      const to = route.name === "search" && typeof F.targetOf === "function" ? F.targetOf(route.arg) : null;
+      shown.forEach((t, i) => gridEl.append(makeCard(t, i, hitsFor ? hitsFor(t) : null, to && t.id === "convert-any" ? { format: to } : undefined)));
     }
 
     if (emptyEl) {
@@ -1054,7 +1089,7 @@
         const [head, text, btn] = route.name === "search"
           ? ["No tool matches that", "Try a format or a task: pdf, heic, compress, qr, json, password.", null]
           : route.name === "fav"
-            ? ["No favorites yet", `Press the star on any tool, or F on a tool page, to pin it here.`, ["Browse all tools", "#/tools"]]
+            ? ["No favorites yet", TOUCH ? "Tap the star on any tool to pin it here." : "Press the star on any tool, or F on a tool page, to pin it here.", ["Browse all tools", "#/tools"]]
             : route.name === "recent"
               ? ["Nothing opened yet", "Tools you open appear here so you can get back to them.", ["Browse all tools", "#/tools"]]
               : ["No tools with this filter", "Pick another filter above.", null];
@@ -1095,24 +1130,58 @@
     return new Promise((resolve) => c.toBlob((blob) => resolve(new File([blob], "sample-photo.png", { type: "image/png" })), "image/png"));
   }
   function samplePdf() {
-    // A one-page PDF with real text, written by hand with a correct xref table.
+    // A one-page report written by hand with a correct xref table. Its streams are stored without
+    // compression (a heading, a paragraph and a 200 × 120 colour chart as raw RGB), the way simple
+    // generators write PDFs, so Compress PDF has something real to shrink and text tools find text.
+    const enc = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 0xff; return u; };
+    const W = 200, H = 120;
+    const img = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const o = (y * W + x) * 3;
+        const bar = Math.floor(x / 40);
+        const top = H - 20 - [70, 52, 88, 40, 64][bar];
+        const inBar = x % 40 > 6 && x % 40 < 34 && y > top && y < H - 12;
+        const c = inBar ? [[217, 72, 15], [28, 126, 214], [47, 158, 68], [240, 140, 0], [132, 94, 247]][bar] : [246, 247, 248];
+        img[o] = c[0]; img[o + 1] = c[1]; img[o + 2] = c[2];
+      }
+    }
+    const para = [
+      "This one-page report was made in your browser to try this tool.",
+      "Nothing was uploaded: the file was written by the page itself.",
+      "Its text and the chart below are stored without compression,",
+      "the way many simple PDF writers save them, so a compressor",
+      "has real work to do. Oxibench runs every step in this tab.",
+    ];
+    let content = "BT /F1 26 Tf 72 760 Td (Oxibench sample report) Tj ET\n";
+    para.forEach((line, i) => { content += `BT /F1 12 Tf 72 ${724 - i * 18} Td (${line}) Tj ET\n`; });
+    content += "q 400 0 0 240 72 360 cm /Im1 Do Q\n";
+    content += "BT /F1 10 Tf 72 340 Td (Figure 1. Files processed per day, by family.) Tj ET\n";
     const objs = [
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-      null,
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R >>",
+      [`<< /Length ${content.length} >>\nstream\n${content}endstream`],
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      [`<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${img.length} >>\nstream\n`, img, "\nendstream"],
     ];
-    const content = "BT /F1 28 Tf 72 740 Td (Oxibench sample PDF) Tj ET\nBT /F1 13 Tf 72 708 Td (A one-page document made in your browser to try this tool.) Tj ET\n";
-    objs[3] = `<< /Length ${content.length} >>\nstream\n${content}endstream`;
-    let pdf = "%PDF-1.4\n";
+    const parts = [];
+    let len = 0;
+    const put = (p) => { const u = typeof p === "string" ? enc(p) : p; parts.push(u); len += u.length; };
+    put("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
     const offs = [];
-    objs.forEach((o, i) => { offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
-    const xref = pdf.length;
-    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-    for (const o of offs) pdf += `${String(o).padStart(10, "0")} 00000 n \n`;
-    pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-    return new File([pdf], "sample.pdf", { type: "application/pdf" });
+    objs.forEach((o, i) => {
+      offs.push(len);
+      put(`${i + 1} 0 obj\n`);
+      for (const p of Array.isArray(o) ? o : [o]) put(p);
+      put("\nendobj\n");
+    });
+    const xref = len;
+    let tail = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const o of offs) tail += `${String(o).padStart(10, "0")} 00000 n \n`;
+    tail += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    put(tail);
+    return new File(parts, "sample.pdf", { type: "application/pdf" });
   }
   function sampleWav() {
     const rate = 22050;
@@ -1218,7 +1287,32 @@
     pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   };
   const mimeOf = (name) => MIME_BY_EXT[F.extOf(name)] || "application/octet-stream";
-  const isTextual = (mime, name) => /^text\//.test(mime) || /json|xml|yaml|svg/.test(mime) || ["md", "csv", "txt", "json", "yaml", "yml", "toml", "svg", "html", "xml"].includes(F.extOf(name));
+  // Office files, e-books and archives are ZIPs ("…openxmlformats…" contains "xml" but is binary).
+  const TEXT_EXT = new Set(["md", "markdown", "csv", "tsv", "txt", "text", "log", "json", "jsonl", "ndjson", "yaml", "yml", "toml", "svg", "html", "htm", "xml", "css", "js", "sql", "ini", "srt", "vtt", "ics", "vcf", "diff", "patch"]);
+  const BINARY_EXT = new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "zip", "gz", "tgz", "zst", "xz", "bz2", "7z", "tar", "pdf", "rtf", "doc", "xls", "ppt", "wasm", "bin", "oxenc", "enc", "age", "ttf", "otf", "woff", "woff2", "jar", "apk"]);
+  function isTextual(mime, name) {
+    const ext = F.extOf(name);
+    if (BINARY_EXT.has(ext)) return false;
+    if (TEXT_EXT.has(ext)) return true;
+    return /^text\//.test(mime) || /^application\/(json|xml|yaml|x-yaml|toml|javascript|x-ndjson)$/.test(mime) || /^image\/svg\+xml$/.test(mime) || /\+(json|xml)$/.test(mime);
+  }
+  /** Tint of a file-type tile, by extension. */
+  function tileClass(name) {
+    const ext = F.extOf(name);
+    if (ext === "pdf") return "fmt--pdf";
+    if (/^(docx?|odt|rtf|md|markdown|html?|txt|epub)$/.test(ext)) return "fmt--docs";
+    if (/^(xlsx?|ods|csv|tsv)$/.test(ext)) return "fmt--sheets";
+    if (/^(pptx?|odp)$/.test(ext)) return "fmt--slides";
+    if (/^(zip|gz|tgz|zst|xz|bz2|7z|tar|jar|apk)$/.test(ext)) return "fmt--archive";
+    if (/^(json|ya?ml|toml|xml|oxenc|enc|age)$/.test(ext)) return "fmt--security";
+    if (/^(ttf|otf|woff2?|mp4|mov|webm|mkv|svg)$/.test(ext)) return "fmt--media";
+    return "";
+  }
+  const fileTile = (name) => el("span", { class: `sx-res__ext ${tileClass(name)}` },
+    svgUse("i-file"), el("b", { text: (F.extOf(name) || "file").toUpperCase().slice(0, 5) }));
+  /** Tools whose job is a smaller file: only they show "−42%" (a framed screenshot is meant to grow). */
+  const SIZE_GOAL = /compress|optimi[sz]e|minify|shrink|strip|exif|clean|zstd|gzip|metadata/i;
+  const isSizeGoal = (tool, opts) => (opts && typeof opts.sizeGoal === "boolean" ? opts.sizeGoal : Boolean(tool && SIZE_GOAL.test(`${tool.id} ${tool.name}`)));
   const EDITOR_FOR = { image: "image-editor", video: "video-editor", audio: "audio-editor", pdf: "pdf-editor" };
   function editorsFor(file) {
     const gs = F.groupsOfName(file.name, file.type);
@@ -1289,12 +1383,18 @@
     }
     if (isTextual(mime, name) && blob.size < 400000) {
       const pre = el("span", { class: "sx-res__text" });
-      blob.slice(0, 600).text().then((t) => { pre.textContent = t.split("\n").slice(0, 7).join("\n"); }).catch(() => {});
+      blob.slice(0, 600).text().then((t) => {
+        // Never draw binary as text: control bytes or replacement characters mean it is not text.
+        if (/[\u0000-\u0008\u000E-\u001F�]/.test(t)) { pre.replaceWith(fileTile(name)); return; }
+        pre.textContent = t.split("\n").slice(0, 7).join("\n");
+      }).catch(() => {});
       return pre;
     }
-    return el("span", { class: "sx-res__ext", text: (F.extOf(name) || "file").toUpperCase().slice(0, 5) });
+    return fileTile(name);
   }
 
+  /** opts: title, append, zipName, done (a "Done in 1.2 s." line for the header), sizeGoal (show −42%).
+   *  Returns the result box; box.oxiNext = { label, run(btn) } is the next step for the phone action bar. */
   function renderResults(host, list, opts, tool, track) {
     const items = list.map((f) => {
       const name = String(f.name || "result");
@@ -1302,12 +1402,25 @@
       const blob = f.blob instanceof Blob ? (f.blob.type ? f.blob : new Blob([f.blob], { type: mime })) : new Blob([f.bytes || f.data || ""], { type: mime });
       return { name, mime, blob, before: typeof f.before === "number" ? f.before : null, note: f.note || null, thumb: f.thumb || null };
     });
+    const sizeGoal = isSizeGoal(tool, opts);
     const total = items.reduce((s, i) => s + i.blob.size, 0);
-    const before = items.every((i) => i.before !== null) ? items.reduce((s, i) => s + i.before, 0) : null;
+    const before = sizeGoal && items.every((i) => i.before !== null) ? items.reduce((s, i) => s + i.before, 0) : null;
+    // Smaller is the goal: a saving is green; a file that grew is a warning, never styled like a saving.
     const delta = (b, a) => {
       if (!b) return null;
       const p = Math.round(((a - b) / b) * 100);
-      return el("span", { class: `sx-delta ${p < 0 ? "is-down" : p > 0 ? "is-up" : ""}`, text: p === 0 ? "same size" : `${p > 0 ? "+" : "−"}${Math.abs(p)}%` });
+      if (p > 0) return el("span", { class: "sx-delta is-up", text: `${p}% larger` });
+      return el("span", { class: `sx-delta ${p < 0 ? "is-down" : ""}`, text: p === 0 ? "same size" : `−${Math.abs(p)}%` });
+    };
+    const zipAll = async (btn) => {
+      if (typeof window.OXI_BUILD_ZIP !== "function") { toast("ZIP export is still loading. Try again in a moment.", "warn"); return; }
+      if (btn) btn.disabled = true;
+      try {
+        const zip = await window.OXI_BUILD_ZIP(await Promise.all(items.map(async (i) => ({ name: i.name, bytes: new Uint8Array(await i.blob.arrayBuffer()) }))));
+        downloadFile(zip, opts.zipName || `${tool ? tool.id : "oxibench"}-results.zip`, "application/zip", { button: btn });
+      } catch (err) {
+        toast(`Could not build the ZIP: ${err && err.message ? err.message : err}`, "err");
+      } finally { if (btn) btn.disabled = false; }
     };
     const ul = el("ul", { class: "sx-res__list" });
     for (const it of items) {
@@ -1315,19 +1428,20 @@
       track(url);
       const file = new File([it.blob], it.name, { type: it.mime });
       const textual = isTextual(it.mime, it.name) && it.blob.size < 2_000_000;
+      const showBefore = sizeGoal && it.before !== null;
       ul.append(el("li", { class: "sx-res__item" },
         thumbFor(it, url, track),
         el("span", { class: "sx-res__meta" },
           el("b", { class: "sx-res__name", title: it.name, text: it.name }),
           el("span", { class: "sx-res__size" },
-            it.before !== null ? el("span", { class: "sx-res__before", text: fmtBytes(it.before) }) : null,
-            it.before !== null ? svgUse("i-arrow") : null,
+            showBefore ? el("span", { class: "sx-res__before", text: fmtBytes(it.before) }) : null,
+            showBefore ? svgUse("i-arrow") : null,
             el("span", { text: fmtBytes(it.blob.size) }),
-            delta(it.before, it.blob.size)),
+            showBefore ? delta(it.before, it.blob.size) : null),
           it.note ? el("span", { class: "sx-res__note", text: it.note }) : null,
         ),
         el("span", { class: "sx-res__acts" },
-          el("button", { type: "button", class: `btn btn--sm ${items.length === 1 ? "btn--primary" : "btn--ghost"}`, onClick: () => downloadFile(it.blob, it.name, it.mime) }, svgUse("i-download"), el("span", { text: "Download" })),
+          el("button", { type: "button", class: `btn btn--sm ${items.length === 1 ? "btn--primary" : "btn--ghost"}`, onClick: (e) => downloadFile(it.blob, it.name, it.mime, { button: e.currentTarget }) }, svgUse("i-download"), el("span", { text: "Download" })),
           textual ? el("button", { type: "button", class: "btn btn--ghost btn--sm", "aria-label": `Copy ${it.name}`, onClick: async () => copyText(await it.blob.text(), it.name) }, svgUse("i-copy"), el("span", { class: "sx-hide-sm", text: "Copy" })) : null,
           el("button", { type: "button", class: "btn btn--ghost btn--sm sx-usein", "aria-haspopup": "menu", "aria-expanded": "false", onClick: (e) => useInMenu(e.currentTarget, file, tool) }, el("span", { text: "Use in…" }), svgUse("i-chevron")),
         ),
@@ -1339,23 +1453,15 @@
         el("b", { text: opts.title || (items.length === 1 ? "Your file is ready" : `${items.length} files are ready`) }),
         el("span", { class: "sx-res__sum" },
           before !== null ? `${fmtBytes(before)} → ${fmtBytes(total)}` : `${items.length} ${items.length === 1 ? "file" : "files"} · ${fmtBytes(total)}`,
-          before !== null ? delta(before, total) : null)),
-      items.length > 1 ? el("button", {
-        type: "button", class: "btn btn--primary btn--sm",
-        onClick: async (e) => {
-          const b = e.currentTarget;
-          if (typeof window.OXI_BUILD_ZIP !== "function") { toast("ZIP export is still loading. Try again in a moment.", "warn"); return; }
-          b.disabled = true;
-          try {
-            const zip = await window.OXI_BUILD_ZIP(await Promise.all(items.map(async (i) => ({ name: i.name, bytes: new Uint8Array(await i.blob.arrayBuffer()) }))));
-            downloadFile(zip, opts.zipName || `${tool ? tool.id : "oxibench"}-results.zip`, "application/zip");
-          } catch (err) {
-            toast(`Could not build the ZIP: ${err && err.message ? err.message : err}`, "err");
-          } finally { b.disabled = false; }
-        },
-      }, svgUse("i-download"), el("span", { text: "Download all (.zip)" })) : null,
+          before !== null ? delta(before, total) : null,
+          el("span", { class: "sx-res__done", text: opts.done || "", hidden: !opts.done }))),
+      items.length > 1 ? el("button", { type: "button", class: "btn btn--primary btn--sm", onClick: (e) => zipAll(e.currentTarget) },
+        svgUse("i-download"), el("span", { text: "Download all (.zip)" })) : null,
     );
     const box = el("section", { class: "sx-res", "aria-label": "Results" }, head, ul);
+    box.oxiNext = items.length === 1
+      ? { label: "Download", run: (btn) => downloadFile(items[0].blob, items[0].name, items[0].mime, { button: btn }) }
+      : { label: "Download all", run: (btn) => zipAll(btn) };
     if (!opts.append) host.textContent = "";
     host.append(box);
     playSound("success");
@@ -1384,7 +1490,7 @@
     const rows = [
       el("div", {}, el("dt", { text: "Takes" }), el("dd", {}, ...insEls)),
       outs ? el("div", {}, el("dt", { text: "Makes" }), el("dd", {}, ...outs.map((o) => el("span", { class: "fmt", text: o })))) : null,
-      el("div", {}, el("dt", { text: "Runs" }), el("dd", { class: "sx-about__plain", text: String(tool.kind || "").startsWith("apple:") ? "On macOS, with the oxi CLI or desktop app" : /^(wasm|ml|convert|editor):/.test(tool.kind) ? "In this tab, with the Rust engine. Offline after first use." : "In this tab. Nothing is uploaded." })),
+      el("div", {}, el("dt", { text: "Runs" }), el("dd", { class: "sx-about__plain", text: /^(wasm|ml|convert|editor):/.test(tool.kind) ? "In this tab, with the Rust engine. Offline after first use." : "In this tab. Nothing is uploaded." })),
     ];
     const cli = [];
     const cmds = Array.isArray(tool.cmds) ? tool.cmds : tool.cli ? [[null, tool.cli]] : [];
@@ -1396,16 +1502,21 @@
     }
     const related = TOOLS.filter((t) => t.cat === tool.cat && t.id !== tool.id)
       .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular))).slice(0, 4);
+    // Technical detail (command line, engine notes from ctx.details) in one disclosure, closed by default.
+    const detailsBody = el("div", { class: "sx-details__b" },
+      cli.length ? el("div", { class: "sx-details__sec" }, el("h3", { text: "Command line" }), ...cli) : null);
+    const details = el("details", { class: "sx-details sx-about__more", hidden: !cli.length },
+      el("summary", {}, el("span", { text: "Details" }), svgUse("i-chevron")), detailsBody);
     return el("section", { class: "sx-about", "aria-label": "About this tool" },
       el("h2", { class: "sx-about__h", text: "About this tool" }),
       el("dl", { class: "sx-about__dl" }, ...rows),
-      cli.length ? el("div", { class: "sx-about__sec" }, el("h3", { text: "Command line" }), ...cli) : null,
       related.length ? el("div", { class: "sx-about__sec" },
         el("h3", { text: `More ${cat.name}` }),
         el("ul", { class: "sx-about__rel" }, ...related.map((t) => el("li", {},
           el("a", { href: toolHash(t.id), onClick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); openTool(t.id); } },
             toolIcon(t, "xs"), el("span", { text: t.name }))))),
         el("a", { class: "sx-link sx-about__all", href: hashForView(`cat:${cat.id}`), dataset: { view: `cat:${cat.id}` } }, `All ${countByCat.get(cat.id)} tools`, svgUse("i-arrow"))) : null,
+      details,
     );
   }
 
@@ -1429,11 +1540,11 @@
           items: [
             tool.cli ? { label: "Copy CLI command", icon: "i-copy", onClick: () => copyText(tool.cli, "command") } : null,
             { label: "Copy link", icon: "i-share", onClick: () => copyText(`${location.origin}${location.pathname}${toolHash(tool.id)}`, "link") },
-            { label: favorites.has(tool.id) ? "Remove from favorites" : "Add to favorites", icon: "i-star", hint: "F", onClick: () => toggleFav(tool.id) },
+            { label: favorites.has(tool.id) ? "Remove from favorites" : "Add to favorites", icon: "i-star", hint: TOUCH ? null : "F", onClick: () => toggleFav(tool.id) },
             { label: "Reset remembered options", icon: "i-reset", disabled: !prefs.any(), onClick: () => { prefs.clear(); openTool(tool.id); toast("Options reset to their defaults"); } },
             { sep: true },
             { label: `All ${cat.name} tools`, icon: "i-grid", onClick: () => go(hashForView(`cat:${cat.id}`)) },
-            { label: "Keyboard shortcuts", icon: "i-keys", hint: "?", onClick: () => showShortcuts() },
+            TOUCH ? null : { label: "Keyboard shortcuts", icon: "i-keys", hint: "?", onClick: () => showShortcuts() },
           ].filter(Boolean),
         });
       },
@@ -1501,11 +1612,15 @@
       wb.status = el("div", { class: "sx-status", hidden: true, role: "status" });
       wb.results = el("div", { class: "sx-wb__res" });
       wb.output.append(wb.status, wb.results);
+      const about = aboutCard(tool, cat);
+      wb.detailsEl = $(".sx-details", about);
+      wb.details = $(".sx-details__b", about);
       wb.root = el("div", { class: "sx-wb" },
         el("div", { class: "sx-wb__main" }, wb.input, wb.legacy, wb.output),
-        el("aside", { class: "sx-wb__rail", "aria-label": "Options and details" }, wb.options, wb.action, aboutCard(tool, cat)));
+        el("aside", { class: "sx-wb__rail", "aria-label": "Options and details" }, wb.options, wb.action, about));
       toolSec.append(el("div", { class: `sx-tool ${cat.cls}` }, toolHeader(tool, cat), wb.root, wb.bar));
       mount = wb.legacy;
+      setupNextStep(wb);
       // Rail or stacked: decided by the width the workbench gets, not the window.
       if ("ResizeObserver" in window) {
         const rail = $(".sx-wb__rail", wb.root);
@@ -1557,12 +1672,104 @@
     } else {
       mount.append(el("div", { class: "sx-msg sx-msg--warn", text: "This tool is still loading. Reload the page if it does not appear." }));
     }
-    if (wb) enhanceLegacy(tool, wb, ctx);
+    if (wb) { enhanceLegacy(tool, wb, ctx); detectLive(wb); }
     // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
     if (files && files.length > 1) {
       const h = current.dropHandler && current.dropHandler(files);
       if (h) h(files);
     }
+  }
+
+  /* After a result, the bottom bar (phones and narrow windows) turns into the next step: Download or
+   * Download all, plus "Run again" when the tool has a primary action. Any edit (an option, a new file)
+   * or clearing the results brings the tool's own action back. The desktop rail keeps its action. */
+  function setupNextStep(wb) {
+    wb.next = el("div", { class: "sx-actionbar__next" });
+    wb.bar.append(wb.next);
+    wb.nextOn = false;
+    wb.syncBar = () => { wb.bar.hidden = !(current && current.primaryCtl); };
+    const hasPrimary = () => Boolean(current && (current.primaryCtl || (current.legacyPrimary && current.legacyPrimary.isConnected)));
+    wb.setNext = (box) => {
+      const nx = box && box.oxiNext;
+      if (!nx) return;
+      wb.next.textContent = "";
+      wb.next.append(...[
+        el("button", { type: "button", class: "btn btn--primary sx-nextbtn sx-nextbtn--dl", onClick: (e) => nx.run(e.currentTarget) },
+          svgUse("i-download"), el("span", { text: nx.label })),
+        hasPrimary() ? el("button", {
+          type: "button", class: "btn btn--ghost sx-nextbtn sx-nextbtn--again",
+          onClick: () => { wb.clearNext(); runPrimary(); },
+        }, svgUse("i-reset"), el("span", { text: "Run again" })) : null,
+      ].filter(Boolean));
+      wb.nextOn = true;
+      wb.bar.classList.add("is-next");
+      wb.bar.hidden = false;
+    };
+    wb.clearNext = () => {
+      if (!wb.nextOn) return;
+      wb.nextOn = false;
+      wb.bar.classList.remove("is-next");
+      wb.next.textContent = "";
+      wb.syncBar();
+    };
+    const onEdit = (e) => { if (e.isTrusted && e.target instanceof Element && !e.target.closest(".sx-wb__res")) wb.clearNext(); };
+    wb.root.addEventListener("input", onEdit);
+    wb.root.addEventListener("change", onEdit);
+    const mo = new MutationObserver(() => { if (wb.nextOn && !wb.results.querySelector(".sx-res")) wb.clearNext(); });
+    mo.observe(wb.results, { childList: true });
+    activeCleanups.push(() => mo.disconnect());
+  }
+
+  /* Engine status lines ("Engine module "pdf" is loaded…") are detail, not part of the task: they live
+   * in Details. A note that says something the user must act on (a first download of 3 MB, a model to
+   * add) stays where the tool put it. Its section hides when nothing else is in it. */
+  const ENGINE_NOTE = /^(Checking the in-browser engine|Engine module .+ is loaded|Uses engine module)/;
+  function routeEngineNote(node, sec) {
+    const wb = current && current.wb;
+    if (!wb || !node.parentNode) return;
+    const ph = document.createComment("note");
+    node.parentNode.insertBefore(ph, node);
+    const body = $(".sx-sec__b", sec) || sec;
+    const place = () => {
+      const t = node.textContent.trim();
+      const tech = !t || ENGINE_NOTE.test(t);
+      if (tech && node.parentNode !== wb.details) wb.details.append(node);
+      else if (!tech && node.parentNode === wb.details) ph.after(node);
+      sec.hidden = body.children.length === 0;
+      wb.detailsEl.hidden = ![...wb.details.children].some((c) => c.textContent.trim());
+    };
+    place();
+    const mo = new MutationObserver(place);
+    mo.observe(node, { childList: true, characterData: true, subtree: true });
+    activeCleanups.push(() => mo.disconnect());
+  }
+
+  /** Bring a fresh result into view below the sticky header and above the bottom bar (CSS scroll margins). */
+  function revealResult(box) {
+    requestAnimationFrame(() => {
+      if (!box.isConnected) return;
+      const nav = $(".nav");
+      const top = nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0;
+      const bar = current && current.wb && current.wb.bar;
+      const barTop = bar && !bar.hidden && getComputedStyle(bar).display !== "none" ? bar.getBoundingClientRect().top : window.innerHeight;
+      const first = $(".sx-res__item", box) || box;
+      const r = box.getBoundingClientRect();
+      if (r.top >= top && first.getBoundingClientRect().bottom <= barTop) return; // already on screen
+      box.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
+    });
+  }
+
+  /* Instant tools (output shows as soon as the tool opens, no file to add) put the output before the
+   * options when stacked, so a phone shows the password, QR code or count without scrolling. */
+  function detectLive(wb) {
+    const check = () => {
+      if (!wb.root.isConnected || wb.root.classList.contains("is-live") || (current && current.hasFileDrop)) return;
+      const shown = [...wb.output.children].some((c) => c !== wb.status && c !== wb.results && !c.hidden && c.textContent.trim());
+      if (shown) wb.root.classList.add("is-live");
+    };
+    requestAnimationFrame(check);
+    const t = setTimeout(check, 500);
+    activeCleanups.push(() => clearTimeout(t));
   }
 
   /* Give legacy (ctx.panel) tools the shared frame: a mirrored primary action on narrow
@@ -1600,11 +1807,21 @@
     const barBtn = el("button", { type: "button", class: "btn btn--primary sx-act sx-act--bar", onClick: () => { if (mirrored) mirrored.click(); } },
       el("span", { class: "sx-act__t" }));
     const sync = () => {
-      if (!mirrored || current.primaryCtl) { wb.bar.hidden = true; return; }
-      $(".sx-act__t", barBtn).textContent = mirrored.textContent.trim();
-      barBtn.disabled = mirrored.disabled;
+      if (current.primaryCtl) return; // ctx.action owns the bar
+      if (mirrored) {
+        $(".sx-act__t", barBtn).textContent = mirrored.textContent.trim();
+        barBtn.disabled = mirrored.disabled;
+      }
+      if (wb.nextOn) { wb.bar.hidden = false; return; }
+      if (!mirrored) { wb.bar.hidden = true; return; }
       wb.bar.hidden = visible || mirrored.hidden || !mirrored.isConnected;
     };
+    wb.syncBar = () => { if (current.primaryCtl) wb.bar.hidden = false; else sync(); };
+    // A run of the legacy primary action: its result may be revealed, and the bar shows the action again.
+    const onRun = (e) => {
+      if (mirrored && e.target instanceof Element && e.target.closest("button") === mirrored) { current.runAt = Date.now(); wb.clearNext(); }
+    };
+    wb.root.addEventListener("click", onRun, true);
     const find = () => {
       if (current.primaryCtl) return;
       const cand = $$("button.btn--primary", wb.legacy).find((b) => RUN_RE.test(b.textContent.trim()) && !/^(Download|Copy|Save)\b/i.test(b.textContent.trim()) && !b.closest("[hidden]"));
@@ -1620,7 +1837,7 @@
           io = new IntersectionObserver((ents) => { for (const en of ents) visible = en.isIntersecting; sync(); }, { rootMargin: "0px 0px -72px 0px" });
           io.observe(mirrored);
         }
-        if (!barBtn.isConnected) wb.bar.append(barBtn);
+        if (!barBtn.isConnected) wb.bar.prepend(barBtn);
       }
       sync();
     };
@@ -1628,7 +1845,7 @@
     const mo = new MutationObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(find); });
     mo.observe(wb.legacy, { childList: true, subtree: true });
     find();
-    activeCleanups.push(() => { mo.disconnect(); if (attrObs) attrObs.disconnect(); if (io) io.disconnect(); cancelAnimationFrame(raf); wb.legacy.removeEventListener("change", onChange); });
+    activeCleanups.push(() => { mo.disconnect(); if (attrObs) attrObs.disconnect(); if (io) io.disconnect(); cancelAnimationFrame(raf); wb.legacy.removeEventListener("change", onChange); wb.root.removeEventListener("click", onRun, true); });
   }
 
   function makeCtx(tool, files, params, wb, mount, track) {
@@ -1681,7 +1898,16 @@
       options(title, ...nodes) {
         const s = section(title, nodes, "sx-sec--opts", true);
         host("options").append(s);
+        if (wb) for (const n of nodes) if (n instanceof Element && n.classList.contains("xw-note")) routeEngineNote(n, s);
         return s;
+      },
+
+      /* Technical detail for people who want it (engine module, versions, limits): the closed
+       * "Details" disclosure under About, never the main flow. */
+      details(...nodes) {
+        if (!wb) { mount.append(...nodes.filter(Boolean)); return; }
+        wb.details.append(...nodes.filter(Boolean));
+        wb.detailsEl.hidden = false;
       },
       output(title, ...nodes) {
         const s = section(title, nodes, "sx-sec--out");
@@ -1716,7 +1942,7 @@
           wb.action.textContent = "";
           wb.action.append(btns[0]);
           wb.bar.textContent = "";
-          wb.bar.append(btns[1]);
+          wb.bar.append(btns[1], wb.next);
           wb.bar.hidden = false;
           wb.root.classList.add("has-action");
         } else mount.append(btns[0]);
@@ -1731,6 +1957,8 @@
         async function trigger() {
           if (busy || disabled) return;
           playSound("click");
+          current.runAt = Date.now();
+          if (wb) wb.clearNext();
           let r;
           try {
             r = o.run && o.run();
@@ -1760,22 +1988,36 @@
         };
         current.primaryCtl = ctl;
         if (wb) wb.bar.hidden = false;
+        if (wb && wb.nextOn) wb.bar.classList.add("is-next");
         return ctl;
       },
 
       results(list, opts) {
         const target = wb ? wb.results : mount;
         if (!list || !list.length) { target.textContent = ""; return null; }
+        // One success state: a "Done in …" line already shown moves into the result's header.
+        const o = Object.assign({}, opts || {});
+        if (wb && !o.done && !wb.status.hidden && wb.status.classList.contains("sx-status--ok")) o.done = wb.status.textContent.trim();
         ctx.status(null);
-        return renderResults(target, list, opts || {}, tool, track);
+        const box = renderResults(target, list, o, tool, track);
+        if (wb) {
+          wb.setNext(box);
+          // Reveal the result after a run the user started (not on every live update while typing).
+          if (current.runAt && Date.now() - current.runAt < 15 * 60e3) { current.runAt = 0; revealResult(box); }
+        }
+        return box;
       },
 
       status(kind, text, opts) {
         const s = wb ? wb.status : null;
         if (!s) { if (kind && text) toast(text, kind === "err" ? "err" : kind === "warn" ? "warn" : "info"); return; }
         clearTimeout(statusTimer);
-        if (!kind) { s.hidden = true; s.textContent = ""; return; }
+        // A hidden banner keeps no kind: scripts and styles that read sx-status--busy must not see a stale one.
+        if (!kind) { s.hidden = true; s.textContent = ""; s.className = "sx-status"; return; }
         const o = opts || {};
+        // A success line after the result: shown in the result's header, not as a second banner.
+        const doneEl = kind === "ok" && !o.code ? $$(".sx-res__done", wb.results).pop() : null;
+        if (doneEl) { doneEl.textContent = text; doneEl.hidden = false; s.hidden = true; s.textContent = ""; s.className = "sx-status"; return; }
         s.className = `sx-status sx-status--${kind}`;
         s.setAttribute("role", kind === "err" ? "alert" : "status");
         s.textContent = "";
@@ -1800,15 +2042,66 @@
 
       /* Legacy file box; also registers the tool's drop/paste target. */
       fileDrop({ accept, multiple, label, hint, onFiles, sample }) {
+        const firstDrop = !legacyDrop;
         if (!legacyDrop) legacyDrop = { accept: accept || "", multiple: Boolean(multiple), onFiles };
+        current.hasFileDrop = true;
+        if (firstDrop) legacyDrop.onFiles = (fs) => take(fs);
         const input = el("input", { type: "file", accept: accept || null, multiple: Boolean(multiple), hidden: true });
+        // Every tool shows what it holds. Tools that list their files themselves keep their list; for
+        // the others the shell lists them under the box, with Remove (which starts the tool afresh).
+        // A single file from home arrives as ctx.file; several go through take() after the tool starts.
+        let held = firstDrop && files && files.length === 1 ? files.slice() : [];
+        const autoUl = el("ul", { class: "sx-files sx-files--auto", hidden: true, "aria-label": "Files in this tool" });
+        let autoRaf = 0;
+        let autoObs = null;
+        const removeAll = () => {
+          const was = held.slice();
+          playSound("click");
+          go(toolHash(tool.id), { replace: true, force: true, keepScroll: true });
+          toast(was.length === 1 ? `Removed ${was[0].name}` : `Removed ${was.length} files`, { kind: "info", action: { label: "Undo", run: () => openTool(tool.id, was) } });
+        };
+        const drawAuto = () => {
+          autoRaf = 0;
+          if (!box.isConnected) return;
+          if (!autoUl.isConnected) box.after(autoUl);
+          const scope = box.closest(".sx-wb__in, .sx-ws__body") || box.parentElement;
+          autoUl.hidden = true;
+          autoUl.textContent = "";
+          // A tool with its own file list beside the box (even an empty one) keeps it: it knows what it holds.
+          if (box.parentElement && box.parentElement.querySelector(":scope > ul:not(.sx-files--auto)")) return;
+          const shownText = held.length ? scope.innerText : "";
+          const listed = held.length > 0 && held.every((f) => shownText.includes(f.name));
+          if (!held.length || listed) return;
+          held.slice(0, 20).forEach((f, i) => autoUl.append(el("li", {},
+            el("span", { text: f.name, title: f.name }),
+            el("span", { class: "sx-files__size", text: fmtBytes(f.size) }),
+            held.length === 1 || i === Math.min(held.length, 20) - 1
+              ? el("button", { type: "button", class: "btn btn--ghost btn--sm", "aria-label": held.length === 1 ? `Remove ${f.name}` : "Remove all files", onClick: (e) => { e.stopPropagation(); removeAll(); } }, held.length === 1 ? "Remove" : "Remove all")
+              : null)));
+          if (held.length > 20) autoUl.append(el("li", {}, el("span", { text: `+ ${held.length - 20} more` })));
+          autoUl.hidden = false;
+        };
+        const scheduleAuto = () => {
+          if (!autoRaf) autoRaf = requestAnimationFrame(drawAuto);
+          if (!autoObs && box.isConnected) {
+            const scope = box.closest(".sx-wb__in, .sx-ws__body") || box.parentElement;
+            autoObs = new MutationObserver((recs) => { if (recs.some((r) => !autoUl.contains(r.target))) scheduleAuto(); });
+            autoObs.observe(scope, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+            activeCleanups.push(() => { autoObs.disconnect(); cancelAnimationFrame(autoRaf); });
+          }
+        };
+        if (held.length) setTimeout(scheduleAuto, 300);
         // Once a file is in, the box shrinks to one line. Tools with a file list beside the box
         // (a sibling <ul>) shrink it from CSS while the list has rows, so Remove brings it back.
         const take = (fs) => {
           if (!fs.length) return;
           playSound("drop");
-          if (!box.parentElement || !box.parentElement.querySelector(":scope > ul")) box.classList.add("is-loaded");
+          current.runAt = Date.now();
+          if (!box.parentElement || !box.parentElement.querySelector(":scope > ul:not(.sx-files--auto)")) box.classList.add("is-loaded");
+          held = multiple ? held.concat(fs) : fs.slice(0, 1);
           onFiles(fs);
+          scheduleAuto();
+          setTimeout(scheduleAuto, 400);
         };
         const kinds = acceptLabel(accept);
         const ins = F.inputsOf(tool);
@@ -1985,7 +2278,6 @@
           toast(files.length === 1 ? `Cleared ${file.name}` : `Cleared ${files.length} files`, { kind: "info", action: { label: "Undo", run: () => handleUniversalFiles(files) } });
         } }, svgUse("i-close")),
       ),
-      el("dl", { class: "sx-facts" }, ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
       convertBox,
       multi.length ? el("div", {},
         el("p", { class: "label sx-result__label", text: `All ${files.length} files` }),
@@ -1997,6 +2289,10 @@
       el("p", { class: "label sx-result__label", text: "Best tools for this file" }),
       actions,
       editors.length ? el("div", { class: "sx-result__eds" }, ...editors.map((t) => el("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => openTool(t.id, [file]) }, svgUse("i-edit"), `Open in ${t.name}`))) : null,
+      // What the file is (type, version, checksum): there for those who want it, after the actions.
+      el("details", { class: "sx-details sx-result__more" },
+        el("summary", {}, el("span", { text: "File details" }), svgUse("i-chevron")),
+        el("dl", { class: "sx-facts" }, ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))))),
     ].filter(Boolean));
     playSound("success");
   }
@@ -2044,11 +2340,18 @@
           const txt = await navigator.clipboard.readText();
           if (txt) { handleUniversalFiles([textAsFile(txt)]); return; }
         }
-        toast(`Press ${MOD}+V anywhere on the page to paste a file or text`, "info");
+        toast(pasteHelp(), "info");
       } catch {
-        toast(`Press ${MOD}+V anywhere on the page to paste a file or text`, "info");
+        toast(pasteHelp(), "info");
       }
     });
+  }
+
+  /* Phones have no ⌘+V: say what works there. */
+  function pasteHelp() {
+    return TOUCH
+      ? "Nothing to paste, or the browser did not allow it. Copy a photo or text first, or tap Choose a file."
+      : `Press ${MOD}+V anywhere on the page to paste a file or text`;
   }
 
   function textAsFile(txt) {
@@ -2240,7 +2543,8 @@
       go(hashForView(viewBtn.dataset.view));
       return;
     }
-    const routeLink = e.target.closest('a[href^="#/"]');
+    // A link whose own handler already navigated (cards, chips: they may pass files or a format) is done.
+    const routeLink = !e.defaultPrevented && e.target.closest('a[href^="#/"]');
     if (routeLink && !(e.metaKey || e.ctrlKey || e.shiftKey)) {
       e.preventDefault();
       go(routeLink.getAttribute("href"));

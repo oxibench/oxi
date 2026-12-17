@@ -436,8 +436,10 @@ window.__t = {
     await __t.waitFor(() => !act.classList.contains('is-busy') && !(st() && /sx-status--busy/.test(st().className)), ms);
     obs.disconnect();
     const s = st();
-    const kind = s && !s.hidden ? (/sx-status--(\\w+)/.exec(s.className) || [])[1] : null;
-    return { ms: Math.round(performance.now() - t0), kind, text: s && !s.hidden ? s.textContent : '', statuses: [...statuses] };
+    // A plain success shows once, in the result header (.sx-res__done), not as a status banner.
+    const done = root.querySelector('.sx-res__done:not([hidden])');
+    const kind = s && !s.hidden ? (/sx-status--(\\w+)/.exec(s.className) || [])[1] : done ? 'ok' : null;
+    return { ms: Math.round(performance.now() - t0), kind, text: s && !s.hidden ? s.textContent : done ? done.textContent : '', statuses: [...statuses] };
   },
   /** Click the Download button of result i (or "Download all (.zip)" with zip) and return the file. */
   async download(root, zip = false, i = 0) {
@@ -508,7 +510,7 @@ for (const mode of modes) {
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 150 && page.missing.length === 0, `150 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.tools === 148 && page.missing.length === 0, `148 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
     report(page.wasmTools === 36, `36 wasm tools (${page.wasmTools})`);
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);

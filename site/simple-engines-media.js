@@ -688,7 +688,7 @@
   }
 
   /** A file list with a "previewed" row, remove buttons and Clear all. */
-  function fileList(ctx, { onPick, onRemove, onClear, min = 2 }) {
+  function fileList(ctx, { onPick, onRemove, onClear, min = 1 }) {
     const { el } = ctx;
     const ul = el("ul", { class: "sx-files mx-files", hidden: true });
     const sum = el("span", {});
@@ -698,7 +698,8 @@
       nodes: [head, ul],
       draw(files, sel, showPick) {
         ul.textContent = "";
-        head.hidden = files.length < min;
+        // One file: its row (name, size, Remove). Two or more: also the count and Clear all.
+        head.hidden = files.length < Math.max(2, min);
         ul.hidden = files.length < min;
         sum.textContent = `${files.length} files · ${ctx.fmtBytes(files.reduce((a, f) => a + f.size, 0))}`;
         files.forEach((f, i) => ul.append(el("li", { class: i === sel && showPick ? "is-on" : null },
@@ -773,7 +774,7 @@
       }
       throw fail(`${file.name}: ${(e && e.message) || "the HEIC photo could not be decoded."}`, (e && e.code) || "E-HEIC-DECODE");
     }
-    if (r.width * r.height > MAX_PIXELS) throw fail(`${file.name} is too large to edit in the browser (over 50 MP). Use the oxi CLI.`, "E-IMAGE-TOO-BIG");
+    if (r.width * r.height > MAX_PIXELS) throw fail(`${file.name} is too large to edit in a browser tab (over 50 MP).`, "E-IMAGE-TOO-BIG");
     return { draw: r.canvas, w: r.width, h: r.height, type: "image/heic", close() { r.canvas.width = 0; } };
   }
 
@@ -814,19 +815,21 @@
     const head = new Uint8Array(await file.slice(0, 1 << 20).arrayBuffer());
     const dim = imageHeaderSize(head);
     if (dim && dim.w * dim.h > MAX_PIXELS) {
-      throw fail(`${file.name} is ${dim.w} × ${dim.h} px (${Math.round((dim.w * dim.h) / 1e6)} MP), more than this browser can edit (about 50 MP). Use the oxi CLI for huge images.`, "E-IMAGE-TOO-BIG");
+      throw fail(`${file.name} is ${dim.w} × ${dim.h} px (${Math.round((dim.w * dim.h) / 1e6)} MP), more than a browser tab can edit safely (about 50 MP).`, "E-IMAGE-TOO-BIG");
     }
     let bmp;
     try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); } catch {
       // iPhone photos: decoded by this browser's HEVC decoder (editors/heic-decode.js).
       if (isHeicHead(head)) return decodeHeicFile(file);
       const t = dim ? dim.type : file.type;
-      const hint = /tiff|heic|heif|avif|jxl|psd|raw/i.test(`${file.type} ${file.name}`) || !t
+      // Formats every browser reads: failing on one of those means the file itself is broken.
+      const webFmt = /\.(jpe?g|png|webp|gif|bmp|ico|svg)$/i.test(file.name) || /^image\/(jpeg|png|webp|gif|bmp)/.test(t || "");
+      const hint = !webFmt && (/tiff|heic|heif|avif|jxl|psd|raw/i.test(`${file.type} ${file.name}`) || !t)
         ? " This browser cannot read this format: try Convert anything, which uses the Rust engine."
-        : " It may be damaged or cut off.";
+        : " It looks damaged or cut off, or it is not really an image. If it opens elsewhere, save or export it again, then try once more.";
       throw fail(`${file.name} could not be decoded as an image.${hint}`, "E-IMAGE-DECODE");
     }
-    if (bmp.width * bmp.height > MAX_PIXELS) { bmp.close(); throw fail(`${file.name} is too large to edit in the browser (over 50 MP). Use the oxi CLI.`, "E-IMAGE-TOO-BIG"); }
+    if (bmp.width * bmp.height > MAX_PIXELS) { bmp.close(); throw fail(`${file.name} is too large to edit in a browser tab (over 50 MP).`, "E-IMAGE-TOO-BIG"); }
     return { draw: bmp, w: bmp.width, h: bmp.height, type: (dim && dim.type) || file.type || "", close() { bmp.close(); } };
   }
 
@@ -1359,10 +1362,11 @@
       afterCap.textContent = out.cap || `${out.w} × ${out.h} · ${ctx.fmtBytes(size)}`;
       afterCap.title = `${size.toLocaleString()} bytes`;
       const pct = file.size ? Math.round(((size - file.size) / file.size) * 100) : 0;
-      badge.hidden = false;
+      // Only tools whose job is a smaller file show the before → after badge (a framed screenshot is meant to grow).
+      badge.hidden = !cfg.sizeGoal;
       badge.className = `sx-save${size > file.size ? " sx-save--up" : ""}`;
       const diff = size - file.size;
-      badge.textContent = `${ctx.fmtBytes(file.size)} → ${ctx.fmtBytes(size)} (${diff > 0 ? "+" : diff < 0 ? "−" : "±"}${Math.abs(pct)}%)`;
+      badge.textContent = `${ctx.fmtBytes(file.size)} → ${ctx.fmtBytes(size)} (${diff < 0 ? `${Math.abs(pct)}% smaller` : diff > 0 ? `${pct}% larger` : "same size"})`;
       badge.title = diff < 0 ? `Saves ${(-diff).toLocaleString()} bytes` : diff > 0 ? `${diff.toLocaleString()} bytes larger` : "Same size";
       badge.dataset.before = String(file.size);
       badge.dataset.after = String(size);
@@ -1415,7 +1419,7 @@
         seen.set(k, n + 1);
         if (n) o.name = o.name.replace(/(\.[^.]+)?$/, (ext) => ` (${n + 1})${ext}`);
       }
-      rh.show(outs, { zipName: `${cfg.zipName || "images"}.zip` });
+      rh.show(outs, { zipName: `${cfg.zipName || "images"}.zip`, sizeGoal: Boolean(cfg.sizeGoal) });
       if (stopBatch) ctx.status("warn", `Stopped after ${outs.length} of ${queue.length} images.`);
       else if (errs.length) ctx.status("warn", `${errs.length} of ${queue.length} could not be processed. ${errs[0].f.name}: ${errText(errs[0].e)}`, { code: errs[0].e.code });
       else if (queue.length > 1) ctx.status("ok", `${outs.length} images ready. Download all saves them as one ZIP.`);
@@ -1433,8 +1437,8 @@
 
   /* ------------------------------------------------ IMAGE TOOLS */
   const IMAGE_MODES = {
-    compress: { verb: "Compress", ing: "Compressing", multi: true, zip: "compressed-images" },
-    convert: { verb: "Convert", ing: "Converting", multi: true, zip: "converted-images" },
+    compress: { verb: "Compress", ing: "Compressing", multi: true, sizeGoal: true, zip: "compressed-images" },
+    convert: { verb: "Convert", ing: "Converting", multi: true, sizeGoal: true, zip: "converted-images" },
     heic: { verb: "Convert", ing: "Converting", multi: true, zip: "converted-photos", accept: ".heic,.heif,image/heic,image/heif", label: "Drop iPhone photos (HEIC) here or click to pick",
       hint: "Decoded by this browser: Safari, or Chrome and Edge on a Mac or Windows PC. Nothing is uploaded.", sample: makeHeicSampleFile },
     resize: { verb: "Resize", ing: "Resizing", multi: true, zip: "resized-images" },
@@ -1449,7 +1453,7 @@
     pixelate: { verb: "Pixelate", ing: "Pixelating", multi: true, zip: "pixelated-images" },
     svgpng: { verb: "Render PNG", ing: "Rendering", multi: true, zip: "rendered-svgs", accept: ".svg,image/svg+xml", sample: makeSampleSvgFile, label: "Drop SVG files here or click to pick", hint: "SVG only. Rendered in this tab; scripts and external links in the SVG never run." },
     ico: { verb: "Make icon", ing: "Building", multi: true, zip: "icons", sample: makeLogoSampleFile },
-    strip: { verb: "Remove metadata", ing: "Cleaning", multi: true, zip: "clean-images", sample: makeExifSampleFile, accept: "image/*", hint: "JPEG, PNG and WebP are cleaned without re-encoding. Nothing is uploaded." },
+    strip: { verb: "Remove metadata", ing: "Cleaning", multi: true, sizeGoal: true, zip: "clean-images", sample: makeExifSampleFile, accept: "image/*", hint: "JPEG, PNG and WebP are cleaned without re-encoding. Nothing is uploaded." },
     palette: { live: true, outTitle: "Colours" },
     base64: { live: true, outTitle: "Data URI" },
   };
@@ -1560,7 +1564,7 @@
       bgSel = P("backdrop", sel([["#e8622b,#1b1f29", "Copper"], ["#3b82f6,#1e1b4b", "Midnight"], ["#10b981,#0f172a", "Emerald"], ["#ec4899,#6366f1", "Sunset"], ["#f4f4f5,#d4d4d8", "Light grey"]]), "#e8622b,#1b1f29");
       padIn = P("pad", range(16, 160, 56, 4), 56);
       barCb = check("bar", "Window title bar", true);
-      add(fieldOf(el, "Backdrop", bgSel), fieldOf(el, "Padding", padIn, outOf(padIn, (v) => `${v} px`)), barCb.node, fieldOf(el, "Format", fmtSel), qField);
+      add(fieldOf(el, "Backdrop", bgSel), fieldOf(el, "Padding", padIn, outOf(padIn, (v) => `${v}\u202Fpx`)), barCb.node, fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "watermark") {
       wmText = P("text", el("input", { type: "text", value: "© Oxibench", maxlength: "120" }), "© Oxibench");
       wmPlace = segOf(ctx, "place", [["center", "Centre"], ["tile", "Tiled"], ["corner", "Corner"]], "center", changed);
@@ -1568,7 +1572,7 @@
       add(fieldOf(el, "Text", wmText), groupOf(el, "Placement", wmPlace.node), fieldOf(el, "Opacity", wmOpacity, outOf(wmOpacity, (v) => `${v}%`)), fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "pixelate") {
       pixIn = P("block", range(4, 64, 12), 12);
-      add(fieldOf(el, "Block size", pixIn, outOf(pixIn, (v) => `${v} px`)), fieldOf(el, "Format", fmtSel), qField);
+      add(fieldOf(el, "Block size", pixIn, outOf(pixIn, (v) => `${v}\u202Fpx`)), fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "svgpng") {
       scaleSeg = segOf(ctx, "scale", [["1", "1×"], ["2", "2×"], ["4", "4×"]], "2", changed);
       svgBg = segOf(ctx, "bg", [["none", "Transparent"], ["#ffffff", "White"]], "none", changed);
@@ -1994,7 +1998,7 @@
     bench = imageBench(ctx, {
       multiple: !M.live,
       noAction: Boolean(M.live),
-      verb: M.verb, ing: M.ing, zipName: M.zip, outTitle: M.outTitle,
+      verb: M.verb, ing: M.ing, zipName: M.zip, outTitle: M.outTitle, sizeGoal: Boolean(M.sizeGoal),
       accept: M.accept, label: M.label || (M.live ? "Drop an image here or click to pick" : "Drop images here or click to pick"), hint: M.hint,
       sample: M.sample || (() => makeSampleImageFile(mode === "bgremove" ? "image/png" : "image/jpeg")),
       key, render,
@@ -2376,7 +2380,21 @@
     const outOf = (input, fmt) => { const o = el("output", { text: fmt(input.value) }); input.addEventListener("input", () => { o.textContent = fmt(input.value); }); return o; };
     const check = (key, text, def) => { const cb = P(key, el("input", { type: "checkbox", checked: def }), def); return { cb, node: el("label", { class: "sx-check" }, cb, text) }; };
 
-    const modeSel = P("mode", el("select", {}, el("option", { value: "bw", text: "Black and white (logos, line art)" }), el("option", { value: "color", text: "Colour poster (2 to 12 colours)" })), "bw");
+    const modeSel = P("mode", el("select", {},
+      el("option", { value: "auto", text: "Automatic (colour when the image has colour)" }),
+      el("option", { value: "bw", text: "Black and white (logos, line art)" }),
+      el("option", { value: "color", text: "Colour poster (2 to 12 colours)" })), "auto");
+    // Automatic: colour when more than 2% of the visible pixels are clearly coloured.
+    const colourful = (d) => {
+      let seen = 0, coloured = 0;
+      for (let i = 0; i < d.length; i += 16) {
+        if (d[i + 3] < 128) continue;
+        seen++;
+        if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 48) coloured++;
+      }
+      return seen > 0 && coloured / seen > 0.02;
+    };
+    const modeFor = (gr) => (modeSel.value === "auto" ? (colourful(gr.data) ? "color" : "bw") : modeSel.value);
     const sizeSel = P("grid", el("select", {}, el("option", { value: "192", text: "192 px (fastest)" }), el("option", { value: "256", text: "256 px" }), el("option", { value: "384", text: "384 px (balanced)" }), el("option", { value: "512", text: "512 px (finest)" })), "384");
     const thrIn = P("threshold", range(0, 255, 128), 128);
     const inv = check("invert", "Invert", false);
@@ -2392,16 +2410,16 @@
     const bgField = fieldOf(el, "Background colour", el("span", { class: "mx-color" }, bgIn));
     const colorsField = fieldOf(el, "Colours", colorsIn, outOf(colorsIn, String));
     const sync = () => {
-      const bw = modeSel.value === "bw";
+      // Automatic shows only the settings both modes share; pick a mode to fine-tune it.
+      const bw = modeSel.value === "bw", colour = modeSel.value === "color";
       [thrField, inv.node, fgField, trans.node].forEach((n) => { n.hidden = !bw; });
       bgField.hidden = !bw || trans.cb.checked;
-      colorsField.hidden = bw;
+      colorsField.hidden = !colour;
     };
     const box = el("div", { class: "mx-stack" },
       fieldOf(el, "Tracing mode", modeSel), thrField, inv.node, colorsField,
-      fieldOf(el, "Speckle filter", specIn, outOf(specIn, (v) => `${v} px`)), fieldOf(el, "Smoothness", smoothIn, outOf(smoothIn, String)),
-      curves.node, fgField, trans.node, bgField, fieldOf(el, "Trace size", sizeSel),
-      el("p", { class: "mx-sub" }, "Huge images or full spline tracing: ", el("code", { text: "oxi logo.png logo.svg" })));
+      fieldOf(el, "Speckle filter", specIn, outOf(specIn, (v) => `${v}\u202Fpx`)), fieldOf(el, "Smoothness", smoothIn, outOf(smoothIn, String)),
+      curves.node, fgField, trans.node, bgField, fieldOf(el, "Trace size", sizeSel));
     box.addEventListener("input", () => { sync(); changed(); });
     box.addEventListener("change", () => { sync(); changed(); });
     sync();
@@ -2427,7 +2445,7 @@
       let res;
       try {
         res = VEC.vectorize(gr.data, gr.tw, gr.th, {
-          width: s.w, height: s.h, mode: modeSel.value,
+          width: s.w, height: s.h, mode: modeFor(gr),
           threshold: Number(thrIn.value), invert: inv.cb.checked, speckle: Number(specIn.value),
           smooth: Number(smoothIn.value), curves: curves.cb.checked, fg: fgIn.value, bg: bgIn.value,
           transparent: trans.cb.checked, colors: Number(colorsIn.value),

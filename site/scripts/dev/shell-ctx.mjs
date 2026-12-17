@@ -23,7 +23,7 @@ const DEMO = `(() => {
       for (let i = 1; i <= 4; i++) { act.setProgress(i / 4); await new Promise((r) => setTimeout(r, 40)); }
       if (files.some((f) => f.name.startsWith("bad"))) throw Object.assign(new Error("That file is not text."), { code: "E-DEMO-BAD" });
       const out = await Promise.all(files.map(async (f) => ({ name: f.name.replace(/\\.txt$/, "-loud.txt"), blob: new Blob([(await f.text()).toUpperCase().trim()], { type: "text/plain" }), before: f.size + 10 })));
-      ctx.results(out, { zipName: "loud.zip" });
+      ctx.results(out, { zipName: "loud.zip", sizeGoal: true });
       ctx.status("ok", "Done. " + out.length + " files ready.");
     } });
     ctx.acceptFiles((fs) => { files = files.concat(fs); show(); });
@@ -63,12 +63,14 @@ for (const [w, mobile] of [[1440, false], [390, true]]) {
   const res = await p.ev(`({
     rows: document.querySelectorAll(".sx-res__row, .sx-res li, .sx-res > *").length,
     text: (document.querySelector(".sx-wb__res")?.innerText || "") + [...document.querySelectorAll(".sx-wb__res [aria-label]")].map((b) => " " + b.getAttribute("aria-label")).join(""),
-    status: document.querySelector(".sx-status")?.innerText || "",
+    status: document.querySelector(".sx-status:not([hidden])")?.innerText || "",
+    done: document.querySelector(".sx-res__done:not([hidden])")?.innerText || "",
     outShown: document.querySelector(".sx-sec--out") ? !document.querySelector(".sx-sec--out").hidden : null,
   })`);
   ok(`${w}: results rendered`, /a-loud\.txt/.test(res.text) && /b-loud\.txt/.test(res.text), JSON.stringify(res.text.slice(0, 200)));
   ok(`${w}: zip + copy + use-in + delta`, /zip/i.test(res.text) && /Copy/.test(res.text) && /Use in/.test(res.text) && /%/.test(res.text));
-  ok(`${w}: ok status`, /^Done\. 2 files ready\.$/.test(res.status.trim()), JSON.stringify(res.status));
+  // One success state: the "Done" line sits in the result header, not in a second banner above it.
+  ok(`${w}: ok status in the result header`, /^Done\. 2 files ready\.$/.test(res.done.trim()) && !res.status.trim(), JSON.stringify(res));
   if (shotDir) await p.shot(`${shotDir}/ctx-demo-${w}.png`, true);
   // Use in… menu lists tools
   await p.ev('[...document.querySelectorAll(".sx-wb__res button")].find(b=>/Use in/.test(b.textContent)).click()'); await p.sleep(300);

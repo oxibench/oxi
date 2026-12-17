@@ -125,16 +125,59 @@
   };
   const stemOf = (name) => String(name || "file").replace(/\.(tar\.(gz|zst|xz|bz2)|[^.]+)$/i, "") || "file";
   // Engine hints are written for the CLI; say the same thing for this page.
-  const webHint = (h) => (h ? String(h)
-    .replace(/pass --password,? or set OXI_PASSWORD/i, "check the password field")
-    .replace(/oxi models download ([\w-]+)(?: --accept-licence)?/i, "add the $1 model above") : null);
+  const webHint = (h) => {
+    if (!h) return null;
+    const t = String(h)
+      .replace(/pass --password,? or set OXI_PASSWORD/i, "check the password field")
+      .replace(/oxi models download ([\w-]+)(?: --accept-licence)?/i, "add the $1 model above");
+    // Clauses that only make sense on the command line (`oxi probe`, --flags) are dropped.
+    const kept = t.split(/(?<=[.;])\s+/).map((part) => {
+      const clauses = part.split(/;\s*/).filter((c) => !/`?\boxi [a-z]|(^|\s)--[a-z]/.test(c));
+      return clauses.join("; ").replace(/[;,]\s*$/, "");
+    }).filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`));
+    return kept.length ? kept.join(" ") : null;
+  };
+  // A file that cannot be parsed reads as damaged in plain words; the engine's own detail follows.
+  const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
+  const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
+  const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
+  function damagedInfo(e, input) {
+    const code = (e && e.code) || "";
+    if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
+    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4 || (e.kind == null && e.exit_code == null));
+    if (!corrupt || !(DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || ""))) return null;
+    const ext = String(input || (e && e.input) || "").split(".").pop();
+    const fam = (/^E-([A-Z]+)-/.exec(code) || [])[1];
+    const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
+    const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
+    return {
+      message: `This file could not be read: it looks damaged, or it is not really a${/^[aeiou]/i.test(what) ? "n" : ""} ${what}.`,
+      hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
+    };
+  }
+  // A file whose name promises the format the tool needs but whose bytes are something else
+  // ("No conversion route from txt to pdf" for a broken .pdf): say that plainly.
+  const ALIAS = { jpg: "jpeg", tif: "tiff", htm: "html", md: "markdown", yml: "yaml", oga: "ogg" };
+  function mismatchInfo(e, input) {
+    if (!e || e.code !== "E-NO-ROUTE" || !input) return null;
+    const m = /route from ([\w-]+) to ([\w-]+)/i.exec(e.message || "");
+    if (!m) return null;
+    const ext = String(input).toLowerCase().split(".").pop();
+    const to = m[2].toLowerCase();
+    if ((ALIAS[ext] || ext) !== to || m[1].toLowerCase() === to) return null;
+    const got = { txt: "plain text", bin: "unknown data", unknown: "unknown data" }[m[1].toLowerCase()] || m[1].toUpperCase();
+    return {
+      message: `${input} is not really a${/^[aeiou]/i.test(ext) ? "n" : ""} ${ext.toUpperCase()} file: its contents read as ${got}. It may be damaged, or renamed from another kind of file.`,
+      hint: "Open it in the app that made it and save or export it again, then try once more.",
+    };
+  }
   const errInfo = (e) => {
     const info = {
       code: (e && e.code) || "E-BROWSER",
       message: (e && e.message) || String(e),
       hint: webHint(e && e.hint),
     };
-    return Object.assign(info, friendlyMedia(info));
+    return Object.assign(info, damagedInfo(e, e && e.input) || mismatchInfo(e, e && e.input) || {}, friendlyMedia(info));
   };
   /** Plain words for the video errors people meet most (iPhone HEVC). */
   function friendlyMedia({ code, message }) {
@@ -157,6 +200,9 @@
         message: `This file's ${m[2] || "video"} is ${codec}, which ${target} cannot hold. Converting here copies the ${m[2] || "video"} as it is, without re-encoding.`,
         hint: `${holds}. Pick MKV instead: it holds every codec this page reads${target === "WebM" ? ", and MP4 also holds H.264 and HEVC" : ""}.`,
       };
+    }
+    if (code === "E-VIDEO-FORMAT") {
+      return { message: "This file could not be read as a video: it is not an MP4, MOV, WebM or Matroska file, or it is damaged.", hint: "If it plays elsewhere, save or export it again as MP4, then try once more." };
     }
     if (code === "E-VIDEO-REMUX-PAIR") {
       return { hint: "Pick MP4, MOV, MKV or WebM as the target." };
@@ -399,7 +445,7 @@
      * The `video` module has the containers and the picture codecs (trim, remux, GIF, frames);
      * audio edits run on `audio`; the waveform image needs PNG too, which `ml` has. */
     "video-trim": {
-      accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video",
+      accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video", sampleValues: { start: "1", end: "2.5" },
       help: "Nothing is re-encoded, so the cut starts at the key frame at or before your start time (often up to a second or two early).",
       scrub: { start: "Set start", end: "Set end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
@@ -1271,7 +1317,12 @@
       hint: spec.browserFirst ? "Processed in this tab by your browser and the Rust engine. Nothing is uploaded." : "Processed in this tab by the Rust engine. Nothing is uploaded.",
       onFiles: addFiles,
       // Our own sample for kinds the shell cannot make (video, GIF, Office files, archives).
-      sample: spec.sample && SAMPLES[spec.sample] ? () => SAMPLES[spec.sample]() : undefined,
+      // spec.sampleValues fills options that make the sample do something (Trim gets a range).
+      sample: spec.sample && SAMPLES[spec.sample] ? async () => {
+        const got = await SAMPLES[spec.sample]();
+        if (got && spec.sampleValues) { for (const [k, v] of Object.entries(spec.sampleValues)) setField(k, v); changed(); }
+        return got;
+      } : undefined,
     });
     ctx.input(spec.multiple ? "Files" : "File", drop, listEl, media);
 
@@ -1475,7 +1526,9 @@
           const file = n > 1 ? `File ${started} of ${n}: ` : "";
           setBusy(`${file}${total ? `${done} of ${total} ${unit}` : `${done} ${unit}`}`.trim() + "…", inner == null ? null : n > 1 ? (Math.max(0, started - 1) + inner) / n : inner);
         } else if (ev.event === "warning") {
-          warnings.push(`${ev.code}: ${ev.message}`);
+          // A note for people, not a log line: no code, a capital and a full stop.
+          const w = String(ev.message || ev.code || "").trim().replace(/^\w/, (c) => c.toUpperCase()).replace(/\s*;\s*/g, "; ");
+          warnings.push(/[.!?]$/.test(w) ? w : `${w}.`);
         }
       };
       const t0 = performance.now();
@@ -1510,7 +1563,21 @@
           const plan = spec.browserFirst(values);
           const copy = await encodeInBrowser(original, plan, setBusy, () => state.cancelled);
           checkCancel();
-          if (!copy) throw siteErr("E-SITE-VIDEO-ENCODE", "This browser cannot re-encode this video.", "Use Safari, or Chrome or Edge on a Mac or Windows PC. iPhone videos (HEVC) need one of those.");
+          if (!copy) {
+            // Blame the browser only when the file really is a video: ask the engine to read it
+            // first, so a damaged file says so instead of sending people to another browser.
+            let readable = true;
+            try {
+              const r = await runOne({ pipeline: { steps: [{ tool: "video.metadata" }] } });
+              if ((r.summary && r.summary.failures || []).length) throw r.summary.failures[0];
+            } catch (e) {
+              if (state.cancelled) throw e;
+              readable = false;
+            }
+            checkCancel();
+            if (!readable) throw siteErr("E-SITE-VIDEO-DAMAGED", `${original.name} could not be read as a video: it looks damaged, or it is not really a video file.`, "If it plays elsewhere, save or export it again from the app that made it, then try once more.");
+            throw siteErr("E-SITE-VIDEO-ENCODE", "This browser cannot re-encode this video.", "Use Safari, or Chrome or Edge on a Mac or Windows PC. iPhone videos (HEVC) need one of those.");
+          }
           const asOutput = async () => ({ outputs: [{ name: copy.name, format: "mp4", input: original.name, data: await copy.arrayBuffer() }], summary: {} });
           if (plan.sound) {
             setBusy("Adding the original sound…");

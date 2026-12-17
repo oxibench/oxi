@@ -6,6 +6,11 @@
    (menus, sheets, dialogs, palette, drop) · editor mode · Advanced bench · responsive · motion
    ========================================================================== */
 
+/* body { overflow-x: hidden } (styles.css) made <body> a scroll container that never scrolls, so nothing
+   inside could stick: the nav scrolled away and the tool rail never stayed. clip hides the same overflow
+   without creating a scroll container. */
+body { overflow-x: clip; }
+
 /* ---------- Mode visibility ---------- */
 [data-mode="simple"] .adv-only { display: none !important; }
 html:not([data-mode="simple"]) .simple-only { display: none !important; }
@@ -17,21 +22,15 @@ html[data-route="deep"]:not(.sx-ready) #sx-home { visibility: hidden; }
 /* Search matches: accent text with a soft underline, not a boxed highlight. */
 mark { background: transparent; color: var(--accent-text); font-weight: 650; text-decoration: underline; text-decoration-color: var(--accent-border); text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
-/* ---------- Mode switch + nav (Simple mode) ---------- */
-.mode-seg {
-  display: inline-flex; gap: 2px; padding: 2px; flex: none;
-  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken);
+/* ---------- Nav (Simple mode). The developer page is a quiet link (sidebar, footer), not a mode switch. ---------- */
+.nav-back {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 8px; flex: none;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface);
+  font-size: 13px; font-weight: 500; color: var(--text-secondary); white-space: nowrap;
+  transition: border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-.mode-seg button {
-  height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;
-  font-size: 13px; font-weight: 500; color: var(--text-secondary);
-  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
-}
-.mode-seg button:hover { color: var(--text-primary); }
-.mode-seg button[aria-pressed="true"] {
-  background: var(--bg-elevated); color: var(--text-primary);
-  box-shadow: var(--highlight-top), 0 1px 2px rgb(0 0 0 / 0.18), 0 0 0 1px var(--border-subtle);
-}
+.nav-back:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.nav-back svg { width: 14px; height: 14px; }
 [data-mode="simple"] .nav { border-bottom-color: var(--border-subtle); }
 [data-mode="simple"] .nav__inner { max-width: none; padding: 0 16px 0 20px; gap: 12px; }
 [data-mode="simple"] .nav__actions { margin-left: 0; }
@@ -51,7 +50,6 @@ kbd {
   font: 500 11px/1 var(--font-mono);
 }
 .nav-local { margin-right: 4px; flex: none; }
-.nav-desktop { margin-left: 4px; }
 .sx-drawer-btn { display: none; margin-left: -6px; }
 
 /* ---------- App frame: sidebar + main ---------- */
@@ -87,6 +85,14 @@ kbd {
 .sx-item__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sx-count { font: 500 11.5px/1 var(--font-mono); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .sx-side__foot { margin-top: auto; padding: 12px 8px 0; display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--text-tertiary); }
+.sx-side__dev {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; margin-top: auto; padding: 4px 8px;
+  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-tertiary); font-size: 12.5px; text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.sx-side__foot + .sx-side__dev { margin-top: 4px; }
+.sx-side__dev:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.sx-side__dev svg { width: 14px; height: 14px; flex: none; }
 
 /* Tinted icon squares, one hue per category */
 .sx-ico {
@@ -345,13 +351,14 @@ kbd {
 .sx-cat__t { font-weight: 600; font-size: 15px; line-height: 20px; }
 .sx-cat__d { grid-column: 2 / -1; font-size: 12.5px; line-height: 17px; color: var(--text-tertiary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
-.sx-trust {
-  margin-top: 56px; padding: 16px 0 0; border-top: 1px solid var(--border-subtle);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; font-size: 13px; color: var(--text-tertiary);
-}
-.sx-trust > span { display: inline-flex; align-items: center; gap: 8px; }
-.sx-trust__links { margin-left: auto; gap: 16px !important; }
-.sx-trust .sx-link { font-size: 13px; }
+/* One footer for the whole app (index.html .footer); Simple mode adds the trust line and quiet links. */
+[data-mode="simple"] .footer { padding-top: 40px; }
+[data-mode="simple"] .footer__base { margin-top: 32px; }
+.footer__trust { display: flex; align-items: center; gap: 8px; }
+.footer__brand .footer__trust { margin-top: 8px; max-width: none; font-size: 13px; color: var(--text-tertiary); }
+.footer__trust .dot { flex: none; }
+.footer__brand .footer__dev { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.footer__dev .sx-link { font-size: 13px; }
 
 /* ---------- Lists: all tools, categories, search, recent, favorites ---------- */
 .sx-list__head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
@@ -484,6 +491,11 @@ kbd {
 /* A rail taller than the window scrolls with the page (simple.js sets .is-tallrail), so About is never cut off. */
 .sx-wb.is-rail.is-tallrail .sx-wb__rail { position: static; }
 .sx-wb.is-rail .sx-wb__act { display: block; }
+/* Instant tools (simple.js .is-live): when stacked, the output comes before the options. */
+.sx-wb.is-live:not(.is-rail) .sx-wb__out { order: 3; }
+.sx-wb.is-live:not(.is-rail) .sx-wb__opts { order: 4; }
+/* A rail taller than the window scrolls, but its action stays on screen: it sticks to the bottom edge. */
+.sx-wb.is-rail.is-tallrail .sx-wb__act { position: sticky; bottom: 16px; z-index: 3; border-radius: var(--radius-md); box-shadow: 0 0 0 6px var(--bg-canvas), var(--shadow-2); }
 @media (min-width: 1440px) { .sx-wb.is-rail { grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; } }
 
 .sx-ws__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; container-type: inline-size; }
@@ -525,6 +537,14 @@ details.sx-sec:not([open]) > summary svg { transform: rotate(-90deg); }
 @keyframes sx-bar-in { from { transform: translateY(100%); } }
 .sx-wb.is-rail ~ .sx-actionbar { display: none; }
 .sx-actionbar .sx-act { max-width: 560px; margin: 0 auto; }
+/* After a result the bar is the next step: Download (or Download all) and Run again. */
+.sx-actionbar__next { display: flex; gap: 8px; width: 100%; max-width: 560px; margin: 0 auto; }
+.sx-actionbar.is-next > :not(.sx-actionbar__next), .sx-actionbar:not(.is-next) > .sx-actionbar__next { display: none; }
+/* Not .sx-act: these are not the tool's action, and scripts that look for it must not find them. */
+.sx-nextbtn { height: 44px; margin: 0; gap: 8px; justify-content: center; font-size: 15px; font-weight: 600; border-radius: var(--radius-md); }
+.sx-nextbtn--dl { flex: 1 1 auto; }
+.sx-nextbtn--again { flex: none; padding: 0 14px; font-weight: 550; }
+.sx-nextbtn svg { width: 16px; height: 16px; }
 /* The fixed bar must never cover the end of the page: the footer (the page's last content) gets its height. */
 html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 
@@ -548,6 +568,22 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-about__rel a:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .sx-about__rel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sx-about__all { margin-top: 6px; font-size: 13px; }
+/* "Details": technical facts (command line, engine, file type and checksum), closed by default. */
+.sx-details > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; list-style: none;
+  font-size: 12.5px; font-weight: 600; color: var(--text-secondary); border-radius: var(--radius-sm);
+}
+.sx-details > summary::-webkit-details-marker { display: none; }
+.sx-details > summary:hover { color: var(--text-primary); }
+.sx-details > summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.sx-details > summary svg { margin-left: auto; width: 15px; height: 15px; color: var(--text-tertiary); transform: rotate(-90deg); transition: transform var(--dur-base) var(--ease-standard); }
+.sx-details[open] > summary svg { transform: none; }
+.sx-details__b { display: grid; gap: 12px; padding-top: 8px; font-size: 13px; line-height: 19px; color: var(--text-secondary); }
+.sx-details__b > * { min-width: 0; }
+.sx-details__sec h3 { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 2px; }
+.sx-about__more { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.sx-result__more { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.sx-result__more .sx-facts { margin-top: 8px; }
 
 /* ---------- Controls and panels (shared by every engine; legacy panels use them too) ---------- */
 .sx-panel { padding: 20px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-surface); min-width: 0; box-shadow: var(--highlight-top); }
@@ -559,7 +595,8 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-field { display: grid; gap: 6px; min-width: 0; }
 .sx-field > span { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 .sx-field--grow { flex: 1 1 220px; }
-.sx-field output { font: 500 12.5px/1 var(--font-mono); color: var(--accent-text); }
+/* Sans, not mono: values such as "6 px" use a narrow space that a monospace font draws full width. */
+.sx-field output { font: 550 12.5px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--accent-text); }
 .sx-in, .sx-panel select, .sx-panel textarea, .sx-panel input[type="text"], .sx-panel input[type="number"], .sx-panel input[type="password"],
 .sx-panel input[type="url"], .sx-panel input[type="email"], .sx-panel input[type="date"], .sx-panel input[type="datetime-local"], .sx-panel input[type="time"], .sx-panel input[type="search"], .sx-panel input[type="tel"] {
   width: 100%; min-width: 0; height: 36px; padding: 0 10px;
@@ -616,6 +653,8 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-files { margin-top: 12px; display: grid; gap: 6px; list-style: none; padding: 0; }
 .sx-files li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--bg-sunken); border: 1px solid var(--border-subtle); font-size: 13.5px; min-width: 0; animation: sx-in var(--dur-base) var(--ease-emphasized); }
 .sx-files li span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sx-files__size { flex: none; font: 500 12px/1 var(--font-mono); color: var(--text-tertiary); }
+.sx-files--auto .btn { flex: none; }
 
 .sx-out { margin: 0; padding: 12px 14px; min-height: 48px; max-height: 520px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-canvas); font: 400 13px/20px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sx-out--hl mark { background: var(--accent-surface); color: var(--accent-text); border-radius: 3px; outline: 1px solid var(--accent-border); box-shadow: none; }
@@ -692,7 +731,8 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-cli__body p { flex-basis: 100%; font-size: 12.5px; color: var(--text-tertiary); }
 
 /* ---------- Results (ctx.results) ---------- */
-.sx-res { border: 1px solid color-mix(in oklab, var(--success) 28%, var(--border-subtle)); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; animation: sx-in var(--dur-slow) var(--ease-emphasized); box-shadow: var(--highlight-top); }
+.sx-res { border: 1px solid color-mix(in oklab, var(--success) 28%, var(--border-subtle)); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; animation: sx-in var(--dur-slow) var(--ease-emphasized); box-shadow: var(--highlight-top); scroll-margin-top: 4px; scroll-margin-bottom: calc(96px + env(safe-area-inset-bottom)); }
+.sx-res__done { color: var(--text-tertiary); font-family: var(--font-sans); }
 .sx-res__head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; background: linear-gradient(90deg, var(--success-surface), transparent 70%); border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
 .sx-res__ok { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--success); color: var(--bg-canvas); flex: none; animation: sx-ok 480ms var(--ease-spring); }
 .sx-res__ok svg { width: 16px; height: 16px; stroke-width: 2; }
@@ -706,7 +746,20 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-res__thumb { display: grid; place-items: center; width: 64px; height: 64px; overflow: hidden; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); }
 .sx-res__thumb img, .sx-res__thumb video { width: 100%; height: 100%; object-fit: cover; background: transparent; }
 .sx-res__text { align-self: stretch; width: 100%; padding: 6px; background: var(--bg-canvas); font: 400 7px/9px var(--font-mono); color: var(--text-secondary); white-space: pre; overflow: hidden; }
-.sx-res__ext { display: grid; place-items: center; width: 100%; height: 100%; background: var(--bg-elevated); font: 700 11px/1 var(--font-mono); color: var(--text-secondary); }
+/* A file-type tile for anything that is not a picture, a sound or text (DOCX, ZIP, EPUB…). */
+.sx-res__ext { display: grid; place-items: center; align-content: center; gap: 3px; width: 100%; height: 100%; background: var(--bg-elevated); color: var(--text-secondary); }
+.sx-res__ext svg { width: 20px; height: 20px; }
+.sx-res__thumb:has(> .sx-res__ext) { background: var(--bg-elevated); }
+.sx-res__ext b { font: 700 10px/1 var(--font-mono); letter-spacing: 0.04em; }
+.sx-res__ext.fmt--pdf { background: var(--fmt-pdf-bg); color: var(--fmt-pdf-fg); }
+.sx-res__ext.fmt--docs { background: var(--fmt-docs-bg); color: var(--fmt-docs-fg); }
+.sx-res__ext.fmt--sheets { background: var(--fmt-sheets-bg); color: var(--fmt-sheets-fg); }
+.sx-res__ext.fmt--slides { background: var(--fmt-slides-bg); color: var(--fmt-slides-fg); }
+.sx-res__ext.fmt--archive { background: var(--fmt-archive-bg); color: var(--fmt-archive-fg); }
+.sx-res__ext.fmt--security { background: var(--fmt-security-bg); color: var(--fmt-security-fg); }
+.sx-res__ext.fmt--media { background: var(--fmt-media-bg); color: var(--fmt-media-fg); }
+.btn.is-saved { color: var(--success); }
+.btn--primary.is-saved { color: var(--on-accent); }
 .sx-res__audio { display: grid; place-items: center; width: 100%; height: 100%; background: var(--fmt-media-bg); color: var(--fmt-media-fg); }
 .sx-res__audio svg { width: 22px; height: 22px; }
 .sx-res__meta { display: grid; gap: 4px; min-width: 0; }
@@ -751,6 +804,12 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
 }
 html.sx-barpad .sx-toasts { bottom: calc(84px + env(safe-area-inset-bottom)); }
+/* Editors on phones keep their own toolbars at the bottom (page strip, tools, transport: 60 to 170 px tall,
+ * different per editor), so toasts drop in at the top, just under the editor's top bar, and cover nothing
+ * the hand is on. */
+@media (max-width: 760px) {
+  html:has(.sx-editor-mount) .sx-toasts { top: calc(var(--nav-h) + 56px); bottom: auto; }
+}
 .sx-toast {
   pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: 100%; padding: 8px 6px 8px 12px; min-height: 44px;
   border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-strong);
@@ -953,9 +1012,9 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
 }
 @media (max-width: 640px) {
   .nav__inner, [data-mode="simple"] .nav__inner { padding: 0 12px; gap: 6px; }
-  .brand__word { display: none; }
-  .mode-seg button { padding: 0 9px; font-size: 12.5px; }
-  .nav-desktop { display: none; }
+  .brand__word { font-size: 15px; }
+  /* The developer page has more header buttons: the mark alone there. */
+  html:not([data-mode="simple"]) .brand__word { display: none; }
   .nav__actions { gap: 2px; }
   .sx-main { padding: 16px 16px 64px; }
   .sx-hero { padding-top: 8px; }
@@ -968,6 +1027,13 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-block { margin-top: 36px; }
   .sx-grid, .sx-cats { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
   .sx-card { min-height: 0; }
+  /* Home "Popular tools": two columns of small tiles (icon + name), not twelve full-width cards. */
+  #sx-popular { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }
+  #sx-popular .sx-card__main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 8px; padding: 12px 12px 12px; }
+  #sx-popular .sx-card__main .sx-ico { grid-row: auto; width: 32px; height: 32px; }
+  #sx-popular .sx-card__t { font-size: 14px; line-height: 19px; padding-right: 24px; }
+  #sx-popular .sx-card__t .sx-badge { margin-left: 0; margin-top: 4px; display: flex; width: max-content; }
+  #sx-popular .sx-card__d { display: none; }
   .sx-quick { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 6px; scrollbar-width: none; scroll-snap-type: x proximity; }
   .sx-quick::-webkit-scrollbar { display: none; }
   .sx-qchip { flex: none; scroll-snap-align: start; max-width: 240px; }
@@ -989,7 +1055,6 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-res__acts .btn { flex: 1 1 auto; justify-content: center; }
   .sx-hide-sm { display: none; }
   .sx-toasts { left: 16px; right: 16px; width: auto; align-items: stretch; }
-  .sx-trust__links { margin-left: 0; }
   .sx-pal { width: 100vw; max-width: 100vw; margin: 0; max-height: 100dvh; height: 100dvh; border-radius: 0; border: 0; }
   .sx-pal__foot { display: none; }
   .sx-pal__esc { display: none; }
@@ -999,7 +1064,6 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
 /* Small phones (320 px): the nav buttons and long labels must fit. */
 @media (max-width: 360px) {
   #sound-toggle { display: none; }
-  .mode-seg button { padding: 0 7px; }
   .btn { white-space: normal; height: auto; min-height: 40px; padding-top: 8px; padding-bottom: 8px; line-height: 1.3; text-align: left; }
   .sx-studio { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
   .sx-studio__body { padding: 10px 12px 12px; }
@@ -1014,6 +1078,9 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
   .sx-toast__x, .sx-toast__act { min-height: 36px; min-width: 36px; }
   .sx-file__sample { padding: 10px 6px; }
   .sx-file__or { display: none; }
+  /* No keyboard on a phone: no ⌘K or arrow-key hints. */
+  .nav-search kbd, .sx-search kbd, .sx-pal__foot, .sx-pal__esc, .sx-pal__item .sx-keys { display: none; }
+  .sx-side__dev { min-height: 40px; }
   .sx-file { padding-top: 24px; }
   /* Tool pages: every field and small button is a 40 px target (editors keep their compact chrome). */
   .sx-wb .btn--sm, .sx-wb .btn, .sx-wb select,

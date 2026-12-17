@@ -83,10 +83,7 @@
       <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
       <span class="brand__word">Oxibench</span>
     </a>
-    <div class="mode-seg" role="group" aria-label="Interface mode">
-      <button type="button" data-set-mode="simple" aria-pressed="true">Simple</button>
-      <button type="button" data-set-mode="advanced" aria-pressed="false">Advanced</button>
-    </div>
+    <button class="nav-back adv-only" type="button" data-set-mode="simple"><svg aria-hidden="true"><use href="#i-back"/></svg>File tools</button>
     <button class="nav-search simple-only" id="nav-search" type="button" aria-label="Search tools" aria-keyshortcuts="Meta+K Control+K">
       <svg aria-hidden="true"><use href="#i-search"/></svg><span class="nav-search__t">Search tools, formats…</span><kbd>⌘K</kbd>
     </button>
@@ -107,7 +104,6 @@
       <button class="icon-btn" id="sound-toggle" type="button" aria-pressed="false" aria-label="Interface sounds off" title="Interface sounds">
         <svg aria-hidden="true"><use href="#i-sound"/></svg>
       </button>
-      <a class="btn btn--primary btn--sm nav-desktop simple-only" href="#app" data-goto-advanced="app">Desktop App</a>
       <a class="btn btn--ghost btn--sm nav__gh adv-only" href="https://github.com/oxibench/oxi">
         <svg aria-hidden="true"><use href="#i-gh"/></svg><span>GitHub</span>
       </a>
@@ -141,6 +137,7 @@
     </div>
     <nav class="sx-nav" id="sx-nav" aria-label="Tool views and categories"></nav>
     <p class="sx-side__foot"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads.</p>
+    <button class="sx-side__dev" type="button" data-set-mode="advanced"><svg aria-hidden="true"><use href="#i-keys"/></svg>For developers</button>
   </aside>
 
   <div class="sx-main" id="sx-view">
@@ -184,12 +181,6 @@
         <div class="sx-cats" id="sx-cats"></div>
       </div>
 
-      <footer class="sx-trust">
-        <span><span class="dot dot--ok"></span>Runs in this tab</span>
-        <span>No uploads, no ads, no watermarks</span>
-        <span>Open-source Rust engine</span>
-        <span class="sx-trust__links"><button class="sx-link" type="button" data-set-mode="advanced">Developer mode</button><a class="sx-link" href="#app" data-goto-advanced="app">Desktop app</a></span>
-      </footer>
     </section>
 
     <section class="sx-page sx-list" id="sx-list" aria-labelledby="sx-list-title" hidden>
@@ -225,8 +216,8 @@
     </div>
 
     <dl class="stats reveal" aria-label="Key numbers">
-      <div class="stat"><dt>Cross-platform tools</dt><dd><span class="num" data-count="206">206</span></dd></div>
-      <div class="stat"><dt>With macOS Apple Vision</dt><dd><span class="num" data-count="214">214</span></dd></div>
+      <div class="stat"><dt>CLI tools</dt><dd><span class="num" data-count="206">206</span></dd></div>
+      <div class="stat"><dt>CLI on macOS</dt><dd><span class="num" data-count="214">214</span></dd></div>
       <div class="stat"><dt>Single binary</dt><dd><span class="num" data-count="30.1" data-decimals="1">30.1</span><small>MiB</small></dd></div>
       <div class="stat"><dt>Cold start</dt><dd><span class="num" data-count="4.6" data-decimals="1">4.6</span><small>ms</small></dd></div>
     </dl>
@@ -254,7 +245,7 @@
         <p class="bench__note">Default algorithm of <code>oxi crypto hash</code></p>
       </div>
     </div>
-    <p class="fineprint bench__fine reveal">Median wall time from <code>bench/compare.py</code> with the slimmed 30.1 MiB CLI on macOS. 206 tools on every platform; the macOS build adds the Apple Vision and ImageIO tools for 214.</p>
+    <p class="fineprint bench__fine reveal">Median wall time from <code>bench/compare.py</code> with the slimmed 30.1 MiB CLI on macOS. The CLI has 206 tools on every platform; the macOS build adds the Apple Vision and ImageIO tools for 214. The browser app runs <span data-web-count>150</span> everyday tools built on the same engine.</p>
 
     <div class="showcase reveal" id="showcase">
       <div class="showcase__tabs" role="tablist" aria-label="Example jobs">
@@ -716,6 +707,8 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
         <span class="brand__word">Oxibench</span>
       </a>
       <p>A precision workbench for every file. Dual-licensed MIT OR Apache-2.0.</p>
+      <p class="footer__trust simple-only"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads, no watermarks.</p>
+      <p class="footer__dev simple-only"><button class="sx-link" type="button" data-set-mode="advanced">For developers: command line &amp; API</button><a class="sx-link" href="#app" data-goto-advanced="app">Desktop app</a></p>
     </div>
     <nav class="footer__cols" aria-label="Footer">
       <div>
@@ -724,7 +717,6 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
         <a href="https://github.com/oxibench/oxi/blob/main/docs/engine-api.md">Engine API</a>
         <a href="https://github.com/oxibench/oxi/blob/main/docs/src/cli.md">CLI reference</a>
         <a href="https://github.com/oxibench/oxi/blob/main/docs/src/mcp.md">MCP server</a>
-        <a href="https://github.com/oxibench/oxi/blob/main/docs/oxisuite-roadmap.md">OxiSuite roadmap</a>
       </div>
       <div>
         <h4>Project</h4>

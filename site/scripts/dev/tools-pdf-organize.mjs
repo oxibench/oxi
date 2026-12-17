@@ -148,8 +148,8 @@ export async function split(T) {
   let o = (await pdfBlobs(p)).pop();
   let r = o && readPdf(o);
   T.ok('split: "5-3, 1" gives Split 5, 4, 3, 1 in that order', r && JSON.stringify(texts(r)) === JSON.stringify(['Split 5', 'Split 4', 'Split 3', 'Split 1']), r ? JSON.stringify(texts(r)) : await status(p));
-  T.ok('split: single result shows before → after size and a good name', /six-pages-5-3_1\.pdf|six-pages-5-3_1/.test((await resultNames(p))[0] || '') || /six-pages/.test((await resultNames(p))[0] || ''), JSON.stringify(await resultNames(p)));
-  T.ok('split: result row has before → after sizes', /B[\s\S]*B/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__size'));
+  T.ok('split: single result has a good name', /six-pages-5-3_1\.pdf|six-pages-5-3_1/.test((await resultNames(p))[0] || '') || /six-pages/.test((await resultNames(p))[0] || ''), JSON.stringify(await resultNames(p)));
+  T.ok('split: result row shows its size, not a before → after (splitting is not about size)', /\d\s?(B|KB|MB)$/.test(await text(p, '.sx-res__size')) && !/→/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__size'));
   const eng = await engineProbe(p, o);
   T.ok('split: the Rust engine reads the result', eng.ok && eng.text.includes('Split 5') && !eng.text.includes('Split 2'), eng.error);
 

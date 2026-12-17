@@ -40,7 +40,13 @@ window.__t = (() => {
       f.dispatchEvent(new Event('input', { bubbles: true })); f.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
-  const status = () => { const s = root().querySelector('.sx-status'); return s && !s.hidden ? { kind: (/sx-status--(\\w+)/.exec(s.className) || [])[1], text: s.textContent } : { kind: null, text: '' }; };
+  // A plain success message is shown once, in the result header (.sx-res__done), not as a banner.
+  const status = () => {
+    const s = root().querySelector('.sx-status');
+    if (s && !s.hidden) return { kind: (/sx-status--(\\w+)/.exec(s.className) || [])[1], text: s.textContent };
+    const d = root().querySelector('.sx-res__done');
+    return d && d.textContent ? { kind: 'ok', text: d.textContent } : { kind: null, text: '' };
+  };
   async function run(ms = 240000) {
     await waitFor(() => !act().disabled, 20000);
     const seen = new Set();

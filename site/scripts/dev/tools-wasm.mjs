@@ -155,9 +155,14 @@ const CASES = [
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
     return { ok: r.kind === 'ok' && o.name === 'sample-video.mp4' && Math.abs(Number(info.duration) - 1.5) < 0.6 && !!player, info: o.name + ' duration ' + info.duration };`),
   C('video-trim', `
-    await T.sample();
+    await T.sample(); T.setOpts({ start: '0', end: '' }); // the sample fills 1 – 2.5 s; clear it
     const r = await T.run();
     return { ok: r.kind === 'err' && /E-SITE-TIME/.test(r.text) && /nothing would be cut/.test(r.text), info: r.text };`, 'video-trim (no cut refused)'),
+  C('video-trim', `
+    await T.sample();
+    const s = ['start', 'end'].map((k) => T.root().querySelector('[name=' + k + ']')?.value);
+    const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
+    return { ok: s[0] === '1' && s[1] === '2.5' && r.kind === 'ok' && Number(info.duration) > 0.8 && Number(info.duration) < 2.4, info: s.join('-') + ' duration ' + info.duration };`, 'video-trim (sample fills 1 – 2.5 s and cuts)'),
   C('video-convert', `
     await T.sample(); T.setOpts({ format: 'auto' });
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);

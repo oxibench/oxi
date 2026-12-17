@@ -2306,9 +2306,9 @@
     };
     /* The shell's "Try a sample" gives a one-page PDF; these tools are better shown on a multi-page one. */
     async function upgradeSample(file, pages) {
-      if (file && file.name === "sample.pdf" && file.size < 2000) {
-        const head = await file.slice(0, 2000).text();
-        if (head.includes("Oxibench sample PDF")) return new File([sampleBytes(pages)], "oxibench-sample.pdf", { type: "application/pdf" });
+      if (file && file.name === "sample.pdf" && file.size < 200000) {
+        const head = await file.slice(0, 4000).text(); // the title comes before the chart image
+        if (/Oxibench sample (PDF|report)/.test(head)) return new File([sampleBytes(pages)], "oxibench-sample.pdf", { type: "application/pdf" });
       }
       return file;
     }

@@ -103,7 +103,10 @@
         if (r.left < main.right - 1) out.frame.push('rail is not to the right of the main column');
         for (const x of opts) if (!rail.contains(x)) out.frame.push(`options outside the rail: ${desc(x)}`);
       } else {
-        const order = [['input', ins[0]], ['options', opts[0]], ['output', outs[0]], ['about', about]].filter(([, e]) => e && shown(e));
+        // Live tools (output that follows the input as you type, .is-live) put the output before the options on phones.
+        const live = wb.classList.contains('is-live');
+        out.info.live = live;
+        const order = (live ? [['input', ins[0]], ['output', outs[0]], ['options', opts[0]], ['about', about]] : [['input', ins[0]], ['options', opts[0]], ['output', outs[0]], ['about', about]]).filter(([, e]) => e && shown(e));
         for (let i = 1; i < order.length; i++) {
           if (top(order[i][1]) < top(order[i - 1][1]) - 1) out.frame.push(`stacked order: ${order[i][0]} above ${order[i - 1][0]}`);
         }
@@ -166,8 +169,10 @@
   out.visibility.push(...[...new Set(clipped)].slice(0, 8));
 
   // Overlap between text-bearing or interactive siblings (neither contains the other).
+  // Like the fixed bottom bar, the action of a rail taller than the window sticks to the bottom edge on
+  // purpose (.is-tallrail .sx-wb__act) and options scroll past it; it is not counted as an overlap.
   const boxes = [...scope.querySelectorAll('button, a, input:not([type=hidden]), select, textarea, label, h1, h2, h3, p, summary, .fmt, .sx-kv dt, .sx-kv dd')]
-    .filter((e) => shown(e) && !e.closest('.sx-editor-mount, .sx-toasts, .sx-actionbar, [data-qa-skip]') && getComputedStyle(e).position !== 'fixed')
+    .filter((e) => shown(e) && !e.closest('.sx-editor-mount, .sx-toasts, .sx-actionbar, .sx-wb.is-tallrail .sx-wb__act, [data-qa-skip]') && getComputedStyle(e).position !== 'fixed')
     .filter((e) => !(e.tagName === 'INPUT' && ['checkbox', 'radio', 'range', 'file', 'color'].includes(e.type)))
     .slice(0, 400);
   const rects = boxes.map((e) => e.getBoundingClientRect());

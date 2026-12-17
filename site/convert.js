@@ -589,7 +589,7 @@
         const outs = (res.outputs || []).filter((o) => o.data && (o.data.byteLength || o.data.length));
         if (!outs.length) {
           const f = failed[0] || (res.summary && res.summary.errors && res.summary.errors[0]);
-          throw codeErr((f && f.code) || "E-SITE-EMPTY", (f && f.message) || "The engine produced no output.", f && f.hint);
+          throw Object.assign(codeErr((f && f.code) || "E-SITE-EMPTY", (f && f.message) || "The engine produced no output.", f && f.hint), { exit_code: f && f.exit_code, kind: f && f.kind, input: file.name });
         }
         const files = outs.map((o) => {
           const fmt = o.format || (to === "audio-track" ? null : to);
@@ -615,12 +615,40 @@
     return p;
   }
 
+  // Same rule as simple-engine-wasm.js: a file that cannot be parsed reads as damaged in plain words; the engine's own detail follows.
+  const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
+  const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
+  const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
+  function damagedInfo(e, input) {
+    const code = (e && e.code) || "";
+    if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
+    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4 || (e.kind == null && e.exit_code == null));
+    if (!corrupt || !(DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || ""))) return null;
+    const ext = String(input || (e && e.input) || "").split(".").pop();
+    const fam = (/^E-([A-Z]+)-/.exec(code) || [])[1];
+    const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
+    const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
+    return {
+      message: `This file could not be read: it looks damaged, or it is not really a${/^[aeiou]/i.test(what) ? "n" : ""} ${what}.`,
+      hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
+    };
+  }
+  // Engine hints are written for the CLI; drop the clauses that only make sense there.
+  const webHint = (h) => {
+    if (!h) return null;
+    const kept = String(h).split(/(?<=[.;])\s+/).map((part) => part.split(/;\s*/).filter((c) => !/`?\boxi [a-z]|(^|\s)--[a-z]/.test(c)).join("; ").replace(/[;,]\s*$/, ""))
+      .filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`));
+    return kept.length ? kept.join(" ") : null;
+  };
+
   /** Engine errors in plain words; the code stays for the small mono line. */
   function normalizeError(e) {
     const code = e && typeof e.code === "string" && e.code ? e.code : "E-BROWSER";
     let message = (e && e.message) || String(e);
-    let hint = (e && e.hint) || null;
-    if (code === "E-VIDEO-REMUX-CODEC") {
+    let hint = webHint(e && e.hint);
+    const dmg = damagedInfo(e, e && e.input);
+    if (dmg) ({ message, hint } = dmg);
+    else if (code === "E-VIDEO-REMUX-CODEC") {
       const m = /^(.+?) (video|audio) cannot go into (\w+)/i.exec(message) || [];
       message = `This file's ${m[2] || "video"} is ${m[1] || "a codec"} that ${(m[3] || "this container").toUpperCase()} cannot hold. Converting copies the streams without re-encoding.`;
       hint = "Pick MKV: it holds every codec. WebM holds only VP8, VP9 and AV1 with Opus or Vorbis.";
