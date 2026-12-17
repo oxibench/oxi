@@ -10,6 +10,9 @@
  *     start/end in seconds of the clip; null when this browser cannot decode the video.
  *     Frames are drawn upright (the track's display rotation is applied). No sound: the frame
  *     tools do not use it.
+ *   OXI_VIDEO.framesAt(file, times, { type, onProgress, cancelled }) -> Promise<Blob[] | null>
+ *     Upright stills at those clip times, straight from the decoder (no second lossy encode);
+ *     type "image/png" or "image/jpeg". null when this browser cannot decode the video.
  * Reuses the video editor's demuxer, decoder source, encoder choice and MP4 muxer. */
 "use strict";
 
@@ -128,5 +131,64 @@
     return new File([mux.finish()], `${stem}.mp4`, { type: "video/mp4" });
   }
 
-  Object.assign(NS, { browserDecodes, toH264 });
+  /** Clip start, length, upright size and a drawing function shared by both paths. */
+  function geometry(info) {
+    const pts = info.samples.map((s) => s.pts).filter(Number.isFinite).sort((x, y) => x - y);
+    const lastSample = info.samples.reduce((m, s) => (s.pts > m.pts ? s : m), info.samples[0]);
+    const t0 = pts[0] || 0;
+    const length = Math.max(0, lastSample.pts + (lastSample.dur || 0) - t0);
+    const rot = info.rotation || 0;
+    const swap = rot === 90 || rot === 270;
+    const W = swap ? info.height : info.width, H = swap ? info.width : info.height;
+    const draw = (g, frame, w, h) => {
+      g.save();
+      g.translate(w / 2, h / 2);
+      if (rot) g.rotate((rot * Math.PI) / 180);
+      const dw = swap ? h : w, dh = swap ? w : h;
+      g.drawImage(frame, -dw / 2, -dh / 2, dw, dh);
+      g.restore();
+    };
+    return { t0, length, W, H, draw, count: pts.length };
+  }
+
+  async function framesAt(file, times, opts = {}) {
+    const { type = "image/png", onProgress = () => {}, cancelled = () => false } = opts;
+    const p = await probe(file);
+    if (!p) return null;
+    const { d, info } = p;
+    const geo = geometry(info);
+    if (!(geo.W > 0 && geo.H > 0) || geo.W * geo.H > 8192 * 8192) return null;
+    for (const t of times) {
+      if (!(t >= 0) || t > geo.length + 1e-3) {
+        throw Object.assign(new Error(`The video is ${geo.length.toFixed(2)} s long; ${t} s is past its end.`), { code: "E-VIDEO-TIME" });
+      }
+    }
+    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(geo.W, geo.H) : Object.assign(document.createElement("canvas"), { width: geo.W, height: geo.H });
+    const g = canvas.getContext("2d");
+    const src = new NS.DecoderSource(file, { ...info, bytes: d.bytes });
+    const out = [];
+    try {
+      // The decoder reads forward; visit the times in order and put the stills back in the asked order.
+      const order = times.map((t, i) => [t, i]).sort((x, y) => x[0] - y[0]);
+      const stills = new Array(times.length);
+      for (const [k, [t, i]] of order.entries()) {
+        if (cancelled()) throw cancelledError();
+        // The last frame can end a hair before the clip's length.
+        const frame = await src.frameAt(geo.t0 + Math.min(t, Math.max(0, geo.length - 1e-3)));
+        if (!frame) throw Object.assign(new Error(`No picture at ${t} s.`), { code: "E-VIDEO-TIME" });
+        g.clearRect(0, 0, geo.W, geo.H);
+        geo.draw(g, frame, geo.W, geo.H);
+        stills[i] = canvas.convertToBlob
+          ? await canvas.convertToBlob(type === "image/jpeg" ? { type, quality: 0.92 } : { type })
+          : await new Promise((r) => canvas.toBlob(r, type, 0.92));
+        onProgress(k + 1, times.length);
+      }
+      out.push(...stills);
+    } finally {
+      src.close();
+    }
+    return out;
+  }
+
+  Object.assign(NS, { browserDecodes, toH264, framesAt });
 })();

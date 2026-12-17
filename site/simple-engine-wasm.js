@@ -436,10 +436,8 @@
       scrub: { time: "Use current time" },
       opts: [TIME("time", "Time (seconds or m:ss)", "0"), IMG_OUT],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: Number(timeOpts(v, ["time"]).time || 0) } }] }, format: v.img }),
-      browserDecode: (v) => {
-        const t = Number(timeOpts(v, ["time"]).time || 0);
-        return { start: t, end: t + 0.5, job: { pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: 0 } }] }, format: v.img } };
-      },
+      // Stills come straight from the browser's decoder: one lossy step, as with any other video.
+      browserDecode: (v) => ({ stills: [Number(timeOpts(v, ["time"]).time || 0)], format: v.img, single: true }),
     },
     "video-frames": {
       accept: VIDEO_IN, tools: ["video.extract-frames"], outFmt: "png", label: "Extract frames", sample: "video",
@@ -459,9 +457,7 @@
       browserDecode: (v) => {
         const times = String(v.times || "").split(/[,\s]+/).filter(Boolean).map((t) => Number(parseTime(t)));
         if (!times.length) return { start: 0, end: Infinity, job: { pipeline: { steps: [{ tool: "video.extract-frames", opts: { step: Number(v.step) } }] }, format: v.img } };
-        const start = Math.min(...times);
-        const timestamps = times.map((t) => Math.round((t - start) * 1e6) / 1e6);
-        return { start, end: Math.max(...times) + 0.5, job: { pipeline: { steps: [{ tool: "video.extract-frames", opts: { timestamps } }] }, format: v.img } };
+        return { stills: times, format: v.img };
       },
     },
     "gif-to-video": {
@@ -1305,7 +1301,7 @@
 
     /** An H.264 copy of plan.start..plan.end of `file` made by the browser's own decoder, or null
      *  when this browser cannot decode it (editors/video-transcode.js). */
-    async function decodeInBrowser(file, plan, setBusy, cancelled) {
+    async function loadTranscoder() {
       if (!window.OXI_VIDEO || typeof window.OXI_VIDEO.toH264 !== "function") {
         await new Promise((resolve, reject) => {
           const s = document.createElement("script");
@@ -1317,10 +1313,32 @@
           document.head.append(s);
         });
       }
+    }
+    async function decodeInBrowser(file, plan, setBusy, cancelled) {
+      await loadTranscoder();
       return window.OXI_VIDEO.toH264(file, {
         start: plan.start, end: plan.end, cancelled,
         onProgress: (i, n) => setBusy(`Decoding with your browser: frame ${i} of ${n}…`, i / n),
       });
+    }
+
+    /** Stills at plan.stills (seconds), named like the engine's: "clip.png" for one, else "clip-001.png"…, or null
+     *  when this browser cannot decode the video. */
+    async function stillsInBrowser(file, plan, setBusy, cancelled) {
+      await loadTranscoder();
+      const jpeg = plan.format === "jpeg";
+      const blobs = await window.OXI_VIDEO.framesAt(file, plan.stills, {
+        type: jpeg ? "image/jpeg" : "image/png", cancelled,
+        onProgress: (i, n) => setBusy(`Decoding with your browser: ${i} of ${n}…`, i / n),
+      });
+      if (!blobs) return null;
+      const stem = stemOf(file.name);
+      const ext = jpeg ? "jpg" : "png";
+      const width = Math.max(3, String(blobs.length).length);
+      return Promise.all(blobs.map(async (b, i) => ({
+        name: plan.single ? `${stem}.${ext}` : `${stem}-${String(i + 1).padStart(width, "0")}.${ext}`,
+        format: jpeg ? "jpeg" : "png", input: file.name, data: await b.arrayBuffer(),
+      })));
     }
 
     /** Run the job(s), with download progress in bytes, per-file progress and Cancel. */
@@ -1410,11 +1428,18 @@
           // stretch the tool needs into H.264 and the engine works on that.
           const plan = spec.browserDecode(values);
           setBusy("The engine cannot decode this video; trying your browser's decoder…");
-          const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
-          checkCancel();
-          if (!copy) throw undecodable;
-          inputs[0] = copy;
-          res = await runOne(plan.job);
+          if (plan.stills) {
+            const outs = await stillsInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+            checkCancel();
+            if (!outs) throw undecodable;
+            res = { outputs: outs, summary: {} };
+          } else {
+            const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+            checkCancel();
+            if (!copy) throw undecodable;
+            inputs[0] = copy;
+            res = await runOne(plan.job);
+          }
           viaBrowser = true;
         }
         const failures = [...((res.summary && res.summary.failures) || [])];

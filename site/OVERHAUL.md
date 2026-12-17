@@ -63,7 +63,7 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 ## Known gaps and next priorities
 
-- HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Frames made that way pass through two lossy encodes (slightly softer at sharp colour edges).
+- HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Stills (Grab frame, Extract frames at times) come straight from the browser's decoder, within ~2 dB PSNR of ffmpeg's own decode against the true test pattern; GIF and every-Nth-frame go through an H.264 copy.
 - zip → tar.gz routes: the engine names outputs from `FormatId` in frozen `oxi-core`; the site renames them (`.tar.gz`, `.tar.zst`, `.tar.xz`, `.tar.bz2`).
 - Download size: the pdf-render, office-pdf, video, ml and all modules are each over 3 MB gzipped. They load only when a tool needs them and are cached after, but a first run on a slow line takes a while.
 - Home blocks (Studio, Popular, categories) stay invisible until simple.js has filled them (at most 4 s) instead of reserving fixed heights; measured CLS is 0, so this stays.

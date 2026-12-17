@@ -161,7 +161,7 @@ if (ffmpeg) {
     ff(['-f', 'lavfi', '-i', 'testsrc=size=120x90:rate=10:duration=1', 'anim.gif']);
     ff(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ac', '2', 'tone.wav']);
     media.ok = true;
-    try { ff([...src(3), '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch {
+    try { ff([...src(3), '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch {
       try { ff([...src(3), '-c:v', 'hevc_videotoolbox', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch { /* no HEVC encoder */ }
     }
     // A portrait phone clip: landscape pixels with a display rotation.
@@ -211,9 +211,12 @@ const MEDIA_CASES = [
   { id: 'audio-info', files: ['sine.mp3'], text: /LUFS[\s\S]*dBTP/ },
   { id: 'audio-waveform', files: ['tone.wav'], opts: { size: '800x200' }, preview: 'img', check: (o) => isPng(o.bytes) && o.bytes.readUInt32BE(16) === 800 && o.bytes.readUInt32BE(20) === 200 },
 ];
-/** PSNR (dB) of an image against ffmpeg's own frame of `video` at `t` seconds. */
-const psnrVs = (img, video, t) => {
-  const r = spawnSync(ffmpeg, ['-v', 'info', '-i', path.join(fx, img), '-ss', String(t), '-i', path.join(fx, video), '-frames:v', '1', '-lavfi', '[0:v]format=rgb24[a];[1:v]format=rgb24[b];[a][b]psnr', '-f', 'null', '-'], { encoding: 'utf8' });
+/** PSNR (dB) of an image against the exact test-pattern frame the fixtures were made from (ground truth),
+ *  optionally turned with an ffmpeg transpose filter. */
+// 4:2:0 colour alone caps this saturated pattern near 28 dB; ffmpeg's own decode of clip.mov reaches 27.6.
+const psnrTruth = (img, t, turn = '') => {
+  const truth = `testsrc=size=320x240:rate=25:duration=3,trim=start=${t},setpts=PTS-STARTPTS${turn ? ',' + turn : ''}`;
+  const r = spawnSync(ffmpeg, ['-v', 'info', '-i', path.join(fx, img), '-f', 'lavfi', '-i', truth, '-frames:v', '1', '-lavfi', '[0:v]format=rgb24[a];[1:v]format=rgb24[b];[a][b]psnr', '-f', 'null', '-'], { encoding: 'utf8' });
   const m = /average:([\d.]+|inf)/.exec(r.stderr || '');
   return m ? (m[1] === 'inf' ? 99 : Number(m[1])) : 0;
 };
@@ -227,11 +230,11 @@ const HEVC_CASES = [
   { id: 'video-to-gif', label: 'video-to-gif (HEVC, decoded by the browser)', files: ['clip.mov'], opts: { start: '1', duration: '1' }, browser: true,
     check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Number((/nb_read_frames=(\d+)/.exec(ffprobe(saved('h.gif', o.bytes), 'stream=nb_read_frames', ['-count_frames'])) || [])[1]) >= 20 },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC at 2 s, decoded by the browser)', files: ['clip.mov'], opts: { time: '2', img: 'png' }, browser: true,
-    check: (o) => o.name === 'clip.png' && isPng(o.bytes) && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrVs(saved('h.png', o.bytes), 'clip.mov', 2) > Math.max(24, psnrVs('h.png', 'clip.mov', 1) + 3) },
+    check: (o) => o.name === 'clip.png' && isPng(o.bytes) && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrTruth(saved('h.png', o.bytes), 2) > Math.max(23, psnrTruth('h.png', 1) + 5) },
   { id: 'video-frames', label: 'video-frames (HEVC at 0.5 s and 2 s, decoded by the browser)', files: ['clip.mov'], opts: { times: '0.5, 2' }, zip: true, browser: true,
     check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 2 },
   { id: 'video-thumbnail', label: 'video-thumbnail (portrait HEVC comes out upright)', files: ['portrait.mov'], opts: { time: '1', img: 'png' }, browser: true,
-    check: (o) => o.name === 'portrait.png' && o.bytes.readUInt32BE(16) === 240 && o.bytes.readUInt32BE(20) === 320 && psnrVs(saved('p.png', o.bytes), 'portrait.mov', 1) > 24 },
+    check: (o) => o.name === 'portrait.png' && o.bytes.readUInt32BE(16) === 240 && o.bytes.readUInt32BE(20) === 320 && psnrTruth(saved('p.png', o.bytes), 1, 'transpose=2') > Math.max(23, psnrTruth('p.png', 1, 'transpose=1') + 10) },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC in a browser without a decoder explains)', files: ['clip.mov'],
     setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
     expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
