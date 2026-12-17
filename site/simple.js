@@ -1871,6 +1871,8 @@
 
   /* ------------------------------------------------ home: the universal file flow */
   const dropEl = $("#sx-drop");
+  // Nothing can be dropped on a phone: name what the buttons below do instead.
+  if (TOUCH && $("#sx-drop-h")) $("#sx-drop-h").textContent = "Open any file";
   const pickBtn = $("#sx-pick");
   const pasteBtn = $("#sx-paste");
   const sampleBtn = $("#sx-sample");
