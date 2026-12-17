@@ -674,6 +674,28 @@ void main() {
       return png;
     } finally { URL.revokeObjectURL(url); }
   }
+  /** An iPhone photo as PNG, decoded by this browser (editors/heic-decode.js: WebCodecs HEVC, or Safari). */
+  let heicLoad = null;
+  async function heicToPng(file) {
+    if (!window.OXI_HEIC) {
+      heicLoad = heicLoad || new Promise((resolve, reject) => {
+        const sc = document.createElement("script");
+        sc.src = new URL("editors/heic-decode.js", document.baseURI).href;
+        sc.onload = resolve;
+        sc.onerror = () => { heicLoad = null; reject(new Error("Could not load the HEIC decoder. Check your connection and try again.")); };
+        document.head.append(sc);
+      });
+      await heicLoad;
+    }
+    let r;
+    try { r = await window.OXI_HEIC.decode(file); } catch (e) {
+      if (e && e.code === "E-HEIC-NO-DECODER") throw new Error("This browser cannot decode HEIC photos. Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.");
+      throw new Error((e && e.message) || "The HEIC photo could not be decoded.");
+    }
+    const blob = await r.canvas.convertToBlob({ type: "image/png" });
+    r.canvas.width = 0;
+    return blob;
+  }
   /** A blob the browser can decode (PNG from the engine if needed) and its size. */
   async function normaliseBlob(file) {
     const name = file.name || "image";
@@ -688,8 +710,8 @@ void main() {
       return { blob: file, w, h: hh };
     } catch { /* not decodable by this browser */ }
     const fmt = ENGINE_DECODE[ext] || (file.type === "image/tiff" ? "tiff" : null);
+    if (/heic|heif/.test(ext) || /heic|heif/.test(file.type)) return { blob: await heicToPng(file), converted: "HEIC" };
     if (!fmt) {
-      if (/heic|heif/.test(ext) || /heic|heif/.test(file.type)) throw new Error("This browser cannot open HEIC photos. Safari can, or convert it to JPEG first with the HEIC converter.");
       throw new Error(`“${name}” is not an image this editor can open.`);
     }
     const out = await engineRun({ format: "png" }, [{ name, blob: file }], "image");
