@@ -2,7 +2,13 @@
 // there by default, and the suites press Download buttons, so each profile is seeded with a
 // download folder inside itself; it goes away with the temp profile.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+
+// Throwaway profiles (oxi-* in the temp folder) are removed when the test process exits;
+// several launchers never removed theirs, and each run left ~100 MB behind.
+const temp = new Set();
+process.once('exit', () => { for (const d of temp) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* still in use */ } });
 
 /** Point `dir`'s downloads at `dir/downloads` (unless the caller passes its own folder). Returns `dir`. */
 export function seedProfile(dir, downloads = path.join(dir, 'downloads')) {
@@ -14,5 +20,6 @@ export function seedProfile(dir, downloads = path.join(dir, 'downloads')) {
   cur.download = { ...(cur.download || {}), default_directory: downloads, prompt_for_download: false, directory_upgrade: true };
   cur.savefile = { ...(cur.savefile || {}), default_directory: downloads };
   fs.writeFileSync(prefs, JSON.stringify(cur));
+  if (path.dirname(path.resolve(dir)) === path.resolve(os.tmpdir()) && path.basename(dir).startsWith('oxi-')) temp.add(dir);
   return dir;
 }
