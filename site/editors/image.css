@@ -467,6 +467,7 @@
   .ed-image-hide-sm { display: none !important; }
   .ed-image-name { max-width: 16ch; }
 }
+@media (max-width: 760px) { .ed-image-backlbl { display: none; } }
 @media (max-width: 760px) {
   .ed-image {
     grid-template-columns: minmax(0, 1fr);

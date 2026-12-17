@@ -2332,7 +2332,9 @@
       }
       return [sec("Project",
         slider({ label: "Master volume", min: -40, max: 12, step: 0.5, def: 0, get: () => S.masterDb, set: (v) => { S.masterDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "master" }),
-        rateField()),
+        rateField(),
+        // On phones the top bar has no room for New; it lives here instead.
+        el("button", { type: "button", class: "ed-audio-btn ed-audio-only-s ed-audio-newp", onClick: () => { toggleSheet(false); newProject(true); } }, icon("newDoc"), el("span", { text: "New project" }))),
         sec("Markers", S.markers.length ? list : el("p", { class: "ed-audio-note", text: "Press M to drop a marker at the playhead." })),
         hasClips() ? sec("Tips", el("p", { class: "ed-audio-note", text: "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it." })) : null];
     }

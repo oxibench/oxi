@@ -967,7 +967,7 @@
     const undoBtn = iconBtn("undo", "Undo", () => app.undo(), { kbd: "⌘Z" });
     const redoBtn = iconBtn("redo", "Redo", () => app.redo(), { kbd: "⇧⌘Z" });
     const exportBtn = h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-export-btn", onClick: () => app.openExport() }, icon("download", 16), h("span", { text: "Export" }));
-    if (back) top.append(iconBtn("back", "Back to tools", () => back(), { class: "ed-video-back" }));
+    if (back) { const b = iconBtn("back", "Back to tools", () => back(), { class: "ed-video-back" }); b.append(h("span", { class: "ed-video-backlbl", text: "Tools" })); top.append(b); }
     top.append(
       h("div", { class: "ed-video-title" }, nameEl, metaEl),
       h("div", { class: "ed-video-top-actions" },

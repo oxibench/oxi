@@ -320,6 +320,9 @@
 }
 
 /* phone: preview on top, compact timeline, bottom toolbar, sheets */
+/* Back reads "‹ Tools" like the other editors; icon only on phones. */
+.ed-video-back { gap: 4px; padding: 0 10px 0 6px; width: auto; }
+@media (max-width: 760px) { .ed-video-backlbl { display: none; } .ed-video-back { padding: 0; } }
 @media (max-width: 760px) {
   .ed-video {
     --ed-video-head-w: 44px;

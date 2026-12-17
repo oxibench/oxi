@@ -885,6 +885,20 @@
       ui.help, ui.newBtn, ui.exportBtn);
 
     ui.tools = h("nav", { class: "ed-pdf-tools", "aria-label": "Tools" });
+    {
+      const edges = () => {
+        const t = ui.tools, more = t.scrollWidth - t.clientWidth > 2;
+        t.classList.toggle("is-more-l", more && t.scrollLeft > 2);
+        t.classList.toggle("is-more-r", more && t.scrollLeft < t.scrollWidth - t.clientWidth - 2);
+      };
+      ui.tools.addEventListener("scroll", edges, { passive: true });
+      // Its size changes with the window; its content when the tool set changes (pages vs. edit page).
+      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(edges) : null;
+      if (ro) ro.observe(ui.tools);
+      const mo = new MutationObserver(() => requestAnimationFrame(edges));
+      mo.observe(ui.tools, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
+      if (ctx && typeof ctx.onCleanup === "function") ctx.onCleanup(() => { if (ro) ro.disconnect(); mo.disconnect(); });
+    }
     ui.org = h("div", { class: "ed-pdf-org", tabindex: "-1" });
     ui.grid = h("div", { class: "ed-pdf-grid", role: "listbox", "aria-multiselectable": "true", "aria-label": "Pages" });
     ui.org.append(ui.grid);

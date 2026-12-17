@@ -37,7 +37,7 @@
 .ed-audio-primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
 .ed-audio-danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 .ed-audio-sep { width: 1px; height: 20px; margin: 0 4px; background: var(--border-subtle); flex: none; }
-.ed-audio-cap { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-tertiary); }
+.ed-audio-cap { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
 .ed-audio-in {
   width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: var(--radius-md);
   background: var(--bg-sunken); color: var(--text-primary); font: 13px var(--font-sans);
@@ -174,7 +174,7 @@ select.ed-audio-in { padding-right: 6px; }
 .ed-audio-exp-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 4px; padding: 12px; border: 1px solid var(--accent-border); border-radius: var(--radius-lg); background: var(--accent-surface); }
 .ed-audio-exp-result b { display: block; font-size: 14px; overflow-wrap: anywhere; }
 .ed-audio-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px 24px; }
-.ed-audio-keys h3 { margin: 0 0 8px; font: 600 12px var(--font-sans); letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-tertiary); }
+.ed-audio-keys h3 { margin: 0 0 8px; font: 600 13px var(--font-sans); color: var(--text-secondary); }
 .ed-audio-keys dl { margin: 0 0 12px; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: baseline; }
 .ed-audio-keys dt { white-space: nowrap; }
 .ed-audio-keys dd { margin: 0; color: var(--text-secondary); }
@@ -275,11 +275,13 @@ select.ed-audio-in { padding-right: 6px; }
   .ed-audio-drop__b .ed-audio-btn, .ed-audio-dlg__f .ed-audio-btn { height: 42px; }
 }
 /* Phones: the top bar must fit without the left group running under Undo (it did at 320 px). */
-@media (max-width: 400px) {
+@media (max-width: 760px) {
+  /* New moves to the inspector's Project section, so Export keeps its label like the other editors. */
+  .ed-audio-top [data-id="new"] { display: none; }
+  .ed-audio-newp { margin-top: 10px; width: 100%; justify-content: center; height: 40px; }
+}
+@media (max-width: 340px) {
   .ed-audio-top .ed-audio-primary span { display: none; }
   .ed-audio-top .ed-audio-primary { width: 42px; padding: 0; justify-content: center; margin-left: 2px; }
   .ed-audio-name { min-width: 64px; }
-}
-@media (max-width: 360px) {
-  .ed-audio-top [data-id="new"] { display: none; }
 }

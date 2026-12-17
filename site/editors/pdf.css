@@ -359,6 +359,10 @@
   .ed-pdf-tool-lbl { position: static; width: auto; height: auto; clip-path: none; font-size: 10px; line-height: 1; color: inherit; white-space: nowrap; }
   .ed-pdf-tool-sep { width: 1px; height: 28px; margin: 12px 4px; align-self: center; }
   .ed-pdf-tools .ed-pdf-grow { display: none; }
+  /* More tools off to the side: fade that edge so the bar reads as scrollable. */
+  .ed-pdf-tools.is-more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+  .ed-pdf-tools.is-more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent); }
+  .ed-pdf-tools.is-more-l.is-more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
   .ed-pdf-tool--sheet { display: grid; }
   .ed-pdf[data-empty="true"] .ed-pdf-tools { display: none; }
   .ed-pdf-inspector {
