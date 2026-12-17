@@ -433,8 +433,10 @@ const QUERIES = [
   ['password', 'password-gen'], ['word count', 'word-count'], ['unzip', 'zip-extract'], ['base64', 'base64'], ['heic', 'apple-heic'],
   ['gif', 'video-to-gif'], ['ocr', 'apple-ocr-pdf'], ['csv to json', 'csv-to-json'], ['uuid', 'uuid-gen'], ['trim video', 'video-trim'],
   ['rotate pdf', 'pdf-rotate'], ['color picker', 'color-picker'], ['regex', 'regex-tester'], ['watermark', 'pdf-watermark'],
+  // One broad word: the curated best answers in shell/formats.js (BEST).
+  ['pdf', 'pdf-merge'], ['image', 'image-editor'], ['heic to jpg', 'apple-heic'], ['mp4', 'video-convert'], ['sign', 'pdf-editor'], ['zip', 'zip-extract'],
 ];
-flow('command palette: 24 common queries, expected tool in the top 3', async (p) => {
+flow(`command palette: ${QUERIES.length} common queries, expected tool in the top 3`, async (p) => {
   await openApp(p);
   const bad = [];
   for (const [q, id] of QUERIES) {

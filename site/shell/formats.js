@@ -202,7 +202,7 @@
     else if (e.name.includes(t)) s = 8;
     if (s < 6 && e.tagWords.some((w) => w === t)) s = 6;
     else if (s < 5 && e.tagWords.some((w) => w.startsWith(t))) s = 5;
-    if (s < 3 && e.cat.includes(t)) s = 3;
+    if (s < 3 && e.cat.split(/\W+/).some((w) => w.startsWith(t))) s = 3;
     if (s < 2 && t.length >= 3 && e.desc.includes(t)) s = 2;
     if (!s && t.length >= 4 && subseq(t, e.name.replace(/\s+/g, ""))) s = 1;
     return s;
@@ -232,6 +232,32 @@
     return merged;
   }
 
+  /* One broad word ("pdf", "jpg", "video") matches dozens of tools about equally well; these are what people
+   * typing it most likely want, best first. Only a query made of such words (stop words aside) gets the lift. */
+  const IMG_FMT = ["image-convert", "image-compress", "image-resize", "image-editor"];
+  const AUD_FMT = ["audio-convert", "audio-trim", "audio-editor", "audio-normalize"];
+  const VID_FMT = ["video-convert", "video-trim", "video-to-gif", "video-editor", "video-extract-audio"];
+  const BEST = {
+    pdf: ["pdf-merge", "pdf-compress", "pdf-editor", "pdf-to-word", "pdf-split", "images-to-pdf"],
+    image: ["image-editor", "image-compress", "image-convert", "image-resize", "image-crop"],
+    photo: ["image-editor", "image-compress", "image-convert", "image-resize", "strip-exif"],
+    picture: ["image-editor", "image-compress", "image-convert", "image-resize"],
+    video: ["video-editor", "video-trim", "video-to-gif", "video-convert", "video-extract-audio"],
+    audio: ["audio-editor", "audio-convert", "audio-trim", "audio-normalize"],
+    music: ["audio-editor", "audio-convert", "audio-trim", "audio-normalize"],
+    sound: ["audio-editor", "audio-convert", "audio-volume", "audio-normalize"],
+    jpg: IMG_FMT, jpeg: IMG_FMT, png: ["image-convert", "image-compress", "svg-to-png", "image-resize"], webp: IMG_FMT, avif: IMG_FMT,
+    bmp: IMG_FMT, tiff: IMG_FMT, heic: ["apple-heic", "image-convert"],
+    mp3: AUD_FMT, wav: AUD_FMT, flac: AUD_FMT, ogg: AUD_FMT, m4a: AUD_FMT, opus: AUD_FMT, aac: AUD_FMT,
+    mp4: VID_FMT, mov: VID_FMT, webm: VID_FMT, mkv: VID_FMT,
+    gif: ["video-to-gif", "gif-to-video", "image-convert"],
+    sign: ["pdf-editor"], signature: ["pdf-editor"],
+    zip: ["zip-extract", "zip-create"],
+    word: ["docx-to-pdf", "pdf-to-word", "word-count", "docx-to-md"], docx: ["docx-to-pdf", "docx-to-md", "office-inspect"],
+    convert: ["convert-any", "image-convert", "audio-convert", "video-convert"],
+    edit: ["image-editor", "video-editor", "pdf-editor", "audio-editor"], editor: ["image-editor", "video-editor", "pdf-editor", "audio-editor"],
+  };
+
   function search(query, opts) {
     const o = opts || {};
     const tools = o.tools || window.OXI_TOOLS || [];
@@ -241,6 +267,8 @@
     const tokens = all.filter((t) => !STOP.has(t));
     const req = tokens.length ? tokens : all;
     const recent = o.recent || [];
+    // Broad words ("pdf", "jpg to png"): lift their best answers when every word has a list.
+    const lifts = req.every((t) => BEST[t]) ? req.map((t) => BEST[t]) : null;
     const out = [];
     for (const tool of tools) {
       const e = entry(tool);
@@ -260,6 +288,9 @@
       else if (e.name.startsWith(q)) score += 24;
       else if (e.name.includes(q)) score += 16;
       if (tool.popular) score += 1.5;
+      // The best rank across the words, not the sum: "heic to jpg" must not prefer Convert image (on both lists)
+      // over HEIC to JPEG (first on one).
+      if (lifts) score += Math.max(0, ...lifts.map((list) => { const i = list.indexOf(tool.id); return i >= 0 ? 60 - i * 6 : 0; }));
       const r = recent.indexOf(tool.id);
       if (r >= 0) score += 3 - r * 0.2;
       out.push({ tool, score, matched, hits: hitsIn(tool.name, req) });
