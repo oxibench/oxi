@@ -21,6 +21,8 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 (newest first)
 
+- Editor design pass (f324ae27): one header language across the four editors (‹ Tools on desktop, icon-only back on phones, download icon for Export, sentence-case panels), audio New reachable on phones, PDF phone toolbar shows it scrolls. Editor suites, touch suites, audio features 45/45, PDF features, and the sweep pass; live sweep 40/40.
+
 - iPhone HEVC frames + Arabic ligatures (c5d96c03, engine rebuilt): Grab frame / Extract frames / Make GIF decode HEVC with the browser (WebCodecs) into upright H.264 for the engine; verified by PSNR against ffmpeg at the right time, a portrait clip upright, and the no-decoder message. Extracted PDF text keeps lam-alef (لا) in order. Full qa-all 16/16 on the rebuilt engine (tools-text after hardening its wait for debounced updates).
 
 - Full QA sweep + master runner (Phase 3): `qa-sweep.mjs` covers all 149 tools × 5 widths × 2 themes (layout, contrast, touch targets, names, console), "Try a sample" on every file tool, every deep link and the main flows; 6267/6267. `qa-all.mjs` runs all 16 suites (shell, 4 editors, 4 tool areas, converter, engine, sweep, offline, perf). Fixes from it: merge sample is now a real pair of PDFs, back button names its category, the mobile bottom bar no longer covers the page end, result `<video>`/`<audio>` are unloaded before their blob URLs are revoked (they kept requesting after the tool closed), clear offline errors for an uncached engine file or editor. test-engine now checks that page load and tool open fetch no engine *module* (the service worker precaches the 60 KB engine shell on purpose).
