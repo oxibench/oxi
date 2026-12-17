@@ -1,6 +1,6 @@
 //! AV1 encoding with rav1e. Assembly and C build scripts are disabled.
 
-use crate::color::{bytes_per_pixel, rgb_to_i420};
+use crate::color::{Space, bytes_per_pixel, rgb_to_i420};
 use crate::model::{Codec, Sample, Track, TrackKind};
 use crate::util::{corrupt, unsupported};
 use oxi_core::ir::{Frame, PixelFormat, Raster};
@@ -64,6 +64,21 @@ pub fn encode_av1(ctx: &Ctx, job: Av1Job<'_>) -> Result<Encoded> {
     enc.low_latency = true;
     enc.tiles = 1;
     enc.still_picture = frames.len() == 1;
+    // The matrix a player assumes for this size, and said in the stream too.
+    let space = Space::guess(width, height);
+    enc.color_description = Some(if space.h273() == 1 {
+        ColorDescription {
+            color_primaries: ColorPrimaries::BT709,
+            transfer_characteristics: TransferCharacteristics::BT709,
+            matrix_coefficients: MatrixCoefficients::BT709,
+        }
+    } else {
+        ColorDescription {
+            color_primaries: ColorPrimaries::BT601,
+            transfer_characteristics: TransferCharacteristics::BT601,
+            matrix_coefficients: MatrixCoefficients::BT601,
+        }
+    });
     let key = u64::from(key_interval.max(1));
     enc.set_key_frame_interval(key, key);
     let cfg = Config::new().with_encoder_config(enc).with_threads(1);
@@ -76,7 +91,7 @@ pub fn encode_av1(ctx: &Ctx, job: Av1Job<'_>) -> Result<Encoded> {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, frames.len() as u64, "frame");
         let rgb = padded_rgb(&frame.data, width, height, bpp)?;
-        let (y, u, v) = rgb_to_i420(&rgb, width, height, bpp)?;
+        let (y, u, v) = rgb_to_i420(&rgb, width, height, bpp, space)?;
         let mut yuv = rctx.new_frame();
         paint(&mut yuv.planes[0], &y, width as usize)?;
         let cw = width.div_ceil(2) as usize;

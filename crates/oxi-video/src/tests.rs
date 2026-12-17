@@ -1456,6 +1456,37 @@ fn assert_frame(value: &Value, index: usize) {
     }
 }
 
+/// 64x36 SMPTE HD bars, x264, tagged BT.709 limited range in the SPS.
+const H264_BT709: &[u8] = include_bytes!("../tests/fixtures/h264_bt709.mp4");
+
+#[test]
+fn h264_tagged_bt709_decodes_with_its_matrix() {
+    let frames = run(
+        "video.extract-frames",
+        vec![blob(H264_BT709, MP4)],
+        json!({}),
+    )
+    .unwrap();
+    let Value::Raster(r) = &frames[0] else {
+        panic!("not a raster")
+    };
+    let bpp = r.format.bytes_per_pixel();
+    // ffmpeg's RGB for row 8 (it reads the tag); BT.601 would give cyan
+    // (40, 235, 192), green (32, 255, 15) and magenta (163, 0, 176).
+    for (x, want) in [
+        (20usize, [23, 214, 193]),
+        (28, [15, 224, 8]),
+        (36, [178, 0, 182]),
+        (44, [2, 0, 184]),
+    ] {
+        let at = (8 * r.width as usize + x) * bpp;
+        let got = &r.frames[0].data[at..at + 3];
+        for (g, w) in got.iter().zip(want) {
+            assert!(g.abs_diff(w) <= 4, "x {x}: {got:?}, ffmpeg {want:?}");
+        }
+    }
+}
+
 #[test]
 fn h264_bframes_decode_every_frame_in_presentation_order() {
     let movie = movie::open(&ctx(), H264_BFRAMES, Some(MP4), Load::Samples).unwrap();

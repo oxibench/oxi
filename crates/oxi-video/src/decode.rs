@@ -1,7 +1,7 @@
 //! Frame decoders. AV1, VP8, VP9 and H.264 have pure-Rust decoders.
 //! HEVC does not: callers get `E-VIDEO-CODEC-UNSUPPORTED`.
 
-use crate::color::{Yuv, planes_to_rgb};
+use crate::color::{BT601, BT709, BT2020, Space, Yuv, planes_to_rgb};
 use crate::model::{Codec, Sample, Track};
 use crate::util::{codec_unsupported, corrupt};
 use oxi_core::ir::{ColorSpace, Frame, PixelFormat, Raster};
@@ -247,6 +247,13 @@ fn pull_av1(
                 let y = pic.plane(PlanarImageComponent::Y);
                 let u = pic.plane(PlanarImageComponent::U);
                 let v = pic.plane(PlanarImageComponent::V);
+                // The matrix is not read from the picture (that accessor
+                // panics on reserved codes): AV1 that does not say, and
+                // ours, which says what `Space::guess` picks, use the guess.
+                let full = matches!(
+                    pic.color_range(),
+                    rusty_av1d::rust_api::pixel::YUVRange::Full
+                );
                 let rgb = yuv_rgb(&Yuv {
                     y,
                     u,
@@ -257,6 +264,10 @@ fn pull_av1(
                     c_stride: pic.stride(PlanarImageComponent::U) as usize,
                     sub_x,
                     sub_y,
+                    space: Space {
+                        full,
+                        ..Space::guess(pic.width(), pic.height())
+                    },
                 })?;
                 let delay = sample.map(|s| delay_of(s, track.timescale)).unwrap_or(0);
                 out.push(raster(ctx, pic.width(), pic.height(), rgb, delay)?);
@@ -287,6 +298,8 @@ fn decode_vp8(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resul
                     c_stride: pic.uv_stride,
                     sub_x: 2,
                     sub_y: 2,
+                    // VP8 is BT.601 by definition.
+                    space: BT601,
                 })?;
                 out.push(raster(
                     ctx,
@@ -306,9 +319,13 @@ fn decode_vp8(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resul
 fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     let mut dec = rusty_vp9::Vp9Decoder::new();
     let mut out = Vec::new();
+    let mut color_space = None;
     for (i, sample) in samples.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, samples.len() as u64, "frame");
+        if color_space.is_none() {
+            color_space = vp9_color_space(&sample.data);
+        }
         dec.push(&sample.data, Some(i as i64))
             .map_err(|err| corrupt("DECODE", format!("VP9 decode failed: {err}")))?;
         loop {
@@ -341,6 +358,12 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resul
                         c_stride: cs,
                         sub_x,
                         sub_y,
+                        space: match color_space {
+                            Some(1 | 3) => BT601,
+                            Some(2) => BT709,
+                            Some(5) => BT2020,
+                            _ => Space::guess(frame.width, frame.height),
+                        },
                     })?;
                     out.push(raster(
                         ctx,
@@ -368,10 +391,22 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resul
 /// reordering. Reference marking happens at the same point as when the next
 /// picture starts, so later samples still predict from it. Callers put the
 /// frames in presentation order with the samples' composition offsets.
+/// `color_space` from a VP9 key frame's header; `None` for other frames.
+fn vp9_color_space(data: &[u8]) -> Option<u32> {
+    let mut r = rusty_vp9::BitReader::new(data);
+    let h = rusty_vp9::parse_uncompressed_header(&mut r, &[(0, 0); 8]).ok()?;
+    h.key_frame.then_some(h.color_space)
+}
+
 fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     use rust_h264::decoder::Decoder;
+    use rust_h264::nal::parse_sps_info;
     use rust_h264::nal::{parse_annex_b, parse_avcc, parse_avcc_config};
     let config = parse_avcc_config(&track.config).ok();
+    // The SPS's VUI says which matrix and range the encoder used.
+    let mut sps = config
+        .as_ref()
+        .and_then(|c| c.sps_nals.iter().find_map(|n| parse_sps_info(n).ok()));
     let mut dec = Decoder::new();
     if let Some(config) = &config {
         for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
@@ -390,6 +425,9 @@ fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resu
             None => parse_annex_b(&sample.data),
         };
         let mut picture = None;
+        if sps.is_none() {
+            sps = nals.iter().find_map(|n| parse_sps_info(n).ok());
+        }
         for nal in &nals {
             // A frame returned here is a picture finished by a new one in the
             // same sample, which a well-formed sample does not have; the
@@ -408,7 +446,16 @@ fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Resu
             )
         })?;
         if keep(i) {
-            out.push(h264_raster(ctx, &frame, delay_of(sample, track.timescale))?);
+            let space = match &sps {
+                Some(s) => Space::from_h273(s.matrix, s.full_range, frame.width, frame.height),
+                None => Space::guess(frame.width, frame.height),
+            };
+            out.push(h264_raster(
+                ctx,
+                &frame,
+                space,
+                delay_of(sample, track.timescale),
+            )?);
         } else {
             out.push(skipped(frame.width, frame.height));
         }
@@ -420,7 +467,12 @@ fn h264_error(err: rust_h264::error::DecodeError) -> OxiError {
     corrupt("DECODE", format!("H.264 decode failed: {err}"))
 }
 
-fn h264_raster(ctx: &Ctx, frame: &rust_h264::decoder::Frame, delay: u32) -> Result<Raster> {
+fn h264_raster(
+    ctx: &Ctx,
+    frame: &rust_h264::decoder::Frame,
+    space: Space,
+    delay: u32,
+) -> Result<Raster> {
     use rust_h264::decoder::ChromaFormat;
     let width = frame.width;
     let height = frame.height;
@@ -453,6 +505,7 @@ fn h264_raster(ctx: &Ctx, frame: &rust_h264::decoder::Frame, delay: u32) -> Resu
         c_stride: frame.chroma_width() as usize,
         sub_x: 2,
         sub_y,
+        space,
     })?;
     raster(ctx, width, height, rgb, delay)
 }
