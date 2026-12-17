@@ -38,6 +38,12 @@ const SUITES = [
   ['video-editor-shell', dev('editors-shell-check.mjs'), ['video-editor'], {}, 10],
   ['image-editor-shell', dev('image-editor-shell.mjs'), [], {}, 10],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
+  ['doc-editor-shell', dev('doc-editor-shell.mjs'), [], {}, 15],
+  ['doc-editor-e2e', dev('doc-editor-e2e.mjs'), [], {}, 15],
+  ['doc-editor-import', dev('doc-editor-import.mjs'), [], {}, 15],
+  ['doc-editor-export', dev('doc-editor-export.mjs'), [], {}, 15],
+  ['doc-editor-paste', dev('doc-editor-paste.mjs'), [], {}, 15],
+  ['doc-editor-phone', dev('doc-editor-phone.mjs'), [], {}, 15],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.

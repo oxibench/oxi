@@ -1,8 +1,14 @@
 // Verifies an editor inside the real app shell (#/t/<tool>): back button, ctx.acceptFiles (drop + paste), Esc, screenshots, console.
-//   PORT=8108 node site/scripts/dev/editors-shell-check.mjs audio-editor|video-editor [shotDir]
+//   PORT=8108 node site/scripts/dev/editors-shell-check.mjs audio-editor|video-editor|doc-editor|sheet-editor [shotDir]
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { launch } from './video-editor-cdp.mjs';
 import { sleep, reporter, FX, BASE } from './video-editor-helpers.mjs';
+
+// Editors with their own shell suite (document, spreadsheet) run it instead; it checks the same contract.
+if (process.argv[2] && fs.existsSync(new URL(`./${process.argv[2]}-shell.mjs`, import.meta.url))) {
+  await import(`./${process.argv[2]}-shell.mjs`);
+  process.exit(process.exitCode || 0);
+}
 
 const tool = process.argv[2] || 'video-editor';
 const shots = process.argv[3] || path.join(os.homedir(), '.cache/oxi-shots');
