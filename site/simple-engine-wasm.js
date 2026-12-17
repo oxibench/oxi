@@ -521,7 +521,8 @@
       },
       browserDecode: (v) => {
         const times = String(v.times || "").split(/[,\s]+/).filter(Boolean).map((t) => Number(parseTime(t)));
-        if (!times.length) return { start: 0, end: Infinity, job: { pipeline: { steps: [{ tool: "video.extract-frames", opts: { step: Number(v.step) } }] }, format: v.img } };
+        // Every Nth frame: the browser's stills of those frames (no H.264 copy in between).
+        if (!times.length) return { everyNth: Number(v.step), format: v.img };
         return { stills: times, format: v.img };
       },
     },
@@ -1535,6 +1536,17 @@
             // stretch the tool needs into H.264 and the engine works on that.
             const plan = spec.browserDecode(values);
             setBusy("The engine cannot decode this video; trying your browser's decoder…");
+            if (plan.everyNth) {
+              await loadTranscoder();
+              const ft = window.OXI_VIDEO.frameTimes ? await window.OXI_VIDEO.frameTimes(inputs[0]) : null;
+              if (!ft) throw undecodable;
+              // A hair past each frame's start, so rounding never lands on the frame before.
+              plan.stills = ft.times.filter((_, i) => i % plan.everyNth === 0).map((t) => t + 1e-4);
+              plan.single = false;
+              if (ft.width * ft.height * plan.stills.length > 268e6) {
+                throw siteErr("E-VIDEO-FRAMES-TOO-MANY", `${plan.stills.length} frames of ${ft.width}×${ft.height} are too many to keep at once.`, "Take fewer frames: a larger step, fewer times, or a shorter stretch of the video.");
+              }
+            }
             if (plan.stills) {
               const outs = await stillsInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
               checkCancel();

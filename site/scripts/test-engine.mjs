@@ -289,6 +289,15 @@ const HEVC_CASES = [
     check: (o) => o.name === 'clip.png' && isPng(o.bytes) && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrTruth(saved('h.png', o.bytes), 2) > Math.max(23, psnrTruth('h.png', 1) + 5) },
   { id: 'video-frames', label: 'video-frames (HEVC at 0.5 s and 2 s, decoded by the browser)', files: ['clip.mov'], opts: { times: '0.5, 2' }, zip: true, browser: true,
     check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 2 },
+  { id: 'video-frames', label: 'video-frames (HEVC every 25th frame: the browser\'s own stills)', files: ['clip.mov'], opts: { times: '', step: '25' }, zip: true, browser: true,
+    check: (o) => {
+      const names = unzipNames(o.bytes).filter((n) => n.endsWith('.png')).sort();
+      if (names.length !== 3) return false;
+      // The second still is frame 25, the picture at 1 s.
+      const z = saved('h25.zip', o.bytes);
+      fs.writeFileSync(path.join(fx, 'h25.png'), spawnSync('unzip', ['-p', path.join(fx, z), names[1]]).stdout);
+      return psnrTruth('h25.png', 1) > Math.max(23, psnrTruth('h25.png', 0) + 3);
+    } },
   { id: 'video-thumbnail', label: 'video-thumbnail (portrait HEVC comes out upright)', files: ['portrait.mov'], opts: { time: '1', img: 'png' }, browser: true,
     check: (o) => o.name === 'portrait.png' && o.bytes.readUInt32BE(16) === 240 && o.bytes.readUInt32BE(20) === 320 && psnrTruth(saved('p.png', o.bytes), 1, 'transpose=2') > Math.max(23, psnrTruth('p.png', 1, 'transpose=1') + 10) },
   { id: 'video-thumbnail', label: 'video-thumbnail (10-bit HLG HDR HEVC, like an iPhone)', files: ['hdr.mov'], opts: { time: '2', img: 'png' }, browser: true, hdr: true,

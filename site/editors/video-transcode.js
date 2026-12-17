@@ -15,6 +15,8 @@
  *   OXI_VIDEO.toApng(file, { start, end, maxWidth, fps, check, onProgress, cancelled }) -> Promise<File | null>
  *     The same stretch as lossless animated PNG frames (Make GIF: no H.264 step that halves colour
  *     resolution). check(W, H, frames) may throw before any frame is decoded.
+ *   OXI_VIDEO.frameTimes(file) -> Promise<{ times, width, height } | null>
+ *     Every frame's time (seconds from the clip's start), for "every Nth frame" as stills.
  *   OXI_VIDEO.framesAt(file, times, { type, onProgress, cancelled }) -> Promise<Blob[] | null>
  *     Upright stills at those clip times, straight from the decoder (no second lossy encode);
  *     type "image/png" or "image/jpeg". null when this browser cannot decode the video.
@@ -323,5 +325,15 @@
     return out;
   }
 
-  Object.assign(NS, { browserDecodes, toH264, toApng, framesAt });
+  /** Presentation times of every frame (seconds from the clip's start, in order) and the upright
+   *  size, or null when this browser cannot decode the video. */
+  async function frameTimes(file) {
+    const p = await probe(file);
+    if (!p) return null;
+    const geo = geometry(p.info);
+    const times = p.info.samples.map((s) => s.pts).filter(Number.isFinite).sort((x, y) => x - y).map((t) => t - geo.t0);
+    return { times, width: geo.W, height: geo.H };
+  }
+
+  Object.assign(NS, { browserDecodes, toH264, toApng, framesAt, frameTimes });
 })();
