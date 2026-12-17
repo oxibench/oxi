@@ -668,6 +668,83 @@ fn to_gif_delays_add_up_to_the_clip_length() {
 }
 
 #[test]
+fn extract_frames_decodes_a_long_clip_one_keyframe_group_at_a_time() {
+    // 6 frames of 16x16 to keep, but the whole 12-frame clip is over the limit at once.
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 6;
+    let out = run_with(
+        &c,
+        "video.extract-frames",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"step": 2}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 6);
+    // Asked out of order across groups: the frames come back in the order asked for.
+    let out = run_with(
+        &c,
+        "video.extract-frames",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"timestamps": [1.0, 0.0, 0.5]}),
+    )
+    .unwrap();
+    let red: Vec<u8> = out
+        .iter()
+        .map(|v| v.as_raster().unwrap().frames[0].data[0])
+        .collect();
+    assert!(red[1] < red[2] && red[2] < red[0], "{red:?}");
+}
+
+#[test]
+fn a_still_late_in_a_long_keyframe_group_counts_one_frame() {
+    // Frame 3 decodes from keyframe 0 (4 frames), but only one is kept: a screen recording with a
+    // keyframe every 10 s must not need 10 s of full-size frames for one thumbnail.
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 2;
+    let out = run_with(
+        &c,
+        "video.thumbnail",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"time": 0.3}),
+    )
+    .unwrap();
+    let still = out[0].as_raster().unwrap();
+    assert_eq!((still.width, still.height, still.frames.len()), (16, 16, 1));
+    let direct = run(
+        "video.thumbnail",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"time": 0.3}),
+    )
+    .unwrap();
+    assert_eq!(
+        still.frames[0].data,
+        direct[0].as_raster().unwrap().frames[0].data
+    );
+}
+
+#[test]
+fn extract_frames_too_many_says_how_to_fix_it() {
+    let mut c = ctx();
+    c.limits.max_pixels = 16 * 16 * 5;
+    let err = run_with(
+        &c,
+        "video.extract-frames",
+        vec![blob(mp4_clip(), MP4)],
+        json!({"step": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-FRAMES-TOO-MANY");
+    assert!(err.hint.as_deref().unwrap_or("").contains("larger step"));
+    let err = run(
+        "video.extract-frames",
+        vec![blob(b"\0\0\0\x08ftypjunk", MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&err), "");
+}
+
+#[test]
 fn to_gif_scales_down_but_never_up() {
     let out = run(
         "video.to-gif",

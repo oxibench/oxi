@@ -331,8 +331,31 @@ impl Tool for ExtractFrames {
                 .map(|t| nearest_frame(video, *t))
                 .collect()
         };
-        let frames = decode::decode_indices(ctx, video, &indices)?;
-        Ok(frames.into_iter().map(Value::from).collect())
+        if indices.is_empty() {
+            return Err(usage("EMPTY", "the video has no frames"));
+        }
+        let n = u32::try_from(indices.len()).unwrap_or(u32::MAX);
+        if let Err(e) = ctx.limits.check_pixels(video.width, video.height, n) {
+            return Err(usage(
+                "FRAMES-TOO-MANY",
+                format!(
+                    "{n} frames of {}x{} are too many to keep at once ({})",
+                    video.width, video.height, e.message
+                ),
+            )
+            .with_hint(
+                "Take fewer frames: a larger step, fewer times, or a shorter stretch of the video.",
+            ));
+        }
+        // Decoded one keyframe group at a time, put back in the order asked for.
+        let mut out: Vec<Option<Raster>> = vec![None; indices.len()];
+        decode_by_group(ctx, video, &indices, |pos, raster| {
+            if let Some(slot) = out.get_mut(pos) {
+                *slot = Some(raster);
+            }
+            Ok(())
+        })?;
+        Ok(out.into_iter().flatten().map(Value::from).collect())
     }
 }
 
@@ -669,23 +692,16 @@ impl Tool for ToGif {
 
         // Decode one keyframe group at a time and shrink the kept frames at once, so a long
         // or large video never holds more than one group of full-size frames.
-        let groups = keyframe_groups(video, &picked);
+        let indices: Vec<usize> = picked.iter().map(|&(i, _)| i).collect();
         let mut frames: Vec<Frame> = Vec::with_capacity(picked.len());
-        let mut done = 0u64;
-        for group in &groups {
-            ctx.check_cancelled()?;
-            let indices: Vec<usize> = group.iter().map(|&(i, _)| i).collect();
-            let decoded = decode::decode_indices(ctx, video, &indices)?;
-            for (raster, &(_, delay_ms)) in decoded.into_iter().zip(group) {
-                let Some(frame) = raster.frames.into_iter().next() else {
-                    continue;
-                };
+        decode_by_group(ctx, video, &indices, |pos, raster| {
+            let delay_ms = picked.get(pos).map_or(100, |&(_, d)| d);
+            if let Some(frame) = raster.frames.into_iter().next() {
                 let data = scale_rgb(&frame.data, video.width, video.height, out_w, out_h)?;
                 frames.push(Frame { data, delay_ms });
-                done += 1;
             }
-            ctx.progress(done, picked.len() as u64, "frame");
-        }
+            Ok(())
+        })?;
         if frames.is_empty() {
             return Err(usage("EMPTY", "the video has no frames"));
         }
@@ -793,8 +809,15 @@ pub(crate) fn gif_frames(
     out
 }
 
-/// The kept frames split by the keyframe each one decodes from (sample order).
-fn keyframe_groups(track: &crate::model::Track, picked: &[(usize, u32)]) -> Vec<Vec<(usize, u32)>> {
+/// Decode the samples at `indices` one keyframe group at a time, so a long video never holds more
+/// than one group of full-size frames, calling `each(position in indices, frame)`. Checks for
+/// cancellation and reports progress per group.
+fn decode_by_group(
+    ctx: &Ctx,
+    track: &crate::model::Track,
+    indices: &[usize],
+    mut each: impl FnMut(usize, Raster) -> Result<()>,
+) -> Result<()> {
     let mut key_of = Vec::with_capacity(track.samples.len());
     let mut key = 0usize;
     for (i, s) in track.samples.iter().enumerate() {
@@ -803,15 +826,35 @@ fn keyframe_groups(track: &crate::model::Track, picked: &[(usize, u32)]) -> Vec<
         }
         key_of.push(key);
     }
-    let mut groups: Vec<(usize, Vec<(usize, u32)>)> = Vec::new();
-    for &(i, d) in picked {
+    // Groups in the order their first frame is asked for; positions keep the caller's order.
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut slot: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for (pos, &i) in indices.iter().enumerate() {
         let k = key_of.get(i).copied().unwrap_or(0);
-        match groups.iter_mut().find(|(gk, _)| *gk == k) {
-            Some((_, g)) => g.push((i, d)),
-            None => groups.push((k, vec![(i, d)])),
+        let g = *slot.entry(k).or_insert_with(|| {
+            groups.push((k, Vec::new()));
+            groups.len() - 1
+        });
+        if let Some((_, list)) = groups.get_mut(g) {
+            list.push(pos);
         }
     }
-    groups.into_iter().map(|(_, g)| g).collect()
+    let total = indices.len() as u64;
+    let mut done = 0u64;
+    for (_, positions) in &groups {
+        ctx.check_cancelled()?;
+        let wanted: Vec<usize> = positions
+            .iter()
+            .filter_map(|&p| indices.get(p).copied())
+            .collect();
+        let decoded = decode::decode_indices(ctx, track, &wanted)?;
+        for (raster, &pos) in decoded.into_iter().zip(positions) {
+            each(pos, raster)?;
+            done += 1;
+        }
+        ctx.progress(done, total, "frame");
+    }
+    Ok(())
 }
 
 /// Area-average downscale of packed RGB; returns the input unchanged at the same size.

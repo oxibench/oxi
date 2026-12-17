@@ -44,13 +44,22 @@ pub fn decode_indices(ctx: &Ctx, track: &Track, indices: &[usize]) -> Result<Vec
             start = i;
         }
     }
-    let span = last - start + 1;
+    // Only the frames asked for are converted and kept; the others are decoded as references and
+    // dropped, so the limit counts the kept frames, not the whole span from the keyframe.
+    let mut keep = vec![false; last - start + 1];
+    for &index in indices {
+        if let Some(k) = keep.get_mut(index - start) {
+            *k = true;
+        }
+    }
+    let kept = keep.iter().filter(|&&k| k).count();
     ctx.limits.check_pixels(
         track.width,
         track.height,
-        u32::try_from(span).unwrap_or(u32::MAX),
+        u32::try_from(kept).unwrap_or(u32::MAX),
     )?;
-    let decoded = decode_span(ctx, track, &track.samples[start..=last])?;
+    let wanted = |i: usize| keep.get(i).copied().unwrap_or(false);
+    let decoded = decode_span(ctx, track, &track.samples[start..=last], &wanted)?;
     let mut out = Vec::with_capacity(indices.len());
     for index in indices {
         let local = index - start;
@@ -65,12 +74,31 @@ pub fn decode_indices(ctx: &Ctx, track: &Track, indices: &[usize]) -> Result<Vec
     Ok(out)
 }
 
-fn decode_span(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
+/// Whether output frame `i` (in sample order) is wanted; the others come back as [`skipped`].
+type Keep<'a> = &'a dyn Fn(usize) -> bool;
+
+/// A frame that was decoded (later frames may predict from it) but not asked for: no pixels.
+fn skipped(width: u32, height: u32) -> Raster {
+    Raster {
+        width,
+        height,
+        format: PixelFormat::Rgb8,
+        color: ColorSpace::Srgb,
+        icc: None,
+        exif: None,
+        xmp: None,
+        dpi: None,
+        frames: Vec::new(),
+        loop_count: 0,
+    }
+}
+
+fn decode_span(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     let frames = match track.codec {
-        Codec::Av1 => decode_av1(ctx, track, samples)?,
-        Codec::Vp8 => decode_vp8(ctx, track, samples)?,
-        Codec::Vp9 => decode_vp9(ctx, track, samples)?,
-        Codec::H264 => decode_h264(ctx, track, samples)?,
+        Codec::Av1 => decode_av1(ctx, track, samples, keep)?,
+        Codec::Vp8 => decode_vp8(ctx, track, samples, keep)?,
+        Codec::Vp9 => decode_vp9(ctx, track, samples, keep)?,
+        Codec::H264 => decode_h264(ctx, track, samples, keep)?,
         other => return Err(codec_unsupported(other.name())),
     };
     if frames.len() < samples.len() {
@@ -134,7 +162,7 @@ fn is_again(err: &impl std::fmt::Display) -> bool {
     err.to_string() == "Try again"
 }
 
-fn decode_av1(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
+fn decode_av1(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     use rusty_av1d::rust_api::{Decoder, Settings};
     let mut settings = Settings::default();
     settings.set_n_threads(1);
@@ -142,41 +170,39 @@ fn decode_av1(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
     let mut dec = Decoder::with_settings(&settings)
         .map_err(|err| corrupt("DECODE", format!("AV1 decoder failed to start: {err}")))?;
     let mut rasters = Vec::new();
+    let a = Av1Run { ctx, track, keep };
     if track.config.len() > 4 {
-        push_av1(
-            ctx,
-            &mut dec,
-            &track.config[4..],
-            0,
-            track,
-            None,
-            &mut rasters,
-        )?;
+        push_av1(&a, &mut dec, &track.config[4..], 0, None, &mut rasters)?;
     }
     for (i, sample) in samples.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, samples.len() as u64, "frame");
         push_av1(
-            ctx,
+            &a,
             &mut dec,
             &sample.data,
             i as i64,
-            track,
             Some(sample),
             &mut rasters,
         )?;
     }
     dec.flush();
-    pull_av1(ctx, &mut dec, track, None, &mut rasters)?;
+    pull_av1(&a, &mut dec, None, &mut rasters)?;
     Ok(rasters)
 }
 
+/// What every AV1 push and pull needs besides the decoder.
+struct Av1Run<'a> {
+    ctx: &'a Ctx,
+    track: &'a Track,
+    keep: Keep<'a>,
+}
+
 fn push_av1(
-    ctx: &Ctx,
+    a: &Av1Run,
     dec: &mut rusty_av1d::rust_api::Decoder,
     data: &[u8],
     pts: i64,
-    track: &Track,
     sample: Option<&Sample>,
     out: &mut Vec<Raster>,
 ) -> Result<()> {
@@ -187,26 +213,27 @@ fn push_av1(
     match dec.send_data(owned, None, Some(pts), None) {
         Ok(()) => {}
         Err(err) if is_again(&err) => {
-            pull_av1(ctx, dec, track, sample, out)?;
+            pull_av1(a, dec, sample, out)?;
             let _ = dec.send_pending_data();
         }
         Err(err) => {
             return Err(corrupt("DECODE", format!("AV1 decode failed: {err}")));
         }
     }
-    pull_av1(ctx, dec, track, sample, out)
+    pull_av1(a, dec, sample, out)
 }
 
 fn pull_av1(
-    ctx: &Ctx,
+    a: &Av1Run,
     dec: &mut rusty_av1d::rust_api::Decoder,
-    track: &Track,
     sample: Option<&Sample>,
     out: &mut Vec<Raster>,
 ) -> Result<()> {
+    let Av1Run { ctx, track, keep } = *a;
     use rusty_av1d::rust_api::{PixelLayout, PlanarImageComponent};
     for _ in 0..64 {
         match dec.get_picture() {
+            Ok(pic) if !keep(out.len()) => out.push(skipped(pic.width(), pic.height())),
             Ok(pic) => {
                 if pic.bit_depth() != 8 {
                     return Err(codec_unsupported(&format!("{}-bit av1", pic.bit_depth())));
@@ -241,13 +268,14 @@ fn pull_av1(
     Ok(())
 }
 
-fn decode_vp8(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
+fn decode_vp8(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     let mut dec = vp8_decoder::Decoder::new();
     let mut out = Vec::new();
     for (i, sample) in samples.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, samples.len() as u64, "frame");
         match dec.decode(&sample.data) {
+            Ok(Some(pic)) if !keep(out.len()) => out.push(skipped(pic.width, pic.height)),
             Ok(Some(pic)) => {
                 let rgb = yuv_rgb(&Yuv {
                     y: pic.y,
@@ -275,7 +303,7 @@ fn decode_vp8(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
     Ok(out)
 }
 
-fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
+fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     let mut dec = rusty_vp9::Vp9Decoder::new();
     let mut out = Vec::new();
     for (i, sample) in samples.iter().enumerate() {
@@ -285,6 +313,7 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
             .map_err(|err| corrupt("DECODE", format!("VP9 decode failed: {err}")))?;
         loop {
             match dec.next_frame() {
+                Ok(frame) if !keep(out.len()) => out.push(skipped(frame.width, frame.height)),
                 Ok(frame) => {
                     if frame.bit_depth != 8 {
                         return Err(codec_unsupported(&format!("{}-bit vp9", frame.bit_depth)));
@@ -339,7 +368,7 @@ fn decode_vp9(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster
 /// reordering. Reference marking happens at the same point as when the next
 /// picture starts, so later samples still predict from it. Callers put the
 /// frames in presentation order with the samples' composition offsets.
-fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raster>> {
+fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample], keep: Keep) -> Result<Vec<Raster>> {
     use rust_h264::decoder::Decoder;
     use rust_h264::nal::{parse_annex_b, parse_avcc, parse_avcc_config};
     let config = parse_avcc_config(&track.config).ok();
@@ -378,7 +407,11 @@ fn decode_h264(ctx: &Ctx, track: &Track, samples: &[Sample]) -> Result<Vec<Raste
                 format!("H.264 sample {i} holds no picture the decoder could finish"),
             )
         })?;
-        out.push(h264_raster(ctx, &frame, delay_of(sample, track.timescale))?);
+        if keep(i) {
+            out.push(h264_raster(ctx, &frame, delay_of(sample, track.timescale))?);
+        } else {
+            out.push(skipped(frame.width, frame.height));
+        }
     }
     Ok(out)
 }

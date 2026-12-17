@@ -109,7 +109,9 @@
     const src = new NS.DecoderSource(file, { ...info, bytes: d.bytes });
     const n = Math.max(1, Math.round((b - a) * fps));
     const frameUs = 1e6 / fps;
-    const gop = Math.max(1, Math.round(fps * 2));
+    // A keyframe every 2 s, but never a group the engine cannot decode under its 268 M pixel limit
+    // (2 s of 4K60 would be 1 G pixels): the engine decodes one keyframe group at a time.
+    const gop = Math.max(1, Math.min(Math.round(fps * 2), Math.floor(200e6 / (W * H))));
     try {
       for (let i = 0; i < n; i++) {
         if (cancelled()) throw cancelledError();
