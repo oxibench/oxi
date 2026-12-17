@@ -96,7 +96,7 @@ async function contract(tag, { width, height, mobile, scheme }) {
   await b.key('Escape'); await sleep(250);
   if (mobile) await b.ev(`document.querySelector('.ed-pdf-dlg')?.close()`);
   await b.ev(`document.querySelector('.ed-pdf-dlg')?.close()`);
-  await b.ev(`document.querySelector('.ed-pdf-top .ed-pdf-btn--primary').click()`);
+  await b.ev(`document.querySelector('.ed-pdf-top .ed-hd-btn--primary').click()`);
   await b.until(`document.querySelector('.ed-pdf-dlg--export')`, 3000);
   await sleep(300);
   await b.shot(`${OUT}/shell-${tag}-5-export.png`);

@@ -493,7 +493,7 @@ try {
     console.log('-- clipboard');
     await b.S('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
     // Paste on the empty editor opens the image.
-    await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-top .ed-image-ib[aria-label="File and more"]').click(); await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.ed-image-menui')].find((x) => /^New \\(/.test(x.textContent.trim())).click(); await new Promise((r) => setTimeout(r, 300)); } })()`);
+    await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-top .ed-image-ib[aria-label="File and more"]').click(); await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.ed-image-menui')].find((x) => /^New \\(/.test(x.textContent.trim())).click(); await new Promise((r) => setTimeout(r, 120)); document.querySelector('dialog[open] .ed-image-b--primary')?.click(); await new Promise((r) => setTimeout(r, 300)); } })()`);
     check('the editor starts empty', await b.ev(`!${E}.S.doc`));
     const paste = (name, w, h, colour) => b.ev(`(async () => {
       const f = await __T.file(${J(name)}, ${w}, ${h}, 'x.fillStyle = ${colour}; x.fillRect(0, 0, w, h);');

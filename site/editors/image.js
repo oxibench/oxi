@@ -1214,6 +1214,17 @@ void main() {
     let set = structuredClone(DEFAULTS);
     let act = null;
 
+    /** dblclick for the mouse, a second tap within 400 ms for touch (phones send dblclick unreliably). */
+    const onDouble = (el, fn) => {
+      let fired = 0, t = 0, px = 0, py = 0;
+      el.addEventListener("dblclick", (e) => { if (performance.now() - fired < 700) return; fired = performance.now(); fn(e); });
+      el.addEventListener("pointerup", (e) => {
+        if (e.pointerType === "mouse") return;
+        const n = performance.now();
+        if (n - t < 400 && Math.hypot(e.clientX - px, e.clientY - py) < 28) { t = 0; if (n - fired < 700) return; fired = n; fn(e); } else { t = n; px = e.clientX; py = e.clientY; }
+      });
+    };
+
     /* ---------------------------------------------------------- small UI factories */
     const ibtn = (name, label, onClick, o = {}) => h("button", {
       type: "button", class: `ed-image-ib ${o.cls || ""}`, "aria-label": label, title: o.title || label, onClick, ...(o.attrs || {}),
@@ -1233,22 +1244,24 @@ void main() {
     const zoomOutB = ibtn("zoomOut", "Zoom out", () => zoomBy(1 / 1.25), { title: `Zoom out (${MOD}−)`, cls: "ed-image-hide-xs" });
     const zoomInB = ibtn("zoom", "Zoom in", () => zoomBy(1.25), { title: `Zoom in (${MOD}+)`, cls: "ed-image-hide-xs" });
     const compareB = ibtn("compare", "Compare with the original", () => setCompare(!S.compare), { title: "Before / after (hold \\)", cls: "ed-image-hide-sm", attrs: { "aria-pressed": "false" } });
-    const helpB = ibtn("help", "Keyboard shortcuts", () => openHelp(), { title: "Keyboard shortcuts (?)", cls: "ed-image-hide-sm" });
+    const helpB = ibtn("help", coarse ? "Touch gestures" : "Keyboard shortcuts", () => openHelp(), { title: coarse ? "Touch gestures" : "Keyboard shortcuts (?)", cls: "ed-image-hide-sm" });
     const fileB = ibtn("more", "File and more", () => openMenu(fileB, fileItems()), { title: "File", attrs: { "aria-haspopup": "menu" } });
-    const exportB = tbtn("Export", () => openExport(), { primary: true, icon: "download", title: `Export (${MOD}E)`, cls: "ed-image-exportb", attrs: { "aria-label": "Export" } });
-    const backB = h("button", { type: "button", class: "ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 18), h("span", { class: "ed-image-backlbl", text: "Tools" }));
+    const exportB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary ed-image-exportb", onClick: () => openExport(), title: `Export (${MOD}E)`, "aria-label": "Export" }, icon("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
+    const newB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-image-newb", onClick: () => askNew(), title: "New image (closes this one)", "aria-label": "New image" }, icon("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
+    const backB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" }));
     const topEl = h("header", { class: "ed-image-top" },
       backB,
       h("div", { class: "ed-image-file" }, nameEl, metaEl),
       h("div", { class: "ed-image-sp" }),
       h("div", { class: "ed-image-grp" }, undoB, redoB),
       h("div", { class: "ed-image-grp ed-image-zoomgrp" }, zoomOutB, zoomLbl, zoomInB),
-      h("div", { class: "ed-image-grp" }, compareB, helpB, fileB),
+      h("div", { class: "ed-image-grp" }, compareB, fileB, helpB),
+      newB,
       exportB,
     );
     const toolBtns = new Map();
     const toolsEl = h("nav", { class: "ed-image-tools", "aria-label": "Tools" }, TOOLS.map((t) => {
-      const b = h("button", { type: "button", class: "ed-image-tool", "aria-label": `${t.label} (${t.key})`, title: `${t.label} (${t.key})`, "aria-pressed": "false", onClick: () => setTool(t.id) }, icon(t.icon, 20));
+      const b = h("button", { type: "button", class: "ed-image-tool", "aria-label": `${t.label} (${t.key})`, title: `${t.label} (${t.key})`, "aria-pressed": "false", onClick: () => setTool(t.id, false, true) }, icon(t.icon, 20));
       toolBtns.set(t.id, b);
       return b;
     }));
@@ -1264,7 +1277,7 @@ void main() {
       },
         h("span", { class: "ed-image-drop-ico" }, icon("image", 30)),
         h("h2", { text: "Open a photo" }),
-        h("p", { text: "Drop an image here, paste one, or choose a file. JPEG, PNG, WebP, AVIF, GIF, TIFF, BMP, ICO, QOI and SVG." }),
+        h("p", { text: `${coarse ? "Choose a photo, or paste one." : "Drop an image here, paste one, or choose a file."} JPEG, PNG, WebP, AVIF, GIF, TIFF, BMP, ICO, QOI and SVG.` }),
         h("div", { class: "ed-image-row ed-image-row--c" },
           tbtn("Choose image", () => pick("open"), { primary: true, icon: "open" }),
           tbtn("Try a sample", () => openSample(), { icon: "sparkle" })),
@@ -1834,6 +1847,7 @@ void main() {
       redoB.title = S.hi < S.hist.length - 1 ? `Redo ${S.hist[S.hi + 1].label} (⇧${MOD}Z)` : `Redo (⇧${MOD}Z)`;
     }
     function updateMeta() {
+      newB.disabled = !S.doc;
       if (!S.doc) { nameEl.textContent = "Image editor"; metaEl.textContent = ""; return; }
       nameEl.textContent = S.doc.name || "Untitled";
       nameEl.title = S.doc.name || "";
@@ -1841,10 +1855,11 @@ void main() {
     }
 
     /* ---------------------------------------------------------- tools */
-    function setTool(id, keepPick) {
+    function setTool(id, keepPick, fromUser) {
       if (!TOOL_BY_ID[id]) return;
       if (!keepPick) S.pickFor = null;
-      if (S.tool === id && id !== "crop") { if (phoneMq.matches) setTab("tool", true); return; }
+      // Tapping the tool you already have opens its settings sheet on a phone. Opening a file must not: the photo gets the whole screen.
+      if (S.tool === id && id !== "crop") { if (phoneMq.matches && fromUser) setTab("tool", true); return; }
       endTextEdit();
       cancelAct();
       if (S.crop && id !== "crop") { S.crop = null; cropBar.hidden = true; if (S.fit) fitView(); }
@@ -1930,7 +1945,7 @@ void main() {
     on(canvas, "pointerup", (e) => endPtr(e, false));
     on(canvas, "pointercancel", (e) => endPtr(e, true));
     on(canvas, "pointerleave", () => { if (!act) { S.pointer = null; if (S.hover) { S.hover = null; } requestDraw(); } });
-    on(canvas, "dblclick", (e) => {
+    onDouble(canvas, (e) => {
       if (!S.doc || S.tool !== "move") return;
       const [dx, dy] = toD(...stagePt(e));
       const L = hitLayer(dx, dy);
@@ -2179,7 +2194,7 @@ void main() {
       let w = L0.w, hh = L0.h;
       if (hx) w = Math.max(minS, alt ? 2 * hx * lx : hx * lx + L0.w / 2);
       if (hy) hh = Math.max(minS, alt ? 2 * hy * ly : hy * ly + L0.h / 2);
-      if (e.shiftKey || L0.type === "text") {
+      if (e.shiftKey || L0.type === "text" || (coarse && hx && hy)) { // no Shift on a phone: corners keep the shape
         const f = hx && hy ? Math.max(w / L0.w, hh / L0.h) : hx ? w / L0.w : hh / L0.h;
         w = L0.w * f; hh = L0.h * f;
       }
@@ -2582,7 +2597,7 @@ void main() {
       const fmtV = (v) => Number(v).toFixed(dec);
       const range = h("input", { type: "range", id, class: "ed-image-range", min: o.min, max: o.max, step, value: o.value });
       const num = h("input", { type: "number", class: "ed-image-num", min: o.numMin == null ? o.min : o.numMin, max: o.numMax == null ? o.max : o.numMax, step, value: fmtV(o.value), "aria-label": `${o.label} value`, inputmode: "decimal" });
-      const lbl = h("label", { for: id, class: "ed-image-lbl", text: o.label, title: "Double-click to reset" });
+      const lbl = h("label", { for: id, class: "ed-image-lbl", text: o.label, title: coarse ? "Double-tap to reset" : "Double-click to reset" });
       const row = h("div", { class: "ed-image-slider" },
         h("div", { class: "ed-image-slider-top" }, lbl, h("span", { class: "ed-image-numwrap" }, num, o.unit ? h("span", { class: "ed-image-unit", text: o.unit }) : null)),
         range);
@@ -2604,7 +2619,7 @@ void main() {
       });
       const reset = () => { range.value = String(def); num.value = fmtV(def); live(def); if (o.onCommit) o.onCommit(def); };
       range.addEventListener("dblclick", reset);
-      lbl.addEventListener("dblclick", reset);
+      onDouble(lbl, reset);
       row.setValue = (v) => { range.value = String(v); num.value = fmtV(v); paint(Number(v)); };
       return row;
     }
@@ -2779,7 +2794,7 @@ void main() {
     function movePanel() {
       const L = selLayer();
       if (!L) {
-        return [note("Click a layer on the image to select it. Drag to move, use the handles to resize and rotate. Shift keeps proportions and snaps angles to 15°."),
+        return [note(coarse ? "Tap a layer on the image to select it. Drag to move. Corner handles resize it and keep its shape, side handles stretch it, and the round handle rotates it." : "Click a layer on the image to select it. Drag to move, use the handles to resize and rotate. Shift keeps proportions and snaps angles to 15°."),
           section("Add a layer", [addButtons()])];
       }
       const fmtN = (v) => String(Math.round(v * 10) / 10);
@@ -2872,7 +2887,7 @@ void main() {
           ibtn("rotateL", "Rotate 90° left", () => rotateDoc(-1)), ibtn("rotateR", "Rotate 90° right", () => rotateDoc(1)),
           ibtn("flipH", "Flip horizontal", () => flipDoc("h")), ibtn("flipV", "Flip vertical", () => flipDoc("v"))),
         h("div", { class: "ed-image-grid2" }, tbtn("Cancel", () => cancelCrop()), tbtn("Apply crop", () => applyCrop(), { primary: true, icon: "check" })),
-        note("Drag the corners to crop, drag inside to move the frame, drag outside it to straighten. Shift keeps the shape."),
+        note(coarse ? "Drag the corners to crop, drag inside to move the frame, drag outside it to straighten. Pick an aspect ratio above to keep the shape." : "Drag the corners to crop, drag inside to move the frame, drag outside it to straighten. Shift keeps the shape."),
         section("Image size", [
           h("div", { class: "ed-image-sizerow" }, iw, lockB, ih),
           tbtn("Resize image", () => resizeDoc(Math.round(Number(iw.input.value)), Math.round(Number(ih.input.value))), { icon: "check" }),
@@ -2944,7 +2959,7 @@ void main() {
       const T = isL ? L : set.shape;
       const B = binder(T, isL);
       const line = T.kind === "line" || T.kind === "arrow";
-      const out = [isL ? layerHead(L) : note("Drag on the image to draw a shape. Shift makes squares and circles and snaps lines to 15°.")];
+      const out = [isL ? layerHead(L) : note(coarse ? "Drag on the image to draw a shape." : "Drag on the image to draw a shape. Shift makes squares and circles and snaps lines to 15°.")];
       out.push(seg([["rect", "Rectangle", "rect"], ["ellipse", "Ellipse", "ellipse"], ["line", "Line", "line"], ["arrow", "Arrow", "arrow"]], T.kind, (v) => {
         const wasLine = isLine(T);
         T.kind = v;
@@ -2992,7 +3007,7 @@ void main() {
         slider({ label: "Opacity", min: 5, max: 100, value: Math.round(b.opacity * 100), def: 100, unit: "%", onInput: (v) => { b.opacity = v / 100; }, onCommit: save }),
         colorField({ label: "Colour", value: b.color, onInput: (c) => { b.color = c; }, onCommit: save }),
         drawTargetNote(false),
-        note("[ and ] change the size. Hold Space to pan while drawing."),
+        note(coarse ? "Use the Size slider to change the brush. Pan and zoom with two fingers." : "[ and ] change the size. Hold Space to pan while drawing."),
       ];
     }
     function eraserPanel() {
@@ -3030,7 +3045,7 @@ void main() {
         h("div", { class: "ed-image-grid2" },
           tbtn("Fit on screen", () => fitView(), { title: `${MOD}0` }), tbtn("100 %", () => zoomTo(1), { title: `${MOD}1` }),
           tbtn("Zoom in", () => zoomBy(1.25), { icon: "zoom" }), tbtn("Zoom out", () => zoomBy(1 / 1.25), { icon: "zoomOut" })),
-        note(`Scroll to pan, ${MOD}-scroll or pinch to zoom. Hold Space and drag, or drag with the middle mouse button, to pan with any tool.${S.tool === "zoom" ? " Click to zoom in, Alt-click to zoom out." : ""}`),
+        note(coarse ? `Drag to pan and pinch to zoom.${S.tool === "zoom" ? " Tap to zoom in. Use Zoom out above to zoom back." : ""}` : `Scroll to pan, ${MOD}-scroll or pinch to zoom. Hold Space and drag, or drag with the middle mouse button, to pan with any tool.${S.tool === "zoom" ? " Click to zoom in, Alt-click to zoom out." : ""}`),
       ];
     }
 
@@ -3097,7 +3112,7 @@ void main() {
       }
       out.push(section("Levels", levelsEditor(L), { open: !isIdentityLevels(L.levels) }));
       out.push(section("Curves", [curvesEditor(L)], { open: Boolean(L.curves) }));
-      out.push(note("Double-click a slider to reset it. Adjustments never change the original pixels."));
+      out.push(note(`${coarse ? "Double-tap a slider's name to reset it." : "Double-click a slider to reset it."} Adjustments never change the original pixels.`));
       return out;
     }
     /** Levels: input black/white points, midtone gamma, output range. Runs before the curve. */
@@ -3130,7 +3145,7 @@ void main() {
     }
     function curvesEditor(L) {
       let ch = "rgb";
-      const cv = h("canvas", { class: "ed-image-curves", width: 512, height: 512, role: "img", "aria-label": "Tone curve. Drag to add or move points, double-click a point to remove it." });
+      const cv = h("canvas", { class: "ed-image-curves", width: 512, height: 512, role: "img", "aria-label": coarse ? "Tone curve. Drag to add or move points, double-tap a point to remove it." : "Tone curve. Drag to add or move points, double-click a point to remove it." });
       const cx = cv.getContext("2d");
       const pts = () => (L.curves && L.curves[ch]) || [[0, 0], [1, 1]];
       const COL = { rgb: "#e8e8e8", r: "#ff5b5b", g: "#4fd17a", b: "#5b8cff" };
@@ -3179,7 +3194,7 @@ void main() {
       const end = () => { if (drag < 0) return; drag = -1; commit("Curves", { panel: false }); void moved; };
       cv.addEventListener("pointerup", end);
       cv.addEventListener("pointercancel", end);
-      cv.addEventListener("dblclick", (e) => {
+      onDouble(cv, (e) => {
         if (!L.curves) return;
         const P = L.curves[ch];
         const [x, y] = posOf(e);
@@ -3325,7 +3340,7 @@ void main() {
     }
     function layerRow(L, list) {
       const sel = L.id === S.sel;
-      const nameS = h("span", { class: "ed-image-lname", text: lname(L), title: "Double-click to rename" });
+      const nameS = h("span", { class: "ed-image-lname", text: lname(L), title: coarse ? "Double-tap to rename" : "Double-click to rename" });
       const grip = h("span", { class: "ed-image-lgrip", title: "Drag to reorder" }, icon("grip", 16));
       const row = h("li", {
         class: `ed-image-lrow${sel ? " is-sel" : ""}${L.visible ? "" : " is-hidden"}`, role: "option", "aria-selected": String(sel), tabindex: sel || (!S.sel && L === S.doc.layers[S.doc.layers.length - 1]) ? "0" : "-1", dataset: { id: L.id },
@@ -3336,7 +3351,7 @@ void main() {
         ibtn(L.visible ? "eye" : "eyeOff", L.visible ? `Hide ${lname(L)}` : `Show ${lname(L)}`, () => { L.visible = !L.visible; commit(L.visible ? "Show layer" : "Hide layer"); }, { cls: "ed-image-ib--sm", attrs: { "aria-pressed": String(!L.visible) } }),
         ibtn(L.locked ? "lock" : "unlock", L.locked ? `Unlock ${lname(L)}` : `Lock ${lname(L)}`, () => { L.locked = !L.locked; commit(L.locked ? "Lock layer" : "Unlock layer"); }, { cls: `ed-image-ib--sm${L.locked ? " is-on" : ""}`, attrs: { "aria-pressed": String(L.locked) } }));
       row.addEventListener("click", (e) => { if (e.target.closest("button,input")) return; select(L.id); });
-      nameS.addEventListener("dblclick", () => rename(nameS, L));
+      onDouble(nameS, () => rename(nameS, L));
       row.addEventListener("keydown", (e) => {
         if (e.target !== row) return;
         const items = [...list.querySelectorAll(".ed-image-lrow")];
@@ -3577,9 +3592,9 @@ void main() {
         { sep: true },
         { label: S.compare ? "Hide the original" : "Compare with the original", icon: "compare", kbd: "\\", onClick: () => setCompare(!S.compare), disabled: !S.doc },
         { label: "Copy image", icon: "copy", onClick: () => copyImage(), disabled: !S.doc },
-        { label: "Keyboard shortcuts", icon: "keyboard", kbd: "?", onClick: () => openHelp() },
+        { label: coarse ? "Touch gestures" : "Keyboard shortcuts", icon: "keyboard", kbd: coarse ? null : "?", onClick: () => openHelp() },
         { sep: true },
-        { label: "New (close this image)", icon: "trash", onClick: () => newSession(), disabled: !S.doc },
+        { label: "New (close this image)", icon: "trash", onClick: () => askNew(), disabled: !S.doc },
       ];
     }
     function zoomItems() {
@@ -3609,6 +3624,20 @@ void main() {
       return dlg;
     }
     function openHelp() {
+      if (coarse) {
+        const g = [
+          ["Tap", "Select a layer, or place text or a shape with that tool"],
+          ["Drag", "Move the layer, or draw with the brush, shape or crop tool"],
+          ["Pinch", "Zoom in and out"],
+          ["Two-finger drag", "Pan the picture"],
+          ["Double-tap text", "Edit the text on the image"],
+          ["Double-tap a slider name", "Reset the slider"],
+          ["Corner handle", "Resize and keep the shape"],
+          ["Round handle", "Rotate"],
+        ];
+        dialog("Touch gestures", h("div", { class: "ed-image-keys" }, h("section", {}, h("dl", {}, g.map(([k, d]) => [h("dt", {}, k), h("dd", { text: d })])))), null, { cls: "ed-image-dlg--wide" });
+        return;
+      }
       const rows = [
         ["Tools", [["V", "Move and transform"], ["C", "Crop, rotate and straighten"], ["T", "Text"], ["U", "Shapes"], ["B", "Brush"], ["E", "Eraser"], ["R", "Redact"], ["I", "Eyedropper"], ["H", "Hand"], ["Z", "Zoom"]]],
         ["Edit", [[`${MOD}Z`, "Undo"], [`⇧${MOD}Z / Ctrl+Y`, "Redo"], [`${MOD}J`, "Duplicate layer"], ["Delete", "Delete layer"], ["Arrows", "Nudge 1 px (Shift: 10 px)"], ["[  ]", "Brush size"], ["Enter / Esc", "Apply / cancel crop"]]],
@@ -3763,6 +3792,9 @@ void main() {
       endTextEdit();
       const D = S.doc;
       const X = { ...set.exp, w: D.w, h: D.h, lock: true, name: stem(D.name) };
+      // Default to the format the picture came in (a JPEG photo exports as JPEG), unless a format was picked for this document.
+      const SRC_FMT = { jpg: "jpeg", jpeg: "jpeg", jfif: "jpeg", heic: "jpeg", heif: "jpeg", png: "png", webp: "webp", avif: "avif", gif: "gif", tif: "tiff", tiff: "tiff", bmp: "bmp" };
+      X.fmt = D.expFmt || SRC_FMT[(/\.([a-z0-9]+)$/i.exec(D.name || "") || [])[1]?.toLowerCase()] || X.fmt;
       if (!EXPORT_BY_ID[X.fmt]) X.fmt = "png";
       if (X.mode === "exact") X.mode = "scale";
       const fmtGrid = h("div", { class: "ed-image-fmts", role: "radiogroup", "aria-label": "Format" });
@@ -3778,7 +3810,7 @@ void main() {
       for (const F of EXPORTS) {
         fmtGrid.append(h("button", {
           type: "button", role: "radio", class: "ed-image-fmt", "aria-checked": String(F.id === X.fmt), dataset: { f: F.id },
-          onClick: () => { X.fmt = F.id; for (const b of fmtGrid.children) b.setAttribute("aria-checked", String(b.dataset.f === F.id)); paint(); },
+          onClick: () => { X.fmt = F.id; D.expFmt = F.id; for (const b of fmtGrid.children) b.setAttribute("aria-checked", String(b.dataset.f === F.id)); paint(); },
         }, h("b", { text: F.label }), F.via === "engine" ? h("small", { text: "engine" }) : null));
       }
       const paint = () => {
@@ -4037,6 +4069,16 @@ void main() {
         for (const k of keys || []) if (!ids.has(k)) await idbDel("srcs", k);
         return true;
       } finally { setBusy(null); }
+    }
+    /** New: close this image and return to "Open a photo". Asks first when there are edits to lose. */
+    function askNew() {
+      if (!S.doc) return;
+      endTextEdit();
+      if (S.hist.length <= 1) { newSession(); return; }
+      const keep = tbtn("Keep editing", () => dlg.close());
+      const go = tbtn("Start new", () => { dlg.close(); newSession(); }, { primary: true });
+      const dlg = dialog("Start a new image?", h("p", { text: "This closes the open image and clears your undo history. Export first if you want to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
+      go.focus();
     }
     async function newSession() {
       endTextEdit();

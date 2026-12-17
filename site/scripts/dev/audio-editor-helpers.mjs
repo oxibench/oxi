@@ -58,12 +58,12 @@ export function exporter(b, dl, work) {
       await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)').click(); true`);
       return { cancelled: true, note, status, files };
     }
-    await b.waitFor('!document.querySelector("dialog[open] .ed-audio-exp-result").hidden || /failed/i.test([...document.querySelectorAll("dialog[open] .ed-audio-note")].map((x) => x.textContent).join(" "))', 120000, `${fmt} export`);
+    // Export is one action now: it saves the file and closes the dialog (a failure leaves the dialog open with a note).
+    await b.waitFor('!document.querySelector("dialog[open] .ed-audio-exp") || /failed/i.test([...document.querySelectorAll("dialog[open] .ed-audio-note")].map((x) => x.textContent).join(" "))', 120000, `${fmt} export`);
     const failed = await b.ev(`(() => { const n = [...document.querySelectorAll('dialog[open] .ed-audio-note')].map((x) => x.textContent).join(' | '); return /failed/i.test(n) ? n : ''; })()`);
-    const closeDlg = () => b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)').click(); true`);
+    const closeDlg = () => b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)')?.click(); true`);
     if (failed) { await closeDlg(); return { failed }; }
-    const meta = (await b.ev(`document.querySelector('dialog[open] .ed-audio-exp-result').innerText`)).replace(/\n/g, ' ');
-    await b.ev(`document.querySelector('dialog[open] .ed-audio-exp-result .ed-audio-primary').click(); true`);
+    const meta = await b.ev(`(() => { const x = window.__edMount.oxiAudio.lastExport; return x ? x.meta + (x.note ? ' · ' + x.note : '') : ''; })()`);
     let file = null;
     for (let i = 0; i < 100 && !file; i++) {
       await sleep(100);

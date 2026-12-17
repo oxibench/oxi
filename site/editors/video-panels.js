@@ -21,6 +21,7 @@
     const V = app.V, { h, icon, iconBtn, fmtTime, fmtDur, fmtBytes } = app;
     const L = app.layout;
     const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+    const TOUCH = window.matchMedia("(pointer: coarse)").matches; // hints say "tap" and "long-press", never Press or click
 
     /* ---------------- small control builders */
     let uid = 0;
@@ -121,7 +122,7 @@
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--primary btn--sm", onClick: () => app.pickFiles() }, icon("upload", 15), h("span", { text: "Import" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.loadSample() }, icon("sparkle", 15), h("span", { text: "Sample" }))),
-        h("p", { class: "ed-video-hint", text: "Drag files here or onto the timeline. Drag an item to a track, or press + to add it." }),
+        h("p", { class: "ed-video-hint", text: TOUCH ? "Tap + on an item to add it to the timeline." : "Drag files here or onto the timeline. Drag an item to a track, or press + to add it." }),
       );
       const list = h("ul", { class: "ed-video-bin", "aria-label": "Media" });
       if (!app.project.media.length) list.append(h("li", { class: "ed-video-bin-empty", text: "No media yet." }));
@@ -161,7 +162,7 @@
     function renderTextTab() {
       leftBody.append(
         h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-wide", onClick: () => { app.addText(); if (isPhone()) openSheet("right"); } }, icon("plus", 15), h("span", { text: "Add text at playhead" })),
-        h("p", { class: "ed-video-hint", text: "Presets: click to add. Drag text on the preview to place it; drag the corner to resize." }),
+        h("p", { class: "ed-video-hint", text: TOUCH ? "Presets: tap to add. Drag text on the preview to place it; drag the corner to resize." : "Presets: click to add. Drag text on the preview to place it; drag the corner to resize." }),
       );
       const grid = h("div", { class: "ed-video-presets" });
       for (const pr of PRESETS) {
@@ -253,7 +254,7 @@
       );
       const mk = app.project.markers;
       const ml = h("ul", { class: "ed-video-markers" });
-      if (!mk.length) ml.append(h("li", { class: "ed-video-hint", text: "No markers. Press M to add one at the playhead." }));
+      if (!mk.length) ml.append(h("li", { class: "ed-video-hint", text: TOUCH ? "No markers. Tap the bookmark button above the timeline to add one at the playhead." : "No markers. Press M to add one at the playhead." }));
       for (const m of mk) {
         const label = h("input", { type: "text", value: m.label, "aria-label": "Marker name" });
         label.addEventListener("change", () => app.edit((p) => { const x = p.markers.find((y) => y.id === m.id); if (x) x.label = label.value; }));
@@ -263,10 +264,10 @@
       leftBody.append(h("h3", { class: "ed-video-subhead", text: "Markers" }), ml);
       const lp = app.project.loop;
       leftBody.append(h("h3", { class: "ed-video-subhead", text: "Loop range" }),
-        h("p", { class: "ed-video-hint", text: lp ? `${fmtTime(lp.a, s.fps)} to ${fmtTime(lp.b, s.fps)}${lp.on ? "" : " (off)"}` : "Not set. Press I and O at the playhead to set its start and end." }),
+        h("p", { class: "ed-video-hint", text: lp ? `${fmtTime(lp.a, s.fps)} to ${fmtTime(lp.b, s.fps)}${lp.on ? "" : " (off)"}` : (TOUCH ? "Not set. Move the playhead, then use the buttons below to set its start and end." : "Not set. Press I and O at the playhead to set its start and end.") }),
         h("div", { class: "ed-video-btnrow" },
-          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Set start (I)", onClick: () => { app.setLoop("in"); renderLeft(); } }),
-          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Set end (O)", onClick: () => { app.setLoop("out"); renderLeft(); } }),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: TOUCH ? "Set start" : "Set start (I)", onClick: () => { app.setLoop("in"); renderLeft(); } }),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: TOUCH ? "Set end" : "Set end (O)", onClick: () => { app.setLoop("out"); renderLeft(); } }),
           lp ? h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { app.setLoop("clear"); renderLeft(); } }) : null),
         h("h3", { class: "ed-video-subhead", text: "Project" }),
         h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.newProject() }, icon("file", 15), h("span", { text: "New project" })),
@@ -286,9 +287,9 @@
       if (!sel.length) {
         rightBody.append(h("p", { class: "ed-video-hint", text: "Select a clip on the timeline or the preview to edit it." }),
           h("ul", { class: "ed-video-tips" },
-            h("li", { text: "S splits at the playhead, Delete removes, ⌘D duplicates." }),
+            h("li", { text: TOUCH ? "Use the scissors on the timeline toolbar to split at the playhead." : "S splits at the playhead, Delete removes, ⌘D duplicates." }),
             h("li", { text: "Drag clip edges to trim. Main-track clips close gaps on their own." }),
-            h("li", { text: "Press ? for every shortcut." })));
+            h("li", { text: TOUCH ? "Long-press a clip for split, duplicate and delete." : "Press ? for every shortcut." })));
         return;
       }
       if (sel.length > 1) {
@@ -463,11 +464,21 @@
       ["⌘ D", "Duplicate"], ["⌘ A", "Select all"], ["⌘ Z", "Undo"], ["⇧ ⌘ Z  or  Ctrl Y", "Redo"], ["T", "Add text at playhead"], ["M", "Add marker"], ["I  O", "Loop range start / end"],
       ["F", "Full-screen preview"], ["+  −  or  ⌘ scroll", "Zoom the timeline"], ["⌘ E", "Export"], ["Esc", "Deselect / close"], ["?", "This list"],
     ];
-    const kbdDlg = h("dialog", { class: "ed-video-dialog ed-video-kbd", "aria-label": "Keyboard shortcuts" });
+    const GESTURES = [
+      ["Tap a clip", "Select it and open its settings"],
+      ["Drag a clip", "Move it. Drag its edges to trim"],
+      ["Drag on empty space", "Scroll the timeline"],
+      ["Pinch", "Zoom the timeline"],
+      ["Tap the ruler", "Move the playhead"],
+      ["Long-press a clip", "Split, duplicate, mark or delete"],
+    ];
+    const helpTitle = TOUCH ? "Touch gestures" : "Keyboard shortcuts";
+    const kbdDlg = h("dialog", { class: "ed-video-dialog ed-video-kbd", "aria-label": helpTitle });
     kbdDlg.append(
-      h("div", { class: "ed-video-dlg-head" }, h("h2", { text: "Keyboard shortcuts" }), iconBtn("close", "Close", () => kbdDlg.close())),
-      h("dl", { class: "ed-video-kbdlist" }, ...SHORTCUTS.flatMap(([k, v]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: v })])),
-      h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl where this list shows ⌘. Reverse (J) plays a pre-rendered backwards mix of the next 20 seconds; if a clip is still being prepared it is silent until ready." }));
+      h("div", { class: "ed-video-dlg-head" }, h("h2", { text: helpTitle }), iconBtn("close", "Close", () => kbdDlg.close())),
+      TOUCH ? h("dl", { class: "ed-video-kbdlist" }, ...GESTURES.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]))
+        : h("dl", { class: "ed-video-kbdlist" }, ...SHORTCUTS.flatMap(([k, v]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: v })])),
+      TOUCH ? null : h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl where this list shows ⌘. Reverse (J) plays a pre-rendered backwards mix of the next 20 seconds; if a clip is still being prepared it is silent until ready." }));
     app.root.append(kbdDlg);
     app.openShortcuts = () => { if (!kbdDlg.open) kbdDlg.showModal(); };
 

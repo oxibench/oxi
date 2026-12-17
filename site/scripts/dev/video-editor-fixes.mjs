@@ -242,6 +242,16 @@ try {
   await b.E(`app.openShortcuts(), 1`); await sleep(200);
   await b.key('Escape'); await sleep(150);
   check((await b.ev('window.__esc'))[0] === true && !(await b.E(`!!document.querySelector('.ed-video-dialog[open]')`)), 'Esc closes the shortcuts dialog and is marked handled');
+  // New asks in an in-page dialog (not window.confirm): Esc keeps the project, "Start new project" clears it.
+  const clips0 = await b.E(`app.project.clips.length`);
+  await b.E(`app.newProject(), 1`); await sleep(200);
+  const asked = await b.E(`(() => { const d = document.querySelector('.ed-video-confirm[open]'); return d ? d.textContent : null; })()`);
+  check(clips0 > 0 && /Start a new project\?/.test(asked || ''), 'New with clips asks in an in-page dialog', asked);
+  await b.key('Escape'); await sleep(200);
+  check(!(await b.E(`!!document.querySelector('.ed-video-confirm')`)) && (await b.E(`app.project.clips.length`)) === clips0, 'Esc on that dialog keeps the project');
+  await b.E(`app.newProject(), 1`); await sleep(200);
+  await clickText('.ed-video-confirm button', 'Start new project'); await sleep(400);
+  check((await b.E(`app.project.clips.length`)) === 0 && !(await b.E(`!!document.querySelector('.ed-video-confirm')`)), '"Start new project" clears it');
   await b.E(`document.querySelector('.ed-video-name').focus(), 1`);
   await b.ev(`window.__esc = []; 1`); await b.key('Escape'); await sleep(100);
   check((await b.ev('window.__esc'))[0] === true, 'Esc in the project-name field is handled (blurs the field)');

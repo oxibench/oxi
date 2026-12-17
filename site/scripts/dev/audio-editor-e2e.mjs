@@ -56,18 +56,18 @@ async function exportAs(fmt, opts = {}) {
   for (const n of fs.existsSync(dl) ? fs.readdirSync(dl) : []) fs.renameSync(path.join(dl, n), path.join(keep, n));
   const before = new Set();
   await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-primary').click(); true`);
-  await b.waitFor('!document.querySelector("dialog[open] .ed-audio-exp-result").hidden || /failed|cancel/i.test(document.querySelector("dialog[open] .ed-audio-note:last-of-type")?.textContent || "")', 90000, `${fmt} export`);
+  // Export is one action now: it saves the file and closes the dialog (a failure leaves the dialog open with a note).
+  await b.waitFor('!document.querySelector("dialog[open] .ed-audio-exp") || /failed|cancel/i.test(document.querySelector("dialog[open] .ed-audio-note:last-of-type")?.textContent || "")', 90000, `${fmt} export`);
   const failed = await b.ev(`(() => { const n = [...document.querySelectorAll('dialog[open] .ed-audio-note')].map((x) => x.textContent).join(' | '); return /failed/i.test(n) ? n : ''; })()`);
   if (failed) { await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)').click(); true`); return { failed, info }; }
-  const meta = await b.ev(`document.querySelector('dialog[open] .ed-audio-exp-result').innerText`);
-  await b.ev(`document.querySelector('dialog[open] .ed-audio-exp-result .ed-audio-primary').click(); true`);
+  const meta = await b.ev(`(() => { const x = window.__edMount.oxiAudio.lastExport; return x ? x.meta + (x.note ? ' · ' + x.note : '') : ''; })()`);
   let file = null;
   for (let i = 0; i < 100 && !file; i++) {
     await sleep(100);
     const fresh = (fs.existsSync(dl) ? fs.readdirSync(dl) : []).filter((n) => !before.has(n) && !n.endsWith('.crdownload'));
     if (fresh.length) file = path.join(dl, fresh[0]);
   }
-  await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)').click(); true`);
+  await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-btn:not(.ed-audio-primary)')?.click(); true`);
   await sleep(150);
   return { file, meta, info };
 }

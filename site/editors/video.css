@@ -63,7 +63,8 @@
 .ed-video-meta { color: var(--text-tertiary); font: 500 12px/1 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ed-video-top-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 .ed-video-sep { width: 1px; height: 20px; margin: 0 6px; background: var(--border-subtle); }
-.ed-video-export-btn { margin-left: 8px; gap: 6px; }
+.ed-video-new { margin-left: 2px; }
+.ed-video-export-btn { margin-left: 2px; }
 
 /* body: strip | left | centre | right */
 .ed-video-body {
@@ -320,9 +321,6 @@
 }
 
 /* phone: preview on top, compact timeline, bottom toolbar, sheets */
-/* Back reads "‹ Tools" like the other editors; icon only on phones. */
-.ed-video-back { gap: 4px; padding: 0 10px 0 6px; width: auto; }
-@media (max-width: 760px) { .ed-video-backlbl { display: none; } .ed-video-back { padding: 0; } }
 @media (max-width: 760px) {
   .ed-video {
     --ed-video-head-w: 44px;
@@ -339,7 +337,6 @@
   .ed-video-meta, .ed-video-hide-phone, .ed-video-sep { display: none !important; }
   .ed-video-top { padding: 0 4px 0 8px; gap: 4px; }
   .ed-video-name { max-width: 40vw; }
-  .ed-video-export-btn { margin-left: 4px; padding: 0 12px; }
   .ed-video-tl-head { padding: 0 2px; align-items: center; }
   .ed-video-tl-tname { display: none; }
   .ed-video-tl-tbtns { flex-direction: column; }
@@ -395,3 +392,31 @@
   .ed-video-phonebar { grid-template-columns: repeat(6, minmax(40px, auto)); justify-content: space-between; padding-left: 4px; padding-right: 4px; }
   .ed-video-pbtn { padding: 0 2px; }
 }
+
+/* ------------------------------------------------ shared editor header
+   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
+   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
+   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
+.ed-hd-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
+}
+.ed-hd-btn svg { flex: none; }
+.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
+.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
+.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.ed-hd-btn--back { padding: 0 12px 0 8px; }
+.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
+.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
+[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
+[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+@media (max-width: 760px) {
+  .ed-hd-btn { padding: 0 10px; }
+  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
+  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
+}
+@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
+@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

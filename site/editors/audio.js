@@ -325,6 +325,17 @@
     const cleanups = [];
     const listen = (target, ev, fn, opts) => { target.addEventListener(ev, fn, opts); cleanups.push(() => target.removeEventListener(ev, fn, opts)); };
     const toast = (text, kind) => { try { ctx.toast && ctx.toast(text, kind); } catch { /* shell without toasts */ } };
+    const TOUCH = window.matchMedia("(pointer: coarse)").matches; // hints say "tap" and "double-tap", never Shift or Press
+    /** dblclick for the mouse, a second tap within 400 ms for touch (phones send dblclick unreliably). */
+    const onDouble = (node, fn) => {
+      let fired = 0, t = 0, px = 0, py = 0;
+      node.addEventListener("dblclick", (e) => { if (performance.now() - fired < 700) return; fired = performance.now(); fn(e); });
+      node.addEventListener("pointerup", (e) => {
+        if (e.pointerType === "mouse") return;
+        const n = performance.now();
+        if (n - t < 400 && Math.hypot(e.clientX - px, e.clientY - py) < 28) { t = 0; if (n - fired < 700) return; fired = n; fn(e); } else { t = n; px = e.clientX; py = e.clientY; }
+      });
+    };
 
     /* ---------------------------------------------------------- project state */
     let SR = DEFAULT_SR; // project sample rate: every source is decoded to it
@@ -1304,22 +1315,29 @@
     const nameInput = el("input", { class: "ed-audio-name", type: "text", value: S.name, "aria-label": "Project name", maxlength: "80", spellcheck: "false" });
     const metaEl = el("span", { class: "ed-audio-meta" });
     const fileInput = el("input", { type: "file", class: "ed-audio-file", multiple: true, hidden: true, "aria-label": "Choose audio or video files", accept: "audio/*,video/*,.m4a,.aac,.opus,.flac,.ogg,.oga,.wav,.mp3,.mp4,.mov,.mkv,.webm" });
+    // One header for all four editors: [‹ Tools] name · meta ... undo redo · actions · help [+ New] [Export]
+    function hdBtn(id, { ic, text, label, key, cls, onClick }) {
+      const b = el("button", { type: "button", class: `ed-hd-btn ${cls || ""}`, "aria-label": label, title: key ? `${label} (${key})` : label, "data-id": id, onClick }, icon(ic), el("span", { class: "ed-hd-lbl", text }));
+      btns[id] = b;
+      return b;
+    }
     const topbar = el("header", { class: "ed-audio-top" },
       el("div", { class: "ed-audio-top__l" },
-        (ctx.close || ctx.back) ? btn("back", { ic: "back", text: "Tools", label: "Back to tools", cls: "ed-audio-back", onClick: () => (ctx.close || ctx.back)() }) : null,
-        btn("new", { ic: "newDoc", text: "New", label: "New project (clears this session)", onClick: () => newProject(true) }),
-        btn("add", { ic: "open", text: "Add audio", label: "Add audio or video files", key: `${MOD}O`, onClick: () => fileInput.click() }),
+        (ctx.close || ctx.back) ? hdBtn("back", { ic: "back", text: "Tools", label: "Back to tools", cls: "ed-hd-btn--back ed-audio-back", onClick: () => (ctx.close || ctx.back)() }) : null,
         nameInput, metaEl),
       el("div", { class: "ed-audio-top__r" },
         btn("undo", { ic: "undo", label: "Undo", key: `${MOD}Z`, onClick: undo }),
         btn("redo", { ic: "redo", label: "Redo", key: `⇧${MOD}Z`, onClick: redo }),
         sep(),
+        btn("add", { ic: "open", text: "Add audio", label: "Add audio or video files", key: `${MOD}O`, onClick: () => fileInput.click() }),
         btn("zout", { ic: "zoomOut", label: "Zoom out", key: "-", cls: "ed-audio-hide-s", onClick: () => zoomStep(-1) }),
         btn("zin", { ic: "zoomIn", label: "Zoom in", key: "+", cls: "ed-audio-hide-s", onClick: () => zoomStep(1) }),
         btn("fit", { ic: "fit", label: "Fit project in view", key: "F", cls: "ed-audio-hide-s", onClick: fitView }),
         btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
-        btn("help", { ic: "help", label: "Keyboard shortcuts", key: "?", cls: "ed-audio-hide-s", onClick: () => openDlg(shortcutsDlg) }),
-        btn("export", { ic: "download", text: "Export", label: "Export audio", key: `${MOD}E`, cls: "ed-audio-primary", onClick: openExport })));
+        sep(),
+        btn("help", { ic: "help", label: TOUCH ? "Touch gestures" : "Keyboard shortcuts", key: TOUCH ? "" : "?", cls: "ed-audio-hide-s", onClick: () => openDlg(shortcutsDlg) }),
+        hdBtn("new", { ic: "plus", text: "New", label: "New project (clears this session)", cls: "ed-hd-btn--new", onClick: () => newProject(true) }),
+        hdBtn("export", { ic: "download", text: "Export", label: "Export audio", key: `${MOD}E`, cls: "ed-hd-btn--primary", onClick: openExport })));
 
     // tool strip
     const tools = el("nav", { class: "ed-audio-tools", "aria-label": "Tools" },
@@ -1370,7 +1388,7 @@
     const prepEl = el("span", { class: "ed-audio-prep", role: "status", hidden: true }, el("span", { class: "ed-audio-spin", "aria-hidden": "true" }), " Preparing…");
     const meterCv = el("canvas", { class: "ed-audio-meter", width: 120, height: 14, "aria-label": "Output level" });
     const meterCtx = meterCv.getContext("2d");
-    const masterRange = el("input", { type: "range", min: "-40", max: "12", step: "0.5", value: "0", class: "ed-audio-range", "aria-label": "Master volume", title: "Master volume (double-click to reset)" });
+    const masterRange = el("input", { type: "range", min: "-40", max: "12", step: "0.5", value: "0", class: "ed-audio-range", "aria-label": "Master volume", title: TOUCH ? "Master volume (double-tap the speaker to reset)" : "Master volume (double-click to reset)" });
     const masterOut = el("output", { class: "ed-audio-masterdb", text: "0 dB" });
     const transport = el("footer", { class: "ed-audio-transport" },
       el("div", { class: "ed-audio-tp__c" },
@@ -1395,20 +1413,24 @@
     const rows = [];
     function makeRow(t) {
       const cv = el("canvas", { class: "ed-audio-lanecv", "aria-label": `Waveforms of ${t.name}` });
-      const nameB = el("button", { type: "button", class: "ed-audio-tname", title: "Select track. Double-click to rename.", onClick: () => selectTrack(t.id), onDblclick: () => renameTrack(t.id) });
+      const nameB = el("button", { type: "button", class: "ed-audio-tname", title: TOUCH ? "Select track. Double-tap to rename." : "Select track. Double-click to rename.", onClick: () => selectTrack(t.id) });
+      onDouble(nameB, () => renameTrack(t.id));
       const mB = el("button", { type: "button", class: "ed-audio-ms", "aria-label": `Mute ${t.name}`, "aria-pressed": "false", title: "Mute", text: "M", onClick: () => edit("Mute", () => { const tt = trackById(t.id); tt.mute = !tt.mute; }, { kind: "params" }) });
       const sB = el("button", { type: "button", class: "ed-audio-ms ed-audio-ms--solo", "aria-label": `Solo ${t.name}`, "aria-pressed": "false", title: "Solo", text: "S", onClick: () => edit("Solo", () => { const tt = trackById(t.id); tt.solo = !tt.solo; }, { kind: "params" }) });
-      const vol = el("input", { type: "range", min: "-40", max: "12", step: "0.5", value: "0", class: "ed-audio-range ed-audio-range--sm", "aria-label": `Volume of ${t.name}`, title: "Track volume (double-click to reset)" });
-      const pan = el("input", { type: "range", min: "-1", max: "1", step: "0.05", value: "0", class: "ed-audio-range ed-audio-range--sm ed-audio-range--pan", "aria-label": `Pan of ${t.name}`, title: "Pan (double-click to center)" });
+      const vol = el("input", { type: "range", min: "-40", max: "12", step: "0.5", value: "0", class: "ed-audio-range ed-audio-range--sm", "aria-label": `Volume of ${t.name}`, title: TOUCH ? "Track volume (double-tap the speaker to reset)" : "Track volume (double-click to reset)" });
+      const pan = el("input", { type: "range", min: "-1", max: "1", step: "0.05", value: "0", class: "ed-audio-range ed-audio-range--sm ed-audio-range--pan", "aria-label": `Pan of ${t.name}`, title: TOUCH ? "Pan (double-tap L/R to center)" : "Pan (double-click to center)" });
       vol.addEventListener("input", () => edit("Track volume", () => { trackById(t.id).vol = Number(vol.value); }, { key: `vol:${t.id}`, kind: "params" }));
       pan.addEventListener("input", () => edit("Track pan", () => { trackById(t.id).pan = Number(pan.value); }, { key: `pan:${t.id}`, kind: "params" }));
-      vol.addEventListener("dblclick", () => { vol.value = "0"; vol.dispatchEvent(new Event("input")); });
-      pan.addEventListener("dblclick", () => { pan.value = "0"; pan.dispatchEvent(new Event("input")); });
+      const resetVol = () => { vol.value = "0"; vol.dispatchEvent(new Event("input")); };
+      const resetPan = () => { pan.value = "0"; pan.dispatchEvent(new Event("input")); };
+      vol.addEventListener("dblclick", resetVol);
+      pan.addEventListener("dblclick", resetPan);
       const dot = el("i", { class: "ed-audio-dot" });
       const head = el("div", { class: "ed-audio-head" },
         el("div", { class: "ed-audio-head__top" }, dot, nameB, mB, sB),
         el("div", { class: "ed-audio-head__ctl" }, el("span", { class: "ed-audio-ctl-ic", title: "Volume" }, icon("volume")), vol),
         el("div", { class: "ed-audio-head__ctl ed-audio-head__pan" }, el("span", { class: "ed-audio-ctl-ic", text: "L/R", title: "Pan" }), pan));
+      for (const [icn, fn] of [[head.querySelector(".ed-audio-head__ctl .ed-audio-ctl-ic"), resetVol], [head.querySelector(".ed-audio-head__pan .ed-audio-ctl-ic"), resetPan]]) if (icn) onDouble(icn, fn);
       const lane = el("div", { class: "ed-audio-lane" }, cv);
       const rowEl = el("div", { class: "ed-audio-row", "data-track": t.id }, head, lane);
       const r = { id: t.id, el: rowEl, cv, g: cv.getContext("2d"), nameB, mB, sB, vol, pan, dot, lane };
@@ -1794,7 +1816,7 @@
     };
     rulerCv.addEventListener("pointerup", rulerUp);
     rulerCv.addEventListener("pointercancel", rulerUp);
-    rulerCv.addEventListener("dblclick", (e) => {
+    onDouble(rulerCv, (e) => {
       const x = e.clientX - rulerCv.getBoundingClientRect().left;
       const m = S.markers.find((mk) => { const mx = xOf(mk.t); return x >= mx - 3 && x <= mx + 14; });
       if (m) renameMarker(m.id);
@@ -2129,7 +2151,9 @@
     nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "Escape") nameInput.blur(); });
     nameInput.addEventListener("change", () => edit("Rename project", () => { S.name = nameInput.value.trim().slice(0, 80) || "Untitled project"; }, { kind: "params" }));
     masterRange.addEventListener("input", () => edit("Master volume", () => { S.masterDb = Number(masterRange.value); }, { key: "master", kind: "params" }));
-    masterRange.addEventListener("dblclick", () => { masterRange.value = "0"; masterRange.dispatchEvent(new Event("input")); });
+    const resetMaster = () => { masterRange.value = "0"; masterRange.dispatchEvent(new Event("input")); };
+    masterRange.addEventListener("dblclick", resetMaster);
+    onDouble(masterRange.parentNode.querySelector("svg") || masterRange, resetMaster);
     fileInput.addEventListener("change", () => { const f = Array.from(fileInput.files || []); fileInput.value = ""; if (f.length) importFiles(f); });
     listen(document, "visibilitychange", () => { if (document.hidden && persistTimer) { clearTimeout(persistTimer); persistNow(); } });
     // Click on the empty area of the editor to give it keyboard focus without stealing from inputs.
@@ -2189,8 +2213,13 @@
       ["Editing", [["S", "Split at the playhead"], ["⌫ / Delete", "Delete clip, range (closes the gap) or marker"], [`${MOD}D`, "Duplicate clip"], [`${MOD}X / C / V`, "Cut / copy / paste"], [`${MOD}A`, "Select all clips"], ["[ / ]", "Set range start / end at the playhead"], ["M", "Add a marker"], [`${MOD}Z / ⇧${MOD}Z / Ctrl+Y`, "Undo / redo"]]],
       ["View and tools", [["V / R", "Move tool / range tool"], ["N", "Snap on / off (hold ⌥ to skip once)"], ["+ / −", "Zoom in / out"], [`${MOD}scroll or pinch`, "Zoom at the pointer"], ["Shift+scroll", "Scroll sideways"], ["F", "Fit the project in view"], [`${MOD}E`, "Export"], [`${MOD}O`, "Add audio"], ["?", "This list"]]],
     ];
-    const shortcutsDlg = makeDlg("Keyboard shortcuts",
-      el("div", { class: "ed-audio-dlg__b ed-audio-keys" }, SHORTCUTS.map(([h, list]) => el("section", {}, el("h3", { text: h }), el("dl", {}, list.flatMap(([k, d]) => [el("dt", {}, k.split(" / ").map((p, i) => [i ? " / " : "", el("kbd", { text: p })])), el("dd", { text: d })]))))));
+    const GESTURES = [
+      ["Timeline", [["Tap", "Select a clip, or move the playhead on the ruler"], ["Drag a selected clip", "Move it. Drag its edges to trim and the dots to fade"], ["Drag on empty space", "Scroll the timeline (with the range tool, select a span)"], ["Pinch", "Zoom the timeline"], ["Long-press", "Open the menu for that spot"], ["Double-tap a track name", "Rename the track"]]],
+      ["Sliders", [["Double-tap a slider's name or icon", "Reset it"]]],
+    ];
+    const HELP = TOUCH ? GESTURES : SHORTCUTS;
+    const shortcutsDlg = makeDlg(TOUCH ? "Touch gestures" : "Keyboard shortcuts",
+      el("div", { class: "ed-audio-dlg__b ed-audio-keys" }, HELP.map(([h, list]) => el("section", {}, el("h3", { text: h }), el("dl", {}, list.flatMap(([k, d]) => [el("dt", {}, TOUCH ? k : k.split(" / ").map((p, i) => [i ? " / " : "", el("kbd", { text: p })])), el("dd", { text: d })]))))));
 
     /* ---------------------------------------------------------- inspector */
     let inspSig = "";
@@ -2202,7 +2231,7 @@
     function sec(title, ...kids) { return el("section", { class: "ed-audio-sec" }, title ? el("h3", { text: title }) : null, ...kids); }
     function slider({ label, min, max, step, get, set, fmt, def, key, kind, hint, dyn }) {
       const out = el("output", { class: "ed-audio-out" });
-      const inp = el("input", { type: "range", min: String(min), max: String(max), step: String(step), class: "ed-audio-range", "aria-label": label, title: "Double-click to reset" });
+      const inp = el("input", { type: "range", min: String(min), max: String(max), step: String(step), class: "ed-audio-range", "aria-label": label, title: TOUCH ? "Double-tap the name to reset" : "Double-click to reset" });
       const refresh = () => {
         const v = get();
         if (dyn) inp.max = String(dyn());
@@ -2210,10 +2239,13 @@
         out.textContent = fmt(v);
       };
       inp.addEventListener("input", () => edit(label, () => set(Number(inp.value)), { key: key || `insp:${label}:${inspSig}`, kind }));
-      inp.addEventListener("dblclick", () => { inp.value = String(def); inp.dispatchEvent(new Event("input")); });
+      const reset = () => { inp.value = String(def); inp.dispatchEvent(new Event("input")); };
+      inp.addEventListener("dblclick", reset);
       inspCtl.push({ refresh });
       refresh();
-      return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: label }), out), inp, hint ? el("small", { text: hint }) : null);
+      const head = el("span", { class: "ed-audio-fld__h" }, el("span", { text: label }), out);
+      onDouble(head, reset);
+      return el("label", { class: "ed-audio-fld" }, head, inp, hint ? el("small", { text: hint }) : null);
     }
     function check(label, get, set, kind, hint) {
       const inp = el("input", { type: "checkbox", "aria-label": label });
@@ -2247,7 +2279,7 @@
           act("Play", "play", () => play("selection")), act("Loop", "loop", () => { if (!view.loop) toggleLoop(); else play(); }),
           act("Cut", "cut", opCut), act("Copy", "copy", opCopy), act("Delete", "trash", opDelete),
           act("Silence it", "silence", opSilenceRange), act("Trim to it", "trim", opTrimToSelection)),
-        el("p", { class: "ed-audio-note", text: sel.track && !sel.rangeAll ? "Applies to the selected track. Shift-drag selects every track." : "Applies to every track." }));
+        el("p", { class: "ed-audio-note", text: sel.track && !sel.rangeAll ? (TOUCH ? "Applies to the selected track." : "Applies to the selected track. Shift-drag selects every track.") : "Applies to every track." }));
     }
     function clipPanel() {
       const picked = selectedClips();
@@ -2332,11 +2364,9 @@
       }
       return [sec("Project",
         slider({ label: "Master volume", min: -40, max: 12, step: 0.5, def: 0, get: () => S.masterDb, set: (v) => { S.masterDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "master" }),
-        rateField(),
-        // On phones the top bar has no room for New; it lives here instead.
-        el("button", { type: "button", class: "ed-audio-btn ed-audio-only-s ed-audio-newp", onClick: () => { toggleSheet(false); newProject(true); } }, icon("newDoc"), el("span", { text: "New project" }))),
-        sec("Markers", S.markers.length ? list : el("p", { class: "ed-audio-note", text: "Press M to drop a marker at the playhead." })),
-        hasClips() ? sec("Tips", el("p", { class: "ed-audio-note", text: "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it." })) : null];
+        rateField()),
+        sec("Markers", S.markers.length ? list : el("p", { class: "ed-audio-note", text: TOUCH ? "Tap the flag button to drop a marker at the playhead." : "Press M to drop a marker at the playhead." })),
+        hasClips() ? sec("Tips", el("p", { class: "ed-audio-note", text: TOUCH ? "Tap a clip to select it, then drag to move it. Long-press for a menu. Switch to the range tool and drag to select a span to cut, copy or delete." : "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it." })) : null];
     }
     function renderInspector(force) {
       const sig = sel.clips.size ? `c:${[...sel.clips].join(",")}` : sel.track && trackById(sel.track) && S.tracks.length ? `t:${sel.track}` : `p:${S.markers.length}:${sel.marker || ""}`;
@@ -2509,7 +2539,7 @@
       emptyEl.append(el("div", { class: "ed-audio-drop" },
         el("div", { class: "ed-audio-drop__ic" }, icon("sample")),
         el("h2", { text: "Open audio" }),
-        el("p", { text: "Drop audio or video here. MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and MKV work. Add more files to mix them on separate tracks." }),
+        el("p", { text: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and MKV work. Add more files to mix them on separate tracks.` }),
         el("div", { class: "ed-audio-drop__b" }, browse, pasteB, sample),
         el("small", { text: "Everything stays in this tab. Nothing is uploaded." })));
       emptyEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); emptyEl.classList.add("is-over"); } });
@@ -2644,9 +2674,6 @@
       const status = el("p", { class: "ed-audio-exp-status", role: "status" });
       const cancelRun = el("button", { type: "button", class: "ed-audio-btn", text: "Cancel export", onClick: cancelExport });
       const progWrap = el("div", { class: "ed-audio-exp-prog", hidden: true }, bar, status, cancelRun);
-      const resultName = el("b"), resultMeta = el("span", { class: "ed-audio-note" });
-      const dl = el("button", { type: "button", class: "ed-audio-btn ed-audio-primary", onClick: () => expUi.download && expUi.download() }, icon("download"), el("span", { text: "Download" }));
-      const resultWrap = el("div", { class: "ed-audio-exp-result", hidden: true }, el("div", {}, resultName, resultMeta), dl);
       const go = el("button", { type: "button", class: "ed-audio-btn ed-audio-primary", onClick: runExport }, icon("download"), el("span", { text: "Export" }));
       const close = el("button", { type: "button", class: "ed-audio-btn", text: "Close", onClick: () => { if (exporting) cancelExport(); dlg.close(); } });
       const fld = (label, ...c) => el("div", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: label })), ...c);
@@ -2659,10 +2686,10 @@
           (expUi.bitsF = fld("Bit depth", bits)), (expUi.brF = fld("Bitrate", br)), (expUi.mbrF = fld("Bitrate", mbr)), (expUi.qlF = fld("Quality", ql))),
         el("label", { class: "ed-audio-chk" }, norm, el("span", {}, "Normalize loudness", el("small", { text: "Measures the mix (ITU-R BS.1770) and sets it to the target, keeping peaks under −1 dBFS." }))),
         (expUi.tgF = fld("Target", target)),
-        info, note, msg, progWrap, resultWrap,
+        info, note, msg, progWrap,
         el("div", { class: "ed-audio-dlg__f" }, close, go));
       const dlg = makeDlg("Export", form);
-      Object.assign(expUi, { dlg, segFmt, segScope, segCh, rate, bits, br, mbr, ql, norm, target, info, note, msg, bar, status, progWrap, resultWrap, resultName, resultMeta, go, close, cancelRun });
+      Object.assign(expUi, { dlg, segFmt, segScope, segCh, rate, bits, br, mbr, ql, norm, target, info, note, msg, bar, status, progWrap, go, close, cancelRun });
       dlg.addEventListener("close", () => { if (exporting) cancelExport(); try { localStorage.setItem(EXP_KEY, JSON.stringify(EXP)); } catch { /* storage blocked */ } });
       return dlg;
     }
@@ -2740,7 +2767,7 @@
       detectMp3();
       if (!expUi.dlg) buildExportDialog();
       if (rangeOk()) EXP.scope = "sel"; else EXP.scope = "all";
-      expUi.progWrap.hidden = true; expUi.resultWrap.hidden = true; expUi.msg.hidden = true;
+      expUi.progWrap.hidden = true; expUi.msg.hidden = true;
       expRefresh();
       openDlg(expUi.dlg);
     }
@@ -2780,7 +2807,7 @@
       exportCancelled = false;
       exporting = {};
       pause();
-      u.resultWrap.hidden = true; u.progWrap.hidden = false; u.go.disabled = true; u.msg.hidden = true; u.msg.classList.remove("is-err");
+      u.progWrap.hidden = false; u.go.disabled = true; u.msg.hidden = true; u.msg.classList.remove("is-err");
       u.cancelRun.disabled = false;
       const setProg = (pct, text) => { u.bar.value = pct; u.status.textContent = text; };
       const viaEngine = fmt.id !== "wav";
@@ -2836,12 +2863,13 @@
         const blob = new Blob([outBytes], { type: fmt.mime });
         setProg(100, "Done.");
         u.progWrap.hidden = true;
-        u.resultName.textContent = outName;
-        u.resultMeta.textContent = ` ${fmtDur(to - from)} · ${fmtBytes(blob.size)} · ${nch === 1 ? "mono" : "stereo"} · ${orate / 1000} kHz${loudNote ? ` · ${loudNote}` : ""} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
-        u.resultWrap.hidden = false;
-        u.download = () => ctx.download(blob, outName, fmt.mime);
-        lastExport = { blob, name: outName, mime: fmt.mime };
-        announce("Export ready");
+        const meta = `${fmtDur(to - from)} · ${fmtBytes(blob.size)} · ${nch === 1 ? "mono" : "stereo"} · ${orate / 1000} kHz`;
+        lastExport = { blob, name: outName, mime: fmt.mime, meta, note: loudNote };
+        // One action: Export makes the file and saves it, like the image, video and PDF editors.
+        ctx.download(blob, outName, fmt.mime);
+        toast(`Exported ${outName} · ${fmtBytes(blob.size)}${loudNote ? `. ${loudNote}` : ""}`);
+        announce("Export ready. The file was downloaded.");
+        u.dlg.close();
       } catch (e) {
         u.progWrap.hidden = true;
         u.msg.hidden = false;

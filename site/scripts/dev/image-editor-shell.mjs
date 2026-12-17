@@ -107,7 +107,7 @@ try {
   /* ---- paste and drop anywhere on the page (ctx.acceptFiles) */
   await openEditor();
   // The editor restores the last session; start from an empty editor.
-  await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-top .ed-image-ib[aria-label="File and more"]').click(); await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.ed-image-menui')].find((x) => /^New \\(/.test(x.textContent.trim())).click(); await new Promise((r) => setTimeout(r, 300)); } })()`);
+  await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-top .ed-image-ib[aria-label="File and more"]').click(); await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.ed-image-menui')].find((x) => /^New \\(/.test(x.textContent.trim())).click(); await new Promise((r) => setTimeout(r, 120)); document.querySelector('dialog[open] .ed-image-b--primary')?.click(); await new Promise((r) => setTimeout(r, 300)); } })()`);
   check('the editor starts empty', await b.ev(`!${E}.S.doc`));
   const fileExpr = (name, col) => `(async () => { const f = await __T.file(${J(name)}, 200, 120, 'x.fillStyle = ${col}; x.fillRect(0, 0, w, h);'); const dt = new DataTransfer(); dt.items.add(f); return dt; })()`;
   await b.ev(`(async () => { const dt = await ${fileExpr('pasted.png', '"#c33"')}; document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);

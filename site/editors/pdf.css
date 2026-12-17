@@ -52,7 +52,6 @@
   display: flex; align-items: center; gap: 8px; padding: 0 12px;
   background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); min-width: 0;
 }
-.ed-pdf-back { padding: 0 10px 0 6px; }
 .ed-pdf-namebox { display: flex; align-items: baseline; gap: 2px; min-width: 0; padding: 0 4px 0 8px; border-left: 1px solid var(--border-subtle); }
 .ed-pdf-name {
   min-width: 6ch; max-width: 30vw; height: 30px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-sm);
@@ -375,8 +374,7 @@
   .ed-pdf-sheethandle[hidden] { display: none; }
   .ed-pdf-sheethandle span { display: none; }
   .ed-pdf-top { gap: 4px; padding: 0 8px; }
-  .ed-pdf-back span, .ed-pdf-seg-btn span, .ed-pdf-meta, .ed-pdf-ext, .ed-pdf-zoomgroup, .ed-pdf-newbtn, .ed-pdf-top > .ed-pdf-btn--icon[aria-label^="Keyboard"] { display: none; }
-  .ed-pdf-back { padding: 0 8px; }
+  .ed-pdf-seg-btn span, .ed-pdf-meta, .ed-pdf-ext, .ed-pdf-zoomgroup, .ed-pdf-top > .ed-pdf-btn--icon[aria-label^="Keyboard"], .ed-pdf-top > .ed-pdf-btn--icon[aria-label^="Touch"] { display: none; }
   .ed-pdf-namebox { padding-left: 4px; flex: 1 1 auto; min-width: 0; }
   .ed-pdf-name { max-width: 100%; width: 100% !important; min-width: 0; }
   .ed-pdf-seg { margin-left: 0; }
@@ -416,6 +414,33 @@
 /* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
 @media (pointer: coarse) {
   .ed-pdf-name { height: 40px; }
-  .ed-pdf-back { min-width: 40px; justify-content: center; }
   .ed-pdf-empty-actions .ed-pdf-btn, .ed-pdf-dlg-foot .ed-pdf-btn { height: 40px; }
 }
+
+/* ------------------------------------------------ shared editor header
+   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
+   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
+   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
+.ed-hd-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
+}
+.ed-hd-btn svg { flex: none; }
+.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
+.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
+.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.ed-hd-btn--back { padding: 0 12px 0 8px; }
+.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
+.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
+[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
+[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+@media (max-width: 760px) {
+  .ed-hd-btn { padding: 0 10px; }
+  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
+  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
+}
+@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
+@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

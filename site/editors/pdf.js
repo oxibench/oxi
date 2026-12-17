@@ -854,6 +854,17 @@
     const root = h("div", { class: "ed-pdf", "data-ed-view": "organize", "data-empty": "true", "data-tool": "select" });
     ui.root = root;
 
+    const TOUCH = matchMedia("(pointer: coarse)").matches; // hints say "tap", never click, Shift or Press
+    /** dblclick for the mouse, a second tap within 400 ms for touch (phones send dblclick unreliably). */
+    const onDouble = (node, fn) => {
+      let fired = 0, t = 0, px = 0, py = 0;
+      node.addEventListener("dblclick", (e) => { if (performance.now() - fired < 700) return; fired = performance.now(); fn(e); });
+      node.addEventListener("pointerup", (e) => {
+        if (e.pointerType === "mouse") return;
+        const n = performance.now();
+        if (n - t < 400 && Math.hypot(e.clientX - px, e.clientY - py) < 28) { t = 0; if (n - fired < 700) return; fired = n; fn(e); } else { t = n; px = e.clientX; py = e.clientY; }
+      });
+    };
     const goBack = () => {
       if (typeof ctx.close === "function") return ctx.close();
       if (typeof ctx.back === "function") return ctx.back();
@@ -871,12 +882,12 @@
     ui.zoomOut = iconBtn("zoomOut", "Zoom out (−)", () => zoomBy(-1));
     ui.zoomIn = iconBtn("zoomIn", "Zoom in (+)", () => zoomBy(1));
     ui.zoomLabel = h("button", { type: "button", class: "ed-pdf-zoomlabel", title: "Fit page (0)", "aria-label": "Fit page", onClick: () => { S.scale = 0; refreshPageView(); refreshTop(); } });
-    ui.newBtn = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-newbtn", title: "Start over with a new document", onClick: () => confirmNew() }, ico("plus", 16), h("span", { text: "New" }));
-    ui.exportBtn = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary", title: "Export (⌘E)", onClick: () => openExport() }, ico("download", 16), h("span", { text: "Export" }));
-    ui.help = iconBtn("help", "Keyboard shortcuts (?)", () => openShortcuts());
+    ui.newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-pdf-newbtn", title: "New document (clears this one)", "aria-label": "New document", onClick: () => confirmNew() }, ico("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
+    ui.exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary", title: "Export (⌘E)", "aria-label": "Export", onClick: () => openExport() }, ico("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
+    ui.help = iconBtn("help", TOUCH ? "Touch gestures" : "Keyboard shortcuts (?)", () => openShortcuts());
 
     ui.top = h("header", { class: "ed-pdf-top" },
-      h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-back", "aria-label": "Back to all tools", title: "Back to all tools", onClick: goBack }, ico("back", 16), h("span", { text: "Tools" })),
+      h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-pdf-back", "aria-label": "Back to tools", title: "Back to tools", onClick: goBack }, ico("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })),
       h("div", { class: "ed-pdf-namebox" }, ui.name, h("span", { class: "ed-pdf-ext", text: ".pdf" }), ui.meta),
       h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit),
       h("span", { class: "ed-pdf-grow" }),
@@ -917,7 +928,7 @@
       h("div", { class: "ed-pdf-drop", role: "button", tabindex: "0", "aria-label": "Open a PDF or pictures", onClick: () => emptyInput.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); emptyInput.click(); } } },
         h("span", { class: "ed-pdf-drop-ico" }, ico("fileIn", 30)),
         h("b", { text: "Open a PDF" }),
-        h("span", { class: "ed-pdf-drop-sub", text: "Drop PDFs or pictures here, choose files, or paste. PNG, JPEG and WebP become pages." }),
+        h("span", { class: "ed-pdf-drop-sub", text: `${TOUCH ? "Choose PDFs or pictures, or paste them." : "Drop PDFs or pictures here, choose files, or paste."} PNG, JPEG and WebP become pages.` }),
         h("span", { class: "ed-pdf-drop-sub ed-pdf-drop-priv", text: "Everything stays in this tab. Nothing is uploaded." })),
       h("div", { class: "ed-pdf-empty-actions" },
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary", onClick: () => emptyInput.click() }, ico("plus", 16), h("span", { text: "Choose files" })),
@@ -1233,7 +1244,7 @@
       window.addEventListener("pointerup", onDragUp);
       window.addEventListener("pointercancel", onDragCancel);
     });
-    ui.grid.addEventListener("dblclick", (e) => {
+    onDouble(ui.grid, (e) => {
       const el = e.target.closest(".ed-pdf-thumb");
       if (el && !e.target.closest("button")) openPage(el.dataset.id);
     });
@@ -1533,7 +1544,7 @@
         ui.ann.append(s("g", { class: "ed-pdf-ann-layer" }), s("g", { class: "ed-pdf-ann-handles" }));
         ui.sheet.append(ui.paper.paper, ui.ann);
         ui.ann.addEventListener("pointerdown", onAnnDown);
-        ui.ann.addEventListener("dblclick", (e) => {
+        onDouble(ui.ann, (e) => {
           const node = e.target.closest?.("[data-aid]");
           const a = node && pageById(S.cur)?.annots.find((x) => x.id === node.dataset.aid);
           if (a && a.type === "text") startEdit(a.id);
@@ -2137,7 +2148,7 @@
             actBtn("filePlus", "Pages from file…", () => pickFiles(insertAfterSelection())),
             n === 1 ? actBtn("pencil", "Edit page", () => openPage(ids[0])) : actBtn("close", "Clear selection", () => { S.sel = new Set(); refreshSelection(); }))));
       } else {
-        out.push(section("Pages", h("p", { class: "ed-pdf-hint", text: "Click a page to select it. Shift-click selects a range, ⌘/Ctrl-click adds one. Drag pages to reorder them, even between files. Double-click a page to write on it." }),
+        out.push(section("Pages", h("p", { class: "ed-pdf-hint", text: TOUCH ? "Tap a page to select it. Use the circle on a page to add or remove it from the selection, and drag its grip to reorder pages, even between files. Double-tap a page to write on it." : "Click a page to select it. Shift-click selects a range, ⌘/Ctrl-click adds one. Drag pages to reorder them, even between files. Double-click a page to write on it." }),
           h("div", { class: "ed-pdf-actgrid" },
             actBtn("filePlus", "Add file…", () => pickFiles(S.pages.length)),
             actBtn("plus", "Blank page at end", () => insertBlank(S.pages.length)),
@@ -2181,7 +2192,7 @@
       if (S.tool !== "select" && S.opts[S.tool]) {
         const t = S.tool;
         const acc = { get: (k) => S.opts[t][k], set: (patch, final) => { Object.assign(S.opts[t], patch); saveOpts(); if (final) refreshInspector(true); } };
-        out.push(section(`${MARK_NAMES[t]} settings`, ...markControls(t, acc), h("p", { class: "ed-pdf-hint", text: t === "text" ? "Click the page to type, or drag to set the width." : t === "highlight" ? "Drag over what you want to highlight." : "Drag on the page to draw." })));
+        out.push(section(`${MARK_NAMES[t]} settings`, ...markControls(t, acc), h("p", { class: "ed-pdf-hint", text: t === "text" ? (TOUCH ? "Tap the page to type, or drag to set the width." : "Click the page to type, or drag to set the width.") : t === "highlight" ? "Drag over what you want to highlight." : "Drag on the page to draw." })));
       }
       const ps = pageSize(p);
       const idx = pageIndex(p.id);
@@ -2196,7 +2207,7 @@
           actBtn("trash", "Delete page", () => deletePages([p.id]), { danger: true }),
           actBtn("plus", "Blank page after", () => insertBlank(idx + 1)),
           actBtn("grid", "All pages", () => setView("organize")))));
-      if (S.tool === "select") out.push(section("", h("p", { class: "ed-pdf-hint", text: "Pick a tool on the left to add text, shapes, highlights, an image or a signature. Click a mark to move, resize or restyle it." })));
+      if (S.tool === "select") out.push(section("", h("p", { class: "ed-pdf-hint", text: TOUCH ? "Pick a tool in the bar below to add text, shapes, highlights, an image or a signature. Tap a mark to move, resize or restyle it." : "Pick a tool on the left to add text, shapes, highlights, an image or a signature. Click a mark to move, resize or restyle it." })));
       return out;
     }
     function refreshInspector(force) {
@@ -2277,6 +2288,15 @@
       await idb.del(keys.filter((k) => k !== "signatures"));
     }
     function openShortcuts() {
+      if (TOUCH) {
+        const g = [["Tap a page", "Select it"], ["Tap the circle on a page", "Add it to or remove it from the selection"], ["Drag a page's grip", "Reorder pages"], ["Double-tap a page", "Open it to write on it"], ["Pinch", "Zoom the page"], ["Drag a mark", "Move it. Drag its handles to resize"], ["Double-tap text", "Edit it"]];
+        dialog({
+          title: "Touch gestures", cls: "ed-pdf-dlg--wide",
+          body: h("div", { class: "ed-pdf-keys" }, h("section", {}, h("dl", {}, g.map(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])))),
+          actions: [{ label: "Done", kind: "primary", onClick: (c) => c.close() }],
+        });
+        return;
+      }
       const rows = [
         ["Pages", [["Select all", "⌘A"], ["Range / add to selection", "⇧ click · ⌘ click"], ["Move selected pages", "Drag · ⌥ + arrows"], ["Rotate right / left", "R · ⇧R"], ["Delete", "Del"], ["Duplicate", "⌘D"], ["Open the page", "Double-click · Enter"]]],
         ["Writing on a page", [["Select · Text · Draw · Highlight", "V · T · P · H"], ["Rectangle · Ellipse · Line · Arrow", "U · O · L · A"], ["Redact · White-out", "X · W"], ["Image · Signature · Date", "I · S · D"], ["Nudge a mark", "Arrows · ⇧ arrows"], ["Delete a mark", "Del"], ["Previous / next page", "PgUp · PgDn"], ["Zoom", "+ · − · 0 (fit) · ⌘ scroll"], ["Back to all pages", "Esc"]]],

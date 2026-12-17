@@ -966,15 +966,16 @@
     const metaEl = h("span", { class: "ed-video-meta" });
     const undoBtn = iconBtn("undo", "Undo", () => app.undo(), { kbd: "⌘Z" });
     const redoBtn = iconBtn("redo", "Redo", () => app.redo(), { kbd: "⇧⌘Z" });
-    const exportBtn = h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-export-btn", onClick: () => app.openExport() }, icon("download", 16), h("span", { text: "Export" }));
-    if (back) { const b = iconBtn("back", "Back to tools", () => back(), { class: "ed-video-back" }); b.append(h("span", { class: "ed-video-backlbl", text: "Tools" })); top.append(b); }
+    const exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary ed-video-export-btn", title: "Export (⌘E)", "aria-label": "Export", onClick: () => app.openExport() }, icon("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
+    const newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-video-new", title: "New project (clears this one)", "aria-label": "New project", onClick: () => app.newProject() }, icon("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
+    if (back) top.append(h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-video-back", title: "Back to tools", "aria-label": "Back to tools", onClick: () => back() }, icon("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })));
     top.append(
       h("div", { class: "ed-video-title" }, nameEl, metaEl),
       h("div", { class: "ed-video-top-actions" },
         undoBtn, redoBtn,
         h("span", { class: "ed-video-sep", "aria-hidden": "true" }),
-        iconBtn("help", "Keyboard shortcuts", () => app.openShortcuts(), { kbd: "?" }),
-        iconBtn("file", "New project", () => app.newProject(), { class: "ed-video-hide-phone" }),
+        iconBtn("help", matchMedia("(pointer: coarse)").matches ? "Touch gestures" : "Keyboard shortcuts", () => app.openShortcuts(), { kbd: matchMedia("(pointer: coarse)").matches ? "" : "?", class: "ed-video-hide-phone" }),
+        newBtn,
         exportBtn),
     );
     function updateTop() {
@@ -985,6 +986,7 @@
       undoBtn.disabled = !app.canUndo();
       redoBtn.disabled = !app.canRedo();
       exportBtn.disabled = d <= 0;
+      newBtn.disabled = !app.project.clips.length && !app.project.media.length;
     }
 
     // Preview stage
@@ -1024,7 +1026,7 @@
       h("div", { class: "ed-video-drop", role: "button", tabindex: "0", onClick: () => app.pickFiles(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); app.pickFiles(); } } },
         icon("upload", 28),
         h("b", { text: "Open videos, photos and music" }),
-        h("span", { text: "Drop files here, paste, or click to browse. MP4, MOV, WebM, MKV, images, MP3, WAV and more." }),
+        h("span", { text: `${matchMedia("(pointer: coarse)").matches ? "Tap to choose files, or paste." : "Drop files here, paste, or click to browse."} MP4, MOV, WebM, MKV, images, MP3, WAV and more.` }),
       ),
       h("div", { class: "ed-video-empty-actions" }, sampleBtn),
       h("p", { class: "ed-video-private", text: "Everything stays on this device: files are never uploaded." }),
@@ -1276,8 +1278,28 @@
     onWin("blur", () => { kHeld = false; });
 
     /* ---------------- new project / restore / sample */
+    /** An in-page yes/no dialog (window.confirm is blocked in some embeds and looks out of place). */
+    function askConfirm(title, text, okLabel) {
+      return new Promise((resolve) => {
+        let answer = false;
+        const dlg = h("dialog", { class: "ed-video-dialog ed-video-confirm", "aria-label": title });
+        const ok = h("button", { type: "button", class: "btn btn--primary", text: okLabel, onClick: () => { answer = true; dlg.close(); } });
+        const no = h("button", { type: "button", class: "btn btn--ghost", text: "Cancel", onClick: () => dlg.close() });
+        dlg.append(
+          h("div", { class: "ed-video-dlg-head" }, h("h2", { text: title })),
+          h("div", { class: "ed-video-dlg-body" }, h("p", { class: "ed-video-hint", text })),
+          h("div", { class: "ed-video-dlg-foot" }, h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, no, ok)));
+        dlg.addEventListener("close", () => { dlg.remove(); resolve(answer); }, { once: true });
+        app.root.append(dlg);
+        dlg.showModal();
+        no.focus();
+      });
+    }
+    app.askConfirm = askConfirm;
+
     app.newProject = async (force) => {
-      if (!force && (app.project.clips.length || app.project.media.length) && !window.confirm("Start a new project? The current one is cleared from this browser (undo cannot bring it back).")) return;
+      if (!force && (app.project.clips.length || app.project.media.length)
+        && !(await askConfirm("Start a new project?", "The current project is cleared from this browser. Undo cannot bring it back.", "Start new project"))) return;
       player.pause();
       player.destroy();
       for (const r of app.rt.values()) URL.revokeObjectURL(r.url);

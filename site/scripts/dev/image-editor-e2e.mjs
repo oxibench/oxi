@@ -139,6 +139,11 @@ try {
 
   // 9. Export every format through the dialog and decode the result.
   const fmts = ['png', 'jpeg', 'webp', 'avif', 'tiff', 'bmp', 'gif', 'ico', 'qoi'];
+  await b.key('e', { modifiers: 4 });
+  await b.until(`document.querySelector('.ed-image-dlg[open]')`, 5000);
+  const def = await b.ev(`document.querySelector('.ed-image-fmt[aria-checked=true]')?.dataset.f`);
+  check('export of a JPEG photo starts on JPEG', def === 'jpeg', def);
+  await b.key('Escape'); await b.until(`!document.querySelector('.ed-image-dlg[open]')`, 5000).catch(() => {});
   for (const f of fmts) {
     await b.key('e', { modifiers: 4 });
     await b.until(`document.querySelector('.ed-image-dlg[open]')`, 5000);

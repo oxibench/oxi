@@ -63,14 +63,10 @@
 .ed-image-top {
   grid-area: top;
   display: flex; align-items: center; gap: 4px;
-  padding: 0 8px 0 4px; min-width: 0;
+  padding: 0 12px; min-width: 0;
   background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
 }
-.ed-image-back {
-  display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 10px 0 6px;
-  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font-weight: 500;
-}
-.ed-image-back:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.ed-image-back { margin-right: 4px; }
 .ed-image-file { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0 8px; border-left: 1px solid var(--border-subtle); }
 .ed-image-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
 .ed-image-meta { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -82,7 +78,8 @@
   background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary);
 }
 .ed-image-zoomlbl:hover { background: var(--bg-elevated); color: var(--text-primary); }
-.ed-image-exportb { margin-left: 6px; }
+.ed-image-newb { margin-left: 2px; }
+.ed-image-exportb { margin-left: 2px; }
 
 /* ------------------------------------------------------------ tool strip */
 .ed-image-tools {
@@ -467,7 +464,6 @@
   .ed-image-hide-sm { display: none !important; }
   .ed-image-name { max-width: 16ch; }
 }
-@media (max-width: 760px) { .ed-image-backlbl { display: none; } }
 @media (max-width: 760px) {
   .ed-image {
     grid-template-columns: minmax(0, 1fr);
@@ -475,6 +471,7 @@
     grid-template-areas: "top" "stage" "insp" "tools";
     min-height: 0;
   }
+  .ed-image-top { padding: 0 8px; }
   .ed-image-file { display: none; }
   .ed-image-grp { padding: 0 2px; }
   .ed-image-tools {
@@ -490,7 +487,7 @@
   .ed-image-tabs { border-bottom: 0; padding-top: 0; }
   .ed-image-panel { display: none; }
   .ed-image.is-sheet .ed-image-tabs { border-bottom: 1px solid var(--border-subtle); }
-  .ed-image.is-sheet .ed-image-panel { display: block; height: min(46dvh, 440px); flex: none; }
+  .ed-image.is-sheet .ed-image-panel { display: block; height: min(38dvh, 340px); flex: none; }
   .ed-image:not(.is-sheet) .ed-image-tab[aria-selected="true"] { background: transparent; box-shadow: none; color: var(--text-secondary); }
   .ed-image-floatbar { bottom: 10px; }
   .ed-image.is-sheet .ed-image-floatbar { display: none; } /* the sheet has the same buttons; keep the crop handles clear */
@@ -505,15 +502,12 @@
 }
 @media (max-width: 420px) {
   .ed-image-hide-xs { display: none !important; }
-  .ed-image-back { padding: 0 6px; }
-  .ed-image-exportb { padding: 0 10px; }
   .ed-image-drop { padding: 28px 16px; }
 }
 @media (pointer: coarse) {
   /* Touch targets are at least 40 px (DESIGN.md section 2). */
   .ed-image-ib, .ed-image-ib--sm { width: 40px; height: 40px; }
   .ed-image-b, .ed-image-segb { min-height: 40px; }
-  .ed-image-back { min-width: 40px; height: 40px; justify-content: center; }
   .ed-image-zoomlbl { height: 40px; min-width: 56px; }
   .ed-image-grip { height: 40px; }
   .ed-image-grip::after { top: 18px; }
@@ -548,8 +542,31 @@
 .ed-image-tab { flex-direction: column; gap: 2px; height: 44px; padding: 0 2px; font-size: 11px; line-height: 13px; }
 .ed-image-tab svg { flex: none; }
 @media (pointer: coarse) { .ed-image-tab { height: 44px; } }
-/* Very narrow phones: Export becomes an icon button instead of squeezing its label to nothing. */
-@media (max-width: 360px) {
-  .ed-image-exportb > span { display: none; }
-  .ed-image-exportb { flex: none; width: 40px; min-width: 40px; padding: 0; justify-content: center; margin-left: 2px; }
+
+/* ------------------------------------------------ shared editor header
+   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
+   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
+   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
+.ed-hd-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
 }
+.ed-hd-btn svg { flex: none; }
+.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
+.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
+.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.ed-hd-btn--back { padding: 0 12px 0 8px; }
+.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
+.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
+[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
+[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+@media (max-width: 760px) {
+  .ed-hd-btn { padding: 0 10px; }
+  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
+  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
+}
+@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
+@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }
