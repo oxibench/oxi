@@ -277,9 +277,11 @@ const HEVC_CASES = [
   { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) && audioDecodes('h.mp4') },
   { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV: the sound plays)', files: ['clip.mov'], opts: { to: 'track' }, check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && audioDecodes(saved('h.m4a', o.bytes)) },
   { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },
-  // The engine cannot decode HEVC; a browser that can (Chrome on macOS, Safari) decodes the stretch into H.264 first.
+  // The engine cannot decode HEVC; a browser that can (Chrome on macOS, Safari) decodes the stretch first:
+  // lossless APNG frames for GIFs, H.264 for the other frame tools.
   { id: 'video-to-gif', label: 'video-to-gif (HEVC, decoded by the browser)', files: ['clip.mov'], opts: { start: '1', duration: '1' }, browser: true,
-    check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Math.abs(gifStats('h.gif', o.bytes).frames - 15) <= 1 },
+    // Lossless APNG frames from the browser score ~25 dB on the first frame; the old H.264 hand-over 23.8.
+    check: (o) => { const q = psnrTruth(saved('h.gif', o.bytes), 1); return o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Math.abs(gifStats('h.gif', o.bytes).frames - 15) <= 1 && q > 24.4; } },
   { id: 'video-to-gif', label: 'video-to-gif (1080p HEVC: the browser encodes at GIF size)', files: ['hevc1080.mov'], opts: { start: '0.5', duration: '2' }, browser: true,
     check: (o) => o.name === 'hevc1080.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 480 && o.bytes.readUInt16LE(8) === 270
       && Math.abs(gifStats('h1.gif', o.bytes).frames - 30) <= 1 },

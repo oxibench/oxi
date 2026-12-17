@@ -39,8 +39,13 @@ export async function feed(p, text, key = 'a') {
   const before = await p.ev(snap);
   await setValue(p, `[data-tx="${key}"]`, text);
   await p.sleep(260);
+  // Up to 6 s for the first change (a busy machine runs the debounce late), then until two
+  // reads 120 ms apart agree, so a half-rendered result is never read.
   const t = Date.now();
-  while (Date.now() - t < 2000 && (await p.ev(snap)) === before) await p.sleep(60);
+  let now = await p.ev(snap);
+  while (Date.now() - t < 6000 && now === before) { await p.sleep(60); now = await p.ev(snap); }
+  if (now === before) return;
+  for (let i = 0; i < 20; i++) { await p.sleep(120); const again = await p.ev(snap); if (again === now) break; now = again; }
 }
 export const out = (p) => val(p, '[data-tx="out"]');
 export const note = (p) => q(p, '[data-tx="note"]');

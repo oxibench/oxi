@@ -12,6 +12,9 @@
  *     (Compress video); without bpp the copy is a high-bitrate intermediate for the engine.
  *     Frames are drawn upright (the track's display rotation is applied). No sound: the frame
  *     tools do not use it.
+ *   OXI_VIDEO.toApng(file, { start, end, maxWidth, fps, check, onProgress, cancelled }) -> Promise<File | null>
+ *     The same stretch as lossless animated PNG frames (Make GIF: no H.264 step that halves colour
+ *     resolution). check(W, H, frames) may throw before any frame is decoded.
  *   OXI_VIDEO.framesAt(file, times, { type, onProgress, cancelled }) -> Promise<Blob[] | null>
  *     Upright stills at those clip times, straight from the decoder (no second lossy encode);
  *     type "image/png" or "image/jpeg". null when this browser cannot decode the video.
@@ -62,12 +65,8 @@
 
   const cancelledError = () => Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
 
-  async function toH264(file, opts = {}) {
-    const { onProgress = () => {}, cancelled = () => false } = opts;
-    const p = await probe(file);
-    if (!p) return null;
-    const { d, info } = p;
-
+  /** The stretch to make: start/end, frame rate and upright output size (null if unknown size). */
+  function stretch(info, opts) {
     // Clip timing from the samples: first presentation time, length and frame rate.
     const pts = info.samples.map((s) => s.pts).filter(Number.isFinite).sort((x, y) => x - y);
     const lastSample = info.samples.reduce((m, s) => (s.pts > m.pts ? s : m), info.samples[0]);
@@ -105,6 +104,29 @@
       W = Math.max(2, Math.round(W * k) & ~1);
       H = Math.max(2, Math.round(H * k) & ~1);
     }
+    const n = Math.max(1, Math.round((b - a) * fps));
+    // Draws a decoded frame upright, scaled to W × H.
+    const draw = (g, frame) => {
+      g.save();
+      g.translate(W / 2, H / 2);
+      if (rot) g.rotate((rot * Math.PI) / 180);
+      const dw = swap ? H : W, dh = swap ? W : H;
+      g.drawImage(frame, -dw / 2, -dh / 2, dw, dh);
+      g.restore();
+    };
+    return { t0, a, b, fps, W, H, n, draw };
+  }
+
+  const canvasOf = (W, H) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(W, H) : Object.assign(document.createElement("canvas"), { width: W, height: H }));
+
+  async function toH264(file, opts = {}) {
+    const { onProgress = () => {}, cancelled = () => false } = opts;
+    const p = await probe(file);
+    if (!p) return null;
+    const { d, info } = p;
+    const st = stretch(info, opts);
+    if (!st) return null;
+    const { t0, a, fps, W, H, n, draw } = st;
     // opts.bpp (bits per pixel per frame) sets the bitrate for a copy people keep (Compress
     // video); without it the copy is a near-lossless intermediate for the engine.
     const bpp = Number(opts.bpp) > 0 ? Number(opts.bpp) : 0;
@@ -114,14 +136,13 @@
     const picked = await NS.pickCodecs("mp4", W, H, fps, vbps, 128000);
     if (!picked || !picked.video) return null;
 
-    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(W, H) : Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const canvas = canvasOf(W, H);
     const g = canvas.getContext("2d");
     const mux = new NS.Mp4Muxer({ video: { codec: picked.video.codec, width: W, height: H, timescale: 90000 }, audio: null });
     let err = null;
     const venc = new VideoEncoder({ output: (chunk, meta) => mux.addVideo(chunk, meta), error: (e) => { err = e; } });
     venc.configure(picked.video);
     const src = new NS.DecoderSource(file, { ...info, bytes: d.bytes });
-    const n = Math.max(1, Math.round((b - a) * fps));
     const frameUs = 1e6 / fps;
     // A keyframe every 2 s, but never a group the engine cannot decode under its 268 M pixel limit
     // (2 s of 4K60 would be 1 G pixels): the engine decodes one keyframe group at a time.
@@ -132,12 +153,7 @@
         if (err) throw err;
         const frame = await src.frameAt(t0 + a + i / fps);
         if (!frame) break;
-        g.save();
-        g.translate(W / 2, H / 2);
-        if (rot) g.rotate((rot * Math.PI) / 180);
-        const dw = swap ? H : W, dh = swap ? W : H;
-        g.drawImage(frame, -dw / 2, -dh / 2, dw, dh);
-        g.restore();
+        draw(g, frame);
         const vf = new VideoFrame(canvas, { timestamp: Math.round(i * frameUs), duration: Math.round(frameUs) });
         venc.encode(vf, { keyFrame: i % gop === 0 });
         vf.close();
@@ -153,6 +169,99 @@
     if (!mux.v.samples.length) return null;
     const stem = file.name.replace(/\.[^.]+$/, "") || "video";
     return new File([mux.finish()], `${stem}.mp4`, { type: "video/mp4" });
+  }
+
+  /* ---- APNG: lossless frames for the engine (Make GIF), no second lossy encode */
+  const CRC = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(parts) {
+    let c = 0xffffffff;
+    for (const p of parts) for (let i = 0; i < p.length; i++) c = CRC[(c ^ p[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type, body) {
+    const head = new Uint8Array(8);
+    const dv = new DataView(head.buffer);
+    dv.setUint32(0, body.length);
+    for (let i = 0; i < 4; i++) head[4 + i] = type.charCodeAt(i);
+    const tail = new Uint8Array(4);
+    new DataView(tail.buffer).setUint32(0, crc32([head.subarray(4), body]));
+    return [head, body, tail];
+  }
+  const u32s = (...v) => { const b = new Uint8Array(v.length * 4); const dv = new DataView(b.buffer); v.forEach((x, i) => dv.setUint32(i * 4, x)); return b; };
+  async function deflate(bytes) {
+    const cs = new CompressionStream("deflate");
+    const out = new Response(cs.readable).arrayBuffer();
+    const w = cs.writable.getWriter();
+    w.write(bytes); w.close();
+    return new Uint8Array(await out);
+  }
+
+  /** The stretch as an animated PNG (RGB, every frame whole), or null when this browser cannot
+   *  decode the video. Options as toH264 (start, end, maxWidth, fps). */
+  async function toApng(file, opts = {}) {
+    const { onProgress = () => {}, cancelled = () => false } = opts;
+    if (typeof CompressionStream !== "function") return null;
+    const p = await probe(file);
+    if (!p) return null;
+    const { d, info } = p;
+    const st = stretch(info, opts);
+    if (!st) return null;
+    const { t0, a, fps, W, H, n, draw } = st;
+    if (typeof opts.check === "function") opts.check(W, H, n);
+    const canvas = canvasOf(W, H);
+    const g = canvas.getContext("2d", { willReadFrequently: true });
+    g.imageSmoothingQuality = "high";
+    const src = new NS.DecoderSource(file, { ...info, bytes: d.bytes });
+    const parts = [];
+    const row = W * 3 + 1;
+    const raw = new Uint8Array(row * H);
+    // Frame delay as a fraction of a second: 1000 / (fps × 1000).
+    const den = Math.max(1, Math.min(65535, Math.round(fps * 1000)));
+    let seq = 0, frames = 0;
+    try {
+      for (let i = 0; i < n; i++) {
+        if (cancelled()) throw cancelledError();
+        const frame = await src.frameAt(t0 + a + i / fps);
+        if (!frame) break;
+        g.fillStyle = "#000";
+        g.fillRect(0, 0, W, H);
+        draw(g, frame);
+        const px = g.getImageData(0, 0, W, H).data;
+        for (let y = 0, o = 0, q = 0; y < H; y++) {
+          raw[o++] = 0; // filter: none
+          for (let x = 0; x < W; x++, q += 4) { raw[o++] = px[q]; raw[o++] = px[q + 1]; raw[o++] = px[q + 2]; }
+        }
+        const z = await deflate(raw);
+        const fc = new Uint8Array(26);
+        const dv = new DataView(fc.buffer);
+        dv.setUint32(0, seq++); dv.setUint32(4, W); dv.setUint32(8, H); // x, y offsets stay 0
+        dv.setUint16(20, 1000); dv.setUint16(22, den); // dispose none, blend source: bytes 24, 25 = 0
+        parts.push(...chunk("fcTL", fc));
+        if (frames === 0) parts.push(...chunk("IDAT", z));
+        else {
+          const body = new Uint8Array(4 + z.length);
+          new DataView(body.buffer).setUint32(0, seq++);
+          body.set(z, 4);
+          parts.push(...chunk("fdAT", body));
+        }
+        frames++;
+        onProgress(i + 1, n);
+      }
+    } finally {
+      src.close();
+    }
+    if (!frames) return null;
+    const ihdr = new Uint8Array(13);
+    const dv = new DataView(ihdr.buffer);
+    dv.setUint32(0, W); dv.setUint32(4, H);
+    ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+    const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const stem = file.name.replace(/\.[^.]+$/, "") || "video";
+    return new File([sig, ...chunk("IHDR", ihdr), ...chunk("acTL", u32s(frames, 0)), ...parts, ...chunk("IEND", new Uint8Array(0))], `${stem}.png`, { type: "image/apng" });
   }
 
   /** Clip start, length, upright size and a drawing function shared by both paths. */
@@ -214,5 +323,5 @@
     return out;
   }
 
-  Object.assign(NS, { browserDecodes, toH264, framesAt });
+  Object.assign(NS, { browserDecodes, toH264, toApng, framesAt });
 })();

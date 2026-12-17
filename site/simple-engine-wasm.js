@@ -469,8 +469,14 @@
         const o = gifOpts(v, true);
         const start = Number(o.start) || 0;
         const g = gifOpts(v, false);
-        // The browser encodes at the GIF's size and rate, so the engine never sees full-size 4K frames.
-        return { start, end: start + Number(o.duration), maxWidth: g.width, fps: g.fps, job: { pipeline: { steps: [{ tool: "video.to-gif", opts: g }] } } };
+        // The browser decodes at the GIF's size and rate and hands the engine lossless frames
+        // (APNG), so it never sees full-size 4K frames and colour edges stay sharp. A browser
+        // without CompressionStream gets the H.264 copy and the engine's to-gif instead.
+        return {
+          start, end: start + Number(o.duration), maxWidth: g.width, fps: g.fps,
+          apng: { tools: ["image.encode.gif"], outFmt: "gif", job: { format: "gif" } },
+          job: { pipeline: { steps: [{ tool: "video.to-gif", opts: g }] } },
+        };
       },
     },
     "video-compress": {
@@ -1381,6 +1387,20 @@
       });
     }
 
+    /** The stretch as lossless APNG frames at GIF size (Make GIF), or null when this browser cannot. */
+    async function apngInBrowser(file, plan, setBusy, cancelled) {
+      await loadTranscoder();
+      if (typeof window.OXI_VIDEO.toApng !== "function") return null;
+      return window.OXI_VIDEO.toApng(file, {
+        start: plan.start, end: plan.end, maxWidth: plan.maxWidth, fps: plan.fps, cancelled,
+        // The engine's pixel limit (268 M pixels over all frames), said before any decoding.
+        check: (w, h, n) => {
+          if (w * h * n > 268e6) throw siteErr("E-VIDEO-GIF-TOO-BIG", `A GIF of ${n} frames at ${w}×${h} is too large to make here.`, "Use a shorter stretch of the video, a lower frame rate or a smaller width.");
+        },
+        onProgress: (i, n) => setBusy(`Decoding with your browser: frame ${i} of ${n}…`, i / n),
+      });
+    }
+
     /** A smaller H.264 copy made by the browser (Compress video), or null when it cannot. */
     async function encodeInBrowser(file, plan, setBusy, cancelled) {
       await loadTranscoder();
@@ -1521,11 +1541,20 @@
               if (!outs) throw undecodable;
               res = { outputs: outs, summary: {} };
             } else {
-              const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+              const frames = plan.apng ? await apngInBrowser(inputs[0], plan, setBusy, () => state.cancelled) : null;
               checkCancel();
-              if (!copy) throw undecodable;
-              inputs[0] = copy;
-              res = await runOne(plan.job);
+              if (frames) {
+                const m = pickModule(manifest, { tools: plan.apng.tools, inFmts: ["png"], outFmt: plan.apng.outFmt });
+                if (!m) throw undecodable;
+                inputs[0] = frames;
+                res = await runOne(plan.apng.job, m.name);
+              } else {
+                const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+                checkCancel();
+                if (!copy) throw undecodable;
+                inputs[0] = copy;
+                res = await runOne(plan.job);
+              }
             }
             viaBrowser = true;
           }
