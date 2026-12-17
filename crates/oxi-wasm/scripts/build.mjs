@@ -43,7 +43,7 @@ const modulesDir = path.join(dist, 'modules');
 
 const MB = 1_000_000;
 const BUDGET = { core: 2 * MB }; // every other module: 3 MB gzipped (architecture.md, "Budgets")
-const ALL_MODULES = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'office', 'office-pdf', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'ml', 'all'];
+const ALL_MODULES = ['core', 'image', 'image-avif', 'image-svg', 'image-trace', 'pdf', 'pdf-render', 'office', 'office-pdf', 'pdf-office', 'slides', 'sheet', 'archive', 'font', 'audio', 'video', 'ml', 'all'];
 // Largest .wasm a static host takes per file: Cloudflare Pages allows 25 MiB,
 // with 1 MiB kept as headroom. The summary flags modules over it.
 const MAX_FILE_BYTES = 24 * 1024 * 1024;
@@ -53,7 +53,8 @@ const MAX_FILE_BYTES = 24 * 1024 * 1024;
 // `image-trace` that also happens to cover it.
 // `ml` too: it carries PDF rendering, audio and image codecs for its own jobs,
 // but a PDF to PNG or MP3 to WAV job belongs in the smaller family module.
-const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'ml']);
+// `pdf-office` too: plain PDF or office jobs belong in `pdf` or `office`.
+const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'pdf-office', 'ml']);
 // Modules built with `-C target-feature=+simd128`.
 const SIMD = new Set(['ml']);
 const WASM_FEATURES = [

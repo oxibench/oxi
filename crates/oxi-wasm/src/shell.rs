@@ -29,6 +29,8 @@ pub fn module_name() -> &'static str {
         "image-trace"
     } else if cfg!(feature = "image") {
         "image"
+    } else if cfg!(feature = "pdf-office") {
+        "pdf-office"
     } else if cfg!(feature = "pdf-render") {
         "pdf-render"
     } else if cfg!(feature = "pdf") {
@@ -117,9 +119,13 @@ pub fn registry() -> Arc<Registry> {
     // web decoders alone measured only 0.08 MB gzipped less.
     #[cfg(all(feature = "video", not(feature = "image")))]
     oxi_image::register_codecs(&mut reg);
-    // PDF pages to PNG or JPEG in one module: those two encoders only.
+    // PDF pages to PNG or JPEG in one module: those two encoders; and PNG, JPEG
+    // or WebP to PDF: the web decoders, so that job does not need `all`.
     #[cfg(all(feature = "pdf-render", not(feature = "image-codecs")))]
-    oxi_image::register_png_jpeg_encoders(&mut reg);
+    {
+        oxi_image::register_png_jpeg_encoders(&mut reg);
+        oxi_image::register_web_decoders(&mut reg);
+    }
     #[cfg(feature = "office")]
     oxi_office::register(&mut reg);
     #[cfg(feature = "office-pdf")]

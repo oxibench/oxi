@@ -54,6 +54,9 @@ office = ["core", "dep:oxi-office"]
 # and its built-in data (hyphenation, ICU, CSL styles, syntax highlighting,
 # the plugin runtime) are about 7 MB gzipped, so they get their own module.
 office-pdf = ["office", "render", "dep:oxi-typst-bridge"]
+# PDF to Word and other PDF to office-document jobs: the PDF structure tools
+# with the office family, so PDF to DOCX does not need the 16 MB `all` module.
+pdf-office = ["pdf", "office"]
 slides = ["core", "render", "dep:oxi-slides"]
 sheet = ["core", "dep:oxi-sheet"]
 archive = ["core", "dep:oxi-archive"]
