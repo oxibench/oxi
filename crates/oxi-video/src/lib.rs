@@ -29,6 +29,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(tools::Concat);
     reg.add(tools::ExtractAudio);
     reg.add(tools::Remux);
+    reg.add(tools::ReplaceAudio);
     reg.add(tools::Strip);
     reg.add(tools::Metadata);
     reg.add(tools::ExtractFrames);

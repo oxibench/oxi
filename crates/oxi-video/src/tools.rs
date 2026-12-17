@@ -242,6 +242,37 @@ impl Tool for Remux {
     }
 }
 
+// ---------------------------------------------------------------- replace-audio
+
+pub struct ReplaceAudio;
+
+impl Tool for ReplaceAudio {
+    fn id(&self) -> &'static str {
+        "video.replace-audio"
+    }
+    fn summary(&self) -> &'static str {
+        "Put the sound of a second file under a video, without re-encoding either"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Any, Kind::Any, Role::Transform).many_in()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+        let [picture, sound] = inputs.as_slice() else {
+            return Err(usage(
+                "REPLACE-AUDIO-INPUTS",
+                "give two files: the video, then the file whose sound to use",
+            ));
+        };
+        let picture = picture.as_blob()?;
+        let sound = sound.as_blob()?;
+        let movie = open_in(ctx, picture, Load::Samples)?;
+        let audio = open_in(ctx, sound, Load::Samples)?;
+        let joined = movie::replace_audio(ctx, &movie, &audio)?;
+        let bytes = movie::mux(ctx, &joined)?;
+        Ok(vec![output_blob(bytes, joined.container, Some(picture))])
+    }
+}
+
 // ---------------------------------------------------------------- strip
 
 pub struct Strip;

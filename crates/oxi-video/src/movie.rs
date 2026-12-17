@@ -341,6 +341,73 @@ pub fn remux(ctx: &Ctx, movie: &Movie, target: Container) -> Result<Movie> {
     Ok(out)
 }
 
+/// The picture of `picture` with the sound of `sound`, both copied as they
+/// are. The picture's own audio tracks are dropped; the sound is cut where
+/// the picture ends and converted to the picture's container family
+/// (`crossmux`). A sound codec the picture's container cannot hold is refused.
+pub fn replace_audio(ctx: &Ctx, picture: &Movie, sound: &Movie) -> Result<Movie> {
+    video_track(picture)?;
+    let target = picture.container;
+    let mut audio: Vec<Track> = sound
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .cloned()
+        .collect();
+    if audio.is_empty() {
+        return Err(usage(
+            "NO-AUDIO",
+            "the file to take the sound from has no audio track",
+        ));
+    }
+    if let Some(bad) = audio.iter().find(|t| !t.codec.legal_in(target)) {
+        return Err(refuse(bad, target));
+    }
+    let length = picture.duration_secs();
+    for track in &mut audio {
+        if sound.container.is_iso() && target.is_ebml() {
+            crossmux::iso_to_ebml(ctx, track)?;
+        } else if sound.container.is_ebml() && target.is_iso() {
+            crossmux::ebml_to_iso(ctx, track)?;
+        }
+        cut_after(track, length);
+    }
+    audio.retain(|t| !t.samples.is_empty());
+    if audio.is_empty() {
+        return Err(usage("NO-AUDIO", "the sound starts after the video ends"));
+    }
+    let mut out = picture.clone();
+    out.tracks.retain(|t| t.kind != TrackKind::Audio);
+    let mut next = out.tracks.iter().map(|t| t.id).max().unwrap_or(0);
+    for mut track in audio {
+        next = next.saturating_add(1);
+        track.id = next;
+        out.tracks.push(track);
+    }
+    // A re-encoded picture carries no tags; keep the original's (title,
+    // date), unless metadata is being stripped.
+    if out.tags.is_empty() && !ctx.strip_metadata && sound.container.is_iso() == target.is_iso() {
+        out.tags = sound.tags.clone();
+    }
+    Ok(out)
+}
+
+/// Drop the samples shown at or after `secs` (presentation time).
+fn cut_after(track: &mut Track, secs: f64) {
+    if track.timescale == 0 || !secs.is_finite() || secs <= 0.0 {
+        return;
+    }
+    let delay = i64::try_from(track.delay).unwrap_or(i64::MAX);
+    // `as` saturates for out-of-range floats; the clip length is bounded anyway.
+    let limit = ((secs * f64::from(track.timescale)).ceil() as i64).saturating_add(delay);
+    track.samples.retain(|s| s.present() < limit);
+    track.sample_count = u32::try_from(track.samples.len()).unwrap_or(u32::MAX);
+    track.duration_ticks = track
+        .samples
+        .iter()
+        .fold(0u64, |sum, s| sum.saturating_add(u64::from(s.duration)));
+}
+
 fn refuse(track: &Track, target: Container) -> oxi_core::OxiError {
     let what = if track.kind == TrackKind::Video {
         "video"

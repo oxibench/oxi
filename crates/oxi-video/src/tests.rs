@@ -2104,3 +2104,209 @@ fn cross_remux_real_clips() {
     println!("hevc.mov -> webm: {err}");
     assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
 }
+
+fn audio_track(codec: Codec, rate: u32, frame: u32, frames: usize) -> Track {
+    let (fourcc, config, channels) = match codec {
+        Codec::Opus => (*b"Opus", opus_head(), 1),
+        Codec::Vorbis => (*b"vorb", vec![2, 1, 1, 0, 0, 0], 1),
+        _ => (*b"mp4a", vec![0, 0, 0, 0, 0x03, 0x80], 2),
+    };
+    let samples: Vec<Sample> = (0..frames)
+        .map(|i| Sample {
+            data: format!("snd{i:04}").into_bytes(),
+            duration: frame,
+            pts: (i as u64) * u64::from(frame),
+            cto: 0,
+            keyframe: true,
+        })
+        .collect();
+    Track {
+        id: 2,
+        kind: TrackKind::Audio,
+        codec,
+        fourcc,
+        config,
+        width: 0,
+        height: 0,
+        sample_rate: rate,
+        channels,
+        timescale: rate,
+        sample_count: frames as u32,
+        default_duration: frame,
+        duration_ticks: (frames as u64) * u64::from(frame),
+        samples,
+        delay: 0,
+        codec_delay_ns: 0,
+        rotation: 0,
+        language: *b"und",
+    }
+}
+
+/// The 1.2 s AV1 clip with `track` added, muxed as `container`.
+fn clip_with(track: Track, container: Container) -> Vec<u8> {
+    let source = if container.is_iso() {
+        mp4_clip()
+    } else {
+        webm_clip()
+    };
+    let format = if container.is_iso() {
+        MP4
+    } else {
+        oxi_core::format::WEBM
+    };
+    let mut movie = movie::open(&ctx(), source, Some(format), Load::Samples).unwrap();
+    movie.container = container;
+    movie.tracks.push(track);
+    movie::mux(&ctx(), &movie).unwrap()
+}
+
+#[test]
+fn replace_audio_copies_the_sound_and_cuts_it_at_the_picture_end() {
+    // 3 s of AAC under a 1.2 s picture: frames shown from 1.2 s on are dropped.
+    let sound = clip_with(audio_track(Codec::Aac, 44100, 1024, 130), Container::Mp4);
+    let out = run(
+        "video.replace-audio",
+        vec![blob(mp4_clip(), MP4), blob(&sound, MP4)],
+        json!({}),
+    )
+    .unwrap();
+    let made = out[0].as_blob().unwrap();
+    assert_eq!(made.format, Some(MP4));
+    let movie = movie::open(&ctx(), &made.data, Some(MP4), Load::Samples).unwrap();
+    let picture = movie::open(&ctx(), mp4_clip(), Some(MP4), Load::Samples).unwrap();
+    let video = movie.video().unwrap();
+    assert_eq!(video.samples.len(), picture.video().unwrap().samples.len());
+    assert_eq!(
+        video.samples[3].data,
+        picture.video().unwrap().samples[3].data
+    );
+    let audio = movie.audio().unwrap();
+    // ceil(1.2 * 44100 / 1024) = 52 frames start before 1.2 s.
+    assert_eq!(audio.samples.len(), 52);
+    assert_eq!(audio.samples[51].data, b"snd0051");
+    assert_eq!(movie.tracks.len(), 2);
+}
+
+#[test]
+fn replace_audio_replaces_the_pictures_own_sound() {
+    let picture = clip_with(audio_track(Codec::Aac, 44100, 1024, 10), Container::Mp4);
+    let mut other = audio_track(Codec::Aac, 48000, 1024, 20);
+    for s in &mut other.samples {
+        s.data = b"new-sound".to_vec();
+    }
+    let sound = clip_with(other, Container::Mov);
+    let out = run(
+        "video.replace-audio",
+        vec![blob(&picture, MP4), blob(&sound, oxi_core::format::MOV)],
+        json!({}),
+    )
+    .unwrap();
+    let movie = movie::open(
+        &ctx(),
+        &out[0].as_blob().unwrap().data,
+        Some(MP4),
+        Load::Samples,
+    )
+    .unwrap();
+    let audios: Vec<_> = movie
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .collect();
+    assert_eq!(audios.len(), 1);
+    assert_eq!(audios[0].sample_rate, 48000);
+    assert!(audios[0].samples.iter().all(|s| s.data == b"new-sound"));
+}
+
+#[test]
+fn replace_audio_moves_opus_from_webm_into_mp4_and_refuses_vorbis() {
+    let sound = clip_with(audio_track(Codec::Opus, 48000, 960, 30), Container::Webm);
+    let out = run(
+        "video.replace-audio",
+        vec![blob(mp4_clip(), MP4), blob(&sound, oxi_core::format::WEBM)],
+        json!({}),
+    )
+    .unwrap();
+    let movie = movie::open(
+        &ctx(),
+        &out[0].as_blob().unwrap().data,
+        Some(MP4),
+        Load::Samples,
+    )
+    .unwrap();
+    let audio = movie.audio().unwrap();
+    assert_eq!(audio.codec, Codec::Opus);
+    assert!(!audio.samples.is_empty());
+
+    let vorbis = clip_with(audio_track(Codec::Vorbis, 48000, 960, 30), Container::Webm);
+    let err = run(
+        "video.replace-audio",
+        vec![blob(mp4_clip(), MP4), blob(&vorbis, oxi_core::format::WEBM)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&err), "E-VIDEO-REMUX-CODEC");
+}
+
+#[test]
+fn replace_audio_rejects_bad_inputs() {
+    let one = run(
+        "video.replace-audio",
+        vec![blob(mp4_clip(), MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&one), "E-VIDEO-REPLACE-AUDIO-INPUTS");
+    let silent = run(
+        "video.replace-audio",
+        vec![blob(mp4_clip(), MP4), blob(mp4_clip(), MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(code(&silent), "E-VIDEO-NO-AUDIO");
+    let garbage = run(
+        "video.replace-audio",
+        vec![
+            blob(mp4_clip(), MP4),
+            blob(b"\x00\x00\x00\x08ftypjunk", MP4),
+        ],
+        json!({}),
+    );
+    assert!(garbage.is_err());
+    let no_picture = run(
+        "video.replace-audio",
+        vec![blob(b"nope", MP4), blob(mp4_clip(), MP4)],
+        json!({}),
+    )
+    .unwrap_err();
+    assert_ne!(code(&no_picture), "");
+}
+
+fn atom(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    b.extend_from_slice(typ);
+    b.extend_from_slice(body);
+    b
+}
+
+#[test]
+fn quicktime_wave_atom_yields_the_aac_config() {
+    // What ffmpeg and iPhones write in a MOV sound description: frma, a stub mp4a,
+    // esds and an 8-byte terminator, all inside `wave`.
+    let esds_body = [0u8, 0, 0, 0, 0x03, 0x19, 0x00, 0x01, 0x00, 0x04, 0x11, 0x40];
+    let mut inner = atom(b"frma", b"mp4a");
+    inner.extend(atom(b"mp4a", &[0, 0, 0, 0]));
+    inner.extend(atom(b"esds", &esds_body));
+    inner.extend([0, 0, 0, 8, 0, 0, 0, 0]);
+    let file = atom(b"wave", &inner);
+    let mut track = audio_track(Codec::Aac, 44100, 1024, 1);
+    track.config.clear();
+    isobmff::parse_codec_boxes(&ctx(), &file, 0, file.len(), 0, &mut track).unwrap();
+    assert_eq!(track.config, esds_body);
+
+    // A wave atom that lies about its size is an error, not a panic.
+    let mut bad = file.clone();
+    bad[3] = 0xFF;
+    let mut t2 = audio_track(Codec::Aac, 44100, 1024, 1);
+    assert!(isobmff::parse_codec_boxes(&ctx(), &bad, 0, bad.len(), 0, &mut t2).is_err());
+}

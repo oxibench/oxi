@@ -591,7 +591,7 @@ fn f64_rate(bits: u64) -> u32 {
     hz
 }
 
-fn parse_codec_boxes(
+pub(crate) fn parse_codec_boxes(
     ctx: &Ctx,
     file: &[u8],
     start: usize,
@@ -618,6 +618,10 @@ fn parse_codec_boxes(
             } else {
                 raw
             };
+        } else if &b.typ == b"wave" {
+            // QuickTime sound descriptions (MOV from iPhones, ffmpeg) keep the
+            // codec boxes (frma, esds) one level down, in a `wave` atom.
+            parse_codec_boxes(ctx, file, b.payload_start, b.payload_end, depth + 1, track)?;
         }
         at = b.end;
     }
