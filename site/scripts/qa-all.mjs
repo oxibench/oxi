@@ -40,6 +40,8 @@ const SUITES = [
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
+  // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.
+  ['heic-check', dev('heic-check.mjs'), [], { BASE: '' }, 5],
   ['qa-sweep', path.join(here, 'qa-sweep.mjs'), [], {}, 120],
   // These two stage the site like a deploy and serve it themselves.
   ['offline-check', dev('offline-check.mjs'), [], { BASE: '' }, 30],

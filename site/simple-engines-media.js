@@ -748,6 +748,35 @@
 
   const isSvgFile = (f) => /svg/i.test(f.type || "") || /\.svg$/i.test(f.name || "");
 
+  /* HEIC (iPhone photos): no engine decoder exists, so the browser decodes them: Safari itself, elsewhere WebCodecs
+   * HEVC where the device has a hardware decoder. Loaded on first use. */
+  const isHeicHead = (b) => b.length > 12 && String.fromCharCode(b[4], b[5], b[6], b[7]) === "ftyp"
+    && /^(heic|heix|heim|heis|hevc|hevx|mif1|msf1)$/.test(String.fromCharCode(b[8], b[9], b[10], b[11]));
+  let heicLoad = null;
+  function loadHeic() {
+    if (window.OXI_HEIC) return Promise.resolve();
+    heicLoad = heicLoad || new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = new URL("editors/heic-decode.js", document.baseURI).href;
+      s.onload = resolve;
+      s.onerror = () => { heicLoad = null; reject(fail(navigator.onLine === false ? "The HEIC decoder has not been downloaded on this device yet. Connect once to use it offline." : "Could not load the HEIC decoder. Check your connection and try again.", "E-SITE-OFFLINE")); };
+      document.head.append(s);
+    });
+    return heicLoad;
+  }
+  async function decodeHeicFile(file) {
+    await loadHeic();
+    let r;
+    try { r = await window.OXI_HEIC.decode(file); } catch (e) {
+      if (e && e.code === "E-HEIC-NO-DECODER") {
+        throw fail(`${file.name} is a HEIC photo, and this browser cannot decode HEIC. Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.`, "E-HEIC-NO-DECODER");
+      }
+      throw fail(`${file.name}: ${(e && e.message) || "the HEIC photo could not be decoded."}`, (e && e.code) || "E-HEIC-DECODE");
+    }
+    if (r.width * r.height > MAX_PIXELS) throw fail(`${file.name} is too large to edit in the browser (over 50 MP). Use the oxi CLI.`, "E-IMAGE-TOO-BIG");
+    return { draw: r.canvas, w: r.width, h: r.height, type: "image/heic", close() { r.canvas.width = 0; } };
+  }
+
   /** Decode a file into something drawImage takes: { draw, w, h, type, close() }.
    *  Raster images decode off the main thread (createImageBitmap, EXIF rotation applied);
    *  SVG stays an <img> so it rasterises sharply at any output size. */
@@ -789,6 +818,8 @@
     }
     let bmp;
     try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); } catch {
+      // iPhone photos: decoded by this browser's HEVC decoder (editors/heic-decode.js).
+      if (isHeicHead(head)) return decodeHeicFile(file);
       const t = dim ? dim.type : file.type;
       const hint = /tiff|heic|heif|avif|jxl|psd|raw/i.test(`${file.type} ${file.name}`) || !t
         ? " This browser cannot read this format: try Convert anything, which uses the Rust engine."
@@ -1104,6 +1135,12 @@
     drawSamplePhoto(c.getContext("2d"), 1200, 800);
     return canvasFile(c, type === "image/png" ? "sample-photo.png" : "sample-photo.jpg", type, 0.95);
   }
+  /** A small HEIC made with Apple's encoder (browsers cannot write HEIC), shipped beside the decoder. */
+  async function makeHeicSampleFile() {
+    const r = await fetch(new URL("editors/sample-photo.heic", document.baseURI));
+    if (!r.ok) throw fail("The sample photo could not be loaded.", "E-SITE-OFFLINE");
+    return new File([await r.blob()], "IMG_0001.heic", { type: "image/heic" });
+  }
   /** A JPEG with real EXIF (camera, date, GPS) so the metadata stripper has something to find. */
   async function makeExifSampleFile() {
     const base = new Uint8Array(await (await makeSampleImageFile("image/jpeg")).arrayBuffer());
@@ -1397,6 +1434,8 @@
   const IMAGE_MODES = {
     compress: { verb: "Compress", ing: "Compressing", multi: true, zip: "compressed-images" },
     convert: { verb: "Convert", ing: "Converting", multi: true, zip: "converted-images" },
+    heic: { verb: "Convert", ing: "Converting", multi: true, zip: "converted-photos", accept: ".heic,.heif,image/heic,image/heif", label: "Drop iPhone photos (HEIC) here or click to pick",
+      hint: "Decoded by this browser: Safari, or Chrome and Edge on a Mac or Windows PC. Nothing is uploaded.", sample: makeHeicSampleFile },
     resize: { verb: "Resize", ing: "Resizing", multi: true, zip: "resized-images" },
     crop: { verb: "Crop", ing: "Cropping", multi: true, zip: "cropped-images" },
     circle: { verb: "Make avatar", ing: "Cutting", multi: true, zip: "avatars" },
@@ -1437,9 +1476,10 @@
       convert: [["image/jpeg", "JPEG (.jpg)"], ["image/png", "PNG (.png)"], ["image/webp", "WebP (.webp)"], ["image/bmp", "BMP (.bmp)"], ["image/x-icon", "ICO (.ico, up to 256 px)"]],
       alpha: [["image/png", "PNG (keeps transparency)"], ["image/webp", "WebP (keeps transparency)"]],
       opaque: [["image/png", "PNG"], ["image/jpeg", "JPEG"], ["image/webp", "WebP"]],
+      opaque3: [["image/jpeg", "JPEG (.jpg, works everywhere)"], ["image/png", "PNG (lossless, larger)"], ["image/webp", "WebP (smallest)"]],
       keep: [["keep", "Same as the original"], ["image/jpeg", "JPEG"], ["image/png", "PNG"], ["image/webp", "WebP"]],
     };
-    const fmtList = mode === "compress" ? "compress" : mode === "convert" ? "convert" : ["circle", "rounded", "bgremove"].includes(mode) ? "alpha"
+    const fmtList = mode === "compress" ? "compress" : mode === "convert" ? "convert" : mode === "heic" ? "opaque3" : ["circle", "rounded", "bgremove"].includes(mode) ? "alpha"
       : ["screenshot", "svgpng"].includes(mode) ? "opaque" : ["strip", "ico", "palette", "base64"].includes(mode) ? null : "keep";
     const fmtSel = fmtList ? P("format", sel(FMT_LISTS[fmtList]), FMT_LISTS[fmtList][0][0]) : null;
     const qIn = P("quality", range(10, 100, mode === "compress" ? 75 : 90), mode === "compress" ? 75 : 90);
@@ -1461,6 +1501,8 @@
       maxSel = P("max", sel([["0", "Keep the size"], ["3840", "Fit in 3840 px (4K)"], ["2560", "Fit in 2560 px"], ["1920", "Fit in 1920 px (Full HD)"], ["1280", "Fit in 1280 px"], ["1024", "Fit in 1024 px"]]), "0");
       keepCb = check("keepSmaller", "Keep the original when it is already smaller", true);
       add(fieldOf(el, "Format", fmtSel), qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
+    } else if (mode === "heic") {
+      add(fieldOf(el, "Convert to", fmtSel), qField);
     } else if (mode === "convert") {
       add(fieldOf(el, "Convert to", fmtSel), qField,
         el("p", { class: "mx-sub" }, "Need TIFF, GIF, QOI or AVIF? ",
@@ -1925,7 +1967,7 @@
       const mime = resolveMime(s.type);
       const ext = FMT_EXT[mime] || "png";
       let name;
-      if (mode === "convert") name = `${stem}${ext === (FMT_EXT[s.type] || "") ? "-converted" : ""}.${ext}`;
+      if (mode === "convert" || mode === "heic") name = `${stem}${ext === (FMT_EXT[s.type] || "") ? "-converted" : ""}.${ext}`;
       else if (mode === "resize") name = `${stem}-${c.width}x${c.height}.${ext}`;
       else if (mode === "svgpng") name = `${stem}${scaleSeg.get() === "1" ? "" : `@${scaleSeg.get()}x`}.${ext}`;
       else name = `${stem}${SUFFIX[mode] || ""}.${ext}`;
@@ -1939,7 +1981,7 @@
       }
       if (mime === "image/jpeg" || mime === "image/bmp") { const f = flatten(c); freeCanvas(c); c = f; }
       try { blob = await encodeCanvas(c, mime, Number(qIn.value) / 100, cancelled); } finally { freeCanvas(c); }
-      if (mode === "compress" && keepCb.cb.checked && blob.size >= file.size && w === s.w && h === s.h) {
+      if (mode === "compress" && keepCb.cb.checked && s.type !== "image/heic" && blob.size >= file.size && w === s.w && h === s.h) {
         return { blob: file.slice(0, file.size, file.type || mime), name: file.name, w, h, note: "Kept the original: re-encoding with these settings would not make it smaller. Try a lower quality or a smaller size." };
       }
       return { blob, name, w, h };

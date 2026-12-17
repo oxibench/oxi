@@ -493,7 +493,8 @@ if (want('hex-viewer')) {
   ok('hex: the view starts at the row holding offset 3000', /^Bytes 2,992 to /.test(info), info);
   await p.ev('__T.setVal(".sx-sec--out input.mx-num", "0x20")');
   await T(`[...document.querySelectorAll(".sx-sec--out button")].find((b) => b.textContent === "Go").click()`);
-  ok('hex: Go to 0x20', /^00000020  20 21/.test(await waitFor('document.querySelector(".mx-hex").textContent')) && (await p.ev('document.querySelector(".mx-hex mark")?.textContent')) === '20');
+  const go = await waitFor('(() => { const t = document.querySelector(".mx-hex").textContent; return /^00000020  20 21/.test(t) && document.querySelector(".mx-hex mark")?.textContent === "20" && t; })()', 5000);
+  ok('hex: Go to 0x20', Boolean(go), (go || '').slice(0, 40));
   await p.ev('__T.seg("32")'); await sleep(300);
   ok('hex: 32 bytes per row', /^[0-9a-f]{8}  (\S\S ){31}\S\S  \|/.test(await p.ev('document.querySelector(".mx-hex").textContent')));
   await T(`__T.drop([new File([], "empty.bin")])`);
@@ -535,7 +536,33 @@ if (want('pdf-info')) {
   ok('pdf info: a broken PDF gives an engine error with a code', /engine could not read/.test(e || ''), e);
   await layoutChecks('pdf-info');
 }
-for (const [id, cmd, dropped] of [['apple-heic', 'oxi IMG_0001.heic IMG_0001.jpg', "oxi 'my photo.heic' 'my photo.jpg'"], ['apple-deskew', 'oxi apple deskew scan.jpg --enhance -o scan-straight.jpg', "oxi apple deskew 'my photo.heic' --enhance -o 'my photo-straight.jpg'"], ['apple-barcode', 'oxi apple barcode photo.jpg --json', "oxi apple barcode 'my photo.heic' --json"]]) {
+if (want('apple-heic')) {
+  // iPhone photos, decoded by the browser (editors/heic-decode.js); the sample is Apple-encoded, 1200 × 800.
+  await open('apple-heic');
+  await T(`document.querySelector(".sx-wb .sx-file__sample").click()`);
+  await previewReady();
+  ok('heic: run', (await runAction()) === 'ok');
+  let o = await T(`const d = await __T.downloads(); return { name: d[0].name, ...(await __T.info(d[0].blob, [[600, 360], [40, 40]])) }`);
+  // The teal box in the middle of the sample is #2a9d8f.
+  const teal = o.px && o.px[0] && Math.abs(o.px[0][0] - 0x2a) < 12 && Math.abs(o.px[0][1] - 0x9d) < 12 && Math.abs(o.px[0][2] - 0x8f) < 12;
+  ok('heic: HEIC → JPEG (FF D8, 1200 × 800, IMG_0001.jpg, colours right)', o.magic.startsWith('ff d8') && o.w === 1200 && o.h === 800 && o.name === 'IMG_0001.jpg' && teal, o);
+  await p.ev('__T.selectByText("Convert to", "image/png")'); await sleep(500);
+  await runAction();
+  o = await T(`const d = await __T.downloads(); return { name: d[0].name, ...(await __T.info(d[0].blob)) }`);
+  ok('heic: HEIC → PNG', o.magic.startsWith('89 50 4e 47') && o.name === 'IMG_0001.png' && o.w === 1200, o);
+  await T(`__T.drop([new File([new Uint8Array([0,0,0,24,102,116,121,112,104,101,105,99,0,0,0,0,109,105,102,49,104,101,105,99, 0,0,0,9,109,101,116,97,0])], "broken.heic", { type: "image/heic" })])`);
+  const e = await waitFor('/E-HEIC|E-IMAGE/.test(__T.status()) && __T.status()', 20000);
+  ok('heic: a broken HEIC fails with a code, not a hang', /E-HEIC-CORRUPT/.test(e || ''), e);
+  // Any image tool takes an iPhone photo now.
+  await open('image-compress');
+  await T(`const r = await fetch("editors/sample-photo.heic"); __T.drop([new File([await r.blob()], "IMG_0002.heic", { type: "image/heic" })])`);
+  await previewReady();
+  ok('heic: Compress image takes a HEIC', (await runAction()) === 'ok');
+  o = await T(`const d = await __T.downloads(); return { name: d[0].name, ...(await __T.info(d[0].blob)) }`);
+  ok('heic: …and writes WebP 1200 × 800', o.w === 1200 && o.h === 800 && /\.webp$/.test(o.name), o);
+  await layoutChecks('apple-heic');
+}
+for (const [id, cmd, dropped] of [['apple-deskew', 'oxi apple deskew scan.jpg --enhance -o scan-straight.jpg', "oxi apple deskew 'my photo.heic' --enhance -o 'my photo-straight.jpg'"], ['apple-barcode', 'oxi apple barcode photo.jpg --json', "oxi apple barcode 'my photo.heic' --json"]]) {
   if (!want(id)) continue;
   await open(id);
   const c = await p.ev('document.querySelector(".mx-cmd code").textContent');

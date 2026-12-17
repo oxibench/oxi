@@ -126,6 +126,11 @@ if (ffmpeg) {
   tryFf('photo.bmp', pic);
   tryFf('photo.tiff', pic);
   tryFf('photo.avif', [...pic, '-c:v', 'libsvtav1', '-pix_fmt', 'yuv420p']);
+  // An iPhone-style HEIC, encoded by Apple's own codec (macOS sips); the browser decodes it (editors/heic-decode.js).
+  if (fs.existsSync(path.join(fx, 'photo.png'))) {
+    const r = spawnSync('sips', ['-s', 'format', 'heic', 'photo.png', '--out', 'photo.heic'], { cwd: fx, encoding: 'utf8' });
+    if (r.status !== 0) skipped.push('photo.heic: needs macOS sips');
+  }
   tryFf('anim.gif', ['-f', 'lavfi', '-i', 'testsrc=size=120x90:rate=10:duration=1']);
   const tone = ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ac', '2'];
   tryFf('tone.wav', tone);
@@ -170,7 +175,7 @@ const CHAINS = [
   ['report.docx', 'pdf', 'png'], ['report.md', 'docx', 'pdf'], ['book.csv', 'xlsx', 'json'], ['tone.wav', 'flac', 'opus'],
   ['photo.png', 'avif', 'jpeg'], ['pack.zip', 'tgz', '7z'], ['deck.pptx', 'pdf', 'svg'], ['clip.mp4', 'mkv', 'mov'],
   ['clip.webm', 'mkv', 'mp4'], ['report.md', 'html', 'docx', 'odt', 'pdf'], ['data.yaml', 'json', 'csv', 'xlsx'],
-  ['tone.mp3', 'wav', 'ogg', 'flac', 'mp3'], ['anim.gif', 'mp4', 'gif'], ['logo.svg', 'png', 'webp', 'pdf'], ['font.ttf', 'woff2', 'woff', 'ttf'],
+  ['tone.mp3', 'wav', 'ogg', 'flac', 'mp3'], ['photo.heic', 'jpeg', 'pdf'], ['anim.gif', 'mp4', 'gif'], ['logo.svg', 'png', 'webp', 'pdf'], ['font.ttf', 'woff2', 'woff', 'ttf'],
 ];
 
 /* ------------------------------------------------------------ CDP */

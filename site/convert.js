@@ -310,6 +310,14 @@
   /* ------------------------------------------------------------ public: targets */
   /** Targets for a source format: [{format, ext, label, group, lossy, module, sizeMB, note}]. */
   function targetsFor(t, from, f) {
+    // HEIC has no engine decoder: the browser decodes it to PNG first (editors/heic-decode.js), so it can
+    // become whatever a PNG can.
+    if (from === "heic") {
+      return targetsFor(t, "png", f).concat(F.png && t.routes.get("png") ? [{ format: "png", ext: "png", label: labelOf("png"), group: F.png[1], lossy: false, module: null, sizeMB: 0, note: null }] : [])
+        .filter((x) => x.format !== "heic")
+        .map((x) => ({ ...x, lossy: true, note: x.note || "decoded by this browser" }))
+        .sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || order(a.format) - order(b.format));
+    }
     const m = t.routes.get(from);
     if (!m) return [];
     const policy = POLICY[kindOf(from)];
@@ -466,6 +474,31 @@
   }
   let active = null;
 
+  /** A HEIC photo as a PNG File with the same stem, decoded by this browser (Safari, or WebCodecs HEVC). */
+  let heicLoad = null;
+  async function heicToPng(file, onProgress) {
+    if (!window.OXI_HEIC) {
+      heicLoad = heicLoad || new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = new URL("editors/heic-decode.js", document.baseURI).href;
+        s.onload = resolve;
+        s.onerror = () => { heicLoad = null; reject(codeErr("E-SITE-OFFLINE", "Could not load the HEIC decoder. Check your connection and try again.")); };
+        document.head.append(s);
+      });
+      await heicLoad;
+    }
+    let r;
+    try { r = await window.OXI_HEIC.decode(file, { onProgress }); } catch (e) {
+      if (e && e.code === "E-HEIC-NO-DECODER") {
+        throw codeErr("E-HEIC-NO-DECODER", `${file.name} is a HEIC photo, and this browser cannot decode HEIC.`, "Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.");
+      }
+      throw codeErr((e && e.code) || "E-HEIC-DECODE", (e && e.message) || "The HEIC photo could not be decoded.");
+    }
+    const blob = await r.canvas.convertToBlob({ type: "image/png" });
+    r.canvas.width = 0;
+    return new File([blob], `${stemOf(file.name)}.png`, { type: "image/png" });
+  }
+
   /**
    * Convert one file. Resolves {name, blob, mime, format, files: [{name, blob, mime}], module, warnings}.
    * Several outputs (pages to PNG) come back zipped in `blob` when OXI_BUILD_ZIP exists, and
@@ -487,6 +520,13 @@
       if (!offered) {
         const why = dropReason(from, to) || factReason(from, to, f);
         throw codeErr("E-NO-ROUTE", `${labelOf(from)} cannot be converted to ${labelOf(to)} here${why ? `: ${why}` : "."}`);
+      }
+      if (from === "heic") {
+        report({ phase: "work", done: 0, total: 0, text: `Decoding ${file.name} with this browser…` });
+        const png = await heicToPng(file, (d, n) => report({ phase: "work", done: d, total: n, text: `Decoding ${file.name}: tile ${d} of ${n}` }));
+        if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+        if (to === "png") return { name: png.name, blob: png, mime: "image/png", format: "png", files: [{ name: png.name, blob: png, mime: "image/png" }], module: null, warnings: [] };
+        return convert(png, to, opts, onProgress);
       }
       const plan = buildJob(from, to, opts);
       const mod = moduleFor(t, from, to, plan.tools);

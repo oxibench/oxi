@@ -72,6 +72,8 @@ window.OXI_CATS = [
   /* ---------------- Images (17) ---------------- */
   add("image-compress", "image", "Compress image", "Make photos smaller with a live quality slider and exact savings.", "smaller jpeg webp reduce optimize", "image:compress", "oxi image compress photo.jpg --quality 75 -o small.jpg", P);
   add("image-convert", "image", "Convert image", "Change between PNG, JPEG, WebP, BMP and ICO.", "png jpg webp bmp ico format", "image:convert", "oxi photo.png photo.webp", P);
+  // The id keeps its old name (links, recents and favourites point at it); it now runs in the browser.
+  add("apple-heic", "image", "HEIC to JPEG", "Turn iPhone photos (HEIC) into JPEG, PNG or WebP, decoded by this browser.", "heic heif iphone jpeg jpg convert photo apple", "image:heic", "oxi IMG_0001.heic IMG_0001.jpg", { popular: true, badge: "NEW" });
   add("image-resize", "image", "Resize image", "Set an exact width and height, with the aspect ratio locked.", "scale dimensions smaller bigger", "image:resize", "oxi image resize photo.jpg --width 1280 -o photo-1280.jpg", P);
   add("image-crop", "image", "Crop image", "Crop to 1:1, 4:3, 16:9 and more, with zoom and position.", "cut trim square aspect", "image:crop", "oxi image crop photo.jpg --x 0 --y 0 --width 1080 --height 1080 -o square.jpg");
   add("image-avatar", "image", "Circle avatar", "Cut a round profile picture with a transparent background.", "profile round circle crop", "image:circle", null);
@@ -226,7 +228,7 @@ window.OXI_CATS = [
     ML([["Windows · Linux · macOS — local ML OCR", "oxi -X ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
   add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects with an on-device model. The model downloads once.", "remove background cutout subject windows linux ml u2netp browser", "ml:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
     ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
-  add("apple-heic", "apple", "HEIC to JPEG", "Convert iPhone photos with the hardware ImageIO codec (macOS: oxi CLI or desktop app).", "heic heif iphone jpeg", "apple:heic", "oxi IMG_0001.heic IMG_0001.jpg", A);
+
   add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents (macOS: oxi CLI or desktop app).", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);
   add("apple-barcode", "apple", "Barcode & QR scanner", "Read QR, EAN, Code 128 and more from images.", "scan read barcode qr", "apple:barcode", "oxi apple barcode photo.jpg --json", A);
 
