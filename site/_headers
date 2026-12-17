@@ -44,6 +44,12 @@
 /engine/js/*
   Cache-Control: no-cache
 
+# The font pack's name carries its hash.
+/engine/fonts/*.pack
+  Cache-Control: public, max-age=31536000, immutable
+
+# @engine-modules-begin (stage-engine.mjs --out replaces this block in a deploy, where every module name is
+# content-hashed, with one rule `/engine/modules/*` immutable: Cloudflare ignores patterns with two `*`.)
 # Content-hashed engine files: a name never changes its bytes.
 /engine/modules/*.*.wasm
   Content-Type: application/wasm
@@ -55,13 +61,11 @@
 /engine/modules/*.*.js
   Cache-Control: public, max-age=31536000, immutable
 
-/engine/fonts/*.pack
-  Cache-Control: public, max-age=31536000, immutable
-
 # Unhashed engine files (a plain checkout, or --no-hash): revalidate, and still serve .wasm as wasm.
 /engine/modules/*_bg.wasm
   Content-Type: application/wasm
   Cache-Control: no-cache
+# @engine-modules-end
 
 # Editor fonts (subsets, named by family): a week; the service worker keeps them for offline use.
 /editors/fonts/*

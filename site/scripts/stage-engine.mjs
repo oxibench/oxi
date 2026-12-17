@@ -171,3 +171,21 @@ if (!stamped.includes(`"${build}"`) || !/const PRECACHE = \[/.test(stamped)) {
 }
 fs.writeFileSync(swPath, stamped);
 console.log(`stamped ${path.relative(process.cwd(), swPath) || swPath}: build ${build}, ${precache.length} files precached, ${files.length - precache.length} more cached on first use`);
+
+/* ------------------------------------------------------------------ 4: cache rule for the hashed modules */
+// Cloudflare's _headers matcher ignores a pattern with two `*` (such as /engine/modules/*.*.wasm), which is the only
+// way one file can tell hashed from unhashed names. In a deploy every module is hashed, so one rule covers them.
+const headersPath = path.join(siteDir, '_headers');
+const modDir = path.join(siteDir, 'engine', 'modules');
+if (fs.existsSync(headersPath) && fs.existsSync(modDir)) {
+  const names = fs.readdirSync(modDir).filter((n) => !n.startsWith('.'));
+  const allHashed = names.length > 0 && names.every((n) => /\.[0-9a-f]{10}\.(?:wasm|wasm\.gz|js)$/.test(n));
+  const hdr = fs.readFileSync(headersPath, 'utf8');
+  const block = /# @engine-modules-begin[\s\S]*?# @engine-modules-end\n/;
+  if (allHashed && block.test(hdr)) {
+    fs.writeFileSync(headersPath, hdr.replace(block, '# Engine modules: every name here carries a content hash (stage-engine.mjs), so a name never changes its bytes.\n/engine/modules/*\n  Cache-Control: public, max-age=31536000, immutable\n'));
+    console.log('_headers: one immutable rule for the hashed engine modules');
+  } else if (!allHashed) {
+    console.log('_headers: some module names are not hashed; the cache rules are left as they are');
+  }
+}
