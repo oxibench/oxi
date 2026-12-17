@@ -235,14 +235,14 @@
   /* One broad word ("pdf", "jpg", "video") matches dozens of tools about equally well; these are what people
    * typing it most likely want, best first. Only a query made of such words (stop words aside) gets the lift. */
   const IMG_FMT = ["image-convert", "image-compress", "image-resize", "image-editor"];
-  const AUD_FMT = ["audio-convert", "audio-trim", "audio-editor", "audio-normalize"];
-  const VID_FMT = ["video-convert", "video-trim", "video-to-gif", "video-editor", "video-extract-audio"];
+  const AUD_FMT = ["audio-convert", "video-extract-audio", "audio-trim", "audio-editor", "audio-normalize"];
+  const VID_FMT = ["video-convert", "video-compress", "video-trim", "video-to-gif", "video-editor", "video-extract-audio"];
   const BEST = {
     pdf: ["pdf-merge", "pdf-compress", "pdf-editor", "pdf-to-word", "pdf-split", "images-to-pdf"],
     image: ["image-editor", "image-compress", "image-convert", "image-resize", "image-crop"],
     photo: ["image-editor", "image-compress", "image-convert", "image-resize", "strip-exif"],
     picture: ["image-editor", "image-compress", "image-convert", "image-resize"],
-    video: ["video-editor", "video-trim", "video-to-gif", "video-convert", "video-extract-audio"],
+    video: ["video-editor", "video-compress", "video-trim", "video-to-gif", "video-convert", "video-extract-audio"],
     audio: ["audio-editor", "audio-convert", "audio-trim", "audio-normalize"],
     music: ["audio-editor", "audio-convert", "audio-trim", "audio-normalize"],
     sound: ["audio-editor", "audio-convert", "audio-volume", "audio-normalize"],
@@ -253,6 +253,7 @@
     gif: ["video-to-gif", "gif-to-video", "image-convert"],
     sign: ["pdf-editor"], signature: ["pdf-editor"],
     zip: ["zip-extract", "zip-create"],
+    compress: ["image-compress", "pdf-compress", "video-compress"], shrink: ["image-compress", "pdf-compress", "video-compress"],
     word: ["docx-to-pdf", "pdf-to-word", "word-count", "docx-to-md"], docx: ["docx-to-pdf", "docx-to-md", "office-inspect"],
     convert: ["convert-any", "image-convert", "audio-convert", "video-convert"],
     edit: ["image-editor", "video-editor", "pdf-editor", "audio-editor"], editor: ["image-editor", "video-editor", "pdf-editor", "audio-editor"],

@@ -431,7 +431,20 @@
     },
     "video-extract-audio": {
       accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true, label: "Extract audio", sample: "video",
+      opts: [
+        { key: "to", label: "Save as", type: "select", def: "track", choices: [["track", "As recorded: M4A or Opus, no quality loss"], ["mp3", "MP3 (plays everywhere)"], ["wav", "WAV (lossless, large)"], ["flac", "FLAC (lossless, smaller)"]] },
+        ...AUDIO_QUALITY,
+      ],
       job: () => ({ pipeline: { steps: [{ tool: "video.extract-audio" }] } }),
+      // The sound track comes out as recorded (video module); MP3, WAV or FLAC is a second run on it
+      // in the audio module.
+      then: (v) => {
+        if (!v.to || v.to === "track") return null;
+        const job = { format: v.to };
+        const enc = audioConvertOpts(v, v.to);
+        if (enc) job.convert_opts = enc;
+        return { tools: [`audio.encode.${v.to}`], outFmt: v.to, job };
+      },
     },
     "video-strip": {
       accept: VIDEO_IN, multiple: true, tools: ["video.strip"], label: "Remove metadata", sample: "video",
@@ -459,6 +472,23 @@
         // The browser encodes at the GIF's size and rate, so the engine never sees full-size 4K frames.
         return { start, end: start + Number(o.duration), maxWidth: g.width, fps: g.fps, job: { pipeline: { steps: [{ tool: "video.to-gif", opts: g }] } } };
       },
+    },
+    "video-compress": {
+      accept: VIDEO_IN, tools: ["video.replace-audio"], outFmt: "mp4", preview: true, label: "Compress", sample: "video", compareSize: true,
+      help: "Your browser re-encodes the picture as H.264 MP4 at the size and quality you choose; the sound is copied from the original untouched. iPhone (HEVC) videos work in Safari, and in Chrome or Edge on a Mac or Windows PC.",
+      opts: [
+        { key: "size", label: "Size", type: "select", def: "720", choices: [["0", "Same as the original"], ["1080", "1080p (Full HD)"], ["720", "720p (good for sharing)"], ["480", "480p (smallest)"]] },
+        { key: "quality", label: "Quality", type: "select", def: "balanced", choices: [["small", "Smaller file"], ["balanced", "Balanced"], ["high", "High quality"]] },
+        { key: "sound", label: "Sound", type: "select", def: "keep", choices: [["keep", "Keep the sound"], ["mute", "Remove the sound"]] },
+      ],
+      job: () => ({ pipeline: { steps: [{ tool: "video.replace-audio" }] } }),
+      // The browser always encodes (the engine has no video encoder for this); the engine then
+      // puts the original's sound under the new picture without re-encoding it.
+      browserFirst: (v) => ({
+        start: 0, end: Infinity, maxSide: Number(v.size) || 0,
+        bpp: { small: 0.05, balanced: 0.08, high: 0.14 }[v.quality] || 0.08,
+        sound: v.sound !== "mute",
+      }),
     },
     "video-thumbnail": {
       accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true, label: "Grab frame", sample: "video",
@@ -1231,7 +1261,7 @@
     const drop = ctx.fileDrop({
       accept: spec.accept || "", multiple: Boolean(spec.multiple),
       label: spec.multiple ? "Drop files here or click to browse" : "Drop a file here or click to browse",
-      hint: "Processed in this tab by the Rust engine. Nothing is uploaded.",
+      hint: spec.browserFirst ? "Processed in this tab by your browser and the Rust engine. Nothing is uploaded." : "Processed in this tab by the Rust engine. Nothing is uploaded.",
       onFiles: addFiles,
       // Our own sample for kinds the shell cannot make (video, GIF, Office files, archives).
       sample: spec.sample && SAMPLES[spec.sample] ? () => SAMPLES[spec.sample]() : undefined,
@@ -1351,6 +1381,15 @@
       });
     }
 
+    /** A smaller H.264 copy made by the browser (Compress video), or null when it cannot. */
+    async function encodeInBrowser(file, plan, setBusy, cancelled) {
+      await loadTranscoder();
+      return window.OXI_VIDEO.toH264(file, {
+        start: plan.start, end: plan.end, maxSide: plan.maxSide, bpp: plan.bpp, cancelled,
+        onProgress: (i, n) => setBusy(`Re-encoding: frame ${i} of ${n}…`, i / n),
+      });
+    }
+
     /** Stills at plan.stills (seconds), named like the engine's: "clip.png" for one, else "clip-001.png"…, or null
      *  when this browser cannot decode the video. */
     async function stillsInBrowser(file, plan, setBusy, cancelled) {
@@ -1429,14 +1468,14 @@
           checkCancel();
         }
         const total = inputs.reduce((s, f) => s + f.size, 0);
-        const runOne = async (j) => {
+        const runOne = async (j, module = moduleName) => {
           if (total > 8e6) setBusy(`Reading ${mbs(total)}…`);
           // Each input is read into one fresh ArrayBuffer that the client transfers (moves) to
           // the worker, so a 50 MB video is not copied again on this side.
           const data = await Promise.all(inputs.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
           checkCancel();
           started = 0;
-          state.handle = client.run(j, data, moduleName ? { onEvent, module: moduleName } : { onEvent });
+          state.handle = client.run(j, data, module ? { onEvent, module } : { onEvent });
           const r = await state.handle.result;
           state.handle = null;
           if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
@@ -1444,32 +1483,65 @@
         };
         let res = null;
         let undecodable = null;
-        const cannotDecode = (f) => f && f.code === "E-VIDEO-CODEC-UNSUPPORTED";
-        const canFallBack = typeof spec.browserDecode === "function" && inputs.length === 1;
-        try { res = await runOne(job); } catch (e) { if (!canFallBack || !cannotDecode(e)) throw e; undecodable = e; }
-        if (res && canFallBack) {
-          const fs = (res.summary && res.summary.failures) || [];
-          if (fs.length === 1 && cannotDecode(fs[0]) && !(res.outputs || []).some((o) => o.data)) undecodable = fs[0];
-        }
         let viaBrowser = false;
-        if (undecodable) {
-          // The engine cannot decode this codec (iPhone HEVC). If the browser can, it decodes the
-          // stretch the tool needs into H.264 and the engine works on that.
-          const plan = spec.browserDecode(values);
-          setBusy("The engine cannot decode this video; trying your browser's decoder…");
-          if (plan.stills) {
-            const outs = await stillsInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
-            checkCancel();
-            if (!outs) throw undecodable;
-            res = { outputs: outs, summary: {} };
-          } else {
-            const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
-            checkCancel();
-            if (!copy) throw undecodable;
-            inputs[0] = copy;
-            res = await runOne(plan.job);
+        const original = inputs[0];
+        if (typeof spec.browserFirst === "function") {
+          const plan = spec.browserFirst(values);
+          const copy = await encodeInBrowser(original, plan, setBusy, () => state.cancelled);
+          checkCancel();
+          if (!copy) throw siteErr("E-SITE-VIDEO-ENCODE", "This browser cannot re-encode this video.", "Use Safari, or Chrome or Edge on a Mac or Windows PC. iPhone videos (HEVC) need one of those.");
+          const asOutput = async () => ({ outputs: [{ name: copy.name, format: "mp4", input: original.name, data: await copy.arrayBuffer() }], summary: {} });
+          if (plan.sound) {
+            setBusy("Adding the original sound…");
+            inputs.splice(0, inputs.length, copy, original);
+            const silent = (f) => f && f.code === "E-VIDEO-NO-AUDIO";
+            try { res = await runOne(job); } catch (e) { if (!silent(e)) throw e; res = null; }
+            const fails = (res && res.summary && res.summary.failures) || [];
+            // A video with no sound: the new picture alone is the result.
+            if (!res || (fails.length === 1 && silent(fails[0]) && !(res.outputs || []).some((o) => o.data))) res = await asOutput();
+            else for (const o of res.outputs || []) o.input = original.name;
+            inputs.splice(0, inputs.length, original);
+          } else res = await asOutput();
+        } else {
+          const cannotDecode = (f) => f && f.code === "E-VIDEO-CODEC-UNSUPPORTED";
+          const canFallBack = typeof spec.browserDecode === "function" && inputs.length === 1;
+          try { res = await runOne(job); } catch (e) { if (!canFallBack || !cannotDecode(e)) throw e; undecodable = e; }
+          if (res && canFallBack) {
+            const fs = (res.summary && res.summary.failures) || [];
+            if (fs.length === 1 && cannotDecode(fs[0]) && !(res.outputs || []).some((o) => o.data)) undecodable = fs[0];
           }
-          viaBrowser = true;
+          if (undecodable) {
+            // The engine cannot decode this codec (iPhone HEVC). If the browser can, it decodes the
+            // stretch the tool needs into H.264 and the engine works on that.
+            const plan = spec.browserDecode(values);
+            setBusy("The engine cannot decode this video; trying your browser's decoder…");
+            if (plan.stills) {
+              const outs = await stillsInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+              checkCancel();
+              if (!outs) throw undecodable;
+              res = { outputs: outs, summary: {} };
+            } else {
+              const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+              checkCancel();
+              if (!copy) throw undecodable;
+              inputs[0] = copy;
+              res = await runOne(plan.job);
+            }
+            viaBrowser = true;
+          }
+        }
+        // A second stage on the outputs, in whichever module can (Extract audio → MP3).
+        const second = typeof spec.then === "function" ? spec.then(values) : null;
+        const firsts = (res.outputs || []).filter((o) => o.data);
+        if (second && firsts.length) {
+          checkCancel();
+          const m2 = pickModule(manifest, { tools: second.tools, inFmts: firsts.map((o) => formatOf(manifest, o.name)), outFmt: second.outFmt || null });
+          if (!m2) throw siteErr("E-SITE-MODULE", "This engine build has no module for the second step.", "Choose “As recorded”, or use the command line in About.");
+          const earlier = (res.summary && res.summary.failures) || [];
+          const kept = inputs.slice();
+          inputs.splice(0, inputs.length, ...firsts.map((o) => new File([o.data], o.name)));
+          try { res = await runOne(second.job, m2.name); } finally { inputs.splice(0, inputs.length, ...kept); }
+          res.summary = { ...(res.summary || {}), failures: [...earlier, ...((res.summary && res.summary.failures) || [])] };
         }
         const failures = [...((res.summary && res.summary.failures) || [])];
         const inspect = [...((res.summary && res.summary.inspect) || [])];
@@ -1485,7 +1557,14 @@
         if (spec.render === "inspect") showInspect(inspect);
         else if (spec.render === "ocr-text") showOcrText(res, inputs[0]);
         else if (outs.length) showFiles(outs, inputs);
-        finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length, viaBrowser ? " Your browser decoded the video (the engine cannot read HEVC itself)." : "");
+        let note = viaBrowser ? " Your browser decoded the video (the engine cannot read HEVC itself)." : "";
+        if (spec.compareSize && outs.length === 1 && original && original.size > 0) {
+          const after = outs[0].data.byteLength;
+          note += after < original.size
+            ? ` ${Math.max(1, Math.round((1 - after / original.size) * 100))}% smaller than the original.`
+            : " It is not smaller than the original, which is already well compressed: choose a smaller size or Smaller file.";
+        }
+        finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length, note);
       } catch (e) {
         showCancel(false);
         const info = errInfo(e);
@@ -1518,7 +1597,7 @@
       const list = outs.map((o) => {
         const mime = MIME[o.format] || undefined;
         const src = o.input ? byName.get(o.input) : inputs.length === 1 && outs.length === 1 ? inputs[0] : null;
-        const sameKind = src && extOf(src.name) === extOf(o.name);
+        const sameKind = src && (spec.compareSize || extOf(src.name) === extOf(o.name));
         return { name: spec.rename ? spec.rename(o.name, inputs) : o.name, bytes: new Uint8Array(o.data), mime, before: sameKind ? src.size : undefined };
       });
       const stem = stemOf(inputs[0] && inputs[0].name);

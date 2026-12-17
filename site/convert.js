@@ -309,7 +309,7 @@
 
   /* ------------------------------------------------------------ public: targets */
   /** Targets for a source format: [{format, ext, label, group, lossy, module, sizeMB, note}]. */
-  function targetsFor(t, from, f) {
+  function targetsFor(t, from, f, baseOnly) {
     // HEIC has no engine decoder: the browser decodes it to PNG first (editors/heic-decode.js), so it can
     // become whatever a PNG can.
     if (from === "heic") {
@@ -320,6 +320,21 @@
     }
     const m = t.routes.get(from);
     if (!m) return [];
+    // A video's sound as MP3, WAV, FLAC, Ogg or Opus: the sound track is extracted as it is
+    // (video module), then converted like any audio file (audio module).
+    if (kindOf(from) === "video" && !baseOnly) {
+      const base = targetsFor(t, from, f, true);
+      const track = f && f.acodec === "opus" ? "opus" : f && f.acodec === "vorbis" ? "ogg" : "m4a";
+      // No sound track found (factReason drops "audio-track"): nothing to offer.
+      if (!base.some((x) => x.format === "audio-track")) return base;
+      const audio = targetsFor(t, track, null)
+        .filter((x) => kindOf(x.format) === "audio" && x.format !== "audio-track" && !base.some((b) => b.format === x.format))
+        .map((x) => ({ ...x, note: "the sound only" }));
+      if (track !== "m4a" && !audio.some((x) => x.format === track) && F[track]) {
+        audio.push({ format: track, ext: EXT[track] || track, label: labelOf(track), group: F[track][1], lossy: false, module: null, sizeMB: 0, note: "the sound only, as recorded" });
+      }
+      return base.concat(audio).sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || order(a.format) - order(b.format));
+    }
     const policy = POLICY[kindOf(from)];
     const out = [];
     for (const [to, r] of m) {
@@ -527,6 +542,14 @@
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
         if (to === "png") return { name: png.name, blob: png, mime: "image/png", format: "png", files: [{ name: png.name, blob: png, mime: "image/png" }], module: null, warnings: [] };
         return convert(png, to, opts, onProgress);
+      }
+      if (kindOf(from) === "video" && kindOf(to) === "audio" && to !== "audio-track") {
+        const got = await convert(file, "audio-track", opts, onProgress);
+        if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+        if (got.format === to) return { ...got, to };
+        const track = new File([got.blob], got.name, { type: got.mime });
+        const res = await convert(track, to, opts, onProgress);
+        return { ...res, from, warnings: [...(got.warnings || []), ...(res.warnings || [])] };
       }
       const plan = buildJob(from, to, opts);
       const mod = moduleFor(t, from, to, plan.tools);

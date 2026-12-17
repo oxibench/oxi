@@ -6,8 +6,10 @@
  * need into H.264 and give that to the engine, so the result is the same as for any other video.
  *
  *   OXI_VIDEO.browserDecodes(file)                        -> Promise<boolean>
- *   OXI_VIDEO.toH264(file, { start, end, onProgress, cancelled }) -> Promise<File | null>
+ *   OXI_VIDEO.toH264(file, { start, end, maxWidth, maxSide, fps, bpp, onProgress, cancelled }) -> Promise<File | null>
  *     start/end in seconds of the clip; null when this browser cannot decode the video.
+ *     maxWidth / maxSide (short side) scale down, fps caps the rate, bpp sets the bitrate
+ *     (Compress video); without bpp the copy is a high-bitrate intermediate for the engine.
  *     Frames are drawn upright (the track's display rotation is applied). No sound: the frame
  *     tools do not use it.
  *   OXI_VIDEO.framesAt(file, times, { type, onProgress, cancelled }) -> Promise<Blob[] | null>
@@ -96,7 +98,19 @@
       H = Math.max(2, Math.round((H * maxW) / W) & ~1);
       W = maxW & ~1;
     }
-    const vbps = Math.min(40e6, Math.max(2e6, Math.round(W * H * fps * 0.2)));
+    // opts.maxSide caps the short side (720 = 720p, portrait or landscape), never scaling up.
+    const maxSide = Number(opts.maxSide) || 0;
+    if (maxSide >= 2 && Math.min(W, H) > maxSide) {
+      const k = maxSide / Math.min(W, H);
+      W = Math.max(2, Math.round(W * k) & ~1);
+      H = Math.max(2, Math.round(H * k) & ~1);
+    }
+    // opts.bpp (bits per pixel per frame) sets the bitrate for a copy people keep (Compress
+    // video); without it the copy is a near-lossless intermediate for the engine.
+    const bpp = Number(opts.bpp) > 0 ? Number(opts.bpp) : 0;
+    const vbps = bpp
+      ? Math.min(40e6, Math.max(150e3, Math.round(W * H * fps * bpp)))
+      : Math.min(40e6, Math.max(2e6, Math.round(W * H * fps * 0.2)));
     const picked = await NS.pickCodecs("mp4", W, H, fps, vbps, 128000);
     if (!picked || !picked.video) return null;
 

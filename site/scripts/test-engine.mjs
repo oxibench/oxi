@@ -202,18 +202,47 @@ const streamsOf = (name) => {
   const r = spawnSync(bin, ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', path.join(fx, name)], { encoding: 'utf8' });
   return `${codecs.join(' ')} frames=${r.status === 0 ? r.stdout.trim() : '?'}`;
 };
+/** True when ffmpeg decodes the whole audio stream of a saved file without one error
+ *  (ffprobe names the codec from the sample entry alone, even when its config is missing). */
+const audioDecodes = (name) => {
+  const r = spawnSync(ffmpeg, ['-v', 'error', '-i', path.join(fx, name), '-map', '0:a:0', '-f', 'null', '-'], { encoding: 'utf8' });
+  return r.status === 0 && !(r.stderr || '').trim();
+};
+/** Streams of a video as ffprobe sees them: { video: {codec,w,h}, audio: codec|null, secs }. */
+const vprobe = (name, bytes) => {
+  saved(name, bytes);
+  const out = ffprobe(name, 'stream=codec_type,codec_name,width,height:format=duration');
+  const blocks = out.split(/(?=codec_name=)/).filter((b) => /codec_type=/.test(b));
+  const v = blocks.find((b) => /codec_type=video/.test(b)) || '';
+  const a = blocks.find((b) => /codec_type=audio/.test(b));
+  const get = (b, k) => (new RegExp(`${k}=([^\\n]+)`).exec(b) || [])[1];
+  return { video: { codec: get(v, 'codec_name'), w: Number(get(v, 'width')), h: Number(get(v, 'height')) }, audio: a ? get(a, 'codec_name') : null, secs: Number(get(out, 'duration')) };
+};
 const MEDIA_CASES = [
   { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
   { id: 'video-convert', label: 'video-convert (H.264 MP4 to MKV)', files: ['clip.mp4'], opts: { format: 'mkv' }, check: (o) => o.name === 'clip.mkv' && starts(o.bytes, '\x1aE\xdf\xa3') && streamsOf(saved('c.mkv', o.bytes)) === streamsOf('clip.mp4') && /h264 codec_name=aac/.test(streamsOf('c.mkv')) },
   { id: 'video-convert', label: 'video-convert (VP9+Opus WebM to MP4)', files: ['clip.webm'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && streamsOf(saved('c.mp4', o.bytes)) === streamsOf('clip.webm') && /vp9 codec_name=opus/.test(streamsOf('c.mp4')) },
   { id: 'video-convert', label: 'video-convert (Automatic: MP4 becomes MOV)', files: ['clip.mp4'], opts: { format: 'auto' }, check: (o) => o.name === 'clip.mov' },
-  { id: 'video-extract-audio', files: ['clip.mp4'], preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
+  { id: 'video-extract-audio', files: ['clip.mp4'], opts: { to: 'track' }, preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
   { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) },
   { id: 'video-info', files: ['clip.mp4'], text: /H\.264[\s\S]*320[\s\S]*AAC/ },
   { id: 'video-to-gif', files: ['clip.webm'], opts: { start: '0', duration: '1' }, preview: 'img', check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
   { id: 'video-thumbnail', files: ['clip.mp4'], opts: { time: '0' }, preview: 'img', check: (o) => o.name === 'clip.png' && isPng(o.bytes) },
   { id: 'video-thumbnail', label: 'video-thumbnail (JPEG from VP9 at 1 s)', files: ['clip.webm'], opts: { time: '1', img: 'jpeg' }, check: (o) => /\.jpe?g$/.test(o.name) && o.bytes[0] === 0xff && o.bytes[1] === 0xd8 },
   { id: 'video-frames', files: ['clip.webm'], opts: { step: '5' }, zip: true, check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 4 },
+  { id: 'video-extract-audio', label: 'video-extract-audio (MP4 to WAV)', files: ['clip.mp4'], opts: { to: 'wav' },
+    check: (o) => o.name === 'clip.wav' && wav(o.bytes) && o.bytes.length > 100000 },
+  // Compress video: the browser re-encodes the picture as H.264, the engine copies the original sound in.
+  { id: 'video-compress', label: 'video-compress (H.264 + AAC: sound copied, never scaled up)', files: ['clip.mp4'], opts: { size: '720', quality: 'balanced', sound: 'keep' },
+    check: (o) => { const p = vprobe('c1.mp4', o.bytes); return o.name === 'clip.mp4' && p.video.codec === 'h264' && p.video.w === 320 && p.video.h === 240 && p.audio === 'aac' && Math.abs(p.secs - 4) < 0.3 && audioDecodes('c1.mp4'); } },
+  { id: 'video-compress', label: 'video-compress (sound removed)', files: ['clip.mp4'], opts: { size: '480', quality: 'small', sound: 'mute' },
+    check: (o) => { const p = vprobe('c2.mp4', o.bytes); return p.video.codec === 'h264' && p.audio === null; } },
+  { id: 'video-compress', label: 'video-compress (VP9 + Opus WebM to MP4, Opus kept)', files: ['clip.webm'], opts: { size: '0', quality: 'high', sound: 'keep' },
+    check: (o) => { const p = vprobe('c3.mp4', o.bytes); return o.name === 'clip.mp4' && p.video.codec === 'h264' && p.video.w === 160 && p.audio === 'opus' && audioDecodes('c3.mp4'); } },
+  // The fixture is a flat test pattern at CRF 35 (already tiny), so check the bitrate target instead of
+  // "smaller than the source": Smaller file at 720p30 aims at 0.05 bit/pixel, about 1.4 Mbit/s.
+  { id: 'video-compress', label: 'video-compress (12 s of 1080p30 to 720p at the Smaller bitrate)', files: ['long.mp4'], opts: { size: '720', quality: 'small', sound: 'keep' },
+    check: (o) => { const p = vprobe('c4.mp4', o.bytes); return p.video.w === 1280 && p.video.h === 720 && p.audio === 'aac' && Math.abs(p.secs - 12) < 0.3 && (o.bytes.length * 8) / 12 < 2.2e6; } },
   { id: 'video-to-gif', label: 'video-to-gif (H.264 MP4 with B-frames)', files: ['clip.mp4'], opts: { start: '0', duration: '1' }, check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
   { id: 'video-to-gif', label: 'video-to-gif (10 s of 1080p30: 480 px, 15 fps, cut exactly)', files: ['long.mp4'], opts: { start: '1', duration: '10' },
     check: (o) => { const g = gifStats('l.gif', o.bytes); return o.name === 'long.gif' && g.w === 480 && g.h === 270 && Math.abs(g.frames - 150) <= 1 && Math.abs(g.secs - 10) < 0.15; } },
@@ -245,8 +274,8 @@ const psnrTruth = (img, t, turn = '') => {
 const HEVC_CASES = [
   { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to WebM is refused in plain words)', files: ['clip.mov'], opts: { format: 'webm' }, expectErr: /HEVC \(H\.265\), which WebM cannot hold[\s\S]*Pick MKV instead/ },
-  { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) },
-  { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV)', files: ['clip.mov'], check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) },
+  { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) && audioDecodes('h.mp4') },
+  { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV: the sound plays)', files: ['clip.mov'], opts: { to: 'track' }, check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && audioDecodes(saved('h.m4a', o.bytes)) },
   { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },
   // The engine cannot decode HEVC; a browser that can (Chrome on macOS, Safari) decodes the stretch into H.264 first.
   { id: 'video-to-gif', label: 'video-to-gif (HEVC, decoded by the browser)', files: ['clip.mov'], opts: { start: '1', duration: '1' }, browser: true,
@@ -265,6 +294,12 @@ const HEVC_CASES = [
     check: (o) => o.name === 'hdr.png' && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrTruth(saved('hdr.png', o.bytes), 2) > Math.max(18, psnrTruth('hdr.png', 1) + 5) },
   { id: 'video-to-gif', label: 'video-to-gif (10-bit HLG HDR HEVC)', files: ['hdr.mov'], opts: { start: '0', duration: '1' }, browser: true, hdr: true,
     check: (o) => o.name === 'hdr.gif' && starts(o.bytes, 'GIF89a') },
+  { id: 'video-compress', label: 'video-compress (1080p iPhone-style HEVC to 720p H.264, sound kept)', files: ['hevc1080.mov'], opts: { size: '720', quality: 'balanced', sound: 'keep' },
+    check: (o) => { const p = vprobe('c5.mp4', o.bytes); return o.name === 'hevc1080.mp4' && p.video.codec === 'h264' && p.video.w === 1280 && p.video.h === 720 && p.audio === 'aac' && Math.abs(p.secs - 3) < 0.3 && audioDecodes('c5.mp4'); } },
+  { id: 'video-compress', label: 'video-compress (portrait HEVC comes out upright)', files: ['portrait.mov'], opts: { size: '0', quality: 'balanced', sound: 'keep' },
+    check: (o) => { const p = vprobe('c6.mp4', o.bytes); return p.video.w === 240 && p.video.h === 320 && p.audio === 'aac' && audioDecodes('c6.mp4'); } },
+  { id: 'video-extract-audio', label: 'video-extract-audio (iPhone-style MOV to MP3: two engine modules)', files: ['clip.mov'], opts: { to: 'mp3', mp3_bitrate: '128' },
+    check: (o) => o.name === 'clip.mp3' && mp3(o.bytes) && audioDecodes(saved('x.mp3', o.bytes)) },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC in a browser without a decoder explains)', files: ['clip.mov'],
     setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
     expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
@@ -462,8 +497,8 @@ for (const mode of modes) {
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 149 && page.missing.length === 0, `149 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
-    report(page.wasmTools === 35, `35 wasm tools (${page.wasmTools})`);
+    report(page.tools === 150 && page.missing.length === 0, `150 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.wasmTools === 36, `36 wasm tools (${page.wasmTools})`);
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);
     report(problems.length === 0, `no console errors on load${problems.length ? `: ${problems.join(' | ')}` : ''}`);

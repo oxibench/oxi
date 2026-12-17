@@ -167,9 +167,21 @@ const CASES = [
     const r = await T.run();
     return { ok: r.kind === 'err' && /WebM cannot hold/.test(r.text) && /Pick MKV/.test(r.text), info: r.text.slice(0, 120) };`, 'video-convert (H.264 to WebM explained)'),
   C('video-extract-audio', `
-    await T.sample();
+    await T.sample(); T.setOpts({ to: 'track' });
     const r = await T.run(); const o = await T.result(); const a = await T.audio(o.blob);
     return { ok: r.kind === 'ok' && /\\.(m4a|opus|ogg)$/.test(o.name) && Math.abs(a.secs - 3) < 0.3 && a.peak > 0.1, info: o.name + ' ' + a.secs.toFixed(2) + ' s peak ' + a.peak.toFixed(2) };`),
+  C('video-extract-audio', `
+    await T.sample(); T.setOpts({ to: 'mp3', mp3_bitrate: '128' });
+    const r = await T.run(); const o = await T.result(); const a = await T.audio(o.blob);
+    return { ok: r.kind === 'ok' && o.name === 'sample-video.mp3' && Math.abs(a.secs - 3) < 0.3 && a.peak > 0.1, info: o.name + ' ' + a.secs.toFixed(2) + ' s peak ' + a.peak.toFixed(2) };`, 'video-extract-audio (as MP3, two engine modules)'),
+  C('video-compress', `
+    await T.sample(); T.setOpts({ size: '480', quality: 'small', sound: 'keep' });
+    const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
+    return { ok: r.kind === 'ok' && o.name === 'sample-video.mp4' && /h264|avc/i.test(info.video_codec) && /smaller than the original|not smaller/.test(r.text), info: o.name + ' ' + info.video_codec + '/' + info.audio_codec + ' ' + o.blob.size + ' B · ' + r.text.slice(0, 80) };`),
+  C('video-compress', `
+    await T.sample(); T.setOpts({ size: '0', quality: 'balanced', sound: 'mute' });
+    const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
+    return { ok: r.kind === 'ok' && /h264|avc/i.test(info.video_codec) && !info.audio_codec, info: info.video_codec + '/' + (info.audio_codec || 'no audio') };`, 'video-compress (sound removed)'),
   C('video-strip', `
     await T.sample();
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);

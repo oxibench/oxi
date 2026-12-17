@@ -7,7 +7,7 @@
 //
 // Serves site/ with serve.mjs on PORT (default 8131) unless BASE points at a running server.
 // Phases (each can be skipped with --skip <name>):
-//   layout   every catalog tool (149, editors included) at 1440, 1024, 768, 390 and 320 px, light
+//   layout   every catalog tool (150, editors included) at 1440, 1024, 768, 390 and 320 px, light
 //            and dark: frame (header, breadcrumb or back, input → options → output order, rail at a
 //            ≥ 860 px workbench, at most one primary action, no legacy .sx-panel, no horizontal
 //            overflow), visibility (clipped or overlapping text, cut button labels, the bottom bar
@@ -428,7 +428,7 @@ flow('recent', async (p) => {
 });
 
 const QUERIES = [
-  ['compress pdf', 'pdf-compress'], ['jpg to png', 'image-convert'], ['merge', 'pdf-merge'], ['mp3', 'audio-convert'], ['qr', 'qr-code'],
+  ['compress pdf', 'pdf-compress'], ['compress video', 'video-compress'], ['mute video', 'video-compress'], ['video to mp3', 'video-extract-audio'], ['mov to mp3', 'video-extract-audio'], ['jpg to png', 'image-convert'], ['merge', 'pdf-merge'], ['mp3', 'audio-convert'], ['qr', 'qr-code'],
   ['json', 'json-format'], ['resize image', 'image-resize'], ['pdf to word', 'pdf-to-word'], ['split pdf', 'pdf-split'], ['remove background', 'image-bg-remove'],
   ['password', 'password-gen'], ['word count', 'word-count'], ['unzip', 'zip-extract'], ['base64', 'base64'], ['heic', 'apple-heic'],
   ['gif', 'video-to-gif'], ['ocr', 'apple-ocr-pdf'], ['csv to json', 'csv-to-json'], ['uuid', 'uuid-gen'], ['trim video', 'video-trim'],
