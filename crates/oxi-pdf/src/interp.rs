@@ -679,7 +679,7 @@ impl<'a> Scanner<'a, '_> {
             };
             if self.out.glyphs.len() < 5_000_000 {
                 self.out.glyphs.push(Glyph {
-                    text,
+                    text: crate::bidi::visual_cluster(text),
                     x,
                     y,
                     w: w.abs(),

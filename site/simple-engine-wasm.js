@@ -143,7 +143,7 @@
       const name = c === "hevc" ? "HEVC (H.265)" : c ? c.toUpperCase() : "a codec this engine cannot decode";
       return {
         message: `This video is ${name}${c === "hevc" ? ", the format iPhones record in by default" : ""}. The in-browser engine decodes only H.264, VP8, VP9 and AV1 pictures, so it cannot make a GIF, a thumbnail or frames from this file.`,
-        hint: "Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.",
+        hint: `${c === "hevc" ? "This browser cannot decode it either; Safari, or Chrome or Edge on a Mac or Windows PC, can, and then these tools work here. " : ""}Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.`,
       };
     }
     if (code === "E-VIDEO-REMUX-CODEC") {
@@ -424,12 +424,22 @@
         if (!(Number(opts.start) > 0)) delete opts.start;
         return { pipeline: { steps: [{ tool: "video.trim", opts }, { tool: "video.to-gif" }] } };
       },
+      // A video the engine cannot decode (iPhone HEVC): the browser decodes just this stretch.
+      browserDecode: (v) => {
+        const o = timeOpts(v, ["start", "duration"]);
+        const start = Number(o.start) > 0 ? Number(o.start) : 0;
+        return { start, end: start + Number(o.duration), job: { pipeline: { steps: [{ tool: "video.to-gif" }] } } };
+      },
     },
     "video-thumbnail": {
       accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true, label: "Grab frame", sample: "video",
       scrub: { time: "Use current time" },
       opts: [TIME("time", "Time (seconds or m:ss)", "0"), IMG_OUT],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: Number(timeOpts(v, ["time"]).time || 0) } }] }, format: v.img }),
+      browserDecode: (v) => {
+        const t = Number(timeOpts(v, ["time"]).time || 0);
+        return { start: t, end: t + 0.5, job: { pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: 0 } }] }, format: v.img } };
+      },
     },
     "video-frames": {
       accept: VIDEO_IN, tools: ["video.extract-frames"], outFmt: "png", label: "Extract frames", sample: "video",
@@ -445,6 +455,13 @@
         if (times.length > 500) throw siteErr("E-SITE-STEP", "That is more than 500 times. Use the step instead.");
         const opts = times.length ? { timestamps: times } : { step };
         return { pipeline: { steps: [{ tool: "video.extract-frames", opts }] }, format: v.img };
+      },
+      browserDecode: (v) => {
+        const times = String(v.times || "").split(/[,\s]+/).filter(Boolean).map((t) => Number(parseTime(t)));
+        if (!times.length) return { start: 0, end: Infinity, job: { pipeline: { steps: [{ tool: "video.extract-frames", opts: { step: Number(v.step) } }] }, format: v.img } };
+        const start = Math.min(...times);
+        const timestamps = times.map((t) => Math.round((t - start) * 1e6) / 1e6);
+        return { start, end: Math.max(...times) + 0.5, job: { pipeline: { steps: [{ tool: "video.extract-frames", opts: { timestamps } }] }, format: v.img } };
       },
     },
     "gif-to-video": {
@@ -1286,6 +1303,26 @@
       await execute(job, extraJobs, tools.length ? mod.name : null);
     }
 
+    /** An H.264 copy of plan.start..plan.end of `file` made by the browser's own decoder, or null
+     *  when this browser cannot decode it (editors/video-transcode.js). */
+    async function decodeInBrowser(file, plan, setBusy, cancelled) {
+      if (!window.OXI_VIDEO || typeof window.OXI_VIDEO.toH264 !== "function") {
+        await new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = new URL("editors/video-transcode.js", document.baseURI).href;
+          s.onload = resolve;
+          s.onerror = () => reject(siteErr("E-SITE-OFFLINE", navigator.onLine === false
+            ? "The video decoder has not been downloaded on this device yet. Connect once to use it offline."
+            : "Could not load the video decoder. Check your connection and try again."));
+          document.head.append(s);
+        });
+      }
+      return window.OXI_VIDEO.toH264(file, {
+        start: plan.start, end: plan.end, cancelled,
+        onProgress: (i, n) => setBusy(`Decoding with your browser: frame ${i} of ${n}…`, i / n),
+      });
+    }
+
     /** Run the job(s), with download progress in bytes, per-file progress and Cancel. */
     async function execute(job, extraJobs, moduleName) {
       const inputs = files.slice();
@@ -1358,7 +1395,28 @@
           if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
           return r;
         };
-        const res = await runOne(job);
+        let res = null;
+        let undecodable = null;
+        const cannotDecode = (f) => f && f.code === "E-VIDEO-CODEC-UNSUPPORTED";
+        const canFallBack = typeof spec.browserDecode === "function" && inputs.length === 1;
+        try { res = await runOne(job); } catch (e) { if (!canFallBack || !cannotDecode(e)) throw e; undecodable = e; }
+        if (res && canFallBack) {
+          const fs = (res.summary && res.summary.failures) || [];
+          if (fs.length === 1 && cannotDecode(fs[0]) && !(res.outputs || []).some((o) => o.data)) undecodable = fs[0];
+        }
+        let viaBrowser = false;
+        if (undecodable) {
+          // The engine cannot decode this codec (iPhone HEVC). If the browser can, it decodes the
+          // stretch the tool needs into H.264 and the engine works on that.
+          const plan = spec.browserDecode(values);
+          setBusy("The engine cannot decode this video; trying your browser's decoder…");
+          const copy = await decodeInBrowser(inputs[0], plan, setBusy, () => state.cancelled);
+          checkCancel();
+          if (!copy) throw undecodable;
+          inputs[0] = copy;
+          res = await runOne(plan.job);
+          viaBrowser = true;
+        }
         const failures = [...((res.summary && res.summary.failures) || [])];
         const inspect = [...((res.summary && res.summary.inspect) || [])];
         for (const j of extraJobs) {
@@ -1373,7 +1431,7 @@
         if (spec.render === "inspect") showInspect(inspect);
         else if (spec.render === "ocr-text") showOcrText(res, inputs[0]);
         else if (outs.length) showFiles(outs, inputs);
-        finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length);
+        finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length, viaBrowser ? " Your browser decoded the video (the engine cannot read HEVC itself)." : "");
       } catch (e) {
         showCancel(false);
         const info = errInfo(e);
@@ -1387,7 +1445,7 @@
       }
     }
 
-    function finish(failures, warnings, elapsed, made) {
+    function finish(failures, warnings, elapsed, made, note = "") {
       const secs = elapsed < 1000 ? `${elapsed} ms` : `${(elapsed / 1000).toFixed(1)} s`;
       if (failures.length) {
         const f = errInfo(failures[0]);
@@ -1397,7 +1455,7 @@
       } else if (!made) {
         ctx.status("warn", "The engine finished but made no file.", { code: "E-SITE-EMPTY" });
       } else {
-        ctx.status("ok", `Done in ${secs}.${warnings.length ? ` ${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings[0]}${warnings.length > 1 ? " …" : ""}` : ""}`, { autoHide: warnings.length ? false : 8000 });
+        ctx.status("ok", `Done in ${secs}.${note}${warnings.length ? ` ${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings[0]}${warnings.length > 1 ? " …" : ""}` : ""}`, { autoHide: warnings.length ? false : 8000 });
       }
     }
 

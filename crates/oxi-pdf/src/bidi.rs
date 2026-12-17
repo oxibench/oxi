@@ -41,6 +41,25 @@ pub(crate) fn logical_line(line: &str) -> String {
     info.reorder_line(para, para.range.clone()).into_owned()
 }
 
+/// The text of one glyph as it sits in a visual line. A ligature such as
+/// Arabic lam-alef is one glyph whose ToUnicode text is several characters in
+/// logical order; lines are read visually and then reversed as a whole, which
+/// would flip those characters too. Reversing an all-RTL cluster here makes
+/// the line reversal restore it.
+pub(crate) fn visual_cluster(text: String) -> String {
+    let mut chars = text.chars();
+    if chars.next().is_none() || chars.next().is_none() {
+        return text;
+    }
+    let rtl = text.chars().any(is_rtl);
+    let ltr = text.chars().any(|c| bidi_class(c) == BidiClass::L);
+    if rtl && !ltr {
+        text.chars().rev().collect()
+    } else {
+        text
+    }
+}
+
 /// Every line of `text` in logical order.
 pub(crate) fn logical_text(text: &str) -> String {
     if !text.chars().any(is_rtl) {
@@ -70,6 +89,19 @@ mod tests {
         // An English word inside an Arabic line keeps its own order.
         let line = format!("PDF {}", visual("ملف من"));
         assert_eq!(logical_line(&line), "ملف من PDF");
+    }
+
+    #[test]
+    fn ligature_clusters_survive_line_reversal() {
+        // "سلام" drawn as glyphs س, lam-alef (ToUnicode "لا"), م, read left to right.
+        let glyphs = ["م", "لا", "س"];
+        let line: String = glyphs
+            .iter()
+            .map(|g| visual_cluster((*g).to_string()))
+            .collect();
+        assert_eq!(logical_line(&line), "سلام");
+        assert_eq!(visual_cluster("fi".to_string()), "fi");
+        assert_eq!(visual_cluster("ل".to_string()), "ل");
     }
 
     #[test]

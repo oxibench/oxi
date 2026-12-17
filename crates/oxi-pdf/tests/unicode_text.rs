@@ -330,6 +330,31 @@ fn arabic_watermark_reads_in_logical_order() {
     assert!(t.contains("Alpha"), "{t:?}");
 }
 
+#[test]
+fn arabic_lam_alef_ligature_reads_in_logical_order() {
+    let Some(c) = ctx_with_system_fonts() else {
+        eprintln!("no system font directory; skipped");
+        return;
+    };
+    // "سلام" shapes lam + alef into one ligature glyph whose text is "لا".
+    let out = run_pdf(
+        &c,
+        "pdf.watermark",
+        three_pages(),
+        json!({"text": "سلام", "angle": 0}),
+    );
+    let t = text(&c, &out);
+    if !t.contains('س') {
+        if cfg!(target_os = "macos") {
+            panic!("{t}");
+        }
+        eprintln!("no Arabic face on this machine: {t}");
+        return;
+    }
+    assert!(t.contains("سلام"), "{t:?}");
+    assert!(!t.contains("سالم"), "{t:?}");
+}
+
 /// A page drawing Arabic, Hebrew and Latin glyphs in visual (left-to-right)
 /// order through an Identity-H font whose ToUnicode maps each code to one
 /// character. Needs no font file.

@@ -147,9 +147,9 @@ const ff = (args) => {
   const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd: fx, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr}`);
 };
-const ffprobe = (name, entries) => {
+const ffprobe = (name, entries, extra = []) => {
   const bin = ffmpeg && ffmpeg.replace(/ffmpeg$/, 'ffprobe');
-  const r = spawnSync(bin, ['-v', 'error', '-show_entries', entries, '-of', 'default=nw=1', path.join(fx, name)], { encoding: 'utf8' });
+  const r = spawnSync(bin, ['-v', 'error', ...extra, '-show_entries', entries, '-of', 'default=nw=1', path.join(fx, name)], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout : '';
 };
 const media = { ok: false, hevc: false, why: 'no ffmpeg on PATH' };
@@ -164,6 +164,8 @@ if (ffmpeg) {
     try { ff([...src(3), '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch {
       try { ff([...src(3), '-c:v', 'hevc_videotoolbox', '-tag:v', 'hvc1', '-c:a', 'aac', '-shortest', 'clip.mov']); media.hevc = true; } catch { /* no HEVC encoder */ }
     }
+    // A portrait phone clip: landscape pixels with a display rotation.
+    if (media.hevc) { try { ff(['-display_rotation', '90', '-i', 'clip.mov', '-c', 'copy', 'portrait.mov']); } catch { /* old ffmpeg: no portrait case */ } }
   } catch (e) { media.why = e.message.split('\n')[0]; }
 }
 for (const f of ['sine.mp3', 'sine.m4a']) fs.copyFileSync(path.join(repo, 'crates/oxi-audio/tests/fixtures', f), path.join(fx, f));
@@ -209,14 +211,30 @@ const MEDIA_CASES = [
   { id: 'audio-info', files: ['sine.mp3'], text: /LUFS[\s\S]*dBTP/ },
   { id: 'audio-waveform', files: ['tone.wav'], opts: { size: '800x200' }, preview: 'img', check: (o) => isPng(o.bytes) && o.bytes.readUInt32BE(16) === 800 && o.bytes.readUInt32BE(20) === 200 },
 ];
+/** PSNR (dB) of an image against ffmpeg's own frame of `video` at `t` seconds. */
+const psnrVs = (img, video, t) => {
+  const r = spawnSync(ffmpeg, ['-v', 'info', '-i', path.join(fx, img), '-ss', String(t), '-i', path.join(fx, video), '-frames:v', '1', '-lavfi', '[0:v]format=rgb24[a];[1:v]format=rgb24[b];[a][b]psnr', '-f', 'null', '-'], { encoding: 'utf8' });
+  const m = /average:([\d.]+|inf)/.exec(r.stderr || '');
+  return m ? (m[1] === 'inf' ? 99 : Number(m[1])) : 0;
+};
 const HEVC_CASES = [
   { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to WebM is refused in plain words)', files: ['clip.mov'], opts: { format: 'webm' }, expectErr: /HEVC \(H\.265\), which WebM cannot hold[\s\S]*Pick MKV instead/ },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) },
   { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV)', files: ['clip.mov'], check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) },
   { id: 'video-info', label: 'video-info (HEVC MOV)', files: ['clip.mov'], text: /HEVC \(H\.265\)/ },
-  { id: 'video-to-gif', label: 'video-to-gif (HEVC explains, no raw error)', files: ['clip.mov'], opts: { duration: '1' }, expectErr: /iPhones record in by default[\s\S]*Most Compatible/ },
-  { id: 'video-thumbnail', label: 'video-thumbnail (HEVC explains)', files: ['clip.mov'], expectErr: /HEVC \(H\.265\)[\s\S]*cannot make a GIF, a thumbnail or frames/ },
+  // The engine cannot decode HEVC; a browser that can (Chrome on macOS, Safari) decodes the stretch into H.264 first.
+  { id: 'video-to-gif', label: 'video-to-gif (HEVC, decoded by the browser)', files: ['clip.mov'], opts: { start: '1', duration: '1' }, browser: true,
+    check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') && o.bytes.readUInt16LE(6) === 320 && o.bytes.readUInt16LE(8) === 240 && Number((/nb_read_frames=(\d+)/.exec(ffprobe(saved('h.gif', o.bytes), 'stream=nb_read_frames', ['-count_frames'])) || [])[1]) >= 20 },
+  { id: 'video-thumbnail', label: 'video-thumbnail (HEVC at 2 s, decoded by the browser)', files: ['clip.mov'], opts: { time: '2', img: 'png' }, browser: true,
+    check: (o) => o.name === 'clip.png' && isPng(o.bytes) && o.bytes.readUInt32BE(16) === 320 && o.bytes.readUInt32BE(20) === 240 && psnrVs(saved('h.png', o.bytes), 'clip.mov', 2) > Math.max(24, psnrVs('h.png', 'clip.mov', 1) + 3) },
+  { id: 'video-frames', label: 'video-frames (HEVC at 0.5 s and 2 s, decoded by the browser)', files: ['clip.mov'], opts: { times: '0.5, 2' }, zip: true, browser: true,
+    check: (o) => unzipNames(o.bytes).filter((n) => n.endsWith('.png')).length === 2 },
+  { id: 'video-thumbnail', label: 'video-thumbnail (portrait HEVC comes out upright)', files: ['portrait.mov'], opts: { time: '1', img: 'png' }, browser: true,
+    check: (o) => o.name === 'portrait.png' && o.bytes.readUInt32BE(16) === 240 && o.bytes.readUInt32BE(20) === 320 && psnrVs(saved('p.png', o.bytes), 'portrait.mov', 1) > 24 },
+  { id: 'video-thumbnail', label: 'video-thumbnail (HEVC in a browser without a decoder explains)', files: ['clip.mov'],
+    setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
+    expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
 ];
 if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES : []));
 const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
@@ -387,14 +405,16 @@ async function runCase(evaluate, c) {
     }
     await __t.sleep(30);
     const note = root.querySelector('.xw-note')?.textContent || '';
+    ${c.setup || ''}
     const r = await __t.run(root);
+    ${c.cleanup || ''}
     if (r.kind === 'err' || r.kind === 'warn') return { ok: false, error: r.text, note, ms: r.ms };
     const preview = ${JSON.stringify(c.preview || null)};
     if (preview && !root.querySelector('.xw-prev ' + preview + '[src^="blob:"]')) return { ok: false, error: 'no ' + preview + ' preview', note, ms: r.ms };
     if (${Boolean(c.text)}) return { ok: true, text: root.querySelector('.sx-kv')?.textContent || '', note, ms: r.ms, statuses: r.statuses };
     const d = await __t.download(root, ${Boolean(c.zip)});
     if (!d) return { ok: false, error: 'no download button', note, ms: r.ms };
-    return { ok: true, name: d.name, b64: d.b64, note, ms: r.ms, statuses: r.statuses };
+    return { ok: true, name: d.name, b64: d.b64, note, ms: r.ms, statuses: r.statuses, status: r.text };
   })()`);
 }
 
@@ -435,7 +455,7 @@ for (const mode of modes) {
         if (!r.ok) { report(false, `${c.label || c.id}: ${r.error}`); continue; }
         if (c.text) { report(c.text.test(r.text), `${c.label || c.id}: ${r.text.replace(/\s+/g, ' ').slice(0, 140)} (${r.ms} ms)`); continue; }
         const bytes = Buffer.from(r.b64, 'base64');
-        const ok = c.check({ name: r.name, bytes });
+        const ok = c.check({ name: r.name, bytes }) && (!c.browser || /Your browser decoded the video/.test(r.status || ''));
         report(ok, `${c.label || c.id}: ${r.name} (${bytes.length} B, ${r.ms} ms) — ${r.note.replace(/ Your files.*| Files stay.*/, '')}`);
       } catch (e) {
         report(false, `${c.id}: ${e.message}`);
