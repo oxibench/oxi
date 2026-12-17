@@ -3,6 +3,7 @@
 //   const b = await launch({ width: 1440, height: 900, downloads: '/some/dir' })
 //   await b.open('http://localhost:8105/', ...); await b.mountEditor(); ...
 import { spawn } from 'node:child_process';
+import { seedProfile } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +25,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function launch({ width = 1440, height = 900, mobile = false, downloads = null, scheme = 'dark', profile = null } = {}) {
   const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-audio-ed-'));
   const proc = spawn(findChrome(), [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--autoplay-policy=no-user-gesture-required',
+    '--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(dir)}`, '--autoplay-policy=no-user-gesture-required',
     '--mute-audio', '--no-first-run', '--disable-features=Translate', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res, rej) => {

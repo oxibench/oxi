@@ -3,6 +3,7 @@
 // Chrome for Testing from Playwright's cache (or CHROME_BIN), always with --mute-audio. The profile
 // directory this creates is removed again by close().
 import { spawn } from 'node:child_process';
+import { seedProfile } from './dev/chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +22,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-qa-chrome-'));
-  const browser = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+  const browser = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(profile)}`,
     '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res, rej) => {

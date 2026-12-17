@@ -1,9 +1,10 @@
 // Minimal CDP helper for the video editor checks: launches headless Chrome for Testing.
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { seedProfile } from './chrome-profile.mjs';
 export async function launch({ width = 1440, height = 900, mobile = false, dark = false, headless = true } = {}) {
   const cache = path.join(os.homedir(), 'Library/Caches/ms-playwright'); let chrome;
   for (const d of fs.readdirSync(cache).filter((d) => d.startsWith('chromium-')).sort().reverse()) { const p = path.join(cache, d, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'); if (fs.existsSync(p)) { chrome = p; break; } }
-  const args = [headless ? '--headless=new' : '', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-ved-'))}`, '--autoplay-policy=no-user-gesture-required', '--enable-gpu', 'about:blank'].filter(Boolean);
+  const args = [headless ? '--headless=new' : '', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-ved-')))}`, '--autoplay-policy=no-user-gesture-required', '--enable-gpu', 'about:blank'].filter(Boolean);
   const browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res) => { let b = ''; browser.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); }); });
   const ws = new WebSocket(wsUrl); await new Promise((r) => ws.addEventListener('open', r, { once: true }));

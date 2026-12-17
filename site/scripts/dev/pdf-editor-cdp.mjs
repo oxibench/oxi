@@ -1,5 +1,6 @@
 // Tiny Chrome DevTools Protocol driver for the PDF editor tests (no npm packages).
 import { spawn } from 'node:child_process';
+import { seedProfile } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,7 @@ export function findChrome() {
 
 export async function launch({ width = 1440, height = 900, mobile = false, scheme = 'light', downloadDir } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-pdfed-'));
-  const proc = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(profile)}`, '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res, rej) => {
     let b = '';
     proc.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });

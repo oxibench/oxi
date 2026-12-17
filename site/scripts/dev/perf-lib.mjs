@@ -6,6 +6,7 @@
 //   - stageSite(): copy site/ (APFS clone) and run stage-engine.mjs on it, like the deploy does.
 //   - mkPdf(): a small valid PDF generated here.
 import { spawn, spawnSync } from 'node:child_process';
+import { seedProfile } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -139,7 +140,7 @@ const METRICS_JS = `(() => {
 export async function launchChrome({ profile } = {}) {
   const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-perf-'));
   const proc = spawn(findChrome(), [
-    '--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run',
+    '--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(dir)}`, '--no-first-run',
     '--no-default-browser-check', '--hide-scrollbars', '--disable-features=Translate,MediaRouter', '--disable-component-update',
     '--disable-background-networking', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });

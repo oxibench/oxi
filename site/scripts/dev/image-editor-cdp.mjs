@@ -2,6 +2,7 @@
 // straight into the served page with a minimal ctx, so the checks do not depend on the shell.
 //   import { launch, mountEditor } from './image-editor-cdp.mjs'
 import { spawn, execSync } from 'node:child_process';
+import { seedProfile } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ function findChrome() {
 
 export async function launch({ width = 1440, height = 900, mobile = false, scheme = 'dark', profile, gpu = process.env.OXI_GPU === '1', args = [] } = {}) {
   const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-imged-'));
-  const proc = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', ...(gpu ? ['--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']), '--enable-precise-memory-info', ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(dir)}`, '--no-first-run', ...(gpu ? ['--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']), '--enable-precise-memory-info', ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res, rej) => {
     let b = '';
     proc.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });

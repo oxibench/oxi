@@ -19,6 +19,7 @@
 // within 5 % (0.25 s) of the source. Prints a matrix and the failures with error codes.
 // Chrome: CHROME_BIN, or Chrome for Testing from Playwright's cache. No npm packages.
 import { spawn, spawnSync } from 'node:child_process';
+import { seedProfile } from './dev/chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,7 +123,7 @@ if (ffmpeg) {
   const pic = ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=1:duration=1', '-frames:v', '1'];
   tryFf('photo.png', pic);
   tryFf('photo.jpg', [...pic, '-q:v', '3']);
-  tryFf('photo.webp', pic);
+  // photo.webp is made in the page by the engine (DERIVED below); many ffmpeg builds cannot write WebP.
   tryFf('photo.bmp', pic);
   tryFf('photo.tiff', pic);
   tryFf('photo.avif', [...pic, '-c:v', 'libsvtav1', '-pix_fmt', 'yuv420p']);
@@ -185,7 +186,7 @@ async function withChrome(fn) {
   const server = spawn(process.execPath, [path.join(here, 'serve.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((r) => server.stdout.once('data', r));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-convert-chrome-'));
-  const browser = spawn(chrome, ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const browser = spawn(chrome, ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(profile)}`, '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = '';
     browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });
