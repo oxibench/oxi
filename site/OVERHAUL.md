@@ -21,6 +21,8 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 (newest first)
 
+- iPhone HEVC frames + Arabic ligatures (c5d96c03, engine rebuilt): Grab frame / Extract frames / Make GIF decode HEVC with the browser (WebCodecs) into upright H.264 for the engine; verified by PSNR against ffmpeg at the right time, a portrait clip upright, and the no-decoder message. Extracted PDF text keeps lam-alef (لا) in order. Full qa-all 16/16 on the rebuilt engine (tools-text after hardening its wait for debounced updates).
+
 - Full QA sweep + master runner (Phase 3): `qa-sweep.mjs` covers all 149 tools × 5 widths × 2 themes (layout, contrast, touch targets, names, console), "Try a sample" on every file tool, every deep link and the main flows; 6267/6267. `qa-all.mjs` runs all 16 suites (shell, 4 editors, 4 tool areas, converter, engine, sweep, offline, perf). Fixes from it: merge sample is now a real pair of PDFs, back button names its category, the mobile bottom bar no longer covers the page end, result `<video>`/`<audio>` are unloaded before their blob URLs are revoked (they kept requesting after the tool closed), clear offline errors for an uncached engine file or editor. test-engine now checks that page load and tool open fetch no engine *module* (the service worker precaches the 60 KB engine shell on purpose).
 
 - Offline, PWA and performance (ff900953): works offline after first use, engine prefetch, update toast, hashed immutable engine files, full icon set; cold LCP 338 ms, warm 60 ms, CLS 0 at 4× CPU / Fast 4G; offline-check 70/70 and perf-check re-run by me.
@@ -61,8 +63,7 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 ## Known gaps and next priorities
 
-- HEVC video cannot be decoded in the browser engine (no pure-Rust decoder).
-- Arabic lam-alef ligatures (لا) in PDF watermarks may come out in the wrong order; Latin, CJK, Hebrew and other Arabic are right.
+- HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Frames made that way pass through two lossy encodes (slightly softer at sharp colour edges).
 - zip → tar.gz routes: the engine names outputs from `FormatId` in frozen `oxi-core`; the site renames them (`.tar.gz`, `.tar.zst`, `.tar.xz`, `.tar.bz2`).
 - Download size: the pdf-render, office-pdf, video, ml and all modules are each over 3 MB gzipped. They load only when a tool needs them and are cached after, but a first run on a slow line takes a while.
 - Home blocks (Studio, Popular, categories) stay invisible until simple.js has filled them (at most 4 s) instead of reserving fixed heights; measured CLS is 0, so this stays.

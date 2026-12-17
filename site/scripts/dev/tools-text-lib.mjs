@@ -33,8 +33,14 @@ export const status = (p) => p.ev(`(() => { const s = document.querySelector('.s
 export const wait = async (p, expr, ms = 3000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await p.ev(expr)) return true; await p.sleep(60); } return false; };
 /** Type into the main input editor like a user (fires input) and wait for the debounce. */
 export async function feed(p, text, key = 'a') {
+  // Wait for the page to react, not a fixed time: under load the debounced update can come late,
+  // and every later check would then read the previous input's result.
+  const snap = `(() => { const o = document.querySelector('[data-tx="out"]'); return (document.querySelector('#sx-tool')?.innerText || '') + '\\u0000' + (o ? o.value ?? o.textContent : ''); })()`;
+  const before = await p.ev(snap);
   await setValue(p, `[data-tx="${key}"]`, text);
   await p.sleep(260);
+  const t = Date.now();
+  while (Date.now() - t < 2000 && (await p.ev(snap)) === before) await p.sleep(60);
 }
 export const out = (p) => val(p, '[data-tx="out"]');
 export const note = (p) => q(p, '[data-tx="note"]');
