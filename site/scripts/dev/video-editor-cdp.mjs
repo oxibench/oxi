@@ -4,7 +4,8 @@ import { seedProfile } from './chrome-profile.mjs';
 export async function launch({ width = 1440, height = 900, mobile = false, dark = false, headless = true } = {}) {
   const cache = path.join(os.homedir(), 'Library/Caches/ms-playwright'); let chrome;
   for (const d of fs.readdirSync(cache).filter((d) => d.startsWith('chromium-')).sort().reverse()) { const p = path.join(cache, d, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'); if (fs.existsSync(p)) { chrome = p; break; } }
-  const args = [headless ? '--headless=new' : '', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-ved-')))}`, '--autoplay-policy=no-user-gesture-required', '--enable-gpu', 'about:blank'].filter(Boolean);
+  const profile = seedProfile(fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-ved-')));
+  const args = [headless ? '--headless=new' : '', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--autoplay-policy=no-user-gesture-required', '--enable-gpu', 'about:blank'].filter(Boolean);
   const browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const wsUrl = await new Promise((res) => { let b = ''; browser.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); }); });
   const ws = new WebSocket(wsUrl); await new Promise((r) => ws.addEventListener('open', r, { once: true }));
@@ -20,6 +21,12 @@ export async function launch({ width = 1440, height = 900, mobile = false, dark 
   await s('Page.enable'); await s('Runtime.enable'); await s('Log.enable');
   const ev = async (e) => { const r = await s('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   const shot = async (file) => { const r = await s('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(file, Buffer.from(r.data, 'base64')); };
-  const close = () => { try { browser.kill(); } catch {} };
+  // Remove the profile once Chrome has exited (it writes until then). close() returns a promise for callers
+  // that await it; a script that exits straight away still gets a synchronous kill-and-remove on exit.
+  const rmProfile = () => { try { fs.rmSync(profile, { recursive: true, force: true }); } catch {} };
+  const exited = new Promise((r) => browser.once('exit', r));
+  const onExit = () => { try { browser.kill('SIGKILL'); } catch {} rmProfile(); };
+  process.once('exit', onExit);
+  const close = () => { try { browser.kill(); } catch {} return Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]).then(() => { process.removeListener('exit', onExit); rmProfile(); }); };
   return { send: s, ev, shot, logs, close };
 }

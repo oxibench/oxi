@@ -1,6 +1,6 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 12 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: the tools that run in the browser (148; OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ * OXI_TOOLS: the tools that run in the browser (150; OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
  *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only: they are left out of OXI_TOOLS.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
@@ -8,7 +8,7 @@
 "use strict";
 
 window.OXI_CATS = [
-  { id: "studio", name: "Studio", cls: "c-studio", desc: "Full editors for photos, video, audio and PDFs, and a converter for any file",
+  { id: "studio", name: "Studio", cls: "c-studio", desc: "Full editors for photos, video, audio, PDFs, spreadsheets and documents, and a converter for any file",
     icon: ["M2.5 13.5 9 7l2 2-6.5 6.5h-2Z", "M10.5 3.5l2 2M9.2 4.8l1.8-1.8a1.4 1.4 0 0 1 2 2L11.2 6.8"] },
   { id: "pdf", name: "PDF", cls: "c-pdf", desc: "Merge, split, compress, protect and convert PDFs",
     icon: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13", "M6 9h5M6 11.5h3.5"] },
@@ -42,7 +42,7 @@ window.OXI_CATS = [
   const add = (id, cat, name, desc, tags, kind, cli, extra) => T.push(Object.assign({ id, cat, name, desc, tags, kind, cli }, extra || {}));
   const P = { popular: true };
 
-  /* ---------------- Studio: editors and the universal converter (5) ---------------- */
+  /* ---------------- Studio: editors and the universal converter (7) ---------------- */
   // "editor:*" kinds load site/editors/<name>.js on demand (editors/loader.js) and get a full-screen workspace.
   const ED = { layout: "editor", popular: true, badge: "NEW" };
   add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export pdf to png jpg image excel xlsx word docx powerpoint pptx csv json html markdown epub rtf", "convert:any", "oxi in.docx out.pdf", { popular: true, badge: "NEW" });
@@ -50,6 +50,8 @@ window.OXI_CATS = [
   add("video-editor", "studio", "Video editor", "Cut and arrange clips, add titles, transitions and music. Export MP4 or WebM.", "video edit timeline cut split trim merge join text music transitions crop rotate flip resize speed reverse", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
   add("pdf-editor", "studio", "PDF editor", "Rearrange pages, add text, highlights and signatures, redact for real.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);
   add("audio-editor", "studio", "Audio editor", "Multitrack timeline: cut, fade, mix and add effects. Export MP3, WAV or FLAC.", "audio sound edit waveform cut trim fade volume join mp3 wav podcast", "editor:audio", "oxi audio trim in.wav --start 1 --end 9 -o clip.wav", ED);
+  add("sheet-editor", "studio", "Spreadsheet editor", "Edit CSV, Excel and ODS sheets in a fast grid: formulas, sort, filter, find and replace. Export XLSX, ODS, CSV, TSV, JSON or PDF.", "spreadsheet excel xlsx ods csv tsv table grid edit cells rows columns formula sort filter sheet", "editor:sheet", "oxi sheet sort data.csv --by price -o sorted.csv", ED);
+  add("doc-editor", "studio", "Document editor", "Write and edit Word, ODT, Markdown and HTML documents: headings, lists, tables, links and images. Export DOCX, ODT, PDF, Markdown, HTML, RTF, EPUB or plain text.", "document word docx odt rtf markdown md html write edit text rich text editor letter report", "editor:doc", "oxi report.md report.docx", ED);
 
   /* ---------------- PDF (15) ---------------- */
   // "pdf:*" kinds run in plain JS (simple-engines-pdf.js); "wasm:pdf" ones run the Rust engine in the browser (simple-engine-wasm.js).

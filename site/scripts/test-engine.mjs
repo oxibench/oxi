@@ -510,7 +510,7 @@ for (const mode of modes) {
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 148 && page.missing.length === 0, `148 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.tools === 150 && page.missing.length === 0, `150 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
     report(page.wasmTools === 36, `36 wasm tools (${page.wasmTools})`);
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);

@@ -25,6 +25,9 @@
     docx: { label: "Word", exts: ["docx"], cls: "fmt--docs" },
     pptx: { label: "PowerPoint", exts: ["pptx"], cls: "fmt--slides" },
     xlsx: { label: "Excel", exts: ["xlsx"], cls: "fmt--sheets" },
+    ods: { label: "OpenDocument sheet", exts: ["ods"], cls: "fmt--sheets" },
+    odt: { label: "OpenDocument text", exts: ["odt", "rtf"], cls: "fmt--docs" },
+    epub: { label: "EPUB", exts: ["epub"], cls: "fmt--docs" },
     md: { label: "Markdown", exts: ["md", "markdown"], cls: "fmt--docs" },
     html: { label: "HTML", exts: ["html", "htm"], cls: "fmt--docs" },
     json: { label: "JSON", exts: ["json"], cls: "fmt--security" },
@@ -97,7 +100,7 @@
   };
 
   const BY_ID = {
-    "convert-any": ["any"], "image-editor": ["image"], "video-editor": ["video"], "pdf-editor": ["pdf"], "audio-editor": ["audio"],
+    "convert-any": ["any"], "image-editor": ["image"], "video-editor": ["video"], "pdf-editor": ["pdf"], "audio-editor": ["audio"], "sheet-editor": ["xlsx", "ods", "csv"], "doc-editor": ["docx", "odt", "epub", "md", "html"],
     "images-to-pdf": ["image"], "text-to-pdf": ["text", "md"], "svg-to-png": ["svg"], "gif-to-video": ["gif"],
     "office-inspect": ["docx", "xlsx", "pptx"], "md-preview": ["md", "text"], "html-to-md": ["html"], "html-to-text": ["html"],
     "json-yaml": ["json", "yaml"], "json-toml": ["json", "toml"], "zip-extract": ["zip", "docx", "xlsx", "pptx"], "7z-extract": ["7z"],
@@ -256,7 +259,7 @@
     compress: ["image-compress", "pdf-compress", "video-compress"], shrink: ["image-compress", "pdf-compress", "video-compress"],
     word: ["docx-to-pdf", "pdf-to-word", "word-count", "docx-to-md"], docx: ["docx-to-pdf", "docx-to-md", "office-inspect"],
     convert: ["convert-any", "image-convert", "audio-convert", "video-convert"],
-    edit: ["image-editor", "video-editor", "pdf-editor", "audio-editor"], editor: ["image-editor", "video-editor", "pdf-editor", "audio-editor"],
+    edit: ["image-editor", "video-editor", "pdf-editor", "audio-editor", "sheet-editor", "doc-editor"], editor: ["image-editor", "video-editor", "pdf-editor", "audio-editor", "sheet-editor", "doc-editor"],
   };
 
 
