@@ -123,7 +123,10 @@ try {
   R.check((await v('S2')) === 'Smith, J' && (await v('T2')) === 'said "hi"\nthen left' && (await v('U2')) === 1234.5 && (await v('S3')) === 'Åsa 😀' && (await v('T3')) === 2 && near(await v('U3'), 0.12), 'paste TSV from Excel: quotes, newlines, numbers, percents, unicode, formulas', JSON.stringify([await v('T2'), await v('U2'), await v('U3')]));
   await X(`X.select('S6')`);
   await paste('a\tb', '<meta charset="utf-8"><table><tr><td><b>x &amp; y</b></td><td>3.5</td></tr><tr><td colspan="2">wide</td><td><img src=x onerror="window.__pwned=3">safe</td></tr><script>window.__pwned=4</script></table>');
-  R.check((await v('S6')) === 'x & y' && (await v('T6')) === 3.5 && (await v('S7')) === 'wide' && (await v('U7')) === 'safe' && (await X(`window.__pwned === undefined`)), 'paste an HTML table (Google Sheets / Numbers): text only, colspan kept, nothing runs');
+  R.check((await v('S6')) === 'x & y' && (await v('T6')) === 3.5 && (await v('S7')) === 'wide' && (await v('U7')) === 'safe' && (await X(`window.__pwned === undefined`)), 'paste an HTML table (Google Sheets / Numbers): text, colspan kept, nothing runs');
+  // formatted HTML brings its look: <b> is bold and colspan becomes a merged cell (sheet-editor-format checks the rest)
+  R.check(((await X(`X.style('S6')`)) || {}).b === 1 && (await X(`X.S.cur.merges.some((m) => m.r0 === 6 && m.c0 === 18 && m.r1 === 6 && m.c1 === 19)`)), 'the HTML paste keeps bold and turns colspan into a merged cell', JSON.stringify(await X(`X.S.cur.merges`)));
+  await X(`X.undo()`); // the merge would cross the rows the sort below works on
   // internal copy of a formula moves its references
   await X(`X.select('F2')`);
   await X(`(() => { const dt = new DataTransfer(); X.ui.sink.focus(); document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); window.__cb = dt.getData('text/plain'); return true; })()`);

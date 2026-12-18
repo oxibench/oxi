@@ -3,7 +3,7 @@
 
 .ed-audio {
   --ed-head: 184px; --ed-ruler: 30px; --ed-track: 104px;
-  position: relative; display: grid; grid-template-rows: 48px minmax(0, 1fr) auto;
+  position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
   height: calc(100dvh - var(--nav-h, 60px)); min-height: 520px; min-width: 0;
   background: var(--bg-canvas); color: var(--text-primary);
   font: 13px/1.4 var(--font-sans); overflow: hidden; outline: none;
@@ -63,17 +63,9 @@ select.ed-audio-in { padding-right: 6px; }
 .ed-audio-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .ed-audio-acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 
-/* ---------- top bar */
-.ed-audio-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); min-width: 0; }
-.ed-audio-top__l, .ed-audio-top__r { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.ed-audio-top__l { flex: 1; }
-.ed-audio-name { width: 220px; max-width: 32vw; height: 32px; margin-left: 8px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: 600 14px var(--font-sans); }
-.ed-audio-name { text-overflow: ellipsis; }
-.ed-audio-name:hover { background: var(--bg-elevated); }
-.ed-audio-name:focus { background: var(--bg-sunken); border-color: var(--accent-primary); outline: none; }
-.ed-audio-meta { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 4px; }
-.ed-audio-top .ed-hd-btn--primary { margin-left: 2px; }
-.ed-audio-top .ed-hd-btn--back { margin-right: 4px; }
+/* ---------- top bar: editors/frame.css. The audio buttons in its view slot keep the header size: */
+.ed-fr .ed-audio-btn { height: 32px; min-width: 32px; padding: 0; }
+@media (pointer: coarse) { .ed-fr .ed-audio-btn { height: 40px; min-width: 40px; } }
 
 /* ---------- body */
 .ed-audio-body { display: grid; grid-template-columns: 48px minmax(0, 1fr) 300px; min-height: 0; }
@@ -202,19 +194,16 @@ select.ed-audio-in { padding-right: 6px; }
 /* ---------- tablet */
 @media (max-width: 1100px) {
   .ed-audio-body { grid-template-columns: 48px minmax(0, 1fr) 260px; }
-  .ed-audio-meta { display: none; }
   .ed-audio-vol .ed-audio-range { width: 80px; }
 }
 
 /* ---------- phone: bottom toolbar, inspector as a bottom sheet */
 @media (max-width: 760px) {
-  .ed-audio { --ed-head: 116px; --ed-ruler: 32px; --ed-track: 100px; grid-template-rows: 48px minmax(0, 1fr) auto; min-height: 480px; }
-  .ed-audio-hide-s, .ed-audio-top__r > .ed-audio-btn span, .ed-audio-meta { display: none !important; }
+  .ed-audio { --ed-head: 116px; --ed-ruler: 32px; --ed-track: 100px; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 480px; }
+  .ed-audio-hide-s { display: none !important; }
   .ed-audio-only-s { display: inline-flex !important; }
-  .ed-audio-top { padding: 0 8px; gap: 4px; }
-  .ed-audio-name { flex: 1; width: auto; max-width: none; margin-left: 0; min-width: 0; height: 40px; }
   .ed-audio-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .ed-audio-tools { grid-row: 2; flex-direction: row; justify-content: flex-start; padding: 4px 8px; border-right: 0; border-top: 1px solid var(--border-subtle); overflow-x: auto; overflow-y: hidden; gap: 2px; }
+  .ed-audio-tools { grid-row: 2; flex-direction: row; justify-content: flex-start; padding: 4px 8px; border-right: 0; border-top: 1px solid var(--border-subtle); gap: 2px; }
   .ed-audio-tl { grid-row: 1; }
   .ed-audio-tools .ed-audio-sep { width: 1px; height: 24px; margin: 0 4px; flex: none; }
   .ed-audio-tools .ed-audio-btn { width: 44px; height: 44px; flex: none; }
@@ -268,35 +257,5 @@ select.ed-audio-in { padding-right: 6px; }
 
 /* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
 @media (pointer: coarse) {
-  .ed-audio-name { height: 40px; }
   .ed-audio-drop__b .ed-audio-btn, .ed-audio-dlg__f .ed-audio-btn { height: 42px; }
 }
-@media (max-width: 340px) { .ed-audio-name { min-width: 64px; } }
-
-/* ------------------------------------------------ shared editor header
-   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
-   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
-   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
-.ed-hd-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
-  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
-}
-.ed-hd-btn svg { flex: none; }
-.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
-.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
-.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.ed-hd-btn--back { padding: 0 12px 0 8px; }
-.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
-.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
-[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
-[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-@media (max-width: 760px) {
-  .ed-hd-btn { padding: 0 10px; }
-  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
-  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
-}
-@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
-@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

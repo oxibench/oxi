@@ -2246,17 +2246,22 @@
     const iconBtn = (icon, label, onClick, cls) => h("button", { type: "button", class: `ed-sheet-btn ed-sheet-btn--icon${cls ? " " + cls : ""}`, title: label, "aria-label": label.replace(/\s*\(.*\)$/, ""), onClick }, ico(icon));
     ui.name = h("input", { class: "ed-sheet-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); markDirty(null, "meta"); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "spreadsheet"; ui.name.value = S.name; } } });
     ui.meta = h("span", { class: "ed-sheet-meta" });
-    ui.undo = iconBtn("undo", `Undo (${MOD}Z)`, () => undo());
-    ui.redo = iconBtn("redo", `Redo (${MOD === "⌘" ? "⇧⌘Z" : "Ctrl+Y"})`, () => redo());
-    ui.help = iconBtn("help", TOUCH ? "Touch gestures" : `Keyboard shortcuts (${MOD}/)`, () => openHelp());
-    ui.newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-sheet-newbtn", title: "New workbook (clears this one)", "aria-label": "New workbook", onClick: () => confirmNew() }, ico("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
-    ui.exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary ed-sheet-exportbtn", title: `Export (${MOD}E)`, "aria-label": "Export", onClick: () => openExport() }, ico("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
-    ui.top = h("header", { class: "ed-sheet-top" },
-      h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-sheet-back", "aria-label": "Back to tools", title: "Back to tools", onClick: goBack }, ico("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })),
-      h("div", { class: "ed-sheet-namebox" }, ui.name, ui.meta),
-      h("span", { class: "ed-sheet-grow" }),
-      h("div", { class: "ed-sheet-group ed-sheet-histgroup" }, ui.undo, ui.redo),
-      ui.help, ui.newBtn, ui.exportBtn);
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · open new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    const REDO_KEY = MOD === "⌘" ? "⇧⌘Z" : "Ctrl+Y";
+    ui.frame = FR.create({
+      editor: "sheet", root, ctx, title: "Spreadsheet editor", name: ui.name, meta: ui.meta,
+      back: { run: goBack },
+      undo: { run: () => undo() }, redo: { run: () => redo(), kbd: REDO_KEY },
+      open: { run: () => fileIn.click(), label: "Open a spreadsheet (its sheets join this workbook)" },
+      newDoc: { run: () => confirmNew(), label: "New workbook", title: "New workbook (clears this one)", cls: "ed-sheet-newbtn" },
+      help: { run: () => openHelp(), kbd: `${MOD}/` },
+      exportBtn: { run: () => openExport(), cls: "ed-sheet-exportbtn" },
+      save: () => saveNowAll(),
+    });
+    ui.frame.slots.history.classList.add("ed-sheet-histgroup");
+    ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
+    ui.top = ui.frame.header;
 
     // toolbar (desktop) and the same commands in a bottom bar (phones)
     ui.fmtSel = h("select", { class: "ed-sheet-select", "aria-label": "Number format", title: "Number format", onChange: () => { cmd.format(ui.fmtSel.value); focusGrid(); } }, FORMATS.map(([v, l]) => h("option", { value: v, text: l })));
@@ -2338,6 +2343,9 @@
     ui.tabbar = h("div", { class: "ed-sheet-tabbar" }, h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--icon ed-sheet-addsheet", title: "Add a sheet", "aria-label": "Add a sheet", onClick: () => cmd.addSheet() }, ico("plus", 16)), ui.tabs, ui.stat);
 
     ui.main = h("div", { class: "ed-sheet-main" }, ui.bar, ui.fx, ui.findHost, ui.gridwrap, ui.tabbar, ui.mbar);
+    // toolbars never scroll sideways: what does not fit waits in their More menu
+    ui.barFit = FR.fit(ui.bar, { label: "More formatting and data tools", cls: "ed-sheet-btn ed-sheet-btn--icon" });
+    ui.mbarFit = FR.fit(ui.mbar, { label: "More sheet tools", text: true, cls: "ed-sheet-mbtn", iconSize: 20, pin: "[data-cmd=bold], [data-cmd=format], [data-fr-pin]" }); // Bold and Format stay: Format opens the whole format sheet
     ui.stage = h("main", { class: "ed-sheet-stage" }, ui.main, ui.empty, ui.loading, fileIn);
     root.append(ui.top, ui.stage);
     mount.append(root);
@@ -3240,6 +3248,7 @@
       const dec = [st.u ? "underline" : "", st.sk ? "line-through" : ""].filter(Boolean).join(" ");
       if (dec) p.push(`text-decoration:${dec}`);
       if (st.sz) p.push(`font-size:${st.sz}pt`);
+      if (st.wr) p.push("white-space:normal");
       for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) if (st.bd.includes(ch)) p.push(`border-${name}:1px solid ${st.fg || "#000000"}`);
       return p.join(";");
     }
@@ -3313,30 +3322,173 @@
       }
       return rows;
     }
-    function parseHtmlTable(html) {
+    /* ------------------------------------------------ pasting formatted cells (text/html from Excel, Google Sheets, LibreOffice, this editor)
+       The clipboard's HTML is hostile. It is parsed into an inert document (DOMParser runs no script and loads nothing) and never
+       put in the page; only text, the look the sheet model has (see style()) and colspan/rowspan come out of it. */
+    const HTML_PASTE = { chars: 8_000_000, cells: 200_000, styleChars: 4000, sheetChars: 200_000, rules: 5000, span: 1000, depth: 8 };
+    let colorCtx = null;
+    /** A CSS colour as "#rrggbb", or "" for none, automatic or anything unreadable. */
+    function cssColor(v) {
+      const t = String(v || "").trim().toLowerCase();
+      if (!t || t.length > 64 || /^(auto|automatic|none|transparent|inherit|initial|unset|revert|currentcolor|windowtext|window|buttontext|canvastext)$/.test(t)) return "";
+      const hex = normHex(t);
+      if (hex) return hex;
+      const m = /^rgba?\(\s*(\d{1,3}(?:\.\d+)?)[\s,]+(\d{1,3}(?:\.\d+)?)[\s,]+(\d{1,3}(?:\.\d+)?)\s*(?:[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(t);
+      if (m) {
+        if (m[4] !== undefined && Number(m[4]) === 0) return "";
+        return `#${[m[1], m[2], m[3]].map((x) => Math.min(255, Math.round(Number(x))).toString(16).padStart(2, "0")).join("")}`;
+      }
+      if (!/^[a-z]{3,24}$/.test(t)) return "";
+      // a named colour: a detached canvas turns it into hex (it is never drawn or shown)
+      try { colorCtx = colorCtx || document.createElement("canvas").getContext("2d"); } catch { colorCtx = null; }
+      if (!colorCtx) return "";
+      colorCtx.fillStyle = "#010203";
+      colorCtx.fillStyle = t;
+      const out = String(colorCtx.fillStyle);
+      return out === "#010203" ? "" : normHex(out);
+    }
+    const LINE = /\b(solid|dashed|dotted|double|groove|ridge|inset|outset|thin|medium|thick)\b/;
+    /** Is a border declaration a visible line? "none", "hidden", zero widths and transparent lines are not. */
+    const lineOn = (v) => !/\b(none|hidden|transparent)\b/.test(v) && !/rgba\([^)]*,\s*0(\.0+)?\s*\)/.test(v) && !/(^|\s)0(\.0+)?(px|pt|em|cm|mm|in)?(\s|$)/.test(v) && LINE.test(v);
+    /** Applies one CSS declaration block, in order, to a paste style state. */
+    function applyCss(st, text) {
+      const src = String(text || "").slice(0, HTML_PASTE.styleChars);
+      for (const part of src.split(";")) {
+        const at = part.indexOf(":");
+        if (at < 1) continue;
+        const k = part.slice(0, at).trim().toLowerCase();
+        const v = part.slice(at + 1).trim().replace(/\s*!important$/i, "").toLowerCase();
+        if (!v || k.length > 40) continue;
+        if (k === "font-weight") st.b = v === "bold" || v === "bolder" || (Number(v) >= 600) ? 1 : 0;
+        else if (k === "font-style") st.i = /italic|oblique/.test(v) ? 1 : 0;
+        else if (k === "text-decoration" || k === "text-decoration-line") { st.u = /underline/.test(v) ? 1 : 0; st.sk = /line-through/.test(v) ? 1 : 0; }
+        else if (k === "color") { const c = cssColor(v); st.fg = c === "#000000" ? "" : c; } // black is the automatic text colour
+        else if (k === "background-color") st.bg = cssColor(v);
+        else if (k === "background") {
+          st.bg = "";
+          for (const tok of v.match(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|\b[a-z]{3,24}\b/g) || []) { const c = cssColor(tok); if (c) { st.bg = c; break; } }
+        } else if (k === "font-size") {
+          const m = /^([\d.]+)\s*(pt|px)?$/.exec(v);
+          if (m) st.sz = m[2] === "px" ? Number(m[1]) * 0.75 : Number(m[1]);
+        } else if (k === "font") {
+          if (/\bbold\b|\b[6-9]00\b/.test(v)) st.b = 1;
+          if (/\bitalic\b|\boblique\b/.test(v)) st.i = 1;
+          const m = /([\d.]+)(pt|px)\b/.exec(v);
+          if (m) st.sz = m[2] === "px" ? Number(m[1]) * 0.75 : Number(m[1]);
+        } else if (k === "text-align") st.al = /^(left|start)$/.test(v) ? "l" : /^(center|-webkit-center|centeracross|center-across)$/.test(v) ? "c" : /^(right|end)$/.test(v) ? "r" : "";
+        else if (k === "vertical-align") st.va = /^(top|text-top)$/.test(v) ? "t" : /^(middle|center)$/.test(v) ? "m" : /^(bottom|text-bottom)$/.test(v) ? "b" : "";
+        else if (k === "white-space") st.wr = /^(normal|pre-wrap|pre-line|break-spaces)$/.test(v) ? 1 : 0;
+        else if (k === "border") st.bt = st.br = st.bb = st.bl = lineOn(v);
+        else if (/^border-(top|right|bottom|left)$/.test(k)) st["b" + k[7]] = lineOn(v);
+        else if (/^border-(top|right|bottom|left)-style$/.test(k)) st["b" + k[7]] = LINE.test(v) && !/\b(none|hidden)\b/.test(v);
+        else if (k === "border-style") {
+          const w = v.split(/\s+/).slice(0, 4).map((x) => LINE.test(x));
+          const [t, r = t, b = t, l = r] = w;
+          st.bt = t; st.br = r; st.bb = b; st.bl = l;
+        } else if (/^border-(top|right|bottom|left)-width$/.test(k) && /^0(\.0+)?[a-z]*$/.test(v)) st["b" + k[7]] = false;
+        else if (k === "border-width" && /^0(\.0+)?[a-z]*$/.test(v)) st.bt = st.br = st.bb = st.bl = false;
+      }
+    }
+    const TAG_LOOK = { B: "b", STRONG: "b", I: "i", EM: "i", U: "u", INS: "u", S: "sk", STRIKE: "sk", DEL: "sk" };
+    /** Class rules from the clipboard's <style> blocks (".xl65 {…}", "td.xl65 {…}"). Element rules ("td {…}") are the source
+     *  app's defaults and gridlines (Google Sheets: "td {border: 1px solid #cccccc}"), so they are left out. */
+    function classRules(doc) {
+      const rules = new Map();
+      let text = "";
+      for (const el of doc.querySelectorAll("style")) { text += el.textContent || ""; if (text.length > HTML_PASTE.sheetChars) break; }
+      text = text.slice(0, HTML_PASTE.sheetChars).replace(/<!--|-->/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
+      const re = /([^{}]+)\{([^{}]*)\}/g;
+      let m, n = 0;
+      while ((m = re.exec(text)) && n++ < HTML_PASTE.rules) {
+        for (const sel of m[1].split(",")) {
+          const cm = /^\s*(?:td|th|span|font)?\.([\w-]{1,60})\s*$/i.exec(sel);
+          if (cm) { const k = cm[1].toLowerCase(); rules.set(k, (rules.get(k) || "") + ";" + m[2]); }
+        }
+      }
+      return rules;
+    }
+    /** What an element says about the look: its tag (b, i, u, s), its classes, its inline style and a <font color>. */
+    function applyElement(st, el, rules) {
+      const look = TAG_LOOK[el.tagName];
+      if (look) st[look] = 1;
+      for (const c of el.classList) { const r = rules.get(c.toLowerCase()); if (r) applyCss(st, r); }
+      if (el.tagName === "FONT" && el.getAttribute("color")) { const c = cssColor(el.getAttribute("color")); if (c) st.fg = c === "#000000" ? "" : c; }
+      const inline = el.getAttribute("style");
+      if (inline) applyCss(st, inline);
+      if (el.tagName === "TD" || el.tagName === "TH") {
+        const al = (el.getAttribute("align") || "").toLowerCase(), va = (el.getAttribute("valign") || "").toLowerCase();
+        if (al && !inline?.toLowerCase().includes("text-align")) applyCss(st, `text-align:${al}`);
+        if (va && !inline?.toLowerCase().includes("vertical-align")) applyCss(st, `vertical-align:${va}`);
+        const bg = el.getAttribute("bgcolor");
+        if (bg && !st.bg) st.bg = cssColor(bg);
+      }
+    }
+    /** The clipboard's first <table> as { rows: text[][], styles: (style|null)[][], merges: [{ r0, c0, r1, c1 }] } (block-relative), or null. */
+    function parseHtmlClip(html) {
+      if (typeof html !== "string" || html.length > HTML_PASTE.chars) return null;
       let doc;
       try { doc = new DOMParser().parseFromString(html, "text/html"); } catch { return null; }
       const table = doc.querySelector("table");
       if (!table) return null;
-      const rows = [];
-      for (const tr of table.querySelectorAll("tr")) {
-        const row = [];
-        for (const td of tr.querySelectorAll("td, th")) {
+      const rules = classRules(doc);
+      const trs = [...table.rows];
+      const rows = [], looks = [], merges = [];
+      const taken = new Set();
+      let cells = 0, nr = 0;
+      const at = (arr, r) => (arr[r] = arr[r] || []);
+      for (let r = 0; r < trs.length; r++) {
+        let c = 0;
+        at(rows, r); at(looks, r);
+        for (const td of trs[r].cells) {
+          while (taken.has(key(r, c)) && c < MAXC) c++;
+          if (c >= MAXC) break;
+          const num = (n) => { const v = parseInt(td.getAttribute(n) || "1", 10); return Number.isFinite(v) && v > 0 ? Math.min(HTML_PASTE.span, v) : 1; };
+          const cs = num("colspan"), rs = num("rowspan");
+          cells += cs * rs;
+          if (cells > HTML_PASTE.cells) return null; // too big to read the formatting: the plain text is pasted instead
           for (const br of td.querySelectorAll("br")) br.replaceWith("\n");
-          row.push((td.textContent || "").replace(/ /g, " ").replace(/^\s+|\s+$/g, ""));
-          const span = Math.min(50, parseInt(td.getAttribute("colspan") || "1", 10) || 1);
-          for (let k = 1; k < span; k++) row.push("");
+          const text = (td.textContent || "").replace(/\u00a0/g, " ").replace(/^\s+|\s+$/g, "");
+          // the look: the cell, then a single element that holds all of its text (<b>, <span style>, <font class>)
+          const st = { b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fg: "", bg: "", sz: 0, bt: false, br: false, bb: false, bl: false };
+          applyElement(st, td, rules);
+          let el = td;
+          for (let d = 0; d < HTML_PASTE.depth && el.children.length === 1 && text && (el.children[0].textContent || "").trim() === (el.textContent || "").trim(); d++) {
+            el = el.children[0];
+            applyElement(st, el, rules);
+          }
+          for (let rr = r; rr < r + rs; rr++) for (let cc = c; cc < c + cs && cc < MAXC; cc++) {
+            taken.add(key(rr, cc));
+            at(rows, rr)[cc] = rr === r && cc === c ? text : "";
+            at(looks, rr)[cc] = st;
+          }
+          if (cs > 1 || rs > 1) merges.push({ r0: r, c0: c, r1: r + rs - 1, c1: Math.min(MAXC - 1, c + cs - 1) });
+          nr = Math.max(nr, r + rs);
+          c += cs;
         }
-        rows.push(row);
       }
-      return rows.length ? rows : null;
+      if (!nr) return null;
+      for (let r = 0; r < nr; r++) { at(rows, r); at(looks, r); }
+      // Google Sheets marks every cell "vertical-align: bottom": a value every cell shares is the source's default, not a choice.
+      const all = looks.flat().filter(Boolean);
+      if (all.length && all.every((x) => x.va === "b")) for (const x of all) x.va = "";
+      const memo = new Map();
+      const styles = looks.map((row) => Array.from(row, (x) => {
+        if (!x) return null;
+        if (memo.has(x)) return memo.get(x);
+        const s = style({ ...x, bd: `${x.bt ? "t" : ""}${x.br ? "r" : ""}${x.bb ? "b" : ""}${x.bl ? "l" : ""}` });
+        memo.set(x, s);
+        return s;
+      }));
+      const styled = merges.length > 0 || styles.some((row) => row.some(Boolean));
+      return { rows: rows.map((row) => Array.from(row, (t) => (t === undefined ? "" : t))), styles, merges, styled };
     }
     function pasteData(text, html) {
       const sh = S.cur;
       if (!sh) return;
       const clip = S.clip;
       if (clip && normEol(text) === normEol(clip.tsv)) return pasteInternal(clip);
-      const m = (html && /<table/i.test(html) && parseHtmlTable(html)) || (text ? parseTsv(text) : null);
+      const hc = html && /<table/i.test(html) ? parseHtmlClip(html) : null;
+      const m = (hc && hc.rows) || (text ? parseTsv(text) : null);
       if (!m || !m.length) return;
       const nr = m.length, nc = Math.max(...m.map((r) => r.length));
       if (nr * nc > 2_000_000) { toast("That is too much to paste at once (more than 2 million cells).", "warn"); return; }
@@ -3349,9 +3501,30 @@
           const r = s.r0 + tr * nr + i, c = s.c0 + tc * nc + j;
           if (r >= MAXR || c >= MAXC) { cut = true; continue; }
           const t = m[i][j] === undefined ? "" : m[i][j];
-          items.push({ r, c, a: inputToCell(sh, r, c, t) });
+          const a = inputToCell(sh, r, c, t);
+          if (hc && hc.styled) {
+            // formatted cells bring their look and replace the one underneath; the number format stays the sheet's
+            const st0 = "s" in a ? a.s : sh.styleAt(r, c);
+            a.s = style({ ...((hc.styles[i] && hc.styles[i][j]) || {}), fmt: (st0 && st0.fmt) || "" });
+          }
+          items.push({ r, c, a });
         }
-      editCells(sh, items, "Paste");
+      // merged cells (colspan / rowspan) come with the paste and replace any under it; all of it is one undo step
+      let mergeOpt;
+      if (hc && hc.styled) {
+        const bx = { r0: s.r0, c0: s.c0, r1: Math.min(MAXR - 1, s.r0 + nr * tile[0] - 1), c1: Math.min(MAXC - 1, s.c0 + nc * tile[1] - 1) };
+        const hit = (g) => g.r0 <= bx.r1 && g.r1 >= bx.r0 && g.c0 <= bx.c1 && g.c1 >= bx.c0;
+        if (hc.merges.length || sh.merges.some(hit)) {
+          const next = sh.merges.filter((g) => !hit(g));
+          for (let tr = 0; tr < tile[0]; tr++) for (let tc = 0; tc < tile[1]; tc++) for (const g of hc.merges) {
+            const q = { r0: s.r0 + tr * nr + g.r0, c0: s.c0 + tc * nc + g.c0, r1: s.r0 + tr * nr + g.r1, c1: s.c0 + tc * nc + g.c1 };
+            if (q.r1 < MAXR && q.c1 < MAXC) next.push(q);
+          }
+          const after = cleanMerges(next).list;
+          if (!sameMerges(after, sh.merges)) mergeOpt = { merges: { sh, before: sh.merges, after } };
+        }
+      }
+      editCells(sh, items, "Paste", mergeOpt);
       setSel(s.r0, s.c0, Math.min(MAXR - 1, s.r0 + nr * tile[0] - 1), Math.min(MAXC - 1, s.c0 + nc * tile[1] - 1), { scroll: false });
       if (cut) toast("Part of the paste fell outside the sheet and was left out.", "warn");
     }
@@ -3869,7 +4042,15 @@
         S.cutNext = cut;
         let ok = false;
         try { ok = document.execCommand(cut ? "cut" : "copy"); } catch { ok = false; }
-        if (!ok) { const d = clipCells(cut); if (d && navigator.clipboard) navigator.clipboard.writeText(d.text).catch(() => {}); }
+        if (!ok) {
+          const d = clipCells(cut);
+          if (d && navigator.clipboard) {
+            const plain = () => navigator.clipboard.writeText(d.text).catch(() => {});
+            if (typeof ClipboardItem === "function" && navigator.clipboard.write) {
+              navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([d.text], { type: "text/plain" }), "text/html": new Blob([d.html], { type: "text/html" }) })]).catch(plain);
+            } else plain();
+          }
+        }
         S.cutNext = false;
       },
       async pasteFromClipboard() {
@@ -4473,12 +4654,11 @@
     function refreshTop() {
       const has = book.sheets.length > 0 && !!S.cur;
       root.dataset.empty = has ? "false" : "true";
+      ui.frame.empty(!has);
       if (document.activeElement !== ui.name) ui.name.value = S.name;
       ui.name.style.width = `${clamp(S.name.length + 1, 8, 28)}ch`;
       if (has) { const u = S.cur.used(); ui.meta.textContent = `${u.rows.toLocaleString("en-US")} × ${u.cols.toLocaleString("en-US")}${book.sheets.length > 1 ? ` · ${book.sheets.length} sheets` : ""}`; }
       else ui.meta.textContent = "";
-      ui.exportBtn.disabled = !has;
-      ui.newBtn.disabled = !has;
       refreshHist();
     }
 
@@ -4937,7 +5117,17 @@
       else if (sh) { let d = dirty.sheets.get(sh.id); if (!d) dirty.sheets.set(sh.id, (d = { rows: new Set(), all: false })); if (what === "all") d.all = true; d.meta = true; dirty.meta = true; }
       else dirty.meta = true;
       clearTimeout(saveT);
-      saveT = setTimeout(() => { saveChain = saveChain.then(saveSession).catch(() => {}); }, 700);
+      if (book.sheets.length) ui.frame.status("saving");
+      saveT = setTimeout(() => { saveChain = saveChain.then(saveSession).then(savedOk, savedFail); }, 700);
+    }
+    const savedOk = () => { if (!disposed) ui.frame.status(book.sheets.length ? "saved" : ""); };
+    const savedFail = () => { if (!disposed) ui.frame.status("error"); };
+    /** ⌘S: write what is pending now. */
+    function saveNowAll() {
+      clearTimeout(saveT);
+      dirty.meta = true;
+      saveChain = saveChain.then(saveSession).then(() => true, () => false);
+      return saveChain;
     }
     async function saveSession() {
       if (disposed && !book.sheets.length) return;
@@ -5410,7 +5600,8 @@
       const lk = k.toLowerCase();
       const textTarget = (t === ui.name || t === ui.nameBox || ui.findHost.contains(t) || ((t === ui.cellIn || t === ui.fbar) && S.editing));
       if ((lk === "z" || lk === "y") && !textTarget) { if (lk === "y" || e.shiftKey) redo(); else undo(); return stop(); }
-      if (lk === "e" || lk === "s") { if (S.cur) openExport(); return stop(); }
+      if (lk === "e") { if (S.cur) openExport(); return stop(); }
+      if (lk === "s" && !e.shiftKey) { if (S.editing) commitEdit(0, 0); ui.frame.saveNow(); return stop(); }
       if (lk === "o") { fileIn.click(); return stop(); }
       if (lk === "f" && S.cur) { if (S.editing) commitEdit(0, 0); openFind(false); return stop(); }
       if (lk === "h" && S.cur) { if (S.editing) commitEdit(0, 0); openFind(true); return stop(); }

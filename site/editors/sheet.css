@@ -2,10 +2,9 @@
    the grid itself is drawn on a canvas with the same tokens, read by sheet.js. */
 
 .ed-sheet {
-  --ed-top: 48px;
   position: relative;
   display: grid;
-  grid-template-rows: var(--ed-top) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   width: 100%;
   height: calc(100dvh - var(--nav-h, 60px));
@@ -48,21 +47,7 @@
   outline: 2px solid var(--accent-primary); outline-offset: 2px;
 }
 
-/* ------------------------------------------------ top bar */
-.ed-sheet-top {
-  display: flex; align-items: center; gap: 8px; padding: 0 12px; min-width: 0;
-  background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
-}
-.ed-sheet-namebox { display: flex; align-items: baseline; gap: 2px; min-width: 0; padding: 0 4px 0 8px; border-left: 1px solid var(--border-subtle); }
-.ed-sheet-name {
-  min-width: 6ch; max-width: 30vw; height: 30px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; color: var(--text-primary); font: 600 13px var(--font-sans); text-overflow: ellipsis;
-}
-.ed-sheet-name:hover { border-color: var(--border-subtle); }
-.ed-sheet-name:focus { border-color: var(--border-control); background: var(--bg-canvas); outline: none; }
-.ed-sheet-meta { margin-left: 10px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ed-sheet-group { display: inline-flex; align-items: center; gap: 2px; }
-.ed-sheet[data-empty="true"] .ed-sheet-histgroup, .ed-sheet[data-empty="true"] .ed-sheet-namebox { display: none; }
 
 /* ------------------------------------------------ stage */
 .ed-sheet-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
@@ -340,11 +325,7 @@ select.ed-sheet-input { padding-right: 28px; cursor: pointer; }
 
 /* ------------------------------------------------ phones */
 @media (max-width: 760px) {
-  .ed-sheet { --ed-top: 52px; height: calc(100dvh - var(--nav-h, 56px)); }
-  .ed-sheet-top { gap: 6px; padding: 0 8px; }
-  .ed-sheet-namebox { padding-left: 4px; border-left: 0; }
-  .ed-sheet-name { max-width: 34vw; }
-  .ed-sheet-meta { display: none; }
+  .ed-sheet { height: calc(100dvh - var(--nav-h, 56px)); }
   .ed-sheet-bar { display: none; }
   .ed-sheet-mbar {
     display: flex; gap: 2px; flex: none; padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px)); overflow-x: auto; scrollbar-width: none;
@@ -361,12 +342,10 @@ select.ed-sheet-input { padding-right: 28px; cursor: pointer; }
   .ed-sheet-dlg-foot { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
   .ed-sheet-find-in { max-width: none; font-size: 16px; }
 }
-@media (max-width: 430px) { .ed-sheet-histgroup .ed-sheet-btn--icon { width: 36px; } }
 @media (pointer: coarse) {
   .ed-sheet-btn { min-height: 40px; }
   .ed-sheet-btn--icon { width: 40px; }
   .ed-sheet-btn--sm { min-height: 36px; }
-  .ed-sheet-name { height: 40px; }
   .ed-sheet-fbar { min-height: 40px; }
   .ed-sheet-fbar-in { min-height: 39px; }
   .ed-sheet-tab { min-height: 40px; }
@@ -378,31 +357,3 @@ select.ed-sheet-input { padding-right: 28px; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .ed-sheet *, .ed-sheet *::before, .ed-sheet *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
-
-/* ------------------------------------------------ shared editor header
-   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the editors agree:
-   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
-   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
-.ed-hd-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
-  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
-}
-.ed-hd-btn svg { flex: none; }
-.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
-.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
-.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.ed-hd-btn--back { padding: 0 12px 0 8px; }
-.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
-.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
-[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
-[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-@media (max-width: 760px) {
-  .ed-hd-btn { padding: 0 10px; }
-  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
-  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
-}
-@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
-@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

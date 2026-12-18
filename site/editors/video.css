@@ -13,7 +13,7 @@
   --ed-video-clip-audio: color-mix(in oklab, #0ea5e9 55%, #1f2937);
   position: relative;
   display: grid;
-  grid-template-rows: 48px minmax(0, 1fr) var(--ed-video-tl-h);
+  grid-template-rows: auto minmax(0, 1fr) var(--ed-video-tl-h);
   height: calc(100dvh - var(--nav-h, 0px));
   min-height: 520px;
   background: var(--bg-canvas);
@@ -48,23 +48,8 @@
 .ed-video-ib--xs { min-width: 24px; height: 24px; padding: 0 3px; }
 @media (pointer: coarse) { .ed-video-ib { min-width: 40px; height: 40px; } .ed-video-ib--xs { min-width: 32px; height: 32px; } }
 
-/* top bar */
-.ed-video-top {
-  display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 12px;
-  border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface);
-}
-.ed-video-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; }
-.ed-video-name {
-  min-width: 60px; max-width: 280px; width: auto; height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; color: var(--text-primary); font: 600 14px/1 var(--font-sans); text-overflow: ellipsis;
-}
-.ed-video-name:hover { border-color: var(--border-subtle); }
-.ed-video-name:focus { border-color: var(--border-control); background: var(--bg-sunken); outline: none; }
-.ed-video-meta { color: var(--text-tertiary); font: 500 12px/1 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ed-video-top-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+/* top bar: editors/frame.css */
 .ed-video-sep { width: 1px; height: 20px; margin: 0 6px; background: var(--border-subtle); }
-.ed-video-new { margin-left: 2px; }
-.ed-video-export-btn { margin-left: 2px; }
 
 /* body: strip | left | centre | right */
 .ed-video-body {
@@ -72,7 +57,7 @@
   min-height: 0; overflow: hidden;
 }
 .ed-video-strip {
-  display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; border-right: 1px solid var(--border-subtle); background: var(--bg-surface);
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 2px; border-right: 1px solid var(--border-subtle); background: var(--bg-surface); /* "Transitions" needs 49 px */
 }
 .ed-video-tab {
   display: grid; justify-items: center; gap: 2px; padding: 7px 0 6px; border: 0; border-radius: var(--radius-md); background: transparent;
@@ -325,7 +310,7 @@
   .ed-video {
     --ed-video-head-w: 44px;
     --ed-video-tl-h: minmax(180px, 1fr);
-    grid-template-rows: 48px auto minmax(180px, 1fr) 60px;
+    grid-template-rows: auto auto minmax(180px, 1fr) 60px;
     min-height: 0;
   }
   .ed-video-body { display: block; }
@@ -334,9 +319,7 @@
   .ed-video-stage { height: min(42dvh, 56vw * 1.2); min-height: 180px; }
   .ed-video-transport { height: 44px; padding: 0 4px; }
   .ed-video-tl-tbtns > :nth-child(n+2) { display: none; }
-  .ed-video-meta, .ed-video-hide-phone, .ed-video-sep { display: none !important; }
-  .ed-video-top { padding: 0 4px 0 8px; gap: 4px; }
-  .ed-video-name { max-width: 40vw; }
+  .ed-video-hide-phone, .ed-video-sep { display: none !important; }
   .ed-video-tl-head { padding: 0 2px; align-items: center; }
   .ed-video-tl-tname { display: none; }
   .ed-video-tl-tbtns { flex-direction: column; }
@@ -376,7 +359,6 @@
 
 /* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
 @media (pointer: coarse) {
-  .ed-video-name { height: 40px; }
   .ed-video-play { height: 40px; }
   .ed-video-ib--xs { min-width: 40px; height: 40px; }
   .ed-video-zoom { height: 40px; }
@@ -392,31 +374,3 @@
   .ed-video-phonebar { grid-template-columns: repeat(6, minmax(40px, auto)); justify-content: space-between; padding-left: 4px; padding-right: 4px; }
   .ed-video-pbtn { padding: 0 2px; }
 }
-
-/* ------------------------------------------------ shared editor header
-   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
-   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
-   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
-.ed-hd-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
-  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
-}
-.ed-hd-btn svg { flex: none; }
-.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
-.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
-.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.ed-hd-btn--back { padding: 0 12px 0 8px; }
-.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
-.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
-[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
-[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-@media (max-width: 760px) {
-  .ed-hd-btn { padding: 0 10px; }
-  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
-  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
-}
-@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
-@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

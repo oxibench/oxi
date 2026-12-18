@@ -1,13 +1,12 @@
 /* Oxibench · Image editor (editors/image.js). DESIGN.md section 4. Every class starts with ed-image-. */
 
 .ed-image {
-  --ed-top: 48px;
   --ed-strip: 48px;
   --ed-insp: 300px;
   position: relative;
   display: grid;
   grid-template-columns: var(--ed-strip) minmax(0, 1fr) var(--ed-insp);
-  grid-template-rows: var(--ed-top) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "top top top" "tools stage insp";
   height: calc(100dvh - var(--nav-h, 60px));
   min-height: 440px;
@@ -59,27 +58,17 @@
 [data-theme="light"] .ed-image-b--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); border-color: color-mix(in oklab, var(--accent-primary) 84%, black); }
 .ed-image-b--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 
-/* ------------------------------------------------------------ top bar */
-.ed-image-top {
-  grid-area: top;
-  display: flex; align-items: center; gap: 4px;
-  padding: 0 12px; min-width: 0;
-  background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
-}
-.ed-image-back { margin-right: 4px; }
-.ed-image-file { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0 8px; border-left: 1px solid var(--border-subtle); }
-.ed-image-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
-.ed-image-meta { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* ------------------------------------------------------------ top bar: editors/frame.css (DESIGN.md §4.1) */
+.ed-image-top { grid-area: top; }
 .ed-image-sp { flex: 1 1 auto; min-width: 4px; }
-.ed-image-grp { display: flex; align-items: center; gap: 2px; padding: 0 4px; }
-.ed-image-grp + .ed-image-grp { border-left: 1px solid var(--border-subtle); }
+.ed-fr .ed-image-ib { width: 32px; height: 32px; }
+@media (pointer: coarse) { .ed-fr .ed-image-ib { width: 40px; height: 40px; } }
+.ed-image-ext { font-size: 13px; color: var(--text-tertiary); white-space: nowrap; }
 .ed-image-zoomlbl {
   min-width: 56px; height: 32px; padding: 0 6px; border: 0; border-radius: var(--radius-sm);
   background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary);
 }
 .ed-image-zoomlbl:hover { background: var(--bg-elevated); color: var(--text-primary); }
-.ed-image-newb { margin-left: 2px; }
-.ed-image-exportb { margin-left: 2px; }
 
 /* ------------------------------------------------------------ tool strip */
 .ed-image-tools {
@@ -458,24 +447,19 @@
 /* ------------------------------------------------------------ narrower screens */
 @media (max-width: 1100px) {
   .ed-image { --ed-insp: 280px; }
-  .ed-image-meta { display: none; }
 }
 @media (max-width: 900px) {
   .ed-image-hide-sm { display: none !important; }
-  .ed-image-name { max-width: 16ch; }
 }
 @media (max-width: 760px) {
   .ed-image {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--ed-top) minmax(0, 1fr) auto 56px;
+    grid-template-rows: auto minmax(0, 1fr) auto 56px;
     grid-template-areas: "top" "stage" "insp" "tools";
     min-height: 0;
   }
-  .ed-image-top { padding: 0 8px; }
-  .ed-image-file { display: none; }
-  .ed-image-grp { padding: 0 2px; }
   .ed-image-tools {
-    flex-direction: row; justify-content: flex-start; gap: 2px; padding: 0 8px; overflow-x: auto; overflow-y: hidden;
+    flex-direction: row; justify-content: flex-start; gap: 2px; padding: 0 8px;
     border-right: 0; border-top: 1px solid var(--border-subtle);
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
@@ -492,7 +476,7 @@
   .ed-image-floatbar { bottom: 10px; }
   .ed-image.is-sheet .ed-image-floatbar { display: none; } /* the sheet has the same buttons; keep the crop handles clear */
   /* Nothing to inspect or draw on yet: give the whole screen to the open-a-photo card. */
-  .ed-image:not(.has-doc) { grid-template-rows: var(--ed-top) minmax(0, 1fr) 0 0; }
+  .ed-image:not(.has-doc) { grid-template-rows: auto minmax(0, 1fr) 0 0; }
   .ed-image:not(.has-doc) .ed-image-insp, .ed-image:not(.has-doc) .ed-image-tools { display: none; }
   .ed-image-dlg { border-radius: var(--radius-lg); }
   .ed-image-presets, .ed-image-fmts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -542,31 +526,3 @@
 .ed-image-tab { flex-direction: column; gap: 2px; height: 44px; padding: 0 2px; font-size: 11px; line-height: 13px; }
 .ed-image-tab svg { flex: none; }
 @media (pointer: coarse) { .ed-image-tab { height: 44px; } }
-
-/* ------------------------------------------------ shared editor header
-   The same block sits at the end of audio.css, image.css, pdf.css and video.css, so the four editors agree:
-   [‹ Tools] name · meta ........ undo redo · editor actions · help [+ New] [Export]
-   Tools and New are boxed ghost buttons and Export is the one primary button; on a phone the labels drop to icons. */
-.ed-hd-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
-  height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-  background: var(--bg-surface); color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
-}
-.ed-hd-btn svg { flex: none; }
-.ed-hd-btn:hover:not(:disabled) { background: var(--bg-elevated); border-color: var(--border-control); }
-.ed-hd-btn:active:not(:disabled) { transform: scale(0.97); }
-.ed-hd-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.ed-hd-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.ed-hd-btn--back { padding: 0 12px 0 8px; }
-.ed-hd-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
-.ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
-[data-theme="light"] .ed-hd-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
-[data-theme="light"] .ed-hd-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-@media (max-width: 760px) {
-  .ed-hd-btn { padding: 0 10px; }
-  .ed-hd-btn--back, .ed-hd-btn--new { width: 36px; padding: 0; }
-  .ed-hd-btn--back .ed-hd-lbl, .ed-hd-btn--new .ed-hd-lbl { display: none; }
-}
-@media (max-width: 430px) { .ed-hd-btn--primary .ed-hd-lbl { display: none; } .ed-hd-btn--primary { width: 36px; padding: 0; } }
-@media (pointer: coarse) { .ed-hd-btn { height: 40px; } .ed-hd-btn--back, .ed-hd-btn--new, .ed-hd-btn--primary { min-width: 40px; } }

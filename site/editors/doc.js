@@ -951,20 +951,26 @@
     ui.name = h("input", { class: "ed-doc-name", type: "text", "aria-label": "Document name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = safeName(ui.name.value) || "Untitled document"; sizeName(); scheduleSave(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "Untitled document"; ui.name.value = S.name; } }, onKeydown: (e) => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); focusEditor(); } } });
     const sizeName = () => { ui.name.style.width = `${clamp((ui.name.value || "").length + 2, 10, 34)}ch`; };
     ui.meta = h("span", { class: "ed-doc-meta", "aria-live": "polite" });
-    ui.undo = iconBtn("undo", `Undo (${MOD}Z)`, () => undo());
-    ui.redo = iconBtn("redo", `Redo (${SHIFT}${MOD}Z)`, () => redo());
-    ui.openBtn = iconBtn("folder", `Open a document (${MOD}O)`, () => pickDocument(), "ed-doc-openbtn");
     ui.panelBtn = iconBtn("panel", "Outline, find and word count", () => togglePanel(), "ed-doc-panelbtn");
-    ui.help = iconBtn("help", TOUCH ? "Tips" : "Keyboard shortcuts", () => openShortcuts(), "ed-doc-helpbtn");
-    ui.newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new", title: "New document", "aria-label": "New document", onClick: () => confirmNew() }, ico("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
-    ui.exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary", title: `Export (${MOD}E)`, "aria-label": "Export", onClick: () => openExport() }, ico("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
-    ui.top = h("header", { class: "ed-doc-top" },
-      h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-doc-back", "aria-label": "Back to tools", title: "Back to tools", onClick: goBack }, ico("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })),
-      h("div", { class: "ed-doc-namebox" }, ui.name, ui.meta),
-      h("span", { class: "ed-doc-grow" }),
-      h("div", { class: "ed-doc-group ed-doc-histgroup" }, ui.undo, ui.redo),
-      h("div", { class: "ed-doc-group" }, ui.openBtn, ui.panelBtn, ui.help),
-      ui.newBtn, ui.exportBtn);
+    ui.panelBtn.setAttribute("aria-pressed", "false");
+    ui.panelBtn.dataset.frPin = ""; // stays in the header on a phone: it is how the outline and find open there
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · panel · open new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    ui.frame = FR.create({
+      editor: "doc", root, ctx, title: "Document editor", name: ui.name, meta: ui.meta,
+      back: { run: goBack },
+      undo: { run: () => undo() }, redo: { run: () => redo() },
+      extra: [ui.panelBtn], extraLabel: "Panels",
+      open: { run: () => pickDocument(), label: "Open a document", cls: "ed-doc-openbtn" },
+      newDoc: { run: () => confirmNew(), label: "New document" },
+      help: { run: () => openShortcuts(), cls: "ed-doc-helpbtn", touchLabel: "Tips", kbd: `${MOD}/` },
+      exportBtn: { run: () => openExport() },
+      save: () => { clearTimeout(saveTimer); return saveSession().then(() => !/^Not saved/.test(S.saveState)); },
+      keepFocus: true,
+    });
+    ui.frame.slots.history.classList.add("ed-doc-histgroup");
+    ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.openBtn = ui.frame.open; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
+    ui.top = ui.frame.header;
 
     /* ---- formatting toolbar */
     const TB = {};
@@ -1008,15 +1014,9 @@
       tbBtn("find", "search", "Find and replace", `${MOD}F`, () => openFind()));
     // Toolbar buttons never take focus from the page: the selection stays where it was.
     listen(ui.bar, "mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
-    {
-      const edges = () => {
-        const t = ui.bar, more = t.scrollWidth - t.clientWidth > 2;
-        t.classList.toggle("is-more-l", more && t.scrollLeft > 2);
-        t.classList.toggle("is-more-r", more && t.scrollLeft < t.scrollWidth - t.clientWidth - 2);
-      };
-      ui.bar.addEventListener("scroll", edges, { passive: true });
-      if (typeof ResizeObserver === "function") { const ro = new ResizeObserver(edges); ro.observe(ui.bar); cleanups.push(() => ro.disconnect()); }
-    }
+    // The toolbar never scrolls sideways: what does not fit waits in its More menu (DESIGN.md §4.1).
+    ui.barFit = FR.fit(ui.bar, { label: "More formatting", cls: "ed-doc-tb", keepFocus: true });
+    cleanups.push(() => ui.barFit.destroy());
 
     /* ---- the page */
     ui.ed = h("div", { class: "ed-doc-content", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Document", spellcheck: "true", translate: "no" });
@@ -3105,7 +3105,8 @@
       ui.stats.append(
         h("div", { class: "ed-doc-stat" }, h("b", { text: (selTxt ? selWords : words).toLocaleString("en-US") }), h("span", { text: selTxt ? ` of ${words.toLocaleString("en-US")} words selected` : words === 1 ? " word" : " words" })),
         h("div", { class: "ed-doc-stat" }, h("b", { text: (selTxt ? [...selTxt.replace(/\n/g, "")].length : chars).toLocaleString("en-US") }), h("span", { text: selTxt ? ` of ${chars.toLocaleString("en-US")} characters` : chars === 1 ? " character" : " characters" })));
-      ui.meta.textContent = S.open ? `${plural(words, "word")}${S.saveState ? ` · ${S.saveState}` : ""}` : "";
+      ui.meta.textContent = S.open ? plural(words, "word") : "";
+      paintSave();
       S.words = words;
       S.chars = chars;
     }
@@ -3125,9 +3126,15 @@
       if (now) work(); else changeT = setTimeout(work, 180);
       if (save) scheduleSave();
     }
+    function paintSave() {
+      if (!S.open) { ui.frame.status(""); return; }
+      const st = S.saveState;
+      ui.frame.status(!st ? "unsaved" : /^Saving/.test(st) ? "saving" : /^Not saved/.test(st) ? "error" : "saved", st);
+    }
     function scheduleSave() {
       clearTimeout(saveTimer);
       S.saveState = "Saving…";
+      paintSave();
       saveTimer = setTimeout(saveSession, 700);
     }
     let saving = Promise.resolve();
@@ -3152,7 +3159,7 @@
         if (stale.length) { await idb.del(stale); for (const k of stale) { const rec = IMGS.get(k.slice(4)); if (rec) rec.persisted = false; } }
         S.saveState = ok ? "Saved in this browser" : "Not saved: storage is blocked";
         if (!disposed) refreshStats();
-      }).catch(() => { S.saveState = "Not saved"; });
+      }).catch(() => { S.saveState = "Not saved"; paintSave(); });
       return saving;
     }
     async function restoreSession() {
@@ -3377,15 +3384,15 @@
     /* ================================================================ top bar state */
     function refreshTop() {
       root.dataset.empty = S.open ? "false" : "true";
+      ui.frame.empty(!S.open);
       ui.undo.disabled = !S.open || (H.i <= 0 && !S.typing);
       ui.redo.disabled = !S.open || H.i >= H.list.length - 1;
       const u = H.list[H.i];
       ui.undo.title = S.typing ? `Undo typing (${MOD}Z)` : H.i > 0 && u ? `Undo ${u.label.toLowerCase()} (${MOD}Z)` : `Undo (${MOD}Z)`;
       const nx = H.list[H.i + 1];
       ui.redo.title = nx ? `Redo ${nx.label.toLowerCase()} (${SHIFT}${MOD}Z)` : `Redo (${SHIFT}${MOD}Z)`;
-      ui.exportBtn.disabled = !S.open;
       ui.panelBtn.disabled = !S.open;
-      if (!S.open) ui.meta.textContent = "";
+      if (!S.open) { ui.meta.textContent = ""; paintSave(); }
     }
 
     /* ================================================================ global keys (outside the page too) */
@@ -3403,7 +3410,7 @@
       if (!mod) return;
       if (key === "e" && !e.shiftKey && !e.altKey) { e.preventDefault(); openExport(); return; }
       if (key === "o" && !e.shiftKey && !e.altKey) { e.preventDefault(); pickDocument(); return; }
-      if (key === "s" && !e.shiftKey && !e.altKey) { e.preventDefault(); if (S.open) { clearTimeout(saveTimer); saveSession().then(() => toast("Saved in this browser. Export to get a file.", "ok")); } return; }
+      if (key === "s" && !e.shiftKey && !e.altKey) { e.preventDefault(); if (S.open) ui.frame.saveNow(); return; }
       if (key === "f" && !e.shiftKey && !e.altKey && S.open) { e.preventDefault(); openFind(); return; }
       if (key === "/" && S.open) { e.preventDefault(); openShortcuts(); return; }
       if (!inEd(e.target) && S.open && (key === "z" || key === "y") && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); if (key === "y" || e.shiftKey) redo(); else undo(); }

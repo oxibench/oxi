@@ -1315,29 +1315,27 @@
     const nameInput = el("input", { class: "ed-audio-name", type: "text", value: S.name, "aria-label": "Project name", maxlength: "80", spellcheck: "false" });
     const metaEl = el("span", { class: "ed-audio-meta" });
     const fileInput = el("input", { type: "file", class: "ed-audio-file", multiple: true, hidden: true, "aria-label": "Choose audio or video files", accept: "audio/*,video/*,.m4a,.aac,.opus,.flac,.ogg,.oga,.wav,.mp3,.mp4,.mov,.mkv,.webm" });
-    // One header for all four editors: [‹ Tools] name · meta ... undo redo · actions · help [+ New] [Export]
-    function hdBtn(id, { ic, text, label, key, cls, onClick }) {
-      const b = el("button", { type: "button", class: `ed-hd-btn ${cls || ""}`, "aria-label": label, title: key ? `${label} (${key})` : label, "data-id": id, onClick }, icon(ic), el("span", { class: "ed-hd-lbl", text }));
-      btns[id] = b;
-      return b;
-    }
-    const topbar = el("header", { class: "ed-audio-top" },
-      el("div", { class: "ed-audio-top__l" },
-        (ctx.close || ctx.back) ? hdBtn("back", { ic: "back", text: "Tools", label: "Back to tools", cls: "ed-hd-btn--back ed-audio-back", onClick: () => (ctx.close || ctx.back)() }) : null,
-        nameInput, metaEl),
-      el("div", { class: "ed-audio-top__r" },
-        btn("undo", { ic: "undo", label: "Undo", key: `${MOD}Z`, onClick: undo }),
-        btn("redo", { ic: "redo", label: "Redo", key: `⇧${MOD}Z`, onClick: redo }),
-        sep(),
-        btn("add", { ic: "open", text: "Add audio", label: "Add audio or video files", key: `${MOD}O`, onClick: () => fileInput.click() }),
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · zoom, snap · add new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    const back = ctx.close || ctx.back;
+    const fr = FR.create({
+      editor: "audio", root, ctx, title: "Audio editor", name: nameInput, meta: metaEl,
+      back: { run: () => (back ? back() : history.back()), cls: "ed-audio-back", attrs: { "data-id": "back" } },
+      undo: { run: () => undo(), attrs: { "data-id": "undo" } }, redo: { run: () => redo(), attrs: { "data-id": "redo" } },
+      extra: [
         btn("zout", { ic: "zoomOut", label: "Zoom out", key: "-", cls: "ed-audio-hide-s", onClick: () => zoomStep(-1) }),
         btn("zin", { ic: "zoomIn", label: "Zoom in", key: "+", cls: "ed-audio-hide-s", onClick: () => zoomStep(1) }),
         btn("fit", { ic: "fit", label: "Fit project in view", key: "F", cls: "ed-audio-hide-s", onClick: fitView }),
         btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
-        sep(),
-        btn("help", { ic: "help", label: TOUCH ? "Touch gestures" : "Keyboard shortcuts", key: TOUCH ? "" : "?", cls: "ed-audio-hide-s", onClick: () => openDlg(shortcutsDlg) }),
-        hdBtn("new", { ic: "plus", text: "New", label: "New project (clears this session)", cls: "ed-hd-btn--new", onClick: () => newProject(true) }),
-        hdBtn("export", { ic: "download", text: "Export", label: "Export audio", key: `${MOD}E`, cls: "ed-hd-btn--primary", onClick: openExport })));
+      ],
+      open: { run: () => fileInput.click(), text: "Add", label: "Add audio or video files", attrs: { "data-id": "add" } },
+      newDoc: { run: () => newProject(true), label: "New project", title: "New project (clears this session)", attrs: { "data-id": "new" } },
+      help: { run: () => openDlg(shortcutsDlg), attrs: { "data-id": "help" } },
+      exportBtn: { run: () => openExport(), label: "Export audio", attrs: { "data-id": "export" } },
+      save: () => { if (persistTimer) clearTimeout(persistTimer); return Promise.resolve(persistNow()).then((r) => r !== false); },
+    });
+    Object.assign(btns, { back: fr.back, undo: fr.undo, redo: fr.redo, add: fr.open, new: fr.newDoc, help: fr.help, export: fr.exportBtn });
+    const topbar = fr.header;
 
     // tool strip
     const tools = el("nav", { class: "ed-audio-tools", "aria-label": "Tools" },
@@ -1404,6 +1402,9 @@
         meterCv));
     const liveWrap = root;
     const dlgHost = el("div", { class: "ed-audio-dlgs" });
+    // The tool strip never scrolls: what does not fit (a phone's bottom bar, a short window) waits in its More menu.
+    const toolsFit = FR.fit(tools, { label: "More tools", cls: "ed-audio-btn" });
+    ctx.onCleanup?.(() => toolsFit.destroy());
     root.append(topbar,
       el("div", { class: "ed-audio-body" }, tools, tlEl, inspEl),
       transport, sheetBack, fileInput, live, dlgHost);
@@ -1945,6 +1946,7 @@
       dis("play", !has); dis("stop", !has); dis("tostart", !has); dis("toend", !has);
       emptyEl.hidden = has;
       root.classList.toggle("is-empty", !has);
+      fr.empty(!has);
       masterRange.value = String(S.masterDb);
       masterOut.textContent = `${S.masterDb > 0 ? "+" : ""}${S.masterDb} dB`;
     }
@@ -2448,6 +2450,7 @@
     const busyEl = el("div", { class: "ed-audio-busy", role: "status", hidden: true });
     tlEl.append(busyEl);
     function setBusy(text) {
+      fr.busy(text || null);
       busyEl.hidden = !text;
       busyEl.textContent = text || "";
       root.classList.toggle("is-busy", !!text);
@@ -2574,10 +2577,14 @@
 
     /* ---------------------------------------------------------- session persistence */
     let persistTimer = null;
-    function persistSoon() { if (persistTimer) clearTimeout(persistTimer); persistTimer = setTimeout(persistNow, 600); }
+    function persistSoon() { if (persistTimer) clearTimeout(persistTimer); fr.status(Object.keys(S.sources || {}).length ? "saving" : ""); persistTimer = setTimeout(persistNow, 600); }
     function persistNow() {
       persistTimer = null;
-      return store.set("session", { v: 1, state: S, view: { pps: view.pps, t0: view.t0 }, playPos });
+      const has = Object.keys(S.sources || {}).length > 0;
+      return Promise.resolve(store.set("session", { v: 1, state: S, view: { pps: view.pps, t0: view.t0 }, playPos })).then((r) => {
+        if (alive) fr.status(!has ? "" : r === false ? "error" : "saved");
+        return r;
+      }, () => { if (alive) fr.status("error"); return false; });
     }
     async function restore() {
       const sess = await store.get("session");

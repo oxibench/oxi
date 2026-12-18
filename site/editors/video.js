@@ -243,13 +243,15 @@
 
     /* ---------------- autosave */
     let saveTimer = 0, saveWarned = false;
+    const hasWork = () => app.project.clips.length > 0 || app.project.media.length > 0;
     function scheduleSave() {
       clearTimeout(saveTimer);
+      if (app.frame) app.frame.status(hasWork() ? "saving" : "");
       saveTimer = setTimeout(saveNow, 500);
     }
     async function saveNow() {
-      try { await DB.put("kv", "project", { json: snap(), saved: Date.now() }); }
-      catch { if (!saveWarned) { saveWarned = true; toast("Autosave is off: this browser does not allow storage here.", "warn"); } }
+      try { await DB.put("kv", "project", { json: snap(), saved: Date.now() }); if (app.frame) app.frame.status(hasWork() ? "saved" : ""); return true; }
+      catch { if (app.frame) app.frame.status("error"); if (!saveWarned) { saveWarned = true; toast("Autosave is off: this browser does not allow storage here.", "warn"); } return false; }
     }
     cleanups.push(() => { clearTimeout(saveTimer); if (app.project.clips.length || app.project.media.length) saveNow(); });
 
@@ -947,7 +949,7 @@
     /* ---------------- layout */
     root.textContent = "";
     root.classList.add("ed-video--ready");
-    const top = h("header", { class: "ed-video-top" });
+    let top = h("header", { class: "ed-video-top" });
     const body = h("div", { class: "ed-video-body" });
     const strip = h("nav", { class: "ed-video-strip", "aria-label": "Editor panels" });
     const left = h("aside", { class: "ed-video-left", "aria-label": "Panel" });
@@ -964,20 +966,22 @@
     const nameEl = h("input", { class: "ed-video-name", "aria-label": "Project name", value: app.project.name, spellcheck: "false",
       onChange: () => app.edit((p) => { p.name = nameEl.value.trim() || "Untitled project"; }), onKeydown: (e) => { if (e.key === "Enter") nameEl.blur(); } });
     const metaEl = h("span", { class: "ed-video-meta" });
-    const undoBtn = iconBtn("undo", "Undo", () => app.undo(), { kbd: "⌘Z" });
-    const redoBtn = iconBtn("redo", "Redo", () => app.redo(), { kbd: "⇧⌘Z" });
-    const exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary ed-video-export-btn", title: "Export (⌘E)", "aria-label": "Export", onClick: () => app.openExport() }, icon("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
-    const newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-video-new", title: "New project (clears this one)", "aria-label": "New project", onClick: () => app.newProject() }, icon("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
-    if (back) top.append(h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-video-back", title: "Back to tools", "aria-label": "Back to tools", onClick: () => back() }, icon("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })));
-    top.append(
-      h("div", { class: "ed-video-title" }, nameEl, metaEl),
-      h("div", { class: "ed-video-top-actions" },
-        undoBtn, redoBtn,
-        h("span", { class: "ed-video-sep", "aria-hidden": "true" }),
-        iconBtn("help", matchMedia("(pointer: coarse)").matches ? "Touch gestures" : "Keyboard shortcuts", () => app.openShortcuts(), { kbd: matchMedia("(pointer: coarse)").matches ? "" : "?", class: "ed-video-hide-phone" }),
-        newBtn,
-        exportBtn),
-    );
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · add new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    const fr = FR.create({
+      editor: "video", root, ctx, title: "Video editor", name: nameEl, meta: metaEl,
+      back: { run: () => (back ? back() : history.back()), cls: "ed-video-back" },
+      undo: { run: () => app.undo() }, redo: { run: () => app.redo() },
+      open: { run: () => app.pickFiles(), text: "Add", label: "Add videos, pictures or sound" },
+      newDoc: { run: () => app.newProject(), label: "New project", title: "New project (clears this one)", cls: "ed-video-new" },
+      help: { run: () => app.openShortcuts() },
+      exportBtn: { run: () => app.openExport(), cls: "ed-video-export-btn" },
+      save: () => { clearTimeout(saveTimer); return saveNow(); },
+    });
+    app.frame = fr;
+    top.replaceWith(fr.header);
+    top = fr.header;
+    const undoBtn = fr.undo, redoBtn = fr.redo, exportBtn = fr.exportBtn, newBtn = fr.newDoc;
     function updateTop() {
       if (document.activeElement !== nameEl) nameEl.value = app.project.name;
       const d = app.duration();
@@ -985,8 +989,9 @@
       metaEl.textContent = `${fmtTime(d)} · ${W}×${H} · ${app.project.settings.fps} fps`;
       undoBtn.disabled = !app.canUndo();
       redoBtn.disabled = !app.canRedo();
+      const has = app.project.clips.length > 0 || app.project.media.length > 0;
+      fr.empty(!has);
       exportBtn.disabled = d <= 0;
-      newBtn.disabled = !app.project.clips.length && !app.project.media.length;
     }
 
     // Preview stage

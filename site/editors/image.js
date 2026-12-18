@@ -1236,35 +1236,36 @@ void main() {
     /* ---------------------------------------------------------- DOM */
     const fileIn = h("input", { type: "file", accept: ACCEPT, hidden: true, multiple: true });
     let fileMode = "open";
-    const nameEl = h("span", { class: "ed-image-name", text: "Image editor" });
+    // The file name is editable; the extension stays and is shown beside it.
+    const nameEl = h("input", { class: "ed-image-name", "aria-label": "Image name", spellcheck: "false", value: "" });
+    const extEl = h("span", { class: "ed-image-ext" });
     const metaEl = h("span", { class: "ed-image-meta" });
-    const undoB = ibtn("undo", "Undo", () => undo(), { title: `Undo (${MOD}Z)` });
-    const redoB = ibtn("redo", "Redo", () => redo(), { title: `Redo (⇧${MOD}Z)` });
+    nameEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nameEl.blur(); } else if (e.key === "Escape") { e.preventDefault(); updateMeta(); nameEl.blur(); } });
+    nameEl.addEventListener("change", () => {
+      if (!S.doc) return;
+      const v = nameEl.value.replace(/[\\/:*?"<>|]+/g, "-").trim().slice(0, 120);
+      if (!v) { updateMeta(); return; }
+      const m = /\.[^.]+$/.exec(S.doc.name || "");
+      const next = v + (m ? m[0] : "");
+      if (next === S.doc.name) return;
+      // A rename is not an edit to undo: every history step keeps the new name.
+      S.doc.name = next;
+      for (const e of S.hist) e.doc.name = next;
+      updateMeta();
+      saveSoon();
+    });
     const zoomLbl = h("button", { type: "button", class: "ed-image-zoomlbl", title: "Zoom options", "aria-haspopup": "menu", onClick: () => openMenu(zoomLbl, zoomItems()) }, "100%");
     const zoomOutB = ibtn("zoomOut", "Zoom out", () => zoomBy(1 / 1.25), { title: `Zoom out (${MOD}−)`, cls: "ed-image-hide-xs" });
     const zoomInB = ibtn("zoom", "Zoom in", () => zoomBy(1.25), { title: `Zoom in (${MOD}+)`, cls: "ed-image-hide-xs" });
-    const compareB = ibtn("compare", "Compare with the original", () => setCompare(!S.compare), { title: "Before / after (hold \\)", cls: "ed-image-hide-sm", attrs: { "aria-pressed": "false" } });
-    const helpB = ibtn("help", coarse ? "Touch gestures" : "Keyboard shortcuts", () => openHelp(), { title: coarse ? "Touch gestures" : "Keyboard shortcuts (?)", cls: "ed-image-hide-sm" });
-    const fileB = ibtn("more", "File and more", () => openMenu(fileB, fileItems()), { title: "File", attrs: { "aria-haspopup": "menu" } });
-    const exportB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary ed-image-exportb", onClick: () => openExport(), title: `Export (${MOD}E)`, "aria-label": "Export" }, icon("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
-    const newB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-image-newb", onClick: () => askNew(), title: "New image (closes this one)", "aria-label": "New image" }, icon("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
-    const backB = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-image-back", onClick: () => goBack(), title: "Back to tools", "aria-label": "Back to tools" }, icon("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" }));
-    const topEl = h("header", { class: "ed-image-top" },
-      backB,
-      h("div", { class: "ed-image-file" }, nameEl, metaEl),
-      h("div", { class: "ed-image-sp" }),
-      h("div", { class: "ed-image-grp" }, undoB, redoB),
-      h("div", { class: "ed-image-grp ed-image-zoomgrp" }, zoomOutB, zoomLbl, zoomInB),
-      h("div", { class: "ed-image-grp" }, compareB, fileB, helpB),
-      newB,
-      exportB,
-    );
+    const compareB = ibtn("compare", "Compare with the original", () => setCompare(!S.compare), { title: "Before / after (hold \\)", attrs: { "aria-pressed": "false" } });
+    const topEl = h("header", { class: "ed-image-top" }); // replaced by the shared frame header once the root exists
     const toolBtns = new Map();
     const toolsEl = h("nav", { class: "ed-image-tools", "aria-label": "Tools" }, TOOLS.map((t) => {
       const b = h("button", { type: "button", class: "ed-image-tool", "aria-label": `${t.label} (${t.key})`, title: `${t.label} (${t.key})`, "aria-pressed": "false", onClick: () => setTool(t.id, false, true) }, icon(t.icon, 20));
       toolBtns.set(t.id, b);
       return b;
     }));
+    toolBtns.get(S.tool)?.setAttribute("aria-pressed", "true"); // the starting tool shows as chosen
     const canvas = h("canvas", { class: "ed-image-canvas", role: "img", "aria-label": "Image canvas" });
     const sctx = canvas.getContext("2d");
     const textEd = h("textarea", { class: "ed-image-textedit", spellcheck: "false", "aria-label": "Edit text", rows: "1", hidden: true });
@@ -1303,6 +1304,23 @@ void main() {
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
     const insp = h("aside", { class: "ed-image-insp", "aria-label": "Inspector" }, sheetGrip, tabsEl, panel);
     const root = h("div", { class: "ed-image", "data-tool": "move" }, topEl, toolsEl, stage, insp, fileIn);
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · zoom compare · open new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    const fr = FR.create({
+      editor: "image", root, ctx, title: "Image editor", name: nameEl, ext: extEl, meta: metaEl,
+      back: { run: () => goBack() },
+      undo: { run: () => undo() }, redo: { run: () => redo() },
+      extra: [zoomOutB, zoomLbl, zoomInB, compareB], extraLabel: "View",
+      open: { run: () => pick("open"), label: "Open an image" },
+      newDoc: { run: () => askNew(), label: "New image", title: "New image (closes this one)", cls: "ed-image-newb" },
+      help: { run: () => openHelp() },
+      exportBtn: { run: () => openExport(), cls: "ed-image-exportb" },
+      menu: () => fileItems(), moreLabel: "File and more", moreCls: "ed-image-ib",
+      save: () => saveNow(),
+    });
+    topEl.replaceWith(fr.header);
+    const undoB = fr.undo, redoB = fr.redo, newB = fr.newDoc;
+    const toolsFit = FR.fit(toolsEl, { cls: "ed-image-tool", iconSize: 20, label: "More tools" });
     mount.append(root);
 
     /* ---------------------------------------------------------- theme (overlay colours) */
@@ -1847,10 +1865,13 @@ void main() {
       redoB.title = S.hi < S.hist.length - 1 ? `Redo ${S.hist[S.hi + 1].label} (⇧${MOD}Z)` : `Redo (⇧${MOD}Z)`;
     }
     function updateMeta() {
-      newB.disabled = !S.doc;
-      if (!S.doc) { nameEl.textContent = "Image editor"; metaEl.textContent = ""; return; }
-      nameEl.textContent = S.doc.name || "Untitled";
-      nameEl.title = S.doc.name || "";
+      fr.empty(!S.doc);
+      if (!S.doc) { nameEl.value = ""; extEl.textContent = ""; metaEl.textContent = ""; fr.status(""); return; }
+      const full = S.doc.name || "Untitled";
+      const m = /\.[^.]+$/.exec(full);
+      if (document.activeElement !== nameEl) nameEl.value = m ? full.slice(0, m.index) : full;
+      extEl.textContent = m ? m[0] : "";
+      nameEl.title = full;
       metaEl.textContent = `${S.doc.w} × ${S.doc.h}${S.doc.size ? ` · ${fmtBytes(S.doc.size)}` : ""}`;
     }
 
@@ -3585,17 +3606,13 @@ void main() {
     }
     function fileItems() {
       return [
-        { label: "Open image…", icon: "open", kbd: `${MOD}O`, onClick: () => pick("open") },
         { label: "Add image as layer…", icon: "image", onClick: () => pick("layer"), disabled: !S.doc },
         { label: "New canvas…", icon: "newFile", onClick: () => openNewCanvas() },
         { label: "Try a sample photo", icon: "sparkle", onClick: () => openSample() },
         { sep: true },
-        { label: S.compare ? "Hide the original" : "Compare with the original", icon: "compare", kbd: "\\", onClick: () => setCompare(!S.compare), disabled: !S.doc },
         { label: "Copy image", icon: "copy", onClick: () => copyImage(), disabled: !S.doc },
-        { label: coarse ? "Touch gestures" : "Keyboard shortcuts", icon: "keyboard", kbd: coarse ? null : "?", onClick: () => openHelp() },
-        { sep: true },
         { label: "New (close this image)", icon: "trash", onClick: () => askNew(), disabled: !S.doc },
-      ];
+      ].map((it) => (it.sep ? it : { ...it, cls: "ed-image-menui" }));
     }
     function zoomItems() {
       return [
@@ -4030,14 +4047,16 @@ void main() {
       busyEl.hidden = !text;
       if (text) busyText.textContent = text;
       root.classList.toggle("is-busy", Boolean(text));
+      fr.busy(text || null);
     }
 
     /* ---------------------------------------------------------- session */
     let saveT = 0, setT = 0;
-    function saveSoon() { clearTimeout(saveT); saveT = setTimeout(saveNow, 500); }
+    function saveSoon() { clearTimeout(saveT); if (S.doc) fr.status("saving"); saveT = setTimeout(saveNow, 500); }
     async function saveNow() {
       clearTimeout(saveT);
-      try { if (S.doc) await idbPut("kv", "session", { v: 1, doc: S.doc, sel: S.sel }); } catch { /* storage blocked */ }
+      if (!S.doc) return true;
+      try { await idbPut("kv", "session", { v: 1, doc: S.doc, sel: S.sel }); fr.status("saved"); return true; } catch { fr.status("error"); return false; /* storage blocked */ }
     }
     function saveSettings() { clearTimeout(setT); setT = setTimeout(() => { idbPut("kv", "settings", set).catch(() => {}); }, 400); }
     async function pruneSources() {
@@ -4213,6 +4232,7 @@ void main() {
     return () => {
       alive = false;
       saveNow();
+      toolsFit.destroy();
       closeMenu();
       clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer);
       if (rafId) cancelAnimationFrame(rafId);

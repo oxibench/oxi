@@ -381,14 +381,17 @@
     let persistOk = true;
     function scheduleSave() {
       clearTimeout(saveTimer);
+      if (ui.frame) ui.frame.status(S.pages.length ? "saving" : "");
       saveTimer = setTimeout(saveSession, 500);
     }
     async function saveSession() {
       if (disposed || !persistOk) return;
-      if (!S.pages.length) { await idb.del(["session"]); return; }
+      if (!S.pages.length) { await idb.del(["session"]); if (ui.frame) ui.frame.status(""); return; }
       const srcs = [...S.sources.values()].map((x) => ({ id: x.id, name: x.name, kind: x.kind, n: x.n, sizes: x.sizes, color: x.color, size: x.size, asset: x.asset || null }));
       const assets = [...S.assets.values()].map((a) => ({ id: a.id, mime: a.mime, w: a.w, h: a.h, name: a.name || "" }));
-      persistOk = await idb.set("session", { v: 1, name: S.name, pages: S.pages, srcs, assets, view: S.view, cur: S.cur, t: Date.now() }) || persistOk;
+      const ok = await idb.set("session", { v: 1, name: S.name, pages: S.pages, srcs, assets, view: S.view, cur: S.cur, t: Date.now() });
+      persistOk = ok || persistOk;
+      if (!disposed && ui.frame) ui.frame.status(!S.pages.length ? "" : ok ? "saved" : "error");
     }
     const persistSource = (src) => (src.kind === "pdf" ? idb.set(`src:${src.id}`, src.bytes) : null);
     const persistAsset = (a) => idb.set(`asset:${a.id}`, { bytes: a.bytes, mime: a.mime });
@@ -415,6 +418,7 @@
         S.name = sess.name || "document";
         S.focusId = S.pages[0].id;
         histReset();
+        if (ui.frame) ui.frame.status("saved"); // what was restored is what is stored
         return true;
       } catch {
         S.sources.clear(); S.assets.clear(); S.pages = [];
@@ -877,39 +881,29 @@
     ui.meta = h("span", { class: "ed-pdf-meta" });
     ui.segPages = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => setView("organize") }, ico("grid", 16), h("span", { text: "Pages" }));
     ui.segEdit = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => { const id = S.cur || [...S.sel][0] || S.focusId || S.pages[0]?.id; if (id) openPage(id); } }, ico("pencil", 16), h("span", { text: "Edit page" }));
-    ui.undo = iconBtn("undo", "Undo (⌘Z)", () => undo());
-    ui.redo = iconBtn("redo", "Redo (⇧⌘Z)", () => redo());
     ui.zoomOut = iconBtn("zoomOut", "Zoom out (−)", () => zoomBy(-1));
     ui.zoomIn = iconBtn("zoomIn", "Zoom in (+)", () => zoomBy(1));
     ui.zoomLabel = h("button", { type: "button", class: "ed-pdf-zoomlabel", title: "Fit page (0)", "aria-label": "Fit page", onClick: () => { S.scale = 0; refreshPageView(); refreshTop(); } });
-    ui.newBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--new ed-pdf-newbtn", title: "New document (clears this one)", "aria-label": "New document", onClick: () => confirmNew() }, ico("plus", 16), h("span", { class: "ed-hd-lbl", text: "New" }));
-    ui.exportBtn = h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--primary", title: "Export (⌘E)", "aria-label": "Export", onClick: () => openExport() }, ico("download", 16), h("span", { class: "ed-hd-lbl", text: "Export" }));
-    ui.help = iconBtn("help", TOUCH ? "Touch gestures" : "Keyboard shortcuts (?)", () => openShortcuts());
-
-    ui.top = h("header", { class: "ed-pdf-top" },
-      h("button", { type: "button", class: "ed-hd-btn ed-hd-btn--back ed-pdf-back", "aria-label": "Back to tools", title: "Back to tools", onClick: goBack }, ico("back", 16), h("span", { class: "ed-hd-lbl", text: "Tools" })),
-      h("div", { class: "ed-pdf-namebox" }, ui.name, h("span", { class: "ed-pdf-ext", text: ".pdf" }), ui.meta),
-      h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit),
-      h("span", { class: "ed-pdf-grow" }),
-      h("div", { class: "ed-pdf-group" }, ui.undo, ui.redo),
-      h("div", { class: "ed-pdf-group ed-pdf-zoomgroup" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn),
-      ui.help, ui.newBtn, ui.exportBtn);
+    // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · view, zoom · add new · help · more · export.
+    const FR = window.OXI_EDFRAME;
+    ui.frame = FR.create({
+      editor: "pdf", root, ctx, title: "PDF editor", name: ui.name, ext: h("span", { class: "ed-pdf-ext", text: ".pdf" }), meta: ui.meta,
+      back: { run: goBack },
+      undo: { run: () => undo() }, redo: { run: () => redo() },
+      extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn)],
+      open: { run: () => pickFiles(S.pages.length ? insertAfterSelection() : 0), text: "Add", label: "Add PDFs or pictures as pages" },
+      newDoc: { run: () => confirmNew(), label: "New document", title: "New document (clears this one)", cls: "ed-pdf-newbtn" },
+      help: { run: () => openShortcuts() },
+      exportBtn: { run: () => openExport() },
+      save: () => { clearTimeout(saveTimer); return saveSession().then(() => persistOk); },
+    });
+    ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
+    ui.top = ui.frame.header;
 
     ui.tools = h("nav", { class: "ed-pdf-tools", "aria-label": "Tools" });
-    {
-      const edges = () => {
-        const t = ui.tools, more = t.scrollWidth - t.clientWidth > 2;
-        t.classList.toggle("is-more-l", more && t.scrollLeft > 2);
-        t.classList.toggle("is-more-r", more && t.scrollLeft < t.scrollWidth - t.clientWidth - 2);
-      };
-      ui.tools.addEventListener("scroll", edges, { passive: true });
-      // Its size changes with the window; its content when the tool set changes (pages vs. edit page).
-      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(edges) : null;
-      if (ro) ro.observe(ui.tools);
-      const mo = new MutationObserver(() => requestAnimationFrame(edges));
-      mo.observe(ui.tools, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
-      if (ctx && typeof ctx.onCleanup === "function") ctx.onCleanup(() => { if (ro) ro.disconnect(); mo.disconnect(); });
-    }
+    // The tool strip never scrolls: what does not fit (a phone's bottom bar, a short window) waits in its More menu.
+    ui.toolsFit = FR.fit(ui.tools, { label: "More tools", cls: "ed-pdf-tool", text: true, textCls: "ed-pdf-tool-lbl", iconSize: 20 });
+    if (ctx && typeof ctx.onCleanup === "function") ctx.onCleanup(() => ui.toolsFit.destroy());
     ui.org = h("div", { class: "ed-pdf-org", tabindex: "-1" });
     ui.grid = h("div", { class: "ed-pdf-grid", role: "listbox", "aria-multiselectable": "true", "aria-label": "Pages" });
     ui.org.append(ui.grid);
@@ -960,11 +954,12 @@
       ui.meta.textContent = has ? describeDoc() : "";
       ui.segPages.setAttribute("aria-pressed", String(S.view === "organize"));
       ui.segEdit.setAttribute("aria-pressed", String(S.view === "page"));
-      for (const b of [ui.segPages, ui.segEdit, ui.exportBtn, ui.newBtn]) b.disabled = !has;
+      ui.frame.empty(!has);
+      for (const b of [ui.segPages, ui.segEdit]) b.disabled = !has;
       ui.undo.disabled = !canUndo();
       ui.redo.disabled = !canRedo();
-      ui.undo.title = canUndo() ? `Undo ${hist.list[hist.i].label} (⌘Z)` : "Undo (⌘Z)";
-      ui.redo.title = canRedo() ? `Redo ${hist.list[hist.i + 1].label} (⇧⌘Z)` : "Redo (⇧⌘Z)";
+      ui.undo.title = canUndo() ? `Undo ${hist.list[hist.i].label} (${FR.MOD}Z)` : `Undo (${FR.MOD}Z)`;
+      ui.redo.title = canRedo() ? `Redo ${hist.list[hist.i + 1].label} (${FR.SHIFT}${FR.MOD}Z)` : `Redo (${FR.SHIFT}${FR.MOD}Z)`;
       ui.zoomLabel.textContent = S.view === "page" ? `${zoomPct()}%` : `${Math.round((S.thumbW / 168) * 100)}%`;
       ui.zoomOut.disabled = !has;
       ui.zoomIn.disabled = !has;
@@ -997,7 +992,7 @@
           ui.tools.append(b);
         }
       }
-      ui.tools.append(h("span", { class: "ed-pdf-grow" }), h("button", { type: "button", class: "ed-pdf-tool ed-pdf-tool--sheet", title: "Properties", "aria-label": "Properties", onClick: () => { S.sheet = !S.sheet; refreshInspector(); } }, ico("sliders", 20), h("span", { class: "ed-pdf-tool-lbl", text: "Options" })));
+      ui.tools.append(h("span", { class: "ed-pdf-grow" }), h("button", { type: "button", class: "ed-pdf-tool ed-pdf-tool--sheet", title: "Properties", "aria-label": "Properties", "data-fr-pin": "", onClick: () => { S.sheet = !S.sheet; refreshInspector(); } }, ico("sliders", 20), h("span", { class: "ed-pdf-tool-lbl", text: "Options" })));
     }
     function setView(v) {
       if (v === "page" && !S.cur) return;

@@ -91,6 +91,29 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 - Editors (agent): one header in all four (Tools, name, undo/redo, actions, help, New, primary Export; icons on phones). Audio export is one action. The image editor on a phone no longer opens its settings sheet on file open, which had squeezed the canvas to ~200 px. Touch wording, a gestures help list and double-tap for every double-click action. Image export starts on the source format (a JPEG photo exports as JPEG), and the video editor's New asks in its own dialog instead of `window.confirm`.
 - Image tools show the single file's name, size and Remove (the list appeared only from two files). Their before → after badge follows the shell's rule (Compress, Convert and Remove metadata only). The AI category lost the Apple logo for a neutral icon.
 - The screenshot showed the pre-overhaul UI: a tab opened before the update flow existed. The current worker and boot.js update on the next load.
+- One editor frame (`editors/frame.js`, `frame.css`; DESIGN.md §4.1). All six editors now share one header built by `OXI_EDFRAME.create`, loaded by `editors/loader.js` before any editor.
+  - Slots, in order: Back, an editable name, the save status, Undo/Redo, the editor's own area, Open/Add and New, Help, More, and Export (the one primary button).
+  - Toolbars no longer scroll sideways. `OXI_EDFRAME.fit` moves what does not fit into a More menu, and each entry runs the hidden control itself.
+  - Keys: ⌘S now saves the session in every editor and says "Saved in this browser. Export to get a file." Before, the browser's "Save page" fired in four editors, and the sheet opened Export. ⌘O was missing in video; ⌘O and ⌘E now work in all six.
+  - On phones, Help, New and Open fold into More, and Back, the name and Export always stay.
+  - Image: the name is now editable.
+  - Pre-existing bugs fixed on the way:
+    - the image editor never marked its starting tool as pressed;
+    - the PDF status stayed blank after a restored session;
+    - the video panel strip was 2 px too wide.
+  - Tests changed for the same behaviour in a new place:
+    - `sheet-editor-touch`: Help is reached through More on a phone.
+    - `doc-editor-phone`: More replaces the sideways-scrolling toolbar, and Table and Find are tapped from More.
+    - `video-editor-fixes`: the name is hidden in the empty state, so a text clip is added first.
+  - New suite `editor-frame` (in qa-all) runs all six editors at 1440 and 390 px from empty storage. It checks the slot order, Export listing formats, Undo/Redo, the header settling with no layout loop, no overflow, the session coming back after a reload, ⌘S, no dead buttons in the header or toolbars, Back, and no console errors. Result: 210 checks.
+- Spreadsheet: pasting formatted cells from Excel and Google Sheets.
+  - What is read: the clipboard's `text/html` is parsed with `DOMParser` into an inert document and never put in the page. From it the sheet takes inline styles, Excel's `<style>` class rules (`.xl65`, `td.xl65`; element rules such as Sheets' gridline `td {border}` are ignored), and `<b>`, `<i>`, `<u>`, `<s>` and `<font>`.
+  - What is applied: bold, italic, underline, strikethrough, text and fill colour (hex, `rgb()`, named), font size, horizontal and vertical alignment, wrap, a thin border on each side, and colspan/rowspan as merged cells. A row under a rowspan starts in the next free column.
+  - The whole paste is one undo step.
+  - Caps: 8 MB of HTML, 200,000 cells (past that the plain text is pasted), 4,000 characters per style, 1,000 per span.
+  - Copying out now also writes wrap, and the button fallback writes HTML as well as text.
+  - `sheet-editor-e2e` used to check that HTML paste is "text only". It now also checks bold and the merge, then undoes the paste, because a merge would block its later sort.
+  - This closes the "values only" gap listed under spreadsheet formatting above. `sheet-editor-format` gained 23 checks (Excel and Sheets samples written in the test, hostile HTML, a copy-out round trip): 122 in all.
 
 ## Known gaps and next priorities
 

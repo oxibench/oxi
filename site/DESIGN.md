@@ -213,7 +213,7 @@ collapses the sidebar. Anatomy, the same in every editor:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ← Tools  │ file name · size          │ undo redo │ zoom │   Export ▾  │ 48 px top bar
+│ ‹ Tools │ name · facts · ● status ··· ↶ ↷ │ editor area │ Open New │ ? ⋯ │ Export │ 48 px frame (§4.1)
 ├────┬────────────────────────────────────────────────────┬──────────────┤
 │tool│                                                    │ Inspector    │
 │strip                   canvas / stage                   │ (properties, │
@@ -242,6 +242,88 @@ collapses the sidebar. Anatomy, the same in every editor:
   (`/`, `?`, `f`, `g …`) are off in editors; `⌘K` still opens the palette.
 - Files dropped or pasted on an editor go to the handler it registered with `ctx.acceptFiles(fn)`; if
   it registered none, the shell ignores them (no overlay).
+
+### 4.1 The editor frame (`editors/frame.js`, `editors/frame.css`)
+
+Every editor builds its header with `OXI_EDFRAME.create({...})` and fits its toolbars with
+`OXI_EDFRAME.fit(bar)`. `editors/loader.js` loads the frame before any editor. The frame holds the
+layout, the keys and the overflow rules, and the editor keeps its own commands. An editor never
+builds a header by hand.
+
+**Header slots, always in this order** (each is `[data-fr-slot=<id>]`, so tests and styles can find them):
+
+1. `back`: "‹ Tools" returns to the page before (`ctx.close`).
+2. `name`: an editable `<input>` with the document or project name. An extension that the editor keeps
+   fixed (`.pdf`, `.jpg`) sits beside the input, not inside it. Quiet facts such as size or duration
+   follow in `meta`, which is hidden below 1100 px.
+3. `status`: a dot and a short line that say whether the work is safe.
+   - The states are `saved` ("Saved in this browser"), `saving`, `unsaved`, `error` ("Not saved: this
+     browser blocks storage") and `working` (a long job is running; `fr.busy(text)` shows it over the
+     save state).
+   - It means session persistence only. A file exists only after Export.
+4. A flexible gap.
+5. `history`: Undo and Redo. They are always present and disabled when there is nothing to undo.
+6. `extra`: the editor's own area, such as zoom, compare, a view switch or a panel toggle. It is a
+   labelled group, and it holds no file commands.
+7. `file`: Open and New.
+   - Open says "Open" when it replaces the document (image, sheet, doc) and "Add" when it appends
+     (PDF pages, audio and video clips).
+   - New asks before discarding edits.
+8. `help`: the shortcut sheet, or the gesture sheet on touch screens.
+9. `more` (⋯): only shown when something has collapsed or the editor adds commands of its own
+   (the image editor's "File and more").
+10. `export`: the one primary button. It opens the editor's format choices (`aria-haspopup="dialog"`).
+
+**Empty state** (`fr.empty(true)`): the header shows the editor's title instead of the name. History,
+the editor area and the status step aside, and New and Export are disabled. Open stays available.
+
+**Keys** (the frame handles them unless the editor already did, i.e. called `preventDefault`):
+- `⌘/Ctrl+Z`, `⇧⌘Z` or `Ctrl+Y` undo and redo (editor-owned).
+- `⌘S` saves the session now and says "Saved in this browser. Export to get a file." It never
+  triggers the browser's "Save page".
+- `⌘O` runs Open, and `⌘E` opens Export.
+- Esc closes the frame's open menu first. Otherwise the editor gets it, and the shell leaves the editor
+  only if no one handled it.
+- Every button's tooltip names its shortcut, "Undo (⌘Z)", while its `aria-label` stays the plain
+  action.
+
+**Toolbar rows and rails** (`fit(bar)`):
+- A toolbar is a row (or a vertical rail on desktop) of 32 px controls (40 px on touch), in groups
+  split by thin separators (`*-sep` or `[data-fr-sep]`).
+- Toolbars never scroll sideways. What does not fit is hidden from the end, and a "More" button
+  (`[data-fr-more]`) lists it.
+  - Each entry in that menu runs the hidden control itself, so state and popups stay the same.
+  - Separators never start or end a run.
+  - `[data-fr-pin]` keeps a control out of the menu.
+- Active toggles use `aria-pressed="true"` and the accent surface. Disabled controls are dimmed and
+  `disabled`, never hidden.
+
+**Menus** (`OXI_EDFRAME.menu`):
+- Menus have `role="menu"` and support the arrow keys, Home, End, typeahead and Esc. Tab or a click
+  outside closes them.
+- A menu opens below its button and flips up or sideways when there is no room.
+- In editors with a text caret (doc), menus keep focus in the document.
+
+**Phone (≤ 760 px):**
+- The header stays one row of 40 px targets. Text buttons become icons, and the status keeps only its
+  dot (the words stay for screen readers).
+- When space runs out, items collapse into More in this order:
+  1. the editor area (except pinned items)
+  2. Help
+  3. New
+  4. Open
+  5. the pinned items
+  6. Redo and Undo, last, and only at 320 px
+- Back, the name and Export always stay.
+- The editor's rail moves to a bottom bar under the stage. The doc editor's formatting row stays at
+  the top, because the on-screen keyboard covers the bottom.
+
+**Tests:** `scripts/dev/editor-frame.mjs` checks all six editors at 1440×900 and 390×844:
+- the slots and their order
+- Export lists formats
+- undo and redo are present
+- no overflow and no dead buttons
+- no console errors
 
 ## 5. App shell (`simple.js`, `shell/formats.js`, `shell/palette.js`)
 

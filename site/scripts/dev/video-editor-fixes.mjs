@@ -252,6 +252,8 @@ try {
   await b.E(`app.newProject(), 1`); await sleep(200);
   await clickText('.ed-video-confirm button', 'Start new project'); await sleep(400);
   check((await b.E(`app.project.clips.length`)) === 0 && !(await b.E(`!!document.querySelector('.ed-video-confirm')`)), '"Start new project" clears it');
+  // an empty project shows the editor's title instead of the name (editors/frame.js), so give it something first
+  await b.E(`app.addText(), 1`); await sleep(200);
   await b.E(`document.querySelector('.ed-video-name').focus(), 1`);
   await b.ev(`window.__esc = []; 1`); await b.key('Escape'); await sleep(100);
   check((await b.ev('window.__esc'))[0] === true, 'Esc in the project-name field is handled (blurs the field)');

@@ -1,5 +1,5 @@
 // Spreadsheet editor formatting: fill and text colour, italic, underline, strikethrough, font size, wrap, vertical alignment,
-// borders, merged cells. Each feature is applied through the toolbar and checked in the style model, in the canvas pixels
+// borders, merged cells, and pasting them from Excel and Google Sheets (text/html). Each feature is applied through the toolbar and checked in the style model, in the canvas pixels
 // (fill and border), in undo/redo, after a reload, after an XLSX and an ODS round trip (the bytes are also decoded by the
 // engine in the page), and for files written by Excel and LibreOffice. Merged cells: selection, keys, editing, insert, delete,
 // sort. The phone Format sheet at 390 × 844. A hostile XLSX with thousands of styles and overlapping merges.
@@ -266,6 +266,90 @@ try {
   const htmlOut = await XA(`(async () => { const d = new DataTransfer(); X.select('B2', 'C3'); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); ta.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/html'); })()`);
   R.check(/colspan="2"/.test(htmlOut) && /rowspan="2"/.test(htmlOut) && /background:#99ccff/.test(htmlOut) && /font-style:italic/.test(htmlOut), 'the copied HTML has colspan, rowspan, fill and italic for other apps', htmlOut.slice(0, 220));
   await X(`X.undo()`); await X(`X.undo()`);
+
+  /* ---------------- pasting formatted cells from other apps (text/html), written here to look like what they put on the clipboard */
+  const pasteHtml = (ref, html, text = '') => XA(`(async () => { X.select(${j(ref)}); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); const dt = new DataTransfer(); dt.setData('text/plain', ${j(text)}); dt.setData('text/html', ${j(html)}); ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 120)); return true; })()`);
+  const mergesAt = (r0) => X(`X.S.cur.merges.filter((m) => m.r0 >= ${r0} && m.r0 < ${r0 + 8}).map((m) => [m.r0, m.c0, m.r1, m.c1].join()).join('|')`);
+  // Excel for Windows / Mac: a <style> block with element defaults (td {…}) and class rules (.xl65 {…}), classes and inline styles on cells
+  const excelHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta http-equiv=Content-Type content="text/html; charset=utf-8"><meta name=ProgId content=Excel.Sheet><meta name=Generator content="Microsoft Excel 15">
+<style><!--table {mso-displayed-decimal-separator:"\\.";mso-displayed-thousand-separator:"\\,";}
+@page {margin:.75in .7in .75in .7in;mso-header-margin:.3in;mso-footer-margin:.3in;}
+tr {mso-height-source:auto;} col {mso-width-source:auto;} br {mso-data-placement:same-cell;}
+td {padding-top:1px;padding-right:1px;padding-left:1px;mso-ignore:padding;color:black;font-size:11.0pt;font-weight:400;font-style:normal;text-decoration:none;font-family:"Aptos Narrow", sans-serif;mso-font-charset:0;mso-number-format:General;text-align:general;vertical-align:bottom;border:none;mso-background-source:auto;mso-pattern:auto;mso-protection:locked visible;white-space:nowrap;mso-rotate:0;}
+.xl65 {mso-style-parent:style0;font-weight:700;}
+.xl66 {mso-style-parent:style0;color:red;background:yellow;mso-pattern:black none;}
+.xl67 {mso-style-parent:style0;border:.5pt solid windowtext;}
+.xl68 {mso-style-parent:style0;text-align:center;vertical-align:middle;white-space:normal;}
+.xl69 {mso-style-parent:style0;font-size:14.0pt;font-style:italic;text-decoration:underline;text-underline-style:single;}
+.xl70 {mso-style-parent:style0;text-decoration:line-through;mso-number-format:"\\#\\,\\#\\#0\\.00\;\\[Red\\]\\#\\,\\#\\#0\\.00";}
+--></style></head><body link="#467886" vlink="#96607D">
+<table border=0 cellpadding=0 cellspacing=0 width=192 style='border-collapse:collapse;width:144pt'>
+<!--StartFragment-->
+ <col width=64 span=3 style='width:48pt'>
+ <tr height=20 style='height:15.0pt'><td height=20 class=xl65 width=64 style='height:15.0pt;width:48pt'>Name</td><td class=xl66 align=right width=64 style='width:48pt'>12</td><td class=xl67 width=64 style='width:48pt'>boxed</td></tr>
+ <tr height=40 style='height:30.0pt'><td colspan=2 height=40 class=xl68 style='height:30.0pt'>merged across</td><td class=xl69>big</td></tr>
+ <tr height=20 style='height:15.0pt'><td rowspan=2 height=40 class=xl70 style='height:30.0pt'>tall</td><td style='border-top:.5pt solid windowtext;border-bottom:none'>top only</td><td>plain</td></tr>
+ <tr height=20 style='height:15.0pt'><td height=20 style='height:15.0pt'>after</td><td class=xl65 style='font-weight:400'>inline wins</td></tr>
+<!--EndFragment-->
+</table></body></html>`;
+  await pasteHtml('M20', excelHtml, 'Name\t12\tboxed\nmerged across\t\tbig\ntall\ttop only\tplain\n\tafter\tinline wins');
+  const ex = await X(`({ m20: X.style('M20'), n20: X.style('N20'), o20: X.style('O20'), m21: X.style('M21'), o21: X.style('O21'), m22: X.style('M22'), n22: X.style('N22'), o22: X.style('O22'), n23: X.style('N23'), o23: X.style('O23'), v: [X.value('M20'), X.value('N20'), X.value('M21'), X.value('N23'), X.value('O23'), X.value('M23')] })`);
+  R.check(ex.m20 && ex.m20.b === 1 && ex.o23 === null && ex.n23 === null, 'Excel paste: a bold class rule applies, and an inline font-weight overrides it', j([ex.m20, ex.o23]));
+  R.check(ex.n20 && ex.n20.fg === '#ff0000' && ex.n20.bg === '#ffff00' && ex.n20.al === 'r' && ex.v[1] === 12, 'Excel paste: named text and fill colours, align=right, and the number stays a number', j([ex.n20, ex.v[1]]));
+  R.check(ex.o20 && ex.o20.bd === 'trbl' && ex.n22 && ex.n22.bd === 't', 'Excel paste: a thin border on every side, and one on the top only ("border-bottom:none")', j([ex.o20, ex.n22]));
+  R.check(ex.m21 && ex.m21.al === 'c' && ex.m21.va === 'm' && ex.m21.wr === 1, 'Excel paste: centred, middle and wrapped', j(ex.m21));
+  R.check(ex.o21 && ex.o21.i === 1 && ex.o21.u === 1 && ex.o21.sz === 14 && ex.m22 && ex.m22.sk === 1, 'Excel paste: italic, underline, 14 pt and strikethrough', j([ex.o21, ex.m22]));
+  R.check(ex.o22 === null && !(ex.m20 && ex.m20.bd), 'Excel paste: the td { … } defaults (black, 11 pt, bottom, no wrap) add nothing to plain cells', j([ex.o22, ex.m20]));
+  R.check((await mergesAt(19)) === '20,12,20,13|21,12,22,12', 'Excel paste: colspan and rowspan become merged cells', await mergesAt(19));
+  R.check(ex.v[0] === 'Name' && ex.v[2] === 'merged across' && ex.v[3] === 'after' && ex.v[4] === 'inline wins' && ex.v[5] == null, 'Excel paste: a row under a rowspan starts in the next free column', j(ex.v));
+  await X(`X.undo()`);
+  const exU = await X(`({ s: [X.style('M20'), X.style('N20'), X.style('O20'), X.style('M21')].filter(Boolean).length, v: X.value('M20') })`);
+  R.check(exU.s === 0 && exU.v == null && (await mergesAt(19)) === '', 'Excel paste: one undo takes back the values, the looks and the merges', j(exU));
+  await X(`X.redo()`);
+  R.check(((await st('N20')) || {}).bg === '#ffff00' && (await mergesAt(19)) === '20,12,20,13|21,12,22,12', 'Excel paste: redo puts it all back');
+  const n20px = await px('N20', 40, 6);
+  R.check(near(n20px, [255, 255, 0], 12), 'Excel paste: the yellow fill is painted', j(n20px));
+
+  // Google Sheets: gridlines as "td {border: 1px solid #cccccc}", every look inline, "vertical-align:bottom" on every cell
+  const gs = '<meta charset="utf-8"><google-sheets-html-origin><style type="text/css"><!--td {border: 1px solid #cccccc;}br {mso-data-placement:same-cell;}--></style>'
+    + '<table xmlns="http://www.w3.org/1999/xhtml" cellspacing="0" cellpadding="0" dir="ltr" border="1" style="table-layout:fixed;font-size:10pt;font-family:Arial;width:0px;border-collapse:collapse;border:none" data-sheets-root="1"><colgroup><col width="100"/><col width="100"/></colgroup><tbody>'
+    + '<tr style="height:21px;"><td style="overflow:hidden;padding:2px 3px 2px 3px;vertical-align:bottom;font-weight:bold;">Total</td><td style="overflow:hidden;padding:2px 3px 2px 3px;vertical-align:bottom;background-color:#b6d7a8;color:#1155cc;text-align:right;" data-sheets-value="{&quot;1&quot;:3,&quot;3&quot;:42}">42</td></tr>'
+    + '<tr style="height:21px;"><td style="overflow:hidden;padding:2px 3px 2px 3px;vertical-align:bottom;"><span style="font-style:italic;text-decoration:underline line-through;">both</span></td><td style="overflow:hidden;padding:2px 3px 2px 3px;vertical-align:top;border-bottom:1px solid #000000;border-right:1px solid transparent;wrap-strategy:4;white-space:normal;word-wrap:break-word;">wrapped<br>two lines</td></tr>'
+    + '<tr style="height:21px;"><td colspan="2" rowspan="1" style="overflow:hidden;padding:2px 3px 2px 3px;vertical-align:middle;text-align:center;font-size:18pt;color:rgb(204, 0, 0);">Title</td></tr></tbody></table>';
+  await pasteHtml('M30', gs, 'Total\t42\nboth\t"wrapped\ntwo lines"\nTitle\t');
+  const g = await X(`({ m30: X.style('M30'), n30: X.style('N30'), m31: X.style('M31'), n31: X.style('N31'), m32: X.style('M32'), v: [X.value('N30'), X.value('N31'), X.value('M32')] })`);
+  R.check(g.m30 && g.m30.b === 1 && !g.m30.bd && g.n30 && !g.n30.bd, 'Sheets paste: bold, and the gridline rule (td { border }) does not become borders', j([g.m30, g.n30]));
+  R.check(g.n30 && g.n30.bg === '#b6d7a8' && g.n30.fg === '#1155cc' && g.n30.al === 'r' && g.v[0] === 42, 'Sheets paste: fill, text colour and right alignment', j(g.n30));
+  R.check(g.m31 && g.m31.i === 1 && g.m31.u === 1 && g.m31.sk === 1, 'Sheets paste: italic, underline and strikethrough from a <span> that holds the text', j(g.m31));
+  R.check(g.n31 && g.n31.va === 't' && g.n31.wr === 1 && g.n31.bd === 'b' && g.v[1] === 'wrapped\ntwo lines', 'Sheets paste: top, wrapped, a bottom border (a transparent one is no line), <br> as a new line', j([g.n31, g.v[1]]));
+  R.check(g.m32 && g.m32.al === 'c' && g.m32.va === 'm' && g.m32.sz === 18 && g.m32.fg === '#cc0000' && (await mergesAt(29)) === '31,12,31,13', 'Sheets paste: centred, middle, 18 pt, rgb() colour and colspan as a merge', j([g.m32, await mergesAt(29)]));
+
+  // Hostile HTML: nothing runs, loads or lands in the page; huge spans and styles are capped
+  const hostileHtml = '<style>@import url(http://127.0.0.1:9/x.css); .x { background: url(javascript:alert(1)); color: expression(alert(1)) }</style><table><tr>'
+    + '<td class="x"><img src="http://127.0.0.1:9/p.png" onerror="window.__pwned = 1">pic</td><td><script>window.__pwned = 2<\/script>code</td>'
+    + `<td style="${'color:red;'.repeat(60000)}font-weight:bold">long</td><td onclick="window.__pwned = 3"><a href="javascript:window.__pwned = 4">link</a></td></tr></table>`;
+  const hT = Date.now();
+  await pasteHtml('M40', hostileHtml, 'pic\tcode\tlong\tlink');
+  const hx = await X(`({ pwned: window.__pwned || 0, imgs: document.querySelectorAll('img[src*="127.0.0.1"]').length, scripts: [...document.scripts].some((s) => /__pwned/.test(s.textContent)), v: [X.value('M40'), X.value('N40'), X.value('O40'), X.value('P40')], m40: X.style('M40'), o40: X.style('O40') })`);
+  R.check(hx.pwned === 0 && hx.imgs === 0 && !hx.scripts && Date.now() - hT < 5000, 'hostile paste: no script, handler or image from the clipboard runs or enters the page', j(hx));
+  R.check(j(hx.v) === j(['pic', 'window.__pwned = 2code', 'long', 'link']) || j(hx.v) === j(['pic', 'code', 'long', 'link']), 'hostile paste: only the text lands in the cells', j(hx.v));
+  R.check(hx.m40 === null && hx.o40 && hx.o40.fg === '#ff0000' && hx.o40.b !== 1, 'hostile paste: url() and expression() give no colour; a style past the length cap is cut off', j([hx.m40, hx.o40]));
+  const big = `<table><tr><td colspan="100000" rowspan="999999" style="background:#ff0000">huge</td></tr></table>`;
+  await pasteHtml('M45', big, 'huge');
+  const bx = await X(`({ v: X.value('M45'), m: X.S.cur.merges.filter((m) => m.r0 === 44).length, s: X.style('M45') })`);
+  R.check(bx.v === 'huge' && bx.m === 0 && !bx.s, 'hostile paste: a span past the cell cap pastes the plain text, with no giant merge', j(bx));
+  await X(`X.undo(); X.undo()`);
+
+  // Copying out of the sheet puts the look on the clipboard as HTML too, and that HTML pastes back the same
+  await sel('Q20'); await X(`X.setCell('Q20', 'out'); X.select('Q20'); X.cmd.toggle('b', 'Bold'); X.cmd.toggle('u', 'Underline'); X.cmd.toggle('wr', 'Wrap text'); X.cmd.size(14); X.cmd.textColor('#0000ff'); X.cmd.border('all'); X.cmd.valign('t'); X.cmd.align('c')`);
+  const qs = await st('Q20');
+  const outHtml = await XA(`(async () => { const d = new DataTransfer(); X.select('Q20'); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); ta.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/html'); })()`);
+  R.check(/font-weight:bold/.test(outHtml) && /text-decoration:underline/.test(outHtml) && /white-space:normal/.test(outHtml) && /font-size:14pt/.test(outHtml) && /color:#0000ff/.test(outHtml) && /border-top:1px solid/.test(outHtml) && /vertical-align:top/.test(outHtml) && /text-align:center/.test(outHtml), 'copy: the HTML on the clipboard has bold, underline, wrap, size, colour, borders and alignment', outHtml.slice(0, 300));
+  await pasteHtml('S20', outHtml, 'other text, so the HTML is read');
+  R.check(j(await st('S20')) === j(qs) && (await X(`X.value('S20')`)) === 'out', 'copy: that HTML pastes back as the same look', j([await st('S20'), qs]));
+  // leave the sheet as it was for the round trips below: undo back past the Excel paste
+  for (let k = 0; k < 30 && ((await X(`X.value('M20')`)) != null || (await X(`X.value('Q20')`)) != null); k++) await X(`X.undo()`);
+  R.check((await X(`X.value('M20')`)) == null && (await mergesAt(19)) === '' && (await mergesAt(29)) === '' && !(await st('Q20')), 'the pasted and copied cells undo away step by step');
 
   /* ---------------- history, reload */
   await sel('H1'); await X(`X.cmd.fillColor('#ab1234'); X.cmd.toggle('u', 'Underline'); X.cmd.size(14)`);

@@ -1,5 +1,5 @@
 // Document editor on a phone: 390 × 844 with touch, light and dark. Layout fits, targets are 40 px,
-// wording says tap, the toolbar scrolls, the panel and dialogs are bottom sheets, editing works by tapping.
+// wording says tap, the toolbar puts what does not fit in its More menu (editors/frame.js), the panel and dialogs are bottom sheets, editing works by tapping.
 // Usage: PORT=8163 node site/scripts/dev/doc-editor-phone.mjs
 import { launch, reporter, H, EDITOR_URL, sleep } from './doc-editor-lib.mjs';
 import { PAGE_HELPERS } from './doc-editor-helpers.mjs';
@@ -19,6 +19,14 @@ async function phone(scheme, width = 390, height = 844) {
 }
 /** Visible buttons under a selector that are shorter or narrower than 40 px. */
 const smallTargets = (b, sel) => b.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && (r.height < 39.5 || r.width < 39.5); }).map(e => (e.getAttribute('aria-label') || e.textContent.trim()).slice(0, 30) + ' ' + Math.round(e.getBoundingClientRect().width) + 'x' + Math.round(e.getBoundingClientRect().height))`);
+/** Tap the formatting bar's More button, then the entry whose text matches `re` (a command that did not fit). */
+async function tapMore(b, re) {
+  await b.tapSel('.ed-doc-bar .ed-fr-tmore');
+  await b.until(`document.querySelector('.ed-fr-menu')`, 3000, 'More menu');
+  const at = await b.ev(`(() => { const x = [...document.querySelectorAll('.ed-fr-menu [role^=menuitem]')].find((m) => ${re}.test(m.textContent)); if (!x) return null; const r = x.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (!at) throw new Error(`not in the More menu: ${re}`);
+  await b.tap(at.x, at.y);
+}
 const overflowX = (b) => b.ev(`Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth`);
 
 let b;
@@ -37,14 +45,18 @@ try {
   const page = await b.ev(`(() => { const p = document.querySelector('.ed-doc-page').getBoundingClientRect(); const c = getComputedStyle(T.ed()); return { left: p.left, width: p.width, pad: parseFloat(c.paddingLeft), font: parseFloat(c.fontSize) }; })()`);
   t.ok('the page is full width with a small margin and readable text', page.left <= 1 && page.width >= 388 && page.pad <= 20 && page.font >= 16, page);
   t.ok('header shows icons only for Tools, New and Export', await b.ev(`['.ed-hd-btn--back', '.ed-hd-btn--new', '.ed-hd-btn--primary'].every(s => getComputedStyle(document.querySelector(s + ' .ed-hd-lbl')).display === 'none')`));
-  t.ok('header fits: name field, undo, redo, panel, New, Export all visible in 390 px', await b.ev(`[...document.querySelectorAll('.ed-doc-top > *')].filter(e => getComputedStyle(e).display !== 'none').every(e => e.getBoundingClientRect().right <= innerWidth + 0.5)`));
+  const headOut = await b.ev(`[...document.querySelectorAll('.ed-doc-top > *')].filter(e => getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().right > innerWidth + 0.5).map(e => e.className + ' ' + Math.round(e.getBoundingClientRect().right))`);
+  t.ok('header fits in 390 px: name field, undo, redo, panel and Export shown, the rest in More', headOut.length === 0, headOut);
   t.ok('header and toolbar buttons are at least 40 px', (await smallTargets(b, '.ed-doc-top button, .ed-doc-bar button:not([hidden])')).length === 0, await smallTargets(b, '.ed-doc-top button, .ed-doc-bar button:not([hidden])'));
-  const bar = await b.ev(`(() => { const e = document.querySelector('.ed-doc-bar'); return { scrolls: e.scrollWidth > e.clientWidth, overflow: getComputedStyle(e).overflowX, more: e.classList.contains('is-more-r') }; })()`);
-  t.ok('the toolbar scrolls sideways and fades its edge', bar.scrolls && bar.overflow === 'auto' && bar.more, bar);
-  await b.ev(`(document.querySelector('.ed-doc-bar').scrollLeft = 9999, true)`);
-  await sleep(150);
-  t.ok('scrolled to the end, the left edge fades instead', await b.ev(`document.querySelector('.ed-doc-bar').classList.contains('is-more-l') && !document.querySelector('.ed-doc-bar').classList.contains('is-more-r')`));
-  await b.ev(`(document.querySelector('.ed-doc-bar').scrollLeft = 0, true)`);
+  const bar = await b.ev(`(() => { const e = document.querySelector('.ed-doc-bar'); const m = e.querySelector('.ed-fr-tmore'); return { scrolls: e.scrollWidth > e.clientWidth + 1, hidden: e.querySelectorAll('.is-fr-ovf[data-cmd]').length, more: !!m && !m.hidden && m.getBoundingClientRect().right <= innerWidth + 0.5 }; })()`);
+  t.ok('the toolbar does not scroll sideways: what does not fit is under More', !bar.scrolls && bar.hidden > 0 && bar.more, bar);
+  await b.tapSel('.ed-doc-bar .ed-fr-tmore');
+  await b.until(`document.querySelector('.ed-fr-menu')`, 3000, 'More menu');
+  const menu = await b.ev(`(() => { const m = document.querySelector('.ed-fr-menu'); const r = m.getBoundingClientRect(); const items = [...m.querySelectorAll('[role^=menuitem]')]; return { n: items.length, left: r.left, right: r.right, bottom: r.bottom, tall: items.every((x) => x.getBoundingClientRect().height >= 40), table: items.some((x) => /table/i.test(x.textContent)) }; })()`);
+  t.ok('More lists the hidden commands, inside the screen, 40 px tall', menu.n >= bar.hidden - 1 && menu.table && menu.tall && menu.left >= 0 && menu.right <= 390.5 && menu.bottom <= 844.5, menu);
+  await b.key('Escape');
+  await sleep(100);
+  t.ok('Esc closes More and stays in the editor', await b.ev(`!document.querySelector('.ed-fr-menu') && location.hash.includes('doc-editor')`));
 
   await b.ev(`(document.querySelectorAll('.sx-toast').forEach(x => x.remove()), true)`); // shell toasts sit over the toolbar on phones
   /* tap to place the caret, type */
@@ -74,7 +86,7 @@ try {
 
   /* table picker on touch */
   await b.ev(`T.caretEnd('p:last-of-type')`);
-  await b.tapSel('.ed-doc-tb[data-cmd="table"]');
+  await tapMore(b, /table/i);
   await b.until(`document.querySelector('.ed-doc-gridcell')`, 3000, 'table picker');
   const cell = await b.ev(`(() => { const r = document.querySelector('.ed-doc-gridcell').getBoundingClientRect(); const p = T.pop().getBoundingClientRect(); return { w: r.width, inside: p.left >= 0 && p.right <= innerWidth }; })()`);
   t.ok('table size cells are big enough to tap and the picker fits', cell.w >= 30 && cell.inside, cell);
@@ -106,7 +118,7 @@ try {
   { const y = await b.ev(`document.querySelector('.ed-doc-side').getBoundingClientRect().top - 60`); await b.tap(200, y); }
   await sleep(200);
   t.ok('tapping the scrim closes the sheet', await b.ev(`!document.querySelector('.ed-doc').classList.contains('has-panel')`));
-  await b.tapSel('.ed-doc-tb[data-cmd="find"]');
+  await tapMore(b, /find/i);
   await sleep(250);
   t.ok('Find opens in the sheet with its box focused', await b.ev(`document.querySelector('.ed-doc').classList.contains('has-panel') && document.activeElement.matches('.ed-doc-findpane input[type=search]')`));
   t.ok('find fields are 16 px text (no zoom on focus) and 40 px tall', await b.ev(`[...document.querySelectorAll('.ed-doc-findpane .ed-doc-input')].every(i => parseFloat(getComputedStyle(i).fontSize) >= 16 && i.getBoundingClientRect().height >= 40)`));

@@ -127,9 +127,16 @@ try {
   R.check(fd && /Filter Region/.test(fd.title) && fd.w >= 389 && fd.bottom >= 843 && fd.n >= 5, 'tap a header arrow: the filter opens as a bottom sheet', JSON.stringify(fd));
   await closeDlg();
   await X(`X.cmd.toggleFilter()`);
-  // help speaks of taps
-  const help = await rect('.ed-sheet-top button[aria-label="Touch gestures"]');
-  await tap(help.x, help.y);
+  // help speaks of taps. On a phone the header's Help sits in its More menu (editors/frame.js); tap More, then the entry.
+  const directHelp = await rect('.ed-sheet-top button[aria-label="Touch gestures"]');
+  if (directHelp && directHelp.w) await tap(directHelp.x, directHelp.y);
+  else {
+    const more = await rect('.ed-sheet-top .ed-fr-more');
+    await tap(more.x, more.y);
+    await sleep(150);
+    const item = await X(`(() => { const b = [...document.querySelectorAll('.ed-fr-menu [role^=menuitem]')].find((x) => /Touch gestures/.test(x.textContent)); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await tap(item.x, item.y);
+  }
   const ht = await X(`document.querySelector('dialog[open]') ? document.querySelector('dialog[open]').textContent : ''`);
   R.check(/Touch gestures/.test(ht) && /Double-tap/.test(ht) && /Long-press/.test(ht) && !/click/i.test(ht), 'help lists touch gestures with "tap" wording');
   await closeDlg();

@@ -1,0 +1,146 @@
+/* Oxibench · the editor frame (DESIGN.md §4.1): the header every editor shares, its More menu and the
+ * toolbar overflow rule. Loaded by editors/loader.js before any editor's own CSS. Tokens only. */
+
+/* ------------------------------------------------ header: back · name · status ··· undo redo | view | open new | ? | ⋯ | Export */
+.ed-fr {
+  display: flex; align-items: center; gap: 4px; flex: none; min-width: 0;
+  height: 48px; padding: 0 12px; overflow: hidden;
+  background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-sans); color: var(--text-primary);
+}
+.ed-fr > * { flex: none; }
+.ed-fr-grow { flex: 1 1 0; min-width: 0; }
+.ed-fr-slot { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.ed-fr-slot.is-empty, .ed-fr-slot:empty { display: none; }
+/* groups after the name are set apart by a hairline, never by extra buttons */
+.ed-fr-slot--history, .ed-fr-slot--extra, .ed-fr-slot--file { padding: 0 4px; }
+.ed-fr-slot--extra, .ed-fr-slot--file { border-left: 1px solid var(--border-subtle); margin-left: 2px; padding-left: 8px; }
+.ed-fr-slot--file { gap: 6px; }
+.ed-fr-slot--back { padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--border-subtle); height: 28px; }
+.ed-fr-slot--export { margin-left: 4px; }
+
+/* the document: an editable name, then quiet facts */
+.ed-fr-slot--name { flex: 0 1 auto; min-width: 72px; gap: 2px; align-items: baseline; overflow: hidden; }
+.ed-fr .ed-fr-name {
+  flex: 0 1 auto; field-sizing: content; min-width: 6ch; max-width: 32vw; height: 30px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-primary); font: 600 13px var(--font-sans); text-overflow: ellipsis;
+  transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+}
+.ed-fr .ed-fr-name:hover { border-color: var(--border-subtle); }
+.ed-fr .ed-fr-name:focus { border-color: var(--border-control); background: var(--bg-canvas); outline: none; }
+.ed-fr .ed-fr-name:focus-visible { box-shadow: 0 0 0 2px var(--accent-primary); }
+.ed-fr .ed-fr-meta { margin-left: 8px; color: var(--text-secondary); font: 12px var(--font-sans); white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* status: one short line with a dot; the dot alone on a phone */
+.ed-fr-slot--status { padding: 0 4px; }
+.ed-fr .ed-fr-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-tertiary); font: 12px var(--font-sans); white-space: nowrap; }
+.ed-fr .ed-fr-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); flex: none; }
+.ed-fr .ed-fr-status[data-state="saved"] .ed-fr-dot { background: var(--success); }
+.ed-fr .ed-fr-status[data-state="saving"] .ed-fr-dot, .ed-fr .ed-fr-status[data-state="unsaved"] .ed-fr-dot { background: var(--warning); }
+.ed-fr .ed-fr-status[data-state="error"] { color: var(--danger); }
+.ed-fr .ed-fr-status[data-state="error"] .ed-fr-dot { background: var(--danger); }
+.ed-fr .ed-fr-status[data-state="working"] .ed-fr-dot { background: var(--accent-primary); animation: ed-fr-pulse 1s var(--ease-standard) infinite alternate; }
+@keyframes ed-fr-pulse { from { opacity: 1; } to { opacity: 0.3; } }
+
+/* buttons: 32 px icon squares, boxed text buttons, one primary */
+.ed-fr .ed-fr-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  height: 32px; min-width: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-md);
+  background: transparent; color: var(--text-primary); font: 500 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard), opacity var(--dur-fast);
+}
+.ed-fr .ed-fr-btn svg { flex: none; }
+.ed-fr .ed-fr-btn--icon { width: 32px; }
+.ed-fr .ed-fr-btn--text { padding: 0 12px; border-color: var(--border-strong); background: var(--bg-surface); }
+.ed-fr .ed-fr-btn:hover:not(:disabled) { background: var(--bg-elevated); }
+.ed-fr .ed-fr-btn--text:hover:not(:disabled) { border-color: var(--border-control); }
+.ed-fr .ed-fr-btn:active:not(:disabled) { transform: scale(0.97); }
+.ed-fr .ed-fr-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ed-fr .ed-fr-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.ed-fr .ed-fr-btn[aria-pressed="true"], .ed-fr .ed-fr-btn[aria-expanded="true"] { background: var(--accent-surface); color: var(--accent-text); }
+.ed-fr .ed-fr-back { padding: 0 12px 0 8px; }
+.ed-fr .ed-fr-btn--primary { border-color: transparent; background: var(--accent-primary); color: var(--on-accent); font-weight: 600; box-shadow: var(--highlight-top); }
+.ed-fr .ed-fr-btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: transparent; }
+.ed-fr .ed-fr-btn--primary[aria-expanded="true"] { background: var(--accent-hover); color: var(--on-accent); }
+[data-theme="light"] .ed-fr .ed-fr-btn--primary { background: color-mix(in oklab, var(--accent-primary) 84%, black); }
+[data-theme="light"] .ed-fr .ed-fr-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+.ed-fr .ed-fr-btn--primary:disabled { opacity: 1; background: var(--bg-sunken); color: var(--text-tertiary); box-shadow: none; }
+
+/* editor-specific controls in the view slot follow the same sizes */
+.ed-fr-slot--extra > * { flex: none; }
+
+/* items that do not fit (header or toolbar) wait in More */
+.is-fr-ovf:not(.is-fr-proxy) { display: none !important; }
+
+/* empty editor: nothing to name, undo or export yet */
+.ed-fr[data-empty="true"] .ed-fr-slot--history, .ed-fr[data-empty="true"] .ed-fr-slot--extra,
+.ed-fr[data-empty="true"] .ed-fr-slot--status, .ed-fr[data-empty="true"] .ed-fr-name, .ed-fr[data-empty="true"] .ed-fr-meta { display: none; }
+.ed-fr .ed-fr-title { display: none; padding: 0 6px; font: 600 13px var(--font-sans); color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-fr[data-empty="true"] .ed-fr-title { display: block; }
+
+/* narrower windows: facts go first, then labels of the secondary buttons */
+@media (max-width: 1100px) { .ed-fr-meta { display: none; } }
+@media (max-width: 760px) {
+  .ed-fr { gap: 2px; padding: 0 8px; }
+  .ed-fr .ed-fr-btn--text:not(.ed-fr-btn--primary) { width: 36px; padding: 0; }
+  .ed-fr .ed-fr-btn--text:not(.ed-fr-btn--primary) .ed-fr-lbl { display: none; }
+  .ed-fr-slot--back { padding-right: 4px; margin-right: 2px; }
+  .ed-fr-slot--extra, .ed-fr-slot--file { padding-left: 4px; padding-right: 0; margin-left: 0; }
+  .ed-fr-slot--history { padding: 0; }
+  .ed-fr-slot--status { padding: 0 2px; }
+  .ed-fr-slot--export { margin-left: 2px; }
+  .ed-fr-slot--name { min-width: 64px; }
+  .ed-fr .ed-fr-name { max-width: none; }
+  /* the status keeps its words for screen readers; the eye gets the dot */
+  .ed-fr .ed-fr-stxt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+@media (max-width: 480px) { .ed-fr .ed-fr-btn--primary { width: 36px; padding: 0; } .ed-fr .ed-fr-btn--primary .ed-fr-lbl { display: none; } }
+@media (pointer: coarse) {
+  .ed-fr { height: 52px; }
+  .ed-fr .ed-fr-btn { height: 40px; min-width: 40px; }
+  .ed-fr .ed-fr-btn--icon { width: 40px; }
+  .ed-fr .ed-fr-name { height: 40px; }
+}
+@media (pointer: coarse) and (max-width: 760px) { .ed-fr .ed-fr-btn--text:not(.ed-fr-btn--primary), .ed-fr .ed-fr-btn--primary { width: 40px; } }
+
+/* ------------------------------------------------ toolbars: what does not fit goes into More */
+.ed-fr-fit { overflow: hidden !important; scrollbar-width: none; }
+.ed-fr-fit > * { flex-shrink: 0; }
+.ed-fr-fit > .ed-fr-tmore { margin-left: auto; }
+.ed-fr-tmore[hidden] { display: none !important; }
+/* the editor's own button class (fit(bar, { cls })) styles More like its neighbours; this is the fallback */
+.ed-fr-tmore:not([class*="-btn"]):not([class*="-mbtn"]):not([class*="-tool"]):not([class*="-tb"]) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  min-width: 32px; height: 32px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius-md);
+  background: transparent; color: var(--text-primary); font: 500 13px/1 var(--font-sans); cursor: pointer;
+}
+@media (pointer: coarse) { .ed-fr-tmore:not([class*="-btn"]):not([class*="-mbtn"]):not([class*="-tool"]):not([class*="-tb"]) { min-width: 40px; height: 40px; } }
+.ed-fr-tmore[aria-expanded="true"] { background: var(--accent-surface); color: var(--accent-text); }
+.ed-fr-tmore:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+
+/* ------------------------------------------------ the More menu (and any frame menu) */
+.ed-fr-menu {
+  position: fixed; z-index: 1200; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); overflow: auto; padding: 4px;
+  background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.08);
+  font: 13px var(--font-sans); animation: ed-fr-in var(--dur-fast) var(--ease-emphasized);
+}
+.ed-fr-menu:focus { outline: none; }
+@keyframes ed-fr-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.ed-fr-mi {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.ed-fr-mi:hover:not(:disabled), .ed-fr-mi:focus-visible { background: var(--accent-surface); color: var(--accent-text); outline: none; }
+.ed-fr-mi:disabled { opacity: 0.45; cursor: not-allowed; }
+.ed-fr-mico { display: inline-flex; width: 18px; justify-content: center; flex: none; color: var(--text-secondary); }
+.ed-fr-mico svg { width: 16px; height: 16px; }
+.ed-fr-mi[aria-checked="true"] .ed-fr-mico { color: var(--accent-text); }
+.ed-fr-mlbl { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-fr-mkbd { margin-left: 16px; color: var(--text-tertiary); font: 12px var(--font-sans); white-space: nowrap; }
+.ed-fr-msep { height: 1px; margin: 4px 6px; background: var(--border-subtle); }
+.ed-fr-mrow { display: flex; align-items: center; gap: 10px; padding: 4px 10px; }
+.ed-fr-mrow .ed-fr-mlbl { color: var(--text-secondary); }
+.ed-fr-msel { height: 32px; max-width: 170px; padding: 0 8px; border: 1px solid var(--border-control); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--text-primary); font: 13px var(--font-sans); }
+@media (pointer: coarse) { .ed-fr-mi { min-height: 44px; } .ed-fr-msel { height: 40px; } }
+@media (prefers-reduced-motion: reduce) { .ed-fr-menu { animation: none; } .ed-fr-status[data-state="working"] .ed-fr-dot { animation: none; } }
