@@ -1,13 +1,17 @@
 // End-to-end check of the video editor in headless Chrome for Testing.
 //   PORT=8103 node site/scripts/serve.mjs &
-//   node site/scripts/dev/video-editor-e2e.mjs <fixtures dir with a.mp4 b.webm pic.png music.mp3> <out dir>
+//   node site/scripts/dev/video-editor-e2e.mjs [fixtures dir with a.mp4 b.webm pic.png music.mp3] [out dir]
+// Without arguments it makes the fixtures (ffmpeg) and the output folder in the OS temp folder and removes
+// them at exit; then it also runs video-editor-verify.mjs on its own exports. Exit code 1 on any failure.
 // Imports through the real file picker, edits with real pointer and key events, exports MP4,
 // WebM, GIF and PNG, writes them to <out dir> and prints a JSON report; ffprobe checks are done
 // by the caller (see video-editor-verify.sh in the report).
 import fs from 'node:fs'; import path from 'node:path';
 import { launch } from './video-editor-cdp.mjs';
-const [,, fx, out] = process.argv;
-const BASE = process.env.BASE || 'http://localhost:8103/';
+import { fixtureDir, workDir } from './editors-fixtures.mjs';
+const fx = fixtureDir(process.argv[2], 'video-e2e', ['a.mp4', 'b.webm', 'pic.png', 'music.mp3']);
+const out = workDir(process.argv[3], 'video-e2e');
+const BASE = process.env.BASE || `http://localhost:${process.env.PORT || 8103}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const report = {};
 
@@ -90,7 +94,7 @@ try {
   report.media = await b.ev(`window.__oxiVideoApp.project.media.map(m=>({name:m.name,kind:m.kind,dur:+(m.duration||0).toFixed(3),w:m.width,h:m.height,audio:m.hasAudio,thumbs:window.__oxiVideoApp.rtOf(m.id).thumbs.length}))`);
   await b.shot(path.join(out, 'e2e-1-imported.png'));
 
-  // Arrange: drag b.webm (3rd main clip) before pic.png (2nd).
+  // Arrange: the picker imports a.mp4, b.webm, pic.png in that order; drag pic.png (3rd main clip) before b.webm (2nd).
   const main = () => b.ev(`OXI_VIDEO.mainClips(window.__oxiVideoApp.project).map(c=>({id:c.id,name:window.__oxiVideoApp.media(c.media).name}))`);
   let m = await main();
   const pB = await center(b, `.ed-video-clip[data-clip="${m[2].id}"]`);
@@ -110,7 +114,7 @@ try {
   await key(b, 's');
   report.afterSplit = (await state(b)).clips.filter((c) => c.track === 'main').map((c) => [c.name, c.start, c.in, c.out]);
 
-  // Crossfade: select the clip after the split (b.webm, now 3rd), Transitions tab, Crossfade.
+  // Crossfade: select the third main clip by start time (pic.png, after the split), Transitions tab, Crossfade.
   m = await main();
   const pB2 = await center(b, `.ed-video-clip[data-clip="${m[2].id}"]`);
   await click(b, pB2.x, pB2.y + 8);
@@ -167,4 +171,26 @@ try {
 report.console = b.logs.filter((l) => !/\[(log|info|debug)\]/.test(l));
 fs.writeFileSync(path.join(out, 'e2e-report.json'), JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
-b.close(); process.exit(0);
+
+// What the report has to show. (The files themselves are checked with ffprobe by video-editor-verify.mjs.)
+let passes = 0, fails = 0;
+const check = (ok, what, extra = '') => { if (ok) passes++; else fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}${extra ? '  ' + extra : ''}`); };
+const names = (a) => (a || []).map((c) => (Array.isArray(c) ? c[0] : c));
+check(!report.error, 'the run finished without a script error', report.error || '');
+check((report.media || []).length === 4 && report.media.every((m) => m.kind === 'image' || m.dur > 2), 'four files import with their durations', JSON.stringify((report.media || []).map((m) => [m.name, m.dur])));
+check(report.media && report.media.filter((m) => m.kind !== 'audio').every((m) => m.thumbs > 0), 'video and image clips have thumbnails');
+check(JSON.stringify(report.afterArrange) === JSON.stringify(['a.mp4', 'pic.png', 'b.webm']), 'dragging pic.png onto b.webm reorders the main track', JSON.stringify(report.afterArrange));
+check((report.afterTrim || []).find((c) => c[0] === 'a.mp4')?.[2] === 3, 'dragging the right edge of a.mp4 trims one second', JSON.stringify(report.afterTrim));
+check(names(report.afterSplit).filter((n) => n === 'a.mp4').length === 2, 'S splits a.mp4 into two clips at the playhead', JSON.stringify(report.afterSplit));
+check((report.afterTransition || []).some((c) => c[3] === 'crossfade'), 'the Crossfade button sets a crossfade on the selected clip', JSON.stringify(report.afterTransition));
+check((report.text || []).length === 1 && report.text[0].name === 'Oxibench export test', 'T adds a text clip with the typed text');
+check(report.settings?.aspect === '9:16' && report.undoRedo?.undone === '16:9' && report.undoRedo?.redone === '9:16', 'the 9:16 button sets the aspect; Ctrl+Z / Ctrl+Shift+Z undo and redo it', JSON.stringify(report.undoRedo));
+for (const [k, type] of [['exportMp4', 'video/mp4'], ['exportWebm', 'video/webm'], ['exportGif', 'image/gif'], ['exportPng', 'image/png']]) {
+  const x = report[k] || {};
+  check(!x.error && x.type === type && x.size > 1000, `${k.slice(6).toUpperCase()} export finishes`, x.error || `${x.name} ${x.size} bytes`);
+}
+check((report.dl || []).length === 4, 'four files were handed to the download hook', JSON.stringify((report.dl || []).map((d) => d.name)));
+check(report.console.length === 0, 'no console errors', report.console.join(' | '));
+console.log(`\n${passes} passed, ${fails} failed`);
+await b.close();
+process.exit(fails ? 1 : 0);

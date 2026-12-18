@@ -2,14 +2,16 @@
 // measured on a real export, tracks (mute, solo, pan), clipboard and structure commands, markers,
 // loop and selection playback, cancelling an export, and playhead smoothness on a long file.
 //
-//   PORT=8105 node site/scripts/dev/audio-editor-features.mjs <fixtureDir> <workDir>
+//   PORT=8105 node site/scripts/dev/audio-editor-features.mjs [fixtureDir] [workDir]
+// Without arguments it makes its own fixtures and work folder in the OS temp folder (removed at exit).
 import { launch, sleep } from './audio-editor-lib.mjs';
 import { exporter, makeReporter, near, peakDb, probe, rms } from './audio-editor-helpers.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fixtureDir, workDir } from './editors-fixtures.mjs';
 
-const [, , fix, work] = process.argv;
-if (!fix || !work) { console.error('usage: audio-editor-features.mjs <fixtureDir> <workDir>'); process.exit(2); }
+const fix = fixtureDir(process.argv[2], 'audio-feat', ['a.wav', 'b.mp3', 'c.m4a', 'd.flac', 'e.ogg', 'f.opus', 'g.mp4', 'ramp.wav', 'low.wav', 'gate.wav', 'quiet.wav', 'long.wav']);
+const work = workDir(process.argv[3], 'audio-feat');
 fs.rmSync(path.join(work, 'dl2'), { recursive: true, force: true });
 const dl = path.join(work, 'dl2');
 const base = `http://localhost:${process.env.PORT || 8105}/?mode=simple`;

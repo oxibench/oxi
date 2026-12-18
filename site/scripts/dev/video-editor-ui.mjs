@@ -1,10 +1,14 @@
 // UI checks of the video editor: sample project, playback, autosave restore, MKV/HEVC import,
 // the real-time MediaRecorder fallback, and screenshots at 1440 and 390 px in both themes.
-//   node site/scripts/dev/video-editor-ui.mjs <fixtures dir> <out dir>      (server on :8103)
+//   node site/scripts/dev/video-editor-ui.mjs [fixtures dir] [out dir]      (server on PORT, default 8103)
+// Without arguments it makes the fixtures (ffmpeg) and the screenshot folder in the OS temp folder and
+// removes them at exit. Exit code 1 if a check fails.
 import fs from 'node:fs'; import path from 'node:path';
 import { launch } from './video-editor-cdp.mjs';
-const [,, fx, out] = process.argv;
-const BASE = process.env.BASE || 'http://localhost:8103/';
+import { fixtureDir, workDir } from './editors-fixtures.mjs';
+const fx = fixtureDir(process.argv[2], 'video-ui', ['a.mp4', 'a.mkv', 'hevc.mp4']);
+const out = workDir(process.argv[3], 'video-ui');
+const BASE = process.env.BASE || `http://localhost:${process.env.PORT || 8103}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const report = {};
 const MOUNT = (pre = '') => `(async()=>{ ${pre}
@@ -121,4 +125,22 @@ for (const theme of ['dark', 'light']) {
 }
 fs.writeFileSync(path.join(out, 'ui-report.json'), JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
-process.exit(0);
+
+let passes = 0, fails = 0;
+const check = (ok, what, extra = '') => { if (ok) passes++; else fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}${extra ? '  ' + extra : ''}`); };
+const clean = (a) => Array.isArray(a) && a.length === 0;
+check(report.sampleReady && report.sample?.clips.length === 5 && report.sample.dur > 10, 'the sample project loads: five clips, over 10 s', JSON.stringify(report.sample?.clips));
+check(report.playback?.playing && report.playback.t > 1 && report.playback.pixel?.some((v) => v > 0) && report.playback.audio === 'running', 'it plays in real time: the clock moves, the canvas shows a picture, audio is running', JSON.stringify(report.playback));
+check(report.restored && report.restoredSame && (report.restoreToasts || []).some((t) => /restored/i.test(t)), 'after a reload the project comes back with the same clips');
+check(clean(report.console1), 'no console errors on the desktop run', JSON.stringify(report.console1));
+for (const t of ['dark', 'light']) {
+  check(clean(report[`overflow390${t}`]), `390 px ${t}: nothing sticks out sideways`, JSON.stringify(report[`overflow390${t}`]));
+  check(clean(report[`console390${t}`]), `390 px ${t}: no console errors`, JSON.stringify(report[`console390${t}`]));
+}
+check((report.containers || []).length === 2 && report.containers.every((c) => c.status === 'ready' && c.w === 320 && c.dur > 1.9), 'MKV and HEVC files import and become ready', JSON.stringify(report.containers));
+check(report.engineRemux?.size > 1000 && Math.abs(report.engineRemux.duration - 3.02) < 0.1, 'the engine remuxes the MKV to a playable MP4', JSON.stringify(report.engineRemux));
+check(clean(report.console3), 'no console errors on the container run', JSON.stringify(report.console3));
+check(/real time/.test(report.fallbackSummary || '') && /Done/.test(report.fallbackStatus || '') && /real-time recording/.test(report.fallbackStatus || ''), 'without WebCodecs the export falls back to real-time recording and finishes', JSON.stringify(report.fallbackStatus));
+check(clean(report.console4), 'no console errors on the fallback run', JSON.stringify(report.console4));
+console.log(`\n${passes} passed, ${fails} failed`);
+process.exit(fails ? 1 : 0);

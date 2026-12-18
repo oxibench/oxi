@@ -3,16 +3,18 @@
 // decode every export again with ffprobe/ffmpeg and check duration, channels and the faded region.
 //
 //   node site/scripts/serve.mjs            (PORT=8105)
-//   PORT=8105 node site/scripts/dev/audio-editor-e2e.mjs <fixtureDir> <workDir>
+//   PORT=8105 node site/scripts/dev/audio-editor-e2e.mjs [fixtureDir] [workDir]
 //
-// Fixtures (ffmpeg): a.wav 440 Hz stereo 6 s, b.mp3 880 Hz mono 4 s, c.m4a, d.flac, e.ogg, f.opus, g.mp4.
+// Without arguments it makes its own fixtures (ffmpeg, editors-fixtures.mjs) and work folder in the OS
+// temp folder and removes them at exit. Fixtures used: a.wav 440 Hz stereo 6 s, b.mp3 880 Hz mono 4 s.
 import { launch, sleep } from './audio-editor-lib.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fixtureDir, workDir } from './editors-fixtures.mjs';
 
-const [, , fix, work] = process.argv;
-if (!fix || !work) { console.error('usage: audio-editor-e2e.mjs <fixtureDir> <workDir>'); process.exit(2); }
+const fix = fixtureDir(process.argv[2], 'audio-e2e', ['a.wav', 'b.mp3']);
+const work = workDir(process.argv[3], 'audio-e2e');
 fs.rmSync(path.join(work, 'dl'), { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const dl = path.join(work, 'dl');

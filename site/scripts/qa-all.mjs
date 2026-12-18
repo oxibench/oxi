@@ -54,6 +54,13 @@ const SUITES = [
   ['editor-chains', dev('editor-chains.mjs'), [], {}, 10],
   // The shared editor header and toolbars (editors/frame.js, DESIGN.md §4.1) in all six editors, desktop and phone.
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
+  // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
+  ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],
+  ['audio-editor-e2e', dev('audio-editor-e2e.mjs'), [], {}, 5],
+  ['audio-editor-features', dev('audio-editor-features.mjs'), [], {}, 10],
+  ['video-editor-e2e', dev('video-editor-e2e.mjs'), [], {}, 5],
+  ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
+  ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.

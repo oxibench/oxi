@@ -1,7 +1,16 @@
 // Verifies the files written by video-editor-e2e.mjs with ffprobe / ffmpeg.
-//   node site/scripts/dev/video-editor-verify.mjs <out dir>
+//   node site/scripts/dev/video-editor-verify.mjs [out dir]
+// With an out dir: checks what an earlier video-editor-e2e.mjs run left there. Without one: runs the
+// e2e script into a temp folder (removed at exit; needs the server, PORT as for the e2e script), then checks that.
 import { execFileSync, spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
-const out = process.argv[2];
+import { fileURLToPath } from 'node:url';
+import { scratchDir } from './editors-fixtures.mjs';
+let out = process.argv[2];
+if (!out) {
+  out = scratchDir('video-verify');
+  const r = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'video-editor-e2e.mjs'), '-', out], { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.status !== 0) { console.log((r.stdout || '').split('\n').filter((l) => /^FAIL/.test(l)).join('\n')); console.log(`FAIL  video-editor-e2e.mjs exited with ${r.status}`); process.exit(1); }
+}
 const rep = JSON.parse(fs.readFileSync(path.join(out, 'e2e-report.json'), 'utf8'));
 const probe = (f) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,r_frame_rate,duration,sample_rate,channels:format=duration', '-of', 'json', f]));
 const rgb = (file, W, H, t) => execFileSync('ffmpeg', ['-v', 'error', ...(t !== undefined ? ['-ss', String(t)] : []), '-i', file, '-frames:v', '1', '-vf', `scale=${W}:${H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 28 });

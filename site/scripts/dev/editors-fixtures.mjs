@@ -2,9 +2,29 @@
 //   node site/scripts/dev/editors-fixtures.mjs <dir>
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-export function makeFixtures(dir) {
+/** A fresh `oxi-<prefix>-…` directory under the OS temp folder, removed when the process exits. */
+export function scratchDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `oxi-${prefix}-`));
+  process.once('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* still busy */ } });
+  return dir;
+}
+
+/** The fixture directory a check uses: the one named on the command line ('-' means none), else a throwaway one with just `names`. */
+export function fixtureDir(arg, prefix, names) {
+  return arg && arg !== '-' ? makeFixtures(arg, names) : makeFixtures(scratchDir(`${prefix}-fx`), names);
+}
+
+/** The work directory a check writes into: the one named on the command line, else a throwaway one. */
+export function workDir(arg, prefix) {
+  if (arg && arg !== '-') { fs.mkdirSync(arg, { recursive: true }); return arg; }
+  return scratchDir(`${prefix}-work`);
+}
+
+/** `names` limits which fixtures are made (default: all of them, including the 79 MB long.wav). */
+export function makeFixtures(dir, names = null) {
   fs.mkdirSync(dir, { recursive: true });
   const sine = (f, d, rate = 48000) => ['-f', 'lavfi', '-i', `sine=frequency=${f}:duration=${d}:sample_rate=${rate}`];
   const jobs = {
@@ -37,6 +57,7 @@ export function makeFixtures(dir) {
     'a.mov': ['-f', 'lavfi', '-i', 'testsrc2=duration=3:size=320x240:rate=25', ...sine(440, 3), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest'],
   };
   for (const [name, args] of Object.entries(jobs)) {
+    if (names && !names.includes(name)) continue;
     const out = path.join(dir, name);
     if (fs.existsSync(out) && fs.statSync(out).size > 0) continue;
     const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args, out], { encoding: 'utf8' });
@@ -44,7 +65,7 @@ export function makeFixtures(dir) {
   }
   // A corrupt MP4: a real header, then garbage.
   const bad = path.join(dir, 'corrupt.mp4');
-  if (!fs.existsSync(bad) && fs.existsSync(path.join(dir, 'g.mp4'))) {
+  if ((!names || names.includes('corrupt.mp4')) && !fs.existsSync(bad) && fs.existsSync(path.join(dir, 'g.mp4'))) {
     const src = fs.readFileSync(path.join(dir, 'g.mp4'));
     const out = Buffer.from(src.subarray(0, 2048));
     for (let i = 1024; i < 2048; i++) out[i] = (i * 131) & 255;
@@ -52,7 +73,7 @@ export function makeFixtures(dir) {
   }
   // Not a media file at all, named like one.
   const txt = path.join(dir, 'notmedia.mp4');
-  if (!fs.existsSync(txt)) fs.writeFileSync(txt, 'this is plain text, not a video');
+  if ((!names || names.includes('notmedia.mp4')) && !fs.existsSync(txt)) fs.writeFileSync(txt, 'this is plain text, not a video');
   return dir;
 }
 if (process.argv[1] && process.argv[1].endsWith('editors-fixtures.mjs')) { console.log(makeFixtures(process.argv[2] || './fixtures')); }

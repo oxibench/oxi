@@ -136,7 +136,15 @@ export async function launch({ width = 1440, height = 900, mobile = false, downl
       fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
     },
     async setTheme(theme) { await ev(`document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)}); true`); await sleep(200); },
-    async close() { try { await send('Browser.close'); } catch { /* gone */ } proc.kill(); },
+    // Chrome keeps writing to its profile until it exits, so wait for that before removing the folder
+    // (a remove at process exit raced it and left an oxi-audio-ed-* folder behind on every run).
+    async close() {
+      const exited = new Promise((r) => proc.once('exit', r));
+      try { await send('Browser.close'); } catch { /* gone */ }
+      proc.kill();
+      await Promise.race([exited, sleep(5000)]);
+      if (!profile) try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the exit hook tries again */ }
+    },
   };
   return api;
 }
