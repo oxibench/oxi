@@ -145,9 +145,25 @@ try {
   await sel('F2');
   await X(`X.cmd.border('bottom')`);
   await sel('K20');
-  R.check((await bd('F2')) === 'b' && (await bd('F3')) === 't', 'a bottom border is also the top of the cell below', `${await bd('F2')} ${await bd('F3')}`);
+  R.check((await bd('F2')) === 'b' && !(await st('F3')), 'a bottom border does not style the empty cell below', `${await bd('F2')} ${j(await st('F3'))}`);
   R.check((await edge('F2', 'bottom')) < 200, 'bottom border visible');
   await X(`X.undo()`);
+  await sel('F2'); await X(`X.cmd.fillColor('#33aa66')`); await sel('F2'); await X(`X.cmd.border('bottom')`);
+  // the line on a styled neighbour is shared, so "No borders" on either cell clears it
+  await sel('F1'); await X(`X.cmd.border('bottom')`); await sel('K20');
+  R.check((await bd('F1')) === 'b' && (await bd('F2')).includes('t') && (await bd('F2')).includes('b'), 'a border shared with a styled cell is set on both', `${await bd('F1')} ${await bd('F2')}`);
+  await sel('F2'); await X(`X.cmd.border('none')`); await sel('K20');
+  R.check(!(await bd('F1')) && !(await bd('F2')), 'no border on one cell clears the shared line from both', `${await bd('F1')} ${await bd('F2')}`);
+  await X(`X.undo(); X.undo(); X.undo(); X.undo()`);
+  {
+    const u0 = await X(`(() => { const u = X.S.cur.used(); return [u.rows, u.cols].join(); })()`);
+    const [rows, cols] = u0.split(',').map(Number);
+    const last = String.fromCharCode(64 + cols) + rows;
+    await sel(last); await X(`X.cmd.border('outer')`); await sel('A1');
+    const u1 = await X(`(() => { const u = X.S.cur.used(); return [u.rows, u.cols].join(); })()`);
+    R.check(u1 === u0 && (await bd(last)) === 'trbl', 'a border on the last data cell does not grow the used range (or the export)', `${u0} -> ${u1} at ${last}`);
+    await X(`X.undo()`);
+  }
   await sel('B3', 'D5'); await X(`X.cmd.border('none')`);
 
   /* ---------------- merged cells */

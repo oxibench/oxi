@@ -3632,7 +3632,7 @@
     }
     /* ------------------------------------------------ borders and merged cells */
     const BORDER_LABELS = { all: "All borders", outer: "Outer borders", inner: "Inner borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", none: "No borders" };
-    /** One thin line, in the text colour (black when there is none). A line shared with a neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
+    /** One thin line, in the text colour (black when there is none). A line shared with a styled or selected neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
     function applyBorders(kind) {
       const sh = S.cur;
       if (!sh || !BORDER_LABELS[kind]) return;
@@ -3647,7 +3647,12 @@
         const e = get(r, c);
         if (on) e.bd.add(side); else e.bd.delete(side);
         const nr = r + (side === "b" ? 1 : side === "t" ? -1 : 0), nc = c + (side === "r" ? 1 : side === "l" ? -1 : 0);
-        if (nr >= 0 && nc >= 0 && nr < MAXR && nc < MAXC) { const n = get(nr, nc); if (on) n.bd.add(OPP[side]); else n.bd.delete(OPP[side]); }
+        if (!(nr >= 0 && nc >= 0 && nr < MAXR && nc < MAXC)) return;
+        // Adding: copy the line to a neighbour only inside the selection or one that is already styled, so a border
+        // on the edge of the data does not style (and export) the empty cell beyond it. Clearing clears both sides.
+        const inSel = nr >= s.r0 && nr <= s.r1 && nc >= s.c0 && nc <= s.c1;
+        if (on && !inSel && !sh.styleAt(nr, nc)) return;
+        const n = get(nr, nc); if (on) n.bd.add(OPP[side]); else n.bd.delete(OPP[side]);
       };
       for (let r = s.r0; r <= s.r1; r++) {
         if (!isShown(r)) continue;
