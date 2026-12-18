@@ -2717,7 +2717,7 @@
         thumb,
         el("span", { class: "pt-main" }, el("span", { class: "pt-name", title: f.name, text: `${i + 1}. ${f.name}` }), metaEl),
         rng,
-        el("button", { type: "button", class: "pt-rm", "aria-label": `Remove ${f.name}`, title: "Remove", onClick: () => remove(f) }, svgIcon("x", 16)),
+        el("button", { type: "button", class: "btn btn--ghost btn--sm pt-rm-text", "aria-label": `Remove ${f.name}`, text: "Remove", onClick: () => remove(f) }),
         err);
     }
     function draw() {
@@ -2768,7 +2768,7 @@
     tools.append(
       el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Sort A–Z", onClick: () => { list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })); draw(); } }),
       el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reverse", onClick: () => { list.reverse(); draw(); } }),
-      el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Remove all", onClick: () => { for (const f of list) kit.renderer.dropFor(f); list.length = 0; ctx.status(null); draw(); } }));
+      el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear all", onClick: () => { for (const f of list) kit.renderer.dropFor(f); list.length = 0; ctx.status(null); draw(); } }));
 
     async function add(files) {
       ctx.status(null);

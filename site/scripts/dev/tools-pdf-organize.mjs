@@ -83,8 +83,8 @@ export async function merge(T) {
   await standardChecks(T, p, 'merge');
 
   // problem files
-  await click(p, '.pt-tools .btn:nth-child(3)'); // Remove all
-  T.ok('merge: Remove all empties the list and disables the action', (await p.ev(`document.querySelectorAll('.pt-row').length`)) === 0 && (await railBtn(p)).disabled === true);
+  await click(p, '.pt-tools .btn:nth-child(3)'); // Clear all
+  T.ok('merge: Clear all empties the list and disables the action', (await p.ev(`document.querySelectorAll('.pt-row').length`)) === 0 && (await railBtn(p)).disabled === true);
   const enc = mkPdf([{ text: 'secret' }], { encrypt: true });
   await dropFiles(p, [{ name: 'locked.pdf', data: enc }, { name: 'fake.pdf', data: Buffer.from('this is not a pdf at all') }, { name: 'empty.pdf', data: Buffer.alloc(0) }, { name: 'cut.pdf', data: A.subarray(0, Math.floor(A.length / 2)) }, { name: 'ok.pdf', data: C }]);
   await p.sleep(1500);
