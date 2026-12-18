@@ -68,10 +68,13 @@
   }
   const p2 = (n) => String(n).padStart(2, "0");
 
-  /* Number formats: gen (default), num 1,234.50, pct 12.50%, usd $1,234.50, eur €1,234.50, gbp £1,234.50, date 2024-01-31, datetime 2024-01-31 14:05. */
-  const FORMATS = [["gen", "General"], ["num", "Number 1,234.50"], ["pct", "Percent 12.50%"], ["usd", "Currency $"], ["eur", "Currency €"], ["gbp", "Currency £"], ["date", "Date 2024-01-31"], ["datetime", "Date and time"]];
+  /* Number formats: gen (default), num 1,234.50, fix 1234.50, pct 12.50%, usd $1,234.50, eur €1,234.50, gbp £1,234.50,
+     date 2024-01-31, time 14:05:00, datetime 2024-01-31 14:05, text (shown and kept as typed). */
+  const FORMATS = [["gen", "General"], ["num", "Number 1,234.50"], ["fix", "Fixed 1234.50"], ["pct", "Percent 12.50%"], ["usd", "Currency $"], ["eur", "Currency €"], ["gbp", "Currency £"], ["date", "Date 2024-01-31"], ["time", "Time 14:05:00"], ["datetime", "Date and time"], ["text", "Text"]];
+  const FMT_IDS = new Set(FORMATS.map(([v]) => v));
   const CUR = { usd: "$", eur: "€", gbp: "£" };
   const nf2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const nf2plain = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
   function fmtGeneral(v) {
     if (!Number.isFinite(v)) return "#NUM!";
     if (Object.is(v, -0)) return "0";
@@ -86,6 +89,11 @@
       if (!Number.isFinite(v)) return "#NUM!";
       switch (fmt) {
         case "num": return nf2.format(v);
+        case "fix": return nf2plain.format(v);
+        case "time": {
+          const p = serialParts(v);
+          return p ? `${p2(p.hh)}:${p2(p.mm)}:${p2(p.ss)}` : fmtGeneral(v);
+        }
         case "pct": return `${nf2.format(v * 100).replace(/,/g, "")}%`;
         case "usd": case "eur": case "gbp": return `${v < 0 ? "-" : ""}${CUR[fmt]}${nf2.format(Math.abs(v))}`;
         case "date": case "datetime": {
@@ -102,6 +110,53 @@
     return String(v);
   }
 
+  /* A number format code (Excel's formatCode, mso-number-format, a Google Sheets pattern) as one of this editor's formats,
+     or null when none is equivalent. Only read with string tests: nothing in a code is ever run. */
+  const NAMED_FMT = { general: "gen", standard: "num", fixed: "fix", percent: "pct", currency: "usd", "short date": "date", "medium date": "date", "long date": "date", "general date": "datetime", "short time": "time", "medium time": "time", "long time": "time", "@": "text", text: "text" };
+  function fmtFromCode(raw) {
+    if (typeof raw !== "string") return null;
+    const code = raw.trim();
+    if (!code || code.length > 255) return null;
+    const named = NAMED_FMT[code.toLowerCase()];
+    if (named) return named;
+    // the first section only (the one for positive numbers); quotes and backslashes mark literal text
+    let sec = "", q = false;
+    for (let i = 0; i < code.length; i++) {
+      const ch = code[i];
+      if (ch === "\\" && !q) { sec += ch + (code[i + 1] || ""); i++; continue; }
+      if (ch === '"') q = !q;
+      else if (ch === ";" && !q) break;
+      sec += ch;
+    }
+    let lit = "";
+    let s = sec
+      .replace(/"([^"]*)"?/g, (m, t) => { lit += t; return " "; })
+      .replace(/\\(.)/g, (m, ch) => { lit += ch; return " "; })
+      .replace(/\[\$([^\]-]*)[^\]]*\]/g, (m, sym) => { lit += sym; return " "; })
+      .replace(/\[(h+|m+|s+)\]/gi, "h")
+      .replace(/\[[^\]]*\]/g, " ")
+      .replace(/[_*]./g, " ");
+    if (/^\s*general\s*$/i.test(s)) return "gen";
+    s = s.replace(/general/gi, "0");
+    // unquoted letters other than date, time, era and exponent tokens: not a number format (e.g. "expression(…)")
+    if (/[^ymdhsegb]/i.test(s.replace(/am\/pm|a\/p/gi, "").replace(/[^A-Za-z]/g, ""))) return null;
+    const digits = /[0#?]/.test(s);
+    if (/@/.test(s) && !digits) return "text";
+    const hasDate = /[yd]/i.test(s), hasTime = /[hs]/i.test(s) || /am\/pm|a\/p/i.test(s);
+    if (hasDate) return hasTime ? "datetime" : "date";
+    if (hasTime) return "time";
+    if (!digits) return /m/i.test(s) ? "date" : null;
+    if (/%/.test(s)) return "pct";
+    if (/e[+-]/i.test(s)) return null;
+    const cur = lit + s;
+    if (/€|\bEUR\b/i.test(cur)) return "eur";
+    if (/£|\bGBP\b/i.test(cur)) return "gbp";
+    if (/\$|\bUSD\b/i.test(cur)) return "usd";
+    if (/[¥₹₩₽¤]|\b[A-Z]{3}\b/.test(cur)) return null;
+    if (/[0#?],[0#?]/.test(s)) return "num";
+    if (/\.[0#?]/.test(s)) return "fix";
+    return null;
+  }
   /** What a typed (or pasted) text means: {v, fmt} for a value, {f} for a formula. `noFormula` for CSV import. */
   const RX_NUM = /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)?(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
   const RX_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/;
@@ -730,12 +785,31 @@
   //   b i u sk  bold, italic, underline, strikethrough (0/1)      al  "l" | "c" | "r" horizontal alignment
   //   va  "t" | "m" | "b" vertical alignment                       wr  wrap text (0/1)
   //   fg  text colour "#rrggbb" ("" = automatic)                   bg  fill colour "#rrggbb" ("" = none)
-  //   sz  font size in points (0 = the default, 11)                bd  borders, a subset of "trbl" in that order (one thin line)
-  //   fmt number format
-  // A border's colour follows the text colour (fg), or is automatic (black) when there is none.
+  //   sz  font size in points (0 = the default, 11)                bd  borders: the sides "trbl" in that order, each followed by
+  //   fmt number format                                                its line when it is not thin: "t2rb6" = top medium, right thin, bottom double
+  // Lines: 1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double (BD_LINES). Sessions saved before line styles hold plain
+  // sides ("trbl"), which read as thin. A border's colour follows the text colour (fg), or is automatic (black) when there is none.
   const STYLE_CACHE = new Map();
   const BD_ORDER = "trbl";
-  const normBd = (s) => { let o = ""; for (const ch of BD_ORDER) if (s && String(s).includes(ch)) o += ch; return o; };
+  const BD_LINES = ["", "thin", "medium", "thick", "dashed", "dotted", "double"];
+  const BD_NAMES = ["", "Thin", "Medium", "Thick", "Dashed", "Dotted", "Double"];
+  /** The line on one side of a bd string: 0 for none, else 1–6. */
+  const bdLine = (bd, ch) => { const i = bd ? bd.indexOf(ch) : -1; if (i < 0) return 0; const n = bd.charCodeAt(i + 1) - 48; return n >= 2 && n <= 6 ? n : 1; };
+  /** A bd string from the line on each side (0 none, 1–6), in the canonical order. */
+  const bdOf = (t, r, b, l) => { let o = ""; for (const [ch, n] of [["t", t], ["r", r], ["b", b], ["l", l]]) { const k = Math.trunc(Number(n)) || 0; if (k >= 1 && k <= 6) o += k === 1 ? ch : ch + k; } return o; };
+  /** Any bd-like text (a session, a paste) as the canonical string: unknown characters are dropped, a missing line is thin. */
+  const normBd = (s) => {
+    if (!s) return "";
+    const t = String(s).slice(0, 32);
+    const lv = { t: 0, r: 0, b: 0, l: 0 };
+    let side = "";
+    for (const ch of t) {
+      if (ch === "t" || ch === "r" || ch === "b" || ch === "l") { side = ch; if (!lv[ch]) lv[ch] = 1; }
+      else if (side && ch >= "1" && ch <= "6") { lv[side] = +ch; side = ""; }
+      else side = "";
+    }
+    return bdOf(lv.t, lv.r, lv.b, lv.l);
+  };
   const normHex = (v) => {
     const t = typeof v === "string" ? v.trim() : "";
     if (/^#[0-9a-f]{6}$/i.test(t)) return t.toLowerCase();
@@ -744,13 +818,15 @@
   };
   const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 24, 36];
   const DEFAULT_PT = 11;
+  /** A number format this editor has ("" for General); anything else (an old or hostile session) reads as General. */
+  const normFmt = (f) => (typeof f === "string" && f !== "gen" && FMT_IDS.has(f) ? f : "");
   const normSz = (v) => { const n = Math.round(Number(v) * 2) / 2; return Number.isFinite(n) && n >= 4 && n <= 96 && n !== DEFAULT_PT ? n : 0; };
-  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${o.fmt && o.fmt !== "gen" ? o.fmt : ""}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}`;
+  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${normFmt(o.fmt)}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}`;
   function style(o) {
     if (!o) return null;
     const b = o.b ? 1 : 0, i = o.i ? 1 : 0, u = o.u ? 1 : 0, sk = o.sk ? 1 : 0, wr = o.wr ? 1 : 0;
     const al = o.al === "l" || o.al === "c" || o.al === "r" ? o.al : "", va = o.va === "t" || o.va === "m" || o.va === "b" ? o.va : "";
-    const fmt = o.fmt && o.fmt !== "gen" ? o.fmt : "";
+    const fmt = normFmt(o.fmt);
     const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd);
     if (!b && !i && !u && !sk && !wr && !al && !va && !fmt && !fg && !bg && !sz && !bd) return null;
     const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}`;
@@ -1388,22 +1464,21 @@
   }
   const ooxmlUnesc = (s) => s.replace(/_x([0-9A-Fa-f]{4})_/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
   const tText = (inner) => { let s = ""; for (const m of inner.replace(/<rPh\b[\s\S]*?<\/rPh>/g, "").matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>|<t\b[^>]*\/>/g)) s += m[1] ? ooxmlUnesc(xmlUnesc(m[1])) : ""; return s; };
+  /** An XLSX number format (built-in id, or a custom formatCode) as this editor's format; "gen" when none is equivalent. */
   function fmtFromXlsx(id, code) {
-    if (id === 14 || (id >= 15 && id <= 17)) return "date";
-    if (id === 22 || (id >= 18 && id <= 21) || (id >= 45 && id <= 47)) return "datetime";
+    if (code) return fmtFromCode(code) || "gen";
+    if (id >= 14 && id <= 17) return "date";
+    if (id === 22) return "datetime";
+    if ((id >= 18 && id <= 21) || (id >= 45 && id <= 47)) return "time";
     if (id === 9 || id === 10) return "pct";
-    if (id === 2 || id === 3 || id === 4) return "num";
-    if (id === 5 || id === 6 || id === 7 || id === 8) return "usd";
-    if (!code) return "gen";
-    const c = code.replace(/"[^"]*"|\[[^\]]*\]|\\./g, (m) => (/[€£$]/.test(m) ? m : ""));
-    if (/%/.test(c)) return "pct";
-    if (/€/.test(code)) return "eur";
-    if (/£/.test(code)) return "gbp";
-    if (/\$/.test(code)) return "usd";
-    if (/[yd]/i.test(c) || /m{1,4}/i.test(c) && /[yd]/i.test(c)) return /h/i.test(c) ? "datetime" : "date";
-    if (/[#0],[#0]|0\.0/.test(c)) return "num";
+    if (id === 2) return "fix";
+    if (id === 3 || id === 4 || (id >= 37 && id <= 40)) return "num";
+    if (id >= 5 && id <= 8) return "usd";
+    if (id === 49) return "text";
     return "gen";
   }
+  /** OOXML border styles as this editor's lines (1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double); others read as thin. */
+  const XL_LINE = { thin: 1, medium: 2, thick: 3, dashed: 4, mediumDashed: 4, dashDot: 4, mediumDashDot: 4, dashDotDot: 4, mediumDashDotDot: 4, slantDashDot: 4, dotted: 5, hair: 5, double: 6 };
   /* ---- colours in OOXML: rgb, theme (with tint), indexed, auto */
   const INDEXED = "000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF 000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF 800000 008000 000080 808000 800080 008080 C0C0C0 808080 9999FF 993366 FFFFCC CCFFFF 660066 FF8080 0066CC CCCCFF 000080 FF00FF FFFF00 00FFFF 800080 800000 008080 0000FF 00CCFF CCFFFF CCFFCC FFFF99 99CCFF FF99CC CC99FF FFCC99 3366FF 33CCCC 99CC00 FFCC00 FF9900 FF6600 666699 969696 003366 339966 003300 333300 993300 993366 333399 333333".split(" ");
   const OFFICE_THEME = ["FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "0563C1", "954F72"]; // lt1 dk1 lt2 dk2 accent1-6 hlink folHlink
@@ -1472,13 +1547,13 @@
       return fgc ? xlColor(attrs(fgc[1]), theme) : "";
     });
     const borders = [...block("borders").matchAll(/<border\b[^>]*?(?:\/>|>([\s\S]*?)<\/border>)/g)].slice(0, 20000).map((m) => {
-      let bd = "";
+      const lv = { t: 0, r: 0, b: 0, l: 0 };
       for (const sm of (m[1] || "").matchAll(/<(left|right|top|bottom|start|end)\b([^>]*?)(?:\/>|>[\s\S]*?<\/\1>)/g)) {
         const st = attrs(sm[2]).style;
         if (!st || st === "none") continue;
-        bd += sm[1] === "left" || sm[1] === "start" ? "l" : sm[1] === "right" || sm[1] === "end" ? "r" : sm[1] === "top" ? "t" : "b";
+        lv[sm[1] === "left" || sm[1] === "start" ? "l" : sm[1] === "right" || sm[1] === "end" ? "r" : sm[1] === "top" ? "t" : "b"] = XL_LINE[st] || 1;
       }
-      return bd;
+      return bdOf(lv.t, lv.r, lv.b, lv.l);
     });
     const xfXml = block("cellXfs");
     return [...xfXml.matchAll(/<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/g)].slice(0, 65000).map((m) => {
@@ -1496,6 +1571,42 @@
         fmt: fmtFromXlsx(id, fmts.get(id)),
       });
     });
+  }
+  /** Caps on whole-row and whole-column styles: how many a sheet may name, the largest data area they are spread over, and the
+   *  most cells they may style. A style on a whole column or on row 1,048,576 never reaches past the cells in use. */
+  const ROWCOL = { ranges: 20000, area: 2_000_000, cells: 500_000 };
+  /** Spread row styles (Map row -> style) and column styles ([[c0, c1, style]]) of an XLSX sheet over the cells in use: a cell
+   *  that holds something and names no style of its own takes its row's style, else its column's; an empty cell in the used
+   *  area takes one only when it shows (a fill or a border). The used area is that of the values, formulas and styled cells. */
+  function spreadRowColStyles(out, rowSt, colSt, own) {
+    let rows = 0, cols = 0;
+    out.rows.forEach((rr, r) => { if (rr && rr.length) { rows = Math.max(rows, r + 1); cols = Math.max(cols, rr.length); } });
+    for (const [r, c] of out.fx) { rows = Math.max(rows, r + 1); cols = Math.max(cols, c + 1); }
+    for (const [r, c] of out.st) { rows = Math.max(rows, r + 1); cols = Math.max(cols, c + 1); }
+    if (!rows || !cols) return;
+    const colAt = new Array(cols).fill(null);
+    for (const [c0, c1, st] of colSt) for (let c = Math.max(0, c0); c <= Math.min(c1, cols - 1); c++) colAt[c] = st;
+    const has = new Set();
+    for (const [r, c] of out.st) has.add(key(r, c));
+    let budget = ROWCOL.cells;
+    const put = (r, c, filled) => {
+      const k = key(r, c);
+      if (own.has(k) || has.has(k)) return;
+      const st = rowSt.get(r) || colAt[c];
+      if (!st || (!filled && !st.bg && !st.bd)) return;
+      out.st.push([r, c, st]);
+      has.add(k);
+      budget--;
+    };
+    // cells that hold a value or a formula
+    for (let r = 0; r < out.rows.length && budget > 0; r++) { const rr = out.rows[r]; if (rr) for (let c = 0; c < rr.length && budget > 0; c++) if (rr[c] !== undefined) put(r, c, true); }
+    for (const [r, c] of out.fx) { if (budget <= 0) break; put(r, c, true); }
+    // empty cells inside the used area, when it is small enough to walk
+    if (rows * cols > ROWCOL.area) return;
+    const anyCol = colAt.some(Boolean);
+    const rowList = anyCol ? null : [...rowSt.keys()].filter((r) => r < rows).sort((a, b) => a - b);
+    const walk = rowList || Array.from({ length: rows }, (_, i) => i);
+    for (const r of walk) { if (budget <= 0) break; for (let c = 0; c < cols && budget > 0; c++) put(r, c, false); }
   }
   async function readXlsxDetails(bytes, limitCells) {
     const z = openZip(bytes);
@@ -1543,18 +1654,27 @@
       const out = { name: a.name || `Sheet${sheets.length + 1}`, rows: [], fx: [], st: [], colW: [], freeze: false, merges: [], rowH: [], dropped: 0 };
       const pane = /<pane\b([^>]*)\/?>/.exec(xml);
       if (pane) { const p = attrs(pane[1]); out.freeze = (p.state === "frozen" || p.state === "frozenSplit") && +(p.ySplit || 0) === 1; }
+      // whole-column styles (<col style>) and whole-row styles (<row s customFormat="1">) go to the cells in use, after the cells are read
+      const colSt = [], rowSt = new Map();
       for (const cm of xml.matchAll(/<col\b([^>]*)\/?>/g)) {
         const ca = attrs(cm[1]);
+        const lo = Math.max(1, +ca.min || 1), hiAll = Math.min(Math.max(+ca.max || lo, lo), MAXC);
+        if (!(lo <= MAXC)) continue;
+        if (ca.style && colSt.length < ROWCOL.ranges) { const xs = xfs[+ca.style]; if (xs) colSt.push([lo - 1, hiAll - 1, xs]); }
         if (!ca.width) continue;
-        const lo = Math.max(1, +ca.min || 1), hi = Math.min(+ca.max || lo, lo + 200);
+        const hi = Math.min(hiAll, lo + 200);
         for (let c = lo; c <= hi; c++) out.colW[c - 1] = clamp(Math.round(+ca.width * 7 + 5), 24, 800);
       }
       const shared = new Map();
-      let row = -1, col = -1;
+      let row = -1, col = -1, rowStyle = null;
+      let own = null; // cells that name their own style (s="…"), when a row or column style could reach them
       for (const x of xml.matchAll(/<row\b([^>]*?)\/?>|<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         if (x[1] !== undefined) {
           const ra = attrs(x[1]);
           row = ra.r ? +ra.r - 1 : row + 1; col = -1;
+          rowStyle = (ra.customFormat === "1" || ra.customFormat === "true") && ra.s ? xfs[+ra.s] || null : null;
+          if (rowStyle && row >= 0 && row < MAXR && rowSt.size < ROWCOL.ranges) rowSt.set(row, rowStyle);
+          if ((rowSt.size || colSt.length) && !own) own = new Set();
           const ht = +ra.ht;
           if (ht > 0 && row >= 0 && row < MAXR && (ra.customHeight === "1" || ra.customHeight === "true" || ht * 4 / 3 > 26) && out.rowH.length < 100000) out.rowH.push([row, Math.min(409 * 4 / 3, Math.round(ht * 4 / 3))]);
           continue;
@@ -1592,6 +1712,7 @@
         if (v !== null && v !== "") { const rr = out.rows[row] || (out.rows[row] = []); rr[col] = v; }
         const s = ca.s ? xfs[+ca.s] : null;
         if (s) out.st.push([row, col, s]);
+        if (own && ca.s !== undefined) own.add(key(row, col));
         if (++cells > limitCells) throw new LimitError(`This workbook has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor holds in a browser tab.`);
       }
       // merged cells: <mergeCells><mergeCell ref="A1:C2"/>…
@@ -1604,6 +1725,7 @@
       const cm = cleanMerges(rawMerges);
       out.merges = cm.list;
       out.dropped += cm.dropped;
+      if (rowSt.size || colSt.length) spreadRowColStyles(out, rowSt, colSt, own || new Set());
       sheets.push(out);
     }
     return sheets;
@@ -1675,14 +1797,28 @@
       if (k === "percentage-style") dataFmt.set(name, "pct");
       else if (k === "currency-style") { const sym = (el.getElementsByTagNameNS(NUM, "currency-symbol")[0] || {}).textContent || ""; dataFmt.set(name, /€/.test(sym) ? "eur" : /£/.test(sym) ? "gbp" : /\$/.test(sym) ? "usd" : "num"); }
       else if (k === "date-style") dataFmt.set(name, el.getElementsByTagNameNS(NUM, "hours").length ? "datetime" : "date");
-      else if (k === "number-style") { const n = el.getElementsByTagNameNS(NUM, "number")[0]; if (n && n.getAttributeNS(NUM, "grouping") === "true") dataFmt.set(name, "num"); }
+      else if (k === "time-style") dataFmt.set(name, "time");
+      else if (k === "text-style") dataFmt.set(name, "text");
+      else if (k === "number-style") { const n = el.getElementsByTagNameNS(NUM, "number")[0]; if (n && n.getAttributeNS(NUM, "grouping") === "true") dataFmt.set(name, "num"); else if (n && +n.getAttributeNS(NUM, "decimal-places") > 0) dataFmt.set(name, "fix"); }
     }
     // cell and column styles
     const cellSt = new Map(), colWidth = new Map(), rowHeight = new Map();
     const toPx = (len) => { const m = /^([\d.]+)(cm|mm|in|pt|px)$/.exec(String(len || "").trim()); if (!m) return 0; const v = +m[1]; return Math.round(m[2] === "cm" ? v / 2.54 * 96 : m[2] === "mm" ? v / 25.4 * 96 : m[2] === "in" ? v * 96 : m[2] === "pt" ? v / 72 * 96 : v); };
     const hexOf = (v) => normHex(String(v || "").replace(/^transparent$/i, ""));
-    /** "0.74pt solid #000000" is a border; "none", "hidden" and "0pt" are not. */
-    const hasLine = (v) => { const t = String(v || "").trim().toLowerCase(); return !!t && !/(^|\s)(none|hidden)(\s|$)/.test(t) && !/^0(\.0+)?(pt|px|cm|mm|in)\b/.test(t); };
+    /** "0.74pt solid #000000" is a thin line; "none", "hidden" and "0pt" are none. Widths under 1.1 pt are thin, under 2 pt medium. */
+    const odsLine = (v) => {
+      const t = String(v || "").trim().toLowerCase().slice(0, 200);
+      if (!t || /(^|\s)(none|hidden)(\s|$)/.test(t) || /^0(\.0+)?(pt|px|cm|mm|in)\b/.test(t)) return 0;
+      if (/\bdouble\b/.test(t)) return 6;
+      if (/\bdotted\b/.test(t)) return 5;
+      if (/\b(dashed|dash-dot|dash-dot-dot|fine-dashed)\b/.test(t)) return 4;
+      if (/\bthick\b/.test(t)) return 3;
+      if (/\bmedium\b/.test(t)) return 2;
+      const m = /(\d*\.?\d+)(pt|px|cm|mm|in)\b/.exec(t);
+      if (!m) return 1;
+      const pt = +m[1] * ({ pt: 1, px: 0.75, cm: 72 / 2.54, mm: 72 / 25.4, in: 72 })[m[2]];
+      return pt >= 2 ? 3 : pt >= 1.1 ? 2 : 1;
+    };
     for (const el of doc.getElementsByTagNameNS(ST, "style")) {
       const name = el.getAttributeNS(ST, "name"), fam = el.getAttributeNS(ST, "family");
       if (fam === "table-column") { const p = el.getElementsByTagNameNS(ST, "table-column-properties")[0]; const w = p ? toPx(p.getAttributeNS(ST, "column-width")) : 0; if (w) colWidth.set(name, clamp(w, 16, 1200)); continue; }
@@ -1693,14 +1829,14 @@
       const ta = pp ? pp.getAttributeNS(FO, "text-align") : "";
       const line = (a) => { const v = tp ? tp.getAttributeNS(ST, a) : ""; return v && v !== "none" ? 1 : 0; };
       const fsz = tp ? /^([\d.]+)(pt|px)$/.exec(tp.getAttributeNS(FO, "font-size") || "") : null;
-      const side = (n) => (cp && hasLine(cp.getAttributeNS(FO, `border-${n}`) || cp.getAttributeNS(FO, "border")) ? n[0] : "");
+      const side = (n) => (cp ? odsLine(cp.getAttributeNS(FO, `border-${n}`) || cp.getAttributeNS(FO, "border")) : 0);
       const vt = cp ? cp.getAttributeNS(ST, "vertical-align") : "";
       const st = style({
         b: fw === "bold" || +fw >= 600 ? 1 : 0, al: /^(center)$/.test(ta) ? "c" : /^(end|right)$/.test(ta) ? "r" : /^(start|left)$/.test(ta) ? "l" : "", fmt: dataFmt.get(el.getAttributeNS(ST, "data-style-name")) || "",
         i: tp && tp.getAttributeNS(FO, "font-style") === "italic" ? 1 : 0, u: line("text-underline-style"), sk: line("text-line-through-style"),
         fg: tp && tp.getAttributeNS(FO, "color") !== "transparent" ? hexOf(tp.getAttributeNS(FO, "color")) : "", sz: fsz ? (fsz[2] === "pt" ? +fsz[1] : +fsz[1] * 0.75) : 0,
         bg: cp ? hexOf(cp.getAttributeNS(FO, "background-color")) : "", wr: cp && cp.getAttributeNS(FO, "wrap-option") === "wrap" ? 1 : 0,
-        va: vt === "top" ? "t" : vt === "middle" ? "m" : vt === "bottom" ? "b" : "", bd: ["top", "right", "bottom", "left"].map(side).join(""),
+        va: vt === "top" ? "t" : vt === "middle" ? "m" : vt === "bottom" ? "b" : "", bd: bdOf(side("top"), side("right"), side("bottom"), side("left")),
       });
       if (st) cellSt.set(name, st);
     }
@@ -1709,11 +1845,18 @@
     const count = () => { if (++total > LIMIT.cells) throw new LimitError("The workbook has more cells than this editor holds in a browser tab."); };
     for (const tbl of doc.getElementsByTagNameNS(T, "table")) {
       const fx = [], sts = [], colW = [], colDef = [], rawMerges = [], rowH = [];
+      // default cell styles on rows and columns (table:default-cell-style-name): row ranges [r0, r1, style], and the cells that
+      // hold something or name their own style, so the defaults can be spread over the empty cells in use afterwards
+      const rowDefs = [];
+      const own = new Set();
+      let usedR = 0, usedC = 0, defaults = false, ownFull = false;
+      // the first row and column that hold anything: the engine crops its table to them, so its values are moved back by this much
+      let orR = Infinity, orC = Infinity;
       let c0 = 0;
       for (const col of tbl.getElementsByTagNameNS(T, "table-column")) {
         const n = clamp(parseInt(col.getAttributeNS(T, "number-columns-repeated"), 10) || 1, 1, MAXC);
         const w = colWidth.get(col.getAttributeNS(T, "style-name")), def = col.getAttributeNS(T, "default-cell-style-name");
-        for (let k = 0; k < Math.min(n, 2000 - c0); k++) { if (w) colW[c0 + k] = w; if (def) colDef[c0 + k] = def; }
+        for (let k = 0; k < Math.min(n, 2000 - c0); k++) { if (w) colW[c0 + k] = w; if (def) { colDef[c0 + k] = def; defaults = true; } }
         c0 += n;
         if (c0 >= 2000) break;
       }
@@ -1723,6 +1866,9 @@
         const rowF = [], rowS = [];
         const hpx = rowHeight.get(row.getAttributeNS(T, "style-name")) || 0;
         if (hpx > 26) for (let k = 0; k < Math.min(rr, 2000) && rowHTotal < 100000; k++, rowHTotal++) rowH.push([r + k, hpx]);
+        const rowDef = row.getAttributeNS(T, "default-cell-style-name") || "";
+        if (rowDef && cellSt.has(rowDef) && rowDefs.length < ROWCOL.ranges) { rowDefs.push([r, Math.min(MAXR - 1, r + rr - 1), cellSt.get(rowDef)]); defaults = true; }
+        const ownRow = []; // columns in this row that hold something or name a style
         let c = 0;
         for (const cell of row.children) {
           if (cell.localName !== "table-cell" && cell.localName !== "covered-table-cell") continue;
@@ -1731,9 +1877,12 @@
           const src = f ? odsFormulaText(f) : null;
           const filled = src || cell.hasAttributeNS(OFF, "value-type");
           const sname = cell.getAttributeNS(T, "style-name");
-          let st = filled ? cellSt.get(sname || colDef[c] || "") : null;
+          if ((filled || cell.firstElementChild) && r < orR) orR = r;
+          if ((filled || cell.firstElementChild) && c < orC) orC = c;
+          let st = filled ? cellSt.get(sname || rowDef || colDef[c] || "") : null;
           let visualOnly = false;
           if (!filled && sname) { const es = cellSt.get(sname); if (es && (es.bg || es.bd) && emptyBudget > 0) { st = es; visualOnly = true; } }
+          if ((filled || sname) && ownRow.length < 20000) ownRow.push([c, Math.min(cr, MAXC - c), !!(filled || st)]);
           if (cell.localName === "table-cell" && cr === 1 && rr === 1) {
             const cs = parseInt(cell.getAttributeNS(T, "number-columns-spanned"), 10) || 1, rs = parseInt(cell.getAttributeNS(T, "number-rows-spanned"), 10) || 1;
             if ((cs > 1 || rs > 1) && rawMerges.length < 4 * MERGE_LIMIT.count) rawMerges.push({ r0: r, c0: c, r1: r + Math.min(rs, MAXR) - 1, c1: c + Math.min(cs, MAXC) - 1 });
@@ -1749,15 +1898,39 @@
           for (const [cc, src] of rowF) { fx.push([r + k, cc, src]); count(); }
           for (const [cc, st] of rowS) { sts.push([r + k, cc, st]); count(); }
         }
+        // what this row holds, for the used area and for the defaults below (a repeated row counts its first copies only)
+        for (const [cc, n, shows] of ownRow) {
+          if (shows) { usedR = Math.max(usedR, Math.min(MAXR, r + rr)); usedC = Math.max(usedC, Math.min(MAXC, cc + n)); }
+          if (!defaults || ownFull) continue;
+          for (let k = 0; k < rr && !ownFull; k++) for (let j = 0; j < n; j++) { own.add(key(r + k, cc + j)); if (own.size > ROWCOL.area) { ownFull = true; break; } }
+        }
         r += rr;
         if (r >= MAXR) break;
       }
+      // row and column default styles: onto the empty cells in the used area that name no style, when they show (a fill or a
+      // border); never past the cells in use, so a style on a whole column or on the last row adds nothing beyond the data
+      if (defaults && !ownFull && usedR && usedC && usedR * usedC <= ROWCOL.area) {
+        let budget = ROWCOL.cells;
+        const rowAt = new Map();
+        for (const [ra, rb, st] of rowDefs) for (let rr = ra; rr <= Math.min(rb, usedR - 1); rr++) if (!rowAt.has(rr)) rowAt.set(rr, st);
+        const colAt = Array.from({ length: usedC }, (_, cc) => (colDef[cc] && cellSt.get(colDef[cc])) || null);
+        for (let rr = 0; rr < usedR && budget > 0; rr++) {
+          const rs = rowAt.get(rr) || null;
+          if (!rs && !colAt.some(Boolean)) continue;
+          for (let cc = 0; cc < usedC && budget > 0; cc++) {
+            const st = rs || colAt[cc];
+            if (!st || !(st.bg || st.bd) || own.has(key(rr, cc))) continue;
+            sts.push([rr, cc, st]);
+            budget--;
+          }
+        }
+      }
       const cm = cleanMerges(rawMerges);
-      out.push({ name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, freeze: tbl.getElementsByTagNameNS(T, "table-header-rows").length > 0, merges: cm.list, rowH, dropped: cm.dropped });
+      out.push({ origin: [Number.isFinite(orR) ? orR : 0, Number.isFinite(orC) ? orC : 0], name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, freeze: tbl.getElementsByTagNameNS(T, "table-header-rows").length > 0, merges: cm.list, rowH, dropped: cm.dropped });
     }
     return out;
   }
-  const XLSX_FMT = { num: [4, null], pct: [10, null], usd: [164, '"$"#,##0.00'], eur: [165, '"€"#,##0.00'], gbp: [166, '"£"#,##0.00'], date: [167, "yyyy\\-mm\\-dd"], datetime: [168, "yyyy\\-mm\\-dd\\ hh:mm"] };
+  const XLSX_FMT = { num: [4, null], fix: [2, null], time: [169, "hh:mm:ss"], text: [49, null], pct: [10, null], usd: [164, '"$"#,##0.00'], eur: [165, '"€"#,##0.00'], gbp: [166, '"£"#,##0.00'], date: [167, "yyyy\\-mm\\-dd"], datetime: [168, "yyyy\\-mm\\-dd\\ hh:mm"] };
   const numText = (v) => (Number.isFinite(v) ? (Number.isInteger(v) && Math.abs(v) < 1e21 ? String(v) : String(v).replace("e", "E")) : "0");
   async function writeXlsx(book, progress) {
     const sst = new Map(), sstList = [];
@@ -1837,7 +2010,7 @@
       if (i === undefined) {
         i = bdList.length + 1; bdKeys.set(k, i);
         const col = st.fg ? `<color rgb="${rgb(st.fg)}"/>` : '<color auto="1"/>';
-        const side = (tag, ch) => (st.bd.includes(ch) ? `<${tag} style="thin">${col}</${tag}>` : `<${tag}/>`);
+        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? `<${tag} style="${BD_LINES[n]}">${col}</${tag}>` : `<${tag}/>`; };
         bdList.push(`<border>${side("left", "l")}${side("right", "r")}${side("top", "t")}${side("bottom", "b")}<diagonal/></border>`);
       }
       return i;
@@ -1874,6 +2047,8 @@
       { name: "xl/_rels/workbook.xml.rels", data: wbRels }, { name: "xl/styles.xml", data: stylesXml }, { name: "xl/sharedStrings.xml", data: sstXml }, ...files,
     ]);
   }
+  /** Each line as an ODF border: thin, medium and thick are LibreOffice's 0.75, 1.5 and 2.25 pt. */
+  const ODS_LINE = ["", "0.74pt solid", "1.5pt solid", "2.25pt solid", "0.74pt dashed", "0.74pt dotted", "2.26pt double"];
   function odsText(s) {
     return String(s).split("\n").map((line) => `<text:p>${xmlEsc(line).replace(/\t/g, "<text:tab/>").replace(/ {2,}/g, (m) => ` <text:s text:c="${m.length - 1}"/>`)}</text:p>`).join("");
   }
@@ -1948,6 +2123,9 @@
       body.push("</table:table>");
     }
     const dataStyles = '<number:number-style style:name="Nnum"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:number-style>'
+      + '<number:number-style style:name="Nfix"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1"/></number:number-style>'
+      + '<number:time-style style:name="Ntime"><number:hours number:style="long"/><number:text>:</number:text><number:minutes number:style="long"/><number:text>:</number:text><number:seconds number:style="long"/></number:time-style>'
+      + '<number:text-style style:name="Ntext"><number:text-content/></number:text-style>'
       + '<number:percentage-style style:name="Npct"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style>'
       + [["usd", "$", "USD"], ["eur", "€", "EUR"], ["gbp", "£", "GBP"]].map(([k, sym, code]) => `<number:currency-style style:name="N${k}"><number:currency-symbol number:language="en" number:country="${code === "GBP" ? "GB" : "US"}">${sym}</number:currency-symbol><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:currency-style>`).join("")
       + '<number:date-style style:name="Ndate"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>'
@@ -1956,7 +2134,7 @@
       + [...rowStyles].map(([hpx, n]) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${(hpx / 96 * 2.54).toFixed(3)}cm" style:use-optimal-row-height="false"/></style:style>`).join("")
       + [...cellStyles.values()].map(({ name, st }) => {
         const bdc = st.fg || "#000000";
-        const side = (tag, ch) => (st.bd && st.bd.includes(ch) ? ` fo:border-${tag}="0.74pt solid ${bdc}"` : "");
+        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? ` fo:border-${tag}="${ODS_LINE[n]} ${bdc}"` : ""; };
         const cellProps = `${st.bg ? ` fo:background-color="${st.bg}"` : ""}${side("top", "t")}${side("right", "r")}${side("bottom", "b")}${side("left", "l")}${st.va ? ` style:vertical-align="${st.va === "t" ? "top" : st.va === "m" ? "middle" : "bottom"}"` : ""}${st.wr ? ' fo:wrap-option="wrap"' : ""}`;
         const textProps = `${st.b ? ' fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"' : ""}${st.i ? ' fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"' : ""}${st.u ? ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : ""}${st.sk ? ' style:text-line-through-style="solid" style:text-line-through-type="single"' : ""}${st.fg ? ` fo:color="${st.fg}"` : ""}${st.sz ? ` fo:font-size="${st.sz}pt" style:font-size-asian="${st.sz}pt" style:font-size-complex="${st.sz}pt"` : ""}`;
         return `<style:style style:name="${name}" style:family="table-cell" style:parent-style-name="Default"${st.fmt ? ` style:data-style-name="N${st.fmt}"` : ""}>${cellProps ? `<style:table-cell-properties${cellProps}/>` : ""}${st.al ? `<style:paragraph-properties fo:text-align="${st.al === "c" ? "center" : st.al === "r" ? "end" : "start"}"/>` : ""}${textProps ? `<style:text-properties${textProps}/>` : ""}</style:style>`;
@@ -2035,7 +2213,7 @@
     return parts.join("");
   }
 
-  window.OXI_SHEET_CORE = { tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES };
+  window.OXI_SHEET_CORE = { fmtFromCode, fmtFromXlsx, tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES };
 
   /* ================================================================ DOM helpers */
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -2231,6 +2409,7 @@
       views: new Map(),             // sheet id -> { ar, ac, er, ec, top, left }
       loading: null,
       find: null,
+      bdLine: 1,                    // the line new borders get (BD_LINES): thin until another is chosen
     };
     const RH = TOUCH ? 30 : 24, HH = TOUCH ? 28 : 24, DW = TOUCH ? 96 : 100;
     let RW = 46;
@@ -2276,7 +2455,7 @@
     const drop = (icon, label, run, extra, swatch) => h("button", { type: "button", class: `ed-sheet-btn ed-sheet-btn--drop${swatch ? " ed-sheet-swbtn" : ""}`, title: label, "aria-label": label, "aria-haspopup": "true", dataset: { cmd: extra || icon }, onClick: (e) => run(e) }, ico(icon), swatch ? h("i", { class: "ed-sheet-swbar" }) : null, ico("chevD", 12));
     ui.bFill = drop("fill", "Fill colour", (e) => openPalette("bg", e.currentTarget), "fill-color", true);
     ui.bText = drop("textcolor", "Text colour", (e) => openPalette("fg", e.currentTarget), "text-color", true);
-    ui.bBorders = drop("borders", "Borders", (e) => openMenu(borderItems(), { anchor: e.currentTarget }), "borders");
+    ui.bBorders = drop("borders", "Borders", (e) => openMenu(borderItems(e.currentTarget), { anchor: e.currentTarget }), "borders");
     ui.bMerge = drop("merge", "Merge cells", (e) => openMenu(mergeItems(), { anchor: e.currentTarget }), "merge");
     ui.bFormat = drop("type", "More formatting: font size, strikethrough, wrap, vertical alignment", (e) => openFormatPanel(e.currentTarget), "format-panel");
     ui.bar = h("div", { class: "ed-sheet-bar", role: "toolbar", "aria-label": "Format and data" },
@@ -2656,14 +2835,36 @@
       const m = S.cur && S.cur.merges.length ? S.cur.mergeAt(S.ar, S.ac) : null;
       return !!m && m.r0 === s.r0 && m.r1 === s.r1 && m.c0 === s.c0 && m.c1 === s.c1;
     }
-    /** One cell's border lines, drawn on the lines shared with its neighbours so a shared edge stays one pixel thick. */
+    /** One border line along a grid line at `at` (a pixel row when `horiz`, else a column), from a0 to a1. Each line is centred on
+     *  the grid line, so the two cells that share an edge draw the same pixels. Dashes are phased on the canvas, so they line up. */
+    function borderLine(horiz, at, a0, a1, n, ink, paper) {
+      const seg = (p0, p1, q, thick) => { if (p1 > p0) { if (horiz) g.fillRect(p0, q, p1 - p0, thick); else g.fillRect(q, p0, thick, p1 - p0); } };
+      if (n === 2) seg(a0, a1, at, 2);
+      else if (n === 3) seg(a0, a1, at - 1, 3);
+      else if (n === 4 || n === 5) {
+        g.save();
+        g.strokeStyle = ink; g.lineWidth = 1;
+        g.setLineDash(n === 4 ? [4, 2] : [1, 1]);
+        g.lineDashOffset = a0;
+        g.beginPath();
+        if (horiz) { g.moveTo(a0, at + 0.5); g.lineTo(a1, at + 0.5); } else { g.moveTo(at + 0.5, a0); g.lineTo(at + 0.5, a1); }
+        g.stroke();
+        g.restore();
+      } else if (n === 6) {
+        seg(a0, a1, at - 1, 1); seg(a0, a1, at + 1, 1);
+        g.fillStyle = paper; seg(a0, a1, at, 1); g.fillStyle = ink;
+      } else seg(a0, a1, at, 1);
+    }
+    /** One cell's border lines (a bd string: sides and their lines), drawn on the lines shared with its neighbours. */
     function drawBorders(sides, st, x, y, w, h, firstRow, firstCol) {
-      g.fillStyle = inkOf(st);
+      const ink = inkOf(st), paper = st && st.bg ? st.bg : C.cell;
+      g.fillStyle = ink;
       const sx = firstCol ? x : x - 1, ty = firstRow ? y : y - 1;
-      if (sides.includes("t")) g.fillRect(sx, ty, x + w - sx, 1);
-      if (sides.includes("b")) g.fillRect(sx, y + h - 1, x + w - sx, 1);
-      if (sides.includes("l")) g.fillRect(sx, ty, 1, y + h - ty);
-      if (sides.includes("r")) g.fillRect(x + w - 1, ty, 1, y + h - ty);
+      let n;
+      if ((n = bdLine(sides, "t"))) borderLine(true, ty, sx, x + w, n, ink, paper);
+      if ((n = bdLine(sides, "b"))) borderLine(true, y + h - 1, sx, x + w, n, ink, paper);
+      if ((n = bdLine(sides, "l"))) borderLine(false, sx, ty, y + h, n, ink, paper);
+      if ((n = bdLine(sides, "r"))) borderLine(false, x + w - 1, ty, y + h, n, ink, paper);
     }
     /** The text of one cell (or one merged cell) inside the box x, y, w, rh. */
     function paintCell(val, st, x, y, w, rh, o) {
@@ -2786,12 +2987,10 @@
           if (rng && m.r1 >= sel.r0 && m.r0 <= sel.r1 && m.c1 >= sel.c0 && m.c0 <= sel.c1) { g.fillStyle = C.accentSurf; g.fillRect(x, y, w, h); }
           const val = sh.get(m.r0, m.c0);
           if (val !== null && val !== "") paintCell(val, st, x, y, w, h, { fbtn: 0, row: null, r: m.r0, c: m.c0, c1, fl: null, mm: null });
-          let sides = "";
+          // the merge's edges: top and left from its top-left cell, right from its top-right, bottom from its bottom-left
           const eStyle = (r, c) => sh.st.get(key(r, c));
-          if (st && st.bd.includes("t")) sides += "t";
-          const er = eStyle(m.r0, m.c1); if (er && er.bd.includes("r")) sides += "r";
-          const eb = eStyle(m.r1, m.c0); if (eb && eb.bd.includes("b")) sides += "b";
-          if (st && st.bd.includes("l")) sides += "l";
+          const er = eStyle(m.r0, m.c1), eb = eStyle(m.r1, m.c0);
+          const sides = bdOf(bdLine(st && st.bd, "t"), bdLine(er && er.bd, "r"), bdLine(eb && eb.bd, "b"), bdLine(st && st.bd, "l"));
           if (sides) drawBorders(sides, st, x, y, w, h, m.r0 === 0, m.c0 === 0);
         }
       }
@@ -3102,6 +3301,9 @@
     }
     /** What typing `text` into a cell stores. */
     function inputToCell(sh, r, c, text) {
+      const st0 = sh.styleAt(r, c);
+      // a Text cell keeps what is typed as it is, formulas and numbers included (as Excel does for "@")
+      if (st0 && st0.fmt === "text") return { v: text === "" || text === null || text === undefined ? null : String(text), f: null };
       const p = parseInput(text);
       const a = {};
       if (p.f) {
@@ -3235,6 +3437,10 @@
     }
 
     /* ------------------------------------------------ clipboard */
+    const CSS_LINE = ["", "1px solid", "2px solid", "3px solid", "1px dashed", "1px dotted", "3px double"];
+    const MSO_FMT = { num: "#,##0.00", fix: "0.00", pct: "0.00%", usd: '"$"#,##0.00', eur: '"€"#,##0.00', gbp: '"£"#,##0.00', date: "yyyy-mm-dd", time: "hh:mm:ss", datetime: "yyyy-mm-dd hh:mm", text: "@" };
+    /** A format code escaped the way Excel's clipboard HTML does (every symbol behind a backslash, quotes as \0022). */
+    const msoEscape = (code) => code.replace(/[^A-Za-z0-9]/g, (ch) => (ch === '"' ? "\\0022 " : `\\${ch}`));
     /** Inline CSS for one cell's look, so a paste into Excel, Sheets or a document keeps it. */
     function cellCss(st) {
       if (!st) return "";
@@ -3249,7 +3455,9 @@
       if (dec) p.push(`text-decoration:${dec}`);
       if (st.sz) p.push(`font-size:${st.sz}pt`);
       if (st.wr) p.push("white-space:normal");
-      for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) if (st.bd.includes(ch)) p.push(`border-${name}:1px solid ${st.fg || "#000000"}`);
+      for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) { const n = bdLine(st.bd, ch); if (n) p.push(`border-${name}:${CSS_LINE[n]} ${st.fg || "#000000"}`); }
+      // the number format as Excel writes it, so a paste into Excel (or back here) keeps it
+      if (st.fmt && MSO_FMT[st.fmt]) p.push(`mso-number-format:'${msoEscape(MSO_FMT[st.fmt])}'`);
       return p.join(";");
     }
     function clipCells(cut) {
@@ -3280,7 +3488,9 @@
             const hcell = esc(t).replace(/\n/g, "<br>");
             const css = cellCss(st);
             const span = gm ? `${gm.c1 > gm.c0 ? ` colspan="${gm.c1 - gm.c0 + 1}"` : ""}${gm.r1 > gm.r0 ? ` rowspan="${shownIn(gm)}"` : ""}` : "";
-            html.push(`<td${span}${css ? ` style="${css}"` : ""}>${st && st.b ? `<b>${hcell}</b>` : hcell}</td>`);
+            const raw = sh.get(r, c);
+            const xnum = typeof raw === "number" && Number.isFinite(raw) ? ` x:num="${raw}"` : "";
+            html.push(`<td${span}${xnum}${css ? ` style="${css}"` : ""}>${st && st.b ? `<b>${hcell}</b>` : hcell}</td>`);
           }
           if (/[\t\n\r"]/.test(t)) t = `"${t.replace(/"/g, '""')}"`;
           line.push(t);
@@ -3347,16 +3557,55 @@
       const out = String(colorCtx.fillStyle);
       return out === "#010203" ? "" : normHex(out);
     }
-    const LINE = /\b(solid|dashed|dotted|double|groove|ridge|inset|outset|thin|medium|thick)\b/;
+    const LINE = /\b(solid|dashed|dotted|double|groove|ridge|inset|outset|thin|medium|thick|hairline)\b/;
     /** Is a border declaration a visible line? "none", "hidden", zero widths and transparent lines are not. */
     const lineOn = (v) => !/\b(none|hidden|transparent)\b/.test(v) && !/rgba\([^)]*,\s*0(\.0+)?\s*\)/.test(v) && !/(^|\s)0(\.0+)?(px|pt|em|cm|mm|in)?(\s|$)/.test(v) && LINE.test(v);
+    /** The line weight a border width gives: Excel writes .5pt / 1pt / 1.5pt, Google Sheets and this editor 1px / 2px / 3px. */
+    const lineWeight = (v) => {
+      if (/\bthick\b/.test(v)) return 3;
+      if (/\bmedium\b/.test(v)) return 2;
+      if (/\bthin\b/.test(v)) return 1;
+      const m = /(\d*\.?\d+)(px|pt|em|cm|mm|in)\b/.exec(v);
+      if (!m) return 1;
+      const px = +m[1] * ({ px: 1, pt: 4 / 3, em: 16, cm: 96 / 2.54, mm: 96 / 25.4, in: 96 })[m[2]];
+      return m[2] === "pt" ? (+m[1] >= 1.25 ? 3 : +m[1] >= 0.75 ? 2 : 1) : px >= 2.5 ? 3 : px >= 1.5 ? 2 : 1;
+    };
+    /** A border style keyword's line, or 0 when it has none. "solid" (and the 3D styles) take their weight from the width. */
+    const lineKind = (v, weight) => (/\bdouble\b/.test(v) ? 6 : /\b(dotted|hairline)\b/.test(v) ? 5 : /\bdashed\b/.test(v) ? 4 : LINE.test(v) ? weight : 0);
+    /** One border declaration ("1pt solid windowtext") as a line: 0 none, 1–6 (BD_LINES). */
+    const cssLine = (v) => (lineOn(v) ? lineKind(v, lineWeight(v)) : 0);
+    /** A CSS declaration block split at the semicolons that are not inside quotes or escaped ("\;" in Excel's number formats). */
+    function cssDecls(src) {
+      const out = [];
+      let cur = "", q = "";
+      for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === "\\") { cur += ch + (src[i + 1] || ""); i++; continue; }
+        if (q) { if (ch === q) q = ""; } else if (ch === '"' || ch === "'") q = ch;
+        else if (ch === ";") { out.push(cur); cur = ""; continue; }
+        cur += ch;
+      }
+      out.push(cur);
+      return out;
+    }
+    /** A CSS string's text: outer quotes off, escapes ("\0022", "\#") resolved. Never more than 1,000 characters are read. */
+    function cssUnquote(v) {
+      let t = String(v).trim().slice(0, 1000);
+      if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) t = t.slice(1, -1);
+      return t.replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?|\\([\s\S])/g, (m, hx, ch) => {
+        if (ch !== undefined) return ch;
+        const n = parseInt(hx, 16);
+        return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
+      });
+    }
     /** Applies one CSS declaration block, in order, to a paste style state. */
     function applyCss(st, text) {
       const src = String(text || "").slice(0, HTML_PASTE.styleChars);
-      for (const part of src.split(";")) {
+      for (const part of cssDecls(src)) {
         const at = part.indexOf(":");
         if (at < 1) continue;
         const k = part.slice(0, at).trim().toLowerCase();
+        if (k === "mso-number-format") { st.nf = fmtFromCode(cssUnquote(part.slice(at + 1).replace(/\s*!important\s*$/i, ""))); continue; }
         const v = part.slice(at + 1).trim().replace(/\s*!important$/i, "").toLowerCase();
         if (!v || k.length > 40) continue;
         if (k === "font-weight") st.b = v === "bold" || v === "bolder" || (Number(v) >= 600) ? 1 : 0;
@@ -3378,15 +3627,17 @@
         } else if (k === "text-align") st.al = /^(left|start)$/.test(v) ? "l" : /^(center|-webkit-center|centeracross|center-across)$/.test(v) ? "c" : /^(right|end)$/.test(v) ? "r" : "";
         else if (k === "vertical-align") st.va = /^(top|text-top)$/.test(v) ? "t" : /^(middle|center)$/.test(v) ? "m" : /^(bottom|text-bottom)$/.test(v) ? "b" : "";
         else if (k === "white-space") st.wr = /^(normal|pre-wrap|pre-line|break-spaces)$/.test(v) ? 1 : 0;
-        else if (k === "border") st.bt = st.br = st.bb = st.bl = lineOn(v);
-        else if (/^border-(top|right|bottom|left)$/.test(k)) st["b" + k[7]] = lineOn(v);
-        else if (/^border-(top|right|bottom|left)-style$/.test(k)) st["b" + k[7]] = LINE.test(v) && !/\b(none|hidden)\b/.test(v);
+        else if (k === "border") st.bt = st.br = st.bb = st.bl = cssLine(v);
+        else if (/^border-(top|right|bottom|left)$/.test(k)) st["b" + k[7]] = cssLine(v);
+        else if (/^border-(top|right|bottom|left)-style$/.test(k)) { const p = "b" + k[7]; st[p] = /\b(none|hidden)\b/.test(v) ? 0 : lineKind(v, st[p] >= 1 && st[p] <= 3 ? st[p] : 1); }
         else if (k === "border-style") {
-          const w = v.split(/\s+/).slice(0, 4).map((x) => LINE.test(x));
+          const w = v.split(/\s+/).slice(0, 4).map((x) => (/\b(none|hidden)\b/.test(x) ? 0 : lineKind(x, 1)));
           const [t, r = t, b = t, l = r] = w;
           st.bt = t; st.br = r; st.bb = b; st.bl = l;
-        } else if (/^border-(top|right|bottom|left)-width$/.test(k) && /^0(\.0+)?[a-z]*$/.test(v)) st["b" + k[7]] = false;
-        else if (k === "border-width" && /^0(\.0+)?[a-z]*$/.test(v)) st.bt = st.br = st.bb = st.bl = false;
+        } else if (/^border-(top|right|bottom|left)-width$/.test(k)) {
+          const p = "b" + k[7];
+          if (/^0(\.0+)?[a-z]*$/.test(v)) st[p] = 0; else if (st[p] >= 1 && st[p] <= 3) st[p] = lineWeight(v);
+        } else if (k === "border-width" && /^0(\.0+)?[a-z]*$/.test(v)) st.bt = st.br = st.bb = st.bl = 0;
       }
     }
     const TAG_LOOK = { B: "b", STRONG: "b", I: "i", EM: "i", U: "u", INS: "u", S: "sk", STRIKE: "sk", DEL: "sk" };
@@ -3423,7 +3674,31 @@
         if (bg && !st.bg) st.bg = cssColor(bg);
       }
     }
-    /** The clipboard's first <table> as { rows: text[][], styles: (style|null)[][], merges: [{ r0, c0, r1, c1 }] } (block-relative), or null. */
+    /** A small JSON attribute (Google Sheets' data-sheets-value, data-sheets-numberformat) as an object, or null. Capped, never run. */
+    function attrJson(el, name) {
+      const t = el.getAttribute(name);
+      if (!t || t.length > 2000) return null;
+      try { const o = JSON.parse(t); return o && typeof o === "object" && !Array.isArray(o) ? o : null; } catch { return null; }
+    }
+    const RX_RAWNUM = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?$/;
+    const SHEETS_FMT_TYPE = { 1: "text", 3: "pct", 4: "usd", 5: "date", 6: "time", 7: "datetime" };
+    /** The value a source app stored under the shown text: Excel's x:num, or a number in Google Sheets' data-sheets-value. */
+    function cellNumber(td) {
+      const x = td.getAttribute("x:num");
+      if (x && x.length <= 64 && RX_RAWNUM.test(x.trim())) { const n = Number(x.trim()); if (Number.isFinite(n)) return n; }
+      const o = attrJson(td, "data-sheets-value");
+      if (o && o[1] === 3 && typeof o[3] === "number" && Number.isFinite(o[3])) return o[3];
+      return undefined;
+    }
+    /** Google Sheets' number format on a cell: its pattern, else its type. undefined when there is none, null when unknown. */
+    function sheetsFormat(td) {
+      const o = attrJson(td, "data-sheets-numberformat");
+      if (!o) return undefined;
+      const byCode = typeof o[2] === "string" ? fmtFromCode(o[2]) : null;
+      return byCode || SHEETS_FMT_TYPE[o[1]] || null;
+    }
+    /** The clipboard's first <table> as { rows: text[][], styles: (style|null)[][], merges: [{ r0, c0, r1, c1 }] } (block-relative), or null.
+     *  fmts[r][c] is a number format the source app gave the cell (null: none, or none this editor has); nums[r][c] its raw number. */
     function parseHtmlClip(html) {
       if (typeof html !== "string" || html.length > HTML_PASTE.chars) return null;
       let doc;
@@ -3432,7 +3707,7 @@
       if (!table) return null;
       const rules = classRules(doc);
       const trs = [...table.rows];
-      const rows = [], looks = [], merges = [];
+      const rows = [], looks = [], merges = [], fmts = [], nums = [];
       const taken = new Set();
       let cells = 0, nr = 0;
       const at = (arr, r) => (arr[r] = arr[r] || []);
@@ -3449,17 +3724,22 @@
           for (const br of td.querySelectorAll("br")) br.replaceWith("\n");
           const text = (td.textContent || "").replace(/\u00a0/g, " ").replace(/^\s+|\s+$/g, "");
           // the look: the cell, then a single element that holds all of its text (<b>, <span style>, <font class>)
-          const st = { b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fg: "", bg: "", sz: 0, bt: false, br: false, bb: false, bl: false };
+          const st = { b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fg: "", bg: "", sz: 0, bt: 0, br: 0, bb: 0, bl: 0, nf: undefined };
           applyElement(st, td, rules);
+          const gf = sheetsFormat(td);
+          if (gf !== undefined) st.nf = gf;
           let el = td;
           for (let d = 0; d < HTML_PASTE.depth && el.children.length === 1 && text && (el.children[0].textContent || "").trim() === (el.textContent || "").trim(); d++) {
             el = el.children[0];
             applyElement(st, el, rules);
           }
+          const rawNum = cellNumber(td);
           for (let rr = r; rr < r + rs; rr++) for (let cc = c; cc < c + cs && cc < MAXC; cc++) {
             taken.add(key(rr, cc));
             at(rows, rr)[cc] = rr === r && cc === c ? text : "";
             at(looks, rr)[cc] = st;
+            at(fmts, rr)[cc] = st.nf && FMT_IDS.has(st.nf) ? st.nf : null;
+            if (rr === r && cc === c && rawNum !== undefined) at(nums, rr)[cc] = rawNum;
           }
           if (cs > 1 || rs > 1) merges.push({ r0: r, c0: c, r1: r + rs - 1, c1: Math.min(MAXC - 1, c + cs - 1) });
           nr = Math.max(nr, r + rs);
@@ -3475,12 +3755,12 @@
       const styles = looks.map((row) => Array.from(row, (x) => {
         if (!x) return null;
         if (memo.has(x)) return memo.get(x);
-        const s = style({ ...x, bd: `${x.bt ? "t" : ""}${x.br ? "r" : ""}${x.bb ? "b" : ""}${x.bl ? "l" : ""}` });
+        const s = style({ ...x, fmt: "", bd: bdOf(x.bt, x.br, x.bb, x.bl) });
         memo.set(x, s);
         return s;
       }));
       const styled = merges.length > 0 || styles.some((row) => row.some(Boolean));
-      return { rows: rows.map((row) => Array.from(row, (t) => (t === undefined ? "" : t))), styles, merges, styled };
+      return { rows: rows.map((row) => Array.from(row, (t) => (t === undefined ? "" : t))), styles, merges, styled, fmts, nums };
     }
     function pasteData(text, html) {
       const sh = S.cur;
@@ -3501,12 +3781,22 @@
           const r = s.r0 + tr * nr + i, c = s.c0 + tc * nc + j;
           if (r >= MAXR || c >= MAXC) { cut = true; continue; }
           const t = m[i][j] === undefined ? "" : m[i][j];
-          const a = inputToCell(sh, r, c, t);
-          if (hc && hc.styled) {
-            // formatted cells bring their look and replace the one underneath; the number format stays the sheet's
-            const st0 = "s" in a ? a.s : sh.styleAt(r, c);
-            a.s = style({ ...((hc.styles[i] && hc.styles[i][j]) || {}), fmt: (st0 && st0.fmt) || "" });
+          // a number format from the source app (mso-number-format, data-sheets-numberformat) that this editor has
+          const nf = hc && hc.fmts[i] ? hc.fmts[i][j] || null : null;
+          const raw = hc && hc.nums[i] ? hc.nums[i][j] : undefined;
+          let a;
+          if (nf === "text") a = { v: t === "" ? null : t, f: null };
+          else {
+            a = inputToCell(sh, r, c, t);
+            // the source's own number replaces the rounded text it shows, when the format is known or the text is a number too
+            if (raw !== undefined && !a.f && (nf || typeof a.v === "number")) a.v = raw;
           }
+          if (hc && hc.styled) {
+            // formatted cells bring their look and replace the one underneath; the number format is the source's when it
+            // has one this editor knows, else the sheet's
+            const st0 = "s" in a ? a.s : sh.styleAt(r, c);
+            a.s = style({ ...((hc.styles[i] && hc.styles[i][j]) || {}), fmt: nf || (st0 && st0.fmt) || "" });
+          } else if (nf) a.s = style({ ...(("s" in a ? a.s : sh.styleAt(r, c)) || {}), fmt: nf });
           items.push({ r, c, a });
         }
       // merged cells (colspan / rowspan) come with the paste and replace any under it; all of it is one undo step
@@ -3805,27 +4095,34 @@
     }
     /* ------------------------------------------------ borders and merged cells */
     const BORDER_LABELS = { all: "All borders", outer: "Outer borders", inner: "Inner borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", none: "No borders" };
-    /** One thin line, in the text colour (black when there is none). A line shared with a styled or selected neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
-    function applyBorders(kind) {
+    /** Lines in the chosen style (thin unless another is picked), in the text colour (black when there is none). A line shared with a
+     *  styled or selected neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
+    function applyBorders(kind, lineArg) {
       const sh = S.cur;
       if (!sh || !BORDER_LABELS[kind]) return;
+      const line = lineArg >= 1 && lineArg <= 6 ? Math.trunc(lineArg) : S.bdLine;
       if (S.editing) commitEdit(0, 0);
       const s = targetRange();
       if ((s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1) > 2_000_000) { toast("That is too many cells for one border step. Select fewer than 2 million cells.", "warn"); return; }
       const cells = new Map();
-      const get = (r, c) => { const k = key(r, c); let e = cells.get(k); if (!e) { e = { r, c, bd: new Set((sh.styleAt(r, c) || {}).bd || "") }; cells.set(k, e); } return e; };
+      const get = (r, c) => {
+        const k = key(r, c);
+        let e = cells.get(k);
+        if (!e) { const cur = (sh.styleAt(r, c) || {}).bd || ""; e = { r, c, bd: new Map() }; for (const ch of BD_ORDER) { const n = bdLine(cur, ch); if (n) e.bd.set(ch, n); } cells.set(k, e); }
+        return e;
+      };
       const OPP = { t: "b", b: "t", l: "r", r: "l" };
       const put = (r, c, side, on) => {
         if (r < 0 || c < 0 || r >= MAXR || c >= MAXC) return;
         const e = get(r, c);
-        if (on) e.bd.add(side); else e.bd.delete(side);
+        if (on) e.bd.set(side, line); else e.bd.delete(side);
         const nr = r + (side === "b" ? 1 : side === "t" ? -1 : 0), nc = c + (side === "r" ? 1 : side === "l" ? -1 : 0);
         if (!(nr >= 0 && nc >= 0 && nr < MAXR && nc < MAXC)) return;
         // Adding: copy the line to a neighbour only inside the selection or one that is already styled, so a border
         // on the edge of the data does not style (and export) the empty cell beyond it. Clearing clears both sides.
         const inSel = nr >= s.r0 && nr <= s.r1 && nc >= s.c0 && nc <= s.c1;
         if (on && !inSel && !sh.styleAt(nr, nc)) return;
-        const n = get(nr, nc); if (on) n.bd.add(OPP[side]); else n.bd.delete(OPP[side]);
+        const n = get(nr, nc); if (on) n.bd.set(OPP[side], line); else n.bd.delete(OPP[side]);
       };
       for (let r = s.r0; r <= s.r1; r++) {
         if (!isShown(r)) continue;
@@ -3844,7 +4141,7 @@
       const items = [];
       for (const e of cells.values()) {
         const cur = sh.styleAt(e.r, e.c);
-        const nx = style({ ...(cur || {}), bd: [...BD_ORDER].filter((ch) => e.bd.has(ch)).join("") });
+        const nx = style({ ...(cur || {}), bd: bdOf(e.bd.get("t"), e.bd.get("r"), e.bd.get("b"), e.bd.get("l")) });
         if (nx !== cur) items.push({ r: e.r, c: e.c, a: { s: nx } });
       }
       if (!items.length) { ui.live.textContent = "Nothing to change."; return; }
@@ -3898,13 +4195,16 @@
       changeMerges(sh, clear, chk.list, kind === "across" ? "Merge across" : "Merge cells", [s.r0, s.c0, s.r1, s.c1]);
       if (clear.length) toast(`Kept the top-left value; ${plural(clear.length, "other value")} ${clear.length === 1 ? "was" : "were"} removed. Undo brings ${clear.length === 1 ? "it" : "them"} back.`, "info");
     }
-    function borderItems() {
+    /** The Borders menu: which lines, then the line style new borders get (picking one keeps the menu open to choose the lines). */
+    function borderItems(anchor) {
       return [
         { label: BORDER_LABELS.all, run: () => cmd.border("all") }, { label: BORDER_LABELS.outer, run: () => cmd.border("outer") }, { label: BORDER_LABELS.inner, run: () => cmd.border("inner") },
         { sep: true },
         { label: BORDER_LABELS.top, run: () => cmd.border("top") }, { label: BORDER_LABELS.bottom, run: () => cmd.border("bottom") }, { label: BORDER_LABELS.left, run: () => cmd.border("left") }, { label: BORDER_LABELS.right, run: () => cmd.border("right") },
         { sep: true },
         { label: BORDER_LABELS.none, run: () => cmd.border("none") },
+        { sep: true },
+        ...BD_NAMES.slice(1).map((name, i) => ({ label: `${name} line`, line: i + 1, checked: S.bdLine === i + 1, run: () => { cmd.borderLine(i + 1); if (anchor && anchor.isConnected) openMenu(borderItems(anchor), { anchor }); } })),
       ];
     }
     function mergeItems() {
@@ -3992,6 +4292,9 @@
       const fmtSel = h("select", { class: "ed-sheet-input ed-sheet-fp-fmt", "aria-label": "Number format", title: "Number format" }, FORMATS.map(([v, l]) => h("option", { value: v, text: l })));
       fmtSel.addEventListener("change", act(() => cmd.format(fmtSel.value)));
       refreshers.push(() => { fmtSel.value = curStyle().fmt || "gen"; });
+      const lineSel = h("select", { class: "ed-sheet-input ed-sheet-fp-line", "aria-label": "Border line", title: "Border line", dataset: { cmd: "border-line" } }, BD_NAMES.slice(1).map((name, i) => h("option", { value: String(i + 1), text: name })));
+      lineSel.addEventListener("change", () => cmd.borderLine(+lineSel.value));
+      refreshers.push(() => { lineSel.value = String(S.bdLine); });
       const phone = matchMedia("(max-width: 760px)").matches;
       // the colour palettes are on the toolbar on a desktop; on a phone they live in this sheet
       const bgPal = phone ? paletteNode("bg", () => refreshers.forEach((f) => f())) : null, fgPal = phone ? paletteNode("fg", () => refreshers.forEach((f) => f())) : null;
@@ -4009,7 +4312,7 @@
             tog("wrap", "Wrap text", (st) => st.wr, () => cmd.toggle("wr", "Wrap text"), "wrap"))),
         phone ? sec("Fill colour", bgPal) : null,
         phone ? sec("Text colour", fgPal) : null,
-        sec("Borders", h("div", { class: "ed-sheet-fp-grid" }, ["all", "outer", "inner", "top", "bottom", "left", "right", "none"].map((k) => plain(null, BORDER_LABELS[k], () => cmd.border(k), `border-${k}`)))),
+        sec("Borders", h("label", { class: "ed-sheet-fp-field" }, h("span", { text: "Line" }), lineSel), h("div", { class: "ed-sheet-fp-grid" }, ["all", "outer", "inner", "top", "bottom", "left", "right", "none"].map((k) => plain(null, BORDER_LABELS[k], () => cmd.border(k), `border-${k}`)))),
         sec("Merge", h("div", { class: "ed-sheet-fp-row" }, plain("merge", "Merge all", () => cmd.merge("all"), "merge-all"), plain(null, "Merge across", () => cmd.merge("across"), "merge-across"), plain(null, "Unmerge", () => cmd.merge("unmerge"), "unmerge"))),
         sec("Number", fmtSel),
         h("div", { class: "ed-sheet-fp-row ed-sheet-fp-foot" }, plain("clear", "Clear formatting", () => cmd.clearFormat(), "clear-format")));
@@ -4028,7 +4331,9 @@
       size(pt) { styleRange((st) => ({ ...st, sz: normSz(pt) }), "Font size"); },
       valign(v) { const cur = (S.cur.styleAt(S.ar, S.ac) || {}).va; const next = cur === v ? "" : v; styleRange((st) => ({ ...st, va: next }), "Vertical alignment"); },
       clearFormat() { styleRange(() => null, "Clear formatting"); },
-      border(kind) { applyBorders(kind); },
+      border(kind, line) { applyBorders(kind, line); },
+      /** The line new borders get: 1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double. */
+      borderLine(n) { if (n >= 1 && n <= 6) { S.bdLine = Math.trunc(n); ui.live.textContent = `Border line: ${BD_NAMES[S.bdLine].toLowerCase()}.`; } },
       merge(kind) { mergeCells(kind); },
       clear() {
         const sh = S.cur, s = targetRange(), items = [];
@@ -4245,7 +4550,7 @@
       m.addEventListener("keydown", () => { guard = false; });
       for (const it of items) {
         if (it.sep) { m.append(h("div", { class: "ed-sheet-menu-sep", role: "separator" })); continue; }
-        m.append(h("button", { type: "button", class: "ed-sheet-menu-it", role: it.checked !== undefined ? "menuitemcheckbox" : "menuitem", "aria-checked": it.checked !== undefined ? String(!!it.checked) : null, disabled: it.disabled, onClick: () => { if (guard) { guard = false; return; } closeMenu(); it.run(); } },
+        m.append(h("button", { type: "button", class: "ed-sheet-menu-it", role: it.line ? "menuitemradio" : it.checked !== undefined ? "menuitemcheckbox" : "menuitem", dataset: it.line ? { line: String(it.line) } : undefined, "aria-checked": it.checked !== undefined ? String(!!it.checked) : null, disabled: it.disabled, onClick: () => { if (guard) { guard = false; return; } closeMenu(); it.run(); } },
           h("span", { class: "ed-sheet-menu-chk" }, it.checked ? ico("check", 14) : null), h("span", { class: "ed-sheet-menu-lbl", text: it.label }), it.kbd && !TOUCH ? h("kbd", { text: it.kbd }) : null));
       }
       m.addEventListener("keydown", (e) => {
@@ -4819,6 +5124,16 @@
             odsF.v.forEach((d, i) => {
               const sh = sheets.find((x, j) => eng.value[j] && eng.value[j].name === d.name) || (eng.value.length === 1 && i === 0 ? sheets[0] : null);
               if (!sh) return;
+              // the engine drops the empty rows above the data (and may drop empty columns): line its first value up with the file's
+              let er = Infinity, ec = Infinity;
+              sh.rows.forEach((row, r) => { if (row) row.forEach((v, c) => { if (v !== undefined && v !== null) { if (r < er) er = r; if (c < ec) ec = c; } }); });
+              const or = Number.isFinite(er) && d.origin ? d.origin[0] - er : 0, oc = Number.isFinite(ec) && d.origin ? d.origin[1] - ec : 0;
+              if ((or > 0 || oc > 0) && or >= 0 && oc >= 0 && or < MAXR && oc < MAXC) {
+                const rows0 = sh.rows, st0 = sh.st;
+                sh.rows = []; sh.st = new Map();
+                rows0.forEach((row, r) => { if (row && r + or < MAXR) row.forEach((v, c) => { if (v !== undefined && v !== null && c + oc < MAXC) sh.put(r + or, c + oc, v); }); });
+                for (const [k, s] of st0) if (keyR(k) + or < MAXR && keyC(k) + oc < MAXC) sh.st.set(key(keyR(k) + or, keyC(k) + oc), s);
+              }
               if (d.fx.length) sh._fx = d.fx;
               for (const [r, c, st] of d.st) sh.st.set(key(r, c), st);
               if (d.colW.length) sh.colW = d.colW;

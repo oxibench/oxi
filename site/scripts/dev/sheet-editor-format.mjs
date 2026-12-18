@@ -3,6 +3,9 @@
 // (fill and border), in undo/redo, after a reload, after an XLSX and an ODS round trip (the bytes are also decoded by the
 // engine in the page), and for files written by Excel and LibreOffice. Merged cells: selection, keys, editing, insert, delete,
 // sort. The phone Format sheet at 390 × 844. A hostile XLSX with thousands of styles and overlapping merges.
+// Number formats from Excel (mso-number-format, x:num) and Google Sheets (data-sheets-numberformat) on paste, in copied HTML and
+// in XLSX/ODS; border line styles (thin, medium, thick, dashed, dotted, double) in the menu, on the canvas, in files, in pasted
+// and copied HTML and in old and new sessions; whole-row and whole-column styles in XLSX and ODS, with hostile variants.
 // Usage: PORT=8155 node site/scripts/dev/sheet-editor-format.mjs   (serve the site first: PORT=8155 node site/scripts/serve.mjs)
 import { openSheet, reporter, sleep } from './sheet-editor-lib.mjs';
 
@@ -429,7 +432,7 @@ td {padding-top:1px;padding-right:1px;padding-left:1px;mso-ignore:padding;color:
     const a1 = X.style('A1'), a2 = X.style('A2'), b2 = X.style('B2'), c2 = X.style('C2');
     return { a1, a2, b2, c2, merges: X.S.cur.merges.map((m) => [m.r0, m.c0, m.r1, m.c1].join()).join('|'), rowH: X.cellBox('A2').h, v: X.value('B2') };
   })()`);
-  R.check(excel.a1 && excel.a1.bg === '#ffff00' && excel.a1.fg === '#c00000' && excel.a1.b === 1 && excel.a1.i === 1 && excel.a1.u === 1 && excel.a1.sk === 1 && excel.a1.sz === 14 && excel.a1.bd === 'trbl', 'an Excel file: fill, font colour, bold, italic, underline, strike, size and borders show', j(excel.a1));
+  R.check(excel.a1 && excel.a1.bg === '#ffff00' && excel.a1.fg === '#c00000' && excel.a1.b === 1 && excel.a1.i === 1 && excel.a1.u === 1 && excel.a1.sk === 1 && excel.a1.sz === 14 && excel.a1.bd === 'trb2l', 'an Excel file: fill, font colour, bold, italic, underline, strike, size and borders show (the medium bottom line as medium)', j(excel.a1));
   R.check(excel.a2 && excel.a2.wr === 1 && excel.a2.va === 'm' && excel.a2.al === 'c' && /^#[0-9a-f]{6}$/.test(excel.a2.bg) && hex(excel.a2.bg)[2] > hex(excel.a2.bg)[0], 'an Excel file: a theme colour with a tint becomes a real light blue; wrap and centring show', j(excel.a2));
   R.check(excel.b2 && /^#[0-9a-f]{6}$/.test(excel.b2.bg) && /^#[0-9a-f]{6}$/.test(excel.b2.fg), 'an Excel file: indexed colours are resolved', j(excel.b2));
   R.check(excel.merges === '0,0,0,2|1,0,2,0' && excel.rowH >= 78, 'an Excel file: merged cells and the 60 pt row height', j({ m: excel.merges, h: excel.rowH }));
@@ -497,6 +500,322 @@ td {padding-top:1px;padding-right:1px;padding-left:1px;mso-ignore:padding;color:
   R.check((await toasts()).some((x) => /left unmerged/.test(x)), 'the editor says some merged ranges were left unmerged');
   const t3 = await t2.XA(`(async () => { const b = await X.exportBlob('xlsx'); return b.size; })()`);
   R.check(t3 > 10000, 'the hostile workbook can be exported again', String(t3));
+
+
+  /* ================================================================ number formats, line styles, whole-row and whole-column styles */
+  // A workbook builder in the page: buildXlsx(sheetXml, stylesXml) and buildOds(contentXml) give the bytes of a minimal file.
+  const X2 = wrap(t2);
+  const defineBuilders = () => t2.X(`(() => {
+    const enc = (s) => new TextEncoder().encode(s);
+    window.__ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+    window.__buildXlsx = (sheet, styles) => C.buildZip([
+      { name: '[Content_Types].xml', data: enc('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>') },
+      { name: '_rels/.rels', data: enc('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>') },
+      { name: 'xl/workbook.xml', data: enc('<?xml version="1.0"?><workbook ' + window.__ns + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Built" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+      { name: 'xl/_rels/workbook.xml.rels', data: enc('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>') },
+      { name: 'xl/styles.xml', data: enc('<?xml version="1.0"?><styleSheet ' + window.__ns + '>' + styles + '</styleSheet>') },
+      { name: 'xl/worksheets/sheet1.xml', data: enc('<?xml version="1.0"?><worksheet ' + window.__ns + '>' + sheet + '</worksheet>') },
+    ]);
+    window.__buildOds = (body, autoStyles) => C.buildZip([
+      { name: 'mimetype', data: enc('application/vnd.oasis.opendocument.spreadsheet'), store: true },
+      { name: 'META-INF/manifest.xml', data: enc('<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>') },
+      { name: 'content.xml', data: enc('<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" office:version="1.3"><office:automatic-styles>' + autoStyles + '</office:automatic-styles><office:body><office:spreadsheet>' + body + '</office:spreadsheet></office:body></office:document-content>') },
+    ]);
+    return true;
+  })()`);
+  await defineBuilders();
+  const fresh = async () => { await t2.XA(`(async () => { await X.clearAll(); X.newBlank(); return true; })()`); await t2.waitFor(`X.book.sheets.length === 1`); };
+  const cell = (ref) => t2.X(`({ v: X.value(${j(ref)}), t: X.text(${j(ref)}), f: X.formula(${j(ref)}), s: X.style(${j(ref)}) })`);
+  const fmtOf = async (ref) => (((await cell(ref)).s) || {}).fmt || '';
+
+  /* ---------------- number format codes → the sheet's formats */
+  const codes = await t2.X(`(() => { const f = C.fmtFromCode; return {
+    general: f('General'), fixed: f('0.00'), fixed1: f('0.0'), thou: f('#,##0'), thou2: f('#,##0.00_);[Red](#,##0.00)'), pct: f('0.00%'), pctName: f('Percent'),
+    usd: f('"$"#,##0.00'), usdBare: f('$#,##0'), eur: f('[$€-407] #,##0.00'), gbp: f('£#,##0.00'), yen: f('[$¥-411]#,##0'),
+    date: f('m/d/yyyy'), date2: f('[$-409]mmmm d, yyyy;@'), short: f('Short Date'), time: f('h:mm:ss AM/PM'), time2: f('[h]:mm:ss'), mmss: f('mm:ss'),
+    dt: f('yyyy-mm-dd hh:mm'), text: f('@'), sci: f('0.00E+00'), int: f('0'), frac: f('# ?/?'),
+    long: f('0'.repeat(300)), garbage: f('\\u0000[[[;;;"'), empty: f(''), notString: f(42), huge: f('#,##0.00'.repeat(200000)),
+    xl2: C.fmtFromXlsx(2), xl21: C.fmtFromXlsx(21), xl22: C.fmtFromXlsx(22), xl49: C.fmtFromXlsx(49), xl3: C.fmtFromXlsx(3), xl14: C.fmtFromXlsx(14), xlBad: C.fmtFromXlsx(999, 'zzz') }; })()`);
+  const wantCodes = { general: 'gen', fixed: 'fix', fixed1: 'fix', thou: 'num', thou2: 'num', pct: 'pct', pctName: 'pct', usd: 'usd', usdBare: 'usd', eur: 'eur', gbp: 'gbp', yen: null, date: 'date', date2: 'date', short: 'date', time: 'time', time2: 'time', mmss: 'time', dt: 'datetime', text: 'text', sci: null, int: null, frac: null, long: null, garbage: null, empty: null, notString: null, huge: null, xl2: 'fix', xl21: 'time', xl22: 'datetime', xl49: 'text', xl3: 'num', xl14: 'date', xlBad: 'gen' };
+  const codeMiss = Object.keys(wantCodes).filter((k) => codes[k] !== wantCodes[k]);
+  R.check(codeMiss.length === 0, 'format codes map to the sheet\'s formats: general, fixed, thousands, percent, currency, date, time, date-time, text; unknown, garbage and huge codes map to none', j(codeMiss.map((k) => [k, codes[k], wantCodes[k]])));
+
+  /* ---------------- Excel paste: mso-number-format in class rules and inline styles, x:num */
+  await fresh();
+  const exNf = String.raw`<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
+td {mso-number-format:General;}
+.xl71 {mso-style-parent:style0;mso-number-format:"0\.00";}
+.xl72 {mso-number-format:"\#\,\#\#0";}
+.xl73 {mso-number-format:Percent;}
+.xl74 {mso-number-format:"\0022$\0022\#\,\#\#0\.00";}
+.xl75 {mso-number-format:"Short Date";}
+.xl76 {mso-number-format:"h\:mm\:ss";}
+.xl77 {mso-number-format:"yyyy\\-mm\\-dd\\ hh\:mm";}
+.xl78 {mso-number-format:"\@";}
+.xl79 {mso-number-format:"\[$€-407\]\\ \#\,\#\#0\.00";}
+.xl80 {mso-number-format:"0\.00E\+00";}
+.xl81 {mso-number-format:"\#\,\#\#0\.00_ \;\[Red\]\\-\#\,\#\#0\.00\ ";font-weight:700;}
+--></style></head><body><table>
+<tr><td class=xl71 x:num="3.14159">3.14</td><td class=xl72 x:num="1234567">1,234,567</td><td class=xl73 x:num="0.12345">12.35%</td><td class=xl74 x:num="1234.5">$1,234.50</td><td class=xl75 x:num="45322">1/31/2024</td></tr>
+<tr><td class=xl76 x:num="0.58680555555555558">14:05:00</td><td class=xl77 x:num="45322.5">2024-01-31 12:00</td><td class=xl78>00123</td><td class=xl79 x:num="99.5">€ 99.50</td><td class=xl80 x:num="123000">1.23E+05</td></tr>
+<tr><td style='mso-number-format:General' x:num>7</td><td style='mso-number-format:"\@"'>=1+2</td><td class=xl81 x:num="-5">-5.00</td><td style='mso-number-format:"m\/d\/yyyy"'>not a date</td><td>plain 3</td></tr>
+</table></body></html>`;
+  await pasteHtml('M60', exNf, '3.14\t1,234,567\t12.35%\t$1,234.50\t1/31/2024\n14:05:00\t2024-01-31 12:00\t00123\t€ 99.50\t1.23E+05\n7\t=1+2\t-5.00\tnot a date\tplain 3');
+  const en = {};
+  for (const ref of ['M60', 'N60', 'O60', 'P60', 'Q60', 'M61', 'N61', 'O61', 'P61', 'Q61', 'M62', 'N62', 'O62', 'P62', 'Q62']) en[ref] = await cell(ref);
+  const ef = (ref) => (en[ref].s || {}).fmt || '';
+  R.check(en.M60.v === 3.14159 && ef('M60') === 'fix' && en.M60.t === '3.14', 'Excel paste: "0.00" is Fixed, and x:num keeps the full number under the rounded text', j(en.M60));
+  R.check(en.N60.v === 1234567 && ef('N60') === 'num' && en.O60.v === 0.12345 && ef('O60') === 'pct', 'Excel paste: "#,##0" is the thousands format; "Percent" keeps 0.12345, not the shown 12.35%', j([en.N60, en.O60]));
+  R.check(en.P60.v === 1234.5 && ef('P60') === 'usd' && en.P60.t === '$1,234.50' && en.P61.v === 99.5 && ef('P61') === 'eur', 'Excel paste: "$" (written as \\0022$\\0022) and [$€-407] currencies', j([en.P60, en.P61]));
+  R.check(en.Q60.v === 45322 && ef('Q60') === 'date' && en.Q60.t === '2024-01-31', 'Excel paste: a "Short Date" shown as 1/31/2024 becomes the date serial', j(en.Q60));
+  R.check(Math.abs(en.M61.v - 0.5868055555555556) < 1e-9 && ef('M61') === 'time' && en.M61.t === '14:05:00' && en.N61.v === 45322.5 && ef('N61') === 'datetime', 'Excel paste: time and date-time formats', j([en.M61, en.N61]));
+  R.check(en.O61.v === '00123' && ef('O61') === 'text' && en.N62.v === '=1+2' && en.N62.f === null && ef('N62') === 'text', 'Excel paste: "@" keeps the text as typed (leading zeros, and "=1+2" stays text, not a formula)', j([en.O61, en.N62]));
+  R.check(en.Q61.v === 123000 && ef('Q61') === '' && en.M62.v === 7 && ef('M62') === '', 'Excel paste: an unknown format (scientific) and General keep the sheet\'s own behaviour', j([en.Q61, en.M62]));
+  R.check(en.O62.v === -5 && ef('O62') === 'num' && en.O62.s.b === 1, 'Excel paste: a format with an escaped ";" and [Red] is read, and the declaration after it still applies (bold)', j(en.O62));
+  R.check(en.P62.v === 'not a date' && en.Q62.v === 'plain 3' && en.Q62.s === null, 'Excel paste: text under a date format stays text; a cell with no format gets none', j([en.P62, en.Q62]));
+  await X2(`X.select('O61'); X.setCell('O61', '=SUM(1,2)')`);
+  R.check((await t2.X(`X.value('O61')`)) === '=SUM(1,2)' && (await t2.X(`X.formula('O61')`)) === null, 'typing into a Text cell keeps the text; it is not run as a formula');
+  await t2.X(`X.undo()`);
+  await t2.X(`X.undo()`);
+  R.check((await t2.X(`X.value('M60')`)) === null && !(await t2.X(`X.style('M60')`)) && !(await t2.X(`X.style('Q60')`)), 'Excel paste with number formats is one undo step');
+
+  /* ---------------- Google Sheets paste: data-sheets-numberformat and data-sheets-value */
+  const gsNf = '<meta charset="utf-8"><google-sheets-html-origin><table data-sheets-root="1"><tbody><tr>'
+    + `<td data-sheets-value='{"1":3,"3":45322}' data-sheets-numberformat='{"1":5,"2":"yyyy-mm-dd","3":1}'>2024-01-31</td>`
+    + `<td data-sheets-value='{"1":3,"3":1234.5}' data-sheets-numberformat='{"1":4,"2":"[$€]#,##0.00","3":1}'>€1,234.50</td>`
+    + `<td data-sheets-value='{"1":3,"3":0.75}' data-sheets-numberformat='{"1":6,"2":"h:mm:ss am/pm","3":1}'>6:00:00 PM</td>`
+    + `<td data-sheets-value='{"1":3,"3":0.5}' data-sheets-numberformat='{"1":3}'>50%</td>`
+    + `<td data-sheets-value='{"1":2,"2":"007"}' data-sheets-numberformat='{"1":1}'>007</td>`
+    + `<td data-sheets-value='{"1":3,"3":2}' data-sheets-numberformat='{{{not json'>2</td>`
+    + `<td data-sheets-value='{"1":3,"3":1e400}' data-sheets-numberformat='${'x'.repeat(5000)}'>9</td>`
+    + '</tr></tbody></table>';
+  await pasteHtml('M70', gsNf, '2024-01-31\t€1,234.50\t6:00:00 PM\t50%\t007\t2\t9');
+  const gn = {};
+  for (const ref of ['M70', 'N70', 'O70', 'P70', 'Q70', 'R70', 'S70']) gn[ref] = await cell(ref);
+  const gf = (ref) => (gn[ref].s || {}).fmt || '';
+  R.check(gn.M70.v === 45322 && gf('M70') === 'date' && gn.N70.v === 1234.5 && gf('N70') === 'eur' && gn.O70.v === 0.75 && gf('O70') === 'time', 'Sheets paste: date, euro and time patterns, with the number from data-sheets-value', j([gn.M70, gn.N70, gn.O70]));
+  R.check(gn.P70.v === 0.5 && gf('P70') === 'pct' && gn.Q70.v === '007' && gf('Q70') === 'text', 'Sheets paste: a type with no pattern (percent, text)', j([gn.P70, gn.Q70]));
+  R.check(gn.R70.v === 2 && gf('R70') === '' && gn.S70.v === 9 && gf('S70') === '', 'Sheets paste: broken JSON, an oversized attribute and an infinite number are ignored', j([gn.R70, gn.S70]));
+  await t2.X(`X.undo()`);
+
+  /* ---------------- hostile number formats on the clipboard */
+  const hostNf = '<style>.h2 {mso-number-format:expression(alert(1));} .h3 {mso-number-format:"\\0000\\110000\\D800\\";} .h4{mso-number-format:"' + '[$€-407]'.repeat(500) + '#"} .h5 {mso-number-format:"' + '\\\\'.repeat(3000) + '";} .h1 {mso-number-format:"' + '0'.repeat(300000) + '";}</style><table><tr>'
+    + '<td class="h1">1</td><td class="h2">2</td><td class="h3">3</td><td class="h4">4</td><td class="h5">5</td>'
+    + `<td style='mso-number-format:"${'"'.repeat(2000)}"'>6</td><td style="mso-number-format:'${'#,##0;'.repeat(2000)}'">7</td></tr></table>`;
+  const hT0 = Date.now();
+  await pasteHtml('M80', hostNf, '1\t2\t3\t4\t5\t6\t7');
+  const hn = await t2.X(`({ v: ['M80', 'N80', 'O80', 'P80', 'Q80', 'R80', 'S80'].map((r) => X.value(r)), f: ['M80', 'N80', 'O80', 'P80', 'Q80', 'R80', 'S80'].map((r) => (X.style(r) || {}).fmt || ''), pwned: window.__pwned || 0 })`);
+  R.check(j(hn.v) === j([1, 2, 3, 4, 5, 6, 7]) && hn.f.slice(0, 6).every((f) => f === '') && hn.pwned === 0 && Date.now() - hT0 < 5000, 'hostile paste: huge, escaped-garbage, expression() and quote-flood number formats give no format, run nothing and stay fast', j({ ...hn, ms: Date.now() - hT0 }));
+  R.check(hn.f[6] === '' || hn.f[6] === 'num', 'hostile paste: a format past the length cap is dropped or read only up to the cap', j(hn.f[6]));
+  await t2.X(`X.undo()`);
+
+  /* ---------------- copy out writes mso-number-format and x:num; that HTML pastes back the same */
+  await X2(`X.select('A90'); X.cmd.format('fix'); X.setCell('A90', '3.14159'); X.select('B90'); X.cmd.format('time'); X.setCell('B90', '0.5868'); X.select('C90'); X.cmd.format('text'); X.setCell('C90', '=1+1'); X.select('D90'); X.cmd.format('usd'); X.setCell('D90', '1234.5'); X.select('E90'); X.cmd.format('pct'); X.setCell('E90', '0.12345'); X.select('F90'); X.cmd.format('date'); X.setCell('F90', '45322'); X.select('G90'); X.cmd.format('eur'); X.setCell('G90', '-2.5'); X.select('H90'); X.cmd.format('datetime'); X.setCell('H90', '45322.25')`);
+  const outNf = await t2.XA(`(async () => { const d = new DataTransfer(); X.select('A90', 'H90'); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); ta.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/html'); })()`);
+  R.check(/mso-number-format:'0\\\.00'/.test(outNf) && /mso-number-format:'\\@'/.test(outNf) && /x:num="3\.14159"/.test(outNf) && /mso-number-format:'\\0022 \\\$\\0022 /.test(outNf), 'copy: the HTML carries Excel\'s mso-number-format (escaped as Excel writes it) and x:num', outNf.slice(0, 400));
+  const before90 = [];
+  for (const c of 'ABCDEFGH') before90.push(await cell(c + '90'));
+  await pasteHtml('A92', outNf, 'other text, so the HTML is read');
+  const after92 = [];
+  for (const c of 'ABCDEFGH') after92.push(await cell(c + '92'));
+  const rtBad = before90.map((b, i) => [b, after92[i]]).filter(([b, a]) => b.v !== a.v || ((b.s || {}).fmt || '') !== ((a.s || {}).fmt || '') || b.t !== a.t);
+  R.check(rtBad.length === 0, 'copy → paste keeps every number format and value (fixed, time, text, $, %, date, €, date-time)', j(rtBad));
+
+  /* ---------------- number formats in files: XLSX and ODS round trips */
+  const nfFiles = await t2.XA(`(async () => {
+    const out = {};
+    for (const kind of ['xlsx', 'ods']) {
+      const b = await X.exportBlob(kind); const u = new Uint8Array(await b.arrayBuffer());
+      const back = await X.engineDecode(u, kind);
+      await X.clearAll(); await X.openFile(new File([u], 'nf.' + kind));
+      out[kind] = { rows: back[0].rows.length, cells: ['A90', 'B90', 'C90', 'D90', 'E90', 'F90', 'G90', 'H90'].map((r) => [X.value(r), (X.style(r) || {}).fmt || '', X.text(r)]) };
+      if (kind === 'xlsx') { const z = C.openZip(u); out.styles = new TextDecoder().decode(await z.read('xl/styles.xml')); }
+      else { const z = C.openZip(u); out.content = new TextDecoder().decode(await z.read('content.xml')); }
+    }
+    return out;
+  })()`);
+  const nfWant = before90.map((b) => [b.v, (b.s || {}).fmt || '', b.t]);
+  R.check(j(nfFiles.xlsx.cells) === j(nfWant) && /numFmtId="169" formatCode="hh:mm:ss"/.test(nfFiles.styles) && /numFmtId="49"/.test(nfFiles.styles) && /numFmtId="2"/.test(nfFiles.styles), 'XLSX keeps fixed, time and text formats (2, hh:mm:ss, 49) and the engine decodes it', j({ got: nfFiles.xlsx.cells, want: nfWant }));
+  R.check(j(nfFiles.ods.cells) === j(nfWant) && /number:time-style style:name="Ntime"/.test(nfFiles.content) && /number:text-style style:name="Ntext"/.test(nfFiles.content), 'ODS keeps fixed, time and text formats (time-style, text-style)', j({ got: nfFiles.ods.cells, want: nfWant }));
+
+  /* ---------------- border line styles: menu, canvas, files, paste, copy, sessions */
+  await fresh();
+  await t2.X(`(() => { for (let r = 1; r <= 12; r++) X.setCell('A' + r, 'row ' + r); X.setCell('H14', 'end'); return true; })()`);
+  await t2.X(`X.select('B2', 'C3')`);
+  await t2.X(`document.querySelector('.ed-sheet-bar [data-cmd="borders"]').click()`);
+  await sleep(120);
+  const menu1 = await t2.X(`[...document.querySelectorAll('.ed-sheet-menu [role="menuitemradio"]')].map((b) => [b.dataset.line, b.textContent.trim(), b.getAttribute('aria-checked')])`);
+  R.check(menu1.length === 6 && menu1[0][2] === 'true' && j(menu1.map((x) => x[1])) === j(['Thin line', 'Medium line', 'Thick line', 'Dashed line', 'Dotted line', 'Double line']), 'the Borders menu offers six line styles, thin chosen', j(menu1));
+  await t2.X(`document.querySelector('.ed-sheet-menu [data-line="6"]').click()`);
+  await sleep(120);
+  const menu2 = await t2.X(`({ open: !!document.querySelector('.ed-sheet-menu'), dbl: document.querySelector('.ed-sheet-menu [data-line="6"]') && document.querySelector('.ed-sheet-menu [data-line="6"]').getAttribute('aria-checked'), line: X.S.bdLine })`);
+  R.check(menu2.open && menu2.dbl === 'true' && menu2.line === 6, 'choosing a line style keeps the menu open with it ticked', j(menu2));
+  await t2.X(`[...document.querySelectorAll('.ed-sheet-menu .ed-sheet-menu-it')].find((b) => b.textContent.trim() === 'Outer borders').click()`);
+  await sleep(80);
+  R.check((await bd('B2')) === 't6l6' && (await bd('C3')) === 'r6b6' && (await bd('C2')) === 't6r6', 'Outer borders then draws double lines', j([await bd('B2'), await bd('C2'), await bd('C3')]));
+  for (const [ref, n] of [['E2', 2], ['E4', 3], ['E6', 4], ['E8', 5], ['E10', 1], ['E12', 6]]) await X2(`X.select(${j(ref)}); X.cmd.border('bottom', ${n})`);
+  R.check(j(await Promise.all(['E2', 'E4', 'E6', 'E8', 'E10', 'E12'].map((r) => bd(r)))) === j(['b2', 'b3', 'b4', 'b5', 'b', 'b6']) && !(await st('E3')) && !(await st('E13')), 'each line style is set per side, and the empty cell below is left alone', j(await Promise.all(['E2', 'E4', 'E6', 'E8', 'E10', 'E12', 'E3'].map((r) => bd(r)))));
+  // the canvas: dark pixels across the bottom edge (thickness, double gap) and along it (dashes, dots)
+  await t2.X(`X.select('J3')`);
+  const across = (ref) => t2.X(`(() => { X.redrawNow(); const b = X.cellBox(${j(ref)}); let s = ''; for (let k = -4; k <= 3; k++) { const p = X.pixel(b.x + Math.round(b.w / 2), b.y + b.h + k); s += p[0] + p[1] + p[2] < 300 ? '1' : '0'; } return s; })()`);
+  const along = (ref) => t2.X(`(() => { X.redrawNow(); const b = X.cellBox(${j(ref)}); let best = 0; for (let k = -4; k <= 3; k++) { let n = 0; for (let x = 10; x < 46; x++) { const p = X.pixel(b.x + x, b.y + b.h + k); if (p[0] + p[1] + p[2] < 300) n++; } best = Math.max(best, n); } return best; })()`);
+  const ones = (s) => (s.match(/1/g) || []).length;
+  const prof = { thin: await across('E10'), medium: await across('E2'), thick: await across('E4'), dbl: await across('E12') };
+  const runs = { thin: await along('E10'), dashed: await along('E6'), dotted: await along('E8') };
+  R.check(ones(prof.thin) === 1 && ones(prof.medium) === 2 && ones(prof.thick) === 3, 'canvas: thin, medium and thick are 1, 2 and 3 px', j(prof));
+  R.check(/101/.test(prof.dbl) && ones(prof.dbl) === 2, 'canvas: double is two lines with a gap', j(prof));
+  R.check(runs.thin === 36 && runs.dashed >= 20 && runs.dashed <= 28 && runs.dotted >= 14 && runs.dotted <= 22, 'canvas: dashed and dotted lines are broken, thin is solid', j(runs));
+  const bdWant = { B2: 't6l6', C3: 'r6b6', E2: 'b2', E4: 'b3', E6: 'b4', E8: 'b5', E10: 'b', E12: 'b6' };
+  const bdNow = async () => { const o = {}; for (const r of Object.keys(bdWant)) o[r] = ((await t2.X(`X.style(${j(r)})`)) || {}).bd || ''; return o; };
+  const bdFiles = await t2.XA(`(async () => {
+    const out = {};
+    const keep = new Uint8Array(await (await X.exportBlob('xlsx')).arrayBuffer());
+    for (const kind of ['xlsx', 'ods']) {
+      const u = new Uint8Array(await (await X.exportBlob(kind)).arrayBuffer());
+      const z = C.openZip(u);
+      out[kind + 'Xml'] = new TextDecoder().decode(await z.read(kind === 'xlsx' ? 'xl/styles.xml' : 'content.xml'));
+      await X.clearAll(); await X.openFile(new File([u], 'lines.' + kind));
+      out[kind] = Object.fromEntries(${j(Object.keys(bdWant))}.map((r) => [r, (X.style(r) || {}).bd || '']));
+      await X.clearAll(); await X.openFile(new File([keep], 'again.xlsx'));
+    }
+    return out;
+  })()`);
+  R.check(j(bdFiles.xlsx) === j(bdWant) && ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double'].every((x) => bdFiles.xlsxXml.includes(`style="${x}"`)), 'XLSX writes and reads every line style (<border> style=)', j({ got: bdFiles.xlsx, want: bdWant }));
+  R.check(j(bdFiles.ods) === j(bdWant) && ['0.74pt solid', '1.5pt solid', '2.25pt solid', '0.74pt dashed', '0.74pt dotted', '2.26pt double'].every((x) => bdFiles.odsXml.includes(x)), 'ODS writes and reads every line style (fo:border widths and styles)', j({ got: bdFiles.ods, want: bdWant }));
+  // the Format panel's line choice
+  await t2.X(`document.querySelector('.ed-sheet-bar [data-cmd="format-panel"]').click()`);
+  await sleep(150);
+  const fpLine = await t2.X(`(() => { const s = document.querySelector('.ed-sheet-pop--fmt [data-cmd="border-line"]'); if (!s) return null; const o = { n: s.options.length, v: s.value }; s.value = '3'; s.dispatchEvent(new Event('change', { bubbles: true })); o.after = X.S.bdLine; return o; })()`);
+  R.check(fpLine && fpLine.n === 6 && fpLine.v === '6' && fpLine.after === 3, 'the Format panel has the line choice too, in step with the menu', j(fpLine));
+  await key('Escape');
+  await t2.X(`X.cmd.borderLine(1)`);
+
+  // HTML paste: Excel's pt widths and Sheets' px widths, dashed, dotted, hairline and double; then copied out and back
+  const bdHtml = String.raw`<style>.b1{border-top:1.0pt solid windowtext;} .b2{border-bottom:1.5pt solid windowtext;} .b3{border-left:.5pt dashed windowtext;} .b4{border-right:.5pt dotted windowtext;} .b5{border-top:2.0pt double windowtext;} .b6{border:.5pt hairline windowtext;}</style><table><tr><td class=b1>1</td><td class=b2>2</td><td class=b3>3</td><td class=b4>4</td><td class=b5>5</td><td class=b6>6</td></tr>
+<tr><td style="border-top:2px solid #000000">a</td><td style="border-bottom:3px solid #000000">b</td><td style="border-left:1px dashed #000">c</td><td style="border-right:1px dotted #000">d</td><td style="border-top:3px double #000">e</td><td style="border:1px solid #000;border-bottom-style:double">f</td></tr></table>`;
+  await pasteHtml('M20', bdHtml, '1\t2\t3\t4\t5\t6\na\tb\tc\td\te\tf');
+  const pb = await t2.X(`['M20', 'N20', 'O20', 'P20', 'Q20', 'R20', 'M21', 'N21', 'O21', 'P21', 'Q21', 'R21'].map((r) => (X.style(r) || {}).bd || '')`);
+  R.check(j(pb) === j(['t2', 'b3', 'l4', 'r5', 't6', 't5r5b5l5', 't2', 'b3', 'l4', 'r5', 't6', 'trb6l']), 'paste: Excel (.5/1/1.5 pt, dashed, dotted, double, hairline) and Sheets (1/2/3 px) borders keep their line styles', j(pb));
+  const bdOut = await t2.XA(`(async () => { const d = new DataTransfer(); X.select('M21', 'R21'); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); ta.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/html'); })()`);
+  R.check(/border-top:2px solid/.test(bdOut) && /border-bottom:3px solid/.test(bdOut) && /border-left:1px dashed/.test(bdOut) && /border-right:1px dotted/.test(bdOut) && /border-top:3px double/.test(bdOut), 'copy: border CSS carries the width and the style', bdOut.slice(0, 300));
+  await pasteHtml('M24', bdOut, 'other text, so the HTML is read');
+  const pb2 = await t2.X(`['M24', 'N24', 'O24', 'P24', 'Q24', 'R24'].map((r) => (X.style(r) || {}).bd || '')`);
+  R.check(j(pb2) === j(pb.slice(6)), 'copy → paste keeps every line style', j(pb2));
+  for (let k = 0; k < 2; k++) await t2.X(`X.undo()`);
+
+  // sessions: line styles survive a reload; sessions saved before line styles (plain "trbl") and garbage still load
+  await t2.XA(`X.saveNow(true)`);
+  await sleep(300);
+  await t2.XA(`(async () => {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('oxibench-sheet-editor', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const keys = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').getAllKeys(); r.onsuccess = () => res(r.result.map(String)); });
+    const k = keys.find((x) => x === 'st2:' + X.S.cur.id);
+    const v = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); });
+    const base = v.table.length;
+    // the look tables of older sessions: [b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd]
+    v.table.push([0, 0, 0, 0, 0, '', '', '', '', '', 0, 'tb'], [0, 0, 0, 0, 0, '', '', '', '', '', 0, 'trbl'], [1, 0, 0, 0, 0, '', '', 'zzz', '', '', 0, 'b9t7x' + 'r'.repeat(5000)], [0, 0, 0, 0, 0, '', '', 'time', '', '', 0, 'l6l']);
+    const flat = new Int32Array(v.flat.length + 12); flat.set(v.flat);
+    flat.set([99, 0, base, 99, 1, base + 1, 99, 2, base + 2, 99, 3, base + 3], v.flat.length);
+    v.flat = flat;
+    await new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); });
+    db.close();
+    return true;
+  })()`);
+  const t4 = await openSheet({ b: t2.b, fresh: false });
+  await t4.waitFor(`X.book.sheets.length === 1`, 8000, 'restored');
+  const ses = { now: await (async () => { const o = {}; for (const r of Object.keys(bdWant)) o[r] = ((await t4.X(`X.style(${j(r)})`)) || {}).bd || ''; return o; })(), old: await t4.X(`['A100', 'B100', 'C100', 'D100'].map((r) => X.style(r)).map((s) => s && [s.bd, s.fmt, s.b])`) };
+  R.check(j(ses.now) === j(bdWant), 'reload restores every line style', j(ses.now));
+  R.check(j(ses.old) === j([['tb', '', 0], ['trbl', '', 0], ['trb', '', 1], ['l6', 'time', 0]]), 'an older session (plain sides) loads as thin lines; garbage sides and an unknown format are cleaned', j(ses.old));
+  void bdNow;
+  await defineBuilders(); // the reload cleared the page's helpers
+
+  /* ---------------- whole-row and whole-column styles in files */
+  const rcStyles = '<numFmts count="0"/><fonts count="3"><font><sz val="11"/></font><font><b/><sz val="11"/></font><font><i/><sz val="11"/></font></fonts>'
+    + '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF99CCFF"/></patternFill></fill></fills>'
+    + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="medium"><color auto="1"/></bottom><diagonal/></border></borders>'
+    + '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" applyFill="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"/></cellXfs>';
+  const rcSheet = '<cols><col min="2" max="2" width="12" style="2" customWidth="1"/><col min="4" max="16384" style="2"/></cols><sheetData>'
+    + '<row r="1" s="1" customFormat="1"><c r="A1" t="inlineStr"><is><t>head</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" s="3" t="inlineStr"><is><t>own</t></is></c></row>'
+    + '<row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c><c r="C2"><v>3</v></c><c r="E2"><v>5</v></c></row>'
+    + '<row r="3"><c r="A3"><v>4</v></c></row>'
+    + '<row r="1048576" s="1" customFormat="1"/></sheetData>';
+  const rc = await t2.XA(`(async () => {
+    const bytes = await window.__buildXlsx(${j(rcSheet)}, ${j(rcStyles)});
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'rowcol.xlsx')); const ms = performance.now() - t0;
+    const s = (r) => { const x = X.style(r); return x ? [x.b, x.i, x.bg, x.bd].join('/') : null; };
+    const u = X.S.cur.used();
+    return { ms, A1: s('A1'), B1: s('B1'), C1: s('C1'), D1: s('D1'), E1: s('E1'), F1: s('F1'), A2: s('A2'), B2: s('B2'), D2: s('D2'), E2: s('E2'), B3: s('B3'), C3: s('C3'), D3: s('D3'), A4: s('A4'), last: s('A1048576'), used: [u.rows, u.cols], n: X.S.cur.st.size, w: X.S.cur.colW[1], v: X.value('E2') };
+  })()`);
+  R.check(rc.A1 === '1/0/#ffff00/b2' && rc.B1 === '1/0/#ffff00/b2' && rc.C1 === '0/1//' && rc.D1 === '1/0/#ffff00/b2', 'XLSX <row s customFormat="1">: the row style reaches its cells (over the column style); a cell with its own s keeps it', j(rc));
+  R.check(rc.B2 === '0/0/#99ccff/' && rc.E2 === '0/0/#99ccff/' && rc.D2 === '0/0/#99ccff/' && rc.B3 === '0/0/#99ccff/' && rc.A2 === null && rc.C3 === null && rc.v === 5 && rc.w > 80, 'XLSX <col style>: the column style reaches the cells in use, filled or not; other columns stay plain', j(rc));
+  R.check(j(rc.used) === j([3, 5]) && rc.F1 === null && rc.A4 === null && rc.last === null && rc.n <= 15, 'XLSX: a style on columns D:XFD and on row 1,048,576 does not grow the used range past the data', j({ used: rc.used, n: rc.n, F1: rc.F1, last: rc.last }));
+  const odsAuto = '<style:style style:name="ceRow" style:family="table-cell"><style:table-cell-properties fo:background-color="#ffff00" fo:border-bottom="1.5pt solid #000000"/><style:text-properties fo:font-weight="bold"/></style:style>'
+    + '<style:style style:name="ceCol" style:family="table-cell"><style:table-cell-properties fo:background-color="#99ccff"/></style:style>'
+    + '<style:style style:name="ceOwn" style:family="table-cell"><style:text-properties fo:font-style="italic"/></style:style>';
+  const sCell = (t, sn) => `<table:table-cell${sn ? ` table:style-name="${sn}"` : ''} office:value-type="string"><text:p>${t}</text:p></table:table-cell>`;
+  const fCell = (v) => `<table:table-cell office:value-type="float" office:value="${v}"><text:p>${v}</text:p></table:table-cell>`;
+  const odsBody = '<table:table table:name="Defaults"><table:table-column/><table:table-column table:default-cell-style-name="ceCol"/><table:table-column table:number-columns-repeated="1022"/>'
+    + `<table:table-row table:default-cell-style-name="ceRow">${sCell('head')}${sCell('B')}${sCell('own', 'ceOwn')}<table:table-cell table:number-columns-repeated="1021"/></table:table-row>`
+    + `<table:table-row>${fCell(1)}${fCell(2)}${fCell(3)}<table:table-cell table:number-columns-repeated="1021"/></table:table-row>`
+    + `<table:table-row>${fCell(4)}<table:table-cell table:number-columns-repeated="1023"/></table:table-row>`
+    + '<table:table-row table:number-rows-repeated="1048572" table:default-cell-style-name="ceRow"><table:table-cell table:number-columns-repeated="1024"/></table:table-row>'
+    + '<table:table-row table:default-cell-style-name="ceRow"><table:table-cell table:number-columns-repeated="1024"/></table:table-row></table:table>';
+  const ro = await t2.XA(`(async () => {
+    const bytes = await window.__buildOds(${j(odsBody)}, ${j(odsAuto)});
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'defaults.ods')); const ms = performance.now() - t0;
+    const s = (r) => { const x = X.style(r); return x ? [x.b, x.i, x.bg, x.bd].join('/') : null; };
+    const u = X.S.cur.used();
+    return { ms, A1: s('A1'), B1: s('B1'), C1: s('C1'), A2: s('A2'), B2: s('B2'), B3: s('B3'), C3: s('C3'), D1: s('D1'), last: s('A1048576'), used: [u.rows, u.cols], n: X.S.cur.st.size, v: [X.value('A1'), X.value('B2'), X.value('A3')] };
+  })()`);
+  R.check(ro.A1 === '1/0/#ffff00/b2' && ro.B1 === '1/0/#ffff00/b2' && ro.C1 === '0/1//', 'ODS default-cell-style-name on a row reaches its cells (over the column default); a cell with its own style keeps it', j(ro));
+  R.check(ro.B2 === '0/0/#99ccff/' && ro.B3 === '0/0/#99ccff/' && ro.A2 === null && ro.C3 === null && j(ro.v) === j(['head', 2, 4]), 'ODS default-cell-style-name on a column reaches its cells in use, filled or empty', j(ro));
+  R.check(j(ro.used) === j([3, 3]) && ro.D1 === null && ro.last === null && ro.n <= 9 && ro.ms < 8000, 'ODS: a row default on 1,048,573 empty rows and on row 1,048,576 adds nothing past the data', j({ used: ro.used, n: ro.n, ms: ro.ms }));
+
+  const offs = await t2.XA(`(async () => {
+    const f = (v) => '<table:table-cell office:value-type="float" office:value="' + v + '"><text:p>' + v + '</text:p></table:table-cell>';
+    const body = '<table:table table:name="Offset"><table:table-row table:number-rows-repeated="1"><table:table-cell table:number-columns-repeated="5"/></table:table-row>'
+      + '<table:table-row><table:table-cell table:number-columns-repeated="2"/>' + f(11) + '<table:table-cell/>' + '<table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell></table:table-row>'
+      + '<table:table-row><table:table-cell table:number-columns-repeated="3"/>' + f(22) + '</table:table-row></table:table>';
+    const bytes = await window.__buildOds(body, '');
+    await X.clearAll(); await X.openFile(new File([bytes], 'offset.ods'));
+    return [X.value('C2'), X.value('E2'), X.value('D3'), X.value('A1'), X.value('B1')];
+  })()`);
+  R.check(j(offs) === j([11, 'x', 22, null, null]), 'ODS whose data starts at C2: values stay in their cells (the engine crops its table to the data; the editor moves it back)', j(offs));
+
+  /* ---------------- hostile: 10,000 border styles; a row style on row 1,048,576 with data there; a style on every column */
+  const hb = await t2.XA(`(async () => {
+    const N = 10000, names = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double', 'hair', 'mediumDashDot', 'slantDashDot', 'bogus', '', 'none', '"><x'];
+    let borders = '', xfs = '';
+    for (let i = 0; i < N; i++) {
+      const side = (tag, k) => { const nm = names[Math.floor(i / [1, 13, 169, 2197][k]) % names.length]; return nm === '' ? '<' + tag + '/>' : '<' + tag + ' style="' + nm.replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '"><color rgb="FF' + (i * 2654435 % 16777216).toString(16).padStart(6, '0') + '"/></' + tag + '>'; };
+      borders += '<border>' + side('left', 0) + side('right', 1) + side('top', 2) + side('bottom', 3) + '<diagonal/></border>';
+      xfs += '<xf numFmtId="0" fontId="0" fillId="0" borderId="' + i + '" applyBorder="1"/>';
+    }
+    const styles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="' + N + '">' + borders + '</borders><cellXfs count="' + N + '">' + xfs + '</cellXfs>';
+    let rows = '';
+    for (let r = 1; r <= N; r++) rows += '<row r="' + r + '"><c r="A' + r + '" s="' + (r - 1) + '"><v>' + r + '</v></c></row>';
+    const bytes = await window.__buildXlsx('<sheetData>' + rows + '</sheetData>', styles);
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'borders.xlsx')); const ms = performance.now() - t0;
+    const all = Array.from({ length: N }, (_, i) => (X.style('A' + (i + 1)) || {}).bd || '');
+    const canon = all.every((b) => /^(t[2-6]?)?(r[2-6]?)?(b[2-6]?)?(l[2-6]?)?$/.test(b));
+    const kinds = new Set(all.join('').replace(/[trbl]/g, '').split(''));
+    X.redrawNow();
+    const size = (await X.exportBlob('xlsx')).size;
+    return { ms, canon, kinds: [...kinds].sort().join(''), distinct: new Set(all).size, v: X.value('A10000'), size, draw: X.lastDraw() };
+  })()`);
+  R.check(hb.v === 10000 && hb.ms < 15000 && hb.canon && hb.kinds === '23456' && hb.distinct > 50 && hb.size > 10000 && hb.draw < 200, 'hostile XLSX: 10,000 border styles (unknown and escaped names among them) open, read as the six lines, draw and export', j(hb));
+  const hr = await t2.XA(`(async () => {
+    const styles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" applyFill="1"/></cellXfs>';
+    let rowsXml = '';
+    for (let r = 1; r <= 30000; r += 2) rowsXml += '<row r="' + r + '" s="1" customFormat="1"/>';
+    const sheet = '<cols><col min="1" max="16384" style="1"/><col min="0" max="-5" style="1"/><col min="99999" max="999999" style="1"/><col min="1" max="2" style="999"/></cols><sheetData>' + rowsXml
+      + '<row r="30001"><c r="A30001"><v>1</v></c><c r="B30001"><v>2</v></c></row><row r="1048576" s="1" customFormat="1"><c r="A1048576"><v>9</v></c></row></sheetData>';
+    const bytes = await window.__buildXlsx(sheet, styles);
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'rowstyle.xlsx')); const ms = performance.now() - t0;
+    const u = X.S.cur.used();
+    return { ms, used: [u.rows, u.cols], n: X.S.cur.st.size, last: (X.style('A1048576') || {}).bg || '', v: X.value('A1048576'), b: (X.style('B30001') || {}).bg || '', c1: X.style('C1') };
+  })()`);
+  R.check(hr.v === 9 && hr.last === '#ff0000' && hr.b === '#ff0000' && j(hr.used) === j([1048576, 2]) && hr.n <= 10 && hr.c1 === null && hr.ms < 15000, 'hostile XLSX: a row style on row 1,048,576 styles the value there, a style on every column reaches only the cells in use, and 15,000 row styles over empty rows add no cells', j(hr));
 
   R.check(t.errors.length === 0 && (await t2.errors.length) === 0, 'no console errors', t.errors.slice(0, 4).join(' | '));
 } catch (e) {
