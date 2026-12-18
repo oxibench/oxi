@@ -9,7 +9,7 @@ import { seedProfile } from './chrome-profile.mjs';
 import { findChrome } from './pdf-editor-cdp.mjs';
 
 export const PORT = Number(process.env.PORT || 8163);
-export const BASE = `http://localhost:${PORT}/`;
+export const BASE = process.env.BASE || `http://localhost:${PORT}/`;
 export const EDITOR_URL = `${BASE}?mode=simple#/t/doc-editor`;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
