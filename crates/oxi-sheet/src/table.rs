@@ -64,6 +64,14 @@ impl CellRef<'_> {
             CellRef::Date(d) => format_datetime(d),
         }
     }
+    /// Text for delimited files: numbers the way spreadsheet apps write them
+    /// (`878`, not `878.0`; `565.565`, not `565.5649999999999`).
+    pub(crate) fn delimited_text(self) -> String {
+        match self {
+            CellRef::Float(f) => excel_number(f),
+            v => v.typed_text(),
+        }
+    }
     /// Numeric value, for ints and floats.
     pub(crate) fn as_f64(self) -> Option<f64> {
         match self {
@@ -296,6 +304,24 @@ pub(crate) fn sheet_from_cells(
     Ok(Sheet { name, columns })
 }
 
+/// A number as Excel writes it to text: rounded to 15 significant digits, no
+/// trailing `.0`, and scientific notation outside 1e-9 ..= 1e15.
+pub(crate) fn excel_number(f: f64) -> String {
+    if !f.is_finite() {
+        return format!("{f}");
+    }
+    let r: f64 = format!("{f:.14e}").parse().unwrap_or(f);
+    if r == 0.0 {
+        return "0".into();
+    }
+    let a = r.abs();
+    if !(1e-9..1e15).contains(&a) {
+        format!("{r:e}")
+    } else {
+        format!("{r}")
+    }
+}
+
 fn cell_text(v: &CellVal) -> String {
     match v {
         CellVal::Null => String::new(),
@@ -503,6 +529,20 @@ pub(crate) fn ms_to_serial(ms: i64) -> f64 {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_written_like_spreadsheet_apps() {
+        assert_eq!(excel_number(878.0), "878");
+        assert_eq!(excel_number(13573.56 / 24.0), "565.565");
+        assert_eq!(excel_number(0.1 + 0.2), "0.3");
+        assert_eq!(excel_number(-2.5), "-2.5");
+        assert_eq!(excel_number(-0.0), "0");
+        assert_eq!(excel_number(1e20), "1e20");
+        assert_eq!(excel_number(1.5e-12), "1.5e-12");
+        assert_eq!(excel_number(f64::NAN), "NaN");
+        assert_eq!(CellRef::Float(5.0).delimited_text(), "5");
+        assert_eq!(CellRef::Int(7).delimited_text(), "7");
+    }
 
     #[test]
     fn dates_round_trip() {

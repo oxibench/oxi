@@ -49,6 +49,8 @@ const SUITES = [
   ['doc-editor-export', dev('doc-editor-export.mjs'), [], {}, 15],
   ['doc-editor-paste', dev('doc-editor-paste.mjs'), [], {}, 15],
   ['doc-editor-phone', dev('doc-editor-phone.mjs'), [], {}, 15],
+  // X → Y → Z from files the new editors write themselves (their own XLSX/ODS/DOCX), content checked per step.
+  ['editor-chains', dev('editor-chains.mjs'), [], {}, 10],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.

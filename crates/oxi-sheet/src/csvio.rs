@@ -326,7 +326,7 @@ fn encode_delimited(
         fields.clear();
         fields.extend(s.columns.iter().map(|(_, c)| match get(c, r) {
             CellRef::Null => String::new(),
-            v => v.typed_text(),
+            v => v.delimited_text(),
         }));
         // The csv writer quotes a lone empty field, so such rows survive a round trip.
         w.write_record(&fields).map_err(err)?;
