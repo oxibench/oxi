@@ -6,7 +6,7 @@
  *
  * What the engine carries: values and sheet names (no formulas, no styles; a column that mixes text and numbers
  * comes back as text). So XLSX files are also read here for their formulas, cell types and styles, and XLSX/ODS
- * files are written here with formulas, bold, alignment and number formats, then decoded by the engine as a check. */
+ * files are written here with formulas, fonts, colours, fills, borders, merged cells, alignment and number formats, then decoded by the engine as a check. */
 "use strict";
 
 (function () {
@@ -726,15 +726,97 @@
   /* ================================================================ the workbook */
   // A sheet: rows[r][c] holds the shown value (a formula's last result). fx: Map<key, F> holds formulas,
   // st: Map<key, style> styles ({ b: 1, al: "l"|"c"|"r", fmt }). colW: column widths in px (sparse).
+  // A style is a frozen, shared object (one per distinct look, never one per cell):
+  //   b i u sk  bold, italic, underline, strikethrough (0/1)      al  "l" | "c" | "r" horizontal alignment
+  //   va  "t" | "m" | "b" vertical alignment                       wr  wrap text (0/1)
+  //   fg  text colour "#rrggbb" ("" = automatic)                   bg  fill colour "#rrggbb" ("" = none)
+  //   sz  font size in points (0 = the default, 11)                bd  borders, a subset of "trbl" in that order (one thin line)
+  //   fmt number format
+  // A border's colour follows the text colour (fg), or is automatic (black) when there is none.
   const STYLE_CACHE = new Map();
+  const BD_ORDER = "trbl";
+  const normBd = (s) => { let o = ""; for (const ch of BD_ORDER) if (s && String(s).includes(ch)) o += ch; return o; };
+  const normHex = (v) => {
+    const t = typeof v === "string" ? v.trim() : "";
+    if (/^#[0-9a-f]{6}$/i.test(t)) return t.toLowerCase();
+    const m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(t);
+    return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase() : "";
+  };
+  const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 24, 36];
+  const DEFAULT_PT = 11;
+  const normSz = (v) => { const n = Math.round(Number(v) * 2) / 2; return Number.isFinite(n) && n >= 4 && n <= 96 && n !== DEFAULT_PT ? n : 0; };
+  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${o.fmt && o.fmt !== "gen" ? o.fmt : ""}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}`;
   function style(o) {
     if (!o) return null;
-    const b = o.b ? 1 : 0, al = o.al || "", fmt = o.fmt && o.fmt !== "gen" ? o.fmt : "";
-    if (!b && !al && !fmt) return null;
-    const k = `${b}|${al}|${fmt}`;
+    const b = o.b ? 1 : 0, i = o.i ? 1 : 0, u = o.u ? 1 : 0, sk = o.sk ? 1 : 0, wr = o.wr ? 1 : 0;
+    const al = o.al === "l" || o.al === "c" || o.al === "r" ? o.al : "", va = o.va === "t" || o.va === "m" || o.va === "b" ? o.va : "";
+    const fmt = o.fmt && o.fmt !== "gen" ? o.fmt : "";
+    const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd);
+    if (!b && !i && !u && !sk && !wr && !al && !va && !fmt && !fg && !bg && !sz && !bd) return null;
+    const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}`;
     let s = STYLE_CACHE.get(k);
-    if (!s) { s = Object.freeze({ b, al, fmt }); STYLE_CACHE.set(k, s); }
+    if (!s) { s = Object.freeze({ b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd }); STYLE_CACHE.set(k, s); if (STYLE_CACHE.size > 400000) STYLE_CACHE.clear(); }
     return s;
+  }
+  /** Merged ranges ({ r0, c0, r1, c1 }) are kept in an array; a hostile file cannot ask for more than these. */
+  const MERGE_LIMIT = { count: 20000, cells: 400000 };
+  /** Drop what cannot be a merge: single cells, ranges outside the grid, overlaps with an earlier one, and anything past the limits. Returns { list, dropped }. */
+  function cleanMerges(raw) {
+    const list = [], seen = new Set();
+    let area = 0, dropped = 0;
+    for (const g of raw) {
+      const r0 = Math.min(g.r0, g.r1), r1 = Math.max(g.r0, g.r1), c0 = Math.min(g.c0, g.c1), c1 = Math.max(g.c0, g.c1);
+      if (!(r0 >= 0 && c0 >= 0 && r1 < MAXR && c1 < MAXC) || (r0 === r1 && c0 === c1)) { dropped++; continue; }
+      const a = (r1 - r0 + 1) * (c1 - c0 + 1);
+      if (list.length >= MERGE_LIMIT.count || area + a > MERGE_LIMIT.cells) { dropped++; continue; }
+      let clash = false;
+      for (let r = r0; r <= r1 && !clash; r++) for (let c = c0; c <= c1; c++) if (seen.has(key(r, c))) { clash = true; break; }
+      if (clash) { dropped++; continue; }
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) seen.add(key(r, c));
+      area += a;
+      list.push({ r0, c0, r1, c1 });
+    }
+    return { list, dropped };
+  }
+  /** Merges after inserting n rows (axis "r") or columns ("c") at index `at`: one that spans the insert grows, one below it moves. */
+  function mergesInsert(list, axis, at, n) {
+    const lo = axis + "0", hi = axis + "1", max = axis === "r" ? MAXR : MAXC;
+    const out = [];
+    for (const g of list) {
+      const o = { ...g };
+      if (o[lo] >= at) { o[lo] += n; o[hi] += n; } else if (o[hi] >= at) o[hi] += n;
+      if (o[hi] >= max) { if (o[lo] >= max) continue; o[hi] = max - 1; }
+      out.push(o);
+    }
+    return out;
+  }
+  /** Merges after deleting n rows/columns from `at`: one that spans the cut shrinks, one inside it goes, one that is left with a single cell is unmerged. */
+  function mergesDelete(list, axis, at, n) {
+    const lo = axis + "0", hi = axis + "1", end = at + n - 1;
+    const out = [];
+    for (const g of list) {
+      const o = { ...g };
+      if (o[hi] < at) { out.push(o); continue; }
+      if (o[lo] > end) { o[lo] -= n; o[hi] -= n; out.push(o); continue; }
+      if (o[lo] >= at && o[hi] <= end) continue;
+      const nlo = o[lo] < at ? o[lo] : at, nhi = o[hi] > end ? o[hi] - n : at - 1;
+      if (nhi < nlo) continue;
+      o[lo] = nlo; o[hi] = nhi;
+      if (o.r0 === o.r1 && o.c0 === o.c1) continue;
+      out.push(o);
+    }
+    return out;
+  }
+  const sameMerges = (a, b) => a.length === b.length && a.every((g, i) => g.r0 === b[i].r0 && g.c0 === b[i].c0 && g.r1 === b[i].r1 && g.c1 === b[i].c1);
+  /** Move the keys of a Map<row, value> for a row insert (n > 0 at `at`) or delete (n < 0). */
+  function shiftRowMap(m, at, n) {
+    if (!m.size) return m;
+    const out = new Map();
+    for (const [r, v] of m) {
+      if (n > 0) out.set(r >= at ? r + n : r, v);
+      else { const end = at - n - 1; if (r < at) out.set(r, v); else if (r > end) out.set(r + n, v); }
+    }
+    return out;
   }
   let sheetSeq = 0;
   class Sheet {
@@ -748,8 +830,22 @@
       this.freeze = false;
       this.filter = null;   // { cols: Map<c, Set<hidden text>> } with row 1 as the header
       this.view = null;     // Int32Array of shown rows while a filter hides some
+      this.merges = [];     // [{ r0, c0, r1, c1 }], never overlapping; the top-left cell holds the value
+      this.rowBase = new Map(); // row heights a file set (px); only rows taller than the default
+      this.rowH = new Map();    // row heights in use (px): rowBase, or taller where wrapped or large text needs it
+      this.hasFit = false;      // some cell wraps or has a size, so rows may need to grow
+      this.rowHVer = 0;
+      this._mm = null;
+      this._mv = 0;
       this._used = null;
     }
+    setMerges(list) { this.merges = list; this._mm = null; this._mv++; this._used = null; }
+    /** Map of every cell inside a merge (the top-left one too) to its merge. Built on demand; the limits keep it small. */
+    mmap() {
+      if (!this._mm) { const m = new Map(); for (const g of this.merges) for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) m.set(key(r, c), g); this._mm = m; }
+      return this._mm;
+    }
+    mergeAt(r, c) { return this.merges.length ? this.mmap().get(key(r, c)) || null : null; }
     get(r, c) { const row = this.rows[r]; const v = row ? row[c] : undefined; return v === undefined ? null : v; }
     put(r, c, v) {
       let row = this.rows[r];
@@ -775,6 +871,7 @@
       }
       for (const k of this.fx.keys()) { rows = Math.max(rows, keyR(k) + 1); cols = Math.max(cols, keyC(k) + 1); }
       for (const k of this.st.keys()) { rows = Math.max(rows, keyR(k) + 1); cols = Math.max(cols, keyC(k) + 1); }
+      for (const g of this.merges) { rows = Math.max(rows, g.r1 + 1); cols = Math.max(cols, g.c1 + 1); }
       this._used = { rows, cols };
       return this._used;
     }
@@ -940,6 +1037,8 @@
       sh.fx = this._rekey(sh, sh.fx, (r, c) => (r >= at ? (r + n < MAXR ? key(r + n, c) : null) : key(r, c)));
       for (const [k, F] of sh.fx) { F.r = keyR(k); F.c = keyC(k); }
       sh.st = this._rekey(sh, sh.st, (r, c) => (r >= at ? (r + n < MAXR ? key(r + n, c) : null) : key(r, c)));
+      sh.setMerges(mergesInsert(sh.merges, "r", at, n));
+      sh.rowBase = shiftRowMap(sh.rowBase, at, n);
       this._applyRewrites(rw);
       sh._used = null;
       this.reindex();
@@ -964,6 +1063,8 @@
       sh.fx = this._rekey(sh, sh.fx, (r, c) => (r < at ? key(r, c) : r > end ? key(r - n, c) : null));
       for (const [k, F] of sh.fx) { F.r = keyR(k); F.c = keyC(k); }
       sh.st = this._rekey(sh, sh.st, (r, c) => (r < at ? key(r, c) : r > end ? key(r - n, c) : null));
+      sh.setMerges(mergesDelete(sh.merges, "r", at, n));
+      sh.rowBase = shiftRowMap(sh.rowBase, at, -n);
       this._applyRewrites(rw);
       sh._used = null;
       this.reindex();
@@ -982,6 +1083,7 @@
       for (const [k, F] of sh.fx) { F.r = keyR(k); F.c = keyC(k); }
       sh.st = this._rekey(sh, sh.st, (r, c) => (c >= at ? (c + n < MAXC ? key(r, c + n) : null) : key(r, c)));
       if (sh.filter) { const m = new Map(); for (const [c, v] of sh.filter.cols) m.set(c >= at ? c + n : c, v); sh.filter.cols = m; }
+      sh.setMerges(mergesInsert(sh.merges, "c", at, n));
       this._applyRewrites(rw);
       sh._used = null;
       this.reindex();
@@ -1009,6 +1111,7 @@
       sh.st = this._rekey(sh, sh.st, (r, c) => (c < at ? key(r, c) : c > end ? key(r, c - n) : null));
       let filterBefore = null;
       if (sh.filter) { filterBefore = new Map(sh.filter.cols); const m = new Map(); for (const [c, v] of sh.filter.cols) { if (c < at) m.set(c, v); else if (c > end) m.set(c - n, v); } sh.filter.cols = m; }
+      sh.setMerges(mergesDelete(sh.merges, "c", at, n));
       this._applyRewrites(rw);
       sh._used = null;
       this.reindex();
@@ -1301,6 +1404,99 @@
     if (/[#0],[#0]|0\.0/.test(c)) return "num";
     return "gen";
   }
+  /* ---- colours in OOXML: rgb, theme (with tint), indexed, auto */
+  const INDEXED = "000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF 000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF 800000 008000 000080 808000 800080 008080 C0C0C0 808080 9999FF 993366 FFFFCC CCFFFF 660066 FF8080 0066CC CCCCFF 000080 FF00FF FFFF00 00FFFF 800080 800000 008080 0000FF 00CCFF CCFFFF CCFFCC FFFF99 99CCFF FF99CC CC99FF FFCC99 3366FF 33CCCC 99CC00 FFCC00 FF9900 FF6600 666699 969696 003366 339966 003300 333300 993300 993366 333399 333333".split(" ");
+  const OFFICE_THEME = ["FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "0563C1", "954F72"]; // lt1 dk1 lt2 dk2 accent1-6 hlink folHlink
+  function tintHex(hex, tint) {
+    if (!tint) return hex;
+    const n = parseInt(hex.slice(1), 16);
+    let r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let hh = 0, ss = 0, l = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      ss = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      hh = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      hh /= 6;
+    }
+    l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
+    l = Math.min(1, Math.max(0, l));
+    const q = l < 0.5 ? l * (1 + ss) : l + ss - l * ss, p = 2 * l - q;
+    const f = (t) => { if (t < 0) t += 1; if (t > 1) t -= 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
+    if (ss === 0) r = g = b = l; else { r = f(hh + 1 / 3); g = f(hh); b = f(hh - 1 / 3); }
+    const h2 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0");
+    return `#${h2(r)}${h2(g)}${h2(b)}`;
+  }
+  /** The "#rrggbb" of a <color>/<fgColor> element's attributes, or "" for automatic or unreadable. */
+  function xlColor(a, theme) {
+    if (!a) return "";
+    if (a.rgb && /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(a.rgb)) return `#${a.rgb.slice(-6)}`.toLowerCase();
+    if (a.theme !== undefined && /^\d+$/.test(a.theme)) { const t = (theme || OFFICE_THEME)[+a.theme]; return t ? tintHex(`#${t}`.toLowerCase(), Number(a.tint) || 0) : ""; }
+    if (a.indexed !== undefined && /^\d+$/.test(a.indexed)) { const t = INDEXED[+a.indexed]; return t ? `#${t}`.toLowerCase() : ""; }
+    return "";
+  }
+  function parseTheme(xml) {
+    const out = OFFICE_THEME.slice();
+    const scheme = /<a:clrScheme\b[^>]*>([\s\S]*?)<\/a:clrScheme>/.exec(xml);
+    if (!scheme) return out;
+    const order = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
+    order.forEach((name, i) => {
+      const m = new RegExp(`<a:${name}\\b[^>]*>([\\s\\S]*?)</a:${name}>`).exec(scheme[1]);
+      if (!m) return;
+      const c = /<a:srgbClr\b[^>]*\bval="([0-9a-fA-F]{6})"/.exec(m[1]) || /<a:sysClr\b[^>]*\blastClr="([0-9a-fA-F]{6})"/.exec(m[1]);
+      if (c) out[i] = c[1].toUpperCase();
+    });
+    return out;
+  }
+  const xlFlag = (tag, inner) => { const m = new RegExp(`<${tag}\\b([^>]*?)/?>`).exec(inner); if (!m) return false; const a = attrs(m[1]); return !(a.val === "0" || a.val === "false" || (tag === "u" && a.val === "none")); };
+  /** cellXfs of a styles.xml as editor styles (null where an xf looks like the default). Reads fonts, fills, borders, alignment and number formats. */
+  function parseXlsxStyles(t, theme) {
+    const fmts = new Map();
+    for (const m of t.matchAll(/<numFmt\b([^>]*)\/?>/g)) { const a = attrs(m[1]); fmts.set(+a.numFmtId, a.formatCode || ""); }
+    const block = (tag) => (new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(t) || [])[1] || "";
+    const fonts = [...block("fonts").matchAll(/<font\b[^>]*?(?:\/>|>([\s\S]*?)<\/font>)/g)].slice(0, 20000).map((m) => {
+      const inner = m[1] || "";
+      const col = /<color\b([^>]*?)\/?>/.exec(inner);
+      let fg = xlColor(col ? attrs(col[1]) : null, theme);
+      if (fg === "#000000") fg = "";
+      const sz = /<sz\b[^>]*\bval="([\d.]+)"/.exec(inner);
+      return { b: xlFlag("b", inner), i: xlFlag("i", inner), u: xlFlag("u", inner), sk: xlFlag("strike", inner), fg, sz: sz ? +sz[1] : 0 };
+    });
+    const baseSz = fonts[0] && fonts[0].sz ? fonts[0].sz : DEFAULT_PT;
+    const fills = [...block("fills").matchAll(/<fill\b[^>]*?(?:\/>|>([\s\S]*?)<\/fill>)/g)].slice(0, 20000).map((m) => {
+      const pf = /<patternFill\b([^>]*?)(?:\/>|>([\s\S]*?)<\/patternFill>)/.exec(m[1] || "");
+      if (!pf) return "";
+      const type = attrs(pf[1]).patternType;
+      if (type && type !== "solid") return "";
+      const fgc = /<fgColor\b([^>]*?)\/?>/.exec(pf[2] || "");
+      return fgc ? xlColor(attrs(fgc[1]), theme) : "";
+    });
+    const borders = [...block("borders").matchAll(/<border\b[^>]*?(?:\/>|>([\s\S]*?)<\/border>)/g)].slice(0, 20000).map((m) => {
+      let bd = "";
+      for (const sm of (m[1] || "").matchAll(/<(left|right|top|bottom|start|end)\b([^>]*?)(?:\/>|>[\s\S]*?<\/\1>)/g)) {
+        const st = attrs(sm[2]).style;
+        if (!st || st === "none") continue;
+        bd += sm[1] === "left" || sm[1] === "start" ? "l" : sm[1] === "right" || sm[1] === "end" ? "r" : sm[1] === "top" ? "t" : "b";
+      }
+      return bd;
+    });
+    const xfXml = block("cellXfs");
+    return [...xfXml.matchAll(/<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/g)].slice(0, 65000).map((m) => {
+      const a = attrs(m[1]);
+      const al = attrs((/<alignment\b([^>]*)\/?>/.exec(m[2] || "") || [])[1] || "");
+      const id = +(a.numFmtId || 0);
+      const f = fonts[+(a.fontId || 0)] || {};
+      const sz = f.sz && f.sz !== baseSz ? f.sz : 0;
+      return style({
+        b: f.b ? 1 : 0, i: f.i ? 1 : 0, u: f.u ? 1 : 0, sk: f.sk ? 1 : 0, fg: f.fg || "", sz,
+        bg: fills[+(a.fillId || 0)] || "", bd: borders[+(a.borderId || 0)] || "",
+        al: al.horizontal === "center" || al.horizontal === "centerContinuous" ? "c" : al.horizontal === "right" ? "r" : al.horizontal === "left" ? "l" : "",
+        va: al.vertical === "top" ? "t" : al.vertical === "center" ? "m" : al.vertical === "bottom" ? "b" : "",
+        wr: al.wrapText === "1" || al.wrapText === "true" ? 1 : 0,
+        fmt: fmtFromXlsx(id, fmts.get(id)),
+      });
+    });
+  }
   async function readXlsxDetails(bytes, limitCells) {
     const z = openZip(bytes);
     const dec = new TextDecoder();
@@ -1326,23 +1522,13 @@
     if (!wb) throw new Error("no workbook part");
     const date1904 = /<workbookPr\b[^>]*date1904="(?:1|true)"/.test(wb);
     const rels = await relsOf(wbPath);
-    let sst = [], fmts = new Map(), xfs = [];
+    let sst = [], xfs = [], theme = null;
+    for (const r of rels.values()) if (/\/theme$/.test(r.type)) { const t = await text(r.target); if (t) theme = parseTheme(t); }
     for (const r of rels.values()) {
       if (/sharedStrings$/.test(r.type)) { const t = await text(r.target); if (t) sst = [...t.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>|<si\b[^>]*\/>/g)].map((m) => (m[1] ? tText(m[1]) : "")); }
       else if (/\/styles$/.test(r.type)) {
         const t = await text(r.target);
-        if (t) {
-          for (const m of t.matchAll(/<numFmt\b([^>]*)\/?>/g)) { const a = attrs(m[1]); fmts.set(+a.numFmtId, a.formatCode || ""); }
-          const fontsXml = (/<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(t) || [])[1] || "";
-          const bold = [...fontsXml.matchAll(/<font\b[^>]*?(?:\/>|>([\s\S]*?)<\/font>)/g)].map((m) => /<b(?:\s+val="(?:1|true)")?\s*\/>/.test(m[1] || ""));
-          const xfXml = (/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(t) || [])[1] || "";
-          xfs = [...xfXml.matchAll(/<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/g)].map((m) => {
-            const a = attrs(m[1]);
-            const al = attrs((/<alignment\b([^>]*)\/?>/.exec(m[2] || "") || [])[1] || "").horizontal;
-            const id = +(a.numFmtId || 0);
-            return style({ b: bold[+(a.fontId || 0)] ? 1 : 0, al: al === "center" ? "c" : al === "right" ? "r" : al === "left" ? "l" : "", fmt: fmtFromXlsx(id, fmts.get(id)) });
-          });
-        }
+        if (t) xfs = parseXlsxStyles(t, theme);
       }
     }
     const sheets = [];
@@ -1354,7 +1540,7 @@
       if (!rel || !/\/worksheet$/.test(rel.type)) continue;
       const xml = await text(rel.target);
       if (!xml) continue;
-      const out = { name: a.name || `Sheet${sheets.length + 1}`, rows: [], fx: [], st: [], colW: [], freeze: false };
+      const out = { name: a.name || `Sheet${sheets.length + 1}`, rows: [], fx: [], st: [], colW: [], freeze: false, merges: [], rowH: [], dropped: 0 };
       const pane = /<pane\b([^>]*)\/?>/.exec(xml);
       if (pane) { const p = attrs(pane[1]); out.freeze = (p.state === "frozen" || p.state === "frozenSplit") && +(p.ySplit || 0) === 1; }
       for (const cm of xml.matchAll(/<col\b([^>]*)\/?>/g)) {
@@ -1366,7 +1552,13 @@
       const shared = new Map();
       let row = -1, col = -1;
       for (const x of xml.matchAll(/<row\b([^>]*?)\/?>|<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        if (x[1] !== undefined) { const ra = attrs(x[1]); row = ra.r ? +ra.r - 1 : row + 1; col = -1; continue; }
+        if (x[1] !== undefined) {
+          const ra = attrs(x[1]);
+          row = ra.r ? +ra.r - 1 : row + 1; col = -1;
+          const ht = +ra.ht;
+          if (ht > 0 && row >= 0 && row < MAXR && (ra.customHeight === "1" || ra.customHeight === "true" || ht * 4 / 3 > 26) && out.rowH.length < 100000) out.rowH.push([row, Math.min(409 * 4 / 3, Math.round(ht * 4 / 3))]);
+          continue;
+        }
         const ca = attrs(x[2]);
         if (ca.r) { const p = /^([A-Z]{1,3})(\d+)$/i.exec(ca.r); if (p) { col = colIndex(p[1]); row = +p[2] - 1; } else col++; } else col++;
         if (row < 0 || row >= MAXR || col < 0 || col >= MAXC) continue;
@@ -1402,6 +1594,16 @@
         if (s) out.st.push([row, col, s]);
         if (++cells > limitCells) throw new LimitError(`This workbook has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor holds in a browser tab.`);
       }
+      // merged cells: <mergeCells><mergeCell ref="A1:C2"/>…
+      const rawMerges = [];
+      for (const mm of xml.matchAll(/<mergeCell\b[^>]*?\bref="\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?"/g)) {
+        if (rawMerges.length >= 4 * MERGE_LIMIT.count) { out.dropped++; continue; }
+        const c0 = colIndex(mm[1]), r0 = +mm[2] - 1, c1 = mm[3] ? colIndex(mm[3]) : c0, r1 = mm[4] ? +mm[4] - 1 : r0;
+        rawMerges.push({ r0, c0, r1, c1 });
+      }
+      const cm = cleanMerges(rawMerges);
+      out.merges = cm.list;
+      out.dropped += cm.dropped;
       sheets.push(out);
     }
     return sheets;
@@ -1476,23 +1678,37 @@
       else if (k === "number-style") { const n = el.getElementsByTagNameNS(NUM, "number")[0]; if (n && n.getAttributeNS(NUM, "grouping") === "true") dataFmt.set(name, "num"); }
     }
     // cell and column styles
-    const cellSt = new Map(), colWidth = new Map();
+    const cellSt = new Map(), colWidth = new Map(), rowHeight = new Map();
     const toPx = (len) => { const m = /^([\d.]+)(cm|mm|in|pt|px)$/.exec(String(len || "").trim()); if (!m) return 0; const v = +m[1]; return Math.round(m[2] === "cm" ? v / 2.54 * 96 : m[2] === "mm" ? v / 25.4 * 96 : m[2] === "in" ? v * 96 : m[2] === "pt" ? v / 72 * 96 : v); };
+    const hexOf = (v) => normHex(String(v || "").replace(/^transparent$/i, ""));
+    /** "0.74pt solid #000000" is a border; "none", "hidden" and "0pt" are not. */
+    const hasLine = (v) => { const t = String(v || "").trim().toLowerCase(); return !!t && !/(^|\s)(none|hidden)(\s|$)/.test(t) && !/^0(\.0+)?(pt|px|cm|mm|in)\b/.test(t); };
     for (const el of doc.getElementsByTagNameNS(ST, "style")) {
       const name = el.getAttributeNS(ST, "name"), fam = el.getAttributeNS(ST, "family");
       if (fam === "table-column") { const p = el.getElementsByTagNameNS(ST, "table-column-properties")[0]; const w = p ? toPx(p.getAttributeNS(ST, "column-width")) : 0; if (w) colWidth.set(name, clamp(w, 16, 1200)); continue; }
+      if (fam === "table-row") { const p = el.getElementsByTagNameNS(ST, "table-row-properties")[0]; const hpx = p ? toPx(p.getAttributeNS(ST, "row-height")) : 0; if (hpx) rowHeight.set(name, clamp(hpx, 1, 545)); continue; }
       if (fam !== "table-cell") continue;
-      const tp = el.getElementsByTagNameNS(ST, "text-properties")[0], pp = el.getElementsByTagNameNS(ST, "paragraph-properties")[0];
+      const tp = el.getElementsByTagNameNS(ST, "text-properties")[0], pp = el.getElementsByTagNameNS(ST, "paragraph-properties")[0], cp = el.getElementsByTagNameNS(ST, "table-cell-properties")[0];
       const fw = tp ? tp.getAttributeNS(FO, "font-weight") : "";
       const ta = pp ? pp.getAttributeNS(FO, "text-align") : "";
-      const st = style({ b: fw === "bold" || +fw >= 600 ? 1 : 0, al: /^(center)$/.test(ta) ? "c" : /^(end|right)$/.test(ta) ? "r" : /^(start|left)$/.test(ta) ? "l" : "", fmt: dataFmt.get(el.getAttributeNS(ST, "data-style-name")) || "" });
+      const line = (a) => { const v = tp ? tp.getAttributeNS(ST, a) : ""; return v && v !== "none" ? 1 : 0; };
+      const fsz = tp ? /^([\d.]+)(pt|px)$/.exec(tp.getAttributeNS(FO, "font-size") || "") : null;
+      const side = (n) => (cp && hasLine(cp.getAttributeNS(FO, `border-${n}`) || cp.getAttributeNS(FO, "border")) ? n[0] : "");
+      const vt = cp ? cp.getAttributeNS(ST, "vertical-align") : "";
+      const st = style({
+        b: fw === "bold" || +fw >= 600 ? 1 : 0, al: /^(center)$/.test(ta) ? "c" : /^(end|right)$/.test(ta) ? "r" : /^(start|left)$/.test(ta) ? "l" : "", fmt: dataFmt.get(el.getAttributeNS(ST, "data-style-name")) || "",
+        i: tp && tp.getAttributeNS(FO, "font-style") === "italic" ? 1 : 0, u: line("text-underline-style"), sk: line("text-line-through-style"),
+        fg: tp && tp.getAttributeNS(FO, "color") !== "transparent" ? hexOf(tp.getAttributeNS(FO, "color")) : "", sz: fsz ? (fsz[2] === "pt" ? +fsz[1] : +fsz[1] * 0.75) : 0,
+        bg: cp ? hexOf(cp.getAttributeNS(FO, "background-color")) : "", wr: cp && cp.getAttributeNS(FO, "wrap-option") === "wrap" ? 1 : 0,
+        va: vt === "top" ? "t" : vt === "middle" ? "m" : vt === "bottom" ? "b" : "", bd: ["top", "right", "bottom", "left"].map(side).join(""),
+      });
       if (st) cellSt.set(name, st);
     }
     const out = [];
-    let total = 0;
+    let total = 0, emptyBudget = 200000, rowHTotal = 0;
     const count = () => { if (++total > LIMIT.cells) throw new LimitError("The workbook has more cells than this editor holds in a browser tab."); };
     for (const tbl of doc.getElementsByTagNameNS(T, "table")) {
-      const fx = [], sts = [], colW = [], colDef = [];
+      const fx = [], sts = [], colW = [], colDef = [], rawMerges = [], rowH = [];
       let c0 = 0;
       for (const col of tbl.getElementsByTagNameNS(T, "table-column")) {
         const n = clamp(parseInt(col.getAttributeNS(T, "number-columns-repeated"), 10) || 1, 1, MAXC);
@@ -1505,6 +1721,8 @@
       for (const row of tbl.getElementsByTagNameNS(T, "table-row")) {
         const rr = clamp(parseInt(row.getAttributeNS(T, "number-rows-repeated"), 10) || 1, 1, MAXR);
         const rowF = [], rowS = [];
+        const hpx = rowHeight.get(row.getAttributeNS(T, "style-name")) || 0;
+        if (hpx > 26) for (let k = 0; k < Math.min(rr, 2000) && rowHTotal < 100000; k++, rowHTotal++) rowH.push([r + k, hpx]);
         let c = 0;
         for (const cell of row.children) {
           if (cell.localName !== "table-cell" && cell.localName !== "covered-table-cell") continue;
@@ -1512,8 +1730,18 @@
           const f = cell.getAttributeNS(T, "formula");
           const src = f ? odsFormulaText(f) : null;
           const filled = src || cell.hasAttributeNS(OFF, "value-type");
-          const st = filled ? cellSt.get(cell.getAttributeNS(T, "style-name") || colDef[c] || "") : null;
-          for (let k = 0; filled && k < Math.min(cr, MAXC - c); k++) { if (src) rowF.push([c + k, src]); if (st) rowS.push([c + k, st]); }
+          const sname = cell.getAttributeNS(T, "style-name");
+          let st = filled ? cellSt.get(sname || colDef[c] || "") : null;
+          let visualOnly = false;
+          if (!filled && sname) { const es = cellSt.get(sname); if (es && (es.bg || es.bd) && emptyBudget > 0) { st = es; visualOnly = true; } }
+          if (cell.localName === "table-cell" && cr === 1 && rr === 1) {
+            const cs = parseInt(cell.getAttributeNS(T, "number-columns-spanned"), 10) || 1, rs = parseInt(cell.getAttributeNS(T, "number-rows-spanned"), 10) || 1;
+            if ((cs > 1 || rs > 1) && rawMerges.length < 4 * MERGE_LIMIT.count) rawMerges.push({ r0: r, c0: c, r1: r + Math.min(rs, MAXR) - 1, c1: c + Math.min(cs, MAXC) - 1 });
+          }
+          for (let k = 0; (filled || st) && k < Math.min(cr, MAXC - c); k++) {
+            if (src) rowF.push([c + k, src]);
+            if (st) { if (visualOnly && --emptyBudget < 0) break; rowS.push([c + k, st]); }
+          }
           c += cr;
           if (c >= MAXC) break;
         }
@@ -1524,7 +1752,8 @@
         r += rr;
         if (r >= MAXR) break;
       }
-      out.push({ name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, freeze: tbl.getElementsByTagNameNS(T, "table-header-rows").length > 0 });
+      const cm = cleanMerges(rawMerges);
+      out.push({ name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, freeze: tbl.getElementsByTagNameNS(T, "table-header-rows").length > 0, merges: cm.list, rowH, dropped: cm.dropped });
     }
     return out;
   }
@@ -1533,8 +1762,8 @@
   async function writeXlsx(book, progress) {
     const sst = new Map(), sstList = [];
     const sid = (s) => { let i = sst.get(s); if (i === undefined) { i = sstList.length; sst.set(s, i); sstList.push(s); } return i; };
-    const xfKeys = new Map([["0||", 0]]), xfList = [{ b: 0, al: "", fmt: "" }];
-    const xf = (st) => { if (!st) return 0; const k = `${st.b ? 1 : 0}|${st.al || ""}|${st.fmt || ""}`; let i = xfKeys.get(k); if (i === undefined) { i = xfList.length; xfKeys.set(k, i); xfList.push(st); } return i; };
+    const xfKeys = new Map(), xfList = [null];
+    const xf = (st) => { if (!st) return 0; const k = styleKey(st); let i = xfKeys.get(k); if (i === undefined) { i = xfList.length; xfKeys.set(k, i); xfList.push(st); } return i; };
     const files = [];
     const names = book.sheets.map((s) => s.name);
     for (let si = 0; si < book.sheets.length; si++) {
@@ -1574,26 +1803,59 @@
           else if (isErr(v)) cellsXml.push(XLSX_ERRS.has(v.code) ? `<c r="${ref}"${sAttr} t="e"><v>${v.code}</v></c>` : `<c r="${ref}"${sAttr} t="s"><v>${sid(v.code)}</v></c>`);
           else cellsXml.push(`<c r="${ref}"${sAttr} t="s"><v>${sid(String(v))}</v></c>`);
         }
-        if (cellsXml.length) parts.push(`<row r="${r + 1}">${cellsXml.join("")}</row>`);
+        const ht = sh.rowH.get(r);
+        if (cellsXml.length || ht) parts.push(`<row r="${r + 1}"${ht ? ` ht="${(ht * 0.75).toFixed(2)}" customHeight="1"` : ""}>${cellsXml.join("")}</row>`);
         if ((r & 8191) === 8191) { if (progress) progress((si + r / Math.max(1, u.rows)) / book.sheets.length * 0.7); await tick(0); }
       }
       parts.push("</sheetData>");
       if (sh.filter && u.cols) parts.push(`<autoFilter ref="A1:${a1(Math.max(0, u.rows - 1), u.cols - 1)}"/>`);
+      if (sh.merges.length) parts.push(`<mergeCells count="${sh.merges.length}">${sh.merges.map((g) => `<mergeCell ref="${a1(g.r0, g.c0)}:${a1(g.r1, g.c1)}"/>`).join("")}</mergeCells>`);
       parts.push("</worksheet>");
       files.push({ name: `xl/worksheets/sheet${si + 1}.xml`, data: parts.join("") });
     }
     const numFmts = Object.values(XLSX_FMT).filter(([id, code]) => code);
+    // fonts, fills and borders are shared tables: an xf points at them by index
+    const fontKeys = new Map(), fontList = [], fillKeys = new Map(), fillList = [], bdKeys = new Map(), bdList = [];
+    const rgb = (hex) => `FF${hex.slice(1).toUpperCase()}`;
+    const fontId = (st) => {
+      const k = `${st.b ? 1 : 0}${st.i ? 1 : 0}${st.u ? 1 : 0}${st.sk ? 1 : 0}|${st.fg || ""}|${st.sz || 0}`;
+      let i = fontKeys.get(k);
+      if (i === undefined) { i = fontList.length; fontKeys.set(k, i); fontList.push(`<font>${st.b ? "<b/>" : ""}${st.i ? "<i/>" : ""}${st.sk ? "<strike/>" : ""}${st.u ? "<u/>" : ""}<sz val="${st.sz || DEFAULT_PT}"/>${st.fg ? `<color rgb="${rgb(st.fg)}"/>` : ""}<name val="Calibri"/><family val="2"/></font>`); }
+      return i;
+    };
+    fontId({});
+    const fillId = (st) => {
+      if (!st.bg) return 0;
+      let i = fillKeys.get(st.bg);
+      if (i === undefined) { i = fillList.length + 2; fillKeys.set(st.bg, i); fillList.push(`<fill><patternFill patternType="solid"><fgColor rgb="${rgb(st.bg)}"/><bgColor indexed="64"/></patternFill></fill>`); }
+      return i;
+    };
+    const borderId = (st) => {
+      if (!st.bd) return 0;
+      const k = `${st.bd}|${st.fg || ""}`;
+      let i = bdKeys.get(k);
+      if (i === undefined) {
+        i = bdList.length + 1; bdKeys.set(k, i);
+        const col = st.fg ? `<color rgb="${rgb(st.fg)}"/>` : '<color auto="1"/>';
+        const side = (tag, ch) => (st.bd.includes(ch) ? `<${tag} style="thin">${col}</${tag}>` : `<${tag}/>`);
+        bdList.push(`<border>${side("left", "l")}${side("right", "r")}${side("top", "t")}${side("bottom", "b")}<diagonal/></border>`);
+      }
+      return i;
+    };
+    const xfXml = xfList.map((st) => {
+      if (!st) return '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>';
+      const fid = st.fmt ? XLSX_FMT[st.fmt][0] : 0;
+      const fo = fontId(st), fi = fillId(st), bo = borderId(st);
+      const aAttr = `${st.al ? ` horizontal="${st.al === "c" ? "center" : st.al === "r" ? "right" : "left"}"` : ""}${st.va ? ` vertical="${st.va === "t" ? "top" : st.va === "m" ? "center" : "bottom"}"` : ""}${st.wr ? ' wrapText="1"' : ""}`;
+      return `<xf numFmtId="${fid}" fontId="${fo}" fillId="${fi}" borderId="${bo}" xfId="0"${fid ? ' applyNumberFormat="1"' : ""}${fo ? ' applyFont="1"' : ""}${fi ? ' applyFill="1"' : ""}${bo ? ' applyBorder="1"' : ""}${aAttr ? ' applyAlignment="1"><alignment' + aAttr + "/></xf>" : "/>"}`;
+    }).join("");
     const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
       + `<numFmts count="${numFmts.length}">${numFmts.map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${xmlEsc(code)}"/>`).join("")}</numFmts>`
-      + '<fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>'
-      + '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
-      + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+      + `<fonts count="${fontList.length}">${fontList.join("")}</fonts>`
+      + `<fills count="${fillList.length + 2}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fillList.join("")}</fills>`
+      + `<borders count="${bdList.length + 1}"><border><left/><right/><top/><bottom/><diagonal/></border>${bdList.join("")}</borders>`
       + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-      + `<cellXfs count="${xfList.length}">${xfList.map((s) => {
-        const fid = s.fmt ? XLSX_FMT[s.fmt][0] : 0;
-        const al = s.al ? `<alignment horizontal="${s.al === "c" ? "center" : s.al === "r" ? "right" : "left"}"/>` : "";
-        return `<xf numFmtId="${fid}" fontId="${s.b ? 1 : 0}" fillId="0" borderId="0" xfId="0"${fid ? ' applyNumberFormat="1"' : ""}${s.b ? ' applyFont="1"' : ""}${al ? ' applyAlignment="1">' + al + "</xf>" : "/>"}`;
-      }).join("")}</cellXfs>`
+      + `<cellXfs count="${xfList.length}">${xfXml}</cellXfs>`
       + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
     const n = book.sheets.length;
     const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
@@ -1616,15 +1878,15 @@
     return String(s).split("\n").map((line) => `<text:p>${xmlEsc(line).replace(/\t/g, "<text:tab/>").replace(/ {2,}/g, (m) => ` <text:s text:c="${m.length - 1}"/>`)}</text:p>`).join("");
   }
   async function writeOds(book, progress) {
-    const cellStyles = new Map(); // style key -> name
+    const cellStyles = new Map(); // style key -> { name, st }
     const csName = (st) => {
       if (!st) return null;
-      const k = `${st.b ? 1 : 0}|${st.al || ""}|${st.fmt || ""}`;
+      const k = styleKey(st);
       let n = cellStyles.get(k);
-      if (!n) { n = `ce${cellStyles.size + 1}`; cellStyles.set(k, n); }
-      return n;
+      if (!n) { n = { name: `ce${cellStyles.size + 1}`, st }; cellStyles.set(k, n); }
+      return n.name;
     };
-    const colStyles = new Map();
+    const colStyles = new Map(), rowStyles = new Map();
     const body = [];
     for (let si = 0; si < book.sheets.length; si++) {
       const sh = book.sheets[si];
@@ -1639,19 +1901,26 @@
       }
       if (sh.freeze && u.rows) body.push("<table:table-header-rows>");
       let blank = 0;
+      const mm = sh.merges.length ? sh.mmap() : null;
       for (let r = 0; r < u.rows; r++) {
         const row = sh.rows[r] || [];
         let any = false;
         const cells = [];
+        const rh = sh.rowH.get(r);
+        let rowAttr = "";
+        if (rh) { let rn = rowStyles.get(rh); if (!rn) { rn = `ro${rowStyles.size + 1}`; rowStyles.set(rh, rn); } rowAttr = ` table:style-name="${rn}"`; any = true; }
         for (let c = 0; c < ncols; c++) {
           const k = key(r, c);
           const F = sh.fx.get(k), st = sh.st.get(k);
+          const g = mm ? mm.get(k) : null;
+          if (g && (g.r0 !== r || g.c0 !== c)) { any = true; const cn = csName(st); cells.push(`<table:covered-table-cell${cn ? ` table:style-name="${cn}"` : ""}/>`); continue; }
           let v = row[c];
           if (v === undefined) v = null;
-          if (v === null && !F && !st) { cells.push("<table:table-cell/>"); continue; }
+          if (v === null && !F && !st && !g) { cells.push("<table:table-cell/>"); continue; }
           any = true;
           const sn = csName(st);
           let a = sn ? ` table:style-name="${sn}"` : "";
+          if (g) a += ` table:number-columns-spanned="${g.c1 - g.c0 + 1}" table:number-rows-spanned="${g.r1 - g.r0 + 1}"`;
           if (F) a += ` table:formula="${xmlEsc(formulaFor(F.src, "ods"))}"`;
           const fmt = st && st.fmt;
           if (typeof v === "number") {
@@ -1670,7 +1939,7 @@
           if (blank) { body.push(`<table:table-row table:number-rows-repeated="${blank}"><table:table-cell table:number-columns-repeated="${ncols}"/></table:table-row>`); blank = 0; }
           let end = cells.length;
           while (end > 1 && cells[end - 1] === "<table:table-cell/>") end--;
-          body.push(`<table:table-row>${cells.slice(0, end).join("")}</table:table-row>`);
+          body.push(`<table:table-row${rowAttr}>${cells.slice(0, end).join("")}</table:table-row>`);
         }
         if (r === 0 && sh.freeze) body.push("</table:table-header-rows>");
         if ((r & 8191) === 8191) { if (progress) progress((si + r / Math.max(1, u.rows)) / book.sheets.length * 0.7); await tick(0); }
@@ -1684,9 +1953,13 @@
       + '<number:date-style style:name="Ndate"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>'
       + '<number:date-style style:name="Ndatetime"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/><number:text> </number:text><number:hours number:style="long"/><number:text>:</number:text><number:minutes number:style="long"/></number:date-style>';
     const autoStyles = [...colStyles].map(([w, n]) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${(w / 96 * 2.54).toFixed(3)}cm"/></style:style>`).join("")
-      + [...cellStyles].map(([k, n]) => {
-        const [b, al, fmt] = k.split("|");
-        return `<style:style style:name="${n}" style:family="table-cell" style:parent-style-name="Default"${fmt ? ` style:data-style-name="N${fmt}"` : ""}>${al ? `<style:paragraph-properties fo:text-align="${al === "c" ? "center" : al === "r" ? "end" : "start"}"/>` : ""}${b === "1" ? '<style:text-properties fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"/>' : ""}</style:style>`;
+      + [...rowStyles].map(([hpx, n]) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${(hpx / 96 * 2.54).toFixed(3)}cm" style:use-optimal-row-height="false"/></style:style>`).join("")
+      + [...cellStyles.values()].map(({ name, st }) => {
+        const bdc = st.fg || "#000000";
+        const side = (tag, ch) => (st.bd && st.bd.includes(ch) ? ` fo:border-${tag}="0.74pt solid ${bdc}"` : "");
+        const cellProps = `${st.bg ? ` fo:background-color="${st.bg}"` : ""}${side("top", "t")}${side("right", "r")}${side("bottom", "b")}${side("left", "l")}${st.va ? ` style:vertical-align="${st.va === "t" ? "top" : st.va === "m" ? "middle" : "bottom"}"` : ""}${st.wr ? ' fo:wrap-option="wrap"' : ""}`;
+        const textProps = `${st.b ? ' fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"' : ""}${st.i ? ' fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"' : ""}${st.u ? ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : ""}${st.sk ? ' style:text-line-through-style="solid" style:text-line-through-type="single"' : ""}${st.fg ? ` fo:color="${st.fg}"` : ""}${st.sz ? ` fo:font-size="${st.sz}pt" style:font-size-asian="${st.sz}pt" style:font-size-complex="${st.sz}pt"` : ""}`;
+        return `<style:style style:name="${name}" style:family="table-cell" style:parent-style-name="Default"${st.fmt ? ` style:data-style-name="N${st.fmt}"` : ""}>${cellProps ? `<style:table-cell-properties${cellProps}/>` : ""}${st.al ? `<style:paragraph-properties fo:text-align="${st.al === "c" ? "center" : st.al === "r" ? "end" : "start"}"/>` : ""}${textProps ? `<style:text-properties${textProps}/>` : ""}</style:style>`;
       }).join("");
     const NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"';
     const content = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-content ${NS} office:version="1.2"><office:automatic-styles>${dataStyles}${autoStyles}</office:automatic-styles><office:body><office:spreadsheet>${body.join("")}</office:spreadsheet></office:body></office:document-content>`;
@@ -1762,7 +2035,7 @@
     return parts.join("");
   }
 
-  window.OXI_SHEET_CORE = { tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT };
+  window.OXI_SHEET_CORE = { tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES };
 
   /* ================================================================ DOM helpers */
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -1823,6 +2096,19 @@
     check: "M5 12.5l4.5 4.5L19 7.5",
     width: "M4 12h16 M8 8l-4 4 4 4 M16 8l4 4-4 4",
     clear: "M7 20l-3.5-3.5a2 2 0 010-2.8L14 3.2a2 2 0 012.8 0l4 4a2 2 0 010 2.8L11 20 M7 20h13",
+    italic: "M10 4h8 M6 20h8 M15 4L9 20",
+    underline: "M7 4v7a5 5 0 0010 0V4 M5 20h14",
+    strike: "M4 12h16 M16.5 7.5C15.8 6 14.2 5 12 5c-2.4 0-4 1.2-4 3 0 1.3.9 2.2 2.8 2.8 M7.5 16.5C8.2 18 9.8 19 12 19c2.4 0 4-1.2 4-3 0-.5-.1-.9-.4-1.3",
+    fill: "M5 12.5l6.5-6.5 6.5 6.5-6.5 6.5z M9 3l3.5 3.5 M20 16.5c0 1.1-.9 2-1.5 2.8-.6-.8-1.5-1.7-1.5-2.8a1.5 1.5 0 013 0z",
+    textcolor: "M6.5 17L12 4l5.5 13 M8.4 12.5h7.2",
+    borders: "M4 4h16v16H4z M12 4v16 M4 12h16",
+    merge: "M4 5h16v14H4z M4 9.5h5 M15 9.5h5 M4 14.5h5 M15 14.5h5 M9.5 12h5 M11.5 10l-2 2 2 2 M12.5 10l2 2-2 2",
+    wrap: "M4 6h16 M4 12h11.5a3 3 0 010 6H12 M13.5 16l-2 2 2 2 M4 18h4",
+    valT: "M4 4h16 M12 20V9 M8 13l4-4 4 4",
+    valM: "M4 12h16 M12 3v6 M9 6l3 3 3-3 M12 21v-6 M9 18l3-3 3 3",
+    valB: "M4 20h16 M12 4v11 M8 11l4 4 4-4",
+    type: "M5 7V5h14v2 M12 5v14 M9 19h6",
+    palette: "M12 3a9 9 0 100 18c1.2 0 2-.8 2-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z M7.5 11.5h.01 M10 7.5h.01 M14.5 7.5h.01",
   };
   function ico(name, size) {
     const sv = document.createElementNS(SVGNS, "svg");
@@ -1976,11 +2262,21 @@
     ui.fmtSel = h("select", { class: "ed-sheet-select", "aria-label": "Number format", title: "Number format", onChange: () => { cmd.format(ui.fmtSel.value); focusGrid(); } }, FORMATS.map(([v, l]) => h("option", { value: v, text: l })));
     const tb = (icon, label, run, extra) => h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--icon", title: label, "aria-label": label.replace(/\s*\(.*\)$/, ""), dataset: { cmd: extra || icon }, onClick: (e) => { run(e); } }, ico(icon));
     ui.bBold = tb("bold", `Bold (${MOD}B)`, () => cmd.bold(), "bold");
+    ui.bItalic = tb("italic", `Italic (${MOD}I)`, () => cmd.toggle("i", "Italic"), "italic");
+    ui.bUnder = tb("underline", `Underline (${MOD}U)`, () => cmd.toggle("u", "Underline"), "underline");
     ui.bAl = { l: tb("alignL", "Align left", () => cmd.align("l"), "al-l"), c: tb("alignC", "Align center", () => cmd.align("c"), "al-c"), r: tb("alignR", "Align right", () => cmd.align("r"), "al-r") };
     ui.bFilter = tb("filter", "Filter by values (row 1 is the header)", () => cmd.toggleFilter(), "filter");
     ui.bFreeze = tb("freeze", "Freeze the first row", () => cmd.toggleFreeze(), "freeze");
+    // dropdown buttons: an icon and a small chevron. Fill and text colour carry a swatch of the colour of the active cell.
+    const drop = (icon, label, run, extra, swatch) => h("button", { type: "button", class: `ed-sheet-btn ed-sheet-btn--drop${swatch ? " ed-sheet-swbtn" : ""}`, title: label, "aria-label": label, "aria-haspopup": "true", dataset: { cmd: extra || icon }, onClick: (e) => run(e) }, ico(icon), swatch ? h("i", { class: "ed-sheet-swbar" }) : null, ico("chevD", 12));
+    ui.bFill = drop("fill", "Fill colour", (e) => openPalette("bg", e.currentTarget), "fill-color", true);
+    ui.bText = drop("textcolor", "Text colour", (e) => openPalette("fg", e.currentTarget), "text-color", true);
+    ui.bBorders = drop("borders", "Borders", (e) => openMenu(borderItems(), { anchor: e.currentTarget }), "borders");
+    ui.bMerge = drop("merge", "Merge cells", (e) => openMenu(mergeItems(), { anchor: e.currentTarget }), "merge");
+    ui.bFormat = drop("type", "More formatting: font size, strikethrough, wrap, vertical alignment", (e) => openFormatPanel(e.currentTarget), "format-panel");
     ui.bar = h("div", { class: "ed-sheet-bar", role: "toolbar", "aria-label": "Format and data" },
-      ui.bBold, h("span", { class: "ed-sheet-sep" }), ui.bAl.l, ui.bAl.c, ui.bAl.r, h("span", { class: "ed-sheet-sep" }), ui.fmtSel, h("span", { class: "ed-sheet-sep" }),
+      ui.bBold, ui.bItalic, ui.bUnder, h("span", { class: "ed-sheet-sep" }), ui.bFill, ui.bText, ui.bBorders, ui.bMerge, h("span", { class: "ed-sheet-sep" }),
+      ui.bAl.l, ui.bAl.c, ui.bAl.r, ui.bFormat, h("span", { class: "ed-sheet-sep" }), ui.fmtSel, h("span", { class: "ed-sheet-sep" }),
       tb("sortAsc", "Sort A to Z by this column", () => cmd.sortQuick(true)), tb("sortDesc", "Sort Z to A by this column", () => cmd.sortQuick(false)),
       h("button", { type: "button", class: "ed-sheet-btn", title: "Sort with options", onClick: () => openSortDialog() }, h("span", { text: "Sort…" })),
       ui.bFilter, h("span", { class: "ed-sheet-sep" }),
@@ -1993,7 +2289,7 @@
       mb("pencil", "Edit", () => startEdit("edit"), "edit"),
       mb("copy", "Copy", () => cmd.copy(false), "copy"), mb("cut", "Cut", () => cmd.copy(true), "cut"), mb("paste", "Paste", () => cmd.pasteFromClipboard(), "paste"),
       mb("bold", "Bold", () => cmd.bold(), "bold"),
-      mb("hash", "Format", (e) => openMenu(formatItems(), { anchor: e.currentTarget }), "format"),
+      mb("type", "Format", (e) => openFormatPanel(e.currentTarget), "format"),
       mb("rowAdd", "Insert", (e) => openMenu(insertItems(), { anchor: e.currentTarget }), "insert"),
       mb("trash", "Delete", (e) => openMenu(deleteItems(), { anchor: e.currentTarget }), "delete"),
       mb("sortAsc", "Sort", (e) => openMenu(sortItems(), { anchor: e.currentTarget }), "sort"),
@@ -2074,12 +2370,87 @@
     }
     let FONT = "system-ui, sans-serif";
     const textW = new Map();
-    function measure(t, bold) {
-      const k = (bold ? "b" : "n") + t;
+    const fontPx = (st) => (st && st.sz ? Math.round((13 * st.sz) / DEFAULT_PT * 10) / 10 : 13);
+    const fontOf = (st, bold) => `${st && st.i ? "italic " : ""}${bold || (st && st.b) ? "600 " : ""}${fontPx(st)}px ${FONT}`;
+    function measure(t, bold, st) {
+      const k = `${bold || (st && st.b) ? "b" : "n"}${st && st.i ? "i" : "n"}${fontPx(st)}|${t}`;
       let w = textW.get(k);
-      if (w === undefined) { g.font = `${bold ? "600 " : ""}13px ${FONT}`; w = g.measureText(t).width; if (textW.size > 20000) textW.clear(); textW.set(k, w); }
+      if (w === undefined) { g.font = fontOf(st, bold); w = g.measureText(t).width; if (textW.size > 20000) textW.clear(); textW.set(k, w); }
       return w;
     }
+    /** Lines of a wrapped cell: break at spaces, and inside a word that is wider than the cell. */
+    const wrapCache = new Map();
+    function wrapLines(txt, maxW, st) {
+      maxW = Math.max(8, maxW);
+      const ck = `${Math.round(maxW)}|${fontOf(st)}|${txt}`;
+      let out = wrapCache.get(ck);
+      if (out) return out;
+      g.font = fontOf(st);
+      out = [];
+      for (const para of String(txt).slice(0, 2000).split("\n")) {
+        let line = "";
+        for (let word of para.split(" ")) {
+          const cand = line ? `${line} ${word}` : word;
+          if (g.measureText(cand).width <= maxW) { line = cand; continue; }
+          if (line) { out.push(line); line = ""; }
+          while (word.length > 1 && g.measureText(word).width > maxW) {
+            let k = 1;
+            while (k < word.length - 1 && g.measureText(word.slice(0, k + 1)).width <= maxW) k++;
+            out.push(word.slice(0, k)); word = word.slice(k);
+            if (out.length > 300) break;
+          }
+          line = word;
+        }
+        out.push(line);
+        if (out.length > 300) break;
+      }
+      if (wrapCache.size > 4000) wrapCache.clear();
+      wrapCache.set(ck, out);
+      return out;
+    }
+    const autoText = (bg) => { const n = parseInt(bg.slice(1), 16); return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 150 ? "#111111" : "#ffffff"; };
+    /** Text colour of a cell: its own, else black or white against its fill, else the theme's. Borders use the same ink. */
+    const inkOf = (st) => (st && st.fg) || (st && st.bg ? autoText(st.bg) : C.text);
+    /* ---- row heights: a row grows to fit wrapped text or a large font, and never shrinks below what the file set */
+    const MAXROW = 545;
+    const colSpanW = (sh, c0, c1) => { let w = 0; for (let c = c0; c <= c1 && c < c0 + 200; c++) w += (sh.colW[c]) || DW; return w; };
+    /** The height one cell asks for (0 = the default is enough). */
+    function cellFitHeight(sh, r, c, st) {
+      const mg = sh.merges.length ? sh.mergeAt(r, c) : null;
+      if (mg && (mg.r0 !== r || mg.c0 !== c || mg.r1 > mg.r0)) return 0;
+      const px = fontPx(st), lineH = Math.round(px * 1.3);
+      if (!st.wr) return st.sz ? Math.min(MAXROW, lineH + 8) : 0;
+      const v = sh.get(r, c);
+      if (v === null || v === "") return st.sz ? Math.min(MAXROW, lineH + 8) : 0;
+      const w = mg ? colSpanW(sh, mg.c0, mg.c1) : sh.colW[c] || DW;
+      const lines = wrapLines(fmtValue(v, st.fmt).slice(0, 2000), w - 8, st).length;
+      return Math.min(MAXROW, lines * lineH + 8);
+    }
+    /** Recompute the heights of some rows after their cells changed. */
+    function refitRows(sh, rows) {
+      let changed = false;
+      const cols = Math.min(sh.used().cols, 4000);
+      for (const r of rows) {
+        let hgt = sh.rowBase.get(r) || 0;
+        if (sh.hasFit) for (let c = 0; c < cols; c++) { const st = sh.st.get(key(r, c)); if (st && (st.wr || st.sz)) hgt = Math.max(hgt, cellFitHeight(sh, r, c, st)); }
+        hgt = hgt > RH ? Math.round(hgt) : 0;
+        if ((sh.rowH.get(r) || 0) !== hgt) { if (hgt) sh.rowH.set(r, hgt); else sh.rowH.delete(r); changed = true; }
+      }
+      if (changed) sh.rowHVer++;
+    }
+    /** Recompute every row height: after a file opens, a sort, an insert or delete, or a column width change. */
+    function refitAll(sh) {
+      const next = new Map();
+      for (const [r, hgt] of sh.rowBase) if (hgt > RH) next.set(r, hgt);
+      if (sh.hasFit) for (const [k, st] of sh.st) {
+        if (!(st.wr || st.sz)) continue;
+        const r = keyR(k), hgt = cellFitHeight(sh, r, keyC(k), st);
+        if (hgt > RH && hgt > (next.get(r) || 0)) next.set(r, Math.round(hgt));
+      }
+      sh.rowH = next;
+      sh.rowHVer++;
+    }
+    const noteFit = (sh) => { if (!sh.hasFit) for (const st of sh.st.values()) if (st.wr || st.sz) { sh.hasFit = true; break; } };
 
     /* ------------------------------------------------ geometry */
     let cx = new Float64Array(1);  // cx[c] = left of column c in grid space
@@ -2100,11 +2471,34 @@
       gridRows = rows;
       const digits = String(rows).length;
       RW = Math.max(TOUCH ? 40 : 46, 14 + digits * 8);
-      const W = RW + cx[gridCols], H = HH + dispCount() * RH;
+      const W = RW + cx[gridCols], H = HH + rowTop(dispCount());
       ui.spacer.style.width = `${W}px`;
       ui.spacer.style.height = `${H}px`;
     }
     const fz = () => (S.cur && S.cur.freeze ? 1 : 0);
+    /* Row layout. Rows are RH tall unless the file, wrapped text or a large font made one taller; then tops[i] holds the offset of
+       display row i, rebuilt only when heights or the filter change, so a sheet without taller rows pays nothing. */
+    function lay() {
+      const sh = S.cur;
+      if (!sh || !sh.rowH.size) return null;
+      const n = dispCount();
+      const L = sh._lay;
+      if (L && L.n === n && L.ver === sh.rowHVer && L.view === sh.view && L.vBase === sh.vBase) return L;
+      const tops = new Float64Array(n + 1);
+      for (let i = 0; i < n; i++) tops[i + 1] = tops[i] + (sh.rowH.get(dispToRow(i)) || RH);
+      return (sh._lay = { n, ver: sh.rowHVer, view: sh.view, vBase: sh.vBase, tops });
+    }
+    function rowTop(i) { const L = lay(); if (!L) return i * RH; return i <= L.n ? L.tops[i] : L.tops[L.n] + (i - L.n) * RH; }
+    function rowHt(i) { const L = lay(); if (!L) return RH; return i >= 0 && i < L.n ? L.tops[i + 1] - L.tops[i] : RH; }
+    function rowAtY(y) {
+      const L = lay();
+      if (y <= 0) return 0;
+      if (!L) return Math.floor(y / RH);
+      if (y >= L.tops[L.n]) return L.n + Math.floor((y - L.tops[L.n]) / RH);
+      let lo = 0, hi = L.n - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (L.tops[m] <= y) lo = m; else hi = m - 1; }
+      return lo;
+    }
     // Display rows: with a filter, the rows it shows (view), then every row after the filtered block.
     const dispCount = () => { const sh = S.cur; if (!sh || !sh.view) return gridRows; return sh.view.length + Math.max(0, gridRows - sh.vBase); };
     function dispToRow(i) { const sh = S.cur; if (!sh || !sh.view) return i; return i < sh.view.length ? sh.view[i] : sh.vBase + (i - sh.view.length); }
@@ -2123,7 +2517,7 @@
       return lo;
     }
     const view = () => ({ W: ui.scroll.clientWidth, H: ui.scroll.clientHeight, sl: ui.scroll.scrollLeft, st: ui.scroll.scrollTop });
-    function rowY(i, st) { return i < fz() ? HH + i * RH : HH + i * RH - st; }
+    function rowY(i, st) { return i < fz() ? HH + rowTop(i) : HH + rowTop(i) - st; }
     function hit(clientX, clientY) {
       const rect = ui.scroll.getBoundingClientRect();
       const x = clientX - rect.left, y = clientY - rect.top;
@@ -2142,26 +2536,32 @@
         return res;
       }
       let i;
-      if (fz() && y < HH + RH) i = 0; else i = Math.floor((y - HH + v.st) / RH);
+      if (fz() && y < HH + rowHt(0)) i = 0; else i = rowAtY(y - HH + v.st);
       i = clamp(i, 0, dispCount() - 1);
       res.r = dispToRow(i);
       if (x < RW) { res.kind = "rowhead"; return res; }
       return res;
     }
-    function cellRect(r, c) { // in scroller-visible coordinates
+    function cellRect(r, c) { // in scroller-visible coordinates; a merged cell is one box
       const v = view();
+      const m = S.cur && S.cur.merges.length ? S.cur.mergeAt(r, c) : null;
+      if (m) {
+        const a = Math.max(0, rowToDisp(m.r0) < 0 ? nearestShown(m.r0, 1) : rowToDisp(m.r0)), b = Math.max(a, rowToDisp(m.r1) < 0 ? nearestShown(m.r1, -1) : rowToDisp(m.r1));
+        const y = rowY(a, v.st);
+        return { x: RW + cx[m.c0] - v.sl, y, w: cx[Math.min(m.c1 + 1, gridCols)] - cx[m.c0], h: rowY(b, v.st) + rowHt(b) - y };
+      }
       const i = rowToDisp(r);
-      return { x: RW + cx[c] - v.sl, y: rowY(Math.max(0, i), v.st), w: colW(c), h: RH };
+      return { x: RW + cx[c] - v.sl, y: rowY(Math.max(0, i), v.st), w: colW(c), h: rowHt(Math.max(0, i)) };
     }
     function scrollIntoView(r, c) {
       const v = view();
       const i = rowToDisp(r);
       if (i < 0) return;
-      const top = HH + fz() * RH;
+      const top = HH + (fz() ? rowHt(0) : 0);
       if (i >= fz()) {
-        const y = HH + i * RH - v.st;
-        if (y < top) ui.scroll.scrollTop = HH + i * RH - top;
-        else if (y + RH > v.H) ui.scroll.scrollTop = HH + i * RH + RH - v.H;
+        const y = HH + rowTop(i) - v.st, hh = rowHt(i);
+        if (y < top) ui.scroll.scrollTop = HH + rowTop(i) - top;
+        else if (y + hh > v.H) ui.scroll.scrollTop = HH + rowTop(i) + hh - v.H;
       }
       const x = RW + cx[Math.min(c, gridCols - 1)] - v.sl, w = colW(c);
       if (x < RW) ui.scroll.scrollLeft = cx[c];
@@ -2183,7 +2583,24 @@
         ui.canvas.style.height = `${H}px`;
       }
     }
-    const selRange = () => ({ r0: Math.min(S.ar, S.er), r1: Math.max(S.ar, S.er), c0: Math.min(S.ac, S.ec), c1: Math.max(S.ac, S.ec) });
+    /** The selected rectangle. A merged cell is never cut: a selection that touches one takes all of it. */
+    const selRange = () => {
+      const s = { r0: Math.min(S.ar, S.er), r1: Math.max(S.ar, S.er), c0: Math.min(S.ac, S.ec), c1: Math.max(S.ac, S.ec) };
+      const sh = S.cur;
+      if (sh && sh.merges.length) {
+        for (let pass = 0, ch = true; ch && pass < 8; pass++) {
+          ch = false;
+          for (const m of sh.merges) {
+            if (m.r1 < s.r0 || m.r0 > s.r1 || m.c1 < s.c0 || m.c0 > s.c1) continue;
+            if (m.r0 < s.r0) { s.r0 = m.r0; ch = true; }
+            if (m.r1 > s.r1) { s.r1 = m.r1; ch = true; }
+            if (m.c0 < s.c0) { s.c0 = m.c0; ch = true; }
+            if (m.c1 > s.c1) { s.c1 = m.c1; ch = true; }
+          }
+        }
+      }
+      return s;
+    };
     S.lastDraw = 0;
     function draw() {
       rafId = 0;
@@ -2197,13 +2614,14 @@
       g.fillStyle = C.cell;
       g.fillRect(0, 0, W, H);
       const f = fz();
+      const fh = f ? rowHt(0) : 0;
       const c0 = colAt(v.sl), n = dispCount();
       let c1 = c0;
       while (c1 < gridCols - 1 && cx[c1 + 1] - v.sl < W - RW) c1++;
-      const iStart = f ? Math.max(1, Math.floor(v.st / RH) + 1) : Math.floor(v.st / RH);
-      const iEnd = Math.min(n - 1, iStart + Math.ceil((H - HH) / RH) + 1);
+      const iStart = f ? Math.max(1, rowAtY(v.st) + 1) : rowAtY(v.st);
+      const iEnd = Math.min(n - 1, rowAtY(v.st + (H - HH)) + 1);
       const sel = selRange();
-      const bodyTop = HH + f * RH;
+      const bodyTop = HH + fh;
       // scrolled body
       g.save();
       g.beginPath(); g.rect(RW, bodyTop, W - RW, H - bodyTop); g.clip();
@@ -2211,11 +2629,11 @@
       g.restore();
       if (f) {
         g.save();
-        g.beginPath(); g.rect(RW, HH, W - RW, RH); g.clip();
+        g.beginPath(); g.rect(RW, HH, W - RW, fh); g.clip();
         drawRows(0, 0, c0, c1, v, sel);
         g.restore();
         g.fillStyle = C.gridStrong;
-        g.fillRect(0, HH + RH - 1, W, 2);
+        g.fillRect(0, HH + fh - 1, W, 2);
       }
       drawSelection(v, sel, f);
       drawHeaders(v, c0, c1, iStart, iEnd, sel, f);
@@ -2224,62 +2642,109 @@
       S.lastDraw = performance.now() - t0;
     }
     function cellStyle(sh, r, c) { return sh.st.get(key(r, c)) || null; }
+    /** The selection is one cell, or exactly the one merged cell the active cell sits in. */
+    function isSingleSel(s) {
+      if (s.r0 === s.r1 && s.c0 === s.c1) return true;
+      const m = S.cur && S.cur.merges.length ? S.cur.mergeAt(S.ar, S.ac) : null;
+      return !!m && m.r0 === s.r0 && m.r1 === s.r1 && m.c0 === s.c0 && m.c1 === s.c1;
+    }
+    /** One cell's border lines, drawn on the lines shared with its neighbours so a shared edge stays one pixel thick. */
+    function drawBorders(sides, st, x, y, w, h, firstRow, firstCol) {
+      g.fillStyle = inkOf(st);
+      const sx = firstCol ? x : x - 1, ty = firstRow ? y : y - 1;
+      if (sides.includes("t")) g.fillRect(sx, ty, x + w - sx, 1);
+      if (sides.includes("b")) g.fillRect(sx, y + h - 1, x + w - sx, 1);
+      if (sides.includes("l")) g.fillRect(sx, ty, 1, y + h - ty);
+      if (sides.includes("r")) g.fillRect(x + w - 1, ty, 1, y + h - ty);
+    }
+    /** The text of one cell (or one merged cell) inside the box x, y, w, rh. */
+    function paintCell(val, st, x, y, w, rh, o) {
+      const wrap = !!(st && st.wr);
+      let txt = val === undefined || val === null ? "" : fmtValue(val, st && st.fmt);
+      const lim = wrap ? 2000 : 400;
+      if (txt.length > lim) txt = txt.slice(0, lim);
+      if (!wrap) { const nl = txt.indexOf("\n"); if (nl >= 0) txt = txt.slice(0, nl) + " …"; }
+      const bold = st && st.b;
+      let al = st && st.al;
+      if (!al) al = typeof val === "number" ? "r" : typeof val === "boolean" || isErr(val) ? "c" : "l";
+      const fbtn = o.fbtn || 0, avail = w - 8 - fbtn;
+      const px = fontPx(st), va = st && st.va, lineH = Math.round(px * 1.3);
+      const ink = isErr(val) && !(st && st.fg) ? C.danger : inkOf(st);
+      const lines = (xx, tw, ty) => { // underline and strikethrough in the text's colour
+        if (st && st.u) g.fillRect(Math.round(xx), Math.round(ty + px * 0.52), Math.max(1, Math.round(tw)), 1);
+        if (st && st.sk) g.fillRect(Math.round(xx), Math.round(ty), Math.max(1, Math.round(tw)), 1);
+      };
+      if (wrap && txt) {
+        const ls = wrapLines(txt, avail, st);
+        const tws = ls.map((ln) => measure(ln, bold, st));
+        const total = ls.length * lineH;
+        const top = va === "t" ? y + 3 : va === "b" ? y + rh - 3 - total : y + Math.max(2, (rh - total) / 2);
+        g.save(); g.beginPath(); g.rect(x + 1, y, w - 2, rh - 1); g.clip();
+        g.font = fontOf(st); g.fillStyle = ink; g.textBaseline = "middle";
+        ls.forEach((ln, k) => {
+          const tx = al === "r" ? x + w - 4 - fbtn - tws[k] : al === "c" ? x + (w - fbtn - tws[k]) / 2 : x + 4;
+          const ty = top + k * lineH + lineH / 2 + 0.5;
+          g.fillText(ln, tx, ty); lines(tx, tws[k], ty);
+        });
+        g.restore();
+        return;
+      }
+      const tw = txt ? measure(txt, bold, st) : 0;
+      g.font = fontOf(st);
+      g.fillStyle = ink;
+      g.textBaseline = "middle";
+      const ty = va === "t" ? y + 3 + px / 2 : va === "b" ? y + rh - 4 - px / 2 : y + rh / 2 + 0.5;
+      if (tw <= avail) {
+        const tx = al === "r" ? x + w - 4 - fbtn - tw : al === "c" ? x + (w - fbtn - tw) / 2 : x + 4;
+        g.fillText(txt, tx, ty); lines(tx, tw, ty);
+      } else if (typeof val === "number") {
+        const hashes = "#".repeat(Math.max(1, Math.floor(avail / measure("#", bold, st))));
+        g.font = fontOf(st);
+        g.fillText(hashes, x + 4, ty);
+      } else {
+        // text runs on over empty cells to the right, like a spreadsheet; otherwise it is cut at the edge
+        let room = avail;
+        if (al === "l" && !fbtn && o.row) for (let k = o.c + 1; k <= o.c1 + 3 && room < tw; k++) { const nv = o.row[k]; if (nv !== undefined && nv !== null && nv !== "") break; if (o.fl && o.r === 0) break; if (o.mm && o.mm.has(key(o.r, k))) break; room += colW(k); }
+        g.save(); g.beginPath(); g.rect(x + 1, y, room + 6, rh - 1); g.clip();
+        const tx = al === "r" && room === avail ? x + w - 4 - fbtn - tw : x + 4;
+        g.fillText(txt, tx, ty); lines(tx, tw, ty);
+        g.restore();
+      }
+    }
     function drawRows(iA, iB, c0, c1, v, sel) {
       const sh = S.cur;
       const fl = sh.filter;
-      // selection fill under the text
+      const hasSt = sh.st.size > 0, hasMg = sh.merges.length > 0;
+      const mm = hasMg ? sh.mmap() : null;
+      const rng = !isSingleSel(sel);
+      // grid lines first, so fills, text and borders sit on top of them
+      for (let i = iA; i <= iB; i++) { g.fillStyle = C.grid; g.fillRect(RW, rowY(i, v.st) + rowHt(i) - 1, cx[c1 + 1] - cx[c0] + 2, 1); }
+      const yTop = rowY(iA, v.st), yBot = rowY(iB, v.st) + rowHt(iB);
+      g.fillStyle = C.grid;
+      for (let c = c0; c <= c1; c++) g.fillRect(RW + cx[c + 1] - v.sl - 1, yTop, 1, yBot - yTop);
       for (let i = iA; i <= iB; i++) {
         const r = dispToRow(i);
-        const y = rowY(i, v.st);
+        const y = rowY(i, v.st), rh = rowHt(i);
         const row = sh.rows[r];
-        if (r >= sel.r0 && r <= sel.r1 && (sel.r0 !== sel.r1 || sel.c0 !== sel.c1)) {
+        if (hasSt) for (let c = c0; c <= c1; c++) { const st = sh.st.get(key(r, c)); if (st && st.bg) { g.fillStyle = st.bg; g.fillRect(RW + cx[c] - v.sl, y, colW(c), rh); } }
+        if (rng && r >= sel.r0 && r <= sel.r1) {
           const xa = RW + cx[Math.max(c0, sel.c0)] - v.sl, xb = RW + cx[Math.min(c1, sel.c1) + 1] - v.sl;
-          if (xb > xa && sel.c1 >= c0 && sel.c0 <= c1) { g.fillStyle = C.accentSurf; g.fillRect(xa, y, xb - xa, RH); }
+          if (xb > xa && sel.c1 >= c0 && sel.c0 <= c1) { g.fillStyle = C.accentSurf; g.fillRect(xa, y, xb - xa, rh); }
         }
         if (S.find && S.find.hits && S.find.hitSet && S.find.sheet === sh) {
-          for (let c = c0; c <= c1; c++) if (S.find.hitSet.has(key(r, c))) { g.fillStyle = C.warnSurf; g.fillRect(RW + cx[c] - v.sl, y, colW(c), RH); }
+          for (let c = c0; c <= c1; c++) if (S.find.hitSet.has(key(r, c))) { g.fillStyle = C.warnSurf; g.fillRect(RW + cx[c] - v.sl, y, colW(c), rh); }
         }
-        // grid lines
-        g.fillStyle = C.grid;
-        g.fillRect(RW, y + RH - 1, cx[c1 + 1] - cx[c0] + 2, 1);
         if (!row && !(fl && r === 0)) continue;
         for (let c = c0; c <= c1; c++) {
           const val = row ? row[c] : undefined;
           const isFilterHead = fl && r === 0 && c < Math.max(1, sh.used().cols);
           if ((val === undefined || val === null || val === "") && !isFilterHead) continue;
+          if (hasMg && mm.has(key(r, c))) continue; // a merged cell is painted whole, below
           const x = RW + cx[c] - v.sl, w = colW(c);
-          const st = cellStyle(sh, r, c);
-          let txt = val === undefined || val === null ? "" : fmtValue(val, st && st.fmt);
-          if (txt.length > 400) txt = txt.slice(0, 400);
-          const nl = txt.indexOf("\n");
-          if (nl >= 0) txt = txt.slice(0, nl) + " …";
-          const bold = st && st.b;
-          let al = st && st.al;
-          if (!al) al = typeof val === "number" ? "r" : typeof val === "boolean" || isErr(val) ? "c" : "l";
-          const fbtn = isFilterHead ? 18 : 0;
-          const avail = w - 8 - fbtn;
-          const tw = txt ? measure(txt, bold) : 0;
-          g.font = `${bold ? "600 " : ""}13px ${FONT}`;
-          g.fillStyle = isErr(val) ? C.danger : C.text;
-          g.textBaseline = "middle";
-          const ty = y + RH / 2 + 0.5;
-          if (tw <= avail) {
-            const tx = al === "r" ? x + w - 4 - fbtn - tw : al === "c" ? x + (w - fbtn - tw) / 2 : x + 4;
-            g.fillText(txt, tx, ty);
-          } else if (typeof val === "number") {
-            const hashes = "#".repeat(Math.max(1, Math.floor(avail / measure("#", bold))));
-            g.fillText(hashes, x + 4, ty);
-          } else {
-            // text runs on over empty cells to the right, like a spreadsheet; otherwise it is cut at the edge
-            let room = avail;
-            if (al === "l" && !fbtn) for (let k = c + 1; k <= c1 + 3 && room < tw; k++) { const nv = row ? row[k] : undefined; if (nv !== undefined && nv !== null && nv !== "") break; if (fl && r === 0) break; room += colW(k); }
-            g.save(); g.beginPath(); g.rect(x + 1, y, room + 6, RH - 1); g.clip();
-            g.fillText(txt, al === "r" && room === avail ? x + w - 4 - fbtn - tw : x + 4, ty);
-            g.restore();
-          }
+          paintCell(val, cellStyle(sh, r, c), x, y, w, rh, { fbtn: isFilterHead ? 18 : 0, row, r, c, c1, fl, mm });
           if (isFilterHead) {
             const on = sh.filter.cols.has(c) && sh.filter.cols.get(c).size > 0;
-            const bx = x + w - 18, by = y + (RH - 16) / 2;
+            const bx = x + w - 18, by = y + (rh - 16) / 2;
             g.fillStyle = on ? C.accent : C.head; g.fillRect(bx, by, 15, 16);
             g.strokeStyle = on ? C.accent : C.gridStrong; g.lineWidth = 1; g.strokeRect(bx + 0.5, by + 0.5, 14, 15);
             g.fillStyle = on ? C.cell : C.text2;
@@ -2287,22 +2752,53 @@
           }
         }
       }
-      // vertical grid lines
-      const yTop = rowY(iA, v.st), yBot = rowY(iB, v.st) + RH;
-      g.fillStyle = C.grid;
-      for (let c = c0; c <= c1; c++) g.fillRect(RW + cx[c + 1] - v.sl - 1, yTop, 1, yBot - yTop);
+      // borders
+      if (hasSt) {
+        for (let i = iA; i <= iB; i++) {
+          const r = dispToRow(i), y = rowY(i, v.st), rh = rowHt(i);
+          for (let c = c0; c <= c1; c++) {
+            const k = key(r, c);
+            const st = sh.st.get(k);
+            if (!st || !st.bd || (hasMg && mm.has(k))) continue;
+            drawBorders(st.bd, st, RW + cx[c] - v.sl, y, colW(c), rh, r === 0, c === 0);
+          }
+        }
+      }
+      // merged cells: one box over the grid lines, the top-left cell's value and look, and the edges' borders
+      if (hasMg) {
+        for (const m of sh.merges) {
+          let a = m.r0, b = m.r1;
+          if (sh.view) { const i0 = rowToDisp(m.r0), i1 = rowToDisp(m.r1); a = i0 >= 0 ? i0 : nearestShown(m.r0, 1); b = i1 >= 0 ? i1 : nearestShown(m.r1, -1); if (b < a) continue; }
+          if (a > iB || b < iA || m.c0 > c1 || m.c1 < c0) continue;
+          const x = RW + cx[m.c0] - v.sl, w = cx[m.c1 + 1] - cx[m.c0], y = rowY(a, v.st), h = rowY(b, v.st) + rowHt(b) - y;
+          const st = sh.st.get(key(m.r0, m.c0));
+          g.fillStyle = st && st.bg ? st.bg : C.cell;
+          g.fillRect(x, y, w, h);
+          if (!(st && st.bg)) { g.fillStyle = C.grid; g.fillRect(x, y + h - 1, w, 1); g.fillRect(x + w - 1, y, 1, h); }
+          if (rng && m.r1 >= sel.r0 && m.r0 <= sel.r1 && m.c1 >= sel.c0 && m.c0 <= sel.c1) { g.fillStyle = C.accentSurf; g.fillRect(x, y, w, h); }
+          const val = sh.get(m.r0, m.c0);
+          if (val !== null && val !== "") paintCell(val, st, x, y, w, h, { fbtn: 0, row: null, r: m.r0, c: m.c0, c1, fl: null, mm: null });
+          let sides = "";
+          const eStyle = (r, c) => sh.st.get(key(r, c));
+          if (st && st.bd.includes("t")) sides += "t";
+          const er = eStyle(m.r0, m.c1); if (er && er.bd.includes("r")) sides += "r";
+          const eb = eStyle(m.r1, m.c0); if (eb && eb.bd.includes("b")) sides += "b";
+          if (st && st.bd.includes("l")) sides += "l";
+          if (sides) drawBorders(sides, st, x, y, w, h, m.r0 === 0, m.c0 === 0);
+        }
+      }
     }
     function rangeBox(v, r0, r1, c0, c1) {
       const i0 = rowToDisp(r0), i1 = rowToDisp(r1);
       const a = i0 < 0 ? nearestShown(r0, 1) : i0, b = i1 < 0 ? nearestShown(r1, -1) : i1;
       const x = RW + cx[Math.min(c0, gridCols - 1)] - v.sl, x2 = RW + cx[Math.min(c1 + 1, gridCols)] - v.sl;
-      let y = rowY(a, v.st), y2 = rowY(b, v.st) + RH;
+      let y = rowY(a, v.st), y2 = rowY(b, v.st) + rowHt(b);
       return { x, y, w: x2 - x, h: y2 - y };
     }
     function nearestShown(r, dir) { const sh = S.cur; if (!sh.view) return r; let i = rowToDisp(r); let rr = r; while (i < 0 && rr >= 0 && rr < MAXR) { rr += dir; i = rowToDisp(rr); } return Math.max(0, i); }
     function drawSelection(v, sel, f) {
       const W = cw, H = ch;
-      const bodyTop = HH + f * RH;
+      const bodyTop = HH + (f ? rowHt(0) : 0);
       const clipTo = (top) => { g.save(); g.beginPath(); g.rect(RW, top, W - RW, H - top); g.clip(); };
       // copy marquee
       if (S.clip && S.clip.sheetId === S.cur.id && S.clip.live) {
@@ -2318,7 +2814,7 @@
         if (rowsFn(b)) {
           g.strokeStyle = C.accent; g.lineWidth = 2; g.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
           const a = rangeBox(v, S.ar, S.ar, S.ac, S.ac);
-          if (sel.r0 !== sel.r1 || sel.c0 !== sel.c1) { g.strokeStyle = C.accent; g.lineWidth = 1; g.strokeRect(a.x + 2.5, a.y + 2.5, a.w - 5, a.h - 5); }
+          if (!isSingleSel(sel)) { g.strokeStyle = C.accent; g.lineWidth = 1; g.strokeRect(a.x + 2.5, a.y + 2.5, a.w - 5, a.h - 5); }
           if (!TOUCH && !S.editing) { g.fillStyle = C.accent; g.fillRect(b.x + b.w - 4, b.y + b.h - 4, 7, 7); g.fillStyle = C.cell; g.fillRect(b.x + b.w - 5, b.y + b.h - 5, 1, 9); g.fillRect(b.x + b.w - 5, b.y + b.h - 5, 9, 1); }
           if (S.fillDrag) { const d = S.fillDrag.target; const fb = rangeBox(v, d.r0, d.r1, d.c0, d.c1); g.setLineDash([4, 3]); g.strokeStyle = C.text2; g.lineWidth = 1; g.strokeRect(fb.x + 0.5, fb.y + 0.5, fb.w - 1, fb.h - 1); g.setLineDash([]); }
         }
@@ -2329,6 +2825,7 @@
     }
     function drawHeaders(v, c0, c1, iA, iB, sel, f) {
       const W = cw, H = ch;
+      const fh = f ? rowHt(0) : 0;
       const full = (sel.r0 === 0 && sel.r1 >= MAXR - 1), fullC = (sel.c0 === 0 && sel.c1 >= MAXC - 1);
       g.font = `500 12px ${FONT}`;
       g.textBaseline = "middle";
@@ -2345,20 +2842,21 @@
       }
       g.fillStyle = C.gridStrong; g.fillRect(RW, HH - 1, W - RW, 1);
       // row numbers
-      g.save(); g.beginPath(); g.rect(0, HH + f * RH, RW, H); g.clip();
+      g.save(); g.beginPath(); g.rect(0, HH + fh, RW, H); g.clip();
       g.fillStyle = C.head; g.fillRect(0, HH, RW, H - HH);
       const rowNum = (i) => {
-        const r = dispToRow(i), y = rowY(i, v.st);
+        const r = dispToRow(i), y = rowY(i, v.st), rh = rowHt(i);
         const on = r >= sel.r0 && r <= sel.r1;
-        if (on) { g.fillStyle = fullC ? C.accent : C.accentSurf; g.fillRect(0, y, RW, RH); }
+        if (on) { g.fillStyle = fullC ? C.accent : C.accentSurf; g.fillRect(0, y, RW, rh); }
+        g.font = `500 12px ${FONT}`;
         g.fillStyle = on ? (fullC ? C.cell : C.accentText) : S.cur.view && r < S.cur.vBase ? C.accentText : C.text2;
         const t = String(r + 1);
-        g.fillText(t, RW - 8 - measure(t), y + RH / 2 + 0.5);
-        g.fillStyle = C.grid; g.fillRect(0, y + RH - 1, RW, 1);
+        g.fillText(t, RW - 8 - measure(t), y + Math.min(rh, RH) / 2 + 0.5);
+        g.fillStyle = C.grid; g.fillRect(0, y + rh - 1, RW, 1);
       };
       for (let i = iA; i <= iB; i++) rowNum(i);
       g.restore();
-      if (f) { g.fillStyle = C.head; g.fillRect(0, HH, RW, RH); rowNum(0); g.fillStyle = C.gridStrong; g.fillRect(0, HH + RH - 1, RW, 2); }
+      if (f) { g.fillStyle = C.head; g.fillRect(0, HH, RW, fh); rowNum(0); g.fillStyle = C.gridStrong; g.fillRect(0, HH + fh - 1, RW, 2); }
       g.fillStyle = C.gridStrong; g.fillRect(RW - 1, 0, 1, H);
       // corner
       g.fillStyle = C.head; g.fillRect(0, 0, RW - 1, HH - 1);
@@ -2379,6 +2877,9 @@
       const opt = o || {};
       ar = clamp(ar, 0, MAXR - 1); ac = clamp(ac, 0, MAXC - 1);
       er = er === undefined ? ar : clamp(er, 0, MAXR - 1); ec = ec === undefined ? ac : clamp(ec, 0, MAXC - 1);
+      // the active cell of a merged cell is its top-left one
+      const mg = S.cur && S.cur.merges.length ? S.cur.mergeAt(ar, ac) : null;
+      if (mg && (mg.r0 !== ar || mg.c0 !== ac)) { if (er === ar && ec === ac) { er = mg.r0; ec = mg.c0; } ar = mg.r0; ac = mg.c0; }
       S.ar = ar; S.ac = ac; S.er = er; S.ec = ec;
       if (Math.max(ar, er) + 50 > gridRows || Math.max(ac, ec) + 4 > gridCols) sheetDims();
       if (opt.scroll !== false) scrollIntoView(opt.scrollTo ? opt.scrollTo[0] : er, opt.scrollTo ? opt.scrollTo[1] : ec);
@@ -2389,7 +2890,7 @@
       const sh = S.cur;
       if (!sh) return;
       const sel = selRange();
-      if (document.activeElement !== ui.nameBox) ui.nameBox.value = sel.r0 === sel.r1 && sel.c0 === sel.c1 ? a1(S.ar, S.ac) : rangeName(sel);
+      if (document.activeElement !== ui.nameBox) ui.nameBox.value = isSingleSel(sel) ? a1(S.ar, S.ac) : rangeName(sel);
       if (!S.editing) {
         const F = sh.fx.get(key(S.ar, S.ac));
         const st = sh.styleAt(S.ar, S.ac);
@@ -2397,6 +2898,13 @@
       }
       const st = sh.styleAt(S.ar, S.ac) || {};
       ui.bBold.setAttribute("aria-pressed", st.b ? "true" : "false");
+      ui.bItalic.setAttribute("aria-pressed", st.i ? "true" : "false");
+      ui.bUnder.setAttribute("aria-pressed", st.u ? "true" : "false");
+      ui.bMerge.setAttribute("aria-pressed", sh.merges.length && sh.mergeAt(S.ar, S.ac) ? "true" : "false");
+      ui.bFill.style.setProperty("--sw", st.bg || "transparent");
+      ui.bText.style.setProperty("--sw", st.fg || "var(--text-primary)");
+      ui.bFill.dataset.has = st.bg ? "1" : "";
+      ui.bText.dataset.has = st.fg ? "1" : "";
       for (const a of ["l", "c", "r"]) ui.bAl[a].setAttribute("aria-pressed", st.al === a ? "true" : "false");
       ui.fmtSel.value = st.fmt || "gen";
       ui.bFilter.setAttribute("aria-pressed", sh.filter ? "true" : "false");
@@ -2430,7 +2938,7 @@
       const sh = S.cur;
       if (!sh) { ui.stat.textContent = ""; return; }
       const s = targetRange();
-      if (s.r0 === s.r1 && s.c0 === s.c1) { ui.stat.textContent = ""; return; }
+      if (isSingleSel(s)) { ui.stat.textContent = ""; return; }
       let n = 0, cnt = 0, sum = 0;
       const area = (s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1);
       if (area > 3e6) { ui.stat.textContent = ""; return; }
@@ -2454,6 +2962,9 @@
     function moveBy(dr, dc, extend) {
       const sh = S.cur;
       let r = extend ? S.er : S.ar, c = extend ? S.ec : S.ac;
+      // a merged cell is one step: leave it from its far edge
+      const mg = sh.merges.length ? sh.mergeAt(r, c) : null;
+      if (mg) { if (dr > 0) r = mg.r1; else if (dr < 0) r = mg.r0; if (dc > 0) c = mg.c1; else if (dc < 0) c = mg.c0; }
       if (dr) {
         let i = rowToDisp(r);
         if (i < 0) i = nearestShown(r, 1);
@@ -2537,11 +3048,12 @@
     /* ------------------------------------------------ cell edits (values, formulas, styles) as one undo step */
     const snap = (sh, r, c) => { const k = key(r, c); const F = sh.fx.get(k); return { v: F ? null : sh.get(r, c), f: F ? F.src : null, s: sh.st.get(k) || null }; };
     function applyCells(sh, items, which) {
-      const changed = [], newF = [];
+      const changed = [], newF = [], fitRowsSet = new Set();
       for (const it of items) {
         const x = it[which];
         const k = key(it.r, it.c);
-        if ("s" in x) { if (x.s) sh.st.set(k, x.s); else sh.st.delete(k); sh._used = null; }
+        if ("s" in x) { if (x.s) { sh.st.set(k, x.s); if (x.s.wr || x.s.sz) sh.hasFit = true; } else sh.st.delete(k); sh._used = null; }
+        if (sh.hasFit || sh.rowH.size) fitRowsSet.add(it.r);
         if ("v" in x || "f" in x) {
           if (x.f) { const F = book.setFormula(sh, it.r, it.c, x.f); newF.push(F); }
           else { if (sh.fx.has(k)) book.setFormula(sh, it.r, it.c, null); sh.put(it.r, it.c, x.v === undefined ? null : x.v); changed.push({ sh, r: it.r, c: it.c }); }
@@ -2549,17 +3061,34 @@
         markRow(sh, it.r);
       }
       if (changed.length || newF.length) book.recalc(changed, newF);
+      if (fitRowsSet.size) refitRows(sh, fitRowsSet);
       markDirty(sh, "cells");
     }
     /** items: [{ r, c, a: { v?, f?, s? } }]. */
     function editCells(sh, items, label, o) {
-      if (!items.length) return;
+      const mc = o && o.merges; // { sh, before, after }: the merged cells that change with these edits (a paste of merged cells)
+      if (mc) { mc.sh.setMerges(mc.after); if (mc.sh.hasFit) refitAll(mc.sh); }
+      if (sh.merges.length) {
+        // only the top-left cell of a merged cell holds a value; the others keep just their look
+        const mm = sh.mmap();
+        items = items.filter((it) => {
+          const gm = mm.get(key(it.r, it.c));
+          if (!gm || (gm.r0 === it.r && gm.c0 === it.c)) return true;
+          if (!("v" in it.a || "f" in it.a)) return true;
+          const a = { ...it.a }; delete a.v; delete a.f;
+          if (!Object.keys(a).length) return false;
+          it.a = a;
+          return true;
+        });
+      }
+      if (!items.length) { if (mc) { mc.sh.setMerges(mc.before); if (mc.sh.hasFit) refitAll(mc.sh); } return; }
       for (const it of items) { const b = snap(sh, it.r, it.c); it.b = {}; if ("v" in it.a || "f" in it.a) { it.b.v = b.v; it.b.f = b.f; } if ("s" in it.a) it.b.s = b.s; }
       applyCells(sh, items, "a");
       const before = (o && o.selBefore) || [S.ar, S.ac, S.er, S.ec];
       pushHist({
         label, size: items.length, sheetId: sh.id, sel: before, selAfter: o && o.selAfter,
-        undo: () => applyCells(sh, items, "b"), redo: () => applyCells(sh, items, "a"),
+        undo: () => { applyCells(sh, items, "b"); if (mc) { mc.sh.setMerges(mc.before); if (mc.sh.hasFit) refitAll(mc.sh); } },
+        redo: () => { if (mc) { mc.sh.setMerges(mc.after); if (mc.sh.hasFit) refitAll(mc.sh); } applyCells(sh, items, "a"); },
       });
       afterChange();
     }
@@ -2600,6 +3129,8 @@
       ui.cellIn.hidden = false;
       const st = sh.styleAt(S.ar, S.ac);
       ui.cellIn.style.fontWeight = st && st.b ? "600" : "";
+      ui.cellIn.style.fontStyle = st && st.i ? "italic" : "";
+      ui.cellIn.style.fontSize = st && st.sz && st.sz !== DEFAULT_PT ? `${Math.round(st.sz * 4 / 3)}px` : "";
       ui.cellIn.style.textAlign = st && st.al ? { l: "left", c: "center", r: "right" }[st.al] : "left";
       placeEditor();
       root.classList.add("is-editing");
@@ -2618,16 +3149,18 @@
       ui.cellIn.style.top = `${Math.max(HH, b.y)}px`;
       ui.cellIn.style.minWidth = `${b.w + 1}px`;
       ui.cellIn.style.maxWidth = `${maxW}px`;
-      ui.cellIn.style.minHeight = `${RH + 1}px`;
+      ui.cellIn.style.minHeight = `${Math.max(RH, b.h) + 1}px`;
       autoGrow();
     }
     function autoGrow() {
       const t = ui.cellIn;
-      g.font = `13px ${FONT}`;
+      const E = S.editing, est = E && E.sh ? E.sh.styleAt(E.r, E.c) : null;
+      const px = est && est.sz ? Math.round(est.sz * 4 / 3) : 13;
+      g.font = `${est && est.i ? "italic " : ""}${est && est.b ? "600 " : ""}${px}px ${FONT}`;
       const lines = t.value.split("\n");
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 18;
       t.style.width = `${Math.ceil(w)}px`;
-      t.style.height = `${Math.max(RH + 1, lines.length * 18 + 8)}px`;
+      t.style.height = `${Math.max(RH + 1, lines.length * Math.round(px * 1.4) + 8)}px`;
     }
     function commitEdit(dr, dc) {
       const E = S.editing;
@@ -2694,6 +3227,22 @@
     }
 
     /* ------------------------------------------------ clipboard */
+    /** Inline CSS for one cell's look, so a paste into Excel, Sheets or a document keeps it. */
+    function cellCss(st) {
+      if (!st) return "";
+      const p = [];
+      if (st.al) p.push(`text-align:${{ l: "left", c: "center", r: "right" }[st.al]}`);
+      if (st.va) p.push(`vertical-align:${{ t: "top", m: "middle", b: "bottom" }[st.va]}`);
+      if (st.bg) p.push(`background:${st.bg}`);
+      if (st.fg) p.push(`color:${st.fg}`);
+      if (st.b) p.push("font-weight:bold");
+      if (st.i) p.push("font-style:italic");
+      const dec = [st.u ? "underline" : "", st.sk ? "line-through" : ""].filter(Boolean).join(" ");
+      if (dec) p.push(`text-decoration:${dec}`);
+      if (st.sz) p.push(`font-size:${st.sz}pt`);
+      for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) if (st.bd.includes(ch)) p.push(`border-${name}:1px solid ${st.fg || "#000000"}`);
+      return p.join(";");
+    }
     function clipCells(cut) {
       const sh = S.cur;
       const s = targetRange();
@@ -2703,6 +3252,11 @@
       if (rows.length * nc > 2_000_000) { toast("That is too much to copy at once. Select fewer than 2 million cells.", "warn"); return null; }
       const cells = [], tsv = [], html = ["<table>"];
       const esc = (t) => t.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+      // merged cells that lie wholly inside the copied block travel with it
+      const inside = sh.merges.filter((m) => m.r0 >= s.r0 && m.r1 <= s.r1 && m.c0 >= s.c0 && m.c1 <= s.c1);
+      const mm = new Map();
+      for (const m of inside) for (let r = m.r0; r <= m.r1; r++) for (let c = m.c0; c <= m.c1; c++) mm.set(key(r, c), m);
+      const shownIn = (m) => { let n = 0; for (let r = m.r0; r <= m.r1; r++) if (isShown(r)) n++; return n; };
       for (const r of rows) {
         const line = [], cr = [];
         html.push("<tr>");
@@ -2711,8 +3265,14 @@
           cr.push(sn);
           const st = sn.s;
           let t = fmtValue(sh.get(r, c), st && st.fmt);
-          const hcell = esc(t).replace(/\n/g, "<br>");
-          html.push(`<td${st && st.al ? ` style="text-align:${{ l: "left", c: "center", r: "right" }[st.al]}"` : ""}>${st && st.b ? `<b>${hcell}</b>` : hcell}</td>`);
+          const gm = mm.get(key(r, c));
+          const covered = gm && (gm.r0 !== r || gm.c0 !== c) && isShown(gm.r0) ;
+          if (!covered || !gm) {
+            const hcell = esc(t).replace(/\n/g, "<br>");
+            const css = cellCss(st);
+            const span = gm ? `${gm.c1 > gm.c0 ? ` colspan="${gm.c1 - gm.c0 + 1}"` : ""}${gm.r1 > gm.r0 ? ` rowspan="${shownIn(gm)}"` : ""}` : "";
+            html.push(`<td${span}${css ? ` style="${css}"` : ""}>${st && st.b ? `<b>${hcell}</b>` : hcell}</td>`);
+          }
           if (/[\t\n\r"]/.test(t)) t = `"${t.replace(/"/g, '""')}"`;
           line.push(t);
         }
@@ -2722,7 +3282,7 @@
       }
       html.push("</table>");
       const text = tsv.join("\n");
-      S.clip = { sheetId: sh.id, r0: s.r0, c0: s.c0, nr: s.r1 - s.r0 + 1, nc, rows, cells, tsv: text, cut, live: true };
+      S.clip = { sheetId: sh.id, r0: s.r0, c0: s.c0, nr: s.r1 - s.r0 + 1, nc, rows, cells, tsv: text, cut, live: true, merges: inside.map((m) => ({ r0: m.r0 - s.r0, c0: m.c0 - s.c0, r1: m.r1 - s.r0, c1: m.c1 - s.c0 })) };
       redraw();
       return { text, html: `<meta charset="utf-8">${html.join("")}` };
     }
@@ -2820,6 +3380,25 @@
         for (const p of [a, b]) if (p && (p.r >= MAXR || p.c >= MAXC)) return "#REF!";
         return { ...t, a, b };
       };
+      // merged cells: the pasted block brings its own, and replaces any that sat under it
+      let mergeOpt = null;
+      {
+        const bx = { r0: s.r0, c0: s.c0, r1: Math.min(MAXR - 1, s.r0 + nr * tile[0] - 1), c1: Math.min(MAXC - 1, s.c0 + nc * tile[1] - 1) };
+        const hit = (m) => m.r0 <= bx.r1 && m.r1 >= bx.r0 && m.c0 <= bx.c1 && m.c1 >= bx.c0;
+        const cm = clip.merges || [];
+        const contiguous = clip.rows.every((r, i) => r === clip.r0 + i);
+        const fromHere = clip.cut && src === sh;
+        const inSrc = (m) => m.r0 >= clip.r0 && m.r1 <= clip.r0 + nr - 1 && m.c0 >= clip.c0 && m.c1 <= clip.c0 + nc - 1;
+        if (sh.merges.some(hit) || (cm.length && contiguous) || (fromHere && sh.merges.some(inSrc))) {
+          const next = sh.merges.filter((m) => !hit(m) && !(fromHere && inSrc(m)));
+          if (contiguous) for (let tr = 0; tr < tile[0]; tr++) for (let tc = 0; tc < tile[1]; tc++) for (const m of cm) {
+            const q = { r0: s.r0 + tr * nr + m.r0, c0: s.c0 + tc * nc + m.c0, r1: s.r0 + tr * nr + m.r1, c1: s.c0 + tc * nc + m.c1 };
+            if (q.r1 < MAXR && q.c1 < MAXC) next.push(q);
+          }
+          const after = cleanMerges(next).list;
+          if (!sameMerges(after, sh.merges)) mergeOpt = { merges: { sh, before: sh.merges, after } };
+        }
+      }
       for (let tr = 0; tr < tile[0]; tr++) for (let tc = 0; tc < tile[1]; tc++)
         for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
           const r = s.r0 + tr * nr + i, c = s.c0 + tc * nc + j;
@@ -2851,7 +3430,7 @@
           const after = mapRefs(F.src, moveRef(F.sh));
           if (after !== F.src) rw.push({ F, before: F.src, after });
         }
-        editCells(sh, items, "Move cells");
+        editCells(sh, items, "Move cells", mergeOpt);
         if (rw.length) {
           book.restoreSrc(rw, "after");
           book.recalc(null);
@@ -2862,7 +3441,7 @@
           markDirty(null, "allsheets");
           afterChange();
         }
-      } else editCells(sh, items, clip.cut ? "Move cells" : "Paste");
+      } else editCells(sh, items, clip.cut ? "Move cells" : "Paste", mergeOpt);
       if (clip.cut) { S.clip = null; }
       setSel(s.r0, s.c0, Math.min(MAXR - 1, s.r0 + nr * tile[0] - 1), Math.min(MAXC - 1, s.c0 + nc * tile[1] - 1), { scroll: false });
     }
@@ -2914,15 +3493,18 @@
     /* ------------------------------------------------ rows, columns, sort, filter */
     function structural(label, doIt, undoIt, sel) {
       const before = [S.ar, S.ac, S.er, S.ec];
+      const sh = S.cur;
+      // merged ranges and file-set row heights move with rows and columns; undo puts them back as they were
+      const meta = { merges: sh.merges, rowBase: new Map(sh.rowBase) };
       let state = doIt();
+      refitAll(sh);
       book.recalc(null);
       markDirty(S.cur, "all");
-      const sh = S.cur;
       S.refilter = true;
       pushHist({
         label, size: 1000, sheetId: sh.id, sel: before, selAfter: sel,
-        undo: () => { undoIt(state); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
-        redo: () => { state = doIt(); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
+        undo: () => { undoIt(state); sh.setMerges(meta.merges); sh.rowBase = new Map(meta.rowBase); refitAll(sh); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
+        redo: () => { state = doIt(); refitAll(sh); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
       });
       if (S.clip) S.clip.live = false;
       S._wDirty = true;
@@ -2999,6 +3581,8 @@
       }
       const r0 = a0 + (header ? 1 : 0), r1 = b0;
       if (r1 <= r0) { toast("There is nothing to sort below the header.", "info"); return; }
+      const crossing = sh.merges.find((m) => m.r1 >= r0 && m.r0 <= r1);
+      if (crossing) { toast(`Sorting needs cells that are not merged, and ${a1(crossing.r0, crossing.c0)}:${a1(crossing.r1, crossing.c1)} is. Unmerge it first (Merge cells, then Unmerge), then sort.`, "warn"); return; }
       if (r0 > 1 || r1 < u.rows - 1) ui.live.textContent = `Sorted rows ${r0 + 1} to ${r1 + 1}.`;
       const idx = [];
       for (let r = r0; r <= r1; r++) idx.push(r);
@@ -3046,10 +3630,228 @@
       }
       editCells(sh, items, label);
     }
+    /* ------------------------------------------------ borders and merged cells */
+    const BORDER_LABELS = { all: "All borders", outer: "Outer borders", inner: "Inner borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", none: "No borders" };
+    /** One thin line, in the text colour (black when there is none). A line shared with a neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
+    function applyBorders(kind) {
+      const sh = S.cur;
+      if (!sh || !BORDER_LABELS[kind]) return;
+      if (S.editing) commitEdit(0, 0);
+      const s = targetRange();
+      if ((s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1) > 2_000_000) { toast("That is too many cells for one border step. Select fewer than 2 million cells.", "warn"); return; }
+      const cells = new Map();
+      const get = (r, c) => { const k = key(r, c); let e = cells.get(k); if (!e) { e = { r, c, bd: new Set((sh.styleAt(r, c) || {}).bd || "") }; cells.set(k, e); } return e; };
+      const OPP = { t: "b", b: "t", l: "r", r: "l" };
+      const put = (r, c, side, on) => {
+        if (r < 0 || c < 0 || r >= MAXR || c >= MAXC) return;
+        const e = get(r, c);
+        if (on) e.bd.add(side); else e.bd.delete(side);
+        const nr = r + (side === "b" ? 1 : side === "t" ? -1 : 0), nc = c + (side === "r" ? 1 : side === "l" ? -1 : 0);
+        if (nr >= 0 && nc >= 0 && nr < MAXR && nc < MAXC) { const n = get(nr, nc); if (on) n.bd.add(OPP[side]); else n.bd.delete(OPP[side]); }
+      };
+      for (let r = s.r0; r <= s.r1; r++) {
+        if (!isShown(r)) continue;
+        for (let c = s.c0; c <= s.c1; c++) {
+          const top = r === s.r0, bot = r === s.r1, left = c === s.c0, right = c === s.c1;
+          if (kind === "none") { for (const sd of "tbrl") put(r, c, sd, false); continue; }
+          if (kind === "all") { for (const sd of "tbrl") put(r, c, sd, true); continue; }
+          if (kind === "outer") { if (top) put(r, c, "t", true); if (bot) put(r, c, "b", true); if (left) put(r, c, "l", true); if (right) put(r, c, "r", true); continue; }
+          if (kind === "inner") { if (!top) put(r, c, "t", true); if (!bot) put(r, c, "b", true); if (!left) put(r, c, "l", true); if (!right) put(r, c, "r", true); continue; }
+          if (kind === "top" && top) put(r, c, "t", true);
+          else if (kind === "bottom" && bot) put(r, c, "b", true);
+          else if (kind === "left" && left) put(r, c, "l", true);
+          else if (kind === "right" && right) put(r, c, "r", true);
+        }
+      }
+      const items = [];
+      for (const e of cells.values()) {
+        const cur = sh.styleAt(e.r, e.c);
+        const nx = style({ ...(cur || {}), bd: [...BD_ORDER].filter((ch) => e.bd.has(ch)).join("") });
+        if (nx !== cur) items.push({ r: e.r, c: e.c, a: { s: nx } });
+      }
+      if (!items.length) { ui.live.textContent = "Nothing to change."; return; }
+      editCells(sh, items, BORDER_LABELS[kind]);
+    }
+    /** Change the merged cells (and clear the cells they cover) as one undo step. */
+    function changeMerges(sh, items, next, label, sel) {
+      const before = sh.merges;
+      for (const it of items) it.b = snap(sh, it.r, it.c);
+      const selBefore = [S.ar, S.ac, S.er, S.ec];
+      const run = (which) => {
+        if (items.length) applyCells(sh, items, which);
+        sh.setMerges(which === "a" ? next : before);
+        if (sh.hasFit) refitAll(sh);
+        markDirty(sh, "meta");
+      };
+      run("a");
+      pushHist({ label, size: items.length + 1, sheetId: sh.id, sel: selBefore, selAfter: sel, undo: () => run("b"), redo: () => run("a") });
+      afterChange();
+      if (sel) setSel(...sel);
+    }
+    function mergeCells(kind) {
+      const sh = S.cur;
+      if (!sh) return;
+      if (S.editing) commitEdit(0, 0);
+      const s = targetRange();
+      const hit = sh.merges.filter((m) => m.r1 >= s.r0 && m.r0 <= s.r1 && m.c1 >= s.c0 && m.c0 <= s.c1);
+      if (kind === "unmerge") {
+        if (!hit.length) { toast("There are no merged cells in the selection.", "info"); return; }
+        changeMerges(sh, [], sh.merges.filter((m) => !hit.includes(m)), "Unmerge cells", [s.r0, s.c0, s.r1, s.c1]);
+        return;
+      }
+      const rows = s.r1 - s.r0 + 1, cols = s.c1 - s.c0 + 1;
+      if (kind === "across" ? cols < 2 : rows * cols < 2) { toast(kind === "across" ? "Select at least two columns to merge across." : "Select two or more cells to merge.", "info"); return; }
+      const news = [];
+      if (kind === "across") for (let r = s.r0; r <= s.r1; r++) news.push({ r0: r, r1: r, c0: s.c0, c1: s.c1 });
+      else news.push({ r0: s.r0, r1: s.r1, c0: s.c0, c1: s.c1 });
+      const next = sh.merges.filter((m) => !hit.includes(m)).concat(news);
+      const chk = cleanMerges(next);
+      if (chk.dropped || chk.list.length !== next.length) { toast(`That is more merged cells than this editor handles (${MERGE_LIMIT.count.toLocaleString("en-US")} merged cells, ${MERGE_LIMIT.cells.toLocaleString("en-US")} cells in all). Merge a smaller area.`, "warn"); return; }
+      // only the top-left cell of each merged cell keeps its content
+      const clear = [];
+      for (const n of news) for (let r = n.r0; r <= n.r1; r++) {
+        const row = sh.rows[r];
+        for (let c = n.c0; c <= n.c1; c++) {
+          if (r === n.r0 && c === n.c0) continue;
+          const v = row ? row[c] : undefined;
+          if (sh.fx.has(key(r, c)) || (v !== undefined && v !== null && v !== "")) clear.push({ r, c, a: { v: null, f: null } });
+        }
+      }
+      changeMerges(sh, clear, chk.list, kind === "across" ? "Merge across" : "Merge cells", [s.r0, s.c0, s.r1, s.c1]);
+      if (clear.length) toast(`Kept the top-left value; ${plural(clear.length, "other value")} ${clear.length === 1 ? "was" : "were"} removed. Undo brings ${clear.length === 1 ? "it" : "them"} back.`, "info");
+    }
+    function borderItems() {
+      return [
+        { label: BORDER_LABELS.all, run: () => cmd.border("all") }, { label: BORDER_LABELS.outer, run: () => cmd.border("outer") }, { label: BORDER_LABELS.inner, run: () => cmd.border("inner") },
+        { sep: true },
+        { label: BORDER_LABELS.top, run: () => cmd.border("top") }, { label: BORDER_LABELS.bottom, run: () => cmd.border("bottom") }, { label: BORDER_LABELS.left, run: () => cmd.border("left") }, { label: BORDER_LABELS.right, run: () => cmd.border("right") },
+        { sep: true },
+        { label: BORDER_LABELS.none, run: () => cmd.border("none") },
+      ];
+    }
+    function mergeItems() {
+      const s = selRange();
+      const any = S.cur.merges.some((m) => m.r1 >= s.r0 && m.r0 <= s.r1 && m.c1 >= s.c0 && m.c0 <= s.c1);
+      return [
+        { label: "Merge all", run: () => cmd.merge("all") },
+        { label: "Merge across", run: () => cmd.merge("across") },
+        { label: "Unmerge", disabled: !any, run: () => cmd.merge("unmerge") },
+      ];
+    }
+
+    /* ------------------------------------------------ colours and the Format panel */
+    // Swatches from the design tokens in their light-theme values (accent, danger, warning, success, info) plus neutrals, then a light tint of each.
+    // They are written into the file as plain colours, so a sheet looks the same in either theme and in other programs.
+    const PALETTE = [
+      ["Black", "#000000"], ["Slate", "#5f6368"], ["Orange", "#c44400"], ["Red", "#c92f33"], ["Amber", "#d98e04"], ["Green", "#137d41"], ["Teal", "#0f8b8d"], ["Blue", "#1f6cb0"], ["Purple", "#6b46c1"], ["Pink", "#c2185b"],
+      ["White", "#ffffff"], ["Light grey", "#e8eaed"], ["Light orange", "#fbe3d4"], ["Light red", "#fbd9da"], ["Light amber", "#fdefc8"], ["Light green", "#d5efdf"], ["Light teal", "#d0eeee"], ["Light blue", "#d6e6f5"], ["Light purple", "#e6dcf6"], ["Light pink", "#f8d7e6"],
+    ];
+    const curStyle = () => (S.cur && S.cur.styleAt(S.ar, S.ac)) || {};
+    /** A palette for "bg" (fill) or "fg" (text): None or Automatic, 20 swatches, and a custom colour. */
+    function paletteNode(kind, after) {
+      const label = kind === "bg" ? "Fill colour" : "Text colour";
+      const wrap = h("div", { class: "ed-sheet-pal", role: "group", "aria-label": label, dataset: { kind } });
+      const pick = (hex) => { if (kind === "bg") cmd.fillColor(hex); else cmd.textColor(hex); if (after) after(hex); };
+      const none = h("button", { type: "button", class: "ed-sheet-pal-none", dataset: { hex: "" }, onClick: () => pick("") }, h("i", { class: "ed-sheet-sw ed-sheet-sw--none", "aria-hidden": "true" }), h("span", { text: kind === "bg" ? "No fill" : "Automatic" }));
+      const grid = h("div", { class: "ed-sheet-pal-grid" });
+      for (const [name, hex] of PALETTE) grid.append(h("button", { type: "button", class: "ed-sheet-sw", title: name, "aria-label": name, "aria-pressed": "false", style: { background: hex }, dataset: { hex }, onClick: () => pick(hex) }));
+      const custom = h("input", { type: "color", class: "ed-sheet-pal-custom", "aria-label": `Custom ${label.toLowerCase()}`, value: "#c44400" });
+      custom.addEventListener("change", () => pick(normHex(custom.value)));
+      const hex = h("input", { type: "text", class: "ed-sheet-input ed-sheet-pal-hex", "aria-label": "Colour as #rrggbb", placeholder: "#rrggbb", maxlength: "7", spellcheck: "false", autocomplete: "off" });
+      const useHex = () => { const v = normHex(hex.value); if (v) { pick(v); custom.value = v; } else if (hex.value.trim()) toast("Type a colour like #c44400.", "warn"); };
+      hex.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); useHex(); } });
+      hex.addEventListener("change", useHex);
+      wrap.append(none, grid, h("div", { class: "ed-sheet-pal-cust" }, h("span", { text: "Custom" }), custom, hex));
+      wrap.refresh = () => {
+        const cur = curStyle()[kind] || "";
+        for (const b of wrap.querySelectorAll("[data-hex]")) b.setAttribute("aria-pressed", String(b.dataset.hex === cur));
+        if (cur) { custom.value = cur; hex.value = cur; } else hex.value = "";
+      };
+      wrap.refresh();
+      return wrap;
+    }
+    /** A floating panel under a button, or a sheet at the bottom of a phone. Closes on Esc or a click outside, like a menu. */
+    function openPopover(node, at, cls) {
+      closeMenu();
+      const phone = matchMedia("(max-width: 760px)").matches;
+      const prevFocus = document.activeElement;
+      const m = h("div", { class: `ed-sheet-menu ed-sheet-pop${phone ? " is-sheet" : ""}${cls ? " " + cls : ""}`, role: "dialog", "aria-label": at.label || "Options" }, node);
+      m._restore = () => { if (prevFocus && prevFocus.isConnected && prevFocus.focus) prevFocus.focus({ preventScroll: true }); };
+      root.append(m);
+      menuEl = m;
+      if (!phone) {
+        const rr = root.getBoundingClientRect();
+        const b = at.anchor.getBoundingClientRect();
+        let x = b.left - rr.left, y = b.bottom - rr.top + 4;
+        const mw = m.offsetWidth, mh = m.offsetHeight;
+        if (x + mw > rr.width - 8) x = Math.max(8, rr.width - mw - 8);
+        if (y + mh > rr.height - 8) y = Math.max(8, b.top - rr.top - mh - 4);
+        m.style.left = `${x}px`; m.style.top = `${y}px`;
+      }
+      const first = m.querySelector("button:not(:disabled)");
+      if (first && !TOUCH) first.focus({ preventScroll: true });
+      return m;
+    }
+    function openPalette(kind, anchor) {
+      if (!S.cur) return;
+      openPopover(paletteNode(kind, () => closeMenu()), { anchor, label: kind === "bg" ? "Fill colour" : "Text colour" }, "ed-sheet-pop--pal");
+    }
+    /** Everything about how a cell looks, in one panel: the Format sheet on a phone, the "more" panel on desktop. */
+    function openFormatPanel(anchor) {
+      if (!S.cur) return;
+      const refreshers = [];
+      const act = (fn) => () => { fn(); refreshers.forEach((f) => f()); };
+      const sec = (title, ...kids) => h("section", { class: "ed-sheet-fp-sec" }, h("h3", { text: title }), ...kids);
+      const tog = (icon, label, get, run, cmdName) => {
+        const b = h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-fp-btn", title: label, "aria-label": label, "aria-pressed": "false", dataset: { cmd: cmdName }, onClick: act(run) }, ico(icon, 18), h("span", { text: label }));
+        refreshers.push(() => b.setAttribute("aria-pressed", String(!!get(curStyle()))));
+        return b;
+      };
+      const plain = (icon, label, run, cmdName) => h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-fp-btn", title: label, "aria-label": label, dataset: { cmd: cmdName }, onClick: act(run) }, icon ? ico(icon, 18) : null, h("span", { text: label }));
+      const sizeSel = h("select", { class: "ed-sheet-input ed-sheet-fp-size", "aria-label": "Font size", title: "Font size" }, SIZES.map((n) => h("option", { value: String(n), text: n === DEFAULT_PT ? `${n} (default)` : String(n) })));
+      sizeSel.addEventListener("change", act(() => cmd.size(+sizeSel.value)));
+      refreshers.push(() => { const z = curStyle().sz || DEFAULT_PT; if (![...sizeSel.options].some((o) => +o.value === z)) sizeSel.append(h("option", { value: String(z), text: String(z) })); sizeSel.value = String(z); });
+      const fmtSel = h("select", { class: "ed-sheet-input ed-sheet-fp-fmt", "aria-label": "Number format", title: "Number format" }, FORMATS.map(([v, l]) => h("option", { value: v, text: l })));
+      fmtSel.addEventListener("change", act(() => cmd.format(fmtSel.value)));
+      refreshers.push(() => { fmtSel.value = curStyle().fmt || "gen"; });
+      const phone = matchMedia("(max-width: 760px)").matches;
+      // the colour palettes are on the toolbar on a desktop; on a phone they live in this sheet
+      const bgPal = phone ? paletteNode("bg", () => refreshers.forEach((f) => f())) : null, fgPal = phone ? paletteNode("fg", () => refreshers.forEach((f) => f())) : null;
+      if (phone) refreshers.push(() => bgPal.refresh(), () => fgPal.refresh());
+      const body = h("div", { class: "ed-sheet-fp", dataset: { panel: "format" } },
+        phone ? h("div", { class: "ed-sheet-fp-head" }, h("b", { text: "Format" }), h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", onClick: () => closeMenu() }, "Done")) : null,
+        sec("Text", h("div", { class: "ed-sheet-fp-row" },
+          tog("bold", "Bold", (st) => st.b, () => cmd.bold(), "bold"), tog("italic", "Italic", (st) => st.i, () => cmd.toggle("i", "Italic"), "italic"),
+          tog("underline", "Underline", (st) => st.u, () => cmd.toggle("u", "Underline"), "underline"), tog("strike", "Strikethrough", (st) => st.sk, () => cmd.toggle("sk", "Strikethrough"), "strike")),
+          h("label", { class: "ed-sheet-fp-field" }, h("span", { text: "Size" }), sizeSel)),
+        sec("Align", h("div", { class: "ed-sheet-fp-row" },
+          tog("alignL", "Left", (st) => st.al === "l", () => cmd.align("l"), "al-l"), tog("alignC", "Center", (st) => st.al === "c", () => cmd.align("c"), "al-c"), tog("alignR", "Right", (st) => st.al === "r", () => cmd.align("r"), "al-r")),
+          h("div", { class: "ed-sheet-fp-row" },
+            tog("valT", "Top", (st) => st.va === "t", () => cmd.valign("t"), "va-t"), tog("valM", "Middle", (st) => st.va === "m", () => cmd.valign("m"), "va-m"), tog("valB", "Bottom", (st) => st.va === "b", () => cmd.valign("b"), "va-b"),
+            tog("wrap", "Wrap text", (st) => st.wr, () => cmd.toggle("wr", "Wrap text"), "wrap"))),
+        phone ? sec("Fill colour", bgPal) : null,
+        phone ? sec("Text colour", fgPal) : null,
+        sec("Borders", h("div", { class: "ed-sheet-fp-grid" }, ["all", "outer", "inner", "top", "bottom", "left", "right", "none"].map((k) => plain(null, BORDER_LABELS[k], () => cmd.border(k), `border-${k}`)))),
+        sec("Merge", h("div", { class: "ed-sheet-fp-row" }, plain("merge", "Merge all", () => cmd.merge("all"), "merge-all"), plain(null, "Merge across", () => cmd.merge("across"), "merge-across"), plain(null, "Unmerge", () => cmd.merge("unmerge"), "unmerge"))),
+        sec("Number", fmtSel),
+        h("div", { class: "ed-sheet-fp-row ed-sheet-fp-foot" }, plain("clear", "Clear formatting", () => cmd.clearFormat(), "clear-format")));
+      refreshers.forEach((f) => f());
+      openPopover(body, { anchor, label: "Format" }, "ed-sheet-pop--fmt");
+    }
+
     const cmd = {
       bold() { const on = !(S.cur.styleAt(S.ar, S.ac) || {}).b; styleRange((st) => ({ ...st, b: on ? 1 : 0 }), on ? "Bold" : "Not bold"); },
       align(a) { const cur = (S.cur.styleAt(S.ar, S.ac) || {}).al; const next = cur === a ? "" : a; styleRange((st) => ({ ...st, al: next }), "Align"); },
       format(f) { styleRange((st) => ({ ...st, fmt: f === "gen" ? "" : f }), "Number format"); },
+      /** Toggle a yes/no look (i, u, sk, wr) on the selection, from the active cell's state. */
+      toggle(prop, label) { const on = !(S.cur.styleAt(S.ar, S.ac) || {})[prop]; styleRange((st) => ({ ...st, [prop]: on ? 1 : 0 }), on ? label : `Not ${label.toLowerCase()}`); },
+      fillColor(hex) { styleRange((st) => ({ ...st, bg: hex || "" }), hex ? "Fill colour" : "No fill"); },
+      textColor(hex) { styleRange((st) => ({ ...st, fg: hex || "" }), hex ? "Text colour" : "Automatic text colour"); },
+      size(pt) { styleRange((st) => ({ ...st, sz: normSz(pt) }), "Font size"); },
+      valign(v) { const cur = (S.cur.styleAt(S.ar, S.ac) || {}).va; const next = cur === v ? "" : v; styleRange((st) => ({ ...st, va: next }), "Vertical alignment"); },
+      clearFormat() { styleRange(() => null, "Clear formatting"); },
+      border(kind) { applyBorders(kind); },
+      merge(kind) { mergeCells(kind); },
       clear() {
         const sh = S.cur, s = targetRange(), items = [];
         for (let r = s.r0; r <= s.r1; r++) { if (!isShown(r)) continue; const row = sh.rows[r]; for (let c = s.c0; c <= s.c1; c++) if ((row && row[c] !== undefined && row[c] !== null) || sh.fx.has(key(r, c))) items.push({ r, c, a: { v: null, f: null } }); }
@@ -3104,7 +3906,7 @@
         const sh = S.cur;
         const before = [];
         for (let c = c0; c <= c1; c++) before.push(sh.colW[c]);
-        const put = (ws) => { for (let c = c0; c <= c1; c++) { const v = ws === null ? w : ws[c - c0]; if (v) sh.colW[c] = v; else delete sh.colW[c]; } S._wDirty = true; markDirty(sh, "meta"); sheetDims(); redraw(); };
+        const put = (ws) => { for (let c = c0; c <= c1; c++) { const v = ws === null ? w : ws[c - c0]; if (v) sh.colW[c] = v; else delete sh.colW[c]; } S._wDirty = true; if (sh.hasFit) refitAll(sh); markDirty(sh, "meta"); sheetDims(); redraw(); };
         put(null);
         pushHist({ label: "Column width", size: 1, sheetId: sh.id, undo: () => put(before), redo: () => put(null) });
       },
@@ -3120,7 +3922,7 @@
         }
         const before = [];
         for (let c = c0; c <= c1; c++) before.push(sh.colW[c]);
-        const put = (arr) => { for (let c = c0; c <= c1; c++) { const v = arr[c - c0]; if (v) sh.colW[c] = v; else delete sh.colW[c]; } S._wDirty = true; markDirty(sh, "meta"); sheetDims(); redraw(); };
+        const put = (arr) => { for (let c = c0; c <= c1; c++) { const v = arr[c - c0]; if (v) sh.colW[c] = v; else delete sh.colW[c]; } S._wDirty = true; if (sh.hasFit) refitAll(sh); markDirty(sh, "meta"); sheetDims(); redraw(); };
         put(ws);
         pushHist({ label: "Fit column width", size: 1, sheetId: sh.id, undo: () => put(before), redo: () => put(ws) });
       },
@@ -3170,6 +3972,10 @@
         cp.st = new Map(sh.st);
         cp.colW = sh.colW.slice();
         cp.freeze = sh.freeze;
+        cp.merges = sh.merges.map((m) => ({ ...m }));
+        cp.rowBase = new Map(sh.rowBase);
+        cp.rowH = new Map(sh.rowH);
+        cp.hasFit = sh.hasFit;
         const at = book.sheets.indexOf(sh) + 1;
         const put = () => { book.sheets.splice(at, 0, cp); for (const F of sh.fx.values()) book.setFormula(cp, F.r, F.c, F.src); book.reindex(); book.recalc(null); markDirty(cp, "all"); switchSheet(cp); };
         put();
@@ -3324,7 +4130,7 @@
       const M = MOD;
       const groups = [
         ["Moving", [["Next cell", "Arrows · Tab · Enter"], ["Edge of the data", `${M}Arrows`], ["Start / end of the row", "Home · End"], ["First cell / last used cell", `${M}Home · ${M}End`], ["Page up / down", "PgUp · PgDn"], ["Select a range", "Shift+Arrows · Shift+click · drag"], ["Select row / column / all", `Shift+Space · Ctrl+Space · ${M}A`]]],
-        ["Editing", [["Edit the cell", "F2 · double-click · type"], ["Finish / cancel", "Enter · Tab · Esc"], ["New line in a cell", "Alt+Enter"], ["Same entry in every selected cell", `${M}Enter`], ["Clear", "Del · Backspace"], ["Fill down / right", `${M}D · ${M}R`], ["Bold", `${M}B`], ["Point at cells in a formula", "Click or drag while typing after = ( , or an operator"]]],
+        ["Editing", [["Edit the cell", "F2 · double-click · type"], ["Finish / cancel", "Enter · Tab · Esc"], ["New line in a cell", "Alt+Enter"], ["Same entry in every selected cell", `${M}Enter`], ["Clear", "Del · Backspace"], ["Fill down / right", `${M}D · ${M}R`], ["Bold · Italic · Underline", `${M}B · ${M}I · ${M}U`], ["Strikethrough", `${M}5`], ["Point at cells in a formula", "Click or drag while typing after = ( , or an operator"]]],
         ["Workbook", [["Undo · Redo", `${M}Z · ${M === "⌘" ? "⇧⌘Z" : "Ctrl+Y"}`], ["Cut · Copy · Paste", `${M}X · ${M}C · ${M}V`], ["Find · Replace", `${M}F · ${M}H`], ["Open a file · Export", `${M}O · ${M}E`], ["Previous / next sheet", "Alt+PgUp · Alt+PgDn"], ["This list", `${M}/`]]],
       ];
       dialog({
@@ -3810,6 +4616,9 @@
           sh.freeze = d.freeze;
           for (const [r, c, s] of d.st) sh.st.set(key(r, c), s);
           sh._fx = d.fx;
+          if (d.merges && d.merges.length) sh.setMerges(d.merges);
+          if (d.rowH && d.rowH.length) sh.rowBase = new Map(d.rowH);
+          if (d.dropped) warnings.push(`${sh.name}: ${d.dropped.toLocaleString("en-US")} merged range${d.dropped === 1 ? " was" : "s were"} left unmerged (overlapping, out of range or too many).`);
           sheets.push(sh);
         }
         if (eng.status === "rejected") warnings.push("The engine could not check this file (it may not be downloaded yet), so it was read by the editor alone.");
@@ -3829,6 +4638,9 @@
               for (const [r, c, st] of d.st) sh.st.set(key(r, c), st);
               if (d.colW.length) sh.colW = d.colW;
               sh.freeze = d.freeze;
+              if (d.merges && d.merges.length) sh.setMerges(d.merges);
+              if (d.rowH && d.rowH.length) sh.rowBase = new Map(d.rowH);
+              if (d.dropped) warnings.push(`${sh.name}: ${d.dropped.toLocaleString("en-US")} merged range${d.dropped === 1 ? " was" : "s were"} left unmerged (overlapping, out of range or too many).`);
             });
             if (eng.value.length === 1 && !eng.value[0].name && odsF.v[0] && odsF.v[0].name) sheets[0].name = book.uniqueName(odsF.v[0].name);
           } else warnings.push(odsF.ok ? "This .ods file is too large for its formulas and formatting to be read here, so their saved values were kept." : "The formulas and formatting in this .ods file could not be read, so their saved values were kept.");
@@ -3902,6 +4714,7 @@
         }
         book.reindex();
         book.recalc(null);
+        for (const sh of added) { noteFit(sh); if (sh.hasFit || sh.rowBase.size) refitAll(sh); }
         for (const sh of added) markDirty(sh, "all");
         markDirty(null, "meta");
       };
@@ -3973,8 +4786,8 @@
 
     /* ------------------------------------------------ export */
     const EXPORTS = [
-      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Every sheet, with formulas, bold, alignment, number formats, column widths and the frozen first row." },
-      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Every sheet, with formulas, bold, alignment, number formats and column widths. LibreOffice and Google Sheets open it." },
+      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths and the frozen first row." },
+      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats and column widths. LibreOffice and Google Sheets open it." },
       { id: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", note: "This sheet only, as values: CSV has no formulas, formatting or other sheets." },
       { id: "tsv", label: "TSV", ext: "tsv", mime: "text/tab-separated-values;charset=utf-8", note: "This sheet only, as values, separated by tabs." },
       { id: "json", label: "JSON", ext: "json", mime: "application/json", note: "Values only. One sheet becomes an array; several, an object keyed by sheet name." },
@@ -4128,8 +4941,9 @@
       const doMeta = dirty.meta;
       dirty.sheets.clear(); dirty.meta = false;
       const meta = {
-        v: 1, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec],
-        sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: s.freeze, colW: s.colW.slice(0, 2000), filter: s.filter ? [...s.filter.cols].map(([c, set]) => [c, [...set]]) : null, chunks: Math.ceil(s.rows.length / CHUNK) })),
+        v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec],
+        sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: s.freeze, colW: s.colW.slice(0, 2000),
+          merges: s.merges.map((g) => [g.r0, g.c0, g.r1, g.c1]), rowBase: [...s.rowBase].slice(0, 20000), filter: s.filter ? [...s.filter.cols].map(([c, set]) => [c, [...set]]) : null, chunks: Math.ceil(s.rows.length / CHUNK) })),
       };
       const live = new Set(book.sheets.map((s) => s.id));
       for (const [id, d] of todo) {
@@ -4143,20 +4957,27 @@
           await idb.setMany(pairs);
           if (chunks.length > 4) await tick(0);
         }
-        const fx = [], st = [];
+        const fx = [];
         for (const F of sh.fx.values()) fx.push([F.r, F.c, F.src, F.keep ? 1 : 0]);
-        for (const [k, s] of sh.st) st.push([keyR(k), keyC(k), s.b, s.al, s.fmt]);
-        await idb.setMany([[`fx:${id}`, fx], [`st:${id}`, st]]);
+        // styles: a table of the distinct looks, then (row, column, index) triples in one flat typed array
+        const table = [], at = new Map(), flat = new Int32Array(sh.st.size * 3);
+        let w = 0;
+        for (const [k, s] of sh.st) {
+          let ix = at.get(s);
+          if (ix === undefined) { ix = table.length; at.set(s, ix); table.push([s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd]); }
+          flat[w++] = keyR(k); flat[w++] = keyC(k); flat[w++] = ix;
+        }
+        await idb.setMany([[`fx:${id}`, fx], [`st2:${id}`, { table, flat }]]);
       }
       if (doMeta || todo.size) {
         const keys = await idb.keys();
-        const stale = keys.filter((k) => { const m = /^(rows|fx|st):([^:]+)(?::(\d+))?$/.exec(k); if (!m) return false; if (!live.has(m[2])) return true; if (m[1] === "rows") { const s = meta.sheets.find((x) => x.id === m[2]); return +m[3] >= s.chunks; } return false; });
+        const stale = keys.filter((k) => { const m = /^(rows|fx|st|st2):([^:]+)(?::(\d+))?$/.exec(k); if (!m) return false; if (!live.has(m[2])) return true; if (m[1] === "rows") { const s = meta.sheets.find((x) => x.id === m[2]); return +m[3] >= s.chunks; } return false; });
         await idb.setMany([["meta", meta]], stale);
       }
     }
     async function restoreSession() {
       const meta = await idb.get("meta");
-      if (!meta || meta.v !== 1 || !Array.isArray(meta.sheets) || !meta.sheets.length) return false;
+      if (!meta || (meta.v !== 1 && meta.v !== 2) || !Array.isArray(meta.sheets) || !meta.sheets.length) return false;
       const b = new Book();
       const revive = (v) => (v && typeof v === "object" && typeof v.code === "string" ? errOf(v.code) || v.code : v);
       for (const m of meta.sheets) {
@@ -4170,7 +4991,14 @@
           part.forEach((row, i) => { if (row) { for (let c = 0; c < row.length; c++) { const v = row[c]; if (v && typeof v === "object") row[c] = revive(v); } sh.rows[k * CHUNK + i] = row; } });
         }
         b.sheets.push(sh);
-        for (const [r, c, s0, al, fmt] of (await idb.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
+        const st2 = await idb.get(`st2:${m.id}`);
+        if (st2 && Array.isArray(st2.table) && st2.flat) {
+          const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11] }) : null));
+          const f = st2.flat;
+          for (let i = 0; i + 2 < f.length; i += 3) { const s = looks[f[i + 2]]; if (s) sh.st.set(key(f[i], f[i + 1]), s); }
+        } else for (const [r, c, s0, al, fmt] of (await idb.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
+        if (Array.isArray(m.merges)) sh.setMerges(cleanMerges(m.merges.filter((g) => Array.isArray(g) && g.length === 4).map((g) => ({ r0: +g[0], c0: +g[1], r1: +g[2], c1: +g[3] }))).list);
+        if (Array.isArray(m.rowBase)) for (const e of m.rowBase) if (Array.isArray(e) && e[0] >= 0 && e[0] < MAXR && e[1] > 0 && e[1] < 5000) sh.rowBase.set(e[0] | 0, +e[1]);
         sh._fx = (await idb.get(`fx:${m.id}`)) || [];
         if (m.filter) sh.filter = { cols: new Map(m.filter.map(([c, arr]) => [c, new Set(arr)])) };
       }
@@ -4178,6 +5006,7 @@
       b.reindex();
       b.recalc(null);
       book = b;
+      for (const sh of book.sheets) { noteFit(sh); if (sh.hasFit || sh.rowBase.size) refitAll(sh); }
       S.name = String(meta.name || "spreadsheet");
       const act = book.sheetById(meta.active) || book.sheets[0];
       for (const sh of book.sheets) if (sh.filter) applyFilter(sh);
@@ -4215,7 +5044,7 @@
     function dragMove(e) {
       if (!drag) return;
       const hh = hit(e.clientX, e.clientY);
-      if (drag.mode === "cells") setSel(S.ar, S.ac, hh.kind === "colhead" ? dispToRow(Math.max(0, Math.floor(ui.scroll.scrollTop / RH))) : hh.r, hh.c, { scroll: false });
+      if (drag.mode === "cells") setSel(S.ar, S.ac, hh.kind === "colhead" ? dispToRow(rowAtY(ui.scroll.scrollTop)) : hh.r, hh.c, { scroll: false });
       else if (drag.mode === "rows") setSel(drag.r0, 0, hh.r, MAXC - 1, { scroll: false });
       else if (drag.mode === "cols") setSel(0, drag.c0, MAXR - 1, hh.c, { scroll: false });
       else if (drag.mode === "point") pointAt(drag.r0, drag.c0, hh.r, hh.c);
@@ -4410,7 +5239,7 @@
       }
       if (k === "Enter" && !mod && !e.altKey) {
         const s = selRange();
-        if (s.r0 !== s.r1 || s.c0 !== s.c1) { // move inside the selection
+        if (!isSingleSel(s)) { // move inside the selection
           let r = S.ar + (shift ? -1 : 1), c = S.ac;
           if (r > s.r1) { r = s.r0; c = c + 1 > s.c1 ? s.c0 : c + 1; } else if (r < s.r0) { r = s.r1; c = c - 1 < s.c0 ? s.c1 : c - 1; }
           if (s.r1 - s.r0 < 100000 && s.c1 - s.c0 < 2000) { S.ar = r; S.ac = c; scrollIntoView(r, c); refreshCellUi(); redraw(); return done(); }
@@ -4439,6 +5268,9 @@
         const lk = k.toLowerCase();
         if (lk === "a") { cmd.selectAll(); return done(); }
         if (lk === "b") { cmd.bold(); return done(); }
+        if (lk === "i") { cmd.toggle("i", "Italic"); return done(); }
+        if (lk === "u") { cmd.toggle("u", "Underline"); return done(); }
+        if (lk === "5") { cmd.toggle("sk", "Strikethrough"); return done(); }
         if (lk === "d") { cmd.fill("down"); return done(); }
         if (lk === "r") { cmd.fill("right"); return done(); }
         if (lk === "enter") return done();
@@ -4659,6 +5491,9 @@
       sample: openSample, newBlank, clearAll, openExport,
       saveNow: (all) => { markDirty(null, all ? "allsheets" : "meta"); return flush(); },
       cellCenter(ref) { const { sh, r, c } = parseRef(ref); if (sh !== S.cur) switchSheet(sh, true); const b = cellRect(r, c); const rr = ui.scroll.getBoundingClientRect(); return { x: rr.left + b.x + Math.min(b.w, 60) / 2, y: rr.top + b.y + b.h / 2 }; },
+      /** A cell's box in canvas pixels (CSS px), and the colour of the canvas at an offset from its top-left. For tests. */
+      cellBox(ref) { const { sh, r, c } = parseRef(ref); if (sh !== S.cur) switchSheet(sh, true); return cellRect(r, c); },
+      pixel(x, y) { const k = ui.canvas.width / (parseFloat(ui.canvas.style.width) || ui.canvas.width); const d = g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data; return [d[0], d[1], d[2]]; },
       geom: () => ({ RW, HH, RH }),
       lastDraw: () => S.lastDraw,
       redrawNow: () => { rafId && cancelAnimationFrame(rafId); rafId = 0; draw(); return S.lastDraw; },

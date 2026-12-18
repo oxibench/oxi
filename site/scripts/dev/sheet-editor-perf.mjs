@@ -72,6 +72,35 @@ try {
   // insert a row at the top: every reference below moves
   const ins = await XA(`(async () => { X.select('A3'); const t0 = performance.now(); X.cmd.insertRows('above'); return { ms: performance.now() - t0, f: X.formula('AE${ROWS + 2}'), s: X.formula('AF1') }; })()`);
   R.check(ins.f === `=B${ROWS + 2}*2` && ins.s === `=SUM(AE2:AE${ROWS + 2})` && ins.ms < 6000, 'insert a row above 100k formulas', `${ins.ms.toFixed(0)} ms`);
+  // formatting a whole column: fill, italic and a border on 100k cells (shared style objects), a large font on 3,000 rows (variable row heights)
+  const fmt = await XA(`(async () => {
+    X.select('B1', 'B${ROWS + 2}');
+    const t0 = performance.now(); X.cmd.fillColor('#ffe08a'); X.cmd.toggle('i', 'Italic'); X.cmd.border('left'); const ms = performance.now() - t0;
+    X.select('C2', 'C3001'); const t1 = performance.now(); X.cmd.size(18); const ms2 = performance.now() - t1;
+    const t2 = performance.now(); X.undo(); X.redo(); const ms3 = performance.now() - t2;
+    return { ms, ms2, ms3, distinct: new Set([X.style('B2'), X.style('B500'), X.style('B99999')]).size, sample: X.style('B77777'), tall: X.cellBox('C5').h };
+  })()`);
+  R.check(fmt.sample.bg === '#ffe08a' && fmt.sample.i === 1 && fmt.distinct <= 2 && fmt.ms < 6000, 'fill, italic and border on a 100k-cell column share style objects', `${fmt.ms.toFixed(0)} ms, ${fmt.distinct} distinct`);
+  R.check(fmt.tall > 28 && fmt.ms2 < 4000 && fmt.ms3 < 6000, 'a larger font on 3,000 rows: variable row heights, undo and redo in time', `${fmt.ms2.toFixed(0)} ms, undo+redo ${fmt.ms3.toFixed(0)} ms, row ${fmt.tall}px`);
+  const styled = await XA(`(async () => {
+    const sc = X.ui.scroll; const draws = []; const gaps = [];
+    sc.scrollTop = 0; await new Promise((r) => requestAnimationFrame(() => r()));
+    let last = performance.now();
+    for (let i = 0; i < 90; i++) {
+      sc.scrollTop += i < 60 ? 1800 : 37;
+      if (i % 9 === 0) sc.scrollLeft += 400;
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      const now = performance.now(); gaps.push(now - last); last = now; draws.push(X.S.lastDraw);
+    }
+    // and through the styled rows with variable heights
+    sc.scrollLeft = 0; sc.scrollTop = 0; await new Promise((r) => requestAnimationFrame(() => r()));
+    for (let i = 0; i < 40; i++) { sc.scrollTop += 61; await new Promise((r) => requestAnimationFrame(() => r())); draws.push(X.S.lastDraw); }
+    draws.sort((a, b) => a - b); gaps.sort((a, b) => a - b);
+    return { drawAvg: draws.reduce((s, x) => s + x, 0) / draws.length, drawMax: draws[draws.length - 1], gapP95: gaps[Math.floor(gaps.length * 0.95)] };
+  })()`);
+  R.check(styled.drawAvg < 8 && styled.drawMax < 30, 'with styles on a 100k column, each frame still draws in under 8 ms on average', `avg ${styled.drawAvg.toFixed(2)} ms, max ${styled.drawMax.toFixed(1)} ms`);
+  R.check(styled.gapP95 < 60, 'no long frames while scrolling the styled sheet', `${styled.gapP95.toFixed(1)} ms`);
   // export CSV and XLSX of the big sheet
   const exp = await XA(`(async () => { const t0 = performance.now(); const c = await X.exportBlob('csv', { guard: true }); const t1 = performance.now(); const x = await X.exportBlob('xlsx', { verify: false }); const t2 = performance.now(); return { csv: c.size, csvMs: t1 - t0, xlsx: x.size, xlsxMs: t2 - t1 }; })()`);
   R.check(exp.csv > size * 0.9 && exp.csvMs < 6000, 'export 100k rows to CSV', `${(exp.csv / 1048576).toFixed(1)} MB in ${exp.csvMs.toFixed(0)} ms`);
@@ -82,6 +111,8 @@ try {
   const t2 = await openSheet({ b: t.b, fresh: false });
   const back = await t2.X(`({ rows: X.S.cur.used().rows, f: X.formula('AE${ROWS + 2}'), v: X.value('A50001') })`);
   R.check(back.rows === ROWS + 2 && back.f === `=B${ROWS + 2}*2`, 'reload restores the 100k-row sheet with its formulas', JSON.stringify(back));
+  const sty = await t2.X(`({ b: X.style('B77777'), c: X.style('C50'), h: X.cellBox('C5').h })`);
+  R.check(sty.b && sty.b.bg === '#ffe08a' && sty.c && sty.c.sz === 18 && sty.h > 28, 'reload restores the styled column and the taller rows', JSON.stringify(sty));
   const errs = t.errors;
   R.check(errs.length === 0, 'no console errors', errs.slice(0, 5).join(' | '));
 } catch (e) {

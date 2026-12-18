@@ -6,7 +6,7 @@ export { reporter, sleep } from './video-editor-helpers.mjs';
 import { sleep } from './video-editor-helpers.mjs';
 export const BASE = process.env.BASE || `http://localhost:${process.env.PORT || 8155}/`;
 
-const IGNORE = [/favicon/i, /DevTools/i, /\[log verbose\]/i, /\[debug\]/i, /\[log info\]/i];
+const IGNORE = [/willReadFrequently/i, /favicon/i, /DevTools/i, /\[log verbose\]/i, /\[debug\]/i, /\[log info\]/i];
 /** Launch, open the sheet editor through the shell, and wait for it to be ready. */
 const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`no answer from the browser after ${ms / 1000} s: ${what}`)), ms))]);
 export async function openSheet({ width = 1440, height = 900, mobile = false, dark = false, fresh = true, b: reuse = null } = {}) {

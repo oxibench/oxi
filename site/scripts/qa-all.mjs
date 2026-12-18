@@ -43,6 +43,7 @@ const SUITES = [
   ['sheet-editor-touch', dev('sheet-editor-touch.mjs'), [], {}, 10],
   ['sheet-editor-hostile', dev('sheet-editor-hostile.mjs'), [], {}, 15],
   ['sheet-editor-perf', dev('sheet-editor-perf.mjs'), [], {}, 15],
+  ['sheet-editor-format', dev('sheet-editor-format.mjs'), [], {}, 15],
   ['doc-editor-shell', dev('doc-editor-shell.mjs'), [], {}, 15],
   ['doc-editor-e2e', dev('doc-editor-e2e.mjs'), [], {}, 15],
   ['doc-editor-import', dev('doc-editor-import.mjs'), [], {}, 15],
