@@ -22,6 +22,32 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 (newest first)
 
+- Image editor pro features (2026-12-19). The editor gains the main tools of the free web editors. All of them are non-destructive, run locally, and live in the document JSON, so undo, the session and export cover them.
+  - **Selections:**
+    - rectangle, ellipse, lasso and magic wand (tolerance, connected pixels only);
+    - Select background (the colour range that touches the edges);
+    - add, subtract and overlap with the panel or Shift / Alt / Shift+Alt; invert, feather, ⌘A, ⌘D, ⇧⌘I;
+    - marching ants.
+    - Brushes, the eraser, fills, gradients, retouching, Delete and ⌘J only change what is selected.
+    - Actions: delete pixels, fill, copy to a new layer, layer mask from the selection, adjustment layer for the selection, crop to the selection.
+  - **Paintable layer masks** on every layer type except redactions:
+    - Edit, Hide / Show painting with the brush, eraser, gradient and bucket; invert, turn off, delete.
+    - A mask thumbnail in the layer row, and a "Done" bar on the canvas.
+    - The eraser on text and shapes now erases through a mask instead of refusing.
+  - **Adjustment layers** apply every adjustment and filter to all layers below them, optionally limited by their mask.
+    - New on photos and on adjustment layers: colour balance (shadows / midtones / highlights), invert, posterize, threshold and pixelate.
+  - **Retouching:** spot heal (finds matching texture nearby), heal and clone (Alt-click or a "Set source" button for touch), dodge, burn, sharpen and blur brushes.
+  - **Gradient** (linear or radial, to transparent or to a colour) and **paint bucket**.
+  - **Skew** and **perspective distort:** ⌘-drag a corner or an edge, or turn on the Distort toggle on touch screens, plus a Skew field.
+  - **Remove background:** a colour range joined to the edges, applied as a layer mask with no ML download.
+  - **Hostile input:** image sizes are read from the PNG, GIF, BMP, WebP and JPEG headers before decoding, so a header claiming 30000 × 30000 is refused at once with a plain message. SVG rasterising is capped.
+  - **Heavy pixel work:**
+    - Wand, bucket and background flood fills run in `image-worker.js`.
+    - Adjustment layers run on WebGL2, falling back to the worker.
+    - Retouching is cached per operation.
+  - **Tests:** new `image-editor-pro` suite (128 checks, about 80 s), registered in `qa-all.mjs`. It checks pixels in real exports, undo/redo, session restore of colour-range masks, hostile files, and a 390 × 844 touch pass.
+  - **Results:** e2e, features 127/127, touch 34/34 and shell 26/26 still pass, as do editor-frame and editor-chains.
+
 - Audio and video editor scripts run without arguments and are in `qa-all.mjs` (2026-12-18): `audio-editor-smoke|e2e|features` and `video-editor-e2e|verify|ui` used to need a hand-made fixture folder (and the video `e2e` and `ui` scripts only printed a report, with no pass/fail). With no arguments they now make their own ffmpeg fixtures and work folder in the OS temp folder (`oxi-*-fx` / `oxi-*-work`, `editors-fixtures.mjs`: `fixtureDir`, `workDir`, `scratchDir`) and remove them at exit; `video-editor-e2e` and `video-editor-ui` now check their reports (15 and 13 checks) and exit 1 on a failure; `video-editor-verify` with no argument runs the e2e itself first. The editors needed no changes after the move onto the shared frame: audio 3/36/45 checks and video 15 + ffprobe + 13 all passed on both runs. Fixed on the way: the audio test launcher left an `oxi-audio-ed-*` Chrome profile in the temp folder on every run (it now waits for Chrome to exit before removing it). Run times: smoke 3 s, audio e2e 13 s, audio features 37 s, video e2e 14 s, verify 15 s, video ui 38 s (about 2 minutes together).
 
 - Editor design pass (f324ae27): one header language across the four editors (‹ Tools on desktop, icon-only back on phones, download icon for Export, sentence-case panels), audio New reachable on phones, PDF phone toolbar shows it scrolls. Editor suites, touch suites, audio features 45/45, PDF features, and the sweep pass; live sweep 40/40.
@@ -134,6 +160,7 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
   - Row and column styles: a whole-row or whole-column selection now sets a row or column style in the model and creates no cells (a style on a million-row column costs one entry). XLSX `<row s customFormat="1">` and `<col style>`, ODS `default-cell-style-name` on rows and columns, sessions, insert/delete and undo all keep them. A cell that clears its look inside a styled column stays plain (`s="0"` in XLSX, the Default style in ODS). Caps are unchanged; an ODS row run of about a million rows is cut at 100,000 row styles.
   - `sheet-editor-format` is now 213 checks (was 167): decimals, every date and time style, 13 lines, diagonals, row and column styles, the phone sheet, and hostile files (decimals 99 and 400-place codes, garbage date codes, 10,000 diagonal borders, every column and 10,001 rows styled).
 - Convert: every offered pair checked for content and metadata (`dev/convert-matrix.mjs`, in qa-all on port 8136, about 75 s).
+  The weekly run adds every X → Y → Z chain (about 4,000): `node site/scripts/qa-all.mjs --only convert-matrix --full` (about 6 minutes; the default run samples 320 chains).
   - Fixtures are made in code: 52 input formats, each carrying a title, an author, a sentence, a three-row table, a four-colour picture, a 440 Hz tone, tags or files as the format allows. A JPEG has EXIF orientation 6.
   - Each output is decoded again. The check covers its words, rows, title and author, picture (aspect and quadrant colours, not blank), sound (length, pitch, channels, tags), video (size, length, a frame), archive entries, font family and glyphs, page count and size.
   - The run covers:

@@ -155,8 +155,69 @@ function processPixels(u8, w, h, P, lut) {
   return out;
 }
 
+/** Colour-range region (magic wand, paint bucket, background). A pixel matches when no channel (alpha included) differs
+ *  from the reference colour by more than tol. "point": the reference is the pixel at (px, py) and, when contiguous, the
+ *  region grows from it through matching neighbours. "border": the reference is the median edge colour and the region
+ *  grows from every matching edge pixel. Returns RGBA: white, alpha 255 inside the region. */
+function flood(src, w, h, mode, px, py, tol, contiguous) {
+  const n = w * h;
+  const inside = new Uint8Array(n);
+  let ref;
+  const seeds = [];
+  if (mode === "border") {
+    const rs = [], gs = [], bs = [], as = [];
+    const take = (i) => { rs.push(src[i * 4]); gs.push(src[i * 4 + 1]); bs.push(src[i * 4 + 2]); as.push(src[i * 4 + 3]); };
+    const edge = [];
+    for (let x = 0; x < w; x++) { edge.push(x, (h - 1) * w + x); }
+    for (let y = 1; y < h - 1; y++) { edge.push(y * w, y * w + w - 1); }
+    for (const i of edge) take(i);
+    const med = (a) => { const s = a.slice().sort((p, q) => p - q); return s[s.length >> 1] || 0; };
+    ref = [med(rs), med(gs), med(bs), med(as)];
+    for (const i of edge) seeds.push(i);
+  } else {
+    const x0 = Math.min(w - 1, Math.max(0, px)), y0 = Math.min(h - 1, Math.max(0, py));
+    const i0 = y0 * w + x0;
+    ref = [src[i0 * 4], src[i0 * 4 + 1], src[i0 * 4 + 2], src[i0 * 4 + 3]];
+    seeds.push(i0);
+  }
+  const ok = (i) => {
+    const j = i * 4;
+    return Math.abs(src[j] - ref[0]) <= tol && Math.abs(src[j + 1] - ref[1]) <= tol && Math.abs(src[j + 2] - ref[2]) <= tol && Math.abs(src[j + 3] - ref[3]) <= tol;
+  };
+  let count = 0;
+  if (!contiguous && mode !== "border") {
+    for (let i = 0; i < n; i++) if (ok(i)) { inside[i] = 1; count++; }
+  } else {
+    const stack = new Int32Array(n);
+    let sp = 0;
+    for (const s of seeds) if (!inside[s] && ok(s)) { inside[s] = 1; stack[sp++] = s; count++; }
+    const visit = (k) => { if (!inside[k] && ok(k)) { inside[k] = 1; stack[sp++] = k; count++; } };
+    while (sp > 0) {
+      const i = stack[--sp];
+      const x = i % w;
+      if (x > 0) visit(i - 1);
+      if (x < w - 1) visit(i + 1);
+      if (i >= w) visit(i - w);
+      if (i < n - w) visit(i + w);
+    }
+  }
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) { const j = i * 4; out[j] = 255; out[j + 1] = 255; out[j + 2] = 255; out[j + 3] = inside[i] ? 255 : 0; }
+  return { out, count };
+}
+
 self.onmessage = (e) => {
   const { id, w, h, data, P, lut } = e.data;
+  if (e.data.type === "flood") {
+    try {
+      const m = e.data;
+      const { out, count } = flood(new Uint8ClampedArray(data), w, h, m.mode, m.px, m.py, m.tol, m.contiguous);
+      self.postMessage({ id, data: out.buffer, count }, [out.buffer]);
+    } catch (err) {
+      self.postMessage({ id, error: String(err && err.message || err) });
+    }
+    return;
+  }
   try {
     const out = processPixels(new Uint8ClampedArray(data), w, h, P, lut ? new Uint8Array(lut) : null);
     self.postMessage({ id, data: out.buffer }, [out.buffer]);

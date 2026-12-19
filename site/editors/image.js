@@ -122,6 +122,20 @@
     redactLayer: ["M4 6h16v12H4z", "M4 12h16", "M10 6v12"],
     arrowUp: ["M12 19V5", "M5 12l7-7 7 7"],
     arrowDown: ["M12 5v14", "M19 12l-7 7-7-7"],
+    select: ["M4 7V4h3", "M10 4h4", "M17 4h3v3", "M20 10v4", "M20 17v3h-3", "M14 20h-4", "M7 20H4v-3", "M4 14v-4"],
+    lasso: ["M7.5 16.2C4.8 15.2 3 13.2 3 11c0-3.9 4-7 9-7s9 3.1 9 7-4 7-9 7c-.9 0-1.8-.1-2.6-.3", "M7 15.5a2 2 0 1 0 1.4 3.4c.5.6.6 1.4.1 2.1"],
+    fill: ["M19 11l-8-8-8.5 8.5a2.1 2.1 0 0 0 0 3l5 5a2.1 2.1 0 0 0 3 0z", "M5 2l5 5", "M2.5 13H18", "M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z"],
+    gradient: ["M4 4h16v16H4z", "M8 4v16", "M12 4v16", "M16 4v16"],
+    stamp: ["M5 22h14", "M19.3 13.7A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.7-.3-1.3-.7-1.8z", "M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"],
+    heal: ["M2 8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z", "M6 6v12", "M18 6v12", "M10 10h.01", "M14 10h.01", "M10 14h.01", "M14 14h.01"],
+    mask: ["M3 3h18v18H3z", "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"],
+    adjLayer: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 3v18", "M12 7h4", "M12 11h6", "M12 15h5"],
+    moon: ["M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"],
+    drop: ["M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"],
+    sharp: ["M12 3l9 16H3z"],
+    target: ["M12 3v4", "M12 17v4", "M3 12h4", "M17 12h4", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
+    persp: ["M7 5h10l4 14H3z"],
+    invert: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 3v18", "M12 8l4 4-4 4"],
   };
   function icon(name, size = 18) {
     const s = document.createElementNS(SVGNS, "svg");
@@ -186,7 +200,7 @@
       ["saturation", "Saturation", -100, 100], ["hue", "Hue", -180, 180],
     ]],
     ["Detail", [["sharpen", "Sharpen", 0, 100], ["clarity", "Clarity", -100, 100], ["blur", "Blur", 0, 100]]],
-    ["Effects", [["vignette", "Vignette", -100, 100], ["grain", "Grain", 0, 100], ["fade", "Fade", 0, 100]]],
+    ["Effects", [["vignette", "Vignette", -100, 100], ["grain", "Grain", 0, 100], ["fade", "Fade", 0, 100], ["pixelate", "Pixelate", 0, 100]]],
   ];
   const ADJ_KEYS = ADJ_GROUPS.flatMap((g) => g[1].map((a) => a[0]));
   const ADJ_LABEL = Object.fromEntries(ADJ_GROUPS.flatMap((g) => g[1].map((a) => [a[0], a[1]])));
@@ -275,11 +289,14 @@
   const isIdentityCurve = (pts) => !pts || (pts.length === 2 && pts[0][0] === 0 && pts[0][1] === 0 && pts[1][0] === 1 && pts[1][1] === 1);
   const isIdentityLevels = (l) => !l || (l.inBlack === 0 && l.inWhite === 255 && l.gamma === 1 && l.outBlack === 0 && l.outWhite === 255);
 
-  /** RGBA LUT (256 entries) for levels then curves, or null when both are identity. */
+  const isZero3 = (v) => !v || (!v[0] && !v[1] && !v[2]);
+  const hasCb = (cb) => Boolean(cb && (!isZero3(cb.s) || !isZero3(cb.m) || !isZero3(cb.h)));
+  const hasPost = (p) => Boolean(p && (p.invert || p.posterize > 1 || p.threshold > 0));
+  /** RGBA LUT (256 entries) for levels, curves, colour balance, then invert / posterize / threshold; null when all are identity. */
   function buildLut(layer) {
-    const cv = layer.curves, lv = layer.levels;
+    const cv = layer.curves, lv = layer.levels, cb = layer.cb, post = layer.post;
     const noCurves = !cv || (isIdentityCurve(cv.rgb) && isIdentityCurve(cv.r) && isIdentityCurve(cv.g) && isIdentityCurve(cv.b));
-    if (noCurves && isIdentityLevels(lv)) return null;
+    if (noCurves && isIdentityLevels(lv) && !hasCb(cb) && !hasPost(post)) return null;
     const L = lv || DEFAULT_LEVELS();
     const master = curveFn((cv && cv.rgb) || [[0, 0], [1, 1]]);
     const ch = ["r", "g", "b"].map((k) => curveFn((cv && cv[k]) || [[0, 0], [1, 1]]));
@@ -289,7 +306,15 @@
       x = Math.pow(x, 1 / clamp(L.gamma, 0.1, 9.99));
       x = (L.outBlack + (L.outWhite - L.outBlack) * x) / 255;
       const m = clamp(master(x), 0, 1);
-      for (let c = 0; c < 3; c++) out[i * 4 + c] = Math.round(clamp(ch[c](m), 0, 1) * 255);
+      for (let c = 0; c < 3; c++) {
+        let v = clamp(ch[c](m), 0, 1);
+        // Colour balance: each channel moves by the shadows, midtones and highlights amounts, weighted by its own level.
+        if (hasCb(cb)) v = clamp(v + (((cb.s || [])[c] || 0) * (1 - v) * (1 - v) + ((cb.m || [])[c] || 0) * 4 * v * (1 - v) + ((cb.h || [])[c] || 0) * v * v) / 100 * 0.32, 0, 1);
+        if (post && post.invert) v = 1 - v;
+        if (post && post.posterize > 1) { const n = Math.round(clamp(post.posterize, 2, 64)); v = Math.round(v * (n - 1)) / (n - 1); }
+        if (post && post.threshold > 0) v = v * 255 >= post.threshold ? 1 : 0;
+        out[i * 4 + c] = Math.round(v * 255);
+      }
       out[i * 4 + 3] = 255;
     }
     return out;
@@ -304,8 +329,25 @@
     for (const key of ADJ_KEYS) p[key] = (a[key] || 0) + (f && f.p[key] ? f.p[key] * k : 0);
     for (const key of SPLIT_KEYS) p[key] = f && f.p[key] != null ? f.p[key] : 0;
     p.splitSS *= k; p.splitHS *= k;
+    // Threshold works on brightness: the picture is made grey first, then the LUT cuts every channel at the same level.
+    if (layer.post && layer.post.threshold > 0) p.saturation = -100;
     return p;
   }
+  /** Pixelate a canvas in place: blocks of `frac` × its longer side, each the block's average. */
+  function pixelateCanvas(c, frac) {
+    const long = Math.max(c.width, c.height);
+    const k = Math.max(1, Math.round(frac * long));
+    if (k < 2) return c;
+    const sw = Math.max(1, Math.ceil(c.width / k)), sh = Math.max(1, Math.ceil(c.height / k));
+    const small = newCanvas(sw, sh), sx = small.getContext("2d");
+    sx.imageSmoothingEnabled = true; sx.imageSmoothingQuality = "high";
+    sx.drawImage(c, 0, 0, c.width / k, c.height / k);
+    const out = newCanvas(c.width, c.height), ox = out.getContext("2d");
+    ox.imageSmoothingEnabled = false;
+    ox.drawImage(small, 0, 0, sw * k, sh * k);
+    return out;
+  }
+  const pixFrac = (v) => (v > 0 ? (v / 100) * 0.06 : 0);
   /** Normalised shader parameters. */
   function uniformsOf(p) {
     const split = (hDeg, s) => { const c = hueRgb(hDeg); const k = (s / 100) * 0.5; return [(c[0] - 0.5) * k, (c[1] - 0.5) * k, (c[2] - 0.5) * k]; };
@@ -574,30 +616,48 @@ void main() {
   /* ================================================================ CPU fallback (worker) */
   let cpuWorker = null, cpuSeq = 0;
   const cpuWait = new Map();
-  function cpuProcess(source, w, h, U, lut) {
+  /** A message to the pixel worker (editors/image-worker.js); resolves with its whole reply. */
+  function workerCall(msg, transfer) {
     if (!cpuWorker) {
       cpuWorker = new Worker(new URL("image-worker.js", SCRIPT_BASE));
       cpuWorker.onmessage = (e) => {
         const w2 = cpuWait.get(e.data.id);
         if (!w2) return;
         cpuWait.delete(e.data.id);
-        e.data.error ? w2.rej(new Error(e.data.error)) : w2.res(e.data.data);
+        e.data.error ? w2.rej(new Error(e.data.error)) : w2.res(e.data);
       };
     }
+    const id = ++cpuSeq;
+    return new Promise((res, rej) => {
+      cpuWait.set(id, { res, rej });
+      cpuWorker.postMessage({ ...msg, id }, transfer || []);
+    });
+  }
+  function cpuProcess(source, w, h, U, lut) {
     const c = document.createElement("canvas");
     c.width = w; c.height = h;
     const x = c.getContext("2d", { willReadFrequently: true });
     x.drawImage(source, 0, 0, w, h);
     const img = x.getImageData(0, 0, w, h);
-    const id = ++cpuSeq;
-    return new Promise((res, rej) => {
-      cpuWait.set(id, { res, rej });
-      const lutCopy = lut ? lut.slice().buffer : null;
-      cpuWorker.postMessage({ id, w, h, data: img.data.buffer, P: U, lut: lutCopy }, [img.data.buffer].concat(lutCopy ? [lutCopy] : []));
-    }).then((buf) => {
-      x.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0);
+    const lutCopy = lut ? lut.slice().buffer : null;
+    return workerCall({ w, h, data: img.data.buffer, P: U, lut: lutCopy }, [img.data.buffer].concat(lutCopy ? [lutCopy] : [])).then((r) => {
+      x.putImageData(new ImageData(new Uint8ClampedArray(r.data), w, h), 0, 0);
       return c;
     });
+  }
+  /** Colour-range region of a canvas, found in the worker. mode "point": pixels like the one at (px, py), joined to it when
+   *  contiguous; mode "border": the background, i.e. pixels like the typical edge colour joined to the edges.
+   *  Resolves with a canvas of the same size: white, alpha 255 inside the region. */
+  async function floodMask(src, o) {
+    const w = src.width, hh = src.height;
+    const c = newCanvas(w, hh);
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.drawImage(src, 0, 0);
+    const img = x.getImageData(0, 0, w, hh);
+    const r = await workerCall({ type: "flood", w, h: hh, data: img.data.buffer, mode: o.mode || "point", px: Math.floor(o.px || 0), py: Math.floor(o.py || 0), tol: clamp(o.tol == null ? 32 : o.tol, 0, 255), contiguous: o.contiguous !== false }, [img.data.buffer]);
+    x.clearRect(0, 0, w, hh);
+    x.putImageData(new ImageData(new Uint8ClampedArray(r.data), w, hh), 0, 0);
+    return { canvas: c, count: r.count || 0 };
   }
 
   /* ================================================================ IndexedDB session store */
@@ -666,7 +726,7 @@ void main() {
       await img.decode();
       let w = img.naturalWidth, hh = img.naturalHeight;
       if (!w || !hh) { w = 1200; hh = 1200; }
-      const s = Math.max(1, 2000 / Math.max(w, hh));
+      const s = Math.min(Math.max(1, 2000 / Math.max(w, hh)), 8192 / Math.max(w, hh));
       const c = document.createElement("canvas");
       c.width = Math.round(w * s); c.height = Math.round(hh * s);
       c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
@@ -696,12 +756,50 @@ void main() {
     r.canvas.width = 0;
     return blob;
   }
+  /** Width and height from the file header (PNG, JPEG, GIF, WebP, BMP), read before any decoding so that a small file that
+   *  claims a huge picture (a decompression bomb) is refused before the browser allocates it. null when unknown. */
+  async function probeSize(blob) {
+    let u;
+    try { u = new Uint8Array(await blob.slice(0, 256 * 1024).arrayBuffer()); } catch { return null; }
+    const n = u.length;
+    const be16 = (o) => (u[o] << 8) | u[o + 1], le16 = (o) => u[o] | (u[o + 1] << 8);
+    const be32 = (o) => ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0;
+    const le32 = (o) => (u[o] | (u[o + 1] << 8) | (u[o + 2] << 16) | (u[o + 3] << 24)) | 0;
+    if (n >= 24 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47) return { w: be32(16), h: be32(20) };
+    if (n >= 10 && u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46) return { w: le16(6), h: le16(8) };
+    if (n >= 26 && u[0] === 0x42 && u[1] === 0x4d) return { w: Math.abs(le32(18)), h: Math.abs(le32(22)) };
+    if (n >= 30 && u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) {
+      const tag = String.fromCharCode(u[12], u[13], u[14], u[15]);
+      if (tag === "VP8X") return { w: 1 + (u[24] | (u[25] << 8) | (u[26] << 16)), h: 1 + (u[27] | (u[28] << 8) | (u[29] << 16)) };
+      if (tag === "VP8L") { const b = u[21] | (u[22] << 8) | (u[23] << 16) | (u[24] << 24); return { w: 1 + (b & 0x3fff), h: 1 + ((b >>> 14) & 0x3fff) }; }
+      if (tag === "VP8 ") return { w: le16(26) & 0x3fff, h: le16(28) & 0x3fff };
+      return null;
+    }
+    if (n >= 4 && u[0] === 0xff && u[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < n) {
+        if (u[i] !== 0xff) { i++; continue; }
+        const m = u[i + 1];
+        if (m === 0xff) { i++; continue; }
+        if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { w: be16(i + 7), h: be16(i + 5) };
+        if (m === 0xda || m === 0xd9) return null;
+        i += 2 + be16(i + 2);
+      }
+    }
+    return null;
+  }
   /** A blob the browser can decode (PNG from the engine if needed) and its size. */
   async function normaliseBlob(file) {
     const name = file.name || "image";
     const ext = (name.split(".").pop() || "").toLowerCase();
     if (file.type === "image/svg+xml" || ext === "svg") {
       try { return { blob: await decodeSvg(file), converted: "SVG" }; } catch { /* fall through */ }
+    }
+    const dims = await probeSize(file);
+    if (dims) {
+      const why = sizeProblem(dims.w, dims.h);
+      if (why) throw new Error(`“${name}” is ${dims.w} × ${dims.h} pixels. ${why} Make it smaller in another app first.`);
     }
     try {
       const bmp = await createImageBitmap(file);
@@ -797,10 +895,352 @@ void main() {
     const dx = x - cx, dy = y - cy;
     return [cx + dx * c - dy * s, cy + dx * s + dy * c];
   }
-  /** Corners of a layer's box in document coordinates (TL, TR, BR, BL). */
+  /* Layer geometry. A layer's content lives in its box, addressed as (u, v) in 0..1 (strokes, masks and clips are stored
+     that way). Content → document: perspective (L.persp: the four corners' offsets, in box units), flip, skew (L.skx,
+     degrees), rotation, then the box centre. compose() draws with the same order. */
+  const skewT = (L) => (L.skx ? Math.tan(rad(clamp(L.skx, -80, 80))) : 0);
+  /** Homography taking the unit square to the quad q (8 numbers: TL, TR, BR, BL). */
+  function homography(q) {
+    const [x0, y0, x1, y1, x2, y2, x3, y3] = q;
+    const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2;
+    const sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+    const den = dx1 * dy2 - dx2 * dy1;
+    const g = Math.abs(den) < 1e-12 ? 0 : (sx * dy2 - dx2 * sy) / den;
+    const hh = Math.abs(den) < 1e-12 ? 0 : (dx1 * sy - sx * dy1) / den;
+    return [x1 - x0 + g * x1, x3 - x0 + hh * x3, x0, y1 - y0 + g * y1, y3 - y0 + hh * y3, y0, g, hh];
+  }
+  const homPt = (Hm, u, v) => { const w = Hm[6] * u + Hm[7] * v + 1; return [(Hm[0] * u + Hm[1] * v + Hm[2]) / w, (Hm[3] * u + Hm[4] * v + Hm[5]) / w]; };
+  function homInv(Hm, x, y) {
+    const [a, b, c, d, e, f, g, hh] = Hm;
+    // Solve (a - g x) u + (b - h x) v = x - c ; (d - g y) u + (e - h y) v = y - f
+    const A = a - g * x, B = b - hh * x, C = d - g * y, D = e - hh * y, R1 = x - c, R2 = y - f;
+    const det = A * D - B * C;
+    if (Math.abs(det) < 1e-12) return [NaN, NaN];
+    return [(R1 * D - B * R2) / det, (A * R2 - R1 * C) / det];
+  }
+  const UNIT_Q = [0, 0, 1, 0, 1, 1, 0, 1];
+  const perspQuad = (L) => UNIT_Q.map((v, i) => v + (L.persp ? L.persp[i] || 0 : 0));
+  const hasPersp = (L) => Boolean(L.persp && L.persp.some((v) => Math.abs(v) > 1e-6));
+  /** Box units → the layer's local, unrotated frame (centre at 0, before flip and skew). */
+  function contentLocal(L, u, v) {
+    let p = [u, v];
+    if (hasPersp(L)) p = homPt(homography(perspQuad(L)), u, v);
+    return [(p[0] - 0.5) * L.w, (p[1] - 0.5) * L.h];
+  }
+  /** Content point (box units) → document. */
+  function layerToDoc(L, u, v) {
+    let [px, py] = contentLocal(L, u, v);
+    if (L.flipX) px = -px;
+    if (L.flipY) py = -py;
+    px += skewT(L) * py;
+    return rotAbout(L.x + px, L.y + py, L.x, L.y, L.rot || 0);
+  }
+  /** Document point → content (box units). */
+  function docToLayer(L, dx, dy) {
+    const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
+    let lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
+    lx -= skewT(L) * ly;
+    if (L.flipX) lx = -lx;
+    if (L.flipY) ly = -ly;
+    const q = [lx / L.w + 0.5, ly / L.h + 0.5];
+    return hasPersp(L) ? homInv(homography(perspQuad(L)), q[0], q[1]) : q;
+  }
+  /** The affine map document → box units (exact without perspective; with it, the map of the undistorted box). */
+  function docToLayerAff(L) {
+    const P = { ...L, persp: null };
+    const o = docToLayer(P, 0, 0), ax = docToLayer(P, 1, 0), ay = docToLayer(P, 0, 1);
+    return [ax[0] - o[0], ax[1] - o[1], ay[0] - o[0], ay[1] - o[1], o[0], o[1]];
+  }
+  /** Corners of a layer's box in document coordinates (TL, TR, BR, BL of its unflipped frame). */
   function boxCorners(L, grow = 0) {
-    const hw = L.w / 2 + grow, hh = L.h / 2 + grow;
-    return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a, L.y + b, L.x, L.y, L.rot || 0));
+    if (!grow && !hasPersp(L)) {
+      const t = skewT(L), hw = L.w / 2, hh = L.h / 2;
+      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b, L.x, L.y, L.rot || 0));
+    }
+    if (grow) {
+      const t = skewT(L), hw = L.w / 2 + grow, hh = L.h / 2 + grow;
+      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b, L.x, L.y, L.rot || 0));
+    }
+    return [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => layerToDoc(L, L.flipX ? 1 - u : u, L.flipY ? 1 - v : v));
+  }
+
+  /* ---------------------------------------------------------------- selections, clips and paint operations
+     A selection is { ops, inv, feather } in some space: the document (pixels) or a layer's box (0..1). Each op adds
+     ("add"), removes ("sub") or keeps only its overlap ("int") with what the ops before it made:
+       { mode, kind: "poly", pts: [x0, y0, x1, y1, …] }            a polygon (rectangles and ellipses become polygons)
+       { mode, kind: "mask", src, m: [a, b, c, d, e, f] }          a colour-range mask image (a source), placed by the affine m
+                                                                   that takes its unit square into the space
+       { mode, kind: "sel", sel }                                 a whole selection (keeps feather and invert apart)
+     Painting operations (brush, fill, gradient, clear) carry the selection they were made in as `clip`, mapped into the
+     layer's box, so the picture stays editable and resolution independent. */
+  const affMul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3], A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+  const affPt = (A, x, y) => [A[0] * x + A[2] * y + A[4], A[1] * x + A[3] * y + A[5]];
+  function mapSel(sel, A, fk, dec = 5) {
+    if (!sel) return null;
+    const r = (v) => +v.toFixed(dec);
+    return {
+      inv: Boolean(sel.inv), feather: (sel.feather || 0) * fk,
+      ops: sel.ops.map((o) => {
+        if (o.kind === "poly") { const pts = []; for (let i = 0; i + 1 < o.pts.length; i += 2) { const p = affPt(A, o.pts[i], o.pts[i + 1]); pts.push(r(p[0]), r(p[1])); } return { mode: o.mode, kind: "poly", pts }; }
+        if (o.kind === "mask") return { mode: o.mode, kind: "mask", src: o.src, m: affMul(A, o.m) };
+        return { mode: o.mode, kind: "sel", sel: mapSel(o.sel, A, fk, dec) };
+      }),
+    };
+  }
+  /** Every source a document uses: photo layers and the colour-range masks inside selections, clips and layer masks. */
+  function srcRefs(doc, out = new Set()) {
+    const walk = (v, depth) => {
+      if (!v || typeof v !== "object" || depth > 40) return;
+      if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+      if (typeof v.src === "string" && (v.kind === "mask" || v.type === "image")) out.add(v.src);
+      for (const k in v) if (k !== "src" && v[k] && typeof v[k] === "object") walk(v[k], depth + 1);
+    };
+    walk(doc && doc.layers, 0);
+    walk(doc && doc.selection, 0);
+    return out;
+  }
+  const selEmpty = (sel) => !sel || !sel.ops || (!sel.ops.length && !sel.inv);
+  function ellipsePts(x0, y0, x1, y1) {
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = Math.abs(x1 - x0) / 2, ry = Math.abs(y1 - y0) / 2;
+    const n = clamp(Math.round(Math.sqrt(rx + ry) * 6), 24, 160), pts = [];
+    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; pts.push(+(cx + rx * Math.cos(a)).toFixed(2), +(cy + ry * Math.sin(a)).toFixed(2)); }
+    return pts;
+  }
+  const rectPts = (x0, y0, x1, y1) => { const a = Math.min(x0, x1), b = Math.min(y0, y1), c = Math.max(x0, x1), d = Math.max(y0, y1); return [a, b, c, b, c, d, a, d].map((v) => +v.toFixed(2)); };
+  /** Blur the alpha of a canvas by a Gaussian of sd r pixels (canvas filter where there is one, box blurs otherwise). */
+  function blurCanvas(c, r) {
+    if (r < 0.3) return c;
+    const out = newCanvas(c.width, c.height), x = out.getContext("2d");
+    if (hasCtxFilter) { x.filter = `blur(${r.toFixed(2)}px)`; x.drawImage(c, 0, 0); x.filter = "none"; return out; }
+    const sx = c.getContext("2d", { willReadFrequently: true }), img = sx.getImageData(0, 0, c.width, c.height);
+    const a = new Float32Array(c.width * c.height);
+    for (let i = 0; i < a.length; i++) a[i] = img.data[i * 4 + 3];
+    blur1(a, c.width, c.height, r);
+    for (let i = 0; i < a.length; i++) img.data[i * 4 + 3] = a[i];
+    x.putImageData(img, 0, 0);
+    return out;
+  }
+  /** Render a selection into a W × H alpha canvas; (kx, ky) take selection units to canvas pixels. */
+  function renderSel(sel, W, H, kx, ky, getMask) {
+    const c = newCanvas(W, H), x = c.getContext("2d");
+    if (!sel) return c;
+    x.fillStyle = "#ffffff";
+    for (const o of sel.ops || []) {
+      x.save();
+      x.globalCompositeOperation = o.mode === "sub" ? "destination-out" : o.mode === "int" ? "destination-in" : "source-over";
+      if (o.kind === "poly") {
+        x.setTransform(kx, 0, 0, ky, 0, 0);
+        x.beginPath();
+        for (let i = 0; i + 1 < o.pts.length; i += 2) (i ? x.lineTo(o.pts[i], o.pts[i + 1]) : x.moveTo(o.pts[i], o.pts[i + 1]));
+        x.closePath();
+        x.fill();
+      } else if (o.kind === "mask") {
+        const img = getMask && getMask(o.src);
+        const m = o.m;
+        if (img) { x.setTransform(kx * m[0], ky * m[1], kx * m[2], ky * m[3], kx * m[4], ky * m[5]); x.imageSmoothingEnabled = true; x.drawImage(img, 0, 0, 1, 1); }
+        else if (o.mode === "int") x.clearRect(0, 0, W, H);
+      } else if (o.kind === "sel") {
+        x.drawImage(renderSel(o.sel, W, H, kx, ky, getMask), 0, 0);
+      }
+      x.restore();
+    }
+    if (sel.inv) { x.globalCompositeOperation = "xor"; x.fillRect(0, 0, W, H); x.globalCompositeOperation = "source-over"; }
+    if (sel.feather > 0) return blurCanvas(c, sel.feather * kx);
+    return c;
+  }
+  /** Separable box blur (three passes ≈ Gaussian of sd r) of a single-channel float image, in place. */
+  function blur1(a, w, hh, sd) {
+    const r = Math.max(1, Math.round(sd * 0.9));
+    const t = new Float32Array(a.length);
+    const pass = (src, dst, n, m, step, stride) => {
+      // n lines of m samples; sample j of line i at i * stride + j * step.
+      const inv = 1 / (2 * r + 1);
+      for (let i = 0; i < n; i++) {
+        const base = i * stride;
+        let acc = 0;
+        for (let k = -r; k <= r; k++) acc += src[base + clamp(k, 0, m - 1) * step];
+        for (let j = 0; j < m; j++) {
+          dst[base + j * step] = acc * inv;
+          acc += src[base + Math.min(m - 1, j + r + 1) * step] - src[base + Math.max(0, j - r) * step];
+        }
+      }
+    };
+    for (let k = 0; k < 3; k++) { pass(a, t, hh, w, 1, w); pass(t, a, w, hh, w, 1); }
+  }
+  /** One painting operation into context x of a W × H content canvas. mask: x is a layer mask (alpha = shown): paint
+   *  reveals, op.hide hides, and a gradient replaces the mask in its area. */
+  function drawOp(x, op, W, H, getMask, mask) {
+    const t = op.tool;
+    const erase = t === "eraser" || t === "clear" || (mask && op.hide && t !== "gradient");
+    if (!op.clip && (t === "brush" || t === "highlighter" || t === "eraser") && !mask) { drawStroke(x, op, W, H); return; }
+    const c = newCanvas(W, H), cx = c.getContext("2d");
+    const col = mask || erase ? "#ffffff" : op.color || "#000000";
+    if (t === "brush" || t === "highlighter" || t === "eraser") drawStroke(cx, { ...op, tool: t === "eraser" ? "brush" : t, color: col, opacity: t === "eraser" ? 1 : op.opacity }, W, H);
+    else if (t === "fill" || t === "clear") { cx.globalAlpha = t === "clear" ? 1 : op.opacity == null ? 1 : op.opacity; cx.fillStyle = col; cx.fillRect(0, 0, W, H); cx.globalAlpha = 1; }
+    else if (t === "gradient") {
+      const [ax, ay] = [op.a[0] * W, op.a[1] * H], [bx, by] = [op.b[0] * W, op.b[1] * H];
+      const g = op.kind === "radial" ? cx.createRadialGradient(ax, ay, 0, ax, ay, Math.max(1, Math.hypot(bx - ax, by - ay))) : cx.createLinearGradient(ax, ay, bx, by);
+      if (mask) { g.addColorStop(0, op.hide ? "rgba(255,255,255,0)" : "#ffffff"); g.addColorStop(1, op.hide ? "#ffffff" : "rgba(255,255,255,0)"); }
+      else { g.addColorStop(0, op.c1 || "#000000"); g.addColorStop(1, op.c2 ? op.c2 : rgba(op.c1 || "#000000", 0)); }
+      cx.globalAlpha = mask ? 1 : op.opacity == null ? 1 : op.opacity;
+      cx.fillStyle = g; cx.fillRect(0, 0, W, H); cx.globalAlpha = 1;
+    } else return;
+    let region = null;
+    if (op.clip) {
+      region = renderSel(op.clip, W, H, W, H, getMask);
+      cx.globalCompositeOperation = "destination-in"; cx.drawImage(region, 0, 0); cx.globalCompositeOperation = "source-over";
+    }
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalAlpha = 1;
+    if (mask && t === "gradient") {
+      // A mask gradient replaces the mask where it is drawn.
+      x.globalCompositeOperation = "destination-out";
+      if (region) x.drawImage(region, 0, 0); else x.fillRect(0, 0, W, H);
+    }
+    x.globalCompositeOperation = erase ? "destination-out" : "source-over";
+    x.drawImage(c, 0, 0);
+    x.restore();
+  }
+  /** A layer mask as a W × H canvas over the layer's box (alpha = shown). */
+  function renderLayerMask(lm, W, H, getMask, live) {
+    const c = newCanvas(W, H), x = c.getContext("2d");
+    if (lm.fill !== 0) { x.fillStyle = "#ffffff"; x.fillRect(0, 0, W, H); }
+    for (const op of lm.ops || []) drawOp(x, op, W, H, getMask, true);
+    if (live) drawOp(x, live, W, H, getMask, true);
+    if (lm.inv) { x.globalCompositeOperation = "xor"; x.fillStyle = "#ffffff"; x.fillRect(0, 0, W, H); x.globalCompositeOperation = "source-over"; }
+    return c;
+  }
+  const maskOn = (L) => Boolean(L && L.lmask && L.lmask.on !== false);
+  /** r ({ img, mx, my }: content covering the box grown by mx, my) with the layer mask applied. Outside the box the mask
+   *  is its base (shown or hidden). */
+  function applyLayerMask(L, r, getMask, maskCanvasFor) {
+    const iw = r.img.width, ih = r.img.height;
+    const kx = iw / (L.w + 2 * r.mx), ky = ih / (L.h + 2 * r.my);
+    const bw = Math.max(1, Math.round(L.w * kx)), bh = Math.max(1, Math.round(L.h * ky));
+    const bx = Math.round(r.mx * kx), by = Math.round(r.my * ky);
+    const M = maskCanvasFor ? maskCanvasFor(bw, bh) : renderLayerMask(L.lmask, bw, bh, getMask);
+    const out = newCanvas(iw, ih), x = out.getContext("2d");
+    x.drawImage(r.img, 0, 0);
+    x.globalCompositeOperation = "destination-in";
+    if (r.mx || r.my) {
+      const full = newCanvas(iw, ih), fx = full.getContext("2d");
+      if ((L.lmask.fill !== 0) !== Boolean(L.lmask.inv)) { fx.fillStyle = "#ffffff"; fx.fillRect(0, 0, iw, ih); fx.clearRect(bx, by, bw, bh); }
+      fx.drawImage(M, bx, by, bw, bh);
+      x.drawImage(full, 0, 0);
+    } else x.drawImage(M, 0, 0, iw, ih);
+    return { img: out, mx: r.mx, my: r.my };
+  }
+
+  /* ---------------------------------------------------------------- retouching (clone, heal, spot heal, dodge, burn, sharpen, blur)
+     Operations on a photo layer's own pixels, in box units, applied in order to the layer's content canvas before its
+     adjustments. Radii scale with the canvas, so the preview and the full-size export agree. */
+  function strokeBox(op, W, H, pad) {
+    const p = op.pts;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i + 1 < p.length; i += 2) { x0 = Math.min(x0, p[i] * W); x1 = Math.max(x1, p[i] * W); y0 = Math.min(y0, p[i + 1] * H); y1 = Math.max(y1, p[i + 1] * H); }
+    const r = (op.size * W) / 2 + pad;
+    const a = clamp(Math.floor(x0 - r), 0, W), b = clamp(Math.floor(y0 - r), 0, H), c = clamp(Math.ceil(x1 + r), 0, W), d = clamp(Math.ceil(y1 + r), 0, H);
+    return { x0: a, y0: b, w: c - a, h: d - b };
+  }
+  function strokeMaskData(op, W, H, B, getMask) {
+    const m = newCanvas(B.w, B.h), mx = m.getContext("2d", { willReadFrequently: true });
+    mx.translate(-B.x0, -B.y0);
+    drawStroke(mx, { pts: op.pts, size: op.size, hard: op.hard == null ? 0.6 : op.hard, opacity: 1, tool: "brush", color: "#ffffff" }, W, H);
+    mx.setTransform(1, 0, 0, 1, 0, 0);
+    if (op.clip) { mx.globalCompositeOperation = "destination-in"; mx.drawImage(renderSel(op.clip, W, H, W, H, getMask), -B.x0, -B.y0); }
+    return mx.getImageData(0, 0, B.w, B.h).data;
+  }
+  function applyRetouch(c, op, getMask) {
+    const W = c.width, H = c.height;
+    const rpx = Math.max(1, (op.size * W) / 2);
+    const amt = clamp(op.amt == null ? 0.5 : op.amt, 0, 1);
+    const sigma = op.tool === "heal" || op.tool === "spot" ? Math.max(2, rpx * 0.6) : op.tool === "blur" ? Math.max(1, rpx * 0.25) : op.tool === "sharpen" ? Math.max(0.8, W * 0.0012) : 0;
+    const B = strokeBox(op, W, H, Math.ceil(sigma * 3) + 2);
+    if (B.w < 1 || B.h < 1) return;
+    const x = c.getContext("2d", { willReadFrequently: true });
+    const M = strokeMaskData(op, W, H, B, getMask);
+    const D = x.getImageData(B.x0, B.y0, B.w, B.h), d = D.data, n = B.w * B.h;
+    if (op.tool === "clone" || op.tool === "heal" || op.tool === "spot") {
+      const ox = Math.round(op.off[0] * W), oy = Math.round(op.off[1] * H);
+      const t = newCanvas(B.w, B.h), tx = t.getContext("2d", { willReadFrequently: true });
+      tx.drawImage(c, -(B.x0 + ox), -(B.y0 + oy));
+      const S = tx.getImageData(0, 0, B.w, B.h).data;
+      const op1 = op.tool === "clone" ? amt : 1;
+      if (op.tool === "clone") {
+        for (let i = 0; i < n; i++) {
+          const j = i * 4, a = (M[j + 3] / 255) * op1 * (S[j + 3] / 255);
+          if (a <= 0) continue;
+          for (let k = 0; k < 4; k++) d[j + k] = d[j + k] + (S[j + k] - d[j + k]) * a;
+        }
+      } else {
+        // Healing: the source's texture, with the target's colour and light. The difference target − source is known around
+        // the stroke; it is spread smoothly inside (normalised convolution) and added to the source.
+        const wgt = new Float32Array(n), dr = new Float32Array(n), dg = new Float32Array(n), db = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          const j = i * 4;
+          if (M[j + 3] < 6 && S[j + 3] > 0) { wgt[i] = 1; dr[i] = d[j] - S[j]; dg[i] = d[j + 1] - S[j + 1]; db[i] = d[j + 2] - S[j + 2]; }
+        }
+        blur1(wgt, B.w, B.h, sigma); blur1(dr, B.w, B.h, sigma); blur1(dg, B.w, B.h, sigma); blur1(db, B.w, B.h, sigma);
+        for (let i = 0; i < n; i++) {
+          const j = i * 4, a = (M[j + 3] / 255) * (S[j + 3] > 0 ? 1 : 0);
+          if (a <= 0) continue;
+          const w2 = wgt[i] > 1e-4 ? 1 / wgt[i] : 0;
+          const nr = S[j] + dr[i] * w2, ng = S[j + 1] + dg[i] * w2, nb = S[j + 2] + db[i] * w2;
+          d[j] += (nr - d[j]) * a; d[j + 1] += (ng - d[j + 1]) * a; d[j + 2] += (nb - d[j + 2]) * a;
+        }
+      }
+    } else if (op.tool === "dodge" || op.tool === "burn") {
+      for (let i = 0; i < n; i++) {
+        const j = i * 4, m = (M[j + 3] / 255) * amt;
+        if (m <= 0) continue;
+        const g = op.tool === "dodge" ? 1 / (1 + m * 1.4) : 1 + m * 1.4;
+        for (let k = 0; k < 3; k++) d[j + k] = 255 * Math.pow(d[j + k] / 255, g);
+      }
+    } else if (op.tool === "blur" || op.tool === "sharpen") {
+      const ch = [0, 1, 2].map((k) => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = d[i * 4 + k]; blur1(a, B.w, B.h, sigma); return a; });
+      for (let i = 0; i < n; i++) {
+        const j = i * 4, m = (M[j + 3] / 255) * amt;
+        if (m <= 0) continue;
+        for (let k = 0; k < 3; k++) d[j + k] = op.tool === "blur" ? d[j + k] + (ch[k][i] - d[j + k]) * m : d[j + k] + (d[j + k] - ch[k][i]) * m * 1.6;
+      }
+    }
+    x.putImageData(D, B.x0, B.y0);
+  }
+  /** Draw img (its box grown by mx, my) through the layer's perspective: a mesh of small affine triangles. The context's
+   *  transform is the layer's local frame (centre at 0). */
+  function drawPersp(x, img, L, mx, my) {
+    const Hm = homography(perspQuad(L));
+    const N = 14, iw = img.width, ih = img.height;
+    const u0 = -mx / L.w, v0 = -my / L.h, u1 = 1 + mx / L.w, v1 = 1 + my / L.h;
+    const P = (i, j) => { const u = u0 + ((u1 - u0) * i) / N, v = v0 + ((v1 - v0) * j) / N; const p = homPt(Hm, u, v); return [(p[0] - 0.5) * L.w, (p[1] - 0.5) * L.h]; };
+    const T = (i, j) => [(iw * i) / N, (ih * j) / N];
+    const grid = [];
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) grid.push(P(i, j));
+    const G = (i, j) => grid[j * (N + 1) + i];
+    const m = x.getTransform(), px = 0.7 / Math.max(1e-6, Math.hypot(m.a, m.b)); // about 0.7 output pixels, to hide seams
+    const tri = (d0, d1, d2, s0, s1, s2) => {
+      const cx = (d0[0] + d1[0] + d2[0]) / 3, cy = (d0[1] + d1[1] + d2[1]) / 3;
+      const grow = (p) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + (dx / l) * px, p[1] + (dy / l) * px]; };
+      const [e0, e1, e2] = [grow(d0), grow(d1), grow(d2)];
+      // affine s → d
+      const sx1 = s1[0] - s0[0], sy1 = s1[1] - s0[1], sx2 = s2[0] - s0[0], sy2 = s2[1] - s0[1];
+      const det = sx1 * sy2 - sx2 * sy1;
+      if (Math.abs(det) < 1e-9) return;
+      const dx1 = d1[0] - d0[0], dy1 = d1[1] - d0[1], dx2 = d2[0] - d0[0], dy2 = d2[1] - d0[1];
+      const a = (dx1 * sy2 - dx2 * sy1) / det, c = (dx2 * sx1 - dx1 * sx2) / det;
+      const b = (dy1 * sy2 - dy2 * sy1) / det, d = (dy2 * sx1 - dy1 * sx2) / det;
+      const e = d0[0] - a * s0[0] - c * s0[1], f = d0[1] - b * s0[0] - d * s0[1];
+      x.save();
+      x.beginPath(); x.moveTo(e0[0], e0[1]); x.lineTo(e1[0], e1[1]); x.lineTo(e2[0], e2[1]); x.closePath(); x.clip();
+      x.transform(a, b, c, d, e, f);
+      x.drawImage(img, 0, 0);
+      x.restore();
+    };
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      tri(G(i, j), G(i + 1, j), G(i + 1, j + 1), T(i, j), T(i + 1, j), T(i + 1, j + 1));
+      tri(G(i, j), G(i + 1, j + 1), G(i, j + 1), T(i, j), T(i + 1, j + 1), T(i, j + 1));
+    }
   }
   function bboxOf(L) {
     const p = boxCorners(L);
@@ -1035,30 +1475,85 @@ void main() {
 
   /** Draw a document into context x: sx, sy are output pixels per document pixel; get(L) returns
    *  { img, mx, my } (the layer's pixels covering its box grown by mx, my) or null. */
-  function compose(x, doc, sx, sy, get, skipId, ox = 0, oy = 0) {
+  function compose(x, doc, sx, sy, get, o = {}) {
     const c = x.canvas;
+    const ox = o.ox || 0, oy = o.oy || 0, fx = o.fx || null;
+    const from = o.from || 0, to = o.to == null ? doc.layers.length : o.to;
     x.setTransform(1, 0, 0, 1, 0, 0);
     x.globalAlpha = 1;
     x.globalCompositeOperation = "source-over";
-    x.clearRect(0, 0, c.width, c.height);
-    if (doc.bg) { x.fillStyle = doc.bg; x.fillRect(0, 0, c.width, c.height); }
-    for (const L of doc.layers) {
-      if (!L.visible || L.id === skipId) continue;
+    if (o.clear !== false) {
+      x.clearRect(0, 0, c.width, c.height);
+      if (doc.bg) { x.fillStyle = doc.bg; x.fillRect(0, 0, c.width, c.height); }
+    }
+    for (let i = from; i < to; i++) {
+      const L = doc.layers[i];
+      if (!L.visible || L.id === o.skipId) continue;
       if (L.type === "redact") { applyRedact(x, L, sx, sy); continue; }
-      const r = get(L);
+      if (L.type === "adjust") {
+        if (fx && fx.adjust) drawAdjusted(x, L, fx.adjust(L, c), fx.adjMask ? fx.adjMask(L, c.width, c.height, sx, sy, ox, oy) : null);
+        continue;
+      }
+      let r = get(L);
       if (!r || !r.img) continue;
+      if (maskOn(L) && fx && fx.mask) r = fx.mask(L, r) || r;
       x.save();
       x.setTransform(sx, 0, 0, sy, -ox * sx, -oy * sy);
       x.translate(L.x, L.y);
       x.rotate(rad(L.rot || 0));
+      if (L.skx) x.transform(1, 0, skewT(L), 1, 0, 0);
       x.scale(L.flipX ? -1 : 1, L.flipY ? -1 : 1);
       x.globalAlpha = clamp(L.opacity == null ? 1 : L.opacity, 0, 1);
       x.globalCompositeOperation = L.blend || "source-over";
       x.imageSmoothingEnabled = true;
       x.imageSmoothingQuality = "high";
-      x.drawImage(r.img, -L.w / 2 - r.mx, -L.h / 2 - r.my, L.w + 2 * r.mx, L.h + 2 * r.my);
+      if (hasPersp(L)) {
+        // Draw the mesh on its own layer first, so the triangles' overlaps do not show through the opacity or blend mode.
+        const t = newCanvas(c.width, c.height), tx = t.getContext("2d");
+        tx.setTransform(x.getTransform());
+        tx.imageSmoothingQuality = "high";
+        drawPersp(tx, r.img, L, r.mx, r.my);
+        x.setTransform(1, 0, 0, 1, 0, 0);
+        x.drawImage(t, 0, 0);
+      } else x.drawImage(r.img, -L.w / 2 - r.mx, -L.h / 2 - r.my, L.w + 2 * r.mx, L.h + 2 * r.my);
       x.restore();
     }
+  }
+  /** An adjustment layer: `processed` is the picture below with the adjustments applied; mask (canvas size) limits it. */
+  function drawAdjusted(x, L, processed, mask) {
+    if (!processed) return;
+    const c = x.canvas;
+    let img = processed;
+    if (mask) {
+      const t = newCanvas(c.width, c.height), tx = t.getContext("2d");
+      tx.drawImage(processed, 0, 0, c.width, c.height);
+      tx.globalCompositeOperation = "destination-in";
+      tx.drawImage(mask, 0, 0);
+      img = t;
+    }
+    const op = clamp(L.opacity == null ? 1 : L.opacity, 0, 1);
+    const normal = !L.blend || L.blend === "source-over";
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalAlpha = op;
+    x.globalCompositeOperation = !mask && op >= 1 && normal ? "copy" : normal ? "source-atop" : L.blend;
+    x.drawImage(img, 0, 0, c.width, c.height);
+    x.restore();
+  }
+  /** An adjustment layer's mask in canvas space (W × H, the canvas shows document units × sx, sy from ox, oy). */
+  function adjustMaskCanvas(L, W, H, sx, sy, ox, oy, getMask, live) {
+    if (!maskOn(L)) return null;
+    const bw = Math.max(1, Math.round(L.w * sx)), bh = Math.max(1, Math.round(L.h * sy));
+    const M = renderLayerMask(L.lmask, bw, bh, getMask, live);
+    const c = newCanvas(W, H), x = c.getContext("2d");
+    if ((L.lmask.fill !== 0) !== Boolean(L.lmask.inv)) { x.fillStyle = "#ffffff"; x.fillRect(0, 0, W, H); }
+    x.setTransform(sx, 0, 0, sy, -ox * sx, -oy * sy);
+    x.translate(L.x, L.y);
+    x.rotate(rad(L.rot || 0));
+    x.scale(L.flipX ? -1 : 1, L.flipY ? -1 : 1);
+    x.clearRect(-L.w / 2, -L.h / 2, L.w, L.h);
+    x.drawImage(M, -L.w / 2, -L.h / 2, L.w, L.h);
+    return c;
   }
 
   /** A procedural landscape at sunset (no files needed), as a JPEG blob. */
@@ -1142,11 +1637,14 @@ void main() {
   /* ================================================================ editor constants */
   const TOOLS = [
     { id: "move", label: "Move", key: "V", icon: "move" },
+    { id: "select", label: "Select", key: "M", icon: "select" },
     { id: "crop", label: "Crop & rotate", key: "C", icon: "crop" },
     { id: "text", label: "Text", key: "T", icon: "text" },
     { id: "shape", label: "Shapes", key: "U", icon: "shape" },
     { id: "brush", label: "Brush", key: "B", icon: "brush" },
     { id: "eraser", label: "Eraser", key: "E", icon: "eraser" },
+    { id: "fill", label: "Gradient & fill", key: "G", icon: "gradient" },
+    { id: "retouch", label: "Retouch", key: "J", icon: "heal" },
     { id: "redact", label: "Redact", key: "R", icon: "redact" },
     { id: "picker", label: "Eyedropper", key: "I", icon: "eyedropper" },
     { id: "hand", label: "Hand", key: "H", icon: "hand" },
@@ -1154,11 +1652,21 @@ void main() {
   ];
   const TOOL_BY_ID = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
   const TOOL_BY_KEY = Object.fromEntries(TOOLS.map((t) => [t.key, t]));
-  const TYPE_NAMES = { image: "Photo", text: "Text", shape: "Shape", draw: "Drawing", redact: "Redaction" };
-  const TYPE_ICONS = { image: "image", text: "textLayer", shape: "shape", draw: "drawLayer", redact: "redactLayer" };
+  // Keys that pick a tool in a given mode (as in other photo editors): L lasso, W magic wand, K paint bucket, S clone, O dodge.
+  const KEY_MODES = { M: ["select", "rect"], L: ["select", "lasso"], W: ["select", "wand"], G: ["fill", "gradient"], K: ["fill", "bucket"], J: ["retouch", "spot"], S: ["retouch", "clone"], O: ["retouch", "dodge"] };
+  const RETOUCH = [["spot", "Spot heal", "heal"], ["heal", "Heal", "heal"], ["clone", "Clone", "stamp"], ["dodge", "Dodge", "sun"], ["burn", "Burn", "moon"], ["sharpen", "Sharpen", "sharp"], ["blur", "Blur", "drop"]];
+  const RETOUCH_NAME = Object.fromEntries(RETOUCH.map((r) => [r[0], r[1]]));
+  const TYPE_NAMES = { image: "Photo", text: "Text", shape: "Shape", draw: "Drawing", redact: "Redaction", adjust: "Adjustment" };
+  const TYPE_ICONS = { image: "image", text: "textLayer", shape: "shape", draw: "drawLayer", redact: "redactLayer", adjust: "adjLayer" };
   const SHAPE_NAMES = { rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow" };
   const ACCEPT = "image/*,.tif,.tiff,.qoi,.ico,.bmp,.svg,.avif,.heic,.heif,.webp";
   const LIMIT_SIDE = 16384, LIMIT_AREA = 268e6, HIST_MAX = 80;
+  function sizeProblem(w, hh) {
+    if (!(w >= 1 && hh >= 1)) return "Width and height must be at least 1 pixel.";
+    if (w > LIMIT_SIDE || hh > LIMIT_SIDE) return `Each side can be at most ${LIMIT_SIDE} pixels.`;
+    if (w * hh > LIMIT_AREA) return "That is more pixels than a browser canvas can hold.";
+    return null;
+  }
   const WEIGHTS = [[300, "Light"], [400, "Regular"], [500, "Medium"], [600, "Semibold"], [700, "Bold"], [800, "Extra bold"], [900, "Black"]];
   const NEW_PRESETS = [
     ["Instagram post", 1080, 1080], ["Instagram story", 1080, 1920], ["YouTube thumbnail", 1280, 720], ["A4 at 150 dpi", 1240, 1754],
@@ -1172,6 +1680,11 @@ void main() {
       bg: { on: false, color: "#111111", radius: 40, opacity: 0.85 } },
     shape: { kind: "rect", fill: { on: true, color: "#f27842" }, stroke: { on: false, color: "#ffffff", width: 6 }, radius: 16 },
     redact: { mode: "pixelate", strength: 18, color: "#000000" },
+    select: { mode: "rect", op: "new", tol: 32, contiguous: true },
+    fill: { mode: "gradient", kind: "linear", to: "transparent", c2: "#ffffff", opacity: 1, tol: 32, contiguous: true },
+    retouch: { mode: "spot", size: 40, hard: 0.5, amt: 0.5 },
+    mask: { hide: true },
+    bgTol: 40,
     recent: ["#ffffff", "#000000", "#f27842", "#ffd166", "#06d6a0", "#118ab2", "#ef476f", "#8338ec"],
     exp: { fmt: "png", q: 85, mode: "scale", scale: 100, strip: true },
   };
@@ -1187,7 +1700,7 @@ void main() {
           if (v[kk] == null) continue;
           out[k][kk] = typeof def[k][kk] === "object" && def[k][kk] ? { ...def[k][kk], ...v[kk] } : v[kk];
         }
-      }
+      } else if (typeof v === typeof def[k]) out[k] = v;
     }
     return out;
   }
@@ -1208,6 +1721,7 @@ void main() {
       doc: null, sel: null, tool: "move", prevTool: "move", tab: "tool", fit: true, hist: [], hi: -1, crop: null,
       compare: false, compareHold: false, editing: null, editBefore: "", live: null, sheet: false, busy: false,
       pickFor: null, guides: [], hover: null, pointer: null,
+      maskEdit: null, cloneSrc: null, cloneOff: null, pickSrc: false, distort: false,
     };
     const V = { z: 1, x: 0, y: 0 };
     const sources = new Map();
@@ -1295,10 +1809,14 @@ void main() {
       tbtn("Reset", () => { initCrop(); syncPanelSoft(); requestDraw(); }),
       tbtn("Cancel", () => cancelCrop()),
       tbtn("Apply crop", () => applyCrop(), { primary: true, icon: "check", title: "Apply crop (Enter)" }));
+    const maskBarText = h("span", { class: "ed-image-maskbar-t", text: "Editing a mask" });
+    const maskBar = h("div", { class: "ed-image-floatbar ed-image-maskbar", hidden: true, role: "status" },
+      icon("mask", 16), maskBarText,
+      tbtn("Done", () => setMaskEdit(null), { primary: true, icon: "check", title: "Stop painting the mask (Esc)" }));
     const busyText = h("span", { text: "Working…" });
     const busyEl = h("div", { class: "ed-image-busy", hidden: true, role: "status", "aria-live": "polite" }, h("span", { class: "ed-image-spin", "aria-hidden": "true" }), busyText);
     const dropHint = h("div", { class: "ed-image-drophint", hidden: true }, icon("plus", 20), h("span", { text: "Drop to add as a layer" }));
-    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, busyEl, dropHint);
+    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, maskBar, busyEl, dropHint);
     const tabsEl = h("div", { class: "ed-image-tabs", role: "tablist", "aria-label": "Inspector" });
     const panel = h("div", { class: "ed-image-panel", role: "tabpanel", tabindex: "-1" });
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
@@ -1391,7 +1909,7 @@ void main() {
       ps = Math.min(1, PREVIEW_LONG / Math.max(D.w, D.h), Math.sqrt(PREVIEW_AREA / (D.w * D.h)));
       const w = Math.max(1, Math.round(D.w * ps)), hh = Math.max(1, Math.round(D.h * ps));
       if (docCanvas.width !== w || docCanvas.height !== hh) { docCanvas.width = w; docCanvas.height = hh; }
-      compose(dctx, D, w / D.w, hh / D.h, previewContent, S.editing);
+      compose(dctx, D, w / D.w, hh / D.h, previewContent, { skipId: S.editing, fx: previewFx });
       detail.stale = true; detail.gen++; // the sharp zoomed-in render no longer matches the document
       sideSoon();
     }
@@ -1399,14 +1917,19 @@ void main() {
     const pcache = new Map();  // layer id → processed photo
     const mcache = new Map();  // layer id → photo with eraser mask
     const dcache = new Map();  // layer id → drawing strokes
-    let scratch = null;
-    function liveCopy(src) {
-      if (!scratch || scratch.width !== src.width || scratch.height !== src.height) scratch = newCanvas(src.width, src.height);
-      const x = scratch.getContext("2d");
+    const rcache = new Map();  // layer id → retouched photo (preview size)
+    const lmcache = new Map(); // layer id → layer mask (preview size)
+    const acache = new Map();  // layer id → adjustment layer result from the CPU worker
+    const getMask = (id) => { const s = sources.get(id); return s ? s.prev : null; };
+    let scratch = null, scratch2 = null;
+    function liveCopy(src, second) {
+      let c = second ? scratch2 : scratch;
+      if (!c || c.width !== src.width || c.height !== src.height) { c = newCanvas(src.width, src.height); if (second) scratch2 = c; else scratch = c; }
+      const x = c.getContext("2d");
       x.globalCompositeOperation = "source-over";
-      x.clearRect(0, 0, scratch.width, scratch.height);
+      x.clearRect(0, 0, c.width, c.height);
       x.drawImage(src, 0, 0);
-      return scratch;
+      return c;
     }
     function cached(L, key, make) {
       const e = cache.get(L.id);
@@ -1423,11 +1946,12 @@ void main() {
       if (L.type === "draw") return drawContent(L, s);
       return null;
     }
+    const liveOf = (L, target) => (S.live && S.live.layerId === L.id && S.live.target === target ? S.live.stroke : null);
     function imageContent(L) {
       const src = sources.get(L.src);
       if (!src) return null;
-      const p = processedPreview(L, src);
-      const live = S.live && S.live.layerId === L.id && S.live.target === "mask";
+      const p = processedPreview(L, src, retouchedPreview(L, src));
+      const live = liveOf(L, "mask");
       if (!(L.mask && L.mask.length) && !live) return { img: p.img, mx: 0, my: 0 };
       const ids = (L.mask || []).map((st) => st.id).join(",");
       let e = mcache.get(L.id);
@@ -1437,50 +1961,81 @@ void main() {
         x.globalCompositeOperation = "source-over";
         x.clearRect(0, 0, c.width, c.height);
         x.drawImage(p.img, 0, 0);
-        for (const st of L.mask || []) drawStroke(x, st, c.width, c.height);
+        for (const st of L.mask || []) drawOp(x, st, c.width, c.height, getMask);
         e = { ver: p.ver, ids, canvas: c };
         mcache.set(L.id, e);
       }
       if (!live) return { img: e.canvas, mx: 0, my: 0 };
       const t = liveCopy(e.canvas);
-      drawStroke(t.getContext("2d"), S.live.stroke, t.width, t.height);
+      drawOp(t.getContext("2d"), live, t.width, t.height, getMask);
       return { img: t, mx: 0, my: 0 };
     }
-    function processedPreview(L, src) {
-      const raw = { img: src.prev, ver: `raw:${src.id}` };
-      if (S.compare) return raw;
+    /** The photo with its retouching (clone, heal, dodge …), built up one operation at a time. */
+    function retouchedPreview(L, src) {
+      const ops = L.retouch || [];
+      const live = liveOf(L, "retouch");
+      if (!ops.length && !live) return { img: src.prev, ver: `raw:${src.id}` };
+      const ids = ops.map((o) => o.id);
+      let e = rcache.get(L.id);
+      const prefix = e && e.src === src.id && e.ids.length <= ids.length && e.ids.every((v, i) => v === ids[i]);
+      if (!prefix) {
+        const c = newCanvas(src.prev.width, src.prev.height);
+        c.getContext("2d").drawImage(src.prev, 0, 0);
+        e = { src: src.id, ids: [], canvas: c };
+        rcache.set(L.id, e);
+      }
+      for (let i = e.ids.length; i < ids.length; i++) { try { applyRetouch(e.canvas, ops[i], getMask); } catch { /* a bad operation leaves the pixels alone */ } }
+      e.ids = ids;
+      const ver = `rt:${src.id}:${ids.join(",")}`;
+      if (!live) return { img: e.canvas, ver };
+      const t = liveCopy(e.canvas, true);
+      if (live.tool === "spot" || ((live.tool === "clone" || live.tool === "heal") && !live.off)) {
+        // Spot healing picks its source when the stroke ends: until then, show the area it will heal.
+        drawStroke(t.getContext("2d"), { ...live, tool: "brush", color: accent, opacity: 0.5 }, t.width, t.height);
+      } else { try { applyRetouch(t, live, getMask); } catch { /* ignore */ } }
+      return { img: t, ver: `${ver}:live${live.pts.length}` };
+    }
+    const hashStr = (str) => { let hsh = 2166136261; for (let i = 0; i < str.length; i++) { hsh ^= str.charCodeAt(i); hsh = Math.imul(hsh, 16777619); } return (hsh >>> 0).toString(36); };
+    function processedPreview(L, src, base) {
+      if (S.compare) return { img: src.prev, ver: `raw:${src.id}` };
       const U = uniformsOf(effAdj(L));
       const lut = buildLut(L);
-      if (isNeutral(U) && !lut) return raw;
-      const key = src.id + JSON.stringify([L.adj, L.filter, L.curves, L.levels]);
+      const pix = pixFrac((L.adj && L.adj.pixelate) || 0);
+      if (isNeutral(U) && !lut && !pix) return base;
+      const key = base.ver + JSON.stringify([L.adj, L.filter, L.curves, L.levels, L.cb, L.post]);
       let e = pcache.get(L.id);
       if (!e) { e = {}; pcache.set(L.id, e); }
       if (e.key === key && e.canvas) return { img: e.canvas, ver: key };
+      const img = base.img;
+      if (isNeutral(U) && !lut) { e.canvas = pixelateCanvas(img, pix); e.key = key; e.cpu = false; return { img: e.canvas, ver: key }; }
       const g = getGfx();
-      if (g && src.prev.width <= g.maxTex && src.prev.height <= g.maxTex) {
+      if (g && img.width <= g.maxTex && img.height <= g.maxTex) {
         try {
-          e.canvas = g.process(`${src.id}:p`, src.prev, src.prev.width, src.prev.height, U, lut, e.canvas && !e.cpu ? e.canvas : null);
-          e.key = key; e.cpu = false;
+          let out = g.process(`${src.id}:p${base.ver === `raw:${src.id}` ? "" : hashStr(base.ver)}`, img, img.width, img.height, U, lut, e.canvas && !e.cpu && !e.pix ? e.canvas : null);
+          e.pix = Boolean(pix);
+          if (pix) out = pixelateCanvas(out, pix);
+          e.canvas = out; e.key = key; e.cpu = false;
           return { img: e.canvas, ver: key };
         } catch { /* fall back to the CPU */ }
       }
-      cpuRequest(e, key, src.prev, U, lut);
-      return e.canvas ? { img: e.canvas, ver: e.key } : raw;
+      cpuRequest(e, key, img, U, lut, pix);
+      return e.canvas ? { img: e.canvas, ver: e.key } : base;
     }
-    function cpuRequest(e, key, srcC, U, lut) {
-      if (e.busy) { e.queued = { key, srcC, U, lut }; return; }
+    function cpuRequest(e, key, srcC, U, lut, pix) {
+      if (e.busy) { e.queued = { key, srcC: liveCopyOf(srcC), U, lut, pix }; return; }
       e.busy = true;
       cpuProcess(srcC, srcC.width, srcC.height, U, lut)
-        .then((c) => { e.canvas = c; e.key = key; e.cpu = true; })
+        .then((c) => { e.canvas = pix ? pixelateCanvas(c, pix) : c; e.key = key; e.cpu = true; })
         .catch(() => { /* keep the last good result */ })
         .finally(() => {
           e.busy = false;
           const q = e.queued;
           e.queued = null;
-          if (q && q.key !== e.key) cpuRequest(e, q.key, q.srcC, q.U, q.lut);
+          if (q && q.key !== e.key) cpuRequest(e, q.key, q.srcC, q.U, q.lut, q.pix);
           requestDraw(true);
         });
     }
+    const liveCopyOf = (c) => { const t = newCanvas(c.width, c.height); t.getContext("2d").drawImage(c, 0, 0); return t; };
     function drawContent(L, s) {
       const W = Math.max(1, Math.round(L.w * s)), H = Math.max(1, Math.round(L.h * s));
       const ids = (L.strokes || []).map((st) => st.id);
@@ -1489,19 +2044,65 @@ void main() {
       if (!e || e.W !== W || e.H !== H || !prefix) { e = { W, H, ids: [], canvas: newCanvas(W, H) }; dcache.set(L.id, e); }
       if (e.ids.length !== ids.length) {
         const x = e.canvas.getContext("2d");
-        for (let i = e.ids.length; i < ids.length; i++) drawStroke(x, L.strokes[i], W, H);
+        for (let i = e.ids.length; i < ids.length; i++) drawOp(x, L.strokes[i], W, H, getMask);
         e.ids = ids;
       }
-      if (S.live && S.live.layerId === L.id && S.live.target === "strokes") {
+      const live = liveOf(L, "strokes");
+      if (live) {
         const t = liveCopy(e.canvas);
-        drawStroke(t.getContext("2d"), S.live.stroke, W, H);
+        drawOp(t.getContext("2d"), live, W, H, getMask);
         return { img: t, mx: 0, my: 0 };
       }
       return { img: e.canvas, mx: 0, my: 0 };
     }
+    /* Layer masks and adjustment layers in the preview. */
+    const previewFx = {
+      mask(L, r) {
+        return applyLayerMask(L, r, getMask, (bw, bh) => {
+          const live = liveOf(L, "lmask");
+          if (live) return renderLayerMask(L.lmask, bw, bh, getMask, live);
+          const key = `${bw}x${bh}:${JSON.stringify(L.lmask)}`;
+          let e = lmcache.get(L.id);
+          if (!e || e.key !== key) { e = { key, canvas: renderLayerMask(L.lmask, bw, bh, getMask) }; lmcache.set(L.id, e); }
+          return e.canvas;
+        });
+      },
+      adjust: (L, c) => previewAdjust(L, c),
+      adjMask: (L, W, H, sx, sy, ox, oy) => adjustMaskCanvas(L, W, H, sx, sy, ox, oy, getMask, liveOf(L, "lmask")),
+    };
+    let adjSeq = 0;
+    function previewAdjust(L, c) {
+      if (S.compare) return null;
+      const U = uniformsOf(effAdj(L)), lut = buildLut(L), pix = pixFrac((L.adj && L.adj.pixelate) || 0);
+      if (isNeutral(U) && !lut && !pix) return null;
+      let out = null;
+      if (isNeutral(U) && !lut) out = c;
+      else {
+        const g = getGfx();
+        if (g && c.width <= g.maxTex && c.height <= g.maxTex) {
+          try { out = g.process(`adj:${++adjSeq}`, c, c.width, c.height, U, lut, null); } catch { out = null; }
+          try { g.dropSource("adj"); } catch { /* lost context */ }
+        }
+        if (!out) out = cpuAdjust(L, c, U, lut);
+      }
+      return out && pix ? pixelateCanvas(out, pix) : out;
+    }
+    /** Without WebGL: the worker adjusts the picture below; the result is kept until anything below or the layer changes. */
+    function cpuAdjust(L, c, U, lut) {
+      const i = idxOf(L.id);
+      const sig = JSON.stringify([S.doc.layers.slice(0, i + 1), c.width, c.height, S.live && (S.live.stroke.pts ? S.live.stroke.pts.length : JSON.stringify(S.live.stroke.b))], (k, v) => (k === "pts" ? v.length : v));
+      let e = acache.get(L.id);
+      if (!e) { e = { sig: "", canvas: null, busy: false }; acache.set(L.id, e); }
+      if (e.sig === sig && e.canvas) return e.canvas;
+      if (!e.busy) {
+        e.busy = true;
+        cpuProcess(c, c.width, c.height, U, lut).then((out) => { e.canvas = out; e.sig = sig; }).catch(() => { /* keep the picture unadjusted */ }).finally(() => { e.busy = false; requestDraw(true); });
+      }
+      return null;
+    }
     function pruneCaches() {
       const ids = new Set(S.doc ? S.doc.layers.map((l) => l.id) : []);
-      for (const m of [cache, pcache, mcache, dcache, detail.layers]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
+      for (const m of [cache, pcache, mcache, dcache, rcache, lmcache, acache, detail.layers]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
     }
 
     /* ---------------------------------------------------------- stage drawing */
@@ -1562,7 +2163,7 @@ void main() {
       if (detailScale() <= ps * 1.2) return false;
       for (const L of D.layers) {
         if (!L.visible) continue;
-        if (L.type === "redact") return false;
+        if (L.type === "redact" || L.type === "adjust") return false;
         if (L.type === "image") { const s = sources.get(L.src); if (!s || s.w * s.h > DETAIL_MAX_PIXELS) return false; }
       }
       return true;
@@ -1610,7 +2211,7 @@ void main() {
         for (const L of D.layers) {
           if (!L.visible) continue;
           if (L.type === "image") {
-            const key = JSON.stringify([L.src, s, L.w, L.h, L.adj, L.filter, L.curves, L.levels, (L.mask || []).map((m) => m.id)]);
+            const key = JSON.stringify([L.src, s, L.w, L.h, L.adj, L.filter, L.curves, L.levels, L.cb, L.post, (L.mask || []).map((m) => m.id), (L.retouch || []).map((m) => m.id)]);
             let e = detail.layers.get(L.id);
             if (!e || e.key !== key) {
               const c = await fullImageContent(L, s, s);
@@ -1625,14 +2226,14 @@ void main() {
             if (L.w * s * L.h * s > 40e6) return;
             const c = newCanvas(Math.max(1, Math.round(L.w * s)), Math.max(1, Math.round(L.h * s)));
             const x = c.getContext("2d");
-            for (const st of L.strokes || []) drawStroke(x, st, c.width, c.height);
+            for (const st of L.strokes || []) drawOp(x, st, c.width, c.height, getMask);
             contents.set(L.id, { img: c, mx: 0, my: 0 });
           }
         }
         for (const k of [...detail.layers.keys()]) if (!D.layers.some((l) => l.id === k && l.visible)) detail.layers.delete(k);
         if (gen !== detail.gen || !detailWanted() || ver !== JSON.stringify(S.doc.layers.map((l) => l.id))) return;
         const out = detail.canvas && detail.canvas.width === cw && detail.canvas.height === ch ? detail.canvas : newCanvas(cw, ch);
-        compose(out.getContext("2d"), D, s, s, (L) => contents.get(L.id), null, px0 / s, py0 / s);
+        compose(out.getContext("2d"), D, s, s, (L) => contents.get(L.id), { ox: px0 / s, oy: py0 / s, fx: { mask: (L, r) => applyLayerMask(L, r, getMask) } });
         detail.canvas = out; detail.x = px0 / s; detail.y = py0 / s; detail.w = cw / s; detail.h = ch / s; detail.s = s;
         detail.stale = false;
         requestDraw(false);
@@ -1642,7 +2243,7 @@ void main() {
       }
     }
     function handlesShown(L) {
-      if (!L || !L.visible || S.editing) return false;
+      if (!L || !L.visible || S.editing || L.type === "adjust") return false;
       const t = S.tool;
       return t === "move" || (t === "text" && L.type === "text") || (t === "shape" && L.type === "shape") || (t === "redact" && L.type === "redact");
     }
@@ -1655,15 +2256,19 @@ void main() {
     function handlesOf(L) {
       const r = rad(L.rot || 0), c = Math.cos(r), s = Math.sin(r);
       const P = (lx, ly) => toS(L.x + lx * c - ly * s, L.y + lx * s + ly * c);
-      const hw = L.w / 2, hh = L.h / 2;
+      const hw = L.w / 2;
       if (isLine(L)) return [{ k: "end", e: -1, p: P(-hw, 0) }, { k: "end", e: 1, p: P(hw, 0) }];
-      const out = [];
-      for (const hx of [-1, 1]) for (const hy of [-1, 1]) out.push({ k: "scale", hx, hy, p: P(hx * hw, hy * hh) });
-      if (L.type !== "text") {
-        out.push({ k: "scale", hx: 0, hy: -1, p: P(0, -hh) }, { k: "scale", hx: 0, hy: 1, p: P(0, hh) });
-        out.push({ k: "scale", hx: -1, hy: 0, p: P(-hw, 0) }, { k: "scale", hx: 1, hy: 0, p: P(hw, 0) });
+      const C = boxCorners(L).map(([a, b]) => toS(a, b)); // TL, TR, BR, BL of the unflipped frame, on screen
+      const persp = (S.distort && L.type !== "text") || hasPersp(L);
+      const out = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([hx, hy], i) => ({ k: persp ? "persp" : "scale", hx, hy, i, p: C[i] }));
+      if (L.type !== "text" && !persp) {
+        out.push({ k: "scale", hx: 0, hy: -1, p: mid(C[0], C[1]) }, { k: "scale", hx: 0, hy: 1, p: mid(C[2], C[3]) });
+        out.push({ k: "scale", hx: -1, hy: 0, p: mid(C[3], C[0]) }, { k: "scale", hx: 1, hy: 0, p: mid(C[1], C[2]) });
       }
-      out.push({ k: "rot", p: P(0, -hh - (coarse ? 40 : 26) / V.z), base: P(0, -hh) });
+      const base = mid(C[0], C[1]), cen = [(C[0][0] + C[1][0] + C[2][0] + C[3][0]) / 4, (C[0][1] + C[1][1] + C[2][1] + C[3][1]) / 4];
+      const dl = Math.hypot(base[0] - cen[0], base[1] - cen[1]) || 1, d = coarse ? 40 : 26;
+      const dir = dl > 1 ? [(base[0] - cen[0]) / dl, (base[1] - cen[1]) / dl] : [s, -c];
+      out.push({ k: "rot", p: [base[0] + dir[0] * d, base[1] + dir[1] * d], base });
       return out;
     }
     function hitHandle(L, p) {
@@ -1683,8 +2288,9 @@ void main() {
         const H = layerById(S.hover);
         if (H) { x.strokeStyle = accent; x.globalAlpha = 0.7; x.lineWidth = 1; outlinePath(x, H); x.stroke(); x.globalAlpha = 1; }
       }
+      drawSelectionOverlay(x);
       const L = selLayer();
-      if (L && L.visible && !S.editing && S.tool !== "hand" && S.tool !== "zoom" && S.tool !== "picker") {
+      if (L && L.visible && L.type !== "adjust" && !S.editing && !["hand", "zoom", "picker", "select", "retouch", "fill"].includes(S.tool)) {
         x.strokeStyle = accent;
         x.lineWidth = 1.5;
         if (isLine(L)) { const [a, b] = handlesOf(L).map((q) => q.p); x.setLineDash([4, 3]); x.beginPath(); x.moveTo(...a); x.lineTo(...b); x.stroke(); x.setLineDash([]); }
@@ -1695,7 +2301,7 @@ void main() {
             if (hd.k === "rot") {
               x.beginPath(); x.moveTo(...hd.base); x.lineTo(...hd.p); x.stroke();
               x.beginPath(); x.arc(hd.p[0], hd.p[1], 5.5 * q, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
-            } else if (hd.k === "end") {
+            } else if (hd.k === "end" || hd.k === "persp") {
               x.beginPath(); x.arc(hd.p[0], hd.p[1], 6 * q, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.stroke();
             } else {
               x.fillStyle = "#ffffff";
@@ -1713,8 +2319,8 @@ void main() {
           x.stroke();
         }
       }
-      if (S.pointer && (S.tool === "brush" || S.tool === "eraser") && !(act && act.type === "pan")) {
-        const b = S.tool === "eraser" ? set.eraser : set.brush;
+      if (S.pointer && (S.tool === "brush" || S.tool === "eraser" || S.tool === "retouch") && !(act && act.type === "pan")) {
+        const b = S.tool === "eraser" ? set.eraser : S.tool === "retouch" ? set.retouch : set.brush;
         const r = Math.max(1, (b.size * V.z) / 2);
         x.beginPath(); x.arc(S.pointer[0], S.pointer[1], r, 0, Math.PI * 2);
         x.strokeStyle = "rgba(0,0,0,0.7)"; x.lineWidth = 3; x.stroke();
@@ -1723,6 +2329,82 @@ void main() {
       x.restore();
       void D;
     }
+    /** Marching ants around the selection, the shape being dragged, the gradient line and the clone source. */
+    function drawSelectionOverlay(x) {
+      const D = S.doc;
+      const a = antsFor();
+      if (a) {
+        x.save();
+        x.imageSmoothingEnabled = false;
+        x.drawImage(a, V.x, V.y, D.w * V.z, D.h * V.z);
+        x.restore();
+      }
+      if (act && act.type === "sel" && act.moved) {
+        x.save();
+        x.beginPath();
+        if (act.mode === "lasso") { for (let i = 0; i + 1 < act.pts.length; i += 2) { const q = toS(act.pts[i], act.pts[i + 1]); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); } x.closePath(); }
+        else {
+          const pts = act.mode === "ellipse" ? ellipsePts(act.a[0], act.a[1], act.b[0], act.b[1]) : rectPts(act.a[0], act.a[1], act.b[0], act.b[1]);
+          for (let i = 0; i + 1 < pts.length; i += 2) { const q = toS(pts[i], pts[i + 1]); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }
+          x.closePath();
+        }
+        x.lineWidth = 1; x.strokeStyle = "#000000"; x.setLineDash([5, 4]); x.stroke();
+        x.strokeStyle = "#ffffff"; x.lineDashOffset = 5; x.stroke();
+        x.restore();
+      }
+      if (act && act.type === "grad" && act.moved) {
+        const [p, q] = [toS(...act.a), toS(...act.b)];
+        x.save();
+        x.lineWidth = 3; x.strokeStyle = "rgba(0,0,0,0.6)"; x.beginPath(); x.moveTo(...p); x.lineTo(...q); x.stroke();
+        x.lineWidth = 1.5; x.strokeStyle = "#ffffff"; x.stroke();
+        for (const c of [p, q]) { x.beginPath(); x.arc(c[0], c[1], 5, 0, Math.PI * 2); x.fillStyle = "#ffffff"; x.fill(); x.strokeStyle = accent; x.stroke(); }
+        x.restore();
+      }
+      if (S.tool === "retouch" && (set.retouch.mode === "clone" || set.retouch.mode === "heal") && S.cloneSrc) {
+        let c = S.cloneSrc;
+        if (S.cloneOff && S.pointer) { const d = toD(...S.pointer); c = [d[0] + S.cloneOff[0], d[1] + S.cloneOff[1]]; }
+        const [cx, cy] = toS(c[0], c[1]);
+        x.save();
+        x.lineWidth = 3; x.strokeStyle = "rgba(0,0,0,0.6)";
+        const cross = () => { x.beginPath(); x.moveTo(cx - 9, cy); x.lineTo(cx + 9, cy); x.moveTo(cx, cy - 9); x.lineTo(cx, cy + 9); x.stroke(); };
+        cross(); x.lineWidth = 1.5; x.strokeStyle = "#ffffff"; cross();
+        x.beginPath(); x.arc(cx, cy, Math.max(4, (set.retouch.size * V.z) / 2), 0, Math.PI * 2); x.setLineDash([3, 3]); x.stroke();
+        x.restore();
+      }
+    }
+    const ants = { key: "", canvas: null, edges: null, img: null, w: 1, phase: 0, timer: 0 };
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function antsFor() {
+      const D = S.doc, sel = D && D.selection;
+      if (!D || selEmpty(sel) || S.crop) { stopAnts(); return null; }
+      const dpr = window.devicePixelRatio || 1;
+      // At or just below screen resolution (a power of two), so the 1 px outline is drawn at 1 to 2 screen pixels and never
+      // falls between sampled pixels; capped at 3072 px on the long side.
+      const k = Math.min(3072 / Math.max(D.w, D.h), Math.pow(2, Math.floor(Math.log2(Math.max(1e-3, V.z * dpr)))));
+      const key = `${JSON.stringify(sel)}:${D.w}x${D.h}:${k}`;
+      if (ants.key !== key) {
+        const w = Math.max(1, Math.round(D.w * k)), hh = Math.max(1, Math.round(D.h * k));
+        const m = renderSel(sel, w, hh, w / D.w, hh / D.h, getMask);
+        const a = m.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, hh).data;
+        const edges = [];
+        for (let y = 0; y < hh; y++) for (let xx = 0; xx < w; xx++) {
+          const i = y * w + xx;
+          if (a[i * 4 + 3] < 128) continue;
+          if (xx === 0 || y === 0 || xx === w - 1 || y === hh - 1 || a[(i - 1) * 4 + 3] < 128 || a[(i + 1) * 4 + 3] < 128 || a[(i - w) * 4 + 3] < 128 || a[(i + w) * 4 + 3] < 128) edges.push(i);
+        }
+        ants.key = key; ants.edges = Int32Array.from(edges); ants.w = w;
+        ants.canvas = newCanvas(w, hh); ants.img = ants.canvas.getContext("2d").createImageData(w, hh);
+        paintAnts();
+      }
+      if (!ants.timer && !reduceMotion) ants.timer = setInterval(() => { if (!alive || !visible()) return; ants.phase = (ants.phase + 1) % 8; paintAnts(); requestDraw(); }, 160);
+      return ants.canvas;
+    }
+    function paintAnts() {
+      const d = ants.img.data, w = ants.w;
+      for (const i of ants.edges) { const v = (((i % w) + ((i / w) | 0) + ants.phase) >> 2) & 1 ? 0 : 255; const j = i * 4; d[j] = v; d[j + 1] = v; d[j + 2] = v; d[j + 3] = 255; }
+      ants.canvas.getContext("2d").putImageData(ants.img, 0, 0);
+    }
+    function stopAnts() { if (ants.timer) { clearInterval(ants.timer); ants.timer = 0; } ants.key = ""; ants.canvas = null; }
     function drawCrop(x) {
       const r = S.crop.rect;
       const [x0, y0] = toS(r.x, r.y);
@@ -1788,32 +2470,67 @@ void main() {
       if (S.sel === id) return;
       endTextEdit();
       S.sel = id;
+      if (S.maskEdit && S.maskEdit !== id) setMaskEdit(null, true);
       requestDraw();
       renderPanel();
     }
     function adjTarget() {
       const L = selLayer();
-      if (L && L.type === "image") return L;
+      if (L && (L.type === "image" || L.type === "adjust")) return L;
       return S.doc ? S.doc.layers.find((l) => l.type === "image") || null : null;
     }
     function hitLayer(dx, dy, filter) {
       if (!S.doc) return null;
       for (let i = S.doc.layers.length - 1; i >= 0; i--) {
         const L = S.doc.layers[i];
-        if (!L.visible || L.locked || L.id === S.editing || (filter && !filter(L))) continue;
-        const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
-        const lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
-        const tol = 4 / V.z, tolY = isLine(L) ? Math.max(10 / V.z, L.h) : tol;
-        if (Math.abs(lx) <= L.w / 2 + tol && Math.abs(ly) <= L.h / 2 + tolY) return L;
+        if (!L.visible || L.locked || L.id === S.editing || L.type === "adjust" || (filter && !filter(L))) continue;
+        const tol = 4 / V.z;
+        if (isLine(L) || (!L.skx && !hasPersp(L))) {
+          const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
+          const lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
+          const tolY = isLine(L) ? Math.max(10 / V.z, L.h) : tol;
+          if (Math.abs(lx) <= L.w / 2 + tol && Math.abs(ly) <= L.h / 2 + tolY) return L;
+          continue;
+        }
+        const [u, v] = docToLayer(L, dx, dy);
+        if (u >= -tol / L.w && u <= 1 + tol / L.w && v >= -tol / L.h && v <= 1 + tol / L.h) return L;
       }
       return null;
     }
-    function toNorm(L, dx, dy) {
-      const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
-      let lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
-      if (L.flipX) lx = -lx;
-      if (L.flipY) ly = -ly;
-      return [(lx + L.w / 2) / L.w, (ly + L.h / 2) / L.h];
+    const toNorm = (L, dx, dy) => docToLayer(L, dx, dy);
+    /** The selection, mapped into layer L's box, for an operation to carry as its clip (null without a selection). */
+    function clipFor(L) {
+      const sel = S.doc && S.doc.selection;
+      if (selEmpty(sel)) return null;
+      return mapSel(sel, docToLayerAff(L), 1 / Math.max(1e-6, L.w));
+    }
+    /** Where paint goes: the mask being edited, the selected drawing layer, or a new drawing layer. */
+    function paintTarget(newName) {
+      const L = selLayer();
+      if (S.maskEdit && L && L.id === S.maskEdit && L.lmask) {
+        if (L.locked) { toast("This layer is locked."); return null; }
+        return { L, target: "lmask", created: false };
+      }
+      if (L && L.type === "draw" && !L.locked && L.visible) return { L, target: "strokes", created: false };
+      const D = S.doc;
+      const N = mkLayer("draw", { name: newName, x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, strokes: [] });
+      insertLayer(N);
+      return { L: N, target: "strokes", created: true };
+    }
+    function pushOp(L, target, op) {
+      if (target === "lmask") L.lmask.ops.push(op);
+      else if (target === "mask") (L.mask = L.mask || []).push(op);
+      else if (target === "retouch") (L.retouch = L.retouch || []).push(op);
+      else (L.strokes = L.strokes || []).push(op);
+    }
+    function dropLayer(id) { const i = idxOf(id); if (i >= 0) S.doc.layers.splice(i, 1); if (S.sel === id) S.sel = null; }
+    /** A canvas made into a source (a colour-range mask): kept in memory and with the session. */
+    async function addCanvasSource(c, name) {
+      const blob = await canvasBlob(c, "image/png");
+      const src = { id: uid(), blob, name, type: "image/png", w: c.width, h: c.height, prev: c };
+      sources.set(src.id, src);
+      try { await idbPut("srcs", src.id, { blob, name }); } catch { /* storage full or blocked */ }
+      return src.id;
     }
 
     /* ---------------------------------------------------------- history */
@@ -1847,6 +2564,7 @@ void main() {
       S.hi = i;
       S.doc = structuredClone(e.doc);
       S.sel = layerById(e.sel) ? e.sel : null;
+      if (S.maskEdit && !(layerById(S.maskEdit) || {}).lmask) setMaskEdit(null, true);
       if (S.crop) initCrop();
       pruneCaches();
       updateUndo();
@@ -1876,8 +2594,13 @@ void main() {
     }
 
     /* ---------------------------------------------------------- tools */
-    function setTool(id, keepPick, fromUser) {
+    function setTool(id, keepPick, fromUser, mode) {
       if (!TOOL_BY_ID[id]) return;
+      if (mode && set[id] && set[id].mode !== mode) {
+        set[id].mode = mode;
+        saveSettings();
+        if (S.tool === id) { renderPanel(); setCursor(); requestDraw(); if (!(phoneMq.matches && fromUser)) return; }
+      }
       if (!keepPick) S.pickFor = null;
       // Tapping the tool you already have opens its settings sheet on a phone. Opening a file must not: the photo gets the whole screen.
       if (S.tool === id && id !== "crop") { if (phoneMq.matches && fromUser) setTab("tool", true); return; }
@@ -1898,7 +2621,7 @@ void main() {
     function setCursor(c) {
       if (c) { canvas.style.cursor = c; return; }
       const t = S.tool;
-      canvas.style.cursor = spaceDown || t === "hand" ? "grab" : t === "zoom" ? "zoom-in" : t === "text" ? "text" : t === "brush" || t === "eraser" ? "none" : t === "picker" || t === "shape" || t === "redact" ? "crosshair" : "default";
+      canvas.style.cursor = spaceDown || t === "hand" ? "grab" : t === "zoom" ? "zoom-in" : t === "text" ? "text" : t === "brush" || t === "eraser" || t === "retouch" ? "none" : t === "picker" || t === "shape" || t === "redact" || t === "select" || t === "fill" ? "crosshair" : "default";
     }
     function setCompare(v, hold) {
       if (!S.doc) return;
@@ -1997,7 +2720,7 @@ void main() {
         cur = c.kind === "h" ? (c.hx && c.hy ? (c.hx === c.hy ? "nwse-resize" : "nesw-resize") : c.hx ? "ew-resize" : "ns-resize") : c.kind === "move" ? "move" : "alias";
       } else if (L && handlesShown(L) && !L.locked) {
         const hd = hitHandle(L, p);
-        if (hd) cur = hd.k === "rot" ? "alias" : hd.k === "end" ? "pointer" : resizeCursor(hd, L);
+        if (hd) cur = hd.k === "rot" ? "alias" : hd.k === "end" ? "pointer" : hd.k === "persp" ? "crosshair" : resizeCursor(hd, L);
       }
       let hov = null;
       if (S.tool === "move" || S.tool === "text") {
@@ -2008,7 +2731,7 @@ void main() {
       }
       if (hov !== S.hover) { S.hover = hov; requestDraw(); }
       setCursor(cur || undefined);
-      if (S.tool === "brush" || S.tool === "eraser") requestDraw();
+      if (S.tool === "brush" || S.tool === "eraser" || S.tool === "retouch") requestDraw();
     }
     function resizeCursor(hd, L) {
       const a = normAngle(deg(Math.atan2(hd.hy, hd.hx)) + (L.rot || 0));
@@ -2024,9 +2747,12 @@ void main() {
       if (tool === "zoom") { zoomBy(e.altKey ? 1 / 1.6 : 1.6, p[0], p[1]); return; }
       if (tool === "picker") { pickColor(dx, dy); return; }
       if (tool === "brush" || tool === "eraser") { strokeDown(dx, dy); return; }
+      if (tool === "select") { selectDown(e, dx, dy, p); return; }
+      if (tool === "fill") { fillDown(e, dx, dy, p); return; }
+      if (tool === "retouch") { retouchDown(e, dx, dy); return; }
       if (L && handlesShown(L) && !L.locked) {
         const hd = hitHandle(L, p);
-        if (hd) { transformDown(L, hd, p); return; }
+        if (hd) { transformDown(L, hd, p, e); return; }
       }
       if (tool === "shape" || tool === "redact") {
         const want = tool;
@@ -2067,8 +2793,186 @@ void main() {
       if (L.locked) { toast("This layer is locked. Unlock it in Layers to move it."); return; }
       act = { type: "move", id: L.id, p0: p, L0: structuredClone(L), moved: false, snaps: snapTargets(L), bb0: bboxOf(L), editOnClick };
     }
-    function transformDown(L, hd, p) {
-      act = { type: hd.k === "rot" ? "rotate" : hd.k === "end" ? "end" : "scale", id: L.id, hd, L0: structuredClone(L), p0: p, c0: toS(L.x, L.y), moved: false };
+    function transformDown(L, hd, p, e) {
+      let type = hd.k === "rot" ? "rotate" : hd.k === "end" ? "end" : hd.k === "persp" ? "persp" : "scale";
+      // ⌘/Ctrl-drag: a corner distorts (perspective), the top or bottom edge skews.
+      if (type === "scale" && e && (e.metaKey || e.ctrlKey) && L.type !== "text") {
+        if (hd.hx && hd.hy) type = "persp";
+        else if (hd.hy && !hd.hx) type = "skew";
+      }
+      act = { type, id: L.id, hd, L0: structuredClone(L), p0: p, c0: toS(L.x, L.y), moved: false };
+    }
+    /* Selections: rectangle, ellipse, lasso and magic wand. Shift adds, Alt subtracts, Shift+Alt intersects. */
+    function selOpOf(e) {
+      if (e && e.shiftKey && e.altKey) return "int";
+      if (e && e.shiftKey) return "add";
+      if (e && e.altKey) return "sub";
+      return set.select.op;
+    }
+    function selectDown(e, dx, dy, p) {
+      const op = selOpOf(e);
+      if (set.select.mode === "wand") { wandAt(dx, dy, op); return; }
+      act = { type: "sel", mode: set.select.mode, op, a: [dx, dy], b: [dx, dy], pts: [+dx.toFixed(2), +dy.toFixed(2)], p0: p, moved: false };
+    }
+    /** cur combined with a new part ({ kind, … }) by op: "new" replaces, "add", "sub" or "int". */
+    function combineSel(cur, op, part) {
+      const empty = selEmpty(cur);
+      if (op === "new" || (empty && op === "add")) return { ops: [{ mode: "add", ...part }], inv: false, feather: 0 };
+      if (empty) return null; // nothing to take from or to intersect with
+      const base = cur.inv || cur.feather ? [{ mode: "add", kind: "sel", sel: cur }] : cur.ops.slice();
+      return { ops: base.concat([{ mode: op, ...part }]), inv: false, feather: 0 };
+    }
+    function setSelection(sel, label) {
+      if (!S.doc) return;
+      S.doc.selection = sel && !selEmpty(sel) ? sel : null;
+      commit(label, { panel: S.tab === "tool" });
+      requestDraw();
+    }
+    const fullSel = () => ({ ops: [{ mode: "add", kind: "poly", pts: rectPts(0, 0, S.doc.w, S.doc.h) }], inv: false, feather: 0 });
+    function selectAll() { if (S.doc) setSelection(fullSel(), "Select all"); }
+    function deselect() { if (S.doc && S.doc.selection) setSelection(null, "Deselect"); }
+    function invertSel() {
+      if (!S.doc) return;
+      const cur = S.doc.selection;
+      setSelection(selEmpty(cur) ? fullSel() : { ...cur, inv: !cur.inv }, "Invert selection");
+    }
+    const freshCompose = () => { if (needCompose && S.doc) { needCompose = false; recompose(); } };
+    /** A colour-range selection part from the composite picture: the wand at a point, or the background from the edges. */
+    async function rangePart(o) {
+      const D = S.doc;
+      freshCompose();
+      const kx = docCanvas.width / D.w, ky = docCanvas.height / D.h;
+      const r = await floodMask(docCanvas, { ...o, px: (o.px || 0) * kx, py: (o.py || 0) * ky });
+      if (!r.count) return null;
+      const id = await addCanvasSource(r.canvas, "selection");
+      return { kind: "mask", src: id, m: [D.w, 0, 0, D.h, 0, 0], count: r.count };
+    }
+    async function wandAt(dx, dy, op) {
+      const D = S.doc;
+      if (dx < 0 || dy < 0 || dx >= D.w || dy >= D.h) { toast("Click inside the image to select by colour."); return; }
+      setBusy("Selecting…");
+      try {
+        const part = await rangePart({ mode: "point", px: dx, py: dy, tol: set.select.tol, contiguous: set.select.contiguous });
+        if (!part) { toast("Nothing to select there."); return; }
+        delete part.count;
+        setSelection(combineSel(D.selection, op, part), "Magic wand");
+      } catch (err) { toast(`Could not select: ${err && err.message ? err.message : err}`, "err"); } finally { setBusy(null); }
+    }
+    async function selectBackground() {
+      if (!S.doc) return;
+      setBusy("Finding the background…");
+      try {
+        const part = await rangePart({ mode: "border", tol: set.bgTol });
+        if (!part) { toast("No plain background found at the edges. Try a higher tolerance."); return; }
+        delete part.count;
+        setSelection(combineSel(null, "new", part), "Select background");
+      } catch (err) { toast(`Could not select: ${err && err.message ? err.message : err}`, "err"); } finally { setBusy(null); }
+    }
+    /* Gradient and paint bucket. */
+    function fillDown(e, dx, dy, p) {
+      const f = set.fill;
+      if (f.mode === "bucket") { bucketAt(dx, dy); return; }
+      const T = paintTarget("Gradient");
+      if (!T) return;
+      const L = T.L, a = toNorm(L, dx, dy).map((v) => +v.toFixed(5));
+      const op = T.target === "lmask"
+        ? { id: uid(), tool: "gradient", kind: f.kind, a, b: a.slice(), hide: set.mask.hide }
+        : { id: uid(), tool: "gradient", kind: f.kind, a, b: a.slice(), c1: set.brush.color, c2: f.to === "color" ? f.c2 : null, opacity: f.opacity };
+      const clip = clipFor(L);
+      if (clip) op.clip = clip;
+      S.live = { layerId: L.id, target: T.target, stroke: op };
+      act = { type: "grad", id: L.id, created: T.created, a: [dx, dy], b: [dx, dy], p0: p, moved: false };
+      requestDraw(true);
+    }
+    async function bucketAt(dx, dy) {
+      const D = S.doc, f = set.fill;
+      if (dx < 0 || dy < 0 || dx >= D.w || dy >= D.h) { toast("Click inside the image to fill."); return; }
+      freshCompose();
+      const T = paintTarget("Fill");
+      if (!T) return;
+      setBusy("Filling…");
+      try {
+        const part = await rangePart({ mode: "point", px: dx, py: dy, tol: f.tol, contiguous: f.contiguous });
+        if (!part) throw new Error("Nothing to fill there.");
+        delete part.count;
+        const region = selEmpty(D.selection) ? { ops: [{ mode: "add", ...part }], inv: false, feather: 0 } : { ops: [{ mode: "add", kind: "sel", sel: D.selection }, { mode: "int", ...part }], inv: false, feather: 0 };
+        const clip = mapSel(region, docToLayerAff(T.L), 1 / Math.max(1e-6, T.L.w));
+        pushOp(T.L, T.target, T.target === "lmask" ? { id: uid(), tool: "fill", hide: set.mask.hide, clip } : { id: uid(), tool: "fill", color: set.brush.color, opacity: f.opacity, clip });
+        commit("Paint bucket", { panel: T.created });
+      } catch (err) {
+        if (T.created) dropLayer(T.L.id);
+        toast(err && err.message ? err.message : String(err), "err");
+        requestDraw(true);
+      } finally { setBusy(null); }
+    }
+    /* Retouching brushes on a photo layer. */
+    function retouchDown(e, dx, dy) {
+      const L = activeLayer((l) => l.type === "image"), b = set.retouch, mode = b.mode;
+      if (!L || L.type !== "image") { toast("Select a photo layer to retouch it."); return; }
+      if (L.locked) { toast("This layer is locked."); return; }
+      const needsSrc = mode === "clone" || mode === "heal";
+      if (needsSrc && (e.altKey || S.pickSrc)) {
+        S.cloneSrc = [dx, dy]; S.cloneOff = null; S.pickSrc = false;
+        toast(coarse ? "Source set. Now paint where it should go." : "Source set. Now paint where it should go.");
+        renderPanel(); requestDraw();
+        return;
+      }
+      if (needsSrc && !S.cloneSrc) { toast(coarse ? "Tap “Set source”, then tap the spot to copy from." : "Alt-click the spot to copy from first."); return; }
+      const [u, v] = toNorm(L, dx, dy);
+      const op = { id: uid(), tool: mode, pts: [+u.toFixed(5), +v.toFixed(5)], size: b.size / L.w, hard: b.hard, amt: b.amt };
+      if (needsSrc) {
+        if (!S.cloneOff) S.cloneOff = [S.cloneSrc[0] - dx, S.cloneSrc[1] - dy]; // aligned: the offset stays for later strokes
+        const [su, sv] = toNorm(L, dx + S.cloneOff[0], dy + S.cloneOff[1]);
+        op.off = [+(su - u).toFixed(5), +(sv - v).toFixed(5)];
+      }
+      const clip = clipFor(L);
+      if (clip) op.clip = clip;
+      S.live = { layerId: L.id, target: "retouch", stroke: op };
+      act = { type: "stroke", id: L.id, created: false, last: [dx, dy] };
+      requestDraw(true);
+    }
+    /** Spot healing: the nearby patch whose surroundings best match the stroke's surroundings (12 directions, 3 distances). */
+    function spotOffset(L, op) {
+      const src = sources.get(L.src);
+      const img = src ? retouchedPreview(L, src).img : null;
+      if (!img) return [0.05, 0];
+      const W = img.width, H = img.height;
+      const B = strokeBox(op, W, H, 0);
+      if (B.w < 1 || B.h < 1) return [0.05, 0];
+      const ring = Math.max(3, Math.round((op.size * W) / 4));
+      const R = strokeBox(op, W, H, ring);
+      const M = strokeMaskData(op, W, H, R, getMask);
+      const D0 = Math.max(B.w, B.h) * 1.1 + ring;
+      const reach = Math.ceil(D0 * 2.2 + 2);
+      const gx = clamp(R.x0 - reach, 0, W), gy = clamp(R.y0 - reach, 0, H);
+      const gw = clamp(R.x0 + R.w + reach, 0, W) - gx, gh = clamp(R.y0 + R.h + reach, 0, H) - gy;
+      const t = newCanvas(gw, gh), tx = t.getContext("2d", { willReadFrequently: true });
+      tx.drawImage(img, -gx, -gy);
+      const G = tx.getImageData(0, 0, gw, gh).data;
+      const step = Math.max(1, Math.floor(Math.sqrt((R.w * R.h) / 2500)));
+      const ringPts = [], inPts = [];
+      for (let y = 0; y < R.h; y += step) for (let x = 0; x < R.w; x += step) {
+        const m = M[(y * R.w + x) * 4 + 3];
+        (m < 8 ? ringPts : m > 128 ? inPts : []).push(R.x0 + x - gx, R.y0 + y - gy);
+      }
+      const px = (x, y) => (y * gw + x) * 4;
+      let best = null;
+      for (const k of [1, 1.5, 2.1]) for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2, ox = Math.round(Math.cos(a) * D0 * k), oy = Math.round(Math.sin(a) * D0 * k);
+        if (R.x0 + ox < gx || R.y0 + oy < gy || R.x0 + R.w + ox > gx + gw || R.y0 + R.h + oy > gy + gh) continue;
+        let diff = 0, n = 0;
+        for (let j = 0; j < ringPts.length; j += 2) {
+          const q = px(ringPts[j], ringPts[j + 1]), r = px(ringPts[j] + ox, ringPts[j + 1] + oy);
+          diff += Math.abs(G[q] - G[r]) + Math.abs(G[q + 1] - G[r + 1]) + Math.abs(G[q + 2] - G[r + 2]); n++;
+        }
+        let s1 = 0, s2 = 0, m = 0;
+        for (let j = 0; j < inPts.length; j += 2) { const r = px(inPts[j] + ox, inPts[j + 1] + oy); const l = G[r] * 0.3 + G[r + 1] * 0.59 + G[r + 2] * 0.11; s1 += l; s2 += l * l; m++; }
+        const sd = m ? Math.sqrt(Math.max(0, s2 / m - (s1 / m) ** 2)) : 0;
+        const score = (n ? diff / n : 0) + sd * 0.8 + k * 4;
+        if (!best || score < best.score) best = { score, ox, oy };
+      }
+      if (!best) best = { ox: Math.round(D0 * (B.x0 + B.w / 2 < W / 2 ? 1 : -1)), oy: 0 };
+      return [+(best.ox / W).toFixed(5), +(best.oy / H).toFixed(5)];
     }
     function createDown(tool, dx, dy, p) {
       const k = docK();
@@ -2102,11 +3006,20 @@ void main() {
     function strokeDown(dx, dy) {
       let L = selLayer();
       const eraser = S.tool === "eraser";
-      let created = false, target = "strokes";
-      if (eraser) {
-        if (!L || !(L.type === "draw" || L.type === "image")) { toast("Select a photo or drawing layer to erase."); return; }
+      let created = false, target = "strokes", newMask = false;
+      if (S.maskEdit && L && L.id === S.maskEdit && L.lmask) {
         if (L.locked) { toast("This layer is locked."); return; }
-        target = L.type === "draw" ? "strokes" : "mask";
+        target = "lmask";
+      } else if (eraser) {
+        if (!L || L.type === "redact") { toast("Select a layer to erase."); return; }
+        if (L.locked) { toast("This layer is locked."); return; }
+        if (L.type === "draw") target = "strokes";
+        else if (L.type === "image") target = "mask";
+        else {
+          // Text, shapes and adjustment layers erase through a layer mask, so they stay editable.
+          if (!L.lmask) { L.lmask = { fill: 255, inv: false, on: true, ops: [] }; newMask = true; }
+          target = "lmask";
+        }
       } else if (!L || L.type !== "draw" || L.locked || !L.visible) {
         L = mkLayer("draw", { x: S.doc.w / 2, y: S.doc.h / 2, w: S.doc.w, h: S.doc.h, strokes: [] });
         insertLayer(L);
@@ -2115,8 +3028,14 @@ void main() {
       const b = eraser ? set.eraser : set.brush;
       const [u, v] = toNorm(L, dx, dy);
       const stroke = { id: uid(), tool: eraser ? "eraser" : b.mode === "highlighter" ? "highlighter" : "brush", color: b.color, size: b.size / L.w, hard: b.hard, opacity: eraser ? 1 : b.opacity, pts: [+u.toFixed(5), +v.toFixed(5)] };
+      if (target === "lmask") {
+        stroke.tool = "brush";
+        stroke.hide = S.maskEdit === L.id ? (eraser ? !set.mask.hide : set.mask.hide) : true;
+      }
+      const clip = clipFor(L);
+      if (clip) stroke.clip = clip;
       S.live = { layerId: L.id, target, stroke };
-      act = { type: "stroke", id: L.id, created, last: [dx, dy] };
+      act = { type: "stroke", id: L.id, created, newMask, last: [dx, dy] };
       requestDraw(true);
     }
 
@@ -2194,6 +3113,59 @@ void main() {
           requestDraw(true);
           return;
         }
+        case "sel": {
+          if (!act.moved && dist(p, act.p0) < 3) return;
+          act.moved = true;
+          const [dx, dy] = toD(...p);
+          if (act.mode === "lasso") {
+            const n = act.pts.length;
+            if (Math.hypot(dx - act.pts[n - 2], dy - act.pts[n - 1]) * V.z >= 2) act.pts.push(+dx.toFixed(2), +dy.toFixed(2));
+          } else {
+            act.b = [dx, dy];
+          }
+          requestDraw();
+          return;
+        }
+        case "grad": {
+          if (!act.moved && dist(p, act.p0) < 3) return;
+          act.moved = true;
+          let [bx, by] = toD(...p);
+          if (e.shiftKey) { const len = Math.hypot(bx - act.a[0], by - act.a[1]); const a = rad(Math.round(deg(Math.atan2(by - act.a[1], bx - act.a[0])) / 45) * 45); bx = act.a[0] + len * Math.cos(a); by = act.a[1] + len * Math.sin(a); }
+          act.b = [bx, by];
+          const T = layerById(S.live && S.live.layerId);
+          if (T) S.live.stroke.b = toNorm(T, bx, by).map((v) => +v.toFixed(5));
+          requestDraw(true);
+          return;
+        }
+        case "persp": {
+          if (!L) return;
+          const L0 = act.L0, hd = act.hd;
+          const fu = hd.hx > 0 ? 1 : 0, fv = hd.hy > 0 ? 1 : 0;
+          const cu = L0.flipX ? 1 - fu : fu, cv = L0.flipY ? 1 - fv : fv;
+          const j = cu === 0 ? (cv === 0 ? 0 : 3) : (cv === 0 ? 1 : 2);
+          const q = docToLayer({ ...L0, persp: null }, ...toD(...p));
+          const P = (L0.persp || [0, 0, 0, 0, 0, 0, 0, 0]).slice();
+          P[2 * j] = +clamp(q[0] - cu, -1.5, 1.5).toFixed(5);
+          P[2 * j + 1] = +clamp(q[1] - cv, -1.5, 1.5).toFixed(5);
+          L.persp = P;
+          act.moved = true;
+          requestDraw(true);
+          return;
+        }
+        case "skew": {
+          if (!L) return;
+          const L0 = act.L0, r0 = rad(L0.rot || 0);
+          const [ax, ay] = toD(...act.p0), [bx, by] = toD(...p);
+          const ddx = bx - ax, ddy = by - ay;
+          const lx = ddx * Math.cos(r0) + ddy * Math.sin(r0);
+          const t = skewT(L0) + (act.hd.hy * lx) / Math.max(1, L0.h / 2);
+          let sk = clamp(deg(Math.atan(t)), -70, 70);
+          if (e.shiftKey) sk = Math.round(sk / 5) * 5;
+          L.skx = Math.abs(sk) < 0.05 ? 0 : +sk.toFixed(2);
+          act.moved = true;
+          requestDraw(true);
+          return;
+        }
         case "crop-move": case "crop-h": case "crop-rot": cropMove(p, e); return;
       }
     }
@@ -2247,10 +3219,41 @@ void main() {
           requestDraw();
           syncPanelSoft();
           return;
-        case "scale": case "rotate": case "end":
-          if (a.moved) commit(a.type === "rotate" ? "Rotate layer" : "Resize layer", { panel: false });
+        case "scale": case "rotate": case "end": case "persp": case "skew":
+          if (a.moved) commit({ rotate: "Rotate layer", persp: "Distort layer", skew: "Skew layer" }[a.type] || "Resize layer", { panel: a.type === "persp" || a.type === "skew" ? true : false });
           syncPanelSoft();
           return;
+        case "sel": {
+          const D = S.doc;
+          if (!a.moved) {
+            if (a.op === "new" && D.selection) setSelection(null, "Deselect");
+            requestDraw();
+            return;
+          }
+          let part = null;
+          if (a.mode === "lasso") { if (a.pts.length >= 6) part = { kind: "poly", pts: a.pts }; }
+          else if (Math.abs(a.b[0] - a.a[0]) * V.z >= 2 && Math.abs(a.b[1] - a.a[1]) * V.z >= 2) {
+            part = { kind: "poly", pts: a.mode === "ellipse" ? ellipsePts(a.a[0], a.a[1], a.b[0], a.b[1]) : rectPts(a.a[0], a.a[1], a.b[0], a.b[1]) };
+          }
+          if (part) setSelection(combineSel(D.selection, a.op, part), a.mode === "lasso" ? "Lasso selection" : a.mode === "ellipse" ? "Ellipse selection" : "Rectangle selection");
+          requestDraw();
+          return;
+        }
+        case "grad": {
+          const lv = S.live;
+          S.live = null;
+          const T = lv && layerById(lv.layerId);
+          if (!a.moved || !T) {
+            if (a.created && T) dropLayer(T.id);
+            toast("Drag across the image to draw a gradient.");
+            requestDraw(true);
+            if (a.created) renderPanel();
+            return;
+          }
+          pushOp(T, lv.target, lv.stroke);
+          commit(lv.target === "lmask" ? "Mask gradient" : "Gradient", { panel: a.created });
+          return;
+        }
         case "create": {
           if (!L) return;
           if (!a.moved) {
@@ -2266,10 +3269,13 @@ void main() {
           S.live = null;
           const T = lv && layerById(lv.layerId);
           if (T) {
-            if (lv.target === "mask") (T.mask = T.mask || []).push(lv.stroke);
-            else T.strokes.push(lv.stroke);
+            if (lv.target === "retouch" && lv.stroke.tool === "spot") { try { lv.stroke.off = spotOffset(T, lv.stroke); } catch { lv.stroke.off = [0.05, 0]; } }
+            pushOp(T, lv.target, lv.stroke);
           }
-          commit(lv && lv.stroke.tool === "eraser" ? "Erase" : lv && lv.stroke.tool === "highlighter" ? "Highlight" : "Brush stroke", { panel: a.created });
+          const label = !lv ? "Brush stroke" : lv.target === "retouch" ? RETOUCH_NAME[lv.stroke.tool] || "Retouch"
+            : lv.target === "lmask" ? (S.maskEdit === lv.layerId ? (lv.stroke.hide ? "Hide on mask" : "Show on mask") : "Erase")
+              : lv.stroke.tool === "eraser" ? "Erase" : lv.stroke.tool === "highlighter" ? "Highlight" : "Brush stroke";
+          commit(label, { panel: a.created || a.newMask });
           return;
         }
         case "crop-move": case "crop-h": case "crop-rot": syncPanelSoft(); requestDraw(); return;
@@ -2281,9 +3287,12 @@ void main() {
       const a = act;
       act = null;
       S.guides = [];
-      if (a.type === "stroke") {
+      if (a.type === "stroke" || a.type === "grad") {
         S.live = null;
         if (a.created) { const i = idxOf(a.id); if (i >= 0) S.doc.layers.splice(i, 1); S.sel = null; }
+        if (a.newMask) { const L = layerById(a.id); if (L) delete L.lmask; }
+      } else if (a.type === "sel") {
+        /* nothing was changed */
       } else if (a.type === "create") {
         const i = idxOf(a.id);
         if (i >= 0) S.doc.layers.splice(i, 1);
@@ -2465,16 +3474,29 @@ void main() {
         L.y = q[1] - R.y;
         L.rot = normAngle((L.rot || 0) + C.angle);
       }
+      if (D.selection) {
+        const W0 = D.w, H0 = D.h;
+        D.selection = mapSel(D.selection, affOf((x, y) => { const q = rotAbout(x, y, W0 / 2, H0 / 2, C.angle); return [q[0] - R.x, q[1] - R.y]; }), 1, 2);
+      }
       D.w = nw; D.h = nh;
+      fitAdjustLayers(D);
       S.crop = null;
       cropBar.hidden = true;
       commit(C.angle ? "Crop and straighten" : "Crop");
       setTool("move");
       fitView();
     }
-    function transformDoc(fn, label) {
+    /** The affine map of a point function (document → document), for moving selections with the canvas. */
+    const affOf = (fn) => { const o = fn(0, 0), a = fn(1, 0), b = fn(0, 1); return [a[0] - o[0], a[1] - o[1], b[0] - o[0], b[1] - o[1], o[0], o[1]]; };
+    function fitAdjustLayers(D) {
+      for (const L of D.layers) if (L.type === "adjust" && !L.lmask) Object.assign(L, { x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, rot: 0, skx: 0, flipX: false, flipY: false });
+    }
+    function transformDoc(fn, label, selMap, fk = 1) {
       if (!S.doc) return;
+      const W0 = S.doc.w, H0 = S.doc.h;
       fn(S.doc);
+      if (S.doc.selection && selMap) S.doc.selection = mapSel(S.doc.selection, affOf((x, y) => selMap(x, y, W0, H0)), fk, 2);
+      fitAdjustLayers(S.doc);
       if (S.crop) initCrop();
       commit(label);
       fitView();
@@ -2488,22 +3510,18 @@ void main() {
           L.rot = normAngle((L.rot || 0) + 90 * dir);
         }
         D.w = H; D.h = W;
-      }, dir > 0 ? "Rotate right" : "Rotate left");
+      }, dir > 0 ? "Rotate right" : "Rotate left", (x, y, W, H) => (dir > 0 ? [H - y, x] : [y, W - x]));
     }
     function flipDoc(axis) {
       transformDoc((D) => {
         for (const L of D.layers) {
           if (axis === "h") { L.x = D.w - L.x; L.flipX = !L.flipX; } else { L.y = D.h - L.y; L.flipY = !L.flipY; }
           L.rot = normAngle(-(L.rot || 0));
+          if (L.skx) L.skx = -L.skx;
         }
-      }, axis === "h" ? "Flip horizontal" : "Flip vertical");
+      }, axis === "h" ? "Flip horizontal" : "Flip vertical", (x, y, W, H) => (axis === "h" ? [W - x, y] : [x, H - y]));
     }
-    function checkSize(w, hh) {
-      if (!(w >= 1 && hh >= 1)) return "Width and height must be at least 1 pixel.";
-      if (w > LIMIT_SIDE || hh > LIMIT_SIDE) return `Each side can be at most ${LIMIT_SIDE} pixels.`;
-      if (w * hh > LIMIT_AREA) return "That is more pixels than a browser canvas can hold.";
-      return null;
-    }
+    const checkSize = sizeProblem;
     function resizeDoc(nw, nh) {
       const err = checkSize(nw, nh);
       if (err) { toast(err, "warn"); return; }
@@ -2522,7 +3540,7 @@ void main() {
           }
         }
         D.w = nw; D.h = nh;
-      }, "Resize image");
+      }, "Resize image", (x, y, W, H) => [(x * nw) / W, (y * nh) / H], (nw / S.doc.w + nh / S.doc.h) / 2);
     }
     function canvasSizeDoc(nw, nh, ax, ay) {
       const err = checkSize(nw, nh);
@@ -2531,7 +3549,7 @@ void main() {
         const dx = (nw - D.w) * ax, dy = (nh - D.h) * ay;
         for (const L of D.layers) { L.x += dx; L.y += dy; }
         D.w = nw; D.h = nh;
-      }, "Canvas size");
+      }, "Canvas size", (x, y, W, H) => [x + (nw - W) * ax, y + (nh - H) * ay]);
     }
 
     /* ---------------------------------------------------------- text editing on the canvas */
@@ -2796,6 +3814,9 @@ void main() {
         case "shape": return shapePanel();
         case "brush": return brushPanel();
         case "eraser": return eraserPanel();
+        case "select": return selectPanel();
+        case "fill": return fillPanel();
+        case "retouch": return retouchPanel();
         case "redact": return redactPanel();
         case "picker": return pickerPanel();
         case "hand": case "zoom": return viewPanel();
@@ -2843,18 +3864,29 @@ void main() {
             numF("Y", () => L.y - L.h / 2, (v) => { L.y = v + L.h / 2; }, "px"),
             numF("W", () => L.w, setW, "px"),
             numF("H", () => L.h, setH, "px"),
-            numF("Angle", () => L.rot || 0, (v) => { L.rot = normAngle(v); }, "°")),
+            numF("Angle", () => L.rot || 0, (v) => { L.rot = normAngle(v); }, "°"),
+            L.type !== "text" && !isLine(L) ? numF("Skew", () => L.skx || 0, (v) => { L.skx = clamp(v, -70, 70); }, "°") : null),
           h("div", { class: "ed-image-btnrow" },
             ibtn("flipH", "Flip layer horizontally", () => { L.flipX = !L.flipX; commit("Flip layer"); }, { attrs: dis }),
             ibtn("flipV", "Flip layer vertically", () => { L.flipY = !L.flipY; commit("Flip layer"); }, { attrs: dis }),
             ibtn("rotateL", "Rotate layer 90° left", () => { L.rot = normAngle((L.rot || 0) - 90); commit("Rotate layer"); }, { attrs: dis }),
-            ibtn("rotateR", "Rotate layer 90° right", () => { L.rot = normAngle((L.rot || 0) + 90); commit("Rotate layer"); }, { attrs: dis })),
+            ibtn("rotateR", "Rotate layer 90° right", () => { L.rot = normAngle((L.rot || 0) + 90); commit("Rotate layer"); }, { attrs: dis }),
+            L.type !== "text" && !isLine(L) ? ibtn("persp", "Distort: drag the corners freely", () => { S.distort = !S.distort; requestDraw(); renderPanel(); }, { attrs: { ...dis, "aria-pressed": String(S.distort) }, cls: S.distort ? "is-on" : "" }) : null),
+          hasPersp(L) || L.skx ? tbtn("Reset distortion", () => { L.persp = null; L.skx = 0; commit("Reset distortion"); }, { attrs: dis }) : null,
+          L.type !== "text" && !isLine(L) ? note(coarse ? "Turn on Distort to drag each corner for perspective." : `Distort (or ${MOD}-drag a corner) moves corners freely for perspective. ${MOD}-drag the top or bottom edge to skew.`) : null,
         ]),
         section("Align to canvas", [h("div", { class: "ed-image-btnrow" },
           ibtn("alignL", "Align left", () => align("l"), { attrs: dis }), ibtn("alignCH", "Centre horizontally", () => align("ch"), { attrs: dis }), ibtn("alignR", "Align right", () => align("r"), { attrs: dis }),
           ibtn("alignT", "Align top", () => align("t"), { attrs: dis }), ibtn("alignCV", "Centre vertically", () => align("cv"), { attrs: dis }), ibtn("alignB", "Align bottom", () => align("b"), { attrs: dis }))]),
         section("Blending", layerBlendControls(L)),
       ];
+      if (L.type === "image") {
+        out.push(section("Remove background", [
+          slider({ label: "Tolerance", min: 4, max: 128, value: set.bgTol, def: 40, onInput: (v) => { set.bgTol = v; }, onCommit: () => saveSettings() }),
+          tbtn("Remove background", () => removeBackground(L), { icon: "target", attrs: dis }),
+          note("Works on plain or near-plain backgrounds, such as product shots and logos. It hides them with a layer mask you can paint to fix."),
+        ], { open: false }));
+      }
       const more = [];
       if (L.type === "text") more.push(tbtn("Edit text", () => startTextEdit(L, true), { icon: "text" }), tbtn("Text style", () => setTool("text"), { icon: "sliders" }));
       if (L.type === "shape") more.push(tbtn("Shape style", () => setTool("shape"), { icon: "sliders" }));
@@ -3015,8 +4047,220 @@ void main() {
     }
     function drawTargetNote(eraser) {
       const L = selLayer();
-      if (eraser) return note(L && (L.type === "draw" || L.type === "image") ? `Erasing on “${lname(L)}”. Erased pixels come back with undo.` : "Select a photo or drawing layer to erase it.");
-      return note(L && L.type === "draw" ? `Drawing on “${lname(L)}”.` : "Your strokes go on a new drawing layer above the selected one.");
+      const inSel = S.doc && !selEmpty(S.doc.selection) ? " Only inside the selection." : "";
+      if (S.maskEdit && L && L.id === S.maskEdit) return maskPaintControls(L, eraser);
+      if (eraser) return note(L && L.type !== "redact" ? `Erasing on “${lname(L)}”.${L.type === "image" || L.type === "draw" ? "" : " It erases through a layer mask, so the layer stays editable."}${inSel} Undo brings it back.` : "Select a layer to erase it.");
+      return note(L && L.type === "draw" ? `Drawing on “${lname(L)}”.${inSel}` : `Your strokes go on a new drawing layer above the selected one.${inSel}`);
+    }
+    /** While a layer mask is being painted: what the brush does to it. */
+    function maskPaintControls(L, eraser) {
+      return h("div", { class: "ed-image-maskbox" },
+        h("p", { class: "ed-image-note", text: `Painting the mask of “${lname(L)}”. ${eraser ? "The eraser does the opposite of the brush." : "Hide paints the layer away, Show paints it back."}` }),
+        seg([["hide", "Hide"], ["show", "Show"]], set.mask.hide ? "hide" : "show", (v) => { set.mask.hide = v === "hide"; saveSettings(); }, "Brush on the mask"),
+        tbtn("Done editing the mask", () => setMaskEdit(null), { icon: "check" }));
+    }
+    function setMaskEdit(id, quiet) {
+      S.maskEdit = id || null;
+      root.classList.toggle("is-maskedit", Boolean(S.maskEdit));
+      maskBar.hidden = !S.maskEdit;
+      if (S.maskEdit) {
+        const L = layerById(S.maskEdit);
+        maskBarText.textContent = L ? `Editing the mask of “${lname(L)}”` : "Editing a mask";
+        if (!["brush", "eraser", "fill"].includes(S.tool)) setTool("brush");
+      }
+      if (!quiet) { renderPanel(); requestDraw(); }
+    }
+    function newMask(L, fromSel) {
+      if (!L || L.locked) return;
+      const sel = S.doc.selection;
+      if (fromSel && !selEmpty(sel)) {
+        L.lmask = { fill: 0, inv: false, on: true, ops: [{ id: uid(), tool: "fill", hide: false, clip: mapSel(sel, docToLayerAff(L), 1 / Math.max(1e-6, L.w)) }] };
+        S.doc.selection = null;
+        commit("Mask from selection");
+      } else {
+        L.lmask = { fill: 255, inv: false, on: true, ops: [] };
+        commit("Add layer mask");
+        setMaskEdit(L.id);
+      }
+    }
+    /* Everything the selection tools can do with a selection. */
+    /** The selected layer or, with none selected, the only layer that fits (a one-photo document needs no extra click). */
+    function activeLayer(ok = () => true) {
+      const L = selLayer();
+      if (L || !S.doc) return L;
+      const c = S.doc.layers.filter((l) => l.visible && ok(l));
+      if (c.length !== 1) return null;
+      S.sel = c[0].id;
+      return c[0];
+    }
+    function needLayer() { const L = activeLayer(); if (!L) toast("Select a layer first."); else if (L.locked) { toast("This layer is locked."); return null; } return L; }
+    function deleteInSel() {
+      const D = S.doc, L = needLayer();
+      if (!L || selEmpty(D.selection)) return;
+      const clip = clipFor(L);
+      if (L.type === "image") (L.mask = L.mask || []).push({ id: uid(), tool: "clear", clip });
+      else if (L.type === "draw") L.strokes.push({ id: uid(), tool: "clear", clip });
+      else if (L.type === "redact") { toast("Redactions cannot be partly deleted. Delete the layer instead."); return; }
+      else {
+        if (!L.lmask || L.lmask.on === false) L.lmask = { fill: 255, inv: false, on: true, ops: [] };
+        L.lmask.ops.push({ id: uid(), tool: "fill", hide: !L.lmask.inv, clip });
+      }
+      commit("Delete selected pixels");
+    }
+    function fillSel() {
+      const D = S.doc;
+      if (selEmpty(D.selection)) return;
+      const T = paintTarget("Fill");
+      if (!T) return;
+      const clip = clipFor(T.L);
+      pushOp(T.L, T.target, T.target === "lmask" ? { id: uid(), tool: "fill", hide: set.mask.hide, clip } : { id: uid(), tool: "fill", color: set.brush.color, opacity: 1, clip });
+      commit("Fill selection");
+    }
+    function copySelToLayer() {
+      const D = S.doc, L = activeLayer();
+      if (!L) { toast("Select a layer first."); return; }
+      if (selEmpty(D.selection)) { duplicateLayer(); return; }
+      if (L.type === "redact") { toast("Redactions cannot be copied in part."); return; }
+      const c = structuredClone(L);
+      c.id = uid();
+      c.name = `${L.name} (copy)`;
+      c.locked = false;
+      const out = mapSel(D.selection, docToLayerAff(L), 1 / Math.max(1e-6, L.w));
+      out.inv = !out.inv;
+      if (!c.lmask || c.lmask.on === false) c.lmask = { fill: 255, inv: false, on: true, ops: [] };
+      c.lmask.ops.push({ id: uid(), tool: "fill", hide: !c.lmask.inv, clip: out });
+      insertLayer(c);
+      if (S.maskEdit) setMaskEdit(null, true);
+      commit("Copy to new layer");
+    }
+    function adjLayerFromSel() { addAdjustLayer(true); }
+    function cropToSel() {
+      const D = S.doc;
+      if (selEmpty(D.selection)) return;
+      const k = Math.min(1, 1600 / Math.max(D.w, D.h));
+      const w = Math.max(1, Math.round(D.w * k)), hh = Math.max(1, Math.round(D.h * k));
+      const m = renderSel(D.selection, w, hh, w / D.w, hh / D.h, getMask);
+      const a = m.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, hh).data;
+      let x0 = w, y0 = hh, x1 = -1, y1 = -1;
+      for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) if (a[(y * w + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (x1 < 0) { toast("The selection is empty."); return; }
+      const r = { x: x0 / k, y: y0 / k, w: (x1 + 1 - x0) / k, h: (y1 + 1 - y0) / k };
+      r.x = clamp(r.x, 0, D.w); r.y = clamp(r.y, 0, D.h); r.w = Math.min(r.w, D.w - r.x); r.h = Math.min(r.h, D.h - r.y);
+      setTool("crop");
+      S.crop.aspect = "free"; S.crop.angle = 0;
+      S.crop.rect = { ...r }; S.crop.base = { ...r };
+      renderPanel(); requestDraw();
+      toast("Check the frame, then Apply crop.");
+    }
+    function addAdjustLayer(fromSel) {
+      const D = S.doc;
+      if (!D) return;
+      const L = mkLayer("adjust", { x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, adj: {}, curves: null, levels: null, cb: null, post: null, filter: null });
+      if (fromSel && !selEmpty(D.selection)) {
+        L.lmask = { fill: 0, inv: false, on: true, ops: [{ id: uid(), tool: "fill", hide: false, clip: mapSel(D.selection, docToLayerAff(L), 1 / L.w) }] };
+      }
+      insertLayer(L);
+      if (S.maskEdit) setMaskEdit(null, true);
+      S.tab = "adjust";
+      renderTabs();
+      commit(L.lmask ? "Adjustment layer from selection" : "Add adjustment layer");
+    }
+    /** Remove a plain background from a photo layer: the colour range joined to its edges is hidden with the layer mask. */
+    async function removeBackground(L) {
+      const src = L && sources.get(L.src);
+      if (!src || L.locked) return;
+      setBusy("Removing the background…");
+      try {
+        const r = await floodMask(retouchedPreview(L, src).img, { mode: "border", tol: set.bgTol });
+        if (!r.count) { toast("No plain background found at the edges. Try a higher tolerance.", "warn"); return; }
+        const total = r.canvas.width * r.canvas.height;
+        if (r.count > total * 0.97) { toast("That would remove almost everything. Try a lower tolerance.", "warn"); return; }
+        const id = await addCanvasSource(r.canvas, "background");
+        const clip = { ops: [{ mode: "add", kind: "mask", src: id, m: [1, 0, 0, 1, 0, 0] }], inv: false, feather: +(0.7 / r.canvas.width).toFixed(6) };
+        if (!L.lmask || L.lmask.on === false) L.lmask = { fill: 255, inv: false, on: true, ops: [] };
+        L.lmask.ops.push({ id: uid(), tool: "fill", hide: !L.lmask.inv, clip });
+        commit("Remove background");
+        toast(`Removed ${Math.round((r.count / total) * 100)}% of the layer. Paint its mask to fix edges.`);
+      } catch (err) { toast(`Could not remove the background: ${err && err.message ? err.message : err}`, "err"); } finally { setBusy(null); }
+    }
+    function selectPanel() {
+      const sl = set.select, D = S.doc, has = !selEmpty(D.selection);
+      const out = [
+        seg([["rect", "Rectangle", "rect"], ["ellipse", "Ellipse", "ellipse"], ["lasso", "Lasso", "lasso"], ["wand", "Magic wand", "wand"]], sl.mode, (v) => { sl.mode = v; saveSettings(); renderPanel(); }, "Select by"),
+        seg([["new", "New"], ["add", "Add"], ["sub", "Subtract"], ["int", "Overlap"]], sl.op, (v) => { sl.op = v; saveSettings(); }, "Combine"),
+      ];
+      if (sl.mode === "wand") {
+        out.push(slider({ label: "Tolerance", min: 0, max: 128, value: sl.tol, def: 32, onInput: (v) => { sl.tol = v; }, onCommit: () => saveSettings() }),
+          check("Only connected pixels", sl.contiguous, (v) => { sl.contiguous = v; saveSettings(); }));
+      }
+      out.push(h("div", { class: "ed-image-grid2" },
+        tbtn("Select all", () => selectAll(), { title: `Select all (${MOD}A)` }),
+        tbtn("Deselect", () => deselect(), { title: `Deselect (${MOD}D)`, attrs: has ? {} : { disabled: true } }),
+        tbtn("Invert", () => invertSel(), { icon: "invert", title: `Invert selection (⇧${MOD}I)` }),
+        tbtn("Background", () => selectBackground(), { icon: "target", title: "Select the plain background that touches the edges" })));
+      if (sl.mode !== "wand") out.push(slider({ label: "Background tolerance", min: 0, max: 128, value: set.bgTol, def: 40, onInput: (v) => { set.bgTol = v; }, onCommit: () => saveSettings() }));
+      if (has) {
+        const sel = D.selection;
+        out.push(slider({ label: "Feather", min: 0, max: Math.max(50, Math.round(Math.min(D.w, D.h) / 8)), value: Math.round(sel.feather || 0), def: 0, unit: "px",
+          onInput: (v) => { D.selection.feather = v; requestDraw(true); }, onCommit: () => commit("Feather selection", { panel: false, merge: true }) }));
+        const L = selLayer() || (D.layers.filter((l) => l.visible).length === 1 ? D.layers.find((l) => l.visible) : null);
+        out.push(section("With the selection", [
+          h("div", { class: "ed-image-grid2" },
+            tbtn("Delete pixels", () => deleteInSel(), { icon: "trash", title: "Delete what is selected on this layer (Delete)", attrs: L ? {} : { disabled: true } }),
+            tbtn("Fill", () => fillSel(), { icon: "fill", title: "Fill with the brush colour" }),
+            tbtn("Copy to layer", () => copySelToLayer(), { icon: "duplicate", title: `Copy to a new layer (${MOD}J)`, attrs: L ? {} : { disabled: true } }),
+            tbtn("Layer mask", () => newMask(activeLayer(), true), { icon: "mask", title: "Mask the selected layer to the selection", attrs: L && !L.locked ? {} : { disabled: true } }),
+            tbtn("Adjust only this", () => adjLayerFromSel(), { icon: "adjLayer", title: "New adjustment layer limited to the selection" }),
+            tbtn("Crop to it", () => cropToSel(), { icon: "crop" })),
+        ]));
+      }
+      out.push(note(coarse ? "Drag to select. Use Combine to add to or take from the selection. Edits, brushes and filters only change what is selected." : "Drag to select. Shift adds, Alt subtracts, Shift+Alt intersects. Brushes, fills, erasing and deleting only change what is selected. M rectangle, L lasso, W wand."));
+      return out;
+    }
+    function fillPanel() {
+      const f = set.fill;
+      const L = selLayer();
+      const out = [seg([["gradient", "Gradient"], ["bucket", "Paint bucket"]], f.mode, (v) => { f.mode = v; saveSettings(); renderPanel(); }, "Tool")];
+      const masking = S.maskEdit && L && L.id === S.maskEdit;
+      if (f.mode === "gradient") {
+        out.push(seg([["linear", "Linear"], ["radial", "Radial"]], f.kind, (v) => { f.kind = v; saveSettings(); }, "Shape"));
+        if (!masking) {
+          out.push(colorField({ label: "Start colour", value: set.brush.color, onInput: (c) => { set.brush.color = c; }, onCommit: () => saveSettings() }),
+            seg([["transparent", "To transparent"], ["color", "To a colour"]], f.to, (v) => { f.to = v; saveSettings(); renderPanel(); }, "Ends"));
+          if (f.to === "color") out.push(colorField({ label: "End colour", value: f.c2, onInput: (c) => { f.c2 = c; }, onCommit: () => saveSettings() }));
+        }
+      } else {
+        if (!masking) out.push(colorField({ label: "Colour", value: set.brush.color, onInput: (c) => { set.brush.color = c; }, onCommit: () => saveSettings() }));
+        out.push(slider({ label: "Tolerance", min: 0, max: 128, value: f.tol, def: 32, onInput: (v) => { f.tol = v; }, onCommit: () => saveSettings() }),
+          check("Only connected pixels", f.contiguous, (v) => { f.contiguous = v; saveSettings(); }));
+      }
+      if (!masking) out.push(slider({ label: "Opacity", min: 5, max: 100, value: Math.round(f.opacity * 100), def: 100, unit: "%", onInput: (v) => { f.opacity = v / 100; }, onCommit: () => saveSettings() }));
+      out.push(masking ? maskPaintControls(L, false) : note(`${f.mode === "gradient" ? (coarse ? "Drag across the image to draw the gradient." : "Drag across the image to draw the gradient. Shift snaps to 45°.") : "Click an area to fill it with colour. Tolerance sets how alike the pixels must be."} ${L && L.type === "draw" ? `It goes on “${lname(L)}”.` : "It goes on a new drawing layer."}${!selEmpty(S.doc.selection) ? " Only inside the selection." : ""}`));
+      return out;
+    }
+    function retouchPanel() {
+      const b = set.retouch, L = selLayer();
+      const grid = h("div", { class: "ed-image-rgrid", role: "radiogroup", "aria-label": "Retouch tool" }, RETOUCH.map(([id, label, ic]) => h("button", {
+        type: "button", role: "radio", class: "ed-image-segb", "aria-checked": String(b.mode === id), title: label,
+        onClick: () => { b.mode = id; S.pickSrc = false; saveSettings(); renderPanel(); requestDraw(); },
+      }, icon(ic, 16), h("span", { text: label }))));
+      const out = [grid,
+        slider({ label: "Size", min: 2, max: 600, value: b.size, def: 40, unit: "px", onInput: (v) => { b.size = v; requestDraw(); }, onCommit: () => saveSettings() }),
+        slider({ label: "Hardness", min: 0, max: 100, value: Math.round(b.hard * 100), def: 50, unit: "%", onInput: (v) => { b.hard = v / 100; }, onCommit: () => saveSettings() })];
+      if (!["spot", "heal"].includes(b.mode)) out.push(slider({ label: "Strength", min: 1, max: 100, value: Math.round(b.amt * 100), def: 50, unit: "%", onInput: (v) => { b.amt = v / 100; }, onCommit: () => saveSettings() }));
+      if (b.mode === "clone" || b.mode === "heal") {
+        const setB = tbtn(S.pickSrc ? "Tap the source…" : S.cloneSrc ? "Set a new source" : "Set source", () => { S.pickSrc = !S.pickSrc; renderPanel(); if (S.pickSrc) toast(coarse ? "Tap the spot to copy from." : "Click the spot to copy from."); }, { icon: "target", attrs: { "aria-pressed": String(S.pickSrc) } });
+        out.push(h("div", { class: "ed-image-grid2" }, setB, tbtn("Clear source", () => { S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; renderPanel(); requestDraw(); }, { attrs: S.cloneSrc ? {} : { disabled: true } })));
+      }
+      const tips = {
+        spot: "Paint over a blemish, dust or a small object. The editor finds matching texture nearby and blends it in.",
+        heal: "Set a source, then paint. It copies the source's texture and keeps the light and colour of where you paint.",
+        clone: "Set a source, then paint to copy it exactly. The source follows your brush.",
+        dodge: "Paint to lighten.", burn: "Paint to darken.", sharpen: "Paint to sharpen details.", blur: "Paint to soften.",
+      };
+      out.push(note(`${tips[b.mode]}${b.mode === "clone" || b.mode === "heal" ? (coarse ? "" : " Alt-click also sets the source.") : ""}`));
+      out.push(note(L && L.type === "image" ? `Retouching “${lname(L)}”${!selEmpty(S.doc.selection) ? ", only inside the selection" : ""}. Every stroke can be undone and the original stays untouched.` : "Select a photo layer to retouch it."));
+      return out;
     }
     function brushPanel() {
       const b = set.brush;
@@ -3108,33 +4352,55 @@ void main() {
       for (const k of Object.keys(L.adj)) if (!L.adj[k]) delete L.adj[k];
       commit("Auto adjust");
     }
+    let cbTone = "m";
     function adjustPanel() {
       const L = adjTarget();
-      if (!L) return [note("Adjustments work on photo layers. Open a photo or add one as a layer."), tbtn("Add a photo…", () => pick("layer"), { icon: "image" })];
-      const multi = S.doc.layers.filter((l) => l.type === "image").length > 1;
+      const newAdjB = tbtn("New adjustment layer", () => addAdjustLayer(true), { icon: "adjLayer", title: "Adjust every layer below it, without changing them (limited to the selection if there is one)" });
+      if (!L) return [note("Adjustments work on photo layers and adjustment layers."), newAdjB, tbtn("Add a photo…", () => pick("layer"), { icon: "image" })];
+      const isAdj = L.type === "adjust";
+      const multi = S.doc.layers.filter((l) => l.type === "image" || l.type === "adjust").length > 1;
       const histo = h("canvas", { class: "ed-image-histo", width: 536, height: 128, role: "img", "aria-label": "Histogram" });
       const holdB = tbtn("Compare", () => {}, { icon: "compare", title: "Hold to see the original (or hold \\)" });
       holdB.addEventListener("pointerdown", (e) => { e.preventDefault(); setCompare(true, true); });
       for (const t of ["pointerup", "pointerleave", "pointercancel"]) holdB.addEventListener(t, () => { if (S.compareHold) setCompare(false); });
       holdB.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCompare(!S.compare); } });
       const out = [
-        h("div", { class: "ed-image-head" }, h("span", { class: "ed-image-headico" }, icon("image", 16)), h("b", { text: lname(L) }), multi ? h("small", { text: "Select another photo layer to adjust it" }) : null),
+        h("div", { class: "ed-image-head" }, h("span", { class: "ed-image-headico" }, icon(isAdj ? "adjLayer" : "image", 16)), h("b", { text: lname(L) }), isAdj ? h("small", { text: "Changes every layer below" }) : multi ? h("small", { text: "Select another layer to adjust it" }) : null),
         histo,
         h("div", { class: "ed-image-grid3" },
-          tbtn("Auto", () => autoAdjust(L), { icon: "wand", title: "Balance exposure, contrast and colour automatically" }),
+          isAdj ? null : tbtn("Auto", () => autoAdjust(L), { icon: "wand", title: "Balance exposure, contrast and colour automatically" }),
           holdB,
-          tbtn("Reset", () => { L.adj = {}; L.curves = null; L.levels = null; commit("Reset adjustments"); }, { title: "Reset all adjustments" })),
+          tbtn("Reset", () => { L.adj = {}; L.curves = null; L.levels = null; L.cb = null; L.post = null; commit("Reset adjustments"); }, { title: "Reset all adjustments" })),
+        isAdj ? null : newAdjB,
       ];
       for (const [gname, items] of ADJ_GROUPS) {
         out.push(section(gname, items.map(([key, label, min, max]) => slider({
           label, min, max, value: (L.adj && L.adj[key]) || 0, def: 0,
           onInput: (v) => setAdj(L, key, v), onCommit: () => commit(label, { panel: false }),
-        })), { open: gname !== "Effects" || ["vignette", "grain", "fade"].some((k) => L.adj && L.adj[k]) }));
+        })), { open: gname !== "Effects" || ["vignette", "grain", "fade", "pixelate"].some((k) => L.adj && L.adj[k]) }));
       }
       out.push(section("Levels", levelsEditor(L), { open: !isIdentityLevels(L.levels) }));
       out.push(section("Curves", [curvesEditor(L)], { open: Boolean(L.curves) }));
-      out.push(note(`${coarse ? "Double-tap a slider's name to reset it." : "Double-click a slider to reset it."} Adjustments never change the original pixels.`));
-      return out;
+      // Colour balance: shift shadows, midtones or highlights toward a colour.
+      const cbOf = () => L.cb || { s: [0, 0, 0], m: [0, 0, 0], h: [0, 0, 0] };
+      const cbRows = [["Cyan – Red", 0], ["Magenta – Green", 1], ["Yellow – Blue", 2]].map(([label, k]) => slider({
+        label, min: -100, max: 100, value: cbOf()[cbTone][k], def: 0,
+        onInput: (v) => { const c = structuredClone(cbOf()); c[cbTone][k] = v; L.cb = hasCb(c) ? c : null; requestDraw(true); },
+        onCommit: () => commit("Colour balance", { panel: false }),
+      }));
+      out.push(section("Colour balance", [
+        seg([["s", "Shadows"], ["m", "Midtones"], ["h", "Highlights"]], cbTone, (v) => { cbTone = v; cbRows.forEach((r, k) => r.setValue(cbOf()[v][k])); }, "Tones"),
+        ...cbRows,
+      ], { open: hasCb(L.cb) }));
+      const postOf = () => L.post || { invert: false, posterize: 0, threshold: 0 };
+      const setPost = (k, v) => { const q = { ...postOf(), [k]: v }; L.post = hasPost(q) ? q : null; requestDraw(true); };
+      out.push(section("Invert, posterize, threshold", [
+        check("Invert colours", postOf().invert, (v) => { setPost("invert", v); commit(v ? "Invert" : "Remove invert", { panel: false }); }),
+        slider({ label: "Posterize (levels)", min: 0, max: 32, value: postOf().posterize || 0, def: 0, onInput: (v) => setPost("posterize", v === 1 ? 2 : v), onCommit: () => commit("Posterize", { panel: false }) }),
+        slider({ label: "Threshold", min: 0, max: 255, value: postOf().threshold || 0, def: 0, onInput: (v) => setPost("threshold", v), onCommit: () => commit("Threshold", { panel: false }) }),
+      ], { open: hasPost(L.post) }));
+      out.push(note(`${coarse ? "Double-tap a slider's name to reset it." : "Double-click a slider to reset it."} ${isAdj ? "An adjustment layer changes the layers below it; paint its mask to limit where." : "Adjustments never change the original pixels."}`));
+      return out.filter(Boolean);
     }
     /** Levels: input black/white points, midtone gamma, output range. Runs before the curve. */
     function levelsEditor(L) {
@@ -3272,7 +4538,7 @@ void main() {
     }
     function filtersPanel() {
       const L = adjTarget();
-      if (!L) return [note("Filters work on photo layers. Open a photo or add one as a layer."), tbtn("Add a photo…", () => pick("layer"), { icon: "image" })];
+      if (!L) return [note("Filters work on photo layers and adjustment layers."), tbtn("New adjustment layer", () => addAdjustLayer(true), { icon: "adjLayer" }), tbtn("Add a photo…", () => pick("layer"), { icon: "image" })];
       const cur = L.filter && L.filter.id;
       const out = [];
       if (cur) {
@@ -3295,10 +4561,10 @@ void main() {
     let thumbJob = 0;
     function drawFilterThumbs() {
       const L = adjTarget();
-      const src = L && sources.get(L.src);
+      const src = L && (L.type === "adjust" ? { id: `doc${S.hi}`, prev: docCanvas } : sources.get(L.src));
       if (!src) return;
       const th = thumbOf(src);
-      const base = JSON.stringify([L.adj, L.curves, L.levels]);
+      const base = JSON.stringify([L.adj, L.curves, L.levels, L.cb, L.post]);
       const els = [...panel.querySelectorAll(".ed-image-fcanvas")];
       const job = ++thumbJob;
       if (tcache.size > 240) tcache.clear();
@@ -3349,6 +4615,7 @@ void main() {
             { label: "Text", icon: "textLayer", onClick: () => { setTool("text"); createText(D.w / 2, D.h / 2); } },
             { label: "Shape", icon: "shape", onClick: () => addShapeCentred() },
             { label: "Drawing layer", icon: "drawLayer", onClick: () => addDrawLayer() },
+            { label: "Adjustment layer", icon: "adjLayer", onClick: () => addAdjustLayer(true) },
           ]), { attrs: { "aria-haspopup": "menu" } }),
           ibtn("duplicate", "Duplicate layer", () => duplicateLayer(), { title: `Duplicate (${MOD}J)`, attrs: L ? {} : { disabled: true } }),
           ibtn("arrowUp", "Move layer up", () => moveLayer(1), { attrs: L && i < D.layers.length - 1 ? {} : { disabled: true } }),
@@ -3356,8 +4623,28 @@ void main() {
           ibtn("mergeDown", "Merge down", () => mergeDown(), { attrs: L && i > 0 ? {} : { disabled: true } }),
           ibtn("trash", "Delete layer", () => deleteLayer(), { title: "Delete layer (Delete)", attrs: L ? {} : { disabled: true } })),
         tbtn("Flatten image", () => flattenDoc(), { icon: "flatten", attrs: D.layers.length > 1 ? {} : { disabled: true } }),
+        L && L.type !== "redact" ? maskSection(L) : null,
         historySection());
-      return out;
+      return out.filter(Boolean);
+    }
+    function maskSection(L) {
+      const dis = L.locked ? { disabled: true } : {};
+      if (!L.lmask) {
+        return section("Layer mask", [
+          h("div", { class: "ed-image-grid2" },
+            tbtn("Add mask", () => newMask(L, false), { icon: "mask", attrs: dis }),
+            tbtn("From selection", () => newMask(L, true), { icon: "select", attrs: !L.locked && !selEmpty(S.doc.selection) ? {} : { disabled: true } })),
+          note("A mask hides parts of a layer without erasing them. Paint it with the brush, eraser or gradient."),
+        ]);
+      }
+      const lm = L.lmask, editing = S.maskEdit === L.id;
+      return section("Layer mask", [
+        h("div", { class: "ed-image-grid2" },
+          tbtn(editing ? "Done editing" : "Edit mask", () => setMaskEdit(editing ? null : L.id), { icon: editing ? "check" : "brush", attrs: { ...dis, "aria-pressed": String(editing) } }),
+          tbtn("Invert mask", () => { lm.inv = !lm.inv; commit("Invert mask"); }, { icon: "invert", attrs: dis }),
+          tbtn(lm.on === false ? "Turn on" : "Turn off", () => { lm.on = lm.on === false; commit(lm.on ? "Turn mask on" : "Turn mask off"); }, { attrs: dis }),
+          tbtn("Delete mask", () => { delete L.lmask; if (editing) setMaskEdit(null, true); commit("Delete mask"); }, { icon: "trash", attrs: dis })),
+      ]);
     }
     function layerRow(L, list) {
       const sel = L.id === S.sel;
@@ -3367,7 +4654,12 @@ void main() {
         class: `ed-image-lrow${sel ? " is-sel" : ""}${L.visible ? "" : " is-hidden"}`, role: "option", "aria-selected": String(sel), tabindex: sel || (!S.sel && L === S.doc.layers[S.doc.layers.length - 1]) ? "0" : "-1", dataset: { id: L.id },
       },
         grip,
-        h("canvas", { class: "ed-image-lthumb", width: 80, height: 80, dataset: { id: L.id }, "aria-hidden": "true" }),
+        h("span", { class: "ed-image-lthumbs" },
+          h("canvas", { class: "ed-image-lthumb", width: 80, height: 80, dataset: { id: L.id }, "aria-hidden": "true" }),
+          L.lmask ? h("button", {
+            type: "button", class: `ed-image-mthumb${S.maskEdit === L.id ? " is-on" : ""}${L.lmask.on === false ? " is-off" : ""}`, "aria-label": `${S.maskEdit === L.id ? "Stop editing" : "Edit"} the mask of ${lname(L)}`, "aria-pressed": String(S.maskEdit === L.id),
+            title: "Layer mask: click to paint it", onClick: () => { select(L.id); setMaskEdit(S.maskEdit === L.id ? null : L.id); },
+          }, h("canvas", { class: "ed-image-mcanvas", width: 80, height: 80, dataset: { id: L.id } })) : null),
         nameS,
         ibtn(L.visible ? "eye" : "eyeOff", L.visible ? `Hide ${lname(L)}` : `Show ${lname(L)}`, () => { L.visible = !L.visible; commit(L.visible ? "Show layer" : "Hide layer"); }, { cls: "ed-image-ib--sm", attrs: { "aria-pressed": String(!L.visible) } }),
         ibtn(L.locked ? "lock" : "unlock", L.locked ? `Unlock ${lname(L)}` : `Lock ${lname(L)}`, () => { L.locked = !L.locked; commit(L.locked ? "Lock layer" : "Unlock layer"); }, { cls: `ed-image-ib--sm${L.locked ? " is-on" : ""}`, attrs: { "aria-pressed": String(L.locked) } }));
@@ -3440,6 +4732,16 @@ void main() {
       inp.addEventListener("blur", () => finish(true));
     }
     function drawLayerThumbs() {
+      for (const c of panel.querySelectorAll(".ed-image-mcanvas")) {
+        const L = layerById(c.dataset.id);
+        if (!L || !L.lmask) continue;
+        const s = Math.min(72 / L.w, 72 / L.h), bw = Math.max(1, Math.round(L.w * s)), bh = Math.max(1, Math.round(L.h * s));
+        const M = renderLayerMask(L.lmask, bw, bh, getMask);
+        const x = c.getContext("2d");
+        x.clearRect(0, 0, 80, 80);
+        x.fillStyle = "#000000"; x.fillRect((80 - bw) / 2, (80 - bh) / 2, bw, bh);
+        x.drawImage(M, (80 - bw) / 2, (80 - bh) / 2);
+      }
       for (const c of panel.querySelectorAll(".ed-image-lthumb")) {
         const L = layerById(c.dataset.id);
         if (!L) continue;
@@ -3448,6 +4750,13 @@ void main() {
         if (L.type === "redact") {
           x.fillStyle = L.mode === "box" ? L.color || "#000" : "#8a8f98";
           x.fillRect(10, 26, 60, 28);
+          continue;
+        }
+        if (L.type === "adjust") {
+          // Half dark, half light: the usual sign for an adjustment.
+          x.beginPath(); x.arc(40, 40, 26, 0, Math.PI * 2); x.fillStyle = "#ecedf0"; x.fill();
+          x.beginPath(); x.arc(40, 40, 26, -Math.PI / 2, Math.PI / 2); x.closePath(); x.fillStyle = "#3b3f47"; x.fill();
+          x.beginPath(); x.arc(40, 40, 26, 0, Math.PI * 2); x.strokeStyle = "#8a8f98"; x.lineWidth = 2; x.stroke();
           continue;
         }
         if (L.type === "text") {
@@ -3648,6 +4957,9 @@ void main() {
           ["Pinch", "Zoom in and out"],
           ["Two-finger drag", "Pan the picture"],
           ["Double-tap text", "Edit the text on the image"],
+          ["Select tool", "Drag a rectangle, ellipse or lasso; tap with the wand"],
+          ["Retouch, Set source", "Then tap the spot to copy from"],
+          ["Move, Distort", "Drag corners freely for perspective"],
           ["Double-tap a slider name", "Reset the slider"],
           ["Corner handle", "Resize and keep the shape"],
           ["Round handle", "Rotate"],
@@ -3656,10 +4968,11 @@ void main() {
         return;
       }
       const rows = [
-        ["Tools", [["V", "Move and transform"], ["C", "Crop, rotate and straighten"], ["T", "Text"], ["U", "Shapes"], ["B", "Brush"], ["E", "Eraser"], ["R", "Redact"], ["I", "Eyedropper"], ["H", "Hand"], ["Z", "Zoom"]]],
-        ["Edit", [[`${MOD}Z`, "Undo"], [`⇧${MOD}Z / Ctrl+Y`, "Redo"], [`${MOD}J`, "Duplicate layer"], ["Delete", "Delete layer"], ["Arrows", "Nudge 1 px (Shift: 10 px)"], ["[  ]", "Brush size"], ["Enter / Esc", "Apply / cancel crop"]]],
+        ["Tools", [["V", "Move and transform"], ["M / L / W", "Select: rectangle, lasso, magic wand"], ["C", "Crop, rotate and straighten"], ["T", "Text"], ["U", "Shapes"], ["B", "Brush"], ["E", "Eraser"], ["G / K", "Gradient / paint bucket"], ["J / S / O", "Spot heal / clone / dodge"], ["R", "Redact"], ["I", "Eyedropper"], ["H", "Hand"], ["Z", "Zoom"]]],
+        ["Edit", [[`${MOD}Z`, "Undo"], [`⇧${MOD}Z / Ctrl+Y`, "Redo"], [`${MOD}J`, "Duplicate layer (or copy the selection to one)"], ["Delete", "Delete layer (or the selected pixels)"], ["Arrows", "Nudge 1 px (Shift: 10 px)"], ["[  ]", "Brush size"], ["Enter / Esc", "Apply / cancel crop"]]],
+        ["Select", [[`${MOD}A`, "Select all"], [`${MOD}D`, "Deselect"], [`⇧${MOD}I`, "Invert selection"], ["Shift / Alt + drag", "Add to / subtract from it"], ["Alt-click", "Set the clone or heal source"]]],
         ["View", [[`${MOD}0`, "Fit on screen"], [`${MOD}1`, "100 %"], [`${MOD}+ / ${MOD}−`, "Zoom in / out"], [`${MOD}-scroll, pinch`, "Zoom at the pointer"], ["Space-drag", "Pan"], ["Hold \\", "Show the original"]]],
-        ["Transform", [["Shift + drag handle", "Keep proportions"], ["Alt + drag handle", "Scale from the centre"], ["Shift + rotate", "Snap to 15°"], [`${MOD} + drag`, "Move without snapping"]]],
+        ["Transform", [["Shift + drag handle", "Keep proportions"], ["Alt + drag handle", "Scale from the centre"], ["Shift + rotate", "Snap to 15°"], [`${MOD} + drag`, "Move without snapping"], [`${MOD} + drag corner`, "Distort (perspective)"], [`${MOD} + drag top edge`, "Skew"]]],
         ["File", [[`${MOD}O`, "Open image"], [`${MOD}V`, "Paste an image (as a layer when one is open)"], [`${MOD}E`, "Export"], ["?", "This list"]]],
       ];
       dialog("Keyboard shortcuts", h("div", { class: "ed-image-keys" }, rows.map(([t, list]) => h("section", {}, h("h3", { text: t }), h("dl", {}, list.map(([k, d]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: d })]))))), null, { cls: "ed-image-dlg--wide" });
@@ -3702,7 +5015,7 @@ void main() {
     async function renderDocAt(doc, ow, oh, tok, onProg) {
       const sx = ow / doc.w, sy = oh / doc.h;
       const contents = new Map();
-      const vis = doc.layers.filter((l) => l.visible && l.type !== "redact");
+      const vis = doc.layers.filter((l) => l.visible && l.type !== "redact" && l.type !== "adjust");
       let i = 0;
       for (const L of vis) {
         if (tok && tok.cancelled) throw new Error("cancelled");
@@ -3714,14 +5027,47 @@ void main() {
         else if (L.type === "draw") {
           const c = newCanvas(L.w * sx, L.h * sy);
           const x = c.getContext("2d");
-          for (const st of L.strokes) drawStroke(x, st, c.width, c.height);
+          for (const st of L.strokes) drawOp(x, st, c.width, c.height, getMask);
           contents.set(L.id, { img: c, mx: 0, my: 0 });
         }
         await new Promise((r) => setTimeout(r, 0));
       }
-      const out = newCanvas(ow, oh);
-      compose(out.getContext("2d"), doc, sx, sy, (L) => contents.get(L.id), null);
+      const out = newCanvas(ow, oh), ox = out.getContext("2d");
+      const get = (L) => contents.get(L.id);
+      const fx = { mask: (L, r) => applyLayerMask(L, r, getMask) };
+      // Adjustment layers act on everything composed below them, so the picture is built in runs between them.
+      let from = 0;
+      const n = doc.layers.length;
+      for (let i = 0; i <= n; i++) {
+        const L = doc.layers[i];
+        if (i < n && !(L.visible && L.type === "adjust")) continue;
+        compose(ox, doc, sx, sy, get, { fx, from, to: i, clear: from === 0 });
+        if (i < n) {
+          if (tok && tok.cancelled) throw new Error("cancelled");
+          if (onProg) onProg(0.85, `Applying ${lname(L)}…`);
+          const processed = await adjustFull(L, out);
+          drawAdjusted(ox, L, processed, adjustMaskCanvas(L, ow, oh, sx, sy, 0, 0, getMask));
+        }
+        from = i + 1;
+      }
       return out;
+    }
+    /** An adjustment layer's effect on a whole canvas, for export and merging (GPU, else the worker). */
+    async function adjustFull(L, c) {
+      const U = uniformsOf(effAdj(L)), lut = buildLut(L), pix = pixFrac((L.adj && L.adj.pixelate) || 0);
+      if (isNeutral(U) && !lut && !pix) return null;
+      let out = c;
+      if (!(isNeutral(U) && !lut)) {
+        const g = getGfx();
+        let done = null;
+        if (g && c.width <= g.maxTex && c.height <= g.maxTex) {
+          try { done = g.process(`export:${uid()}`, c, c.width, c.height, U, lut, null); } catch { done = null; }
+          try { g.dropSource("export"); } catch { /* lost context */ }
+          if (done) { const t = newCanvas(c.width, c.height); t.getContext("2d").drawImage(done, 0, 0); done = t; }
+        }
+        out = done || (await cpuProcess(c, c.width, c.height, U, lut));
+      }
+      return pix ? pixelateCanvas(out, pix) : out;
     }
     async function fullImageContent(L, sx, sy) {
       const src = sources.get(L.src);
@@ -3737,8 +5083,10 @@ void main() {
         bx.drawImage(bmp, 0, 0, pw, ph);
         bmp.close();
       }
+      for (const op of L.retouch || []) { try { applyRetouch(base, op, getMask); } catch { /* a bad operation leaves the pixels alone */ } }
       const U = uniformsOf(effAdj(L));
       const lut = buildLut(L);
+      const pix = pixFrac((L.adj && L.adj.pixelate) || 0);
       let img = base;
       if (!(isNeutral(U) && !lut)) {
         const g = getGfx();
@@ -3749,11 +5097,12 @@ void main() {
         }
         img = done || (await cpuProcess(base, pw, ph, U, lut));
       }
+      if (pix) img = pixelateCanvas(img, pix);
       if (L.mask && L.mask.length) {
         const m = newCanvas(img.width, img.height);
         const x = m.getContext("2d");
         x.drawImage(img, 0, 0);
-        for (const st of L.mask) drawStroke(x, st, m.width, m.height);
+        for (const st of L.mask) drawOp(x, st, m.width, m.height, getMask);
         img = m;
       }
       return { img, mx: 0, my: 0 };
@@ -4019,8 +5368,10 @@ void main() {
       } finally { setBusy(null); }
     }
     function afterOpen(label) {
+      S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; S.distort = false;
+      setMaskEdit(null, true);
       pruneSources();
-      pcache.clear(); mcache.clear(); dcache.clear(); cache.clear(); tcache.clear(); thumbSrc.clear();
+      pcache.clear(); mcache.clear(); dcache.clear(); rcache.clear(); lmcache.clear(); acache.clear(); cache.clear(); tcache.clear(); thumbSrc.clear();
       emptyEl.hidden = true;
       root.classList.add("has-doc");
       S.crop = null;
@@ -4062,8 +5413,8 @@ void main() {
     async function pruneSources() {
       try {
         const keep = new Set();
-        if (S.doc) for (const l of S.doc.layers) if (l.type === "image") keep.add(l.src);
-        for (const e of S.hist) for (const l of e.doc.layers) if (l.type === "image") keep.add(l.src);
+        if (S.doc) srcRefs(S.doc, keep);
+        for (const e of S.hist) srcRefs(e.doc, keep);
         const keys = await idbKeys("srcs");
         for (const k of keys || []) if (!keep.has(k) && !sources.has(k)) await idbDel("srcs", k);
       } catch { /* ignore */ }
@@ -4073,7 +5424,7 @@ void main() {
       if (!sess || !sess.doc || !Array.isArray(sess.doc.layers)) return false;
       setBusy("Restoring your last session…");
       try {
-        const ids = new Set(sess.doc.layers.filter((l) => l.type === "image").map((l) => l.src));
+        const ids = srcRefs(sess.doc);
         for (const id of ids) {
           const rec = await idbGet("srcs", id);
           if (!rec || !rec.blob) continue;
@@ -4102,6 +5453,8 @@ void main() {
     async function newSession() {
       endTextEdit();
       S.doc = null; S.sel = null; S.hist = []; S.hi = -1; S.crop = null;
+      S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; S.distort = false;
+      setMaskEdit(null, true);
       cropBar.hidden = true;
       sources.clear();
       pruneCaches();
@@ -4143,18 +5496,22 @@ void main() {
       if (mod && k === "0") { e.preventDefault(); fitView(); return; }
       if (mod && k === "1") { e.preventDefault(); zoomTo(1); return; }
       if (mod && (k === "e" || k === "E")) { e.preventDefault(); openExport(); return; }
-      if (mod && (k === "j" || k === "J")) { e.preventDefault(); duplicateLayer(); return; }
+      if (mod && (k === "j" || k === "J")) { e.preventDefault(); copySelToLayer(); return; }
+      if (mod && (k === "a" || k === "A")) { e.preventDefault(); selectAll(); return; }
+      if (mod && (k === "d" || k === "D")) { e.preventDefault(); deselect(); return; }
+      if (mod && e.shiftKey && (k === "i" || k === "I")) { e.preventDefault(); invertSel(); return; }
       if (mod || e.altKey) return;
       if (k === " ") { if (!spaceDown) { spaceDown = true; setCursor("grab"); } e.preventDefault(); return; }
       if (k === "\\") { e.preventDefault(); if (!e.repeat) setCompare(true, true); return; }
       if (k === "?") { e.preventDefault(); openHelp(); return; }
       if (k === "Escape") {
         // Handled Esc must say so (preventDefault), otherwise the shell takes it as "leave the editor".
-        if (act) { e.preventDefault(); cancelAct(); } else if (S.crop) { e.preventDefault(); cancelCrop(); } else if (S.sel) { e.preventDefault(); select(null); }
+        if (act) { e.preventDefault(); cancelAct(); } else if (S.crop) { e.preventDefault(); cancelCrop(); } else if (S.maskEdit) { e.preventDefault(); setMaskEdit(null); } else if (S.pickSrc) { e.preventDefault(); S.pickSrc = false; renderPanel(); } else if (S.doc.selection && (S.tool === "select" || !S.sel)) { e.preventDefault(); deselect(); } else if (S.sel) { e.preventDefault(); select(null); }
         return;
       }
       if (k === "Enter" && S.crop) { e.preventDefault(); applyCrop(); return; }
       if (k === "Enter" && S.sel && selLayer().type === "text" && S.tool !== "crop") { e.preventDefault(); startTextEdit(selLayer(), true); return; }
+      if ((k === "Delete" || k === "Backspace") && !S.crop && !selEmpty(S.doc.selection)) { e.preventDefault(); deleteInSel(); return; }
       if ((k === "Delete" || k === "Backspace") && S.sel && !S.crop) { e.preventDefault(); deleteLayer(); return; }
       if (k.startsWith("Arrow") && S.sel && !S.crop) {
         const L = selLayer();
@@ -4167,13 +5524,15 @@ void main() {
         return;
       }
       if (k === "[" || k === "]") {
-        const b = S.tool === "eraser" ? set.eraser : set.brush;
+        const b = S.tool === "eraser" ? set.eraser : S.tool === "retouch" ? set.retouch : set.brush;
         b.size = clamp(Math.round(b.size * (k === "]" ? 1.2 : 1 / 1.2)) + (k === "]" ? 1 : 0), 1, 600);
         saveSettings();
-        if (S.tab === "tool" && (S.tool === "brush" || S.tool === "eraser")) renderPanel();
+        if (S.tab === "tool" && (S.tool === "brush" || S.tool === "eraser" || S.tool === "retouch")) renderPanel();
         requestDraw();
         return;
       }
+      const km = k.length === 1 && KEY_MODES[k.toUpperCase()];
+      if (km) { e.preventDefault(); setTool(km[0], false, false, km[1]); return; }
       const t = TOOL_BY_KEY[k.toUpperCase()];
       if (t && k.length === 1) { e.preventDefault(); setTool(t.id); }
     });
@@ -4227,7 +5586,7 @@ void main() {
     })();
 
     /* Test hook (dev scripts only read it). */
-    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist };
+    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
 
     return () => {
       alive = false;
@@ -4235,6 +5594,7 @@ void main() {
       toolsFit.destroy();
       closeMenu();
       clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer);
+      stopAnts();
       if (rafId) cancelAnimationFrame(rafId);
       for (const f of offs.splice(0)) { try { f(); } catch { /* already gone */ } }
       try { if (gfx) gfx.dropSource(); } catch { /* lost */ }

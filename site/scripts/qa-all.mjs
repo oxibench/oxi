@@ -6,6 +6,7 @@
 //   node site/scripts/qa-all.mjs --only shell-check,qa-sweep
 //   node site/scripts/qa-all.mjs --skip test-engine --verbose
 //   node site/scripts/qa-all.mjs --list
+//   node site/scripts/qa-all.mjs --only convert-matrix --full   # the weekly run: every X → Y → Z chain (about 4,000, ~6 minutes) instead of 320
 //
 // Ports: the shared server on PORT (default 8133); test-convert.mjs and test-engine.mjs serve
 // the site themselves (with and without the _headers file) on 8134 and 8135, convert-matrix on 8136. Each suite runs with
@@ -37,6 +38,8 @@ const SUITES = [
   ['audio-editor-shell', dev('editors-shell-check.mjs'), ['audio-editor'], {}, 10],
   ['video-editor-shell', dev('editors-shell-check.mjs'), ['video-editor'], {}, 10],
   ['image-editor-shell', dev('image-editor-shell.mjs'), [], {}, 10],
+  // Selections, layer masks, adjustment layers, retouching, gradient and bucket, distort, background removal, hostile files, phone.
+  ['image-editor-pro', dev('image-editor-pro.mjs'), [], {}, 8],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
@@ -64,7 +67,8 @@ const SUITES = [
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   // Every offered pair with its content and metadata checked, 320 sampled X → Y → Z chains, damaged and mislabelled
   // inputs, and a few conversions clicked through the screen (dev/convert-matrix.mjs; about 2 minutes).
-  ['convert-matrix', dev('convert-matrix.mjs'), [], { PORT: '8136', BASE: '' }, 10],
+  // --full (the weekly run) takes every chain (about 4,000; 6 minutes).
+  ['convert-matrix', dev('convert-matrix.mjs'), argv.includes('--full') ? ['--chains', 'all'] : [], { PORT: '8136', BASE: '' }, argv.includes('--full') ? 30 : 10],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.
   ['heic-check', dev('heic-check.mjs'), [], { BASE: '' }, 5],
