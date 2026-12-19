@@ -79,9 +79,12 @@ export async function perf(T) {
     await p.ev(`window.__text = ${JSON.stringify(text)}; 0`);
     const layout = await p.ev(`(async () => {
       const ta = document.querySelector('[data-tx="a"]'); ta.value = window.__text;
-      const gaps = []; let last = performance.now();
-      const hb = setInterval(() => { const n = performance.now(); gaps.push(n - last); last = n; }, 15);
-      await new Promise((r) => setTimeout(r, 700)); clearInterval(hb); return Math.max(...gaps); })()`);
+      // Chrome lays the textarea out lazily, often after a fixed wait has ended, so wait until the
+      // main thread has been quiet for 500 ms (at most 8 s). Otherwise the browser's own layout lands
+      // in the stall measured below and is blamed on the tool.
+      const gaps = []; let last = performance.now(); const t0 = last; let quietSince = last;
+      await new Promise((r) => { const hb = setInterval(() => { const n = performance.now(); const g = n - last; gaps.push(g); last = n; if (g > 100) quietSince = n; if ((n - quietSince > 500 && n - t0 > 700) || n - t0 > 8000) { clearInterval(hb); r(); } }, 15); });
+      return Math.max(...gaps); })()`);
     // 2. now dispatch the input event like a paste and watch the main thread
     const res = await p.ev(`(() => {
       const ta = document.querySelector('[data-tx="a"]');
