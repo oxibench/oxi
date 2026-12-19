@@ -537,6 +537,32 @@ pub(crate) fn layout(scan: &PageScan, page_width: f32) -> Layout {
     }
 }
 
+/// A cell that is only a number, a date, a time or an amount ("1,234.50", "-3%", "$ 7", "(12)").
+fn is_figure(s: &Segment) -> bool {
+    let t = s.text.trim();
+    t.chars().any(|c| c.is_ascii_digit())
+        && t.chars().all(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    '.' | ','
+                        | '-'
+                        | '+'
+                        | '%'
+                        | '('
+                        | ')'
+                        | ' '
+                        | ':'
+                        | '/'
+                        | '$'
+                        | '€'
+                        | '£'
+                        | '¥'
+                        | '₹'
+                )
+        })
+}
+
 /// Find tables from column alignment: runs of at least three lines that
 /// split into the same number (≥ 2) of aligned, narrow segments.
 fn aligned_tables(segs: Vec<Segment>, page_width: f32) -> (Vec<Table>, Vec<Segment>) {
@@ -555,13 +581,25 @@ fn aligned_tables(segs: Vec<Segment>, page_width: f32) -> (Vec<Table>, Vec<Segme
         }
     }
     let narrow = |s: &Segment| s.x1 - s.x0 < page_width.max(1.0) * 0.4;
+    // A figure is usually right-aligned under a left-aligned heading ("qty" over
+    // "3"): the two do not touch, so a figure counts as aligned when it sits in
+    // the heading's lane, between the cells beside it.
+    let in_lane = |a: &[Segment], k: usize, q: &Segment| {
+        let lo = k
+            .checked_sub(1)
+            .and_then(|i| a.get(i))
+            .map_or(f32::MIN, |s| s.x1);
+        let hi = a.get(k + 1).map_or(f32::MAX, |s| s.x0);
+        q.x0 >= lo && q.x1 <= hi
+    };
     let aligned = |a: &[Segment], b: &[Segment]| {
         a.len() == b.len()
-            && a.iter().zip(b).all(|(p, q)| {
+            && a.iter().zip(b).enumerate().all(|(k, (p, q))| {
                 let tol = p.size.max(q.size).max(4.0);
                 (p.x0 - q.x0).abs() <= tol
                     || (p.x1 - q.x1).abs() <= tol
                     || (p.x0 < q.x1 && q.x0 < p.x1)
+                    || ((is_figure(p) || is_figure(q)) && in_lane(a, k, q))
             })
     };
     let mut tables = Vec::new();
@@ -694,6 +732,28 @@ mod tests {
         };
         let text = plain_text(&layout(&scan, 600.0));
         assert_eq!(text, "Left one\nLeft2\n\nRight\nRight2");
+    }
+
+    #[test]
+    fn right_aligned_figures_under_a_left_aligned_heading_are_a_table() {
+        // A printed sheet: "name" and "qty" at the left of their columns, the
+        // figures at the right of theirs, so the heading and its figures never touch.
+        let mut words = Vec::new();
+        for (r, y) in [700.0, 686.0, 672.0, 658.0].iter().enumerate() {
+            words.push((["name", "apple", "pear", "plum"][r], 50.0, *y));
+            let (w, x) = [("qty", 130.0), ("3", 160.0), ("5", 160.0), ("7", 160.0)][r];
+            words.push((w, x, *y));
+        }
+        let scan = PageScan {
+            glyphs: glyphs(&words),
+            ..PageScan::default()
+        };
+        let l = layout(&scan, 600.0);
+        let Item::Table(t) = &l.items[0] else {
+            panic!("no table")
+        };
+        assert_eq!(t.rows.len(), 4);
+        assert_eq!(t.rows[1], vec!["apple", "3"]);
     }
 
     #[test]

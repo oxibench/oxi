@@ -243,6 +243,7 @@ button.ed-sheet-sw[aria-pressed="true"] { outline: 2px solid var(--accent-primar
 .ed-sheet-fp-field { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; color: var(--text-secondary); }
 .ed-sheet-fp-size, .ed-sheet-fp-line { width: 104px; height: 36px; }
 .ed-sheet-fp-sec > .ed-sheet-fp-field { margin: 0 0 8px; }
+.ed-sheet-fp-field.ed-sheet-fp-bc { display: grid; align-items: stretch; gap: 6px; margin: 0 0 8px; }
 .ed-sheet-fp-fmt { width: 100%; }
 .ed-sheet-fp-dec { width: 104px; height: 36px; }
 .ed-sheet-fp-decs .ed-sheet-fp-btn { flex: 1 1 0; }

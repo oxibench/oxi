@@ -70,14 +70,29 @@
 
   /* Number formats. A format is a string "base" or "base:option" (always in its canonical form, see parseFmt):
        gen General (default)         num 1,234.50   fix 1234.50   pct 12.50%   usd $1,234.50   eur €1,234.50   gbp £1,234.50
-       num:0 … num:10  the same with 0 to 10 decimal places (two is the default and is written without a suffix)
+       sci 1.23E+04 (sci:0 … sci:10 decimals)   frac 3 1/2 (one-digit denominator) and frac:2 3 17/50 (two digits)
+       jpy ¥1,235   inr ₹1,234.50   krw ₩1,235   chf CHF 1,234.50   sek 1,234.50 kr (symbol before, or after for kr, as is customary)
+       <currency>:a  accounting: the symbol at the cell's left edge, the number at the right, negatives in (parentheses), zero as -  ("usd:a", "usd:0a")
+       num:0 … num:10  the same with 0 to 10 decimal places (two is the default and is written without a suffix; yen and won default to none)
        date 2024-01-31 and date:dmy 31/01/2024, date:mdy 01/31/2024, date:dmon 31 Jan 2024, date:mond Jan 31, 2024, date:dmons 31-Jan-24
        time 14:05:00 and time:hm 14:05, time:hmsp 2:05:00 PM, time:hmp 2:05 PM
        datetime 2024-01-31 14:05 (seconds only when there are some), datetime:<date style>[.hms|.hmp|.hmsp]
        text (shown and kept as typed). Anything else (an old or hostile session, a made-up code) reads as General. */
-  const FMT_BASES = new Set(["num", "fix", "pct", "usd", "eur", "gbp", "date", "time", "datetime", "text"]);
-  const NUM_BASES = new Set(["num", "fix", "pct", "usd", "eur", "gbp"]);
+  /** The currencies: symbol, whether it follows the number, the decimals its format has by default, the ISO code and the language/country an ODS style names. */
+  const CURS = {
+    usd: { sym: "$", after: 0, dec: 2, iso: "USD", lang: "en", country: "US", name: "$" },
+    eur: { sym: "€", after: 0, dec: 2, iso: "EUR", lang: "en", country: "US", name: "€" },
+    gbp: { sym: "£", after: 0, dec: 2, iso: "GBP", lang: "en", country: "GB", name: "£" },
+    jpy: { sym: "¥", after: 0, dec: 0, iso: "JPY", lang: "ja", country: "JP", name: "¥" },
+    inr: { sym: "₹", after: 0, dec: 2, iso: "INR", lang: "en", country: "IN", name: "₹" },
+    krw: { sym: "₩", after: 0, dec: 0, iso: "KRW", lang: "ko", country: "KR", name: "₩" },
+    chf: { sym: "CHF ", after: 0, dec: 2, iso: "CHF", lang: "de", country: "CH", name: "CHF" },
+    sek: { sym: "kr", after: 1, dec: 2, iso: "SEK", lang: "sv", country: "SE", name: "kr" },
+  };
+  const NUM_BASES = new Set(["num", "fix", "pct", "sci", ...Object.keys(CURS)]);
+  const FMT_BASES = new Set([...NUM_BASES, "frac", "date", "time", "datetime", "text"]);
   const DEC_MAX = 10, DEC_DEFAULT = 2;
+  const baseDec = (b) => (CURS[b] ? CURS[b].dec : DEC_DEFAULT);
   /** Date and time styles as token lists: y4 y2 (year) m2 (month number) mmm (month name) d1 d2 (day) h2 h1 (hour; h1 is 12-hour) n2 (minute) s2 ap (AM/PM); anything else is literal text. */
   const DATE_STYLES = new Map([
     ["iso", { name: "yyyy-mm-dd", ex: "2024-01-31", t: ["y4", "-", "m2", "-", "d2"], xl: "yyyy\\-mm\\-dd" }],
@@ -104,10 +119,14 @@
     const base = i < 0 ? s : s.slice(0, i), arg = i < 0 ? "" : s.slice(i + 1);
     o = null;
     if (FMT_BASES.has(base)) {
-      o = { base, canon: base, dec: DEC_DEFAULT, ds: "iso", ts: "" };
+      o = { base, canon: base, dec: DEC_DEFAULT, ds: "iso", ts: "", acct: false, dig: 1 };
       if (NUM_BASES.has(base)) {
-        const n = /^\d{1,4}$/.test(arg) ? Math.min(DEC_MAX, +arg) : DEC_DEFAULT;
-        o.dec = n; o.canon = n === DEC_DEFAULT ? base : `${base}:${n}`;
+        const m = /^(\d{1,4})?(a)?$/.exec(arg), def = baseDec(base);
+        const n = m && m[1] !== undefined ? Math.min(DEC_MAX, +m[1]) : def, acct = !!(m && m[2] && CURS[base]);
+        o.dec = n; o.acct = acct;
+        o.canon = n === def && !acct ? base : `${base}:${n === def ? "" : n}${acct ? "a" : ""}`;
+      } else if (base === "frac") {
+        o.dig = arg === "2" ? 2 : 1; o.canon = o.dig === 2 ? "frac:2" : "frac";
       } else if (base === "date") {
         o.ds = DATE_STYLES.has(arg) ? arg : "iso"; o.canon = o.ds === "iso" ? "date" : `date:${o.ds}`;
       } else if (base === "time") {
@@ -128,18 +147,19 @@
   const fmtBase = (f) => { const p = parseFmt(f); return p ? p.base : "gen"; };
   const isDateFmt = (f) => { const p = parseFmt(f); return !!p && (p.base === "date" || p.base === "datetime"); };
   /** The same format with n decimal places (numeric formats only; anything else comes back as it was). */
-  const fmtWithDecimals = (f, n) => { const p = parseFmt(f); if (!p || !NUM_BASES.has(p.base)) return f || ""; return normFmt(`${p.base}:${Math.max(0, Math.min(DEC_MAX, Math.trunc(Number(n)) || 0))}`); };
+  const fmtWithDecimals = (f, n) => { const p = parseFmt(f); if (!p || !NUM_BASES.has(p.base)) return f || ""; return normFmt(`${p.base}:${Math.max(0, Math.min(DEC_MAX, Math.trunc(Number(n)) || 0))}${p.acct ? "a" : ""}`); };
   /** The decimal places a numeric format shows (null for a format with none). */
   const fmtDecimals = (f) => { const p = parseFmt(f); return p && NUM_BASES.has(p.base) ? p.dec : null; };
   const FORMATS = [
-    ["gen", "General"], ["num", "Number 1,234.50"], ["fix", "Fixed 1234.50"], ["pct", "Percent 12.50%"], ["usd", "Currency $"], ["eur", "Currency €"], ["gbp", "Currency £"],
+    ["gen", "General"], ["num", "Number 1,234.50"], ["fix", "Fixed 1234.50"], ["pct", "Percent 12.50%"], ["sci", "Scientific 1.23E+04"], ["frac", "Fraction 1/2"], ["frac:2", "Fraction 17/50"],
+    ["usd", "Currency $"], ["eur", "Currency €"], ["gbp", "Currency £"], ["jpy", "Currency ¥"], ["inr", "Currency ₹"], ["krw", "Currency ₩"], ["chf", "Currency CHF"], ["sek", "Currency kr"],
+    ["usd:a", "Accounting $"], ["eur:a", "Accounting €"], ["gbp:a", "Accounting £"], ["jpy:a", "Accounting ¥"], ["inr:a", "Accounting ₹"], ["krw:a", "Accounting ₩"], ["chf:a", "Accounting CHF"], ["sek:a", "Accounting kr"],
     ...[...DATE_STYLES].map(([k, d]) => [k === "iso" ? "date" : `date:${k}`, `Date ${d.name}`]),
     ...[...TIME_STYLES].map(([k, d]) => [k === "hms" ? "time" : `time:${k}`, `Time ${d.name}`]),
     ["datetime", "Date and time"], ["datetime:dmy", "Date and time dd/mm/yyyy"], ["datetime:mdy", "Date and time mm/dd/yyyy"], ["datetime:iso.hmp", "Date and time, 12-hour"], ["text", "Text"],
   ];
   /** The Format menu entry for a format: the format without its decimals ("fix:3" is "fix"). */
-  const fmtMenuId = (f) => { const p = parseFmt(f); return !p ? "gen" : NUM_BASES.has(p.base) ? p.base : p.canon; };
-  const CUR = { usd: "$", eur: "€", gbp: "£" };
+  const fmtMenuId = (f) => { const p = parseFmt(f); return !p ? "gen" : NUM_BASES.has(p.base) ? p.base + (p.acct ? ":a" : "") : p.canon; };
   const NF_CACHE = new Map();
   const nfFor = (dec, group) => { const k = dec * 2 + (group ? 1 : 0); let n = NF_CACHE.get(k); if (!n) { n = new Intl.NumberFormat("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec, useGrouping: group }); NF_CACHE.set(k, n); } return n; };
   function fmtGeneral(v) {
@@ -170,6 +190,39 @@
     }
     return s;
   }
+  /** A number in scientific form with `dec` decimals: 12345 is 1.23E+04, 0.00012 is 1.20E-04 (the exponent has two digits at least). */
+  function fmtSci(v, dec) {
+    if (v === 0) return `${(0).toFixed(dec)}E+00`;
+    const m = /^(-?[\d.]+)e([+-])(\d+)$/.exec(v.toExponential(dec));
+    return m ? `${m[1]}E${m[2]}${m[3].padStart(2, "0")}` : fmtGeneral(v);
+  }
+  /** A number as a mixed fraction with the closest denominator of up to `dig` digits: 3.5 is 3 1/2, 0.333 is 1/3, 2 is 2. */
+  function fmtFrac(v, dig) {
+    const a = Math.abs(v);
+    if (!Number.isFinite(v) || a >= 1e15) return fmtGeneral(v);
+    const maxD = dig === 2 ? 99 : 9;
+    let w = Math.floor(a);
+    const fr = a - w;
+    let bn = 0, bd = 1, be = Infinity;
+    for (let d = 1; d <= maxD; d++) { const n = Math.round(fr * d); const e = Math.abs(fr - n / d); if (e < be - 1e-12) { be = e; bn = n; bd = d; } }
+    if (bn >= bd) { w += 1; bn = 0; }
+    const txt = !bn ? String(w) : w ? `${w} ${bn}/${bd}` : `${bn}/${bd}`;
+    return v < 0 && txt !== "0" ? `-${txt}` : txt;
+  }
+  /** An accounting number in two parts, the symbol (left edge) and the figures (right edge): "$" and "1,234.50", "(1,234.50)" or "-". Currencies that follow
+   *  the number (kr) have no left part. null when the format is not an accounting format. */
+  function acctParts(v, f) {
+    const c = CURS[f.base];
+    if (!f.acct || !c || !Number.isFinite(v) || Math.abs(v) >= 1e21) return null;
+    const body = v === 0 ? "-" : v < 0 ? `(${nfFor(f.dec, true).format(-v)})` : nfFor(f.dec, true).format(v);
+    return c.after ? { l: "", r: `${body} ${c.sym}`, neg: v < 0 } : { l: c.sym.trim(), r: body, neg: v < 0 };
+  }
+  /** The two parts an accounting cell draws (see acctParts), or null for any other number. */
+  function fmtAcctParts(v, fmt) {
+    if (typeof v !== "number") return null;
+    const f = fmt ? parseFmt(fmt) : null;
+    return f && f.acct ? acctParts(v, f) : null;
+  }
   function fmtValue(v, fmt) {
     if (v === null || v === undefined) return "";
     if (typeof v === "number") {
@@ -180,7 +233,15 @@
         case "num": return nfFor(f.dec, true).format(v);
         case "fix": return nfFor(f.dec, false).format(v);
         case "pct": return `${nfFor(f.dec, false).format(v * 100)}%`;
-        case "usd": case "eur": case "gbp": return `${v < 0 ? "-" : ""}${CUR[f.base]}${nfFor(f.dec, true).format(Math.abs(v))}`;
+        case "sci": return fmtSci(v, f.dec);
+        case "frac": return fmtFrac(v, f.dig);
+        case "usd": case "eur": case "gbp": case "jpy": case "inr": case "krw": case "chf": case "sek": {
+          const c = CURS[f.base];
+          if (Math.abs(v) >= 1e21) return fmtGeneral(v); // too wide to group: show it as General does (1E+300), not as 300 digits
+          if (f.acct) { const a = acctParts(v, f); return a.l ? `${a.l} ${a.r}` : a.r; }
+          const body = nfFor(f.dec, true).format(Math.abs(v));
+          return `${v < 0 ? "-" : ""}${c.after ? `${body} ${c.sym}` : `${c.sym}${body}`}`;
+        }
         case "time": {
           const p = serialParts(v);
           return p ? renderTokens(TIME_STYLES.get(f.ts).t, p) : fmtGeneral(v);
@@ -208,9 +269,16 @@
       case "num": return `#,##0${d}`;
       case "fix": return `0${d}`;
       case "pct": return `0${d}%`;
-      case "usd": return `"$"#,##0${d}`;
-      case "eur": return `"€"#,##0${d}`;
-      case "gbp": return `"£"#,##0${d}`;
+      case "sci": return `0${d}E+00`;
+      case "frac": return f.dig === 2 ? "# ??/??" : "# ?/?";
+      case "usd": case "eur": case "gbp": case "jpy": case "inr": case "krw": case "chf": case "sek": {
+        const c = CURS[f.base];
+        if (!f.acct) return c.after ? `#,##0${d}\\ "${c.sym}"` : `"${c.sym}"#,##0${d}`;
+        // Excel's own accounting code: figures right, symbol left (the `* ` fill), negatives in parentheses, zero as a dash
+        const zero = `"-"${f.dec ? "??" : ""}`;
+        return c.after ? `_(* #,##0${d}_)\\ "${c.sym}";_(* \\(#,##0${d}\\)\\ "${c.sym}";_(* ${zero}_)\\ "${c.sym}";_(@_)`
+          : `_("${c.sym}"* #,##0${d}_);_("${c.sym}"* \\(#,##0${d}\\);_("${c.sym}"* ${zero}_);_(@_)`;
+      }
       case "date": return DATE_STYLES.get(f.ds).xl;
       case "time": return TIME_STYLES.get(f.ts).xl;
       case "datetime": return `${DATE_STYLES.get(f.ds).xl}\\ ${f.ts ? TIME_STYLES.get(f.ts).xl : "hh:mm"}`;
@@ -221,7 +289,7 @@
 
   /* A number format code (Excel's formatCode, mso-number-format, a Google Sheets pattern) as one of this editor's formats,
      or null when none is equivalent. Only read with string tests: nothing in a code is ever run. */
-  const NAMED_FMT = { general: "gen", standard: "num", fixed: "fix", percent: "pct", currency: "usd", "short date": "date:mdy", "medium date": "date:dmons", "long date": "date:mond", "general date": "datetime:mdy", "short time": "time:hm", "medium time": "time:hmp", "long time": "time", "@": "text", text: "text" };
+  const NAMED_FMT = { general: "gen", standard: "num", fixed: "fix", percent: "pct", scientific: "sci", currency: "usd", "short date": "date:mdy", "medium date": "date:dmons", "long date": "date:mond", "general date": "datetime:mdy", "short time": "time:hm", "medium time": "time:hmp", "long time": "time", "@": "text", text: "text" };
   /** The date part of a code as a date style, from the order of its year, month and day and whether the month is a name. */
   function dateStyleFromTokens(dt) {
     const order = dt.map((t) => t.k).join("");
@@ -250,6 +318,8 @@
       else if (ch === ";" && !q) break;
       sec += ch;
     }
+    // an accounting code holds a fill ("* "): the symbol sits at one edge, the figures at the other
+    const fill = /(^|[^_])\*./.test(sec.replace(/"[^"]*"/g, "").replace(/\\./g, ""));
     let lit = "";
     let s = sec
       .replace(/"([^"]*)"?/g, (m, t) => { lit += t; return " "; })
@@ -290,16 +360,22 @@
       return normFmt(`time:${ts}`);
     }
     if (!digits) return null;
-    if (/e[+-]/i.test(s)) return null;
+    if (/e[+-]/i.test(s)) {
+      const sm = /[#,]*0(?:\.([0#?]*))?E[+-]0+/i.exec(s);
+      return sm ? normFmt(`sci:${Math.min(DEC_MAX, (sm[1] || "").length)}`) : null;
+    }
+    const fr = /\?{1,3}\s*\/\s*(\?{1,3}|\d+)/.exec(s);
+    if (fr) return /^\d/.test(fr[1]) ? null : normFmt(fr[1].length >= 2 ? "frac:2" : "frac"); // a fixed denominator (# ?/4) is not kept
     if (/[0#?],+(?![0#?])/.test(s)) return null; // thousands or millions scaling: not kept
     const dm = /\.([0#?]*)/.exec(s);
     const dec = dm ? Math.min(DEC_MAX, dm[1].length) : 0;
-    const dFmt = (base) => normFmt(`${base}:${dec}`);
+    const dFmt = (base, acct) => normFmt(`${base}:${dec}${acct ? "a" : ""}`);
     if (/%/.test(s)) return dFmt("pct");
     const cur = lit + s;
-    const cb = /€|\bEUR\b/i.test(cur) ? "eur" : /£|\bGBP\b/i.test(cur) ? "gbp" : /\$|\bUSD\b/i.test(cur) ? "usd" : null;
-    if (cb) return dFmt(cb);
-    if (/[¥₹₩₽¤]|\b[A-Z]{3}\b/.test(cur)) return null;
+    const cb = /€|\bEUR\b/i.test(cur) ? "eur" : /£|\bGBP\b/i.test(cur) ? "gbp" : /¥|\b(JPY|CNY|RMB)\b/i.test(cur) ? "jpy" : /₹|\bINR\b/i.test(cur) ? "inr" : /₩|\bKRW\b/i.test(cur) ? "krw"
+      : /\bCHF\b/i.test(cur) ? "chf" : /(^|[^A-Za-z])kr(?![A-Za-z])|\b(SEK|NOK|DKK)\b/i.test(cur) ? "sek" : /\$|\bUSD\b/i.test(cur) ? "usd" : null;
+    if (cb) return dFmt(cb, fill);
+    if (/[₽¤]|\b[A-Z]{3}\b/.test(cur)) return null;
     if (/[0#?],[0#?]/.test(s)) return dFmt("num");
     if (/\//.test(s)) return null; // fractions
     const ip = (s.split(".")[0] || "").replace(/[^0#?]/g, "");
@@ -940,7 +1016,9 @@
   // 10 mediumDashDot, 11 slantDashDot, 12 mediumDashDotDot, 13 hair. A line is written after its side as one character of BD_CODE (2…9, then A…D):
   // "t2rb6" = top medium, right thin, bottom double. The sides are t r b l, then u and d for the two diagonals (up: bottom-left to
   // top-right, down: top-left to bottom-right): "tu7" = top thin and an up diagonal dash-dot. Sessions saved before line styles hold plain
-  // sides ("trbl"), which read as thin. A border's colour follows the text colour (fg), or is automatic (black) when there is none.
+  // sides ("trbl"), which read as thin. A border's colour follows the text colour (fg), or is automatic (black) when there is none, unless
+  //   bk  names one: border colours, a side letter then six hex digits each ("trff0000b1f6cb0": top red, bottom blue; a side that has no colour follows the text colour).
+  //       Sessions saved before border colours have no bk and load as they were. A colour equal to what automatic gives (the text colour, else black) is not kept.
   const STYLE_CACHE = new Map();
   const BD_ORDER = "trbl";
   const BD_SIDES = "trblud";
@@ -965,6 +1043,24 @@
     }
     return bdOf(lv.t, lv.r, lv.b, lv.l, lv.u, lv.d);
   };
+  /** Border colours as the canonical string: side letters (BD_SIDES order) each followed by six hex digits. Only sides that have a line in `bd` keep a colour. */
+  const normBk = (s, bd) => {
+    if (!s || typeof s !== "string") return "";
+    const t = s.slice(0, 42), got = {};
+    for (let i = 0; i + 7 <= t.length; i += 7) {
+      const ch = t[i], hx = t.slice(i + 1, i + 7).toLowerCase();
+      if (BD_SIDES.includes(ch) && /^[0-9a-f]{6}$/.test(hx) && bdLine(bd, ch) && !got[ch]) got[ch] = hx;
+    }
+    let o = "";
+    for (const ch of BD_SIDES) if (got[ch]) o += ch + got[ch];
+    return o;
+  };
+  /** The colour ("#rrggbb") of one side in a bk string, or "" when that side follows the text colour. */
+  const bkColor = (bk, ch) => { if (!bk) return ""; for (let i = 0; i + 7 <= bk.length; i += 7) if (bk[i] === ch) return `#${bk.slice(i + 1, i + 7)}`; return ""; };
+  /** A bk string from a colour ("#rrggbb" or "") per side, in the canonical order (t r b l u d). */
+  const bkOf = (t, r, b, l, u, d) => { let o = ""; for (const [ch, c] of [["t", t], ["r", r], ["b", b], ["l", l], ["u", u], ["d", d]]) { const h = typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.slice(1).toLowerCase() : ""; if (h) o += ch + h; } return o; };
+  /** What an imported colour keeps: nothing when it is what automatic gives anyway (the text colour, else black), else "#rrggbb". */
+  const bdKeep = (c, fg) => (c && c !== (fg || "#000000") ? c : "");
   const normHex = (v) => {
     const t = typeof v === "string" ? v.trim() : "";
     if (/^#[0-9a-f]{6}$/i.test(t)) return t.toLowerCase();
@@ -974,22 +1070,22 @@
   const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 24, 36];
   const DEFAULT_PT = 11;
   const normSz = (v) => { const n = Math.round(Number(v) * 2) / 2; return Number.isFinite(n) && n >= 4 && n <= 96 && n !== DEFAULT_PT ? n : 0; };
-  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${normFmt(o.fmt)}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}`;
+  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${normFmt(o.fmt)}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}|${normBk(o.bk, normBd(o.bd))}`;
   function style(o) {
     if (!o) return null;
     const b = o.b ? 1 : 0, i = o.i ? 1 : 0, u = o.u ? 1 : 0, sk = o.sk ? 1 : 0, wr = o.wr ? 1 : 0;
     const al = o.al === "l" || o.al === "c" || o.al === "r" ? o.al : "", va = o.va === "t" || o.va === "m" || o.va === "b" ? o.va : "";
     const fmt = normFmt(o.fmt);
-    const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd);
+    const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd), bk = normBk(o.bk, bd);
     if (!b && !i && !u && !sk && !wr && !al && !va && !fmt && !fg && !bg && !sz && !bd) return null;
-    const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}`;
+    const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}|${bk}`;
     let s = STYLE_CACHE.get(k);
-    if (!s) { s = Object.freeze({ b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd }); STYLE_CACHE.set(k, s); if (STYLE_CACHE.size > 400000) STYLE_CACHE.clear(); }
+    if (!s) { s = Object.freeze({ b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd, bk }); STYLE_CACHE.set(k, s); if (STYLE_CACHE.size > 400000) STYLE_CACHE.clear(); }
     return s;
   }
   /** A cell that names no look of its own while its row or column has one keeps the plain look: this marker in `st`. styleAt answers null for it,
    *  so it never shows as a style; it is only there to stop the row or column look reaching the cell (and it is saved and written as such). */
-  const PLAIN = Object.freeze({ b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fmt: "", fg: "", bg: "", sz: 0, bd: "", plain: 1 });
+  const PLAIN = Object.freeze({ b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fmt: "", fg: "", bg: "", sz: 0, bd: "", bk: "", plain: 1 });
   /** Caps on whole-row and whole-column styles: how many a sheet may name (a column style is one entry per column, a row style one per row). */
   const ROWCOL = { ranges: 20000, rows: 100000, cols: MAXC, work: 400000 };
   /** Merged ranges ({ r0, c0, r1, c1 }) are kept in an array; a hostile file cannot ask for more than these. */
@@ -1656,7 +1752,7 @@
   /** An XLSX number format (built-in id, or a custom formatCode) as this editor's format; "gen" when none is equivalent. */
   function fmtFromXlsx(id, code) {
     if (code) return fmtFromCode(code) || "gen";
-    const B = { 1: "fix:0", 2: "fix", 3: "num:0", 4: "num", 5: "usd:0", 6: "usd:0", 7: "usd", 8: "usd", 9: "pct:0", 10: "pct", 14: "date:mdy", 15: "date:dmons", 16: "date:dmon", 17: "date:dmon", 18: "time:hmp", 19: "time:hmsp", 20: "time:hm", 21: "time",
+    const B = { 1: "fix:0", 2: "fix", 3: "num:0", 4: "num", 5: "usd:0", 6: "usd:0", 7: "usd", 8: "usd", 9: "pct:0", 10: "pct", 11: "sci", 12: "frac", 13: "frac:2", 41: "num:0", 42: "usd:0a", 43: "num", 44: "usd:a", 48: "sci:1", 14: "date:mdy", 15: "date:dmons", 16: "date:dmon", 17: "date:dmon", 18: "time:hmp", 19: "time:hmsp", 20: "time:hm", 21: "time",
       22: "datetime:mdy", 37: "num:0", 38: "num:0", 39: "num", 40: "num", 45: "time", 46: "time", 47: "time", 49: "text" };
     return B[id] || "gen";
   }
@@ -1730,17 +1826,20 @@
       return fgc ? xlColor(attrs(fgc[1]), theme) : "";
     });
     const borders = [...block("borders").matchAll(/<border\b([^>]*?)(?:\/>|>([\s\S]*?)<\/border>)/g)].slice(0, 20000).map((m) => {
-      const lv = { t: 0, r: 0, b: 0, l: 0, u: 0, d: 0 };
+      const lv = { t: 0, r: 0, b: 0, l: 0, u: 0, d: 0 }, cl = { t: "", r: "", b: "", l: "", u: "", d: "" };
       const ba = attrs(m[1] || "");
       const on = (v) => v === "1" || v === "true";
       for (const sm of (m[2] || "").matchAll(/<(left|right|top|bottom|start|end|diagonal)\b([^>]*?)(?:\/>|>[\s\S]*?<\/\1>)/g)) {
         const st = attrs(sm[2]).style;
         if (!st || st === "none") continue;
         const ln = XL_LINE.get(st) || 1;
-        if (sm[1] === "diagonal") { if (on(ba.diagonalUp)) lv.u = ln; if (on(ba.diagonalDown)) lv.d = ln; continue; }
-        lv[sm[1] === "left" || sm[1] === "start" ? "l" : sm[1] === "right" || sm[1] === "end" ? "r" : sm[1] === "top" ? "t" : "b"] = ln;
+        const cm = /<color\b([^>]*?)\/?>/.exec(sm[0]);
+        const col = cm ? xlColor(attrs(cm[1]), theme) : "";
+        if (sm[1] === "diagonal") { if (on(ba.diagonalUp)) { lv.u = ln; cl.u = col; } if (on(ba.diagonalDown)) { lv.d = ln; cl.d = col; } continue; }
+        const side = sm[1] === "left" || sm[1] === "start" ? "l" : sm[1] === "right" || sm[1] === "end" ? "r" : sm[1] === "top" ? "t" : "b";
+        lv[side] = ln; cl[side] = col;
       }
-      return bdOf(lv.t, lv.r, lv.b, lv.l, lv.u, lv.d);
+      return { bd: bdOf(lv.t, lv.r, lv.b, lv.l, lv.u, lv.d), cl };
     });
     const xfXml = block("cellXfs");
     return [...xfXml.matchAll(/<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/g)].slice(0, 65000).map((m) => {
@@ -1751,7 +1850,8 @@
       const sz = f.sz && f.sz !== baseSz ? f.sz : 0;
       return style({
         b: f.b ? 1 : 0, i: f.i ? 1 : 0, u: f.u ? 1 : 0, sk: f.sk ? 1 : 0, fg: f.fg || "", sz,
-        bg: fills[+(a.fillId || 0)] || "", bd: borders[+(a.borderId || 0)] || "",
+        bg: fills[+(a.fillId || 0)] || "", bd: (borders[+(a.borderId || 0)] || {}).bd || "",
+        bk: (() => { const cl = (borders[+(a.borderId || 0)] || {}).cl; return cl ? bkOf(bdKeep(cl.t, f.fg), bdKeep(cl.r, f.fg), bdKeep(cl.b, f.fg), bdKeep(cl.l, f.fg), bdKeep(cl.u, f.fg), bdKeep(cl.d, f.fg)) : ""; })(),
         al: al.horizontal === "center" || al.horizontal === "centerContinuous" ? "c" : al.horizontal === "right" ? "r" : al.horizontal === "left" ? "l" : "",
         va: al.vertical === "top" ? "t" : al.vertical === "center" ? "m" : al.vertical === "bottom" ? "b" : "",
         wr: al.wrapText === "1" || al.wrapText === "true" ? 1 : 0,
@@ -1954,6 +2054,8 @@
         else if (n === "minutes") code += long ? "mm" : "m";
         else if (n === "seconds") code += long ? "ss" : "s";
         else if (n === "am-pm") code += "AM/PM";
+        else if (n === "scientific-number") { const dp = Math.min(DEC_MAX, Math.max(0, parseInt(k.getAttributeNS(NUM, "decimal-places"), 10) || 0)); code += `0${dp ? "." + "0".repeat(dp) : ""}E+00`; }
+        else if (n === "fraction") { const md = Math.min(3, Math.max(1, parseInt(k.getAttributeNS(NUM, "min-denominator-digits"), 10) || 1)); code += `# ${"?".repeat(md)}/${"?".repeat(md)}`; }
         else if (n === "text") code += `"${(k.textContent || "").replace(/"/g, "").slice(0, 20)}"`;
         else if (n === "currency-symbol") code += `"${(k.textContent || "").replace(/"/g, "").slice(0, 8)}"`;
         else if (n === "number") {
@@ -1971,11 +2073,17 @@
       if (!name) continue;
       const k = el.localName;
       if (k === "text-style") { dataFmt.set(name, "text"); continue; }
-      if (!/^(number|percentage|currency|date|time)-style$/.test(k)) continue;
+      if (!/^(number|percentage|currency|date|time|scientific-number|fraction)-style$/.test(k)) continue;
       const { code } = dataCode(el);
       let f = null;
       if (k === "percentage-style") f = fmtFromCode(code.replace(/"%"/g, "") + "%") || "pct";
-      else if (k === "currency-style") { const sym = (el.getElementsByTagNameNS(NUM, "currency-symbol")[0] || {}).textContent || ""; f = fmtFromCode(code) || (/€/.test(sym) ? "eur" : /£/.test(sym) ? "gbp" : /\$/.test(sym) ? "usd" : "num"); }
+      else if (k === "currency-style") {
+        const sym = ((el.getElementsByTagNameNS(NUM, "currency-symbol")[0] || {}).textContent || "").trim();
+        f = fmtFromCode(code) || Object.keys(CURS).find((b) => CURS[b].sym.trim() === sym) || "num";
+        // a style map with parentheses in the style is an accounting layout: the figures in brackets when negative
+        const p = parseFmt(f);
+        if (p && CURS[p.base] && el.getElementsByTagNameNS(ST, "map").length && [...el.getElementsByTagNameNS(NUM, "text")].some((t) => /\(/.test(t.textContent || ""))) f = normFmt(`${p.base}:${p.dec}a`);
+      }
       else if (k === "date-style") f = fmtFromCode(code) || (el.getElementsByTagNameNS(NUM, "hours").length ? "datetime" : "date");
       else if (k === "time-style") f = fmtFromCode(code) || "time";
       else f = fmtFromCode(code);
@@ -2011,6 +2119,11 @@
       const fsz = tp ? /^([\d.]+)(pt|px)$/.exec(tp.getAttributeNS(FO, "font-size") || "") : null;
       const side = (n) => (cp ? odsLine(cp.getAttributeNS(FO, `border-${n}`) || cp.getAttributeNS(FO, "border")) : 0);
       const diag = (n) => (cp ? odsLine(cp.getAttributeNS(ST, `diagonal-${n}`)) : 0);
+      // the colour in a border value ("0.74pt solid #c92f33"); one that automatic gives anyway (the text colour, else black) is not kept
+      const odsFg = tp && tp.getAttributeNS(FO, "color") !== "transparent" ? hexOf(tp.getAttributeNS(FO, "color")) : "";
+      const colOf = (v) => { const m = /#[0-9a-fA-F]{3,6}\b/.exec(String(v || "").slice(0, 200)); return bdKeep(m ? normHex(m[0]) : "", odsFg); };
+      const sideC = (n) => (cp ? colOf(cp.getAttributeNS(FO, `border-${n}`) || cp.getAttributeNS(FO, "border")) : "");
+      const diagC = (n) => (cp ? colOf(cp.getAttributeNS(ST, `diagonal-${n}`)) : "");
       const vt = cp ? cp.getAttributeNS(ST, "vertical-align") : "";
       const st = style({
         b: fw === "bold" || +fw >= 600 ? 1 : 0, al: /^(center)$/.test(ta) ? "c" : /^(end|right)$/.test(ta) ? "r" : /^(start|left)$/.test(ta) ? "l" : "", fmt: dataFmt.get(el.getAttributeNS(ST, "data-style-name")) || "",
@@ -2018,6 +2131,7 @@
         fg: tp && tp.getAttributeNS(FO, "color") !== "transparent" ? hexOf(tp.getAttributeNS(FO, "color")) : "", sz: fsz ? (fsz[2] === "pt" ? +fsz[1] : +fsz[1] * 0.75) : 0,
         bg: cp ? hexOf(cp.getAttributeNS(FO, "background-color")) : "", wr: cp && cp.getAttributeNS(FO, "wrap-option") === "wrap" ? 1 : 0,
         va: vt === "top" ? "t" : vt === "middle" ? "m" : vt === "bottom" ? "b" : "", bd: bdOf(side("top"), side("right"), side("bottom"), side("left"), diag("bl-tr"), diag("tl-br")),
+        bk: bkOf(sideC("top"), sideC("right"), sideC("bottom"), sideC("left"), diagC("bl-tr"), diagC("tl-br")),
       });
       if (st) cellSt.set(name, st);
     }
@@ -2091,7 +2205,7 @@
     return out;
   }
   /** XLSX built-in number format ids for the formats that have one; any other format gets a custom id from 164, in order of use. */
-  const XL_BUILTIN = new Map([["fix:0", 1], ["fix", 2], ["num:0", 3], ["num", 4], ["pct:0", 9], ["pct", 10], ["date:dmons", 15], ["text", 49]]);
+  const XL_BUILTIN = new Map([["fix:0", 1], ["fix", 2], ["num:0", 3], ["num", 4], ["pct:0", 9], ["pct", 10], ["sci", 11], ["frac", 12], ["frac:2", 13], ["date:dmons", 15], ["text", 49]]);
   const numText = (v) => (Number.isFinite(v) ? (Number.isInteger(v) && Math.abs(v) < 1e21 ? String(v) : String(v).replace("e", "E")) : "0");
   async function writeXlsx(book, progress) {
     const sst = new Map(), sstList = [];
@@ -2184,12 +2298,14 @@
     };
     const borderId = (st) => {
       if (!st.bd) return 0;
-      const k = `${st.bd}|${st.fg || ""}`;
+      const k = `${st.bd}|${st.fg || ""}|${st.bk || ""}`;
       let i = bdKeys.get(k);
       if (i === undefined) {
         i = bdList.length + 1; bdKeys.set(k, i);
-        const col = st.fg ? `<color rgb="${rgb(st.fg)}"/>` : '<color auto="1"/>';
-        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? `<${tag} style="${BD_LINES[n]}">${col}</${tag}>` : `<${tag}/>`; };
+        // a side with its own colour, else the text colour, else automatic
+        const colOf = (ch) => { const c = bkColor(st.bk, ch) || st.fg; return c ? `<color rgb="${rgb(c)}"/>` : '<color auto="1"/>'; };
+        const col = colOf("u") !== '<color auto="1"/>' ? colOf("u") : colOf("d");
+        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? `<${tag} style="${BD_LINES[n]}">${colOf(ch)}</${tag}>` : `<${tag}/>`; };
         // one <diagonal> line serves both directions in OOXML: the up diagonal's line, else the down diagonal's
         const du = bdLine(st.bd, "u"), dd = bdLine(st.bd, "d"), dn = du || dd;
         bdList.push(`<border${du ? ' diagonalUp="1"' : ""}${dd ? ' diagonalDown="1"' : ""}>${side("left", "l")}${side("right", "r")}${side("top", "t")}${side("bottom", "b")}${dn ? `<diagonal style="${BD_LINES[dn]}">${col}</diagonal>` : "<diagonal/>"}</border>`);
@@ -2244,7 +2360,18 @@
       case "num": return `<number:number-style style:name="${name}">${num(true)}</number:number-style>`;
       case "fix": return `<number:number-style style:name="${name}">${num(false)}</number:number-style>`;
       case "pct": return `<number:percentage-style style:name="${name}">${num(false)}<number:text>%</number:text></number:percentage-style>`;
-      case "usd": case "eur": case "gbp": return `<number:currency-style style:name="${name}"><number:currency-symbol number:language="en" number:country="${f.base === "gbp" ? "GB" : "US"}">${CUR[f.base]}</number:currency-symbol>${num(true)}</number:currency-style>`;
+      case "sci": return `<number:scientific-number-style style:name="${name}"><number:scientific-number number:decimal-places="${f.dec}" number:min-integer-digits="1" number:min-exponent-digits="2"/></number:scientific-number-style>`;
+      case "frac": return `<number:fraction-style style:name="${name}"><number:fraction number:min-integer-digits="0" number:min-numerator-digits="1" number:min-denominator-digits="${f.dig}"/></number:fraction-style>`;
+      case "usd": case "eur": case "gbp": case "jpy": case "inr": case "krw": case "chf": case "sek": {
+        const c = CURS[f.base];
+        const sym = `<number:currency-symbol number:language="${c.lang}" number:country="${c.country}">${xmlEsc(c.sym.trim())}</number:currency-symbol>`;
+        const sp = (t) => `<number:text>${t}</number:text>`;
+        const body = (neg) => (c.after ? `${neg ? sp("(") : ""}${num(true)}${neg ? sp(")") : ""}${sp(" ")}${sym}` : `${sym}${sp(" ")}${neg ? sp("(") : ""}${num(true)}${neg ? sp(")") : ""}`);
+        if (!f.acct) return `<number:currency-style style:name="${name}">${c.after ? `${num(true)}${sp(" ")}${sym}` : `${f.base === "chf" ? `${sym}${sp(" ")}` : sym}${num(true)}`}</number:currency-style>`;
+        // accounting: figures in parentheses when negative (the style itself), and the plain layout for zero and above (a style map, as LibreOffice writes it)
+        return `<number:currency-style style:name="${name}_p" style:volatile="true">${body(false)}</number:currency-style>`
+          + `<number:currency-style style:name="${name}">${body(true)}<style:map style:condition="value()&gt;=0" style:apply-style-name="${name}_p"/></number:currency-style>`;
+      }
       case "time": return `<number:time-style style:name="${name}">${odsToks(TIME_STYLES.get(f.ts).t)}</number:time-style>`;
       case "date": return `<number:date-style style:name="${name}">${odsToks(DATE_STYLES.get(f.ds).t)}</number:date-style>`;
       case "datetime": return `<number:date-style style:name="${name}">${odsToks([...DATE_STYLES.get(f.ds).t, " ", ...(f.ts ? TIME_STYLES.get(f.ts).t : ["h2", ":", "n2"])])}</number:date-style>`;
@@ -2320,7 +2447,7 @@
               const p = serialParts(v);
               cells.push(`<table:table-cell${a} office:value-type="date" office:date-value="${String(p.y).padStart(4, "0")}-${p2(p.m)}-${p2(p.d)}T${p2(p.hh)}:${p2(p.mm)}:${p2(p.ss)}">${odsText(fmtValue(v, fmt))}</table:table-cell>`);
             } else if (fb === "pct") cells.push(`<table:table-cell${a} office:value-type="percentage" office:value="${numText(v)}">${odsText(fmtValue(v, fmt))}</table:table-cell>`);
-            else if (fb === "usd" || fb === "eur" || fb === "gbp") cells.push(`<table:table-cell${a} office:value-type="currency" office:currency="${fb.toUpperCase()}" office:value="${numText(v)}">${odsText(fmtValue(v, fmt))}</table:table-cell>`);
+            else if (CURS[fb]) cells.push(`<table:table-cell${a} office:value-type="currency" office:currency="${CURS[fb].iso}" office:value="${numText(v)}">${odsText(fmtValue(v, fmt))}</table:table-cell>`);
             else cells.push(`<table:table-cell${a} office:value-type="float" office:value="${numText(v)}">${odsText(fmtValue(v, fmt))}</table:table-cell>`);
           } else if (typeof v === "boolean") cells.push(`<table:table-cell${a} office:value-type="boolean" office:boolean-value="${v}">${odsText(v ? "TRUE" : "FALSE")}</table:table-cell>`);
           else if (v === null) cells.push(`<table:table-cell${a}/>`);
@@ -2358,9 +2485,9 @@
     const autoStyles = [...colStyles].map(([w, n]) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${(w / 96 * 2.54).toFixed(3)}cm"/></style:style>`).join("")
       + [...rowStyles].map(([hpx, n]) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${(hpx / 96 * 2.54).toFixed(3)}cm" style:use-optimal-row-height="false"/></style:style>`).join("")
       + [...cellStyles.values()].map(({ name, st }) => {
-        const bdc = st.fg || "#000000";
-        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? ` fo:border-${tag}="${ODS_LINE[n]} ${bdc}"` : ""; };
-        const diag = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? ` style:diagonal-${tag}="${ODS_LINE[n]} ${bdc}"` : ""; };
+        const bdc = (ch) => bkColor(st.bk, ch) || st.fg || "#000000";
+        const side = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? ` fo:border-${tag}="${ODS_LINE[n]} ${bdc(ch)}"` : ""; };
+        const diag = (tag, ch) => { const n = bdLine(st.bd, ch); return n ? ` style:diagonal-${tag}="${ODS_LINE[n]} ${bdc(ch)}"` : ""; };
         const cellProps = `${st.bg ? ` fo:background-color="${st.bg}"` : ""}${side("top", "t")}${side("right", "r")}${side("bottom", "b")}${side("left", "l")}${diag("bl-tr", "u")}${diag("tl-br", "d")}${st.va ? ` style:vertical-align="${st.va === "t" ? "top" : st.va === "m" ? "middle" : "bottom"}"` : ""}${st.wr ? ' fo:wrap-option="wrap"' : ""}`;
         const textProps = `${st.b ? ' fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"' : ""}${st.i ? ' fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"' : ""}${st.u ? ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : ""}${st.sk ? ' style:text-line-through-style="solid" style:text-line-through-type="single"' : ""}${st.fg ? ` fo:color="${st.fg}"` : ""}${st.sz ? ` fo:font-size="${st.sz}pt" style:font-size-asian="${st.sz}pt" style:font-size-complex="${st.sz}pt"` : ""}`;
         return `<style:style style:name="${name}" style:family="table-cell" style:parent-style-name="Default"${st.fmt ? ` style:data-style-name="${odsDataName(st.fmt)}"` : ""}>${cellProps ? `<style:table-cell-properties${cellProps}/>` : ""}${st.al ? `<style:paragraph-properties fo:text-align="${st.al === "c" ? "center" : st.al === "r" ? "end" : "start"}"/>` : ""}${textProps ? `<style:text-properties${textProps}/>` : ""}</style:style>`;
@@ -2638,6 +2765,7 @@
       loading: null,
       find: null,
       bdLine: 1,                    // the line new borders get (BD_LINES): thin until another is chosen
+      bdColor: "",                  // the colour new borders get ("#rrggbb"); "" follows the text colour
     };
     const RH = TOUCH ? 30 : 24, HH = TOUCH ? 28 : 24, DW = TOUCH ? 96 : 100;
     let RW = 46;
@@ -3073,6 +3201,7 @@
     // How each line is drawn: [width in px, dash pattern]. A solid line has no pattern; double is two thin lines with the paper between.
     const LINE_DRAW = [null, [1, []], [2, []], [3, []], [1, [4, 2]], [1, [1, 1]], [3, []], [1, [5, 2, 1, 2]], [1, [5, 2, 1, 2, 1, 2]], [2, [5, 3]], [2, [5, 2, 1, 2]], [2, [8, 2, 2, 2]], [2, [5, 2, 1, 2, 1, 2]], [1, [1, 3]]];
     function borderLine(horiz, at, a0, a1, n, ink, paper) {
+      g.fillStyle = ink;
       const seg = (p0, p1, q, thick) => { if (p1 > p0) { if (horiz) g.fillRect(p0, q, p1 - p0, thick); else g.fillRect(q, p0, thick, p1 - p0); } };
       const [w, dash] = LINE_DRAW[n] || LINE_DRAW[1];
       if (n === 6) {
@@ -3092,23 +3221,24 @@
       }
     }
     /** One cell's border lines (a bd string: sides and their lines), drawn on the lines shared with its neighbours. */
-    function drawBorders(sides, st, x, y, w, h, firstRow, firstCol) {
-      const ink = inkOf(st), paper = st && st.bg ? st.bg : C.cell;
-      g.fillStyle = ink;
+    function drawBorders(sides, st, x, y, w, h, firstRow, firstCol, bk) {
+      const base = inkOf(st), paper = st && st.bg ? st.bg : C.cell;
+      const inkFor = (ch) => bkColor(bk, ch) || base;
+      g.fillStyle = base;
       const sx = firstCol ? x : x - 1, ty = firstRow ? y : y - 1;
       let n;
-      if ((n = bdLine(sides, "t"))) borderLine(true, ty, sx, x + w, n, ink, paper);
-      if ((n = bdLine(sides, "b"))) borderLine(true, y + h - 1, sx, x + w, n, ink, paper);
-      if ((n = bdLine(sides, "l"))) borderLine(false, sx, ty, y + h, n, ink, paper);
-      if ((n = bdLine(sides, "r"))) borderLine(false, x + w - 1, ty, y + h, n, ink, paper);
+      if ((n = bdLine(sides, "t"))) borderLine(true, ty, sx, x + w, n, inkFor("t"), paper);
+      if ((n = bdLine(sides, "b"))) borderLine(true, y + h - 1, sx, x + w, n, inkFor("b"), paper);
+      if ((n = bdLine(sides, "l"))) borderLine(false, sx, ty, y + h, n, inkFor("l"), paper);
+      if ((n = bdLine(sides, "r"))) borderLine(false, x + w - 1, ty, y + h, n, inkFor("r"), paper);
       // diagonals: up runs from the bottom-left corner to the top-right, down from the top-left to the bottom-right, inside the cell
       const du = bdLine(sides, "u"), dd = bdLine(sides, "d");
       if (du || dd) {
         g.save();
         g.beginPath(); g.rect(x, y, w - 1, h - 1); g.clip();
-        g.strokeStyle = ink;
         for (const [k, up] of [[du, true], [dd, false]]) {
           if (!k) continue;
+          g.strokeStyle = inkFor(up ? "u" : "d");
           const [lw, dash] = LINE_DRAW[k] || LINE_DRAW[1];
           g.lineWidth = lw; g.setLineDash(dash);
           g.beginPath();
@@ -3155,7 +3285,13 @@
       g.fillStyle = ink;
       g.textBaseline = "middle";
       const ty = va === "t" ? y + 3 + px / 2 : va === "b" ? y + rh - 4 - px / 2 : y + rh / 2 + 0.5;
-      if (tw <= avail) {
+      // an accounting number: the symbol at the left edge, the figures at the right (a positive one leaves the width of a closing bracket, so it lines up with a negative)
+      const ac = txt && tw <= avail && typeof val === "number" && !(st && st.al) ? fmtAcctParts(val, st && st.fmt) : null;
+      if (ac && ac.l) {
+        const rw = measure(ac.r, bold, st), pad = ac.r.endsWith(")") ? 0 : measure(")", bold, st);
+        g.fillText(ac.l, x + 4, ty);
+        g.fillText(ac.r, x + w - 4 - fbtn - pad - rw, ty);
+      } else if (tw <= avail) {
         const tx = al === "r" ? x + w - 4 - fbtn - tw : al === "c" ? x + (w - fbtn - tw) / 2 : x + 4;
         g.fillText(txt, tx, ty); lines(tx, tw, ty);
       } else if (typeof val === "number") {
@@ -3221,7 +3357,7 @@
             const k = key(r, c);
             const st = sh.styleAt(r, c);
             if (!st || !st.bd || (hasMg && mm.has(k))) continue;
-            drawBorders(st.bd, st, RW + cx[c] - v.sl, y, colW(c), rh, r === 0, c === 0);
+            drawBorders(st.bd, st, RW + cx[c] - v.sl, y, colW(c), rh, r === 0, c === 0, st.bk);
           }
         }
       }
@@ -3243,7 +3379,7 @@
           const eStyle = (r, c) => sh.styleAt(r, c);
           const er = eStyle(m.r0, m.c1), eb = eStyle(m.r1, m.c0);
           const sides = bdOf(bdLine(st && st.bd, "t"), bdLine(er && er.bd, "r"), bdLine(eb && eb.bd, "b"), bdLine(st && st.bd, "l"), bdLine(st && st.bd, "u"), bdLine(st && st.bd, "d"));
-          if (sides) drawBorders(sides, st, x, y, w, h, m.r0 === 0, m.c0 === 0);
+          if (sides) drawBorders(sides, st, x, y, w, h, m.r0 === 0, m.c0 === 0, bkOf(bkColor(st && st.bk, "t"), bkColor(er && er.bk, "r"), bkColor(eb && eb.bk, "b"), bkColor(st && st.bk, "l"), bkColor(st && st.bk, "u"), bkColor(st && st.bk, "d")));
         }
       }
     }
@@ -3714,7 +3850,7 @@
       if (dec) p.push(`text-decoration:${dec}`);
       if (st.sz) p.push(`font-size:${st.sz}pt`);
       if (st.wr) p.push("white-space:normal");
-      for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) { const n = bdLine(st.bd, ch); if (n) p.push(`border-${name}:${CSS_LINE[n]} ${st.fg || "#000000"}`); }
+      for (const [ch, name] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) { const n = bdLine(st.bd, ch); if (n) p.push(`border-${name}:${CSS_LINE[n]} ${bkColor(st.bk, ch) || st.fg || "#000000"}`); }
       // the number format as Excel writes it, so a paste into Excel (or back here) keeps it
       if (st.fmt && fmtToCode(st.fmt)) p.push(`mso-number-format:'${msoEscape(fmtToCode(st.fmt))}'`);
       return p.join(";");
@@ -3833,6 +3969,17 @@
     const lineKind = (v, weight) => (/\bdouble\b/.test(v) ? 6 : /\b(dotted|hairline)\b/.test(v) ? 5 : /\bdashed\b/.test(v) ? 4 : LINE.test(v) ? weight : 0);
     /** One border declaration ("1pt solid windowtext") as a line: 0 none, 1–6 (BD_LINES). */
     const cssLine = (v) => (lineOn(v) ? lineKind(v, lineWeight(v)) : 0);
+    const NOT_COLOUR = /^(solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden|thin|medium|thick|hairline|px|pt|em|rem|cm|mm|in|important)$/;
+    /** The colours in a CSS value ("#c92f33", "rgb(1, 2, 3)", "red", "windowtext"), in order: "" for a word that is no colour or means automatic. At most four. */
+    function cssColors(v) {
+      const out = [];
+      for (const tok of String(v).slice(0, 300).match(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|[a-z]+/g) || []) {
+        if (NOT_COLOUR.test(tok)) continue;
+        out.push(cssColor(tok));
+        if (out.length >= 4) break;
+      }
+      return out;
+    }
     /** A CSS declaration block split at the semicolons that are not inside quotes or escaped ("\;" in Excel's number formats). */
     function cssDecls(src) {
       const out = [];
@@ -3853,6 +4000,8 @@
       if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) t = t.slice(1, -1);
       return t.replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?|\\([\s\S])/g, (m, hx, ch) => {
         if (ch !== undefined) return ch;
+        // Excel writes \0022 with exactly four digits and no space after it, so "\0022CHF" is a quote and CHF, not U+0022C and HF
+        if (hx.length > 4 && hx.startsWith("00")) { const n4 = parseInt(hx.slice(0, 4), 16); if (n4 >= 0x20 && n4 < 0x7f) return String.fromCharCode(n4) + hx.slice(4); }
         const n = parseInt(hx, 16);
         return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
       });
@@ -3886,8 +4035,10 @@
         } else if (k === "text-align") st.al = /^(left|start)$/.test(v) ? "l" : /^(center|-webkit-center|centeracross|center-across)$/.test(v) ? "c" : /^(right|end)$/.test(v) ? "r" : "";
         else if (k === "vertical-align") st.va = /^(top|text-top)$/.test(v) ? "t" : /^(middle|center)$/.test(v) ? "m" : /^(bottom|text-bottom)$/.test(v) ? "b" : "";
         else if (k === "white-space") st.wr = /^(normal|pre-wrap|pre-line|break-spaces)$/.test(v) ? 1 : 0;
-        else if (k === "border") st.bt = st.br = st.bb = st.bl = cssLine(v);
-        else if (/^border-(top|right|bottom|left)$/.test(k)) st["b" + k[7]] = cssLine(v);
+        else if (k === "border") { st.bt = st.br = st.bb = st.bl = cssLine(v); st.kt = st.kr = st.kb = st.kl = cssColors(v)[0] || ""; }
+        else if (/^border-(top|right|bottom|left)$/.test(k)) { st["b" + k[7]] = cssLine(v); st["k" + k[7]] = cssColors(v)[0] || ""; }
+        else if (k === "border-color") { const [t = "", r = t, b = t, l = r] = cssColors(v); st.kt = t; st.kr = r; st.kb = b; st.kl = l; }
+        else if (/^border-(top|right|bottom|left)-color$/.test(k)) st["k" + k[7]] = cssColors(v)[0] || "";
         else if (/^border-(top|right|bottom|left)-style$/.test(k)) { const p = "b" + k[7]; st[p] = /\b(none|hidden)\b/.test(v) ? 0 : lineKind(v, st[p] >= 1 && st[p] <= 3 ? st[p] : 1); }
         else if (k === "border-style") {
           const w = v.split(/\s+/).slice(0, 4).map((x) => (/\b(none|hidden)\b/.test(x) ? 0 : lineKind(x, 1)));
@@ -3940,7 +4091,7 @@
       try { const o = JSON.parse(t); return o && typeof o === "object" && !Array.isArray(o) ? o : null; } catch { return null; }
     }
     const RX_RAWNUM = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?$/;
-    const SHEETS_FMT_TYPE = { 1: "text", 3: "pct", 4: "usd", 5: "date", 6: "time", 7: "datetime" };
+    const SHEETS_FMT_TYPE = { 1: "text", 3: "pct", 4: "usd", 5: "date", 6: "time", 7: "datetime", 8: "sci" };
     /** The value a source app stored under the shown text: Excel's x:num, or a number in Google Sheets' data-sheets-value. */
     function cellNumber(td) {
       const x = td.getAttribute("x:num");
@@ -3983,7 +4134,7 @@
           for (const br of td.querySelectorAll("br")) br.replaceWith("\n");
           const text = (td.textContent || "").replace(/\u00a0/g, " ").replace(/^\s+|\s+$/g, "");
           // the look: the cell, then a single element that holds all of its text (<b>, <span style>, <font class>)
-          const st = { b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fg: "", bg: "", sz: 0, bt: 0, br: 0, bb: 0, bl: 0, nf: undefined };
+          const st = { b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fg: "", bg: "", sz: 0, bt: 0, br: 0, bb: 0, bl: 0, kt: "", kr: "", kb: "", kl: "", nf: undefined };
           applyElement(st, td, rules);
           const gf = sheetsFormat(td);
           if (gf !== undefined) st.nf = gf;
@@ -4014,7 +4165,7 @@
       const styles = looks.map((row) => Array.from(row, (x) => {
         if (!x) return null;
         if (memo.has(x)) return memo.get(x);
-        const s = style({ ...x, fmt: "", bd: bdOf(x.bt, x.br, x.bb, x.bl) });
+        const s = style({ ...x, fmt: "", bd: bdOf(x.bt, x.br, x.bb, x.bl), bk: bkOf(bdKeep(x.kt, x.fg), bdKeep(x.kr, x.fg), bdKeep(x.kb, x.fg), bdKeep(x.kl, x.fg)) });
         memo.set(x, s);
         return s;
       }));
@@ -4369,12 +4520,14 @@
     }
     /* ------------------------------------------------ borders and merged cells */
     const BORDER_LABELS = { all: "All borders", outer: "Outer borders", inner: "Inner borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", diagup: "Diagonal up", diagdown: "Diagonal down", none: "No borders" };
-    /** Lines in the chosen style (thin unless another is picked), in the text colour (black when there is none). A line shared with a
+    /** Lines in the chosen style (thin unless another is picked) and colour (the text colour, black when there is none, unless a colour is chosen). A line shared with a
      *  styled or selected neighbour is set on both cells, so "No borders" also clears the neighbour's side of it. */
-    function applyBorders(kind, lineArg) {
+    function applyBorders(kind, lineArg, colorArg) {
       const sh = S.cur;
       if (!sh || !BORDER_LABELS[kind]) return;
       const line = lineArg >= 1 && lineArg <= BD_MAX ? Math.trunc(lineArg) : S.bdLine;
+      // the colour of the lines this step draws: the one given, else the one chosen in the menu; "" is the text colour
+      const color = colorArg === undefined || colorArg === null ? S.bdColor : normHex(colorArg);
       if (S.editing) commitEdit(0, 0);
       const s = targetRange();
       if ((s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1) > 2_000_000) { toast("That is too many cells for one border step. Select fewer than 2 million cells.", "warn"); return; }
@@ -4382,21 +4535,27 @@
       const get = (r, c) => {
         const k = key(r, c);
         let e = cells.get(k);
-        if (!e) { const cur = (sh.styleAt(r, c) || {}).bd || ""; e = { r, c, bd: new Map() }; for (const ch of BD_SIDES) { const n = bdLine(cur, ch); if (n) e.bd.set(ch, n); } cells.set(k, e); }
+        if (!e) {
+          const st0 = sh.styleAt(r, c) || {}, cur = st0.bd || "";
+          e = { r, c, bd: new Map(), bk: new Map() };
+          for (const ch of BD_SIDES) { const n = bdLine(cur, ch); if (n) { e.bd.set(ch, n); const col = bkColor(st0.bk, ch); if (col) e.bk.set(ch, col); } }
+          cells.set(k, e);
+        }
         return e;
       };
       const OPP = { t: "b", b: "t", l: "r", r: "l" };
       const put = (r, c, side, on) => {
         if (r < 0 || c < 0 || r >= MAXR || c >= MAXC) return;
         const e = get(r, c);
-        if (on) e.bd.set(side, line); else e.bd.delete(side);
+        if (on) { e.bd.set(side, line); if (color) e.bk.set(side, color); else e.bk.delete(side); } else { e.bd.delete(side); e.bk.delete(side); }
         const nr = r + (side === "b" ? 1 : side === "t" ? -1 : 0), nc = c + (side === "r" ? 1 : side === "l" ? -1 : 0);
         if (!(nr >= 0 && nc >= 0 && nr < MAXR && nc < MAXC)) return;
         // Adding: copy the line to a neighbour only inside the selection or one that is already styled, so a border
         // on the edge of the data does not style (and export) the empty cell beyond it. Clearing clears both sides.
         const inSel = nr >= s.r0 && nr <= s.r1 && nc >= s.c0 && nc <= s.c1;
         if (on && !inSel && !sh.styleAt(nr, nc)) return;
-        const n = get(nr, nc); if (on) n.bd.set(OPP[side], line); else n.bd.delete(OPP[side]);
+        const n = get(nr, nc);
+        if (on) { n.bd.set(OPP[side], line); if (color) n.bk.set(OPP[side], color); else n.bk.delete(OPP[side]); } else { n.bd.delete(OPP[side]); n.bk.delete(OPP[side]); }
       };
       // a diagonal belongs to its cell alone: it is set on every selected cell, or cleared when they all have it already
       const dsd = kind === "diagup" ? "u" : "d";
@@ -4406,8 +4565,8 @@
         if (!isShown(r)) continue;
         for (let c = s.c0; c <= s.c1; c++) {
           const top = r === s.r0, bot = r === s.r1, left = c === s.c0, right = c === s.c1;
-          if (kind === "diagup" || kind === "diagdown") { const e = get(r, c); if (diagOn) e.bd.delete(dsd); else e.bd.set(dsd, line); continue; }
-          if (kind === "none") { for (const sd of "tbrl") put(r, c, sd, false); get(r, c).bd.delete("u"); get(r, c).bd.delete("d"); continue; }
+          if (kind === "diagup" || kind === "diagdown") { const e = get(r, c); if (diagOn) { e.bd.delete(dsd); e.bk.delete(dsd); } else { e.bd.set(dsd, line); if (color) e.bk.set(dsd, color); else e.bk.delete(dsd); } continue; }
+          if (kind === "none") { for (const sd of "tbrl") put(r, c, sd, false); const e = get(r, c); for (const dg of "ud") { e.bd.delete(dg); e.bk.delete(dg); } continue; }
           if (kind === "all") { for (const sd of "tbrl") put(r, c, sd, true); continue; }
           if (kind === "outer") { if (top) put(r, c, "t", true); if (bot) put(r, c, "b", true); if (left) put(r, c, "l", true); if (right) put(r, c, "r", true); continue; }
           if (kind === "inner") { if (!top) put(r, c, "t", true); if (!bot) put(r, c, "b", true); if (!left) put(r, c, "l", true); if (!right) put(r, c, "r", true); continue; }
@@ -4420,7 +4579,7 @@
       const items = [];
       for (const e of cells.values()) {
         const cur = sh.styleAt(e.r, e.c);
-        const nx = style({ ...(cur || {}), bd: bdOf(e.bd.get("t"), e.bd.get("r"), e.bd.get("b"), e.bd.get("l"), e.bd.get("u"), e.bd.get("d")) });
+        const nx = style({ ...(cur || {}), bd: bdOf(e.bd.get("t"), e.bd.get("r"), e.bd.get("b"), e.bd.get("l"), e.bd.get("u"), e.bd.get("d")), bk: bkOf(e.bk.get("t"), e.bk.get("r"), e.bk.get("b"), e.bk.get("l"), e.bk.get("u"), e.bk.get("d")) });
         if (nx !== cur) items.push({ r: e.r, c: e.c, a: { s: nx } });
       }
       if (!items.length) { ui.live.textContent = "Nothing to change."; return; }
@@ -4485,8 +4644,12 @@
         { label: BORDER_LABELS.none, run: () => cmd.border("none") },
         { sep: true },
         ...BD_NAMES.slice(1).map((name, i) => ({ label: `${name} line`, line: i + 1, checked: S.bdLine === i + 1, run: () => { cmd.borderLine(i + 1); if (anchor && anchor.isConnected) openMenu(borderItems(anchor), { anchor }); } })),
+        { sep: true },
+        { label: `Border colour: ${bdColorName()}…`, colour: true, run: () => { if (S.cur) openPopover(paletteNode("bc", () => { closeMenu(); if (anchor && anchor.isConnected) openMenu(borderItems(anchor), { anchor }); }), { anchor, label: "Border colour" }, "ed-sheet-pop--pal"); } },
       ];
     }
+    /** The name of the colour new borders get: a palette name, the hex, or "automatic" (the text colour). */
+    function bdColorName() { if (!S.bdColor) return "automatic"; const hit = PALETTE.find(([, hex]) => hex === S.bdColor); return hit ? hit[0].toLowerCase() : S.bdColor; }
     function mergeItems() {
       const s = selRange();
       const any = S.cur.merges.some((m) => m.r1 >= s.r0 && m.r0 <= s.r1 && m.c1 >= s.c0 && m.c0 <= s.c1);
@@ -4516,12 +4679,12 @@
       const m = /\.(\d+)(?:E|$)/.exec(fmtGeneral(v));
       return m ? Math.min(DEC_MAX, m[1].length) : 0;
     }
-    /** A palette for "bg" (fill) or "fg" (text): None or Automatic, 20 swatches, and a custom colour. */
+    /** A palette for "bg" (fill), "fg" (text) or "bc" (the colour new borders get): None or Automatic, 20 swatches, and a custom colour. */
     function paletteNode(kind, after) {
-      const label = kind === "bg" ? "Fill colour" : "Text colour";
+      const label = kind === "bg" ? "Fill colour" : kind === "bc" ? "Border colour" : "Text colour";
       const wrap = h("div", { class: "ed-sheet-pal", role: "group", "aria-label": label, dataset: { kind } });
-      const pick = (hex) => { if (kind === "bg") cmd.fillColor(hex); else cmd.textColor(hex); if (after) after(hex); };
-      const none = h("button", { type: "button", class: "ed-sheet-pal-none", dataset: { hex: "" }, onClick: () => pick("") }, h("i", { class: "ed-sheet-sw ed-sheet-sw--none", "aria-hidden": "true" }), h("span", { text: kind === "bg" ? "No fill" : "Automatic" }));
+      const pick = (hex) => { if (kind === "bg") cmd.fillColor(hex); else if (kind === "bc") cmd.borderColor(hex); else cmd.textColor(hex); if (after) after(hex); };
+      const none = h("button", { type: "button", class: "ed-sheet-pal-none", dataset: { hex: "" }, onClick: () => pick("") }, h("i", { class: "ed-sheet-sw ed-sheet-sw--none", "aria-hidden": "true" }), h("span", { text: kind === "bg" ? "No fill" : kind === "bc" ? "Automatic (text colour)" : "Automatic" }));
       const grid = h("div", { class: "ed-sheet-pal-grid" });
       for (const [name, hex] of PALETTE) grid.append(h("button", { type: "button", class: "ed-sheet-sw", title: name, "aria-label": name, "aria-pressed": "false", style: { background: hex }, dataset: { hex }, onClick: () => pick(hex) }));
       const custom = h("input", { type: "color", class: "ed-sheet-pal-custom", "aria-label": `Custom ${label.toLowerCase()}`, value: "#c44400" });
@@ -4532,7 +4695,7 @@
       hex.addEventListener("change", useHex);
       wrap.append(none, grid, h("div", { class: "ed-sheet-pal-cust" }, h("span", { text: "Custom" }), custom, hex));
       wrap.refresh = () => {
-        const cur = curStyle()[kind] || "";
+        const cur = (kind === "bc" ? S.bdColor : curStyle()[kind]) || "";
         for (const b of wrap.querySelectorAll("[data-hex]")) b.setAttribute("aria-pressed", String(b.dataset.hex === cur));
         if (cur) { custom.value = cur; hex.value = cur; } else hex.value = "";
       };
@@ -4585,6 +4748,8 @@
       const decSel = h("select", { class: "ed-sheet-input ed-sheet-fp-dec", "aria-label": "Decimal places", title: "Decimal places", dataset: { cmd: "decimals" } }, Array.from({ length: DEC_MAX + 1 }, (_, i) => h("option", { value: String(i), text: i === 0 ? "0 (whole numbers)" : String(i) })));
       decSel.addEventListener("change", act(() => cmd.setDecimals(+decSel.value)));
       refreshers.push(() => { fmtSel.value = fmtMenuId(curStyle().fmt); const d = shownDecimals(); decSel.value = String(d === null ? 0 : d); decSel.disabled = d === null; });
+      const bcPal = paletteNode("bc", () => refreshers.forEach((f) => f()));
+      refreshers.push(() => bcPal.refresh());
       const lineSel = h("select", { class: "ed-sheet-input ed-sheet-fp-line", "aria-label": "Border line", title: "Border line", dataset: { cmd: "border-line" } }, BD_NAMES.slice(1).map((name, i) => h("option", { value: String(i + 1), text: name })));
       lineSel.addEventListener("change", () => cmd.borderLine(+lineSel.value));
       refreshers.push(() => { lineSel.value = String(S.bdLine); });
@@ -4605,7 +4770,7 @@
             tog("wrap", "Wrap text", (st) => st.wr, () => cmd.toggle("wr", "Wrap text"), "wrap"))),
         phone ? sec("Fill colour", bgPal) : null,
         phone ? sec("Text colour", fgPal) : null,
-        sec("Borders", h("label", { class: "ed-sheet-fp-field" }, h("span", { text: "Line" }), lineSel), h("div", { class: "ed-sheet-fp-grid" }, ["all", "outer", "inner", "top", "bottom", "left", "right", "diagup", "diagdown", "none"].map((k) => plain(null, BORDER_LABELS[k], () => cmd.border(k), `border-${k}`)))),
+        sec("Borders", h("label", { class: "ed-sheet-fp-field" }, h("span", { text: "Line" }), lineSel), h("div", { class: "ed-sheet-fp-field ed-sheet-fp-bc" }, h("span", { text: "Border colour" }), bcPal), h("div", { class: "ed-sheet-fp-grid" }, ["all", "outer", "inner", "top", "bottom", "left", "right", "diagup", "diagdown", "none"].map((k) => plain(null, BORDER_LABELS[k], () => cmd.border(k), `border-${k}`)))),
         sec("Merge", h("div", { class: "ed-sheet-fp-row" }, plain("merge", "Merge all", () => cmd.merge("all"), "merge-all"), plain(null, "Merge across", () => cmd.merge("across"), "merge-across"), plain(null, "Unmerge", () => cmd.merge("unmerge"), "unmerge"))),
         sec("Number", fmtSel, h("div", { class: "ed-sheet-fp-row ed-sheet-fp-decs" }, plain("decLess", "Fewer decimals", () => cmd.decimals(-1), "dec-less"), plain("decMore", "More decimals", () => cmd.decimals(1), "dec-more")), h("label", { class: "ed-sheet-fp-field" }, h("span", { text: "Decimal places" }), decSel)),
         h("div", { class: "ed-sheet-fp-row ed-sheet-fp-foot" }, plain("clear", "Clear formatting", () => cmd.clearFormat(), "clear-format")));
@@ -4639,7 +4804,9 @@
       size(pt) { styleRange((st) => ({ ...st, sz: normSz(pt) }), "Font size"); },
       valign(v) { const cur = (S.cur.styleAt(S.ar, S.ac) || {}).va; const next = cur === v ? "" : v; styleRange((st) => ({ ...st, va: next }), "Vertical alignment"); },
       clearFormat() { styleRange(() => null, "Clear formatting"); },
-      border(kind, line) { applyBorders(kind, line); },
+      border(kind, line, color) { applyBorders(kind, line, color); },
+      /** The colour the next border steps draw in ("#rrggbb"); "" follows the text colour. Lines already drawn are not changed. */
+      borderColor(hex) { S.bdColor = normHex(hex); ui.live.textContent = `Border colour: ${bdColorName()}.`; },
       /** The line new borders get: 1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double. */
       borderLine(n) { if (n >= 1 && n <= BD_MAX) { S.bdLine = Math.trunc(n); ui.live.textContent = `Border line: ${BD_NAMES[S.bdLine].toLowerCase()}.`; } },
       merge(kind) { mergeCells(kind); },
@@ -5765,7 +5932,7 @@
       const doMeta = dirty.meta;
       dirty.sheets.clear(); dirty.meta = false;
       // whole-row and whole-column looks: [index, [look fields]] pairs
-      const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd]]);
+      const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk]]);
       const meta = {
         v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec],
         sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: s.freeze, colW: s.colW.slice(0, 2000),
@@ -5790,7 +5957,7 @@
         let w = 0;
         for (const [k, s] of sh.st) {
           let ix = at.get(s);
-          if (ix === undefined) { ix = table.length; at.set(s, ix); table.push(s === PLAIN ? 0 : [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd]); }
+          if (ix === undefined) { ix = table.length; at.set(s, ix); table.push(s === PLAIN ? 0 : [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk]); }
           flat[w++] = keyR(k); flat[w++] = keyC(k); flat[w++] = ix;
         }
         await idb.setMany([[`fx:${id}`, fx], [`st2:${id}`, { table, flat }]]);
@@ -5819,12 +5986,12 @@
         b.sheets.push(sh);
         const st2 = await idb.get(`st2:${m.id}`);
         if (st2 && Array.isArray(st2.table) && st2.flat) {
-          const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11] }) : a === 0 ? PLAIN : null));
+          const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12] }) : a === 0 ? PLAIN : null));
           const f = st2.flat;
           for (let i = 0; i + 2 < f.length; i += 3) { const s = looks[f[i + 2]]; if (s) sh.st.set(key(f[i], f[i + 1]), s); }
         } else for (const [r, c, s0, al, fmt] of (await idb.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
         // whole-row and whole-column looks (sessions saved before them have none)
-        const looksIn = (arr, max, into) => { if (Array.isArray(arr)) for (const e of arr.slice(0, ROWCOL.rows)) { if (!Array.isArray(e) || !Array.isArray(e[1]) || !(e[0] >= 0 && e[0] < max)) continue; const a = e[1]; const st = style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11] }); if (st) into.set(e[0] | 0, st); } };
+        const looksIn = (arr, max, into) => { if (Array.isArray(arr)) for (const e of arr.slice(0, ROWCOL.rows)) { if (!Array.isArray(e) || !Array.isArray(e[1]) || !(e[0] >= 0 && e[0] < max)) continue; const a = e[1]; const st = style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12] }); if (st) into.set(e[0] | 0, st); } };
         looksIn(m.rowLooks, MAXR, sh.rowSt); looksIn(m.colLooks, MAXC, sh.colSt);
         if (Array.isArray(m.merges)) sh.setMerges(cleanMerges(m.merges.filter((g) => Array.isArray(g) && g.length === 4).map((g) => ({ r0: +g[0], c0: +g[1], r1: +g[2], c1: +g[3] }))).list);
         if (Array.isArray(m.rowBase)) for (const e of m.rowBase) if (Array.isArray(e) && e[0] >= 0 && e[0] < MAXR && e[1] > 0 && e[1] < 5000) sh.rowBase.set(e[0] | 0, +e[1]);

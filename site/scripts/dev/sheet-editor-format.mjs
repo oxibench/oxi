@@ -536,9 +536,9 @@ td {padding-top:1px;padding-right:1px;padding-left:1px;mso-ignore:padding;color:
     dt: f('yyyy-mm-dd hh:mm'), text: f('@'), sci: f('0.00E+00'), int: f('0'), frac: f('# ?/?'),
     long: f('0'.repeat(300)), garbage: f('\\u0000[[[;;;"'), empty: f(''), notString: f(42), huge: f('#,##0.00'.repeat(200000)),
     xl2: C.fmtFromXlsx(2), xl21: C.fmtFromXlsx(21), xl22: C.fmtFromXlsx(22), xl49: C.fmtFromXlsx(49), xl3: C.fmtFromXlsx(3), xl14: C.fmtFromXlsx(14), xlBad: C.fmtFromXlsx(999, 'zzz') }; })()`);
-  const wantCodes = { general: 'gen', fixed: 'fix', fixed1: 'fix:1', thou: 'num:0', thou2: 'num', pct: 'pct', pctName: 'pct', usd: 'usd', usdBare: 'usd:0', eur: 'eur', gbp: 'gbp', yen: null, date: 'date:mdy', date2: 'date:mond', short: 'date:mdy', time: 'time:hmsp', time2: 'time', mmss: 'time', dt: 'datetime', text: 'text', sci: null, int: 'fix:0', frac: null, long: null, garbage: null, empty: null, notString: null, huge: null, xl2: 'fix', xl21: 'time', xl22: 'datetime:mdy', xl49: 'text', xl3: 'num:0', xl14: 'date:mdy', xlBad: 'gen' };
+  const wantCodes = { general: 'gen', fixed: 'fix', fixed1: 'fix:1', thou: 'num:0', thou2: 'num', pct: 'pct', pctName: 'pct', usd: 'usd', usdBare: 'usd:0', eur: 'eur', gbp: 'gbp', yen: 'jpy', date: 'date:mdy', date2: 'date:mond', short: 'date:mdy', time: 'time:hmsp', time2: 'time', mmss: 'time', dt: 'datetime', text: 'text', sci: 'sci', int: 'fix:0', frac: 'frac', long: null, garbage: null, empty: null, notString: null, huge: null, xl2: 'fix', xl21: 'time', xl22: 'datetime:mdy', xl49: 'text', xl3: 'num:0', xl14: 'date:mdy', xlBad: 'gen' };
   const codeMiss = Object.keys(wantCodes).filter((k) => codes[k] !== wantCodes[k]);
-  R.check(codeMiss.length === 0, 'format codes map to the sheet\'s formats: general, fixed, thousands, percent, currency, date, time, date-time, text; unknown, garbage and huge codes map to none', j(codeMiss.map((k) => [k, codes[k], wantCodes[k]])));
+  R.check(codeMiss.length === 0, 'format codes map to the sheet\'s formats: general, fixed, thousands, percent, currency (yen too), scientific, fraction, date, time, date-time, text; garbage and huge codes map to none', j(codeMiss.map((k) => [k, codes[k], wantCodes[k]])));
 
   /* ---------------- Excel paste: mso-number-format in class rules and inline styles, x:num */
   await fresh();
@@ -570,7 +570,7 @@ td {mso-number-format:General;}
   R.check(en.Q60.v === 45322 && ef('Q60') === 'date:mdy' && en.Q60.t === '01/31/2024', 'Excel paste: a "Short Date" shown as 1/31/2024 becomes the date serial', j(en.Q60));
   R.check(Math.abs(en.M61.v - 0.5868055555555556) < 1e-9 && ef('M61') === 'time' && en.M61.t === '14:05:00' && en.N61.v === 45322.5 && ef('N61') === 'datetime', 'Excel paste: time and date-time formats', j([en.M61, en.N61]));
   R.check(en.O61.v === '00123' && ef('O61') === 'text' && en.N62.v === '=1+2' && en.N62.f === null && ef('N62') === 'text', 'Excel paste: "@" keeps the text as typed (leading zeros, and "=1+2" stays text, not a formula)', j([en.O61, en.N62]));
-  R.check(en.Q61.v === 123000 && ef('Q61') === '' && en.M62.v === 7 && ef('M62') === '', 'Excel paste: an unknown format (scientific) and General keep the sheet\'s own behaviour', j([en.Q61, en.M62]));
+  R.check(en.Q61.v === 123000 && ef('Q61') === 'sci' && en.Q61.t === '1.23E+05' && en.M62.v === 7 && ef('M62') === '', 'Excel paste: scientific 0.00E+00 is kept (value 123000 shown 1.23E+05), and General keeps the sheet\'s own behaviour', j([en.Q61, en.M62]));
   R.check(en.O62.v === -5 && ef('O62') === 'num' && en.O62.s.b === 1, 'Excel paste: a format with an escaped ";" and [Red] is read, and the declaration after it still applies (bold)', j(en.O62));
   R.check(en.P62.v === 'not a date' && en.Q62.v === 'plain 3' && en.Q62.s === null, 'Excel paste: text under a date format stays text; a cell with no format gets none', j([en.P62, en.Q62]));
   await X2(`X.select('O61'); X.setCell('O61', '=SUM(1,2)')`);
@@ -1085,6 +1085,300 @@ td {mso-number-format:General;}
   })()`);
   R.check(rcBig.cols <= 2 && rcBig.colSt === 16384 && rcBig.rowSt >= 10000 && rcBig.cells === 0 && rcBig.last === '#ffff00' && rcBig.ms < 15000, 'every column and 10,001 rows styled (one of them row 1,048,576): the columns are one or two <col> elements, no cell is made, and it reads back', j(rcBig));
 
+  /* ================================================================ scientific, fraction, more currencies, accounting */
+  await fresh();
+  const FV = (v, f) => t2.X(`C.fmtValue(${v}, ${j(f)})`);
+  const showCases = [
+    [12345.678, 'sci', '1.23E+04'], [12345.678, 'sci:0', '1E+04'], [0.000123, 'sci', '1.23E-04'], [0, 'sci', '0.00E+00'], [-1234, 'sci:1', '-1.2E+03'], [1e100, 'sci', '1.00E+100'],
+    [3.5, 'frac', '3 1/2'], [0.25, 'frac', '1/4'], [2 / 3, 'frac', '2/3'], [2, 'frac', '2'], [-1.75, 'frac', '-1 3/4'], [3.14159, 'frac', '3 1/7'], [3.14159, 'frac:2', '3 14/99'], [0.999, 'frac', '1'], [0, 'frac', '0'],
+    [1234.5, 'jpy', '¥1,235'], [1234.5, 'inr', '₹1,234.50'], [1234.5, 'krw', '₩1,235'], [1234.5, 'chf', 'CHF 1,234.50'], [1234.5, 'sek', '1,234.50 kr'], [-5, 'jpy', '-¥5'], [-5, 'sek', '-5.00 kr'], [1234.5, 'jpy:2', '¥1,234.50'],
+    [1234.5, 'usd:a', '$ 1,234.50'], [-1234.5, 'usd:a', '$ (1,234.50)'], [0, 'usd:a', '$ -'], [1234.5, 'eur:0a', '€ 1,235'], [-7, 'jpy:a', '¥ (7)'], [1234.5, 'sek:a', '1,234.50 kr'], [-1234.5, 'sek:a', '(1,234.50) kr'], [1234.5, 'chf:a', 'CHF 1,234.50'],
+  ];
+  const showGot = [];
+  for (const [v, f] of showCases) showGot.push(await FV(v, f));
+  const showBad = showCases.map((c, i) => (showGot[i] === c[2] ? null : [c[1], c[0], showGot[i], c[2]])).filter(Boolean);
+  R.check(showBad.length === 0, 'scientific (1.23E+04), fractions (3 1/2, 3 14/99), ¥ ₹ ₩ CHF kr (symbol before, kr after) and accounting (symbol, brackets, dash) show as they should', j(showBad));
+  const codeCases = [['0.00E+00', 'sci'], ['0.000E+00', 'sci:3'], ['0.00E+00;[Red]-0.00E+00', 'sci'], ['# ?/?', 'frac'], ['# ??/??', 'frac:2'], ['# ?/4', null], ['[$¥-411]#,##0', 'jpy'], ['"¥"#,##0', 'jpy'], ['[$₹-4009] #,##0.00', 'inr'], ['"₩"#,##0', 'krw'],
+    ['"CHF" #,##0.00', 'chf'], ['#,##0.00\\ "kr"', 'sek'], ['#,##0.00 [$kr-41D]', 'sek'], ['_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', 'usd:a'], ['_($* #,##0_);_($* (#,##0);_($* "-"_);_(@_)', 'usd:0a'],
+    ['_("€"* #,##0.00_);_("€"* \\(#,##0.00\\);_("€"* "-"??_);_(@_)', 'eur:a'], ['_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)', 'num'], ['#,##0.00_);(#,##0.00)', 'num'], ['"₽"#,##0', null]];
+  const codeGot = await t2.X(`${j(codeCases.map((c) => c[0]))}.map((c) => C.fmtFromCode(c))`);
+  const codeBad2 = codeCases.map((c, i) => (codeGot[i] === c[1] ? null : [c[0], codeGot[i], c[1]])).filter(Boolean);
+  const bi = await t2.X(`[11, 12, 13, 41, 42, 43, 44, 48].map((i) => C.fmtFromXlsx(i))`);
+  R.check(codeBad2.length === 0 && j(bi) === j(['sci', 'frac', 'frac:2', 'num:0', 'usd:0a', 'num', 'usd:a', 'sci:1']), 'format codes: 0.00E+00, # ?/?, # ??/??, [$¥-411], [$₹-4009], CHF, "kr", Excel\'s accounting codes and built-in ids 11, 12, 13, 41 to 44, 48 read as the right formats; a fixed denominator and ₽ are not kept', j({ codeBad2, bi }));
+  const hostCodes = await t2.X(`(() => { const bad = []; const codes = ['?'.repeat(100000) + '/?', '#' + ' ?/?'.repeat(60), '0.00E+00'.repeat(25), '0E+', 'E+00', '0.E+0', '*'.repeat(200), '_(* ' + '"$"'.repeat(40), '"¥"'.repeat(60) + '0', '0/0', '?/?/?', '###\\\\/???', '0.00E+00E+00']; for (const c of codes) { let f; const t0 = performance.now(); try { f = C.fmtFromCode(c); } catch (e) { bad.push([c.slice(0, 16), 'threw']); continue; } if (performance.now() - t0 > 500) bad.push([c.slice(0, 16), 'slow']); if (f && f !== 'gen') { const s = C.style({ fmt: f }); if (!s || s.fmt !== f) bad.push([c.slice(0, 16), f]); } } for (const v of [1e300, -1e300, 1e-320, NaN, Infinity, 0.5, -0.5, 1e15 + 0.5]) for (const f of ['sci', 'sci:10', 'frac', 'frac:2', 'jpy:a', 'sek:a', 'chf:a']) { let s; try { s = C.fmtValue(v, f); } catch (e) { bad.push([String(v), f, 'threw']); continue; } if (typeof s !== 'string' || s.length > 60) bad.push([String(v), f, 'bad text']); } return bad; })()`);
+  R.check(hostCodes.length === 0, 'hostile codes (a 100,000-character fraction, repeated sections and symbols, empty exponents) and extreme values (1e300, 1e-320, NaN, Infinity) never throw, hang or give a long text', j(hostCodes));
+  const hostFmt = await t2.X(`(() => { const s = (f) => (C.style({ b: 1, fmt: f }) || {}).fmt || ''; return [s('sci:99'), s('sci:-1'), s('frac:9'), s('frac:2'), s('usd:aa'), s('num:a'), s('jpy:a'), s('jpy:2'), s('usd:2a'), s('sek:3a:b'), s('frac:' + '2'.repeat(5000)), s('kr'), s('acc')]; })()`);
+  R.check(j(hostFmt) === j(['sci:10', 'sci', 'frac', 'frac:2', 'usd', 'num', 'jpy:a', 'jpy:2', 'usd:a', 'sek', 'frac', '', '']), 'garbage in format names (sci:99, frac:9, usd:aa, num:a, trailing junk, 5,000 digits, unknown bases) reads as the nearest real format', j(hostFmt));
+  // the toolbar list and the Format panel offer them; the commands set them
+  const FM = ['sci', 'sci:3', 'frac', 'frac:2', 'jpy', 'inr', 'krw', 'chf', 'sek', 'usd:a', 'eur:a', 'gbp:0a', 'jpy:a', 'krw:a', 'inr:a', 'chf:a', 'sek:a', 'inr:3', 'jpy:2'];
+  const toolOpts = await t2.X(`[...document.querySelector('.ed-sheet-bar select[aria-label="Number format"]').options].map((o) => o.value)`);
+  R.check(['sci', 'frac', 'frac:2', 'jpy', 'inr', 'krw', 'chf', 'sek', 'usd:a', 'eur:a', 'gbp:a', 'jpy:a', 'inr:a', 'krw:a', 'chf:a', 'sek:a'].every((f) => toolOpts.includes(f)), 'the toolbar Number format list has scientific, both fractions, ¥ ₹ ₩ CHF kr and accounting for every currency', j(toolOpts));
+  await X2(`for (let i = 0; i < ${FM.length}; i++) X.setCell('A' + (i + 1), String(i % 2 ? -1234.5678 : 1234.5678))`);
+  for (let i = 0; i < FM.length; i++) await X2(`X.select('A${i + 1}'); X.cmd.format(${j(FM[i])})`);
+  const fmGot = async () => { const o = []; for (let i = 0; i < FM.length; i++) { const c = await cell('A' + (i + 1)); o.push([(c.s || {}).fmt || '', c.t]); } return o; };
+  const fm0 = await fmGot();
+  R.check(j(fm0.map((x) => x[0])) === j(FM) && fm0[0][1] === '1.23E+03' && fm0[2][1] === '1234 4/7' && fm0[4][1] === '¥1,235' && fm0[9][1] === '$ (1,234.57)' && fm0[10][1] === '€ 1,234.57', 'the number format control sets each of them on the sheet', j(fm0));
+  await t2.X(`X.select('A3')`);
+  await barBtn('format-panel');
+  await sleep(200);
+  const fpOpts = await t2.X(`[...document.querySelector('.ed-sheet-pop--fmt .ed-sheet-fp-fmt').options].map((o) => o.value)`);
+  const fpFrac = await t2.X(`(() => { const p = document.querySelector('.ed-sheet-pop--fmt'); return { dec: p.querySelector('[data-cmd="decimals"]').disabled, fmt: p.querySelector('.ed-sheet-fp-fmt').value }; })()`);
+  await t2.key('Escape');
+  R.check(['sci', 'frac', 'frac:2', 'jpy', 'inr', 'krw', 'chf', 'sek', 'usd:a', 'sek:a'].every((f) => fpOpts.includes(f)) && fpFrac.dec === true && fpFrac.fmt === 'frac', 'the Format panel lists them too; a fraction has no decimal places to set', j({ fpOpts: fpOpts.length, fpFrac }));
+  // decimals keep the kind: scientific, accounting and yen
+  await X2(`X.select('A1'); X.cmd.setDecimals(4); X.select('A10'); X.cmd.setDecimals(0); X.select('A13'); X.cmd.setDecimals(2)`);
+  const dk = [await cell('A1'), await cell('A10'), await cell('A13')];
+  R.check(dk[0].s.fmt === 'sci:4' && dk[0].t === '1.2346E+03' && dk[1].s.fmt === 'usd:0a' && dk[1].t === '$ (1,235)' && dk[2].s.fmt === 'jpy:2a' && dk[2].t === '¥ 1,234.57', 'decimals keep the kind: scientific, accounting ($ (1,235)) and the other currencies (¥ with 2 decimals)', j(dk.map((c) => [c.s.fmt, c.t])));
+  await X2(`X.select('A1'); X.cmd.setDecimals(2)`);
+  // the accounting layout on the canvas: the symbol at the left edge, the figures at the right, bracket space on the right of a positive one
+  await X2(`X.select('A25'); X.setCell('A25', '1234.5'); X.setCell('B25', '1234.5'); X.select('A25'); X.cmd.format('usd:a'); X.select('B25'); X.cmd.format('usd')`);
+  const acc = await t2.X(`(() => { X.redrawNow(); const o = {}; for (const r of ['A25', 'B25']) { const b = X.cellBox(r); const dark = (x0, x1) => { let n = 0; for (let x = x0; x < x1; x++) for (let y = 3; y < b.h - 3; y++) { const p = X.pixel(b.x + x, b.y + y); if (p[0] + p[1] + p[2] < 380) n++; } return n; }; o[r] = { left: dark(2, 14), mid: dark(18, Math.floor(b.w / 2) - 10), right: dark(Math.floor(b.w / 2), b.w) }; } return o; })()`);
+  R.check(acc.A25.left > 3 && acc.A25.right > 10 && acc.B25.left < 2 && acc.B25.right > 10, 'canvas: an accounting cell draws its symbol at the left edge and its figures at the right; plain currency leaves the left edge empty', j(acc));
+  // files: XLSX codes and ODS styles for all of them, read back as the same formats
+  const fm1 = await fmGot();
+  const sx = await roundTrip('xlsx');
+  const sxml = sx.xml.replace(/&quot;/g, '"');
+  const fmBack = await fmGot();
+  R.check(j(fmBack) === j(fm1) && sx.engineRows >= FM.length, 'XLSX round trip: every one of them comes back as the same format with the same text, and the engine decodes the file', j(fmBack.map((x, i) => (x[0] === fm1[i][0] && x[1] === fm1[i][1] ? null : [x, fm1[i]])).filter(Boolean)));
+  R.check(/numFmtId="11"/.test(sxml) && /numFmtId="12"/.test(sxml) && /numFmtId="13"/.test(sxml) && ['0.000E+00', '"¥"#,##0', '"₹"#,##0.00', '"₩"#,##0', '"CHF "#,##0.00', '#,##0.00\\ "kr"', '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', '_("€"* #,##0.00_);_("€"* \\(#,##0.00\\);_("€"* "-"??_);_(@_)'].every((c) => sxml.includes(`formatCode="${c}"`)), 'XLSX: scientific and fractions use built-in 11, 12 and 13; ¥ ₹ ₩ CHF kr and the accounting codes are written as numFmt codes', sxml.match(/formatCode="[^"]*"/g).join(' ').slice(0, 600));
+  const so = await roundTrip('ods');
+  const fmBackO = await fmGot();
+  R.check(j(fmBackO) === j(fm1) && /<number:scientific-number-style/.test(so.xml) && /<number:fraction-style/.test(so.xml) && /<number:currency-style/.test(so.xml) && /<style:map style:condition="value\(\)&gt;=0"/.test(so.xml) && ['JPY', 'INR', 'KRW', 'CHF', 'SEK', 'USD', 'EUR', 'GBP'].every((c) => so.xml.includes(`office:currency="${c}"`)), 'ODS round trip: scientific-number-style, fraction-style, currency styles for ¥ ₹ ₩ CHF kr, and accounting as a currency style with a positive map; all read back as the same formats', j(fmBackO.map((x, i) => (x[0] === fm1[i][0] && x[1] === fm1[i][1] ? null : [x, fm1[i]])).filter(Boolean)));
+  // Excel and Google Sheets clipboard HTML
+  const nfHtml = String.raw`<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
+.xl81 {mso-number-format:"0\.00E\+00";} .xl82 {mso-number-format:"\#\ \?\/\?";} .xl83 {mso-number-format:"\#\ \?\?\/\?\?";} .xl84 {mso-number-format:"\0022¥\0022\#\,\#\#0";} .xl85 {mso-number-format:"\0022₹\0022\#\,\#\#0\.00";}
+.xl86 {mso-number-format:"_\(\0022$\0022* \#\,\#\#0\.00_\)\;_\(\0022$\0022* \\\(\#\,\#\#0\.00\\\)\;_\(\0022$\0022* \0022-\0022??_\)\;_\(\@_\)";} .xl87 {mso-number-format:"\#\,\#\#0\.00\\ \0022kr\0022";} .xl88 {mso-number-format:"\0022CHF\0022\\ \#\,\#\#0\.00";}
+--></style></head><body><table>
+<tr><td class=xl81 x:num="123000">1.23E+05</td><td class=xl82 x:num="3.5">3 1/2</td><td class=xl83 x:num="3.14159">3 14/99</td><td class=xl84 x:num="1234.5">¥1,235</td><td class=xl85 x:num="1234.5">₹1,234.50</td></tr>
+<tr><td class=xl86 x:num="-1234.5">$ (1,234.50)</td><td class=xl87 x:num="1234.5">1,234.50 kr</td><td class=xl88 x:num="1234.5">CHF 1,234.50</td></tr></table></body></html>`;
+  await pasteHtml('C30', nfHtml, '1.23E+05\t3 1/2\t3 14/99\t¥1,235\t₹1,234.50\n$ (1,234.50)\t1,234.50 kr\tCHF 1,234.50');
+  const px1 = [];
+  for (const r of ['C30', 'D30', 'E30', 'F30', 'G30', 'C31', 'D31', 'E31']) { const c = await cell(r); px1.push([(c.s || {}).fmt || '', c.v, c.t]); }
+  R.check(j(px1.map((x) => x[0])) === j(['sci', 'frac', 'frac:2', 'jpy', 'inr', 'usd:a', 'sek', 'chf']) && px1[0][1] === 123000 && px1[2][1] === 3.14159 && px1[5][1] === -1234.5 && px1[5][2] === '$ (1,234.50)', 'Excel paste: scientific, both fractions, ¥, ₹, accounting, kr and CHF keep their format and the number under the shown text', j(px1));
+  const gsSci = '<meta charset="utf-8"><google-sheets-html-origin><table data-sheets-root="1"><tbody><tr>'
+    + `<td data-sheets-value='{"1":3,"3":123000}' data-sheets-numberformat='{"1":8,"3":1}'>1.23E+05</td>`
+    + `<td data-sheets-value='{"1":3,"3":3.5}' data-sheets-numberformat='{"1":2,"2":"# ?/?","3":1}'>3 1/2</td>`
+    + `<td data-sheets-value='{"1":3,"3":1234.5}' data-sheets-numberformat='{"1":4,"2":"[$CHF] #,##0.00","3":1}'>CHF 1,234.50</td>`
+    + `<td data-sheets-value='{"1":3,"3":-5}' data-sheets-numberformat='{"1":4,"2":"_(\\"$\\"* #,##0.00_);_(\\"$\\"* \\\\(#,##0.00\\\\);_(\\"$\\"* \\"-\\"??_);_(@_)","3":1}'>$ (5.00)</td></tr></tbody></table>`;
+  await pasteHtml('C33', gsSci, '1.23E+05\t3 1/2\tCHF 1,234.50\t$ (5.00)');
+  const gs1 = [];
+  for (const r of ['C33', 'D33', 'E33', 'F33']) gs1.push(await fmtOf(r));
+  R.check(j(gs1) === j(['sci', 'frac', 'chf', 'usd:a']), 'Google Sheets: scientific (type 8), # ?/?, [$CHF] and the accounting pattern keep their format', j(gs1));
+  // copy writes the codes, and pasting the copy back gives the same formats
+  const nfCopy = await copyHtml('C30', 'G31');
+  R.check(/mso-number-format:[^;>]*0\\\.00E\\\+00/.test(nfCopy) && /\\\?\\\/\\\?/.test(nfCopy) && /\\\*/.test(nfCopy) || /mso-number-format:[^;>]*\*/.test(nfCopy), 'copy writes scientific, fraction and accounting codes in mso-number-format', nfCopy.slice(0, 500));
+  await pasteHtml('C36', nfCopy, 'text that is not the copy');
+  const px2 = [];
+  for (const r of ['C36', 'D36', 'E36', 'F36', 'G36', 'C37', 'D37', 'E37']) px2.push(await fmtOf(r));
+  R.check(j(px2) === j(px1.map((x) => x[0])), 'copy → paste keeps every one of the new formats', j(px2));
+  // a session
+  await t2.XA(`X.saveNow(true)`);
+  await sleep(300);
+  await openSheet({ b: t2.b, fresh: false });
+  await t2.waitFor(`X.book.sheets.length === 1`, 8000, 'restored');
+  await defineBuilders();
+  const fmSes = await fmGot();
+  R.check(j(fmSes.map((x) => x[0])) === j(fm1.map((x) => x[0])), 'a reloaded session keeps every one of the new formats', j(fmSes.map((x) => x[0])));
+  // hostile XLSX: odd codes under the new formats, with values that are huge, tiny or text
+  const hxNf = await t2.XA(`(async () => {
+    const codes = ['0.000000000000E+00', '0.0E+0000000000', '#' + ' ?/?'.repeat(60), '_(* ' + '"¥" '.repeat(30) + '0', '[$¥-411]' + '#'.repeat(200), '0.00E+00;' + '[Red]0.00E+00;'.repeat(20), '"kr"'.repeat(100), '# ?/' + '?'.repeat(500)];
+    let nf = '', xfs = '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>', rows = '';
+    codes.forEach((c, i) => { nf += '<numFmt numFmtId="' + (170 + i) + '" formatCode="' + c.replace(/"/g, '&quot;') + '"/>'; xfs += '<xf numFmtId="' + (170 + i) + '" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/>'; rows += '<row r="' + (i + 1) + '"><c r="A' + (i + 1) + '" s="' + (i + 1) + '"><v>' + [1e300, -1e-300, 3.14159, 0, 1234.5, 99999999999, 7, 0.5][i] + '</v></c><c r="B' + (i + 1) + '" s="' + (i + 1) + '" t="inlineStr"><is><t>text</t></is></c></row>'; });
+    const styles = '<numFmts count="' + codes.length + '">' + nf + '</numFmts><fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellXfs count="' + (codes.length + 1) + '">' + xfs + '</cellXfs>';
+    const bytes = await window.__buildXlsx('<sheetData>' + rows + '</sheetData>', styles);
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'oddnf.xlsx')); const ms = performance.now() - t0;
+    X.redrawNow();
+    const blob = await X.exportBlob('xlsx');
+    return { ms, texts: codes.map((c, i) => X.text('A' + (i + 1)).length), bt: X.text('B1'), fmts: codes.map((c, i) => (X.style('A' + (i + 1)) || {}).fmt || ''), size: blob.size };
+  })()`);
+  R.check(hxNf.ms < 8000 && hxNf.texts.every((n) => n < 60) && hxNf.bt === 'text' && hxNf.size > 1000, 'a hostile XLSX with odd scientific, fraction and currency codes opens, shows short texts, leaves text cells alone and exports', j(hxNf));
+
+  /* ================================================================ border colours */
+  await fresh();
+  await t2.X(`(() => { for (let r = 1; r <= 12; r++) X.setCell('A' + r, 'row ' + r); X.setCell('H14', 'end'); return true; })()`);
+  const bk = async (ref) => ((await st(ref)) || {}).bk || '';
+  const stOf = async (ref) => { const s = (await st(ref)) || {}; return [s.bd || '', s.bk || '']; };
+  /** The darkest pixel (as r, g, b) within 2 px of an edge of a cell, at two places along it, after a fresh draw. */
+  const edgeRgb = (ref, side) => t2.X(`(() => { X.redrawNow(); const b = X.cellBox(${j(ref)}); let best = [255, 255, 255]; for (let k = -2; k <= 1; k++) { for (const o of [3, 8]) { const [x, y] = ${j(side)} === 'top' ? [b.x + b.w / 2 + o, b.y + k] : ${j(side)} === 'bottom' ? [b.x + b.w / 2 + o, b.y + b.h + k] : ${j(side)} === 'left' ? [b.x + k, b.y + b.h / 2 + o] : [b.x + b.w + k, b.y + b.h / 2 + o]; const p = X.pixel(x, y); if (p[0] + p[1] + p[2] < best[0] + best[1] + best[2]) best = p; } } return best; })()`);
+  const bcItem = `[...document.querySelectorAll('.ed-sheet-menu .ed-sheet-menu-it')].find((b) => b.textContent.trim().startsWith('Border colour'))`;
+  await t2.X(`X.select('B2', 'C3')`);
+  await t2.X(`document.querySelector('.ed-sheet-bar [data-cmd="borders"]').click()`);
+  await sleep(120);
+  const bm = await t2.X(`(() => { const it = ${bcItem}; return it ? it.textContent.trim() : null; })()`);
+  R.check(bm === 'Border colour: automatic…', 'the Borders menu has a Border colour entry, automatic until one is chosen', j(bm));
+  await t2.X(`${bcItem}.click()`);
+  await sleep(150);
+  const bpal = await t2.X(`(() => { const p = document.querySelector('.ed-sheet-pop--pal [data-kind="bc"]'); return p ? { sw: p.querySelectorAll('.ed-sheet-pal-grid .ed-sheet-sw').length, none: p.querySelector('.ed-sheet-pal-none').textContent.trim(), custom: !!p.querySelector('input[type=color]'), hex: !!p.querySelector('.ed-sheet-pal-hex'), label: p.getAttribute('aria-label') } : null; })()`);
+  R.check(bpal && bpal.sw === 20 && /^Automatic/.test(bpal.none) && bpal.custom && bpal.hex && bpal.label === 'Border colour', 'the Border colour palette: 20 swatches, automatic, a custom colour and a hex box', j(bpal));
+  await t2.X(`document.querySelectorAll('.ed-sheet-pop--pal [data-kind="bc"] .ed-sheet-pal-grid .ed-sheet-sw')[3].click()`);
+  await sleep(150);
+  const bm2 = await t2.X(`({ colour: X.S.bdColor, menu: !!document.querySelector('.ed-sheet-menu'), label: (${bcItem} || { textContent: '' }).textContent.trim() })`);
+  R.check(bm2.colour === '#c92f33' && bm2.menu && bm2.label === 'Border colour: red…', 'choosing a colour sets it and brings the Borders menu back with the colour named', j(bm2));
+  await t2.X(`[...document.querySelectorAll('.ed-sheet-menu .ed-sheet-menu-it')].find((b) => b.textContent.trim() === 'Outer borders').click()`);
+  await sleep(80);
+  R.check((await bk('B2')) === 'tc92f33lc92f33' && (await bk('C3')) === 'rc92f33bc92f33' && (await bk('C2')) === 'tc92f33rc92f33' && (await bd('B2')) === 'tl', 'Outer borders now draws red lines: the colour is kept per side', j([await bk('B2'), await bk('C2'), await bk('C3')]));
+  await X2(`X.select('M20')`);
+  const redTop = await edgeRgb('B2', 'top'), redBot = await edgeRgb('C3', 'bottom');
+  R.check(near(redTop, [201, 47, 51], 14) && near(redBot, [201, 47, 51], 14), 'canvas: the border is drawn in red, not the text colour', j([redTop, redBot]));
+  // the next step takes the next colour; one given to the command wins; the earlier lines keep theirs
+  await X2(`X.cmd.borderColor('#1f6cb0'); X.select('E2'); X.cmd.border('bottom')`);
+  await X2(`X.select('E4'); X.cmd.border('all', 2, '#137d41')`);
+  await X2(`X.cmd.borderColor(''); X.select('E6'); X.cmd.border('top')`);
+  R.check((await bk('E2')) === 'b1f6cb0' && (await bk('E4')) === 't137d41r137d41b137d41l137d41', 'each border step has its own colour: blue for the bottom line, green given to the command', j([await bk('E2'), await bk('E4')]));
+  R.check((await bk('E6')) === '' && (await bd('E6')) === 't' && (await bk('B2')) === 'tc92f33lc92f33' && (await t2.X(`X.S.bdColor`)) === '', 'automatic keeps no colour (the line follows the text), and earlier lines are not recoloured', j([await bk('E6'), await bk('B2'), await t2.X(`X.S.bdColor`)]));
+  const blueBot = await edgeRgb('E2', 'bottom');
+  R.check(near(blueBot, [31, 108, 176], 14), 'canvas: the blue line is blue', j(blueBot));
+  // a line shared with a neighbour carries the colour on both cells; undo and redo
+  await X2(`X.setCell('H3', 'x'); X.setCell('H2', 'y'); X.cmd.borderColor('#6b46c1'); X.select('H2', 'H3'); X.cmd.border('inner')`);
+  R.check((await bk('H2')) === 'b6b46c1' && (await bk('H3')) === 't6b46c1', 'a shared line carries the colour on both cells', j([await bk('H2'), await bk('H3')]));
+  await X2(`X.undo()`);
+  R.check(!(await bk('H2')) && !(await bk('H3')), 'undo takes the coloured line away');
+  await X2(`X.redo()`);
+  R.check((await bk('H2')) === 'b6b46c1', 'redo brings it back');
+  // diagonals have a colour too
+  await X2(`X.setCell('J2', 'd'); X.setCell('K2', 'e'); X.cmd.borderColor('#c44400'); X.select('J2'); X.cmd.border('diagup'); X.select('K2'); X.cmd.border('diagdown', 3, '#0f8b8d')`);
+  R.check((await bk('J2')) === 'u' + 'c44400' && (await bk('K2')) === 'd' + '0f8b8d', 'diagonals have a colour of their own', j([await bk('J2'), await bk('K2')]));
+  const dg = await t2.X(`(() => { X.redrawNow(); const b = X.cellBox('J2'); let hit = null; for (let t = 0.2; t <= 0.8; t += 0.1) for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) { const p = X.pixel(b.x + Math.round(b.w * t) + dx, b.y + Math.round(b.h * (1 - t)) + dy); if (p[0] > 150 && p[1] < 120 && p[2] < 60) hit = p; } return hit; })()`);
+  R.check(dg && near(dg, [196, 68, 0], 60), 'canvas: the up diagonal is drawn in its colour', j(dg));
+  // No borders removes the colours with the lines
+  await X2(`X.cmd.borderColor(''); X.select('B2', 'C3'); X.cmd.border('none')`);
+  R.check((await bk('B2')) === '' && (await bk('C3')) === '' && (await bd('B2')) === '', 'No borders clears the colours with the lines', j([await bk('B2'), await bd('B2')]));
+  await X2(`X.undo()`);
+  R.check((await bk('B2')) === 'tc92f33lc92f33', 'undo of No borders brings the coloured lines back');
+  // the Format panel has the palette too
+  await X2(`X.select('A8', 'B9')`);
+  await barBtn('format-panel');
+  await sleep(200);
+  const fpb = await t2.X(`(() => { const p = document.querySelector('.ed-sheet-pop--fmt [data-kind="bc"]'); return p ? { sw: p.querySelectorAll('.ed-sheet-pal-grid .ed-sheet-sw').length, custom: !!p.querySelector('input[type=color]'), sec: !!p.closest('section') } : null; })()`);
+  R.check(fpb && fpb.sw === 20 && fpb.custom, 'the Format panel\'s Borders section has the Border colour palette', j(fpb));
+  await t2.X(`document.querySelectorAll('.ed-sheet-pop--fmt [data-kind="bc"] .ed-sheet-pal-grid .ed-sheet-sw')[7].click()`);
+  const fpPressed = await t2.X(`(() => { const b = document.querySelector('.ed-sheet-pop--fmt [data-kind="bc"] .ed-sheet-sw[aria-pressed="true"]'); return b ? b.dataset.hex : null; })()`);
+  await t2.X(`document.querySelector('.ed-sheet-pop--fmt [data-cmd="border-outer"]').click()`);
+  await sleep(100);
+  R.check((await bk('A8')) === 't1f6cb0l1f6cb0' && (await bk('B9')) === 'r1f6cb0b1f6cb0' && fpPressed === '#1f6cb0', 'the Format panel: a swatch then Outer borders draws in that colour, and the swatch shows pressed', j([await bk('A8'), await bk('B9'), fpPressed]));
+  await t2.key('Escape');
+  await sleep(100);
+  await X2(`X.cmd.borderColor('')`);
+
+  // files: XLSX <color rgb> inside the border sides, read back as the same colours
+  await fresh();
+  await X2(`X.setCell('B2', 'a'); X.setCell('D2', 'b'); X.setCell('F2', 'c'); X.setCell('H2', 'd'); X.setCell('J2', 'e')`);
+  await X2(`X.cmd.borderColor('#c92f33'); X.select('B2'); X.cmd.border('outer')`);
+  await X2(`X.cmd.borderColor('#1f6cb0'); X.select('D2'); X.cmd.border('bottom', 2); X.cmd.border('left', 5)`);
+  await X2(`X.cmd.borderColor(''); X.select('F2'); X.cmd.textColor('#6b46c1'); X.cmd.border('all')`); // follows the text colour
+  await X2(`X.cmd.borderColor('#000000'); X.select('H2'); X.cmd.textColor('#c92f33'); X.cmd.border('bottom')`); // an explicit black under red text
+  await X2(`X.cmd.borderColor('#137d41'); X.select('J2'); X.cmd.border('diagup', 1); X.cmd.border('top', 6)`);
+  await X2(`X.cmd.borderColor('')`);
+  const bkRefs = ['B2', 'D2', 'F2', 'H2', 'J2'];
+  const bkNow = async () => { const o = []; for (const r of bkRefs) o.push(await stOf(r)); return o; };
+  const bk0 = await bkNow();
+  R.check(j(bk0.map((x) => x[1])) === j(['tc92f33rc92f33bc92f33lc92f33', 'b1f6cb0l1f6cb0', '', 'b000000', 't137d41u137d41']), 'colours per side on five cells: all red, a mixed pair of blue lines, the text colour, black under red text, a diagonal and a double top', j(bk0));
+  const xb = await roundTrip('xlsx');
+  const bkX = await bkNow();
+  R.check(j(bkX) === j(bk0), 'XLSX round trip: every border colour comes back unchanged (the text-colour and black-under-red cases too)', j({ bkX, bk0 }));
+  R.check(/<top style="thin"><color rgb="FFC92F33"\/><\/top>/.test(xb.xml) && /<bottom style="medium"><color rgb="FF1F6CB0"\/><\/bottom>/.test(xb.xml) && /<left style="dotted"><color rgb="FF1F6CB0"\/><\/left>/.test(xb.xml) && /<bottom style="thin"><color rgb="FF000000"\/><\/bottom>/.test(xb.xml) && /<top style="thin"><color rgb="FF6B46C1"\/><\/top>/.test(xb.xml) && /<diagonal style="thin"><color rgb="FF137D41"\/><\/diagonal>/.test(xb.xml), 'XLSX writes <color rgb> inside each border side: red, blue, the text colour (purple) when none is chosen, explicit black, the diagonal', (xb.xml.match(/<borders.*<\/borders>/s) || [''])[0].slice(0, 900));
+  const ob = await roundTrip('ods');
+  const bkO = await bkNow();
+  R.check(/fo:border-top="0\.74pt solid #c92f33"/.test(ob.xml) && /fo:border-bottom="1\.5pt solid #1f6cb0"/.test(ob.xml) && /style:diagonal-bl-tr="0\.74pt solid #137d41"/.test(ob.xml), 'ODS writes the colour in fo:border-* and style:diagonal-*', (ob.xml.match(/(?:fo:border|style:diagonal)-[a-z-]+="[^"]*"/g) || []).slice(0, 12).join(' '));
+  R.check(j(bkO.map((x) => x[1])) === j(bk0.map((x) => x[1])) || j(bkO.map((x) => x[1])) === j(bk0.map((x) => (x[1] === 'b000000' ? '' : x[1]))), 'ODS round trip: every border colour comes back (black under coloured text may read as automatic)', j({ bkO, bk0 }));
+  // files from Excel: rgb, theme, indexed and auto colours; diagonals
+  const exStyles = '<fonts count="2"><font><sz val="11"/></font><font><sz val="11"/><color rgb="FFFF0000"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+    + '<borders count="7"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    + '<border><left/><right/><top/><bottom style="thin"><color rgb="FFFF0000"/></bottom><diagonal/></border>'
+    + '<border><left style="medium"><color theme="4"/></left><right/><top/><bottom/><diagonal/></border>'
+    + '<border><left/><right/><top style="dashed"><color indexed="12"/></top><bottom/><diagonal/></border>'
+    + '<border><left/><right style="thin"><color auto="1"/></right><top/><bottom style="thin"><color indexed="64"/></bottom><diagonal/></border>'
+    + '<border><left/><right/><top/><bottom style="thin"><color rgb="FFFF0000"/></bottom><diagonal/></border>'
+    + '<border diagonalDown="1"><left/><right/><top/><bottom/><diagonal style="thin"><color rgb="FF008000"/></diagonal></border></borders>'
+    + '<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' + [1, 2, 3, 4].map((b) => `<xf numFmtId="0" fontId="0" fillId="0" borderId="${b}" applyBorder="1"/>`).join('') + '<xf numFmtId="0" fontId="1" fillId="0" borderId="5" applyFont="1" applyBorder="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="6" applyBorder="1"/></cellXfs>';
+  const exSheet = '<sheetData><row r="2">' + ['B', 'D', 'F', 'H', 'J', 'L'].map((c, i) => `<c r="${c}2" s="${i + 1}"><v>${i + 1}</v></c>`).join('') + '</row></sheetData>';
+  const exBk = await t2.XA(`(async () => { const bytes = await window.__buildXlsx(${j(exSheet)}, ${j(exStyles)}); await X.clearAll(); await X.openFile(new File([bytes], 'colours.xlsx')); return ['B2', 'D2', 'F2', 'H2', 'J2', 'L2'].map((r) => { const s = X.style(r) || {}; return [s.bd || '', s.bk || '']; }); })()`);
+  R.check(exBk[0][1] === 'bff0000' && /^l[0-9a-f]{6}$/.test(exBk[1][1]) && exBk[1][1] !== 'l000000' && exBk[2][1] === 't0000ff' && exBk[3][1] === '' && exBk[4][1] === '' && exBk[5][1] === 'd008000', 'XLSX from Excel: rgb, theme (an accent colour), indexed (blue) and diagonal colours are read; auto and indexed 64 are automatic; red under red text follows the text', j(exBk));
+  // files from LibreOffice
+  const odsBd = '<style:style style:name="cb1" style:family="table-cell"><style:table-cell-properties fo:border-bottom="1.5pt solid #ff0000" fo:border-left="0.74pt solid #000000"/></style:style>'
+    + '<style:style style:name="cb2" style:family="table-cell"><style:table-cell-properties fo:border="0.74pt solid #0000ff"/></style:style>'
+    + '<style:style style:name="cb3" style:family="table-cell"><style:table-cell-properties fo:border-top="2.25pt solid #00ff00" style:diagonal-tl-br="0.74pt solid #ff00ff"/><style:text-properties fo:color="#00ff00"/></style:style>';
+  const odsBody2 = '<table:table table:name="Colours"><table:table-row>' + [['cb1', 1], ['cb2', 2], ['cb3', 3]].map(([s, n]) => `<table:table-cell table:style-name="${s}" office:value-type="float" office:value="${n}"><text:p>${n}</text:p></table:table-cell>`).join('') + '</table:table-row></table:table>';
+  const exO = await t2.XA(`(async () => { const bytes = await window.__buildOds(${j(odsBody2)}, ${j(odsBd)}); await X.clearAll(); await X.openFile(new File([bytes], 'colours.ods')); return ['A1', 'B1', 'C1'].map((r) => { const s = X.style(r) || {}; return [s.bd || '', s.bk || '']; }); })()`);
+  R.check(exO[0][1] === 'bff0000' && exO[1][1] === 't0000ffr0000ffb0000ffl0000ff' && exO[2][1] === 'd' + 'ff00ff', 'ODS from LibreOffice: colours per side, as one border for all four, black as automatic, a line in the text colour follows it, diagonals', j(exO));
+  // pasted HTML: Excel (windowtext, named colours), Google Sheets (hex), border-color and a later -color property
+  await fresh();
+  const bkHtml = String.raw`<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
+.xl70 {border-top:.5pt solid red; border-right:.5pt solid windowtext; border-bottom:1.5pt solid #0000FF; border-left:.5pt solid black;}
+.xl71 {border:.5pt solid; border-color:#c92f33 #1f6cb0;}
+.xl72 {border-top:2pt solid rgb(19,125,65);}
+--></style></head><body><table><tr><td class=xl70>a</td><td class=xl71>b</td><td class=xl72>c</td><td style='border-bottom:1pt solid #6b46c1;border-bottom-color:#0f8b8d'>d</td><td style='border-left:1px solid #cccccc;color:#6b46c1;border-right:1px solid #6b46c1'>e</td></tr></table></body></html>`;
+  await pasteHtml('B2', bkHtml, 'a\tb\tc\td\te');
+  const pRefs = ['B2', 'C2', 'D2', 'E2', 'F2'];
+  const pst = []; for (const r of pRefs) pst.push((await stOf(r))[1]);
+  R.check(j(pst) === j(['tff0000b0000ff', 'tc92f33r1f6cb0bc92f33l1f6cb0', 't137d41', 'b0f8b8d', 'lcccccc']), 'Excel and Sheets paste: named, rgb() and hex colours, border-color with two values, a later -color property; windowtext, black and the text colour are automatic', j(pst));
+  const ccopy = await copyHtml('B2', 'F2');
+  R.check(/border-top:1px solid #ff0000/.test(ccopy) && /border-bottom:\dpx solid #0000ff/.test(ccopy) && /border-left:1px solid #cccccc/.test(ccopy), 'copy writes each side in its colour', ccopy.slice(0, 300));
+  await pasteHtml('B6', ccopy, 'other text, so the HTML is read');
+  const pst2 = []; for (const r of ['B6', 'C6', 'D6', 'E6', 'F6']) pst2.push((await stOf(r))[1]);
+  R.check(j(pst2) === j(pst), 'copy → paste keeps every border colour', j(pst2));
+  // sessions: colours survive a reload; a session saved before border colours loads as it was; garbage is cleaned
+  await t2.XA(`X.saveNow(true)`);
+  await sleep(300);
+  await t2.XA(`(async () => {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('oxibench-sheet-editor', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const keys = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').getAllKeys(); r.onsuccess = () => res(r.result.map(String)); });
+    const k = keys.find((x) => x === 'st2:' + X.S.cur.id);
+    const v = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); });
+    const base = v.table.length;
+    // twelve-field looks (saved before border colours) and looks with garbage colours
+    v.table.push([0, 0, 0, 0, 0, '', '', '', '#6b46c1', '', 0, 'trbl'], [0, 0, 0, 0, 0, '', '', '', '', '', 0, 'tb', 'tzzzzzz'], [0, 0, 0, 0, 0, '', '', '', '', '', 0, 'tb', 'tff0000' + 'r00ff00' + 'xzzzzzz' + 'Q'.repeat(5000)], [0, 0, 0, 0, 0, '', '', '', '', '', 0, 'l', 'lff0000lff00ff'], [0, 0, 0, 0, 0, '', '', '', '', '', 0, 'r', { t: 'r' }]);
+    const flat = new Int32Array(v.flat.length + 15); flat.set(v.flat);
+    flat.set([99, 0, base, 99, 1, base + 1, 99, 2, base + 2, 99, 3, base + 3, 99, 4, base + 4], v.flat.length);
+    v.flat = flat;
+    await new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); });
+    db.close();
+    return true;
+  })()`);
+  await openSheet({ b: t2.b, fresh: false });
+  await t2.waitFor(`X.book.sheets.length === 1`, 8000, 'restored');
+  await defineBuilders();
+  const ses2 = { now: [], old: await t2.X(`['A100', 'B100', 'C100', 'D100', 'E100'].map((r) => X.style(r)).map((s) => s && [s.bd, s.fg, s.bk])`) };
+  for (const r of pRefs) ses2.now.push((await stOf(r))[1]);
+  R.check(j(ses2.now) === j(pst), 'a reloaded session keeps every border colour', j(ses2.now));
+  R.check(j(ses2.old) === j([['trbl', '#6b46c1', ''], ['tb', '', ''], ['tb', '', 'tff0000'], ['l', '', 'lff0000'], ['r', '', '']]), 'a session saved before border colours loads with its lines as they were (following the text colour); garbage colours, colours for a side with no line and objects are cleaned', j(ses2.old));
+  // hostile: garbage colours in a file and in pasted CSS
+  const hbc = await t2.XA(`(async () => {
+    const cols = ['<color rgb="ZZZZZZ"/>', '<color rgb="FF12"/>', '<color theme="9999"/>', '<color indexed="-5"/>', '<color indexed="99999"/>', '<color rgb="FF00FF00" tint="x"/>', '<color/>', '<color rgb="' + 'F'.repeat(5000) + '"/>', '<color theme="4" tint="9e99"/>', '<colour rgb="FFFF0000"/>'];
+    let borders = '<border/>', xfs = '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>', rows = '';
+    cols.forEach((c, i) => { borders += '<border><left style="thin">' + c + '</left><right style="thin">' + c + '</right><top/><bottom/><diagonal/></border>'; xfs += '<xf numFmtId="0" fontId="0" fillId="0" borderId="' + (i + 1) + '" applyBorder="1"/>'; rows += '<row r="' + (i + 1) + '"><c r="A' + (i + 1) + '" s="' + (i + 1) + '"><v>' + (i + 1) + '</v></c></row>'; });
+    const styles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="' + (cols.length + 1) + '">' + borders + '</borders><cellXfs count="' + (cols.length + 1) + '">' + xfs + '</cellXfs>';
+    const bytes = await window.__buildXlsx('<sheetData>' + rows + '</sheetData>', styles);
+    await X.clearAll(); await X.openFile(new File([bytes], 'garbage-colours.xlsx'));
+    X.redrawNow();
+    const out = cols.map((c, i) => { const s = X.style('A' + (i + 1)) || {}; return [s.bd || '', s.bk || '']; });
+    const blob = await X.exportBlob('xlsx');
+    const css = ['border-top:1px solid rgb(999,0,0)', 'border-color:' + 'red '.repeat(3000), 'border:1px solid expression(alert(1))', 'border-top-color:url(javascript:alert(1))', 'border:' + '#'.repeat(2000), 'border-left:1px solid #12345', 'border-color:' + '#c92f33,'.repeat(500), 'border:1px solid rgba(0,0,0,0)'];
+    const t0 = performance.now();
+    const html = '<table><tr>' + css.map((c, i) => '<td style="' + c.replace(/"/g, '&quot;') + '">v' + i + '</td>').join('') + '</tr></table>';
+    X.select('A20'); const ta = document.querySelector('.ed-sheet-sink'); ta.focus(); const dt = new DataTransfer(); dt.setData('text/plain', 'x'); dt.setData('text/html', html); ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 200));
+    const pasted = css.map((c, i) => { const s = X.style('ABCDEFGH'[i] + '20') || {}; return [s.bd || '', s.bk || '']; });
+    return { out, size: blob.size, ms: performance.now() - t0, pasted, v: X.value('A3') };
+  })()`);
+  const okCol = (x) => /^([trblud][0-9a-f]{6})*$/.test(x[1]) && x[1].length <= 42;
+  R.check(hbc.v === 3 && hbc.out.every(okCol) && hbc.pasted.every(okCol) && hbc.size > 1000 && hbc.ms < 4000, 'hostile: garbage colours in a file (bad hex, theme 9999, indexed -5, a 5,000-character rgb, a misspelt tag) and in pasted CSS (rgb(999), url(), expression(), 3,000 colours) never throw and give no colour or a valid one', j(hbc));
+  // hostile: 10,000 distinct border colours open, draw and export
+  const hb2 = await t2.XA(`(async () => {
+    const N = 10000;
+    let borders = '<border/>', xfs = '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>', rows = '';
+    for (let i = 0; i < N; i++) { const c = ((i * 2654435) % 16777216).toString(16).padStart(6, '0'); borders += '<border><left/><right/><top/><bottom style="thin"><color rgb="FF' + c + '"/></bottom><diagonal/></border>'; xfs += '<xf numFmtId="0" fontId="0" fillId="0" borderId="' + (i + 1) + '" applyBorder="1"/>'; if (i < 3000) rows += '<row r="' + (i + 1) + '"><c r="A' + (i + 1) + '" s="' + (i + 1) + '"><v>' + i + '</v></c></row>'; }
+    const styles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="' + (N + 1) + '">' + borders + '</borders><cellXfs count="' + (N + 1) + '">' + xfs + '</cellXfs>';
+    const bytes = await window.__buildXlsx('<sheetData>' + rows + '</sheetData>', styles);
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'colours10k.xlsx')); const ms = performance.now() - t0;
+    X.redrawNow();
+    const blob = await X.exportBlob('xlsx');
+    const n = new Set(); for (let r = 1; r <= 3000; r += 7) n.add((X.style('A' + r) || {}).bk);
+    return { ms, distinct: n.size, size: blob.size, draw: X.lastDraw(), v: X.value('A3000') };
+  })()`);
+  R.check(hb2.v === 2999 && hb2.distinct > 300 && hb2.ms < 15000 && hb2.size > 10000 && hb2.draw < 250, 'hostile XLSX: 10,000 border styles each with its own colour open, draw and export', j(hb2));
+
+
   R.check(t.errors.length === 0 && (await t2.errors.length) === 0, 'no console errors', t.errors.slice(0, 4).join(' | '));
 } catch (e) {
   R.check(false, 'suite crashed', String((e && e.stack) || e));
@@ -1108,16 +1402,20 @@ try {
   const need = ['bold', 'italic', 'underline', 'strike', 'al-l', 'al-c', 'al-r', 'va-t', 'va-m', 'va-b', 'wrap', 'border-all', 'border-outer', 'border-none', 'merge-all', 'merge-across', 'unmerge', 'clear-format', 'dec-less', 'dec-more', 'border-diagup', 'border-diagdown'];
   R.check(sheet && need.every((c) => sheet.cmds.includes(c)), 'phone: the sheet holds every format control', j(need.filter((c) => !(sheet && sheet.cmds.includes(c)))));
   R.check(sheet && sheet.btns.filter((b) => b.cmd).every((b) => b.h >= 40), 'phone: every button is at least 40 px tall', j(sheet && sheet.btns.filter((b) => b.cmd && b.h < 40)));
-  R.check((await PX(`document.querySelectorAll('.ed-sheet-pop .ed-sheet-pal-grid .ed-sheet-sw').length`)) === 40, 'phone: the sheet holds both colour palettes (fill and text, 20 swatches each)');
+  R.check((await PX(`document.querySelectorAll('.ed-sheet-pop .ed-sheet-pal-grid .ed-sheet-sw').length`)) === 60, 'phone: the sheet holds the three colour palettes (fill, text and border, 20 swatches each)');
   await PX(`document.querySelectorAll('.ed-sheet-pop [data-kind="bg"] .ed-sheet-pal-grid .ed-sheet-sw')[12].click()`);
   await sleep(80);
   R.check(/^#[0-9a-f]{6}$/.test(((await PX(`X.style('B3')`)) || {}).bg || ''), 'phone: a swatch in the sheet fills the selection', j(await PX(`X.style('B3')`)));
   await PX(`document.querySelector('.ed-sheet-pop [data-cmd="italic"]').click()`);
   await PX(`document.querySelector('.ed-sheet-pop [data-cmd="wrap"]').click()`);
+  await PX(`document.querySelectorAll('.ed-sheet-pop [data-kind="bc"] .ed-sheet-pal-grid .ed-sheet-sw')[3].click()`);
   await PX(`document.querySelector('.ed-sheet-pop [data-cmd="border-outer"]').click()`);
+  const phBk = await PX(`X.style('B3') && X.style('B3').bk`);
   await PX(`document.querySelector('.ed-sheet-pop [data-cmd="merge-all"]').click()`);
   await sleep(120);
   R.check(await PX(`(() => { const s = X.style('B3'); return !!s && s.i === 1 && s.wr === 1 && s.bd.includes('t') && X.S.cur.merges.some((m) => m.r0 === 2 && m.c0 === 1 && m.r1 === 3 && m.c1 === 2); })()`), 'phone: Italic, Wrap, Outer border and Merge from the sheet all apply', j(await PX(`[X.style('B3'), X.S.cur.merges]`)));
+  R.check(phBk === 'tc92f33lc92f33' && (await PX(`X.S.bdColor`)) === '#c92f33', 'phone: a swatch in the Border colour palette of the sheet colours the lines drawn next', j(phBk));
+  await PX(`X.cmd.borderColor('')`);
   await PX(`document.querySelector('.ed-sheet-pop .ed-sheet-fp-head .ed-sheet-btn') && document.querySelector('.ed-sheet-pop .ed-sheet-fp-head .ed-sheet-btn').click()`);
   await sleep(150);
   R.check(await PX(`!document.querySelector('.ed-sheet-pop')`), 'phone: Done closes the sheet');

@@ -314,7 +314,8 @@ window.__cm = (() => {
   }
 
   /* ---------------------------------------------------------------- conversions */
-  const SAME = { tgz: ["gz"], tbz2: ["bz2"], txz: ["xz"], tzst: ["zstd"], "audio-track": ["m4a", "opus", "ogg", "mp4"], ogg: ["opus"], m4a: ["mp4"], txt: ["markdown"], markdown: ["txt"], mov: ["mp4"], webm: ["mkv"], mkv: ["webm"], ndjson: ["json"] };
+  // A plain-text file that holds only a table (a sheet through HTML or Markdown to text) is tab-separated, and a sniff cannot tell it from a TSV; its rows are still checked.
+  const SAME = { tgz: ["gz"], tbz2: ["bz2"], txz: ["xz"], tzst: ["zstd"], "audio-track": ["m4a", "opus", "ogg", "mp4"], ogg: ["opus"], m4a: ["mp4"], txt: ["markdown", "tsv"], markdown: ["txt"], mov: ["mp4"], webm: ["mkv"], mkv: ["webm"], ndjson: ["json"] };
   const same = (want, got) => want === got || (SAME[want] || []).includes(got);
   function put(name, b64) {
     const bin = atob(b64); const u = new Uint8Array(bin.length);
