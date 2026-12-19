@@ -3289,8 +3289,9 @@
       const ac = txt && tw <= avail && typeof val === "number" && !(st && st.al) ? fmtAcctParts(val, st && st.fmt) : null;
       if (ac && ac.l) {
         const rw = measure(ac.r, bold, st), pad = ac.r.endsWith(")") ? 0 : measure(")", bold, st);
-        g.fillText(ac.l, x + 4, ty);
-        g.fillText(ac.r, x + w - 4 - fbtn - pad - rw, ty);
+        const lw = measure(ac.l, bold, st);
+        g.fillText(ac.l, x + 4, ty); lines(x + 4, lw, ty);
+        g.fillText(ac.r, x + w - 4 - fbtn - pad - rw, ty); lines(x + w - 4 - fbtn - pad - rw, rw, ty);
       } else if (tw <= avail) {
         const tx = al === "r" ? x + w - 4 - fbtn - tw : al === "c" ? x + (w - fbtn - tw) / 2 : x + 4;
         g.fillText(txt, tx, ty); lines(tx, tw, ty);

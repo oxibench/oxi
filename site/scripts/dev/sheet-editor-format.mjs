@@ -1134,6 +1134,15 @@ td {mso-number-format:General;}
   await X2(`X.select('A25'); X.setCell('A25', '1234.5'); X.setCell('B25', '1234.5'); X.select('A25'); X.cmd.format('usd:a'); X.select('B25'); X.cmd.format('usd')`);
   const acc = await t2.X(`(() => { X.redrawNow(); const o = {}; for (const r of ['A25', 'B25']) { const b = X.cellBox(r); const dark = (x0, x1) => { let n = 0; for (let x = x0; x < x1; x++) for (let y = 3; y < b.h - 3; y++) { const p = X.pixel(b.x + x, b.y + y); if (p[0] + p[1] + p[2] < 380) n++; } return n; }; o[r] = { left: dark(2, 14), mid: dark(18, Math.floor(b.w / 2) - 10), right: dark(Math.floor(b.w / 2), b.w) }; } return o; })()`);
   R.check(acc.A25.left > 3 && acc.A25.right > 10 && acc.B25.left < 2 && acc.B25.right > 10, 'canvas: an accounting cell draws its symbol at the left edge and its figures at the right; plain currency leaves the left edge empty', j(acc));
+  // underline and strikethrough are drawn under both parts of an accounting cell
+  const inkRows = () => t2.X(`(() => { X.redrawNow(); const b = X.cellBox('A25'); const rows = (x0, x1) => { let n = 0; for (let y = 2; y < b.h - 2; y++) { let run = 0, best = 0; for (let x = x0; x < x1; x++) { const p = X.pixel(b.x + x, b.y + y); run = p[0] + p[1] + p[2] < 380 ? run + 1 : 0; if (run > best) best = run; } if (best >= 6) n++; } return n; }; return { sym: rows(3, 13), fig: rows(Math.floor(b.w / 2), b.w - 6) }; })()`);
+  const plainRows = await inkRows();
+  await X2(`X.select('A25'); X.cmd.toggle('u', 'Underline')`);
+  const underRows = await inkRows();
+  await X2(`X.select('A25'); X.cmd.toggle('u', 'Underline'); X.cmd.toggle('sk', 'Strikethrough')`);
+  const strikeRows = await inkRows();
+  await X2(`X.select('A25'); X.cmd.toggle('sk', 'Strikethrough')`);
+  R.check(underRows.fig > plainRows.fig && underRows.sym >= plainRows.sym && strikeRows.fig > plainRows.fig, 'canvas: an accounting cell draws underline and strikethrough under its symbol and its figures', j({ plainRows, underRows, strikeRows }));
   // files: XLSX codes and ODS styles for all of them, read back as the same formats
   const fm1 = await fmGot();
   const sx = await roundTrip('xlsx');
