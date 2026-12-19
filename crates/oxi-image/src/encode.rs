@@ -59,11 +59,23 @@ fn default_quality(format: FormatId) -> u8 {
     if format == AVIF { 70 } else { 85 }
 }
 
+/// Whether viewers of `format` turn an image by its EXIF orientation tag. Only JPEG and
+/// PNG (`eXIf`) are shown upright from the tag; GIF, BMP, QOI and ICO cannot hold it, and
+/// browsers ignore EXIF orientation in WebP, AVIF and TIFF.
+fn shows_exif_orientation(format: FormatId) -> bool {
+    format == JPEG || format == PNG
+}
+
 /// Apply `ctx.strip_metadata`: bake the orientation into the pixels, convert
-/// to sRGB, then drop EXIF, XMP, ICC and DPI.
-fn prepare<'a>(ctx: &Ctx, r: &'a Raster) -> Result<Cow<'a, Raster>> {
+/// to sRGB, then drop EXIF, XMP, ICC and DPI. Without it, the orientation is
+/// still baked into the pixels (and the tag reset to 1) for a format whose viewers
+/// would otherwise show the picture sideways.
+fn prepare<'a>(ctx: &Ctx, r: &'a Raster, format: FormatId) -> Result<Cow<'a, Raster>> {
     validate(r)?;
     if !ctx.strip_metadata {
+        if !shows_exif_orientation(format) && raster::orientation_of(r) != 1 {
+            return Ok(Cow::Owned(raster::auto_orient(ctx, r)?));
+        }
         return Ok(Cow::Borrowed(r));
     }
     let mut out = raster::auto_orient(ctx, r)?;
@@ -159,7 +171,7 @@ fn check_max(format: FormatId, r: &Raster, max: u32) -> Result<()> {
 
 /// Encode a raster.
 pub(crate) fn encode(ctx: &Ctx, r: &Raster, format: FormatId, p: &Params) -> Result<Vec<u8>> {
-    let r = prepare(ctx, r)?;
+    let r = prepare(ctx, r, format)?;
     let r = r.as_ref();
     match format {
         f if f == PNG => encode_png(ctx, r, p),
@@ -951,7 +963,7 @@ impl EncodeTool {
     /// Encode one raster with this tool's options.
     pub(crate) fn encode_raster(&self, ctx: &Ctx, r: &Raster, opts: &Options) -> Result<Vec<u8>> {
         let p = self.params(opts)?;
-        let prepared = prepare(ctx, r)?;
+        let prepared = prepare(ctx, r, self.format)?;
         (self.enc)(ctx, prepared.as_ref(), &p)
     }
 

@@ -1480,6 +1480,28 @@ fn pdf_to_svg_is_vector_on_one_page_and_many() {
 }
 
 #[test]
+fn pdf_to_svg_images_cover_their_placed_area() {
+    // A 7 x 5 image placed on a whole page: the <image> must span the image's pixel grid,
+    // which the page transform then maps onto the page, not a 1 x 1 unit square.
+    let c = ctx();
+    let doc = image_doc(&raster(7, 5));
+    let out = run(&c, "pdf.to-svg", vec![pdf(doc)], json!({})).unwrap();
+    assert_eq!(out.len(), 1);
+    let svg = String::from_utf8(bytes(out.into_iter().next().unwrap())).unwrap();
+    let tag = svg
+        .split("<image ")
+        .nth(1)
+        .and_then(|t| t.split('>').next())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        tag.contains("width=\"7\"") && tag.contains("height=\"5\""),
+        "{tag}"
+    );
+    assert!(tag.contains("data:image/png;base64,"), "{tag}");
+}
+
+#[test]
 fn pdf_decode_table_extracts_rows_or_errors() {
     let c = ctx();
     let out = run(&c, "pdf.decode.table", vec![pdf(table_doc())], json!({})).unwrap();

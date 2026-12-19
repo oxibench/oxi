@@ -1108,6 +1108,74 @@ fn tools_are_registered_with_the_right_signatures() {
 }
 
 #[test]
+fn to_svg_writes_every_selected_page() {
+    let (ctx, events) = ctx();
+    let out = run_tool(
+        &ctx,
+        "render.to-svg",
+        sample_pages().into(),
+        serde_json::json!({}),
+    )
+    .unwrap();
+    assert_eq!(out.len(), 2);
+    for (i, v) in out.iter().enumerate() {
+        let Value::Bytes(b) = v else {
+            panic!("not bytes")
+        };
+        assert_eq!(
+            b.name.as_deref(),
+            Some(format!("page-{:03}.svg", i + 1).as_str())
+        );
+        let text = std::str::from_utf8(&b.data).unwrap();
+        assert!(text.starts_with("<?xml") && text.trim_end().ends_with("</svg>"));
+    }
+    assert_eq!(events.progress(), 2);
+    let t = ctx.registry.get("render.to-svg").unwrap();
+    assert_eq!(t.signature().output_arity, oxi_core::Arity::Many);
+    assert!(t.estimate(None).lossy);
+    let out = run_tool(
+        &ctx,
+        "render.to-svg",
+        sample_pages().into(),
+        serde_json::json!({"pages": "2"}),
+    )
+    .unwrap();
+    let Value::Bytes(b) = &out[0] else {
+        panic!("not bytes")
+    };
+    assert_eq!((out.len(), b.name.as_deref()), (1, Some("page-002.svg")));
+    for (spec, n) in [("1-2", 2), ("2-", 1), ("1, 1; 2", 2)] {
+        let out = run_tool(
+            &ctx,
+            "render.to-svg",
+            sample_pages().into(),
+            serde_json::json!({ "pages": spec }),
+        )
+        .unwrap();
+        assert_eq!(out.len(), n, "{spec}");
+    }
+    // Hostile: pages that do not exist, malformed lists, and a document with no pages.
+    for bad in ["3", "0", "2-1", "x-y", ",", "1-99999999"] {
+        let e = run_tool(
+            &ctx,
+            "render.to-svg",
+            sample_pages().into(),
+            serde_json::json!({ "pages": bad }),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "E-RENDER-PAGE");
+    }
+    let e = run_tool(
+        &ctx,
+        "render.to-svg",
+        oxi_core::ir::Pages::default().into(),
+        serde_json::json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "E-RENDER-EMPTY");
+}
+
+#[test]
 fn vector_raster_tool() {
     let (ctx, _) = ctx();
     let v = Vector {

@@ -397,25 +397,28 @@ impl<'a> Device<'a> for SvgDevice<'_> {
                     self.fail(e);
                     return;
                 }
-                let mut png: Option<(Vec<u8>, f32, f32)> = None;
+                let mut png: Option<(Vec<u8>, f32, f32, u32, u32)> = None;
                 raster.with_rgba(
                     |data, alpha| {
                         let (sx, sy) = data.scale_factors();
+                        let (dw, dh) = (data.width(), data.height());
                         if let Ok(bytes) = raster_png(&data, alpha.as_ref()) {
-                            png = Some((bytes, sx, sy));
+                            png = Some((bytes, sx, sy, dw, dh));
                         }
                     },
                     None,
                 );
-                let Some((bytes, sx, sy)) = png else {
+                let Some((bytes, sx, sy, dw, dh)) = png else {
                     self.lossy = true;
                     return;
                 };
+                // The interpreter's transform maps the decoded image's pixel grid (dw x dh, scaled
+                // by the decoder's factors) onto the page, so the <image> spans dw x dh units.
                 let transform =
                     props.transform * Affine::scale_non_uniform(f64::from(sx), f64::from(sy));
                 let href = b64(&bytes);
                 self.body.push_str(&format!(
-                    "<image transform=\"{}\" x=\"0\" y=\"0\" width=\"1\" height=\"1\" href=\"data:image/png;base64,{href}\" preserveAspectRatio=\"none\"/>\n",
+                    "<image transform=\"{}\" x=\"0\" y=\"0\" width=\"{dw}\" height=\"{dh}\" href=\"data:image/png;base64,{href}\" preserveAspectRatio=\"none\"/>\n",
                     matrix_attr(transform)
                 ));
             }

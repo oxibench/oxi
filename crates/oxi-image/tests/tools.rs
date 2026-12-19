@@ -417,6 +417,30 @@ fn color_convert_modes() {
     );
 }
 
+#[test]
+fn encoders_bake_orientation_where_viewers_ignore_the_tag() {
+    // Orientation 6 (shown turned a quarter clockwise). JPEG and PNG viewers honour the
+    // tag, so it stays; every other format gets upright pixels and the tag reset to 1.
+    let ctx = ctx();
+    let mut r = smooth(32, 16);
+    r.exif = Some(Bytes::from(exif_block(Some(6), false)));
+    for fmt in ["webp", "bmp", "gif", "tiff", "qoi"] {
+        let out = decode(&ctx, &encode(&ctx, &r, fmt, json!({})), fmt).unwrap();
+        assert_eq!((out.width, out.height), (16, 32), "{fmt}");
+        assert!(matches!(orientation_of(&out), None | Some(1)), "{fmt}");
+    }
+    for fmt in ["jpeg", "png"] {
+        let out = decode(&ctx, &encode(&ctx, &r, fmt, json!({})), fmt).unwrap();
+        assert_eq!((out.width, out.height), (32, 16), "{fmt}");
+        assert_eq!(orientation_of(&out), Some(6), "{fmt}");
+    }
+    // A garbage EXIF block is no orientation, not an error.
+    let mut bad = smooth(8, 4);
+    bad.exif = Some(Bytes::from_static(b"not a tiff header"));
+    let out = decode(&ctx, &encode(&ctx, &bad, "bmp", json!({})), "bmp").unwrap();
+    assert_eq!((out.width, out.height), (8, 4));
+}
+
 // ---------------------------------------------------------------- strip
 
 fn jpeg_with_exif(ctx: &oxi_core::Ctx, orientation: Option<u16>) -> Blob {

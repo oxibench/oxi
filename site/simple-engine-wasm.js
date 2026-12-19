@@ -141,6 +141,12 @@
   const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
   const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
   const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
+  /** "a" or "an" as the word is said: abbreviations letter by letter (an MKV, an SVG, a PDF), words by their first sound (a FLAC, an image). Same as convert.js. */
+  function article(w) {
+    const first = String(w).split(/\s/)[0];
+    if (/^[A-Z0-9.]{2,}$/.test(first) && !/^(FLAC|HEIC|RAR|WOFF2?|JSON|YAML|TOML|ZIP|GIF|WAV|OPUS|OGG)$/.test(first)) return /^[AEFHILMNORSX8]/.test(first) ? "an" : "a";
+    return /^[aeiou]/i.test(first) && !/^(uni|use|one)/i.test(first) ? "an" : "a";
+  }
   function damagedInfo(e, input) {
     const code = (e && e.code) || "";
     if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
@@ -151,7 +157,7 @@
     const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
     const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
     return {
-      message: `This file could not be read: it looks damaged, or it is not really a${/^[aeiou]/i.test(what) ? "n" : ""} ${what}.`,
+      message: `This file could not be read: it looks damaged, or it is not really ${article(what)} ${what}.`,
       hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
     };
   }

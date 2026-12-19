@@ -414,6 +414,15 @@
       tools.push("pdf.render");
       many = true;
     }
+    // Pages to SVG: one file per page (or the chosen ones). The planner's own route keeps only page 1.
+    if (PAGED.has(kindOf(from)) && to === "svg") {
+      const pages = String(o.pages || "").trim();
+      if (pages && !/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
+      const tool = from === "pdf" ? "pdf.to-svg" : "render.to-svg";
+      steps.push({ tool, opts: pages ? { pages: pages.replace(/\s+/g, "") } : {} });
+      tools.push(tool);
+      many = true;
+    }
     if (RASTER.has(to) && kindOf(from) === "image") {
       const side = Number(o.maxSide) || (to === "ico" ? 256 : 0);
       if (side) {
@@ -530,6 +539,9 @@
       const from = await detect(file, t.manifest);
       if (!from) throw codeErr("E-SITE-FORMAT", `The format of ${file.name || "this file"} is not one the engine reads.`);
       if (from === to) throw codeErr("E-SITE-SAME", `${file.name} is already ${labelOf(to)}.`);
+      // An empty file is never what anyone meant to convert (an interrupted download, a placeholder):
+      // say so instead of writing an empty PDF or archive.
+      if (!file.size) throw codeErr("E-SITE-EMPTY-FILE", `${file.name || "This file"} is empty (0 bytes), so there is nothing to convert.`, "Choose the file again. If it came from a download, it may not have finished.");
       const f = await facts(file, from);
       const offered = targetsFor(t, from, f).some((x) => x.format === to);
       if (!offered) {
@@ -606,7 +618,7 @@
         return { name: main.name, blob: main.blob, mime: main.mime, format: main.format, files, module: mod.name, from, to, warnings };
       } catch (e) {
         if (cancelled || (e && e.code === "E-CANCELLED")) throw codeErr("E-CANCELLED", "Cancelled.");
-        throw normalizeError(e);
+        throw normalizeError(e, { from, name: file.name });
       } finally {
         unhook();
       }
@@ -619,17 +631,25 @@
   const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
   const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
   const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
+  /** "a" or "an" as the word is said: abbreviations letter by letter (an MKV, an SVG, a PDF), words by their first sound (a FLAC, an image). */
+  function article(w) {
+    const first = String(w).split(/\s/)[0];
+    if (/^[A-Z0-9.]{2,}$/.test(first) && !/^(FLAC|HEIC|RAR|WOFF2?|JSON|YAML|TOML|ZIP|GIF|WAV|OPUS|OGG)$/.test(first)) return /^[AEFHILMNORSX8]/.test(first) ? "an" : "a";
+    return /^[aeiou]/i.test(first) && !/^(uni|use|one)/i.test(first) ? "an" : "a";
+  }
   function damagedInfo(e, input) {
     const code = (e && e.code) || "";
     if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
-    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4 || (e.kind == null && e.exit_code == null));
-    if (!corrupt || !(DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || ""))) return null;
+    // The engine says "corrupt" (exit code 4) for any input it cannot parse; errors without a kind are judged by their code and words.
+    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4);
+    const unknown = e && e.kind == null && e.exit_code == null;
+    if (!corrupt && !(unknown && (DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || "")))) return null;
     const ext = String(input || (e && e.input) || "").split(".").pop();
     const fam = (/^E-([A-Z]+)-/.exec(code) || [])[1];
     const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
     const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
     return {
-      message: `This file could not be read: it looks damaged, or it is not really a${/^[aeiou]/i.test(what) ? "n" : ""} ${what}.`,
+      message: `This file could not be read: it looks damaged, or it is not really ${article(what)} ${what}.`,
       hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
     };
   }
@@ -641,13 +661,25 @@
     return kept.length ? kept.join(" ") : null;
   };
 
-  /** Engine errors in plain words; the code stays for the small mono line. */
-  function normalizeError(e) {
+  /** A sentence: capital first letter, closing full stop. Engine messages are written as lower-case clauses. */
+  const sentence = (m) => {
+    const t = String(m || "").trim().replace(/^[a-z]/, (c) => c.toUpperCase());
+    return !t || /[.!?…)]$/.test(t) ? t : `${t}.`;
+  };
+
+  /** Engine errors in plain words; the code stays for the small mono line. `at`: {from, name} of the input. */
+  function normalizeError(e, at) {
     const code = e && typeof e.code === "string" && e.code ? e.code : "E-BROWSER";
     let message = (e && e.message) || String(e);
     let hint = webHint(e && e.hint);
-    const dmg = damagedInfo(e, e && e.input);
-    if (dmg) ({ message, hint } = dmg);
+    const dmg = damagedInfo(e, (e && e.input) || (at && at.name));
+    // The name says one format and the contents another (a text file renamed to .wav): the engine
+    // finds no route from what the bytes really are.
+    const real = code === "E-NO-ROUTE" && at && at.from ? (/no conversion route from ([\w-]+) to/.exec(message) || [])[1] : null;
+    if (real && real !== at.from && real !== "bytes") {
+      message = `The name of ${at.name || "this file"} says ${labelOf(at.from)}, but its contents are ${real === "txt" ? "plain text" : labelOf(real)}.`;
+      hint = "Check that it is the file you meant. If only its extension is wrong, rename it and add it again.";
+    } else if (dmg) ({ message, hint } = dmg);
     else if (code === "E-VIDEO-REMUX-CODEC") {
       const m = /^(.+?) (video|audio) cannot go into (\w+)/i.exec(message) || [];
       message = `This file's ${m[2] || "video"} is ${m[1] || "a codec"} that ${(m[3] || "this container").toUpperCase()} cannot hold. Converting copies the streams without re-encoding.`;
@@ -664,7 +696,7 @@
     } else if (/password|encrypted/i.test(message) && !hint) {
       hint = "Unlock the file first (PDF unlock tool), then convert it.";
     }
-    return Object.assign(new Error(message), { code, hint });
+    return Object.assign(new Error(sentence(message)), { code, hint: hint ? sentence(hint) : hint });
   }
 
   /* ------------------------------------------------------------ public: open */
@@ -727,6 +759,7 @@
     if (fromVideo && to === "gif") keys.push("start", "seconds");
     if (fromVideo && (to === "png" || to === "jpeg")) keys.push("time");
     if (fromPaged && RASTER.has(to)) keys.push("pages", "dpi");
+    if (fromPaged && to === "svg") keys.push("pages");
     if (["jpeg", "webp", "avif"].includes(to) && !(fromVideo && !fromImage && !fromPaged)) keys.push("quality");
     if (fromImage && RASTER.has(to)) keys.push("maxSide");
     if (to === "opus" || to === "mp3") keys.push("bitrate");

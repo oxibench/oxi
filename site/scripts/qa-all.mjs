@@ -8,7 +8,7 @@
 //   node site/scripts/qa-all.mjs --list
 //
 // Ports: the shared server on PORT (default 8133); test-convert.mjs and test-engine.mjs serve
-// the site themselves (with and without the _headers file) on 8134 and 8135. Each suite runs with
+// the site themselves (with and without the _headers file) on 8134 and 8135, convert-matrix on 8136. Each suite runs with
 // TMPDIR pointed at a private directory, so the Chrome profiles and fixtures they make are
 // removed with it at the end. Full logs: the directory printed at the end (kept only on failure).
 import { spawn } from 'node:child_process';
@@ -62,6 +62,9 @@ const SUITES = [
   ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
   ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
+  // Every offered pair with its content and metadata checked, 320 sampled X → Y → Z chains, damaged and mislabelled
+  // inputs, and a few conversions clicked through the screen (dev/convert-matrix.mjs; about 2 minutes).
+  ['convert-matrix', dev('convert-matrix.mjs'), [], { PORT: '8136', BASE: '' }, 10],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.
   ['heic-check', dev('heic-check.mjs'), [], { BASE: '' }, 5],

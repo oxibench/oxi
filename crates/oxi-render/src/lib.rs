@@ -23,6 +23,7 @@ pub use raster::{RasterOptions, rasterize};
 pub fn register(reg: &mut Registry) {
     reg.add(tools::VectorToRaster);
     reg.add(tools::Rasterize);
+    reg.add(tools::ToSvg);
     reg.add(tools::EncodePdf);
     reg.add(tools::EncodeSvg);
     reg.add(tools::PagesToVector);
