@@ -13,8 +13,9 @@ export function reporter() {
 }
 
 /** Launch Chrome, open the app, mount the video editor in a fixed full-viewport container with a fake shell context. */
-export async function open({ width = 1440, height = 900, mobile = false, shellCtx = false } = {}) {
-  const b = await launch({ width, height, mobile, dark: true });
+export async function open({ width = 1440, height = 900, mobile = false, shellCtx = false, extraArgs = [], beforeNavigate = null } = {}) {
+  const b = await launch({ width, height, mobile, dark: true, extraArgs });
+  if (beforeNavigate) await beforeNavigate(b);
   b.errors = [];
   b.logs.push = ((orig) => function (...a) { for (const x of a) b.errors.push(typeof x === 'string' ? x : JSON.stringify(x).slice(0, 300)); return orig.apply(this, a); })(b.logs.push);
   await b.send('Page.navigate', { url: BASE + '?mode=simple' }); await sleep(1800);

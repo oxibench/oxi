@@ -78,6 +78,44 @@
     return delay;
   }
 
+  /* ------------------------------------------------------------ reversed clips */
+  /** Frames for a clip that plays backwards. Decoders only run forwards, so each refill decodes
+   *  a short stretch ending at the requested time and keeps it as bitmaps (bounded memory). */
+  class BackwardCache {
+    constructor(step, W, H) { this.step = Math.max(1e-3, step); this.W = W; this.H = H; this.items = []; this.lo = Infinity; this.hi = -Infinity; }
+    find(t) {
+      if (t < this.lo - 1e-4 || t > this.hi + 1e-4) return null;
+      let best = null;
+      for (const it of this.items) if (it.ts <= t + 5e-4 && (!best || it.ts > best.ts)) best = it;
+      return best || this.items[0] || null;
+    }
+    async get(src, t, signal) {
+      const hit = this.find(t);
+      if (hit) return hit.img;
+      this.clear();
+      const one = Math.max(1, this.W * this.H * 4);
+      const K = Math.max(4, Math.min(30, Math.floor((256 * 1024 * 1024) / one)));
+      const lo = Math.max(0, t - this.step * (K - 1));
+      for (let k = 0; k < K; k++) {
+        if (signal && signal.aborted) throw new Cancelled();
+        const x = Math.min(t, lo + k * this.step);
+        const f = await src.frameAt(x);
+        if (!f) continue;
+        const ts = typeof f.timestamp === "number" && src.kind === "decoder" ? f.timestamp / 1e6 : x;
+        if (this.items.length && Math.abs(this.items[this.items.length - 1].ts - ts) < 1e-6) continue;
+        const fw = f.displayWidth || f.videoWidth || f.width, fh = f.displayHeight || f.videoHeight || f.height;
+        const s = Math.min(1, Math.max(this.W / fw, this.H / fh));
+        const img = await createImageBitmap(f, s < 1 ? { resizeWidth: Math.max(1, Math.round(fw * s)), resizeHeight: Math.max(1, Math.round(fh * s)), resizeQuality: "high" } : {});
+        this.items.push({ ts, img, w: fw, h: fh });
+        if (x >= t) break;
+      }
+      this.lo = lo; this.hi = t;
+      const hit2 = this.find(t);
+      return hit2 ? hit2.img : null;
+    }
+    clear() { for (const it of this.items) { try { it.img.close(); } catch { /* closed */ } } this.items = []; this.lo = Infinity; this.hi = -Infinity; }
+  }
+
   /* ------------------------------------------------------------ frame loop */
   /**
    * Calls onFrame(canvas, index, time) for each frame of [a, b) at fps, size W×H.
@@ -91,6 +129,7 @@
     const g = canvas.getContext("2d", { alpha: false, willReadFrequently: Boolean(opts.readback) });
     g.imageSmoothingQuality = "high";
     const sources = new Map();
+    const backward = new Map();
     const n = Math.max(1, Math.round((b - a) * fps));
     const rotCanvas = new Map();
     try {
@@ -107,16 +146,23 @@
           if (!m || !m.blob) continue;
           let src = sources.get(c.id);
           if (!src) { src = await NS.openSource(m); sources.set(c.id, src); }
-          const st = Math.min(c.in + (t - c.start) * c.speed, Math.max(0, ((m.info && m.info.duration) || 1e9) - 1e-3));
+          const st = Math.max(0, Math.min(NS.srcTime(c, t - c.start), Math.max(0, ((m.info && m.info.duration) || 1e9) - 1e-3)));
           let img;
-          try { img = await src.frameAt(st); }
+          const read = (s) => {
+            if (!c.reverse) return s.frameAt(st);
+            let bc = backward.get(c.id);
+            if (!bc) { bc = new BackwardCache(NS.speedAt(c, t - c.start) / fps, W, H); backward.set(c.id, bc); }
+            return bc.get(s, st, env.signal);
+          };
+          try { img = await read(src); }
           catch (e) {
             if (src.kind !== "decoder") throw e;
             // The hardware decoder gave up on this file: fall back to seeking the element.
             src.close();
             src = new NS.SeekSource(m.url); src.kind = "seek";
             sources.set(c.id, src);
-            img = await src.frameAt(st);
+            if (backward.has(c.id)) backward.get(c.id).clear();
+            img = await read(src);
           }
           if (!img) continue;
           const rot = src.kind === "decoder" && m.demux && m.demux.video ? m.demux.video.rotation || 0 : 0;
@@ -136,18 +182,19 @@
         // Close sources of clips that are over.
         for (const [id, src] of sources) {
           const c = p.clips.find((x) => x.id === id);
-          if (!c || NS.clipEnd(c) < t - 1e-6) { src.close(); sources.delete(id); }
+          if (!c || NS.clipEnd(c) < t - 1e-6) { src.close(); sources.delete(id); if (backward.has(id)) { backward.get(id).clear(); backward.delete(id); } }
         }
         g.setTransform(W / PW, 0, 0, H / PH, 0, 0);
         NS.renderFrame(g, p, t, PW, PH, (c) => {
           if (c.type === "video") return frames.get(c.id) || null;
           if (c.type === "image") { const m = env.media(c.media); return m && m.bitmap ? { img: m.bitmap, w: m.bitmap.width, h: m.bitmap.height } : null; }
           return null;
-        });
+        }, { export: true });
         await onFrame(canvas, i, t, n);
       }
     } finally {
       for (const s of sources.values()) s.close();
+      for (const bc of backward.values()) bc.clear();
     }
   }
 

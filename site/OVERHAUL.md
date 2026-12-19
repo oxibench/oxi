@@ -177,6 +177,21 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
     - A file whose contents do not match its extension now says so: "The name of x.png says PNG, but its contents are plain text." Before, it said "no conversion route from txt to …".
     - Engine errors marked Corrupt (exit code 4) always read as a damaged-file message. Messages are full sentences, and "a MKV" now reads "an MKV" (`convert.js`, `simple-engine-wasm.js`).
   - Known gap: a spreadsheet's title and author are lost on every sheet route (10 pairs). The `Table` IR in frozen `oxi-core` has no metadata field. The suite reports these cases as gaps, not failures.
+- Video editor, pro features (2026-12-19). The editor stays local and inside the shared frame; `dev/video-editor-pro.mjs` (in qa-all, 76 checks, about 55 s) uses the UI, then checks each exported file with ffprobe, sampled pixels and tones, and checks undo and redo.
+  - Keyframes for position, scale, opacity and volume, with linear, ease in, ease out, ease in-out and hold. The inspector rows add a keyframe at the playhead, step to the previous or next one and set the easing. Moving a slider or dragging the clip in the preview while a property has keyframes adds or updates one. Diamonds show on the timeline clip. Splitting a clip shares its keyframes between the two parts.
+  - Chroma key (green screen): green, blue or any colour, with strength, edge softness and spill removal. It runs in a WebGL shader (`video-fx.js`, falling back to the CPU) in both the preview and the export.
+  - Colour: temperature, tint and 9 looks (warm, cool, vintage, teal and orange, vivid, faded, black and white, noir, sepia) on top of brightness, contrast and saturation. They use the same shader.
+  - Captions: import SRT or WebVTT (tags removed, up to 5,000 cues, a plain message for a broken file), add a caption, edit captions as text clips on a Captions track, burn them in or leave them out, and download SRT or VTT from the Text panel or the Export dialog.
+  - Time: speed ramps (montage, hero, bullet time, flash in, flash out, slow down), reverse (the export plays backwards using a backward frame cache, and the sound is reversed too) and freeze frame (the clip is cut and a still is held between the parts).
+  - Voice-over: records from the microphone at the playhead while the video plays and adds the result as a voice clip. Music ducks under voice clips as well as under clip sound.
+  - Export: frame rate (24, 25, 30 or 60), aspect ratio (16:9, 9:16, 1:1, 4:5) with Fit (bars) or Fill (crop), applied at export only; Fit all and Fill all in the Project tab; text animations zoom and typewriter; picture-in-picture corner presets.
+  - Hostile input gets a plain message in about 0.1 s and nothing is stored: a 3 GB file of zeros, a truncated MP4, a ProRes MOV (named codec, code `E-VIDEO-CODEC`), a 17,000-pixel picture, a 6 MB caption file and a broken SRT. Nothing lands on the timeline. The limits are in `LIMITS` in `video.js`. A file is stored in IndexedDB only after it imports, so broken files are not kept.
+  - Other suites still pass: shell 18, chains 13, frame 210, e2e 15, verify, ui 13, fixes 59, touch 18.
+  - Known gaps:
+    - `site/_headers` now sends `Permissions-Policy: microphone=(self)`, so recording works on the deployed site (the browser still asks first). Camera and location stay blocked.
+    - Headless Chrome on macOS never answers `getUserMedia({audio})`, even with the fake-device flags. The test records a WebAudio oscillator stream instead. The editor's recorder, import and placement code is the same either way.
+    - Reversed clips play back in the preview by seeking, so they are choppy. The export is smooth.
+    - Sound under speed ramps and reverse plays tape-style, so the pitch changes. Steady speeds keep the pitch.
 
 ## Known gaps and next priorities
 

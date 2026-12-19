@@ -113,7 +113,13 @@
       });
       ce.append(h("canvas", { class: "ed-video-clip-art", "aria-hidden": "true" }));
       const badges = [];
-      if (c.speed !== 1) badges.push(`${Math.round(c.speed * 100) / 100}×`);
+      if (c.speed !== 1 && !V.isFreeze(c)) badges.push(`${Math.round(c.speed * 100) / 100}×`);
+      if (c.ramp && V.RAMPS[c.ramp]) badges.push(`ramp: ${V.RAMPS[c.ramp].name.toLowerCase()}`);
+      if (c.reverse) badges.push("reversed");
+      if (V.isFreeze(c)) badges.push("freeze");
+      if (c.key && c.key.on) badges.push("key");
+      if (c.look && c.look !== "none" && V.LOOKS[c.look]) badges.push(V.LOOKS[c.look].name.toLowerCase());
+      if (c.role === "voice") badges.push("voice");
       if (c.type === "video" && c.detached) badges.push("audio detached");
       if (c.type === "video" && m && m.hasAudio === false) badges.push("no audio");
       const label = h("span", { class: "ed-video-clip-label" },
@@ -128,6 +134,7 @@
         if (ov > 0) label.style.left = `${Math.round(xOf(ov)) + 4}px`;
       }
       ce.append(label);
+      for (const kt of V.kfTimes(c)) if (kt <= d + 1e-6) ce.append(h("span", { class: "ed-video-clip-kf", style: { left: `${xOf(kt)}px` }, "aria-hidden": "true", title: `Keyframe at ${app.fmtTime(c.start + kt, app.project.settings.fps)}` }));
       ce.append(h("span", { class: "ed-video-clip-h ed-video-clip-h--l", dataset: { edge: "l" }, "aria-hidden": "true" }), h("span", { class: "ed-video-clip-h ed-video-clip-h--r", dataset: { edge: "r" }, "aria-hidden": "true" }));
       if (c.track === "main" && (mainIdx.get(c.id) || 0) > 0) {
         const td = c.trans ? Math.max(0, V.clipEnd(V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1]) - c.start) : 0;
@@ -174,14 +181,15 @@
         const r = app.rtOf(c.media);
         if (!r) continue;
         const m = app.media(c.media);
-        const showWave = c.type === "audio" || (c.type === "video" && !c.detached && m && m.hasAudio && r.peaks);
+        const d0 = V.clipDur(c);
+        const showWave = !V.isFreeze(c) && (c.type === "audio" || (c.type === "video" && !c.detached && m && m.hasAudio && r.peaks));
         const filmH = c.type === "audio" ? 0 : showWave ? Math.round(hh * 0.66) : hh;
         if (filmH > 0 && r.thumbs && r.thumbs.length) {
           const th = r.thumbs;
           const tw = Math.max(8, (filmH * th[0].bmp.width) / th[0].bmp.height);
           const off = a - cl;
           for (let x = Math.floor(off / tw) * tw; x < off + w; x += tw) {
-            const st = c.in + (x / app.pps) * c.speed;
+            const st = V.srcTime(c, Math.min(d0, x / app.pps));
             let lo = 0, hi = th.length - 1;
             while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (th[mid].t <= st + 1e-3) lo = mid; else hi = mid - 1; }
             g.drawImage(th[lo].bmp, x - off, 0, tw, filmH);
@@ -194,7 +202,8 @@
           const pk = r.peaks;
           const vol = Math.min(2, c.volume ?? 1);
           for (let x = 0; x < w; x++) {
-            const t0 = c.in + ((a - cl + x) / app.pps) * c.speed, t1 = c.in + ((a - cl + x + 1) / app.pps) * c.speed;
+            const u0 = V.srcTime(c, Math.min(d0, (a - cl + x) / app.pps)), u1 = V.srcTime(c, Math.min(d0, (a - cl + x + 1) / app.pps));
+            const t0 = Math.min(u0, u1), t1 = Math.max(u0, u1);
             let mx = 0;
             for (let i = Math.floor(t0 * 100), e = Math.max(i + 1, Math.ceil(t1 * 100)); i < e && i < pk.length; i++) if (pk[i] > mx) mx = pk[i];
             const bar = Math.min(1, Math.sqrt(mx * vol)) * (wh - 2); // sqrt: quiet audio stays visible
@@ -407,6 +416,7 @@
       const items = [
         ["Split here", () => { app.seek(t); app.splitAt(); }],
         ["Duplicate", () => app.duplicateSelected()],
+        ...(app.clip(clipId) && app.clip(clipId).type === "video" && !V.isFreeze(app.clip(clipId)) ? [["Freeze frame here", () => { app.seek(t); app.freezeFrame(2); }], [app.clip(clipId).reverse ? "Play forwards" : "Reverse", () => app.edit((p) => { const x = p.clips.find((q) => q.id === clipId); if (x) x.reverse = !x.reverse; })]] : []),
         ["Add marker here", () => { app.seek(t); app.addMarker(); }],
         ["Delete", () => app.deleteSelected()],
       ];
@@ -572,9 +582,11 @@
       if (!app.sel.has(id)) app.select([id]);
       if (app.playing) app.player.pause();
       const m = c.media ? app.media(c.media) : null;
-      const maxOut = c.type === "video" || c.type === "audio" ? (m ? m.duration : c.out) : Infinity;
+      const still = c.type === "image" || c.type === "text" || V.isFreeze(c);
+      const maxOut = !still && (c.type === "video" || c.type === "audio") ? (m ? m.duration : c.out) : Infinity;
       const MIN = 0.1;
       const s0 = c.start, in0 = c.in, out0 = c.out, end0 = V.clipEnd(c);
+      const rate = V.rateOf(c); // source seconds per timeline second (speed and ramp)
       const t0 = tOf(e.clientX);
       // Snap targets are taken now: the playhead follows the edge while trimming.
       const pts = app.snapPoints(new Set([id]));
@@ -587,21 +599,26 @@
         let hit = null;
         if (edge === "l") {
           if (clip.track !== "main") { const s = snapTime(s0 + dt, null, pts); if (s.hit !== null) { dt = s.t - s0; hit = s.hit; } }
-          let nin = in0 + dt * clip.speed;
-          if (clip.type === "image" || clip.type === "text") {
+          if (still) {
             // Pictures have no source range: the left edge changes the start and the length.
             const ns = Math.max(0, Math.min(end0 - MIN, s0 + dt));
             clip.in = 0; clip.out = end0 - ns; clip.start = clip.track === "main" ? clip.start : ns;
+          } else if (clip.reverse) {
+            // Backwards: the left edge is the end of the source range.
+            const nout = Math.max(in0 + MIN * rate, Math.min(maxOut, out0 - dt * rate));
+            clip.out = nout;
+            if (clip.track !== "main") clip.start = Math.max(0, s0 + (out0 - nout) / rate);
           } else {
-            nin = Math.max(0, Math.min(out0 - MIN * clip.speed, nin));
+            const nin = Math.max(0, Math.min(out0 - MIN * rate, in0 + dt * rate));
             clip.in = nin;
-            if (clip.track !== "main") clip.start = Math.max(0, s0 + (nin - in0) / clip.speed);
+            if (clip.track !== "main") clip.start = Math.max(0, s0 + (nin - in0) / rate);
           }
         } else {
           const s = snapTime(end0 + dt, null, pts);
           if (s.hit !== null) { dt = s.t - end0; hit = s.hit; }
-          const nout = Math.max(clip.in + MIN * clip.speed, Math.min(maxOut, out0 + dt * clip.speed));
-          clip.out = nout;
+          if (still) clip.out = Math.max(clip.in + MIN, out0 + dt);
+          else if (clip.reverse) clip.in = Math.max(0, Math.min(out0 - MIN * rate, in0 - dt * rate));
+          else clip.out = Math.max(clip.in + MIN * rate, Math.min(maxOut, out0 + dt * rate));
         }
         // Keep fades and the transition inside the clip.
         const d = V.clipDur(clip);

@@ -13,7 +13,7 @@
 
 (function () {
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
-  const HELPERS = ["timestretch", "video-core", "video-media", "video-mux", "video-export", "video-sample", "video-timeline", "video-panels"];
+  const HELPERS = ["timestretch", "video-core", "video-fx", "video-media", "video-mux", "video-export", "video-sample", "video-timeline", "video-panels"];
   let helpersP = null;
   function loadHelpers() {
     if (!helpersP) {
@@ -274,8 +274,12 @@
       if (t.startsWith("video/") || /\.(mp4|m4v|mov|qt|webm|mkv|avi|ogv|3gp)$/.test(n)) return "video";
       if (t.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico)$/.test(n)) return "image";
       if (t.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/.test(n)) return "audio";
+      if (/\.(srt|vtt)$/.test(n) || t === "text/vtt" || t === "application/x-subrip") return "subs";
       return null;
     };
+    // Hostile-input limits: beyond these a file gets a plain message instead of exhausting the tab.
+    const LIMITS = { decodeBytes: 1024 * 1024 * 1024, audioBytes: 1024 * 1024 * 1024, imageBytes: 200 * 1024 * 1024, imagePixels: 100e6, imageSide: 16384, captionBytes: 5 * 1024 * 1024, videoSeconds: 6 * 3600 };
+    app.LIMITS = LIMITS;
     app.rtOf = (id) => app.rt.get(id);
     const loadVideoEl = (url) => new Promise((res, rej) => {
       const v = document.createElement("video");
@@ -332,6 +336,7 @@
       } catch { return false; }
     };
     async function decodeAudio(blob) {
+      if (blob.size > LIMITS.decodeBytes) return null; // decoding reads the whole file into memory
       try {
         const buf = await blob.arrayBuffer();
         return await app.audioCtx().decodeAudioData(buf);
@@ -348,14 +353,19 @@
       app.emit("media");
       try {
         if (m.kind === "image") {
+          if (blob.size > LIMITS.imageBytes) throw Object.assign(new Error(`${m.name} is ${fmtBytes(blob.size)}, too large for a picture here. Pictures up to ${fmtBytes(LIMITS.imageBytes)} work.`), { code: "E-VIDEO-TOO-LARGE" });
           const img = new Image();
           img.src = r.url;
-          await img.decode();
+          try { await img.decode(); }
+          catch { throw Object.assign(new Error(`${m.name} could not be read as a picture. It may be damaged, or it is not really an image.`), { code: "E-VIDEO-CORRUPT" }); }
+          const iw = img.naturalWidth, ih = img.naturalHeight;
+          if (iw > LIMITS.imageSide || ih > LIMITS.imageSide || iw * ih > LIMITS.imagePixels) throw Object.assign(new Error(`${m.name} is ${iw}×${ih} pixels, more than this editor can hold (100 megapixels). Make it smaller and try again.`), { code: "E-VIDEO-TOO-LARGE" });
           r.bitmap = await createImageBitmap(img);
           setMeta(m, { width: r.bitmap.width, height: r.bitmap.height });
           r.thumbs = [{ t: 0, bmp: await createImageBitmap(r.bitmap, { resizeHeight: 54, resizeQuality: "medium" }) }];
           r.status = "ready";
         } else if (m.kind === "audio") {
+          if (blob.size > LIMITS.audioBytes) throw Object.assign(new Error(`${m.name} is ${fmtBytes(blob.size)}. Sound files up to ${fmtBytes(LIMITS.audioBytes)} can be edited here; cut it into parts first.`), { code: "E-VIDEO-TOO-LARGE" });
           r.audio = await decodeAudio(blob);
           if (!r.audio) throw Object.assign(new Error("This browser cannot decode this audio file. Try MP3, WAV, M4A, OGG or FLAC."), { code: "E-VIDEO-AUDIO-DECODE" });
           setMeta(m, { duration: r.audio.duration, hasAudio: true });
@@ -372,6 +382,11 @@
             // the engine rewrite it (MKV -> MP4/WebM) without re-encoding.
             let d = null;
             try { d = await V.demux(blob); } catch { d = null; }
+            if (!(d && d.video) && d && d.videoCodecName) {
+              const raw = String(d.videoCodecName);
+              const named = { apch: "ProRes", apcn: "ProRes", apcs: "ProRes", apco: "ProRes", ap4h: "ProRes 4444", ap4x: "ProRes 4444 XQ", mp4v: "MPEG-4 Part 2", "V_MPEG4/ISO/ASP": "MPEG-4 Part 2", V_MPEG2: "MPEG-2", "V_MS/VFW/FOURCC": "a Windows (VfW)", s263: "H.263", jpeg: "Motion JPEG", mjpa: "Motion JPEG", V_MJPEG: "Motion JPEG", dvh1: "Dolby Vision", hevc: "HEVC (H.265)", V_THEORA: "Theora" }[raw] || raw.replace(/[^\w./ -]/g, "").slice(0, 24).toUpperCase();
+              throw Object.assign(new Error(`${m.name} uses the ${named} video codec, which this browser cannot play. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-CODEC" });
+            }
             if (!(d && d.video)) {
               // No picture track. Sound only (for example an Opus-only .webm)? Then it is an audio file.
               const buf = await decodeAudio(blob);
@@ -402,12 +417,14 @@
             if (!v || !v.videoWidth) throw Object.assign(new Error(`${m.name} uses ${codec ? codec.toUpperCase() : "a codec"} that this browser cannot play, even after the engine repacked it. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-UNPLAYABLE" });
             DB.put("blobs", m.id, { blob: conv, name: m.name, type: conv.type }).catch(() => {});
           }
+          if (!(v.duration > 0) || v.duration > LIMITS.videoSeconds) throw Object.assign(new Error(`${m.name} reports a length of ${isFinite(v.duration) ? fmtDur(v.duration) : "unknown"}, which this editor cannot use. The file may be damaged.`), { code: "E-VIDEO-CORRUPT" });
           setMeta(m, { duration: v.duration, width: v.videoWidth, height: v.videoHeight });
           r.status = "ready";
           app.emit("media");
           makeThumbs(m, r, v);
+          if (r.blob.size > LIMITS.decodeBytes) toast(`${m.name} is ${fmtBytes(r.blob.size)}: its sound is too large to load in the browser, so the clip is silent here.`, "warn");
           decodeAudio(r.blob).then((buf) => {
-            r.audio = buf; setMeta(m, { hasAudio: Boolean(buf) });
+            r.audio = buf; r.audioDone = true; setMeta(m, { hasAudio: Boolean(buf) });
             if (buf) r.peaks = V.peaks(buf);
             app.emit("media"); app.dirty = true; app.emit("change", { media: true });
           });
@@ -453,10 +470,10 @@
       const added = [];
       for (const f of files) {
         const kind = KIND(f);
-        if (!kind) { toast(`${f.name}: not a video, image or audio file.`, "warn"); continue; }
+        if (kind === "subs") { await app.importCaptions(f); continue; }
+        if (!kind) { toast(`${f.name}: not a video, image, audio or caption file.`, "warn"); continue; }
         const m = { id: V.uid("m"), name: f.name || `${kind}`, kind, size: f.size, mime: f.type, duration: kind === "image" ? 0 : 0, width: 0, height: 0, hasAudio: kind === "audio" };
         app.project.media.push(m);
-        DB.put("blobs", m.id, { blob: f, name: m.name, type: f.type }).catch(() => {});
         added.push([m, prepareMedia(m, f)]);
       }
       app.emit("media");
@@ -464,7 +481,11 @@
       for (const [m, p] of added) {
         const r = await p;
         if (r.status === "error") toast(`${m.name}: ${r.error}`, "err");
-        else ready.push(m);
+        else {
+          ready.push(m);
+          // Only files that opened are kept for session restore (a broken 3 GB file is not copied into storage).
+          if (!m.converted) DB.put("blobs", m.id, { blob: r.blob, name: m.name, type: r.blob.type }).catch(() => {});
+        }
       }
       scheduleSave();
       const autoAdd = opts.addToTimeline ?? app.project.clips.length === 0;
@@ -552,6 +573,101 @@
       app.emit("media");
     };
 
+    /* ---------------- captions */
+    function captionTrack(p) {
+      let t = p.tracks.find((x) => x.captions);
+      if (!t) { t = { id: V.uid("cc"), kind: "overlay", name: "Captions", captions: true, volume: 1, muted: false, hidden: false }; p.tracks.unshift(t); }
+      return t.id;
+    }
+    /** Read an SRT or WebVTT file into caption clips on the Captions track. Returns the number of cues. */
+    app.importCaptions = async (file) => {
+      if (file.size > LIMITS.captionBytes) { toast(`${file.name} is ${fmtBytes(file.size)}: too large for a caption file (up to ${fmtBytes(LIMITS.captionBytes)}).`, "err"); return 0; }
+      let cues;
+      try { cues = V.parseCaptions(await file.text()); }
+      catch (e) { toast(`${file.name}: ${e.message}`, "err"); return 0; }
+      app.edit((p) => {
+        p.captions = p.captions || { burn: true };
+        const tr = captionTrack(p);
+        for (const q of cues) p.clips.push(newClip({ type: "text", caption: true, in: 0, out: Math.max(0.05, q.b - q.a), start: q.a, track: tr, text: { ...V.TEXT_DEFAULTS, ...V.CAPTION_STYLE, content: q.text } }));
+      });
+      toast(`Added ${cues.length} caption${cues.length === 1 ? "" : "s"} from ${file.name}.`);
+      return cues.length;
+    };
+    app.addCaption = (content = "Caption") => {
+      let c = null;
+      app.edit((p) => {
+        p.captions = p.captions || { burn: true };
+        const tr = captionTrack(p);
+        let start = app.t;
+        // After the cue under the playhead, if any.
+        for (const x of p.clips) if (x.track === tr && start >= x.start - 1e-6 && start < V.clipEnd(x) - 1e-6) start = V.clipEnd(x);
+        c = newClip({ type: "text", caption: true, in: 0, out: 2.5, start, track: tr, text: { ...V.TEXT_DEFAULTS, ...V.CAPTION_STYLE, content } });
+        p.clips.push(c);
+      });
+      app.select([c.id]);
+      return c;
+    };
+
+    /* ---------------- voice-over (microphone) */
+    app.recording = null;
+    /** Why recording cannot work on this page, or "" when it can. */
+    app.micBlocked = () => {
+      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || typeof MediaRecorder === "undefined") return "This browser cannot record sound here.";
+      try {
+        const pp = document.permissionsPolicy || document.featurePolicy;
+        if (pp && typeof pp.allowsFeature === "function" && !pp.allowsFeature("microphone")) return "Recording is turned off on this site: its permissions policy does not allow the microphone.";
+      } catch { /* no policy API: try */ }
+      return "";
+    };
+    app.recordVoice = async () => {
+      if (app.recording) return Boolean(await app.stopVoice());
+      const blocked = app.micBlocked();
+      if (blocked) { toast(blocked, "err"); return false; }
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+      catch (e) {
+        toast(e && e.name === "NotAllowedError" ? "Microphone access is blocked. Allow it in the browser's site settings to record a voice-over." : "No microphone was found.", "err");
+        return false;
+      }
+      const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+      let rec;
+      try { rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
+      catch { for (const t of stream.getTracks()) t.stop(); toast("This browser cannot record sound here.", "err"); return false; }
+      const st = { rec, stream, at: app.t, t0: performance.now(), chunks: [], done: null };
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) st.chunks.push(e.data); };
+      st.done = new Promise((res) => { rec.onstop = res; });
+      app.recording = st;
+      rec.start(250);
+      if (app.duration() > st.at + 0.05) player.play(1); // narrate over the picture (headphones avoid an echo)
+      app.emit("recording");
+      return true;
+    };
+    app.stopVoice = async () => {
+      const st = app.recording;
+      if (!st) return null;
+      app.recording = null;
+      const len = (performance.now() - st.t0) / 1000;
+      if (app.playing) player.pause();
+      try { st.rec.stop(); } catch { /* already stopped */ }
+      await Promise.race([st.done, new Promise((r) => setTimeout(r, 3000))]);
+      for (const t of st.stream.getTracks()) t.stop();
+      app.emit("recording");
+      if (!isAlive()) return null;
+      const type = (st.rec.mimeType || "audio/webm").split(";")[0];
+      const blob = new Blob(st.chunks, { type });
+      if (blob.size < 200) { toast("Nothing was recorded.", "warn"); return null; }
+      const n = app.project.media.filter((m) => /^Voice-over/.test(m.name)).length + 1;
+      const file = new File([blob], `Voice-over ${n}.${type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm"}`, { type });
+      const [m] = await app.importFiles([file], { addToTimeline: false, quiet: true });
+      if (!m) return null;
+      let c = null;
+      app.edit(() => { c = addMediaClip(m, null, st.at); if (c) c.role = "voice"; });
+      if (c) app.select([c.id]);
+      toast(`Voice-over added at ${fmtTime(st.at)} (${fmtDur(len)}). Music ducks under it when ducking is on.`);
+      return c;
+    };
+    cleanups.push(() => { const st = app.recording; if (st) { try { st.rec.stop(); } catch { /* done */ } for (const t of st.stream.getTracks()) t.stop(); } });
+
     /* ---------------- edit operations */
     app.splitAt = (t = app.t) => {
       const p = app.project;
@@ -561,19 +677,92 @@
       if (!targets.length) targets = p.clips.filter(under).slice(-1);
       if (!targets.length) { toast("Move the playhead over a clip to split it."); return; }
       const newIds = [];
+      let ramped = false;
       app.edit(() => {
         for (const c of targets) {
-          const cut = c.in + (t - c.start) * c.speed;
+          const local = t - c.start;
           const b = JSON.parse(JSON.stringify(c));
           b.id = V.uid("c");
-          b.in = cut; b.start = t; b.trans = null; b.vfadeIn = 0; b.afadeIn = 0;
-          c.out = cut; c.vfadeOut = 0; c.afadeOut = 0;
+          b.start = t; b.trans = null; b.vfadeIn = 0; b.afadeIn = 0;
+          if (c.type === "image" || c.type === "text" || V.isFreeze(c)) {
+            // No source range: each part keeps its share of the length.
+            b.in = 0; b.out = Math.max(0.01, V.clipDur(c) - local);
+            c.in = 0; c.out = local;
+          } else {
+            const cut = V.srcTime(c, local);
+            if (c.ramp) {
+              // A speed ramp does not survive a cut: each part keeps its own average speed.
+              ramped = true;
+              const d = V.clipDur(c);
+              const sa = Math.abs(cut - (c.reverse ? c.out : c.in)), sb = Math.abs((c.reverse ? c.in : c.out) - cut);
+              c.ramp = null; b.ramp = null;
+              c.speed = Math.max(0.05, sa / Math.max(1e-3, local));
+              b.speed = Math.max(0.05, sb / Math.max(1e-3, d - local));
+            }
+            if (c.reverse) { b.out = cut; c.in = cut; } else { b.in = cut; c.out = cut; }
+          }
+          V.splitKf(c, b, local);
+          c.vfadeOut = 0; c.afadeOut = 0;
           if (c.track === "main") b.start = t + 1e-4;
           p.clips.push(b);
           newIds.push(b.id);
         }
       });
       app.select(newIds);
+      if (ramped) toast("Split. The speed ramp became a steady speed in each part.");
+    };
+    /** Freeze frame: hold the picture at the playhead for `hold` seconds, pushing the rest of the clip later. */
+    app.freezeFrame = (hold = 2, t = app.t) => {
+      const p = app.project;
+      const under = (c) => c.type === "video" && !V.isFreeze(c) && t >= c.start - 1e-6 && t < V.clipEnd(c) - 1e-6;
+      const c = app.selected().find(under) || V.mainClips(p).find(under) || p.clips.filter(under).slice(-1)[0];
+      if (!c) { toast("Move the playhead over a video clip to freeze a frame."); return null; }
+      const local = Math.max(0, t - c.start);
+      const at = V.srcTime(c, local);
+      let fid = null;
+      app.edit(() => {
+        const clip = p.clips.find((x) => x.id === c.id);
+        const fr = newClip({ type: "video", media: clip.media, in: 0, out: hold, speed: 1, freeze: at, track: clip.track, muted: true,
+          fit: clip.fit, x: clip.x, y: clip.y, scale: clip.scale, rotate: clip.rotate, flipH: clip.flipH, flipV: clip.flipV,
+          crop: { ...clip.crop }, brightness: clip.brightness, contrast: clip.contrast, saturation: clip.saturation, opacity: clip.opacity,
+          key: clip.key ? { ...clip.key } : null, temp: clip.temp || 0, tint: clip.tint || 0, look: clip.look || "none" });
+        fid = fr.id;
+        const near = local < 0.02, far = local > V.clipDur(clip) - 0.02;
+        if (!near && !far) {
+          // Cut the clip at the frame; the second part follows the still.
+          const b = JSON.parse(JSON.stringify(clip));
+          b.id = V.uid("c"); b.trans = null; b.vfadeIn = 0; b.afadeIn = 0; b.ramp = null; clip.ramp = null;
+          if (clip.reverse) { b.out = at; clip.in = at; } else { b.in = at; clip.out = at; }
+          V.splitKf(clip, b, local);
+          clip.vfadeOut = 0; clip.afadeOut = 0;
+          b.start = t + hold + 2e-4;
+          if (clip.track !== "main") for (const x of p.clips) if (x.track === clip.track && x.start >= t - 1e-6 && x !== clip) x.start += hold;
+          p.clips.push(b);
+          fr.start = clip.track === "main" ? t + 1e-4 : t;
+        } else {
+          if (clip.track === "main") {
+            // The magnetic main track orders by start: put the still just before or after the clip.
+            fr.start = near ? clip.start - 1e-4 : V.clipEnd(clip) + 1e-4;
+            if (near) clip.start += 1e-4;
+          } else {
+            const from = near ? clip.start : V.clipEnd(clip);
+            for (const x of p.clips) if (x.track === clip.track && x.start >= from - 1e-6) x.start += hold;
+            fr.start = from;
+          }
+        }
+        p.clips.push(fr);
+      });
+      app.select([fid]);
+      toast(`Froze the frame at ${fmtTime(at, p.settings.fps)} for ${hold} s.`);
+      return fid;
+    };
+    /** Set an animatable property: a keyframe at the playhead when it is keyframed, else the static value. */
+    app.setAnim = (clip, prop, v) => {
+      const local = app.t - clip.start;
+      if (V.kfList(clip, prop) && local >= -1e-6 && local <= V.clipDur(clip) + 1e-6) { V.setKf(clip, prop, Math.max(0, local), v); return; }
+      if (clip.type === "text" && (prop === "x" || prop === "y")) clip.text[prop] = v;
+      else if (prop === "scale") { if (clip.type !== "text") { if (clip.fit !== "custom") clip.fit = "custom"; clip.scale = v; } }
+      else clip[prop] = v;
     };
     app.deleteSelected = (ripple = false) => {
       const sel = app.selected();
@@ -615,7 +804,8 @@
       app.edit((p) => {
         const clip = p.clips.find((x) => x.id === c.id);
         clip.detached = true;
-        a = newClip({ type: "audio", media: m.id, in: clip.in, out: clip.out, speed: clip.speed, volume: clip.volume, start: clip.start, afadeIn: clip.afadeIn, afadeOut: clip.afadeOut });
+        a = newClip({ type: "audio", media: m.id, in: clip.in, out: clip.out, speed: clip.speed, volume: clip.volume, start: clip.start, afadeIn: clip.afadeIn, afadeOut: clip.afadeOut,
+          keepPitch: clip.keepPitch, reverse: clip.reverse, ramp: clip.ramp, role: clip.role, kf: clip.kf && clip.kf.volume ? { volume: JSON.parse(JSON.stringify(clip.kf.volume)) } : null });
         a.track = freeTrack(p, "audio", a.start, V.clipEnd(a), null);
         p.clips.push(a);
       });
@@ -697,9 +887,12 @@
           if (v.readyState < 1) continue;
           const md = v.duration || app.media(c.media)?.duration || 0;
           const active = t >= c.start && t < end;
-          const desired = Math.max(0, Math.min(md - 0.02, c.in + (Math.max(t, c.start) - c.start) * c.speed));
-          if (playing && active && rate > 0) {
-            const pr = Math.min(16, c.speed * rate);
+          const local = Math.max(t, c.start) - c.start;
+          const desired = Math.max(0, Math.min(md - 0.02, V.srcTime(c, local)));
+          // Reversed clips and stills cannot play forwards: they follow the clock by seeking.
+          const seekOnly = c.reverse || V.isFreeze(c);
+          if (playing && active && rate > 0 && !seekOnly) {
+            const pr = Math.min(16, V.speedAt(c, local) * rate);
             if (Math.abs(v.playbackRate - pr) > 1e-3) v.playbackRate = pr;
             if (v.paused) {
               if (Math.abs(v.currentTime - desired) > 0.04) v.currentTime = desired;
@@ -711,7 +904,7 @@
             }
           } else {
             if (!v.paused) v.pause();
-            if (Math.abs(v.currentTime - desired) > 0.5 / fps) seek(v, desired);
+            if (Math.abs(v.currentTime - desired) > 0.5 / fps && !(V.isFreeze(c) && v.seeking)) seek(v, desired);
           }
         }
         // Release elements far from the playhead (keep a few recently used ones).
@@ -724,7 +917,7 @@
         nodes = [];
       }
       /* ---- pitch-preserving speed (WSOLA in a worker; see timestretch.js) */
-      const needsStretch = (c) => (c.type === "video" || c.type === "audio") && Math.abs(c.speed - 1) > 1e-6 && c.keepPitch !== false;
+      const needsStretch = (c) => (c.type === "video" || c.type === "audio") && Math.abs(c.speed - 1) > 1e-6 && c.keepPitch !== false && !c.reverse && !c.ramp && !V.isFreeze(c);
       const stretchKey = (c) => `${c.media}|${c.speed}|${c.in}|${c.out}`;
       const stretchJobs = new Map(); // key -> { clipId, job, promise, progress }
       let exportHold = new Map();    // key -> AudioBuffer, kept for the export that is running
@@ -787,9 +980,26 @@
         if (waits.length) await Promise.all(waits);
         exportHold = hold;
       }
+      /* ---- reversed sound and speed ramps: tape style (the pitch follows the speed) */
+      const reversed = new Map();
+      function special(c, r) {
+        if (V.isFreeze(c)) return { none: true };
+        if (!c.reverse && !c.ramp) return null;
+        let buf = r.audio;
+        if (c.reverse) {
+          const key = `${c.media}|${c.in}|${c.out}`;
+          buf = reversed.get(key);
+          if (!buf) { buf = V.reverseBuffer(r.audio, c.in, c.out); reversed.set(key, buf); while (reversed.size > 8) reversed.delete(reversed.keys().next().value); }
+        }
+        // Buffer position at clip time `local`: forward distance into the (possibly reversed) range.
+        const map = (local) => (c.reverse ? 0 : c.in) + V.srcOffset(c, local);
+        return { buffer: buf, offset0: 0, map, rate: c.speed, rateAt: (local) => V.speedAt(c, local) };
+      }
       function bufferFor(c) {
         const r = app.rt.get(c.media);
         if (!r || !r.audio) return null;
+        const sp = special(c, r);
+        if (sp) return sp.none ? null : sp;
         if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
         if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
         const st = stretched.get(stretchKey(c));
@@ -801,6 +1011,8 @@
       function exportBuffer(c) {
         const r = app.rt.get(c.media);
         if (!r || !r.audio) return null;
+        const sp = special(c, r);
+        if (sp) return sp.none ? null : sp;
         if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
         if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
         const key = stretchKey(c);
@@ -1023,9 +1235,9 @@
     }
 
     // Empty state
-    const fileInput = h("input", { type: "file", multiple: true, accept: "video/*,image/*,audio/*,.mkv,.mov,.m4v,.webm,.mp3,.wav,.m4a,.flac,.ogg,.opus", hidden: true });
+    const fileInput = h("input", { type: "file", multiple: true, accept: "video/*,image/*,audio/*,.mkv,.mov,.m4v,.webm,.mp3,.wav,.m4a,.flac,.ogg,.opus,.srt,.vtt", hidden: true });
     fileInput.addEventListener("change", () => { const f = [...(fileInput.files || [])]; fileInput.value = ""; if (f.length) app.importFiles(f); });
-    app.pickFiles = (accept) => { fileInput.accept = accept || "video/*,image/*,audio/*,.mkv,.mov,.m4v,.webm,.mp3,.wav,.m4a,.flac,.ogg,.opus"; fileInput.click(); };
+    app.pickFiles = (accept) => { fileInput.accept = accept || "video/*,image/*,audio/*,.mkv,.mov,.m4v,.webm,.mp3,.wav,.m4a,.flac,.ogg,.opus,.srt,.vtt"; fileInput.click(); };
     const sampleBtn = h("button", { type: "button", class: "btn btn--ghost", onClick: () => app.loadSample() }, icon("sparkle", 16), h("span", { text: "Try a sample" }));
     empty.append(
       h("div", { class: "ed-video-drop", role: "button", tabindex: "0", onClick: () => app.pickFiles(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); app.pickFiles(); } } },
@@ -1118,8 +1330,10 @@
       e.preventDefault();
       frame.setPointerCapture(e.pointerId);
       const isText = c.type === "text";
-      const x0 = isText ? c.text.x : c.x, y0 = isText ? c.text.y : c.y;
-      const s0 = isText ? c.text.size : (c.fit === "custom" ? c.scale : 1);
+      const local0 = app.t - c.start;
+      const x0 = V.animVal(c, "x", local0), y0 = V.animVal(c, "y", local0);
+      const kfScale = Boolean(V.kfList(c, "scale"));
+      const s0 = kfScale ? V.animVal(c, "scale", local0) : isText ? c.text.size : (c.fit === "custom" ? c.scale : 1);
       const cx = W / 2 + x0 * W, cy = H / 2 + y0 * H;
       const d0 = Math.hypot(px - cx, py - cy) || 1;
       app.begin();
@@ -1131,15 +1345,18 @@
         if (!clip) return;
         if (scaling) {
           const k = Math.max(0.05, Math.hypot(qx - cx, qy - cy) / d0);
-          if (isText) clip.text.size = Math.round(Math.max(8, Math.min(600, s0 * k)));
+          if (kfScale) app.setAnim(clip, "scale", Math.max(0.05, Math.min(8, s0 * k)));
+          else if (isText) clip.text.size = Math.round(Math.max(8, Math.min(600, s0 * k)));
           else { if (clip.fit !== "custom") clip.fit = "custom"; clip.scale = Math.max(0.05, Math.min(8, s0 * k)); }
         } else {
           let nx = x0 + (qx - px) / W, ny = y0 + (qy - py) / H;
           // Snap to the centre lines.
           if (Math.abs(nx) < 0.012) nx = 0;
           if (Math.abs(ny) < 0.012) ny = 0;
-          if (isText) { clip.text.x = Math.max(-0.6, Math.min(0.6, nx)); clip.text.y = Math.max(-0.6, Math.min(0.6, ny)); }
-          else { if (clip.fit !== "custom" && clip.track !== "main") clip.fit = "custom"; clip.x = Math.max(-1, Math.min(1, nx)); clip.y = Math.max(-1, Math.min(1, ny)); }
+          const lim = isText ? 0.6 : 1;
+          if (!isText && clip.fit !== "custom" && clip.track !== "main" && !V.kfList(clip, "x")) clip.fit = "custom";
+          app.setAnim(clip, "x", Math.max(-lim, Math.min(lim, nx)));
+          app.setAnim(clip, "y", Math.max(-lim, Math.min(lim, ny)));
         }
         app.dirty = true;
         app.emit("change", { live: true, preview: true });
