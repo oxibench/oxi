@@ -86,7 +86,9 @@ const allowMic = async (br) => {
     md.getUserMedia = (c) => {
       if (!c || !c.audio || c.video) return real(c);
       const ac = new AudioContext(); window.__micAc = ac; const o = ac.createOscillator(); o.frequency.value = 440; const d = ac.createMediaStreamDestination(); o.connect(d); o.start();
-      return Promise.race([real(c).then((s) => { window.__micSource = 'fake device'; ac.close(); return s; }), new Promise((r) => setTimeout(() => { window.__micSource = 'oscillator'; r(d.stream); }, 3000))]);
+      // the first source to answer wins; the loser must not overwrite __micSource (the checks below depend on it)
+      let won = null;
+      return Promise.race([real(c).then((s) => { if (won) { s.getTracks().forEach((t) => t.stop()); return d.stream; } won = 'fake device'; window.__micSource = won; ac.close(); return s; }), new Promise((r) => setTimeout(() => { if (won) return; won = 'oscillator'; window.__micSource = won; r(d.stream); }, 3000))]);
     };
   })()` });
 };
