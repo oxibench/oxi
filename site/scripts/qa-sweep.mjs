@@ -130,6 +130,14 @@ const settle = (p) => p.ev(`Promise.race([
   new Promise((r) => setTimeout(r, 1500)),
 ])`).catch(() => {});
 
+// Let entrance animations (results fading in, toasts) finish before measuring: the audit multiplies
+// text colour by ancestor opacity, so a row caught mid-fade reads as low contrast. Endless animations
+// (spinners) are skipped; the wait is capped.
+const SETTLE = `Promise.race([
+  Promise.all(document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming?.().endTime)).map((a) => a.finished.catch(() => {}))),
+  new Promise((r) => setTimeout(r, 1200)),
+])`;
+
 /* ================================================= phase 1: layout at every width and theme */
 const archOf = new Map(); // tool id → layout archetype as the page declared it (data-arch)
 async function layoutPhase() {
@@ -147,6 +155,7 @@ async function layoutPhase() {
       try {
         await p.ev('document.querySelectorAll(".sx-toasts > *, .sx-toast").forEach((e) => e.remove()); window.scrollTo({ top: 0, behavior: "instant" })');
         await showTool(p, t);
+        await p.ev(SETTLE).catch(() => {});
         const r = await p.ev(`(${AUDIT})(${JSON.stringify({ coarse, editor: isEditor(t) })})`);
         const fr = r.frame, vis = r.visibility, a11y = [...r.a11y];
         archOf.set(t.id, isEditor(t) ? 'editor' : r.info.arch || '?');
@@ -298,6 +307,7 @@ async function samplePhase() {
       record('sample', t.id, null, produced && !s.err.length && !con.length, why.join(' | ') || `${s.res} result(s)`);
       // With the sample in and its result shown, the page still follows its archetype, and every
       // result row sits in the output column (never in the input or the rail).
+      await p.ev(SETTLE).catch(() => {});
       const fr = await p.ev(`(${AUDIT})({ coarse: false, loaded: true })`);
       const stray = await p.ev(`[...document.querySelectorAll('#sx-tool .sx-res__item')].filter((e) => !e.closest('.sx-wb__out')).length`);
       const archFr = fr.frame.filter((m) => /^archetype /.test(m));
@@ -643,6 +653,10 @@ const SEARCH_TOP1 = [
     ['split pdf','pdf-split'],
     ['sign pdf','pdf-editor'],
     ['unlock pdf','pdf-unlock'],
+    ['lock pdf','pdf-protect'],
+    ['delete pages','pdf-editor'],
+    ['merge','pdf-merge'],
+    ['stitch pdfs','pdf-merge'],
     ['remove pdf password','pdf-unlock'],
     ['password protect pdf','pdf-protect'],
   ['remove background','apple-lift'],

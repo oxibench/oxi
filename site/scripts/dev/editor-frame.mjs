@@ -84,7 +84,7 @@ try {
           await p.ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(); 1`);
           await p.key('s', { meta: true, codeName: 'KeyS', code: 83 });
           await sleep(900);
-          const saved = await p.ev(`({ st: document.querySelector('${HDR} [role=status]').dataset.state, toast: [...document.querySelectorAll('.sx-toast, [class*=toast]')].some((t) => /Saved in this browser/.test(t.textContent)) })`);
+          const saved = await p.ev(`({ st: document.querySelector('${HDR} [role=status]').dataset.state, toast: [...document.querySelectorAll('.sx-toast, [class*=toast]')].some((t) => /saved in this browser/i.test(t.textContent)) })`);
           check(saved.st === 'saved' && saved.toast, `${tag}: ⌘S saves the session and says "Saved in this browser"`, JSON.stringify(saved));
         }
 

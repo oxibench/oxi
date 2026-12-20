@@ -67,21 +67,50 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
   })();
 
   /* ---------------------------------------------------------------- theme */
+  // Preference: "light", "dark" or "system" (no saved value). With "system" the page follows the OS live.
+  // The button toggles light / dark; "Match system" is in the command palette (OXI_THEME.set("system")).
   const root = document.documentElement;
   const themeBtn = $("#theme-toggle");
+  const sysDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const themePref = () => { const t = store.get("oxi-theme"); return t === "light" || t === "dark" ? t : "system"; };
+  const systemTheme = () => (sysDark && !sysDark.matches ? "light" : "dark");
   function applyThemeLabel() {
     const dark = root.getAttribute("data-theme") !== "light";
+    const sys = themePref() === "system" ? " (matching your system)" : "";
     themeBtn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.title = `${dark ? "Dark" : "Light"} theme${sys}`;
     const meta = document.querySelectorAll('meta[name="theme-color"]');
     meta.forEach((m) => m.setAttribute("content", dark ? "#0b0c0f" : "#f6f7f8"));
   }
+  // A short cross-fade between themes where the browser has View Transitions (none with reduced motion).
+  function paintTheme(next) {
+    if (root.getAttribute("data-theme") === next) { applyThemeLabel(); return; }
+    const flip = () => { root.setAttribute("data-theme", next); applyThemeLabel(); };
+    if (!reduceMotion && typeof document.startViewTransition === "function" && document.visibilityState === "visible") {
+      root.classList.add("theme-fading");
+      const vt = document.startViewTransition(flip);
+      vt.finished.finally(() => root.classList.remove("theme-fading"));
+    } else flip();
+  }
+  function setTheme(pref) {
+    if (pref === "light" || pref === "dark") store.set("oxi-theme", pref);
+    else { try { window.localStorage.removeItem("oxi-theme"); } catch (e) { /* storage blocked */ } }
+    paintTheme(pref === "light" || pref === "dark" ? pref : systemTheme());
+  }
   themeBtn.addEventListener("click", () => {
-    const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
-    root.setAttribute("data-theme", next);
-    store.set("oxi-theme", next);
-    applyThemeLabel();
+    setTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light");
     Sound.tick();
   });
+  if (sysDark) {
+    const onSys = () => { if (themePref() === "system") paintTheme(systemTheme()); };
+    if (sysDark.addEventListener) sysDark.addEventListener("change", onSys); else if (sysDark.addListener) sysDark.addListener(onSys);
+  }
+  window.OXI_THEME = {
+    get pref() { return themePref(); },
+    get current() { return root.getAttribute("data-theme") === "light" ? "light" : "dark"; },
+    set: setTheme,
+    toggle: () => setTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light"),
+  };
   applyThemeLabel();
 
   const soundBtn = $("#sound-toggle");

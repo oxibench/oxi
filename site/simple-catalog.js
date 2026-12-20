@@ -44,8 +44,9 @@ window.OXI_CATS = [
 
   /* ---------------- Studio: editors and the universal converter (7) ---------------- */
   // "editor:*" kinds load site/editors/<name>.js on demand (editors/loader.js) and get a full-screen workspace.
-  const ED = { layout: "editor", popular: true, badge: "NEW" };
-  add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export pdf to png jpg image excel xlsx word docx powerpoint pptx csv json html markdown epub rtf", "convert:any", "oxi in.docx out.pdf", { popular: true, badge: "NEW" });
+  // No "New" badge on the Studio: seven badges in one group say nothing; Studio has its own home section.
+  const ED = { layout: "editor", popular: true };
+  add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export pdf to png jpg image excel xlsx word docx powerpoint pptx csv json html markdown epub rtf", "convert:any", "oxi in.docx out.pdf", { popular: true });
   add("image-editor", "studio", "Image editor", "Layers, adjustments, crop, text and shapes. Export to any image format.", "photo picture edit crop filter adjust text layers draw annotate", "editor:image", "oxi image resize in.png --width 1200 -o out.png", ED);
   add("video-editor", "studio", "Video editor", "Cut and arrange clips, add titles, transitions and music. Export MP4 or WebM.", "video edit timeline cut split trim merge join text music transitions crop rotate flip resize speed reverse", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
   add("pdf-editor", "studio", "PDF editor", "Rearrange pages, add text, highlights and signatures, redact for real.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);

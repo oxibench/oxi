@@ -216,6 +216,11 @@ p { margin: 0; text-wrap: pretty; }
 .nav__gh { margin-left: 6px; }
 .nav__gh svg { width: 15px; height: 15px; }
 #theme-toggle .i-sun { display: none; }
+/* Theme switch: a 260 ms cross-fade (View Transitions; prefers-reduced-motion skips it in app.js). */
+html.theme-fading::view-transition-old(*) { animation: theme-out 260ms var(--ease-standard) both; }
+html.theme-fading::view-transition-new(*) { animation: theme-in 260ms var(--ease-standard) both; }
+@keyframes theme-out { to { opacity: 0; } }
+@keyframes theme-in { from { opacity: 0; } }
 [data-theme="light"] #theme-toggle .i-sun { display: block; }
 [data-theme="light"] #theme-toggle .i-moon { display: none; }
 #theme-toggle svg { transition: transform var(--dur-slow) var(--ease-spring); }

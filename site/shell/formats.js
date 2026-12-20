@@ -202,7 +202,8 @@
     let s = 0;
     if (e.nameWords.some((w) => w === t)) s = 14;
     else if (e.nameWords.some((w) => w.startsWith(t))) s = 12;
-    else if (e.name.includes(t)) s = 8;
+    // Inside a word ("lock" in "Unlock PDF") is a weaker hint than the start of one.
+    else if (e.name.includes(t)) s = 4;
     if (s < 6 && e.tagWords.some((w) => w === t)) s = 6;
     else if (s < 5 && e.tagWords.some((w) => w.startsWith(t))) s = 5;
     if (s < 3 && e.cat.split(/\W+/).some((w) => w.startsWith(t))) s = 3;
@@ -415,6 +416,7 @@
     [/\b(remove|delete|erase|cut out|transparent)\b.*\b(background|bg)\b|\b(background|bg)\b.*\b(remover|removal|remove)\b/, ["apple-lift", "image-bg-remove"], true],
     [/\b(sign|signature|esign|e sign|fill)\b.*\b(pdf|document|form)\b|\bpdf\b.*\b(sign|signature)\b/, ["pdf-editor"], true],
     [/\b(merge|combine|join|append|unite)\b.*\bpdfs?\b|\bpdfs?\b.*\b(merge|combine|join)\b/, ["pdf-merge", "pdf-editor"], true],
+    [/\b(delete|remove|reorder|rearrange|organi[sz]e|move)\b.*\bpages?\b/, ["pdf-editor", "pdf-split"], true],
     [/\b(split|separate|extract pages|divide)\b.*\bpdfs?\b|\bpdfs?\b.*\b(split|separate)\b|\bextract pages\b/, ["pdf-split", "pdf-editor"], true],
     [/\b(merge|combine|join)\b.*\b(videos?|clips)\b/, ["video-editor"], true],
     [/\b(merge|combine|join)\b.*\b(audio|songs?|mp3s?)\b/, ["audio-editor"], true],
@@ -435,6 +437,17 @@
     unir: "merge", fusionner: "merge", zusammenfuegen: "merge", dividir: "split", teilen: "split", girar: "rotate", rotar: "rotate",
     resise: "resize", rezise: "resize", reszie: "resize", resizing: "resize", cropping: "crop", merging: "merge", splitting: "split", rotating: "rotate",
     unzip: "unzip", mergr: "merge", splt: "split",
+  };
+
+  /* Verbs people use for the same job. A synonym scores like a tag prefix (5), below any direct hit, so
+   * "merge" still puts Merge PDFs first but also finds Images to PDF ("combine") and the editors ("join"). */
+  const ALIKE = {
+    merge: ["combine", "join", "concat", "append"], combine: ["merge", "join"], join: ["merge", "combine", "concat"],
+    concat: ["merge", "join"], concatenate: ["merge", "join"], append: ["merge", "join"], glue: ["merge", "join"], stitch: ["merge", "join"],
+    shrink: ["compress", "reduce"], reduce: ["compress"], smaller: ["compress"], squeeze: ["compress"],
+    delete: ["remove", "strip"], erase: ["remove", "strip"], remove: ["strip", "delete"],
+    mirror: ["flip"], flip: ["mirror"], turn: ["rotate"], cut: ["trim", "crop", "split"], separate: ["split"],
+    enlarge: ["resize", "upscale"], scale: ["resize"], shorten: ["trim"], lock: ["protect", "password", "encrypt"],
   };
 
   /* "pdfs" -> "pdf", "images" -> "image": drop a plural s when the singular is a word we know or the word is long. */
@@ -470,7 +483,8 @@
       let score = 0;
       let maxS = 0;
       for (const t of req) {
-        const s = scoreToken(e, t);
+        let s = scoreToken(e, t);
+        if (s < 5 && ALIKE[t]) for (const a of ALIKE[t]) s = Math.max(s, Math.min(5, scoreToken(e, a)));
         if (s) { matched++; score += s; maxS = Math.max(maxS, s); }
         if (s >= 8) inName++;
       }
@@ -482,7 +496,7 @@
       if (inName === req.length) for (const t of all) if (STOP.has(t) && e.nameWords.includes(t)) score += 2;
       if (e.name === qn) score += 40;
       else if (e.name.startsWith(qn)) score += 24;
-      else if (e.name.includes(qn)) score += 16;
+      else if (e.name.includes(` ${qn}`)) score += 16; // at a word start: "lock pdf" is not in "Unlock PDF"
       if (tool.popular) score += 1.5;
       // The best rank across the words, not the sum: "heic to jpg" must not prefer Convert image (on both lists)
       // over HEIC to JPEG (first on one).

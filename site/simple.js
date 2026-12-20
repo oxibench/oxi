@@ -225,11 +225,14 @@
     code: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
     quote: ["M3 9.5c0-3 1-5 3.5-6M3 9.5h3v3.5H3ZM9.5 9.5c0-3 1-5 3.5-6M9.5 9.5h3v3.5h-3Z"],
     qr: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"],
+    sheet: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.75h12M6 2.5v11M10 2.5v11"],
+    doc: ["M3.5 1.5h6l3 3v10h-9Z", "M9.5 1.5v3h3", "M5.5 7.5h5M5.5 10h5M5.5 12.5h3"],
   };
   const TOOL_GLYPH = [
     [/img-to-svg/, "pen"], [/trim/, "scissors"], [/image-bg-remove/, "sparkle"],
     [/^convert-any$|heic|^image-convert$|-to-|^json-yaml$|^json-toml$|^html-to-|^gif-to|^xlsx-to|^svg-to-png$|^images-to-pdf$|^text-to-pdf$|^video-convert$|^audio-convert$|^case-convert$/, "convert"],
     [/^image-editor$/, "crop"], [/^video-editor$/, "film"], [/^pdf-editor$/, "pen"], [/^audio-editor$/, "wave"],
+    [/^sheet-editor$/, "sheet"], [/^doc-editor$/, "doc"],
     [/merge|zip-create|tar-create/, "merge"], [/split|frames$/, "split"],
     [/compress|minify|zstd|svg-optimize/, "compress"], [/resize|aspect/, "resize"], [/crop/, "crop"],
     [/rotate|deskew/, "rotate"], [/watermark/, "stamp"], [/numbers|checksum|number-base|hex/, "hash"],
@@ -385,6 +388,12 @@
     }, 2200));
   }
   let liveEl = null;
+  // Debounced: a filter typed letter by letter announces the count once the typing pauses.
+  let announceTimer = 0;
+  function announceSoon(text) {
+    clearTimeout(announceTimer);
+    if (text) announceTimer = setTimeout(() => announce(text), 450);
+  }
   function announce(text) {
     if (!liveEl) { liveEl = el("div", { class: "sx-vh", role: "status", "aria-live": "polite" }); document.body.append(liveEl); }
     liveEl.textContent = "";
@@ -627,8 +636,21 @@
       makeItem("all", "All tools", NAV_ICONS.all, "c-all", TOOLS.length),
       makeItem("recent", "Recent", NAV_ICONS.recent, "c-recent", recent.length || null),
       makeItem("fav", "Favorites", NAV_ICONS.fav, "c-fav", favorites.size || null),
-      el("span", { class: "label sx-nav__label", text: "Categories" }),
     );
+    // Pinned: the favourite tools themselves, one click from every page (up to 8; the rest are on Favorites).
+    const pinned = [...favorites].map((id) => byId.get(id)).filter(Boolean);
+    if (pinned.length) {
+      navEl.append(el("span", { class: "label sx-nav__label", text: "Pinned" }));
+      for (const t of pinned.slice(0, 8)) {
+        const active = activeKey === `tool:${t.id}`;
+        navEl.append(el("a", {
+          href: toolHash(t.id), class: "sx-item sx-item--tool", dataset: { tool: t.id }, "aria-current": active ? "page" : null,
+          onClick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setDrawer(false); playSound("click"); openTool(t.id); },
+        }, toolIcon(t), el("span", { class: "sx-item__t", text: t.name })));
+      }
+      if (pinned.length > 8) navEl.append(el("a", { href: hashForView("fav"), class: "sx-item sx-item--more", dataset: { view: "fav" } }, el("span", { class: "sx-item__t", text: `All ${pinned.length} favorites` })));
+    }
+    navEl.append(el("span", { class: "label sx-nav__label", text: "Categories" }));
     for (const c of CATS) navEl.append(makeItem(`cat:${c.id}`, c.name, c.icon, c.cls, countByCat.get(c.id)));
   }
 
@@ -793,6 +815,35 @@
     return b;
   }
 
+  // Recent page: take one tool out of the history (Undo puts it back where it was); focus moves to the next card.
+  function recentRemoveButton(tool, route) {
+    return el("button", {
+      type: "button",
+      class: "sx-star sx-card__rm",
+      "aria-label": `Remove ${tool.name} from recent`,
+      title: "Remove from recent",
+      onClick: (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const at = recent.indexOf(tool.id);
+        if (at < 0) return;
+        const next = recent[at + 1] || recent[at - 1];
+        recent = recent.filter((id) => id !== tool.id);
+        store.set("oxi-recent", JSON.stringify(recent));
+        renderSidebar();
+        renderList(route);
+        const focusCard = (id) => { const a = id && document.querySelector(`#sx-grid .sx-card__main[data-tool="${CSS.escape(id)}"]`); (a || document.querySelector("#sx-empty .btn, h1"))?.focus?.({ preventScroll: false }); };
+        focusCard(next);
+        toast(`${tool.name} removed from recent`, { kind: "info", action: { label: "Undo", run: () => {
+          if (recent.includes(tool.id)) return;
+          recent.splice(Math.min(at, recent.length), 0, tool.id);
+          store.set("oxi-recent", JSON.stringify(recent));
+          renderSidebar();
+          if (current && current.view === "recent") { renderList(route); focusCard(tool.id); }
+        } } });
+      },
+    }, svgUse("i-close"));
+  }
+
   function badgeOf(tool) {
     if (!tool.badge) return null;
     const b = String(tool.badge);
@@ -815,15 +866,17 @@
         },
       },
         toolIcon(tool, "md"),
-        el("span", { class: "sx-card__t" }, ...(hits ? marked(tool.name, hits) : [tool.name]), badgeOf(tool)),
+        el("span", { class: "sx-card__t" }, el("span", { class: "sx-card__n" }, ...(hits ? marked(tool.name, hits) : [tool.name])), badgeOf(tool)),
         el("span", { class: "sx-card__d", text: tool.desc }),
+        // "pdf to jpg": say that the converter opens with the target already picked.
+        params && params.format ? el("span", { class: "sx-card__via" }, svgUse("i-arrow"), `Opens with ${String(params.format).toUpperCase()} picked`) : null,
       ),
       starButton(tool),
     );
   }
 
   /* ------------------------------------------------ home */
-  const STUDIO = ["convert-any", "image-editor", "video-editor", "pdf-editor", "audio-editor"];
+  const STUDIO = ["convert-any", "image-editor", "video-editor", "pdf-editor", "audio-editor", "sheet-editor", "doc-editor"];
   // Short card copy (the catalog descriptions are written for tool pages and get clipped here).
   const STUDIO_BLURB = {
     "convert-any": "Drop any file and turn it into another format: documents, images, audio, video, data.",
@@ -831,6 +884,8 @@
     "video-editor": "Cut clips, add titles and music.",
     "pdf-editor": "Reorder pages, annotate, sign.",
     "audio-editor": "Cut, fade and clean up sound.",
+    "sheet-editor": "Formulas, sort and filter for CSV and Excel.",
+    "doc-editor": "Write Word, Markdown and HTML documents.",
   };
 
   function studioArt(id) {
@@ -860,6 +915,15 @@
         wave.append(el("i", { style: { "--h": `${h}%` } }));
       }
       art.append(wave, el("span", { class: "sx-art__sel" }));
+    } else if (id === "sheet-editor") {
+      const grid = el("span", { class: "sx-art__grid" });
+      for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) grid.append(el("i", { class: r === 0 ? "h" : c === 0 ? "k" : r === 2 && c === 2 ? "sel" : "" }));
+      art.append(grid, el("span", { class: "sx-art__fx", text: "=SUM(B2:B4)" }));
+    } else if (id === "doc-editor") {
+      const page = el("span", { class: "sx-art__doc" });
+      page.append(el("i", { class: "h1" }));
+      for (let j = 0; j < 6; j++) page.append(el("i", { class: j === 3 ? "short" : "" }));
+      art.append(page, el("span", { class: "sx-art__caret" }));
     }
     return art;
   }
@@ -919,7 +983,8 @@
     const catsEl = $("#sx-cats");
     if (catsEl) {
       catsEl.textContent = "";
-      for (const c of CATS) {
+      // Studio has its own section just above, so the category grid starts at PDF (and has no orphan card).
+      for (const c of CATS.filter((x) => x.id !== "studio")) {
         catsEl.append(el("a", {
           href: hashForView(`cat:${c.id}`),
           class: `sx-cat ${c.cls}`,
@@ -939,9 +1004,15 @@
   for (const n of $$("[data-web-count]")) n.textContent = String(TOOLS.length);
 
   /* ------------------------------------------------ list views: all, category, search, recent, favorites */
-  const listState = { filter: "all", sort: "popular" };
+  // Filter state per list view (All tools, each category), so Back returns to the same narrowed list.
+  const listStates = new Map();
+  const listStateFor = (key) => {
+    if (!listStates.has(key)) listStates.set(key, { filter: "all", sort: "popular", q: "", cat: "all" });
+    return listStates.get(key);
+  };
+  let listState = listStateFor("all");
 
-  function renderList(route) {
+  function renderList(route, opts = {}) {
     const titleEl = $("#sx-list-title");
     const subEl = $("#sx-list-sub");
     const icoEl = $("#sx-list-ico");
@@ -949,6 +1020,7 @@
     const gridEl = $("#sx-grid");
     const emptyEl = $("#sx-empty");
     if (!gridEl) return;
+    listState = listStateFor(route.name === "cat" ? `cat:${route.arg}` : route.name);
 
     let items = [];
     let title = "All tools";
@@ -998,8 +1070,16 @@
     if (icoEl) { icoEl.textContent = ""; if (ico) icoEl.append(ico); icoEl.hidden = !ico; }
     if (current) current.listItems = items;
 
-    // Filter chips (by input format) and sort.
-    if (toolsEl) {
+    // Filter bar (All tools and categories): a filter field, category chips (All tools only),
+    // what the tool takes, and the sort order. Everything narrows the grid in place.
+    let filterInput = null;
+    if (toolsEl && opts.gridOnly) {
+      // Typing in the filter: keep the bar (and the caret, and any IME composition) as it is.
+      const clr = $(".sx-filter__clear", toolsEl);
+      if (clr) clr.hidden = !listState.q;
+    } else if (toolsEl) {
+      const keepFocus = document.activeElement && document.activeElement.id === "sx-filter";
+      const caret = keepFocus ? document.activeElement.selectionStart : null;
       toolsEl.textContent = "";
       toolsEl.hidden = !filterable;
       if (filterable) {
@@ -1012,21 +1092,54 @@
         }
         const keys = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
         if (!["all", ...keys].includes(listState.filter)) listState.filter = "all";
-        const chips = el("div", { class: "sx-chipbar", role: "group", "aria-label": "Filter by what the tool takes" });
         const label = (k) => (k === "none" ? "No file needed" : k === "any" ? "Any file" : (F.GROUPS[k] || { label: k }).label);
-        const mk = (k, text, n) => el("button", {
-          type: "button", class: "sx-chip", "aria-pressed": String(listState.filter === k),
-          onClick: () => { listState.filter = k; renderList(route); },
-        }, text, n !== null ? el("span", { class: "sx-chip__n", text: n }) : null);
-        chips.append(mk("all", "All", items.length));
-        if (keys.length > 1) for (const k of keys) chips.append(mk(k, label(k), counts.get(k)));
+
+        filterInput = el("input", {
+          type: "search", id: "sx-filter", class: "sx-filter__input", value: listState.q, autocomplete: "off", spellcheck: "false",
+          placeholder: route.name === "cat" ? `Filter ${items.length} ${title} tools` : `Filter ${items.length} tools`,
+          "aria-label": "Filter tools", "aria-controls": "sx-grid",
+          onInput: (e) => { listState.q = e.target.value; renderList(route, { gridOnly: true }); },
+          onKeydown: (e) => {
+            if (e.key === "Escape" && listState.q) { e.preventDefault(); e.stopPropagation(); e.target.value = ""; listState.q = ""; renderList(route, { gridOnly: true }); }
+            else if (e.key === "ArrowDown" || e.key === "Enter") {
+              const firstCard = gridEl.querySelector(".sx-card__main");
+              if (!firstCard) return;
+              e.preventDefault();
+              if (e.key === "Enter") firstCard.click(); else firstCard.focus();
+            }
+          },
+        });
+        const field = el("label", { class: "sx-filter" }, svgUse("i-search"), filterInput,
+          el("button", { type: "button", class: "sx-filter__clear", hidden: !listState.q, "aria-label": "Clear filter", title: "Clear (Esc)", onClick: () => {
+            listState.q = ""; filterInput.value = ""; renderList(route, { gridOnly: true }); filterInput.focus();
+          } }, svgUse("i-close")));
+
+        const takes = el("label", { class: "sx-sort" }, el("span", { class: "sx-vh", text: "Takes" }),
+          el("select", { onChange: (e) => { listState.filter = e.target.value; renderList(route); } },
+            el("option", { value: "all", text: "Takes any input" }),
+            ...keys.map((k) => el("option", { value: k, text: `${label(k)} (${counts.get(k)})` }))));
+        takes.querySelector("select").value = listState.filter;
+        takes.hidden = keys.length <= 1;
         const sort = el("label", { class: "sx-sort" }, el("span", { class: "sx-vh", text: "Sort" }),
-          el("select", {
-            onChange: (e) => { listState.sort = e.target.value; renderList(route); },
-          }, el("option", { value: "popular", text: "Popular first" }), el("option", { value: "az", text: "A to Z" })));
+          el("select", { onChange: (e) => { listState.sort = e.target.value; renderList(route); } },
+            el("option", { value: "popular", text: "Popular first" }), el("option", { value: "az", text: "A to Z" })));
         sort.querySelector("select").value = listState.sort;
-        toolsEl.append(chips, sort);
-        if (keys.length <= 1) chips.hidden = true;
+        const row = el("div", { class: "sx-filterbar" }, field, el("div", { class: "sx-filterbar__sel" }, takes, sort));
+        toolsEl.append(row);
+
+        if (route.name === "all") {
+          if (listState.cat !== "all" && !catById.has(listState.cat)) listState.cat = "all";
+          const chips = el("div", { class: "sx-chipbar", role: "group", "aria-label": "Category" });
+          const mk = (id, text, n, cls) => el("button", {
+            type: "button", class: `sx-chip${cls ? ` ${cls}` : ""}`, "aria-pressed": String(listState.cat === id), dataset: { cat: id },
+            onClick: () => { listState.cat = id; playSound("click"); renderList(route); },
+          }, text, el("span", { class: "sx-chip__n", text: n }));
+          chips.append(mk("all", "All", items.length));
+          for (const c of CATS) chips.append(mk(c.id, c.name, countByCat.get(c.id) || 0, c.cls));
+          toolsEl.append(chips);
+          requestAnimationFrame(() => { const on = chips.querySelector('[aria-pressed="true"]'); if (on && on.dataset.cat !== "all") on.scrollIntoView({ block: "nearest", inline: "nearest" }); });
+        }
+        if (keepFocus) { filterInput.focus(); try { filterInput.setSelectionRange(caret, caret); } catch { /* search inputs */ } }
       }
     }
 
@@ -1047,18 +1160,32 @@
     }
 
     let shown = items;
+    if (filterable && route.name === "all" && listState.cat !== "all") shown = shown.filter((t) => t.cat === listState.cat);
     if (filterable && listState.filter !== "all") {
-      shown = items.filter((t) => {
+      shown = shown.filter((t) => {
         const ins = F.inputsOf(t);
         if (listState.filter === "none") return ins.length === 0;
         return ins.includes(listState.filter);
       });
     }
-    if (filterable && listState.sort === "az") shown = shown.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const q = filterable ? listState.q.trim() : "";
+    if (q) {
+      // Typed filter: ranked like search (names, descriptions, tags, formats), matches highlighted.
+      const res = F.search(q, { recent, tools: shown });
+      const hm = new Map(res.map((r) => [r.tool.id, r.hits]));
+      shown = res.map((r) => r.tool);
+      hitsFor = (t) => hm.get(t.id);
+      if (listState.sort === "az") shown = shown.slice().sort((a, b) => a.name.localeCompare(b.name));
+    } else if (filterable && listState.sort === "az") shown = shown.slice().sort((a, b) => a.name.localeCompare(b.name));
     else if (filterable && route.name === "cat") shown = shown.slice().sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)));
+    if (filterable) {
+      const narrowed = shown.length !== items.length;
+      if (subEl && narrowed) { subEl.textContent = `${shown.length} of ${items.length} tools`; subEl.hidden = false; }
+      announceSoon(narrowed ? `${shown.length} ${shown.length === 1 ? "tool" : "tools"}` : "");
+    }
 
     gridEl.textContent = "";
-    if (grouped && listState.sort !== "az") {
+    if (grouped && listState.sort !== "az" && !q) {
       gridEl.className = "sx-groups";
       let i = 0;
       for (const c of CATS) {
@@ -1079,7 +1206,11 @@
       gridEl.className = "sx-grid";
       // "pdf to jpg" opens Convert anything with JPG already picked.
       const to = route.name === "search" && typeof F.targetOf === "function" ? F.targetOf(route.arg) : null;
-      shown.forEach((t, i) => gridEl.append(makeCard(t, i, hitsFor ? hitsFor(t) : null, to && t.id === "convert-any" ? { format: to } : undefined)));
+      shown.forEach((t, i) => {
+        const card = makeCard(t, i, hitsFor ? hitsFor(t) : null, to && t.id === "convert-any" ? { format: to } : undefined);
+        if (route.name === "recent") { card.classList.add("sx-card--rm"); card.append(recentRemoveButton(t, route)); }
+        gridEl.append(card);
+      });
     }
 
     if (emptyEl) {
@@ -1092,13 +1223,20 @@
             ? ["No favorites yet", TOUCH ? "Tap the star on any tool to pin it here." : "Press the star on any tool, or F on a tool page, to pin it here.", ["Browse all tools", "#/tools"]]
             : route.name === "recent"
               ? ["Nothing opened yet", "Tools you open appear here so you can get back to them.", ["Browse all tools", "#/tools"]]
-              : ["No tools with this filter", "Pick another filter above.", null];
+              : ["No tools match", q ? `Nothing here matches “${q}”. Try another word, or search every tool.` : "Pick another filter above.", null];
         emptyEl.append(
-          el("span", { class: "sx-empty__ico" }, svgUse(route.name === "search" ? "i-search" : "i-star")),
+          el("span", { class: "sx-empty__ico" }, route.name === "recent" ? svgPaths(NAV_ICONS.recent) : svgUse(route.name === "search" ? "i-search" : "i-star")),
           el("b", { text: head }),
           el("span", { text }),
           ...(btn ? [el("a", { class: "btn btn--ghost btn--sm", href: btn[1], dataset: { view: "all" }, text: btn[0] })] : []),
         );
+        if (filterable) {
+          emptyEl.append(el("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => {
+            Object.assign(listState, { q: "", filter: "all", cat: "all" });
+            renderList(route);
+          } }, svgUse("i-reset"), "Clear filters"));
+          if (q) emptyEl.append(el("a", { class: "btn btn--ghost btn--sm", href: `#/search/${encodeURIComponent(q)}` }, svgUse("i-search"), `Search all tools for “${q}”`));
+        }
         if (route.name === "search") {
           const sugg = el("div", { class: "sx-empty__sugg" });
           for (const q of ["pdf", "heic", "compress", "qr", "json", "video"]) {
@@ -2221,6 +2359,25 @@
     if (dropEl) dropEl.classList.remove("has-file");
   }
 
+  /* A "Convert to" chip: the format tag, plus the label only when it says more than the tag
+   * ("DOCX Word", "SVG vector"), never "PDF PDF" or "JPG JPEG". */
+  const SAME_FMT = { jpg: "jpeg", tif: "tiff", htm: "html", yml: "yaml", md: "markdown", txt: "text" };
+  function cchipBody(t) {
+    const tag = (t.ext || t.format || "").toString().toUpperCase().replace(/^\./, "");
+    const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    let extra = String(t.label || "");
+    const paren = extra.match(/^(.*?)\s*\((.*)\)\s*$/);
+    if (paren) extra = norm(paren[1]) === norm(tag) ? paren[2] : norm(paren[2]) === norm(tag) ? paren[1] : extra;
+    const n = norm(extra), k = norm(tag);
+    if (n === k || SAME_FMT[k] === n || SAME_FMT[n] === k) extra = "";
+    return [
+      el("b", { text: tag }),
+      extra ? el("span", { text: extra }) : null,
+      t.lossy ? el("i", { class: "sx-cchip__lossy", "aria-hidden": "true" }) : null,
+      t.lossy ? el("span", { class: "sx-vh", text: " (loses some quality)" }) : null,
+    ];
+  }
+
   async function handleUniversalFiles(files) {
     files = (files || []).filter(Boolean);
     if (!files.length || !resultEl) return;
@@ -2290,14 +2447,18 @@
         if (!targets || !targets.length) { convertBox.hidden = true; return; }
         const shown = targets.slice(0, 14);
         for (const t of shown) {
+          const body = cchipBody(t);
           chips.append(el("button", {
-            type: "button", class: "sx-cchip", title: t.lossy ? `${t.label} (some quality or detail is lost)` : t.label,
+            type: "button", class: body[1] ? "sx-cchip" : "sx-cchip sx-cchip--solo", title: t.lossy ? `${t.label} (some quality or detail is lost)` : t.label,
             onClick: () => {
               playSound("click");
               if (typeof conv.open === "function") conv.open(file, t.format);
               else openTool("convert-any", [file], { format: t.format });
             },
-          }, el("b", { text: (t.ext || t.format || "").toString().toUpperCase().replace(/^\./, "") }), el("span", { text: t.label }), t.lossy ? el("i", { class: "sx-cchip__lossy", "aria-hidden": "true" }) : null));
+          }, ...body));
+        }
+        if (shown.some((t) => t.lossy)) {
+          convertBox.append(el("p", { class: "sx-convert__legend" }, el("i", { class: "sx-cchip__lossy", "aria-hidden": "true" }), "Loses some quality or detail"));
         }
         if (targets.length > shown.length) chips.append(el("button", { type: "button", class: "sx-cchip sx-cchip--more", onClick: () => openTool("convert-any", [file]), text: `+${targets.length - shown.length} more` }));
       }).catch(() => { convertBox.hidden = true; });
@@ -2490,6 +2651,7 @@
     ["All tools", ["G", "A"]],
     ["Favorites", ["G", "F"]],
     ["Recent tools", ["G", "R"]],
+    ["Move between tool cards", ["←", "↑", "↓", "→"]],
     ["Close, or go back", ["Esc"]],
     ["Paste a file or image", [`${MOD}`, "V"]],
     ["This list", ["?"]],
@@ -2561,6 +2723,34 @@
       const b = $(`.sx-th [data-star="${CSS.escape(current.tool.id)}"]`);
       toggleFav(current.tool.id, b);
     }
+  });
+
+  /* ------------------------------------------------ arrow keys between tool cards */
+  // In any card grid (list pages, Popular tools): ← → ↑ ↓ move to the nearest card in that direction, by
+  // position on screen, so it works for 1 to 4 columns and grouped lists. ↑ from the top row returns to the filter.
+  document.addEventListener("keydown", (e) => {
+    if (!inSimple() || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key];
+    const from = dir && e.target.closest && e.target.closest(".sx-card__main");
+    if (!from) return;
+    const scope = from.closest("#sx-grid, #sx-popular");
+    if (!scope) return;
+    const r0 = from.getBoundingClientRect();
+    const cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2;
+    let best = null, bestD = Infinity;
+    for (const c of scope.querySelectorAll(".sx-card__main")) {
+      if (c === from) continue;
+      const r = c.getBoundingClientRect();
+      const dx = r.left + r.width / 2 - cx, dy = r.top + r.height / 2 - cy;
+      const along = dir[0] ? dx * dir[0] : dy * dir[1];
+      const across = dir[0] ? Math.abs(dy) : Math.abs(dx);
+      if (along <= 4) continue;
+      if (dir[0] && across > r0.height / 2) continue; // left / right stay on the row
+      const d = along + across * 3;
+      if (d < bestD) { bestD = d; best = c; }
+    }
+    if (best) { e.preventDefault(); best.focus(); best.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" }); }
+    else if (e.key === "ArrowUp" && scope.id === "sx-grid") { const f = $("#sx-filter"); if (f && !f.closest("[hidden]")) { e.preventDefault(); f.focus(); } }
   });
 
   /* ------------------------------------------------ links and buttons that navigate */
@@ -2642,7 +2832,8 @@
     current: () => (current ? { view: current.view, tool: current.tool || null } : null),
     close: () => (current && current.ctx ? current.ctx.close() : back("#/")),
     toggleFav: (id) => toggleFav(id),
-    toggleTheme: () => { const b = $("#theme-toggle"); if (b) b.click(); },
+    toggleTheme: () => { if (window.OXI_THEME) window.OXI_THEME.toggle(); else { const b = $("#theme-toggle"); if (b) b.click(); } },
+    setTheme: (pref) => { if (window.OXI_THEME) window.OXI_THEME.set(pref); },
     showShortcuts,
     openFiles: (files) => handleUniversalFiles(Array.from(files || [])),
     /** The "Use in…" menu of a result, for tools that draw their own result rows (Convert anything). */

@@ -194,7 +194,8 @@ status** (`ctx.results`).
   editor's placeholder says what to paste and "Try a sample" is in its bar; the output panel shows
   its empty text field. Generate: never empty, it shows a result for the default values.
 - **Loading the engine**: progress with bytes (`Downloading engine: 1.2 of 3.4 MB`), then "Working…".
-- **Not ready** (no file yet): the primary button is disabled and neutral grey, never a faded accent.
+- **Not ready** (no file yet): the primary button is disabled and neutral grey, never a faded accent. This holds
+  for every `.btn--primary:disabled` (a live tool's Copy before there is output too), not only `ctx.action`.
 - **Working**: the primary button shows a spinner and progress; Cancel is available for long runs.
   Live tools show "Working…" in the status line only after 250 ms (most runs never show it).
 - **Success**: result list with before → after sizes and a clear Download; the "Done" line moves into
@@ -333,10 +334,40 @@ Every sidebar item and card is a real `<a href>`, so middle-click and "copy link
 not start with `#/` are left to Advanced mode. Back/forward gets a View Transition cross-fade; in-app
 clicks render synchronously with a short CSS enter animation (`prefers-reduced-motion` turns both off).
 
+**Home**: hero with the drop zone; the file card after a drop (format facts, "Convert to" chips that name the
+format once, with a legend for the lossy dot; best tools in even columns; editors); "Jump back in" (favourites,
+then recent); **Studio** (all seven studio tools: the converter twice as wide with its picture beside the text,
+then six editors; rows stay even at 4, 3 or 2 columns, and every "Open editor" link sits on one line); Popular
+tools (12 cards in 4, 3 or 2 columns, never 5); Browse by category (every category except Studio, which has its own
+section: 12 cards, no orphan). Every page (home, lists, a tool) is at most 1320 px wide, so the left edge never moves
+between pages.
+
+**List pages** (All tools, a category): a filter bar under the title. The field narrows the grid as you type,
+with the search ranking and highlighting ("5 of 150 tools"; Esc clears; ↓ or Enter go to the first card). All
+tools adds category chips (one sideways-scrolling row below 900 px); a "Takes …" select filters by input format;
+the sort is Popular first or A to Z. Each list keeps its own filter, so Back returns to the narrowed list. With
+no match: Clear filters, and "Search all tools for …". Cards: the "New" badge sits beside the first line of the
+name; a card opened from a "pdf to jpg" search says "Opens with JPG picked". Arrow keys move between cards.
+In list grids each row is as tall as its own tallest card (never the tallest card of the whole list); only
+home's Popular block keeps equal rows. **Recent**: each card has a remove (×) beside the star, with Undo that puts
+the tool back in its place; "Clear history" empties the list, also with Undo. A status line's icon sits on the
+first line of a message that wraps.
+
+**Sidebar**: Home, All tools, Recent, Favorites, then **Pinned** (up to 8 favourite tools, the open one marked
+current, one click from any page), then the categories.
+
+**Theme**: follows the system until the user picks one with the nav button (then saved), and follows OS changes
+live. "Theme: match my system" in the palette returns to following the OS. The change cross-fades in 260 ms with
+View Transitions (instant with reduced motion). `window.OXI_THEME = { pref, current, set(pref), toggle() }`.
+
 **Command palette** (`⌘K`/`Ctrl+K`, `/`, the nav search box): fuzzy search over names, descriptions,
 tags, categories and file formats (`OXI_FORMATS.search`, which knows synonyms such as jpg → image,
-word → docx), recent tools ranked up, matches highlighted. Empty query shows Favorites, Recent, Studio, Actions and
-Categories. Back/forward closes it. `window.OXI_PALETTE = { open, close, toggle }`.
+word → docx, and verbs for the same job: merge / combine / join / stitch, shrink → compress, delete → remove; a
+synonym ranks below a direct match, and a match inside a word ("lock" in "Unlock") counts less than one at a word
+start), recent tools ranked up, matches highlighted. Empty query shows Favorites, Recent, Studio, Actions and
+Categories. An action whose words all match ("match system", "dark mode") ranks above tools that match only
+some of them. On phones it is full screen with a Cancel button. Back/forward closes it.
+`window.OXI_PALETTE = { open, close, toggle }`.
 
 **Keyboard**: `?` shortcuts overlay · `⌘↵` primary action · `Esc` close / back · `g h` home ·
 `g a` all tools · `g f` favourites · `g r` recent · `f` favourite the current tool.

@@ -28,7 +28,9 @@
   });
   const list = el("div", { class: "sx-pal__list", id: "sx-pal-list", role: "listbox", "aria-label": "Results" });
   const dlg = el("dialog", { class: "sx-dialog sx-pal", "aria-label": "Command palette" },
-    el("div", { class: "sx-pal__top" }, svgUse("i-search"), input, el("kbd", { class: "sx-pal__esc", text: "Esc" })),
+    el("div", { class: "sx-pal__top" }, svgUse("i-search"), input, el("kbd", { class: "sx-pal__esc", text: "Esc" }),
+      // Phones show the palette full screen with no backdrop and no Esc key: Cancel is the way out.
+      el("button", { type: "button", class: "sx-pal__cancel", text: "Cancel", onClick: () => close() })),
     list,
     el("div", { class: "sx-pal__foot", "aria-hidden": "true" },
       el("span", {}, el("kbd", { text: "↑" }), el("kbd", { text: "↓" }), " move"),
@@ -48,7 +50,8 @@
       { label: "Favorites", hint: "G F", icon: NAV.fav, run: () => S.go("#/favorites") },
       { label: "Recent tools", hint: "G R", icon: NAV.recent, run: () => S.go("#/recent") },
       { label: "Open a file…", icon: NAV.file, run: () => { S.go("#/"); setTimeout(() => { const i = document.getElementById("sx-file"); if (i) i.click(); }, 60); } },
-      { label: "Switch light / dark theme", icon: NAV.theme, run: () => S.toggleTheme() },
+      { label: "Switch light / dark theme", icon: NAV.theme, keys: "dark mode night appearance colour color", run: () => S.toggleTheme() },
+      ...(window.OXI_THEME && window.OXI_THEME.pref !== "system" && S.setTheme ? [{ label: "Theme: match my system", icon: NAV.theme, keys: "auto automatic os device dark light mode appearance", run: () => S.setTheme("system") }] : []),
       { label: "Keyboard shortcuts", hint: "?", icon: NAV.keys, run: () => S.showShortcuts() },
       { label: "Advanced mode (developers)", icon: NAV.adv, run: () => S.setMode("advanced") },
     ];
@@ -82,13 +85,18 @@
     const res = F.search(query, { recent: S.recent() }).slice(0, 24);
     // "pdf to jpg" opens Convert anything with JPG already picked.
     const to = typeof F.targetOf === "function" ? F.targetOf(query) : null;
-    if (res.length) groups.push(["Tools", res.map((r) => toolItem(r.tool, r.hits, undefined, to && r.tool.id === "convert-any" ? { format: to } : undefined))]);
     const nq = F.norm(query);
     const toks = F.words(query);
+    // An action whose words all match ("match system", "dark mode") outranks tools that only match some words.
+    const acts = actions().filter((a) => { const hay = F.norm(`${a.label} ${a.keys || ""}`).split(/\W+/); return toks.every((t) => hay.some((w) => w.startsWith(t))); });
+    const actGroup = acts.length ? ["Actions", acts.map((a) => ({ kind: "action", label: a.label, hits: F.hitsIn(a.label, toks), hint: a.hint, iconNode: () => iconBox(a.icon, "c-all", "sm"), run: a.run }))] : null;
+    const topName = res.length ? F.norm(res[0].tool.name) : "";
+    const actsFirst = actGroup && !toks.every((t) => topName.includes(t));
+    if (actsFirst) groups.push(actGroup);
+    if (res.length) groups.push(["Tools", res.map((r) => toolItem(r.tool, r.hits, undefined, to && r.tool.id === "convert-any" ? { format: to } : undefined))]);
     const cats = S.cats.filter((c) => toks.some((t) => F.norm(c.name).split(/\W+/).some((w) => w.startsWith(t))) || F.norm(c.name).includes(nq));
     if (cats.length) groups.push(["Categories", cats.map((c) => ({ kind: "cat", label: c.name, hits: F.hitsIn(c.name, toks), sub: c.desc, iconNode: () => iconBox(c.icon, c.cls, "sm"), run: () => S.go(S.hashForView(`cat:${c.id}`)) }))]);
-    const acts = actions().filter((a) => toks.every((t) => F.norm(a.label).includes(t)));
-    if (acts.length) groups.push(["Actions", acts.map((a) => ({ kind: "action", label: a.label, hits: F.hitsIn(a.label, toks), hint: a.hint, iconNode: () => iconBox(a.icon, "c-all", "sm"), run: a.run }))]);
+    if (actGroup && !actsFirst) groups.push(actGroup);
     groups.push(["", [{ kind: "search", label: `See all results for “${query}”`, iconNode: () => iconBox(NAV.search, "c-all", "sm"), run: () => S.go(`#/search/${encodeURIComponent(query)}`) }]]);
     return groups;
   }
