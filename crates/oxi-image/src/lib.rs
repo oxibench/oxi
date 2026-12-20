@@ -21,6 +21,7 @@ mod fileops;
 mod geometry;
 mod gifenc;
 mod header;
+mod legacy;
 mod probe;
 mod raster;
 mod still;
@@ -49,9 +50,7 @@ pub fn register(reg: &mut Registry) {
 /// the GIF-to-still edges `image.convert.gif-*`, the SVG vector decoder and the
 /// tracing encoder when their features are on) and the image prober. Enough for any format conversion.
 pub fn register_codecs(reg: &mut Registry) {
-    for d in decode::DECODERS {
-        reg.add(*d);
-    }
+    register_decoders(reg);
     register_encoders(reg);
     for t in still::GIF_TO_STILL {
         reg.add(*t);
@@ -61,6 +60,15 @@ pub fn register_codecs(reg: &mut Registry) {
     #[cfg(feature = "trace")]
     reg.add(trace::EncodeSvg);
     register_prober(reg);
+}
+
+/// The raster decoders compiled in (`image.decode.*`), without encoders,
+/// tools or the prober: for a build whose own codec only writes, such as
+/// [`register_trace`], or that turns any image into something else (PDF).
+pub fn register_decoders(reg: &mut Registry) {
+    for d in decode::DECODERS {
+        reg.add(*d);
+    }
 }
 
 /// The raster encoders compiled in (`image.encode.*`), without decoders,
@@ -135,6 +143,12 @@ pub fn register_svg_vector(reg: &mut Registry) {
 pub fn register_trace(reg: &mut Registry) {
     reg.add(trace::Trace);
     reg.add(trace::EncodeSvg);
+}
+
+/// Register only `image.resize`: for builds that convert to ICO (fitted in
+/// 256 px first) without the other image tools.
+pub fn register_resize(reg: &mut Registry) {
+    reg.add(transform::Resize);
 }
 
 /// The user tools: resize, crop, rotate, flip, colour, compress, strip,

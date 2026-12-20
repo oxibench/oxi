@@ -64,6 +64,9 @@ fn decoder_for(format: FormatId) -> Option<DecodeFn> {
         f if f == BMP => dec_bmp,
         f if f == ICO => dec_ico,
         f if f == QOI => dec_qoi,
+        f if f == crate::legacy::PSD => crate::legacy::decode_psd,
+        f if f == crate::legacy::TGA => dec_tga,
+        f if f == crate::legacy::PNM => dec_pnm,
         #[cfg(feature = "avif")]
         f if f == AVIF => dec_avif,
         #[cfg(feature = "avif")]
@@ -161,6 +164,20 @@ fn dec_qoi(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
     let dec =
         image::codecs::qoi::QoiDecoder::new(Cursor::new(data)).map_err(|e| image_err(QOI, e))?;
     still(ctx, QOI, dec)
+}
+
+fn dec_tga(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    let f = crate::legacy::TGA;
+    let dec =
+        image::codecs::tga::TgaDecoder::new(Cursor::new(data)).map_err(|e| image_err(f, e))?;
+    still(ctx, f, dec)
+}
+
+fn dec_pnm(ctx: &Ctx, data: &[u8], _: &HeaderInfo) -> Result<Raster> {
+    let f = crate::legacy::PNM;
+    let dec =
+        image::codecs::pnm::PnmDecoder::new(Cursor::new(data)).map_err(|e| image_err(f, e))?;
+    still(ctx, f, dec)
 }
 
 #[cfg(feature = "avif")]
@@ -576,6 +593,24 @@ pub(crate) const DECODERS: &[DecodeTool] = &[
         format: QOI,
         summary: "Decode QOI to a raster",
         dec: Some(dec_qoi),
+    },
+    DecodeTool {
+        id: "image.decode.psd",
+        format: crate::legacy::PSD,
+        summary: "Decode the flattened image of a Photoshop file (PSD) to a raster",
+        dec: Some(crate::legacy::decode_psd),
+    },
+    DecodeTool {
+        id: "image.decode.tga",
+        format: crate::legacy::TGA,
+        summary: "Decode TGA to a raster",
+        dec: Some(dec_tga),
+    },
+    DecodeTool {
+        id: "image.decode.pnm",
+        format: crate::legacy::PNM,
+        summary: "Decode Netpbm (PBM, PGM, PPM, PAM) to a raster",
+        dec: Some(dec_pnm),
     },
     #[cfg(feature = "avif")]
     AVIF_DECODER,

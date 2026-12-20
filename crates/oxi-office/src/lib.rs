@@ -10,8 +10,10 @@
 //! refused, and entry names that escape the archive root are rejected. Nothing
 //! is fetched, no macro runs, no link is followed.
 
+mod cfb;
 pub mod codecs;
 pub mod container;
+pub mod doc;
 pub mod docx;
 pub mod epub;
 pub mod html;

@@ -18,8 +18,15 @@ crate-type = ["cdylib", "rlib"]
 # not enabled here is dropped by LTO even though the facade links it.
 [features]
 default = ["core"]
-# Smallest module: detection and probe for every format, plus data, text and crypto.
-core = ["dep:oxi-data", "dep:oxi-text", "dep:oxi-crypto"]
+# What every module carries: detection and probes for every format, and the
+# structured-data codecs (JSON, NDJSON, YAML, TOML, XML and the table bridges)
+# that routes between families pass through. No data, text or crypto user
+# tools: those (and their JSON Schema, diff and age engines, about 0.5 MB
+# gzipped) live only in `core`, the smallest module, which the worker picks
+# for them anyway.
+base = ["dep:oxi-data", "dep:oxi-text"]
+# Smallest module: `base` plus the data, text and crypto tools.
+core = ["base", "dep:oxi-crypto"]
 # Page rendering (rasterize, pages to PDF and SVG).
 render = ["fonts"]
 # Internal: the module has code that renders text with the bundled fonts, so
@@ -27,41 +34,51 @@ render = ["fonts"]
 fonts = []
 # Internal: oxi-image with its default features off, so AVIF, SVG and
 # tracing are left out unless a module below turns them on.
-image-codecs = ["core", "dep:oxi-image"]
+image-codecs = ["base", "dep:oxi-image"]
 # Every raster codec (PNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI) and the image
 # tools (resize, crop, rotate, compress, strip, montage, ...).
 image = ["image-codecs"]
-# PNG, JPEG and WebP plus AVIF read and write (rav1e and the AV1 decoder), for
-# conversions to and from AVIF. No other codecs or tools, to stay small.
-image-avif = ["image-codecs", "oxi-image/avif"]
-# SVG rendering to raster and vector (resvg; text needs the font pack), with
-# the PNG, JPEG and WebP encoders. No other codecs or tools.
-image-svg = ["image-codecs", "fonts", "oxi-image/svg"]
+# Every raster codec plus AVIF read and write (rav1e and the AV1 decoder), for
+# conversions to and from AVIF, and images to PDF so AVIF to PDF stays here.
+# No image tools.
+image-avif = ["image-codecs", "oxi-image/avif", "dep:oxi-pdf"]
+# SVG rendering to raster and vector (resvg; text needs the font pack) with
+# every raster encoder, and vector pages to PDF, so SVG to PDF, PNG, TIFF, ICO
+# and the rest stay here. No decoders but SVG, no image tools.
+image-svg = ["image-codecs", "render", "oxi-image/svg"]
 # Raster-to-SVG tracing (vtracer: `image.trace` and `image.encode.svg`), with
-# the PNG, JPEG and WebP decoders. No other codecs or tools.
+# every raster decoder. No other encoders or tools.
 image-trace = ["image-codecs", "oxi-image/trace"]
 # PDF structure tools (lopdf: merge, split, rotate, watermark, metadata,
 # extract-text, compress, protect, ...). No page rendering, so no hayro.
-pdf = ["core", "fonts", "dep:oxi-pdf"]
-# PDF page rendering (hayro: render, to-svg, OCR) and the common raster codecs
-# (not the image tools), so PDF to PNG or JPEG stays in one module. Without the
-# structure tools of `pdf`, and hayro's own standard fonts are left out: they
-# come from the font pack.
-pdf-render = ["core", "fonts", "dep:oxi-pdf", "oxi-pdf/render", "dep:oxi-image"]
+pdf = ["base", "fonts", "dep:oxi-pdf"]
+# PDF page rendering (hayro: render, to-svg, OCR), every raster codec (not the
+# image tools) and images to PDF, so PDF to PNG, JPEG or WebP and PNG, TIFF,
+# GIF and the rest to PDF stay in one module. Without the structure tools of
+# `pdf`, and hayro's own standard fonts are left out: they come from the font
+# pack.
+pdf-render = ["base", "fonts", "dep:oxi-pdf", "oxi-pdf/render", "dep:oxi-image"]
 # Office documents among themselves (DOCX, ODT, RTF, EPUB, HTML, Markdown, text).
-office = ["core", "dep:oxi-office"]
+office = ["base", "dep:oxi-office"]
 # Office documents to PDF: `office` plus Typst layout and page rendering. Typst
 # and its built-in data (hyphenation, ICU, CSL styles, syntax highlighting,
 # the plugin runtime) are about 7 MB gzipped, so they get their own module.
-office-pdf = ["office", "render", "dep:oxi-typst-bridge"]
+# It also renders PDF pages (hayro, which Typst links anyway) with the PNG,
+# JPEG and WebP encoders, and reads spreadsheets, so documents to images and
+# sheets to PDF do not need `all`.
+office-pdf = ["office", "render", "dep:oxi-typst-bridge", "dep:oxi-pdf", "oxi-pdf/render", "dep:oxi-image", "dep:oxi-sheet"]
 # PDF to Word and other PDF to office-document jobs: the PDF structure tools
 # with the office family, so PDF to DOCX does not need the 16 MB `all` module.
 pdf-office = ["pdf", "office"]
-slides = ["core", "render", "dep:oxi-slides"]
-sheet = ["core", "dep:oxi-sheet"]
-archive = ["core", "dep:oxi-archive"]
-font = ["core", "dep:oxi-font"]
-audio = ["core", "dep:oxi-audio"]
+# Presentations: PPTX and ODP to pages, PDF and SVG, and with the PNG, JPEG and
+# WebP encoders to images.
+slides = ["base", "render", "dep:oxi-slides", "dep:oxi-image"]
+# Spreadsheets, with the HTML and Markdown writers of the office family so a
+# sheet becomes a web page or a Markdown table here.
+sheet = ["base", "dep:oxi-sheet", "dep:oxi-office"]
+archive = ["base", "dep:oxi-archive"]
+font = ["base", "dep:oxi-font"]
+audio = ["base", "dep:oxi-audio"]
 # Video tools plus every raster codec (PNG, JPEG, WebP, GIF, TIFF, BMP, ICO,
 # QOI, no image tools): frames out as PNG or JPEG (extract-frames, thumbnail),
 # GIF out (to-gif) and GIF in (from-gif, gif-mp4, gif-webm) in one module.
@@ -72,10 +89,10 @@ video = ["image-codecs", "dep:oxi-video"]
 # rasters, audio decoding for `ml.transcribe`, and PDF page rendering so
 # `pdf.ocr` finds `ml.ocr` in the same module. Models are never bundled: the
 # page installs their bytes with `installModel`.
-ml = ["core", "pdf-render", "audio", "image-codecs", "dep:oxi-ml"]
+ml = ["base", "pdf-render", "audio", "image-codecs", "dep:oxi-ml"]
 # Every family that compiles to wasm32, in one module: the fallback when a job
 # spans families (a PDF rasterised to PNG needs pdf and image).
-all = ["image", "image-avif", "image-svg", "image-trace", "pdf", "pdf-render", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
+all = ["core", "image", "image-avif", "image-svg", "image-trace", "pdf", "pdf-render", "office-pdf", "slides", "sheet", "archive", "font", "audio", "video"]
 # Multi-threaded build with wasm-bindgen-rayon. UNBUILT AND UNTESTED: needs a
 # nightly toolchain (`-Z build-std`, `+atomics,+bulk-memory`), which this
 # workspace does not use. See README.md, "Threads".

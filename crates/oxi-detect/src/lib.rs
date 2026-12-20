@@ -17,6 +17,7 @@
 //! 512 bytes of a gzip stream.
 
 pub mod container;
+pub mod extra;
 pub mod magic;
 pub mod text;
 
@@ -99,7 +100,7 @@ pub fn detect(data: &[u8], name: Option<&str>) -> Option<Detection> {
 
 fn file_name_format(name: &str) -> Option<FormatId> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    FormatId::from_file_name(base)
+    FormatId::from_file_name(base).or_else(|| extra::from_file_name(base))
 }
 
 const ZIP_BASED: &[FormatId] = &[

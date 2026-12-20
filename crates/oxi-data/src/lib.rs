@@ -72,8 +72,16 @@ mod yaml;
 
 /// Register this crate's tools and prober.
 pub fn register(reg: &mut Registry) {
+    register_codecs(reg);
+    tools::register(reg);
+}
+
+/// The codecs (JSON, NDJSON, YAML, TOML, XML), the table bridges and the
+/// prober, without the user tools: what conversions through structured data
+/// need. Builds that must stay small (the WebAssembly family modules) register
+/// only these, so `data.validate`'s JSON Schema engine is not linked in.
+pub fn register_codecs(reg: &mut Registry) {
     codecs::register(reg);
     bridge::register(reg);
-    tools::register(reg);
     reg.add_prober(probe::DataProber);
 }

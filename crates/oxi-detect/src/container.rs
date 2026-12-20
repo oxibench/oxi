@@ -483,3 +483,40 @@ pub fn mpeg_audio(data: &[u8]) -> Option<Hit> {
     }
     None
 }
+
+/// OLE2 compound files (Excel, Word and PowerPoint 97–2003, and the encrypted
+/// wrapper of password-protected Office 2007+ files): told apart by the names
+/// of their directory entries. Directory sectors start at multiples of the
+/// sector size after the 512-byte header, so every entry sits on a 128-byte
+/// boundary; the scan reads only those slots and checks the stored name length.
+pub fn ole2(data: &[u8]) -> Option<Hit> {
+    // UTF-16LE name, its byte length with the terminator, and the verdict.
+    const NAMES: &[(&str, FormatId)] = &[
+        ("Workbook", crate::extra::XLS),
+        ("Book", crate::extra::XLS),
+        ("WordDocument", crate::extra::DOC),
+        ("PowerPoint Document", crate::extra::PPT),
+    ];
+    let mut off = 512usize;
+    while off.checked_add(128)? <= data.len() {
+        let len = usize::from(u16le(data, off + 64)?);
+        // Object type at +66: 1 storage, 2 stream, 5 root.
+        if byte(data, off + 66) == Some(2) && (4..=64).contains(&len) {
+            let name = slice(data, off, len.saturating_sub(2))?;
+            for (want, format) in NAMES {
+                if name.len() == want.len() * 2
+                    && name
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(want.bytes())
+                        .all(|(c, b)| *c == [b, 0])
+                {
+                    return Some(Hit::new(*format, 0.95));
+                }
+            }
+        }
+        off += 128;
+    }
+    None
+}

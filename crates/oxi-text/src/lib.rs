@@ -34,5 +34,11 @@ mod tools;
 /// Register this crate's tools and prober.
 pub fn register(reg: &mut Registry) {
     tools::register(reg);
+    register_prober(reg);
+}
+
+/// The text prober alone (encoding and line facts in probe reports), for
+/// builds that leave the text tools and their diff engine out.
+pub fn register_prober(reg: &mut Registry) {
     reg.add_prober(probe::TextProber);
 }

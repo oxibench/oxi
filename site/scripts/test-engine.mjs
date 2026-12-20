@@ -219,12 +219,12 @@ const vprobe = (name, bytes) => {
   return { video: { codec: get(v, 'codec_name'), w: Number(get(v, 'width')), h: Number(get(v, 'height')) }, audio: a ? get(a, 'codec_name') : null, secs: Number(get(out, 'duration')) };
 };
 const MEDIA_CASES = [
-  { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
+  { id: 'video-trim', files: ['clip.mp4'], opts: { start: '1', end: '0:03' }, preview: 'video', check: (o) => o.name === 'clip-trimmed.mp4' && isMp4(o.bytes) && Number((/duration=([\d.]+)/.exec(ffprobe(saved('t.mp4', o.bytes), 'format=duration')) || [])[1]) <= 2.6 },
   { id: 'video-convert', label: 'video-convert (H.264 MP4 to MKV)', files: ['clip.mp4'], opts: { format: 'mkv' }, check: (o) => o.name === 'clip.mkv' && starts(o.bytes, '\x1aE\xdf\xa3') && streamsOf(saved('c.mkv', o.bytes)) === streamsOf('clip.mp4') && /h264 codec_name=aac/.test(streamsOf('c.mkv')) },
   { id: 'video-convert', label: 'video-convert (VP9+Opus WebM to MP4)', files: ['clip.webm'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) && streamsOf(saved('c.mp4', o.bytes)) === streamsOf('clip.webm') && /vp9 codec_name=opus/.test(streamsOf('c.mp4')) },
   { id: 'video-convert', label: 'video-convert (Automatic: MP4 becomes MOV)', files: ['clip.mp4'], opts: { format: 'auto' }, check: (o) => o.name === 'clip.mov' },
   { id: 'video-extract-audio', files: ['clip.mp4'], opts: { to: 'track' }, preview: 'audio', check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && /codec_name=aac/.test(ffprobe(saved('a.m4a', o.bytes), 'stream=codec_name')) },
-  { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip.mp4' && isMp4(o.bytes) },
+  { id: 'video-strip', files: ['clip.mp4'], check: (o) => o.name === 'clip-clean.mp4' && isMp4(o.bytes) },
   { id: 'video-info', files: ['clip.mp4'], text: /H\.264[\s\S]*320[\s\S]*AAC/ },
   { id: 'video-to-gif', files: ['clip.webm'], opts: { start: '0', duration: '1' }, preview: 'img', check: (o) => o.name === 'clip.gif' && starts(o.bytes, 'GIF89a') },
   { id: 'video-thumbnail', files: ['clip.mp4'], opts: { time: '0' }, preview: 'img', check: (o) => o.name === 'clip.png' && isPng(o.bytes) },
@@ -234,7 +234,7 @@ const MEDIA_CASES = [
     check: (o) => o.name === 'clip.wav' && wav(o.bytes) && o.bytes.length > 100000 },
   // Compress video: the browser re-encodes the picture as H.264, the engine copies the original sound in.
   { id: 'video-compress', label: 'video-compress (H.264 + AAC: sound copied, never scaled up)', files: ['clip.mp4'], opts: { size: '720', quality: 'balanced', sound: 'keep' },
-    check: (o) => { const p = vprobe('c1.mp4', o.bytes); return o.name === 'clip.mp4' && p.video.codec === 'h264' && p.video.w === 320 && p.video.h === 240 && p.audio === 'aac' && Math.abs(p.secs - 4) < 0.3 && audioDecodes('c1.mp4'); } },
+    check: (o) => { const p = vprobe('c1.mp4', o.bytes); return o.name === 'clip-compressed.mp4' && p.video.codec === 'h264' && p.video.w === 320 && p.video.h === 240 && p.audio === 'aac' && Math.abs(p.secs - 4) < 0.3 && audioDecodes('c1.mp4'); } },
   { id: 'video-compress', label: 'video-compress (sound removed)', files: ['clip.mp4'], opts: { size: '480', quality: 'small', sound: 'mute' },
     check: (o) => { const p = vprobe('c2.mp4', o.bytes); return p.video.codec === 'h264' && p.audio === null; } },
   { id: 'video-compress', label: 'video-compress (VP9 + Opus WebM to MP4, Opus kept)', files: ['clip.webm'], opts: { size: '0', quality: 'high', sound: 'keep' },
@@ -250,15 +250,15 @@ const MEDIA_CASES = [
   { id: 'gif-to-video', files: ['anim.gif'], opts: { format: 'mp4' }, check: (o) => o.name === 'anim.mp4' && isMp4(o.bytes) && /codec_name=av1/.test(ffprobe(saved('g.mp4', o.bytes), 'stream=codec_name')) },
   { id: 'audio-convert', files: ['sine.mp3'], opts: { to: 'flac' }, preview: 'audio', check: (o) => o.name === 'sine.flac' && starts(o.bytes, 'fLaC') },
   { id: 'audio-convert', label: 'audio-convert (M4A to Opus)', files: ['sine.m4a'], opts: { to: 'opus' }, check: (o) => o.name === 'sine.opus' && starts(o.bytes, 'OggS') && o.bytes.includes('OpusHead') },
-  { id: 'audio-trim', files: ['tone.wav'], opts: { start: '0.5', end: '0:01.5' }, preview: 'audio', check: (o) => o.name === 'tone.wav' && wav(o.bytes) && Math.abs(o.bytes.length - 176444) < 2000 },
+  { id: 'audio-trim', files: ['tone.wav'], opts: { start: '0.5', end: '0:01.5' }, preview: 'audio', check: (o) => o.name === 'tone-trimmed.wav' && wav(o.bytes) && Math.abs(o.bytes.length - 176444) < 2000 },
   { id: 'audio-trim', label: 'audio-trim (bad time is refused)', files: ['tone.wav'], opts: { start: 'abc' }, expectErr: /E-SITE-TIME/ },
-  { id: 'audio-fade', files: ['sine.mp3'], opts: { fade_in: '0.1', fade_out: '0.1' }, check: (o) => o.name === 'sine.mp3' && mp3(o.bytes) },
+  { id: 'audio-fade', files: ['sine.mp3'], opts: { fade_in: '0.1', fade_out: '0.1' }, check: (o) => o.name === 'sine-faded.mp3' && mp3(o.bytes) },
   { id: 'audio-volume', files: ['tone.wav'], opts: { db: '-6' }, check: (o) => wav(o.bytes) && Math.abs(o.bytes.readInt16LE(44 + 2 * 200)) < Math.abs(fixture('tone.wav').readInt16LE(44 + 2 * 200)) + 1 },
   { id: 'audio-normalize', files: ['tone.wav'], opts: { target: '-23' }, check: (o) => wav(o.bytes) },
   { id: 'audio-silence', files: ['tone.wav'], check: (o) => wav(o.bytes) },
   { id: 'audio-resample', files: ['tone.wav'], opts: { rate: '16000', channels: 'mono' }, check: (o) => wav(o.bytes) && o.bytes.readUInt32LE(24) === 16000 && o.bytes.readUInt16LE(22) === 1 },
-  { id: 'audio-tags', files: ['sine.mp3'], opts: { title: 'Oxibench tune', artist: 'Test' }, check: (o) => o.name === 'sine.mp3' && o.bytes.includes('Oxibench tune') },
-  { id: 'audio-strip', files: ['sine.mp3'], check: (o) => o.name === 'sine.mp3' && !starts(o.bytes, 'ID3') },
+  { id: 'audio-tags', files: ['sine.mp3'], opts: { title: 'Oxibench tune', artist: 'Test' }, check: (o) => o.name === 'sine-tagged.mp3' && o.bytes.includes('Oxibench tune') },
+  { id: 'audio-strip', files: ['sine.mp3'], check: (o) => o.name === 'sine-clean.mp3' && !starts(o.bytes, 'ID3') },
   { id: 'audio-info', files: ['sine.mp3'], text: /LUFS[\s\S]*dBTP/ },
   { id: 'audio-waveform', files: ['tone.wav'], opts: { size: '800x200' }, preview: 'img', check: (o) => isPng(o.bytes) && o.bytes.readUInt32BE(16) === 800 && o.bytes.readUInt32BE(20) === 200 },
 ];
@@ -272,7 +272,7 @@ const psnrTruth = (img, t, turn = '') => {
   return m ? (m[1] === 'inf' ? 99 : Number(m[1])) : 0;
 };
 const HEVC_CASES = [
-  { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
+  { id: 'video-trim', label: 'video-trim (HEVC MOV, no decode)', files: ['clip.mov'], opts: { start: '1' }, check: (o) => o.name === 'clip-trimmed.mov' && /codec_name=hevc/.test(ffprobe(saved('h.mov', o.bytes), 'stream=codec_name')) },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to WebM is refused in plain words)', files: ['clip.mov'], opts: { format: 'webm' }, expectErr: /HEVC \(H\.265\), which WebM cannot hold[\s\S]*Pick MKV instead/ },
   { id: 'video-convert', label: 'video-convert (HEVC MOV to MP4)', files: ['clip.mov'], opts: { format: 'mp4' }, check: (o) => o.name === 'clip.mp4' && /codec_name=hevc/.test(ffprobe(saved('h.mp4', o.bytes), 'stream=codec_name')) && audioDecodes('h.mp4') },
   { id: 'video-extract-audio', label: 'video-extract-audio (HEVC MOV: the sound plays)', files: ['clip.mov'], opts: { to: 'track' }, check: (o) => o.name === 'clip.m4a' && isMp4(o.bytes) && audioDecodes(saved('h.m4a', o.bytes)) },

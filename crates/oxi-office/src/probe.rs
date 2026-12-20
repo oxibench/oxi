@@ -17,7 +17,7 @@ pub struct OfficeProber;
 
 impl Prober for OfficeProber {
     fn formats(&self) -> &'static [FormatId] {
-        &[DOCX, ODT, RTF, EPUB, HTML, MARKDOWN]
+        &[DOCX, ODT, RTF, EPUB, HTML, MARKDOWN, crate::doc::DOC]
     }
 
     fn probe(&self, ctx: &Ctx, blob: &Blob, report: &mut ProbeReport) -> Result<()> {
@@ -30,6 +30,7 @@ impl Prober for OfficeProber {
             Some(f) if f == RTF => probe_rtf(ctx, blob, report, &mut d),
             Some(f) if f == HTML => probe_html(ctx, blob, report, &mut d),
             Some(f) if f == MARKDOWN => probe_markdown(ctx, blob, report, &mut d),
+            Some(f) if f == crate::doc::DOC => probe_doc(ctx, blob, report, &mut d),
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -417,6 +418,27 @@ fn probe_rtf(
     d.insert("hyperlinks".into(), json!(info.hyperlinks));
     d.insert("images".into(), json!(info.pictures));
     d.insert("macros".into(), json!(false));
+    Ok(())
+}
+
+fn probe_doc(
+    ctx: &Ctx,
+    blob: &Blob,
+    report: &mut ProbeReport,
+    d: &mut Map<String, Json>,
+) -> Result<()> {
+    let (meta, macros, encrypted) = crate::doc::probe_info(ctx, &blob.data)?;
+    if macros {
+        report.flag(flags::MACROS);
+    }
+    if encrypted {
+        report.flag(flags::ENCRYPTED);
+    }
+    set_opt(d, "title", meta.title);
+    set_opt(d, "author", meta.author);
+    set_opt(d, "subject", meta.subject);
+    d.insert("macros".into(), json!(macros));
+    d.insert("encrypted".into(), json!(encrypted));
     Ok(())
 }
 

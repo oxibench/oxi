@@ -5,7 +5,8 @@
 //   - its content survived: text and table cells, picture shape and quadrant colours (EXIF orientation applied),
 //     tone frequency and duration, archive entries and their content, font family and glyphs, page counts;
 //   - the metadata survived where the target holds it: document title/author, audio title/artist, video title;
-//   - its size is sane (not empty, not over 3 MB for these small inputs).
+//   - its size is sane (not empty, not over 3 MB for these small inputs);
+//   - it ran in a family module, not the 15.9 MB `all` one (except the pairs listed in ALL_OK).
 // Then two-step chains X → Y → Z (a seeded sample covering every format as a middle step, or all of them with
 // --chains all) with the content checked at the end, and for every input format a truncated file, a mislabelled
 // file and an empty file, which must be refused in a plain sentence with a stable code within 60 s, or converted
@@ -39,9 +40,13 @@ const verbose = argv.includes('--verbose');
 const PORT = Number(process.env.PORT || 8181);
 const t0 = Date.now();
 
-const fx = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-cm-fx-'));
+// Not `oxi-*`: other suites sweep those temp folders. The fixtures are read into memory at once, so a sweep
+// during a long run cannot take them away.
+const fx = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-cm-fx-'));
 process.once('exit', () => { try { fs.rmSync(fx, { recursive: true, force: true }); } catch { /* busy */ } });
 const { skipped } = makeFixtures(fx);
+const FX = new Map(fs.readdirSync(fx).filter((f) => fs.statSync(path.join(fx, f)).isFile()).map((f) => [f, fs.readFileSync(path.join(fx, f))]));
+fs.rmSync(fx, { recursive: true, force: true });
 
 let server = null;
 let base = process.env.BASE;
@@ -65,6 +70,20 @@ function triage(r, from) {
   const g = GAPS.find((x) => x.from.includes(from) && r.problems.every((p) => x.re.test(p.replace(/^[^:]+\.\w+: /, ''))));
   return g ? { ...r, ok: true, gap: g.why } : r;
 }
+// Offered pairs that may download the `all` module (15.9 MB): each needs two families no smaller module holds
+// together (Typst output from PDF; AVIF with the SVG tracer or renderer). Any other pair in `all` is a failure.
+const ALL_OK = new Set(['pdf>typst', 'avif>svg', 'svg>avif']);
+// Pairs that reach `all` only because of the tool step site/convert.js adds: slides to images use `pdf.render`
+// (the slides module has `render.rasterize` and no PDF renderer), documents and sheets to SVG use `render.to-svg`
+// (the office-pdf module has `pdf.to-svg`, no vector pages). Reported as gaps until convert.js picks those tools.
+const SLIDES = new Set(['pptx', 'odp']);
+const SITE_STEP = (from, to) => (SLIDES.has(from) && ['png', 'jpeg', 'webp'].includes(to)) || (!SLIDES.has(from) && from !== 'pdf' && to === 'svg' && !['png', 'jpeg', 'webp', 'gif', 'tiff', 'bmp', 'ico', 'qoi', 'avif', 'heic', 'svg'].includes(from));
+function weigh(r, from, to) {
+  if (!r.ok || r.module !== 'all' || ALL_OK.has(`${from}>${to}`)) return r;
+  const problem = 'ran in the 15.9 MB `all` module; a family module should hold this route';
+  if (SITE_STEP(from, to)) return { ...r, ok: true, gap: 'runs in the 15.9 MB `all` module until site/convert.js uses render.rasterize for slides and pdf.to-svg for documents and sheets', problems: [problem] };
+  return { ...r, ok: false, problems: [...(r.problems || []), problem] };
+}
 const J = JSON.stringify;
 const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
 try {
@@ -72,7 +91,7 @@ try {
   await p.go(`${base.replace(/\/$/, '')}/?mode=simple`, 1200);
   for (let i = 0; i < 200 && !(await p.ev('!!window.OXI_CONVERT && !!window.OXI_WASM_BRIDGE').catch(() => false)); i++) await p.sleep(100);
   await p.ev(fs.readFileSync(path.join(here, 'convert-matrix-page.js'), 'utf8'));
-  for (const f of fs.readdirSync(fx)) await p.ev(`__cm.put(${J(f)}, ${J(fs.readFileSync(path.join(fx, f)).toString('base64'))})`);
+  for (const [f, data] of FX) await p.ev(`__cm.put(${J(f)}, ${J(data.toString('base64'))})`);
 
   // Formats nothing local writes are made by the engine, through the same converter.
   for (const [name, from, fmt] of DERIVED) {
@@ -93,7 +112,7 @@ try {
     const sf = await p.ev(`__cm.sourceFacts(${J(name)}).then((s) => ({ exp: s.exp, errors: s.facts.errors }))`);
     if (sf.errors.length) console.log(`  note ${name}: source not fully readable: ${sf.errors.join('; ')}`);
     for (const to of t.list) {
-      const r = triage(await p.ev(`__cm.pair(${J(name)}, ${J(to)})`), t.from);
+      const r = weigh(triage(await p.ev(`__cm.pair(${J(name)}, ${J(to)})`), t.from), t.from, to);
       R.pairs.push({ source: name, from: t.from, to, ...r });
       const why = r.ok ? '' : r.code ? `${r.code}: ${r.message}` : r.problems.join('; ');
       if (r.gap) console.log(`gap  ${t.from} → ${to}  [${name}]  ${r.problems.join('; ')}`);
@@ -172,7 +191,7 @@ try {
       await p.go(`${base.replace(/\/$/, '')}/?mode=simple`, 600);
       for (let i = 0; i < 200 && !(await p.ev('!!window.OXI_CONVERT && !!window.OXI_WASM_BRIDGE').catch(() => false)); i++) await p.sleep(100);
       await p.ev(fs.readFileSync(path.join(here, 'convert-matrix-page.js'), 'utf8'));
-      for (const f of new Set([name, 'photo.png'])) await p.ev(`__cm.put(${J(f)}, ${J(fs.readFileSync(path.join(fx, f)).toString('base64'))})`);
+      for (const f of new Set([name, 'photo.png'])) await p.ev(`__cm.put(${J(f)}, ${J(FX.get(f).toString('base64'))})`);
       const r = await p.ev(`__cm.ui(${J(name)}, ${J(to)})`);
       R.ui.push({ source: name, to, ...r });
       const why = r.ok ? `${r.name}, ${r.size} B` : r.code ? `${r.code}: ${r.message}` : r.problems.join('; ');

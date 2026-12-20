@@ -1778,3 +1778,220 @@ fn ocr_skips_pages_with_text_unless_forced() {
     assert!(text(&c, &out).contains("Scanned"));
     assert!(run(&c, "pdf.ocr", vec![pdf(b"bad".to_vec())], json!({})).is_err());
 }
+
+// ---------------------------------------------------------------- JPEG to PDF
+
+/// A JPEG marker stream (no entropy data: the edge never decodes an
+/// embeddable JPEG): SOI, the given segments, SOF0, SOS, EOI.
+fn jpeg_markers(segments: &[(u8, Vec<u8>)], w: u16, h: u16, n: u8) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xD8];
+    let mut put = |m: u8, body: &[u8]| {
+        v.extend_from_slice(&[0xFF, m]);
+        v.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        v.extend_from_slice(body);
+    };
+    for (m, body) in segments {
+        put(*m, body);
+    }
+    let mut sof = vec![8];
+    sof.extend_from_slice(&h.to_be_bytes());
+    sof.extend_from_slice(&w.to_be_bytes());
+    sof.push(n);
+    for c in 0..n {
+        sof.extend_from_slice(&[c + 1, 0x11, 0]);
+    }
+    put(0xC0, &sof);
+    v.extend_from_slice(&[0xFF, 0xDA, 0, 2, 0xFF, 0xD9]);
+    v
+}
+
+fn exif_orientation_segment(o: u16) -> Vec<u8> {
+    let mut t = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+    t.extend_from_slice(&o.to_be_bytes());
+    t.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    t
+}
+
+fn jpeg_value(bytes: Vec<u8>) -> Value {
+    Value::Bytes(oxi_core::Blob::new(bytes, oxi_core::format::JPEG).named("photo.jpg"))
+}
+
+fn media_box(doc: &lopdf::Document) -> (f32, f32) {
+    let p = *doc.get_pages().get(&1).unwrap();
+    let mb = doc
+        .get_dictionary(p)
+        .unwrap()
+        .get(b"MediaBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    let n = |o: &Object| o.as_float().unwrap_or_else(|_| o.as_i64().unwrap() as f32);
+    (n(&mb[2]), n(&mb[3]))
+}
+
+fn first_image(doc: &lopdf::Document) -> lopdf::Stream {
+    doc.objects
+        .values()
+        .find_map(|o| match o {
+            Object::Stream(s)
+                if s.dict.get(b"Subtype").ok() == Some(&Object::Name(b"Image".to_vec())) =>
+            {
+                Some(s.clone())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn jpeg_to_pdf_embeds_the_jpeg_bytes_unchanged() {
+    let c = ctx();
+    let jpeg = jpeg_markers(&[(0xE1, exif_orientation_segment(1))], 300, 200, 3);
+    let out = run(
+        &c,
+        "pdf.convert.jpeg-pdf",
+        vec![jpeg_value(jpeg.clone())],
+        json!({}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    let img = first_image(&doc);
+    assert_eq!(
+        img.dict.get(b"Filter").unwrap(),
+        &Object::Name(b"DCTDecode".to_vec())
+    );
+    assert_eq!(img.content, jpeg, "the JPEG is embedded byte for byte");
+    assert_eq!(media_box(&doc), (300.0, 200.0));
+    let t = c.registry.get("pdf.convert.jpeg-pdf").unwrap();
+    assert!(t.signature().is_edge());
+    assert!(!t.estimate(None).lossy);
+}
+
+#[test]
+fn jpeg_to_pdf_turns_the_page_for_exif_orientation_and_keeps_the_profile() {
+    let c = ctx();
+    let mut icc = vec![0u8; 200];
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[36..40].copy_from_slice(b"acsp");
+    let mut app2 = b"ICC_PROFILE\0\x01\x01".to_vec();
+    app2.extend_from_slice(&icc);
+    let jpeg = jpeg_markers(
+        &[(0xE1, exif_orientation_segment(6)), (0xE2, app2)],
+        300,
+        200,
+        3,
+    );
+    let out = run(
+        &c,
+        "pdf.convert.jpeg-pdf",
+        vec![jpeg_value(jpeg)],
+        json!({}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    // Orientation 6 (turned 90° clockwise) shows the 300 × 200 photo as 200 × 300.
+    assert_eq!(media_box(&doc), (200.0, 300.0));
+    let img = first_image(&doc);
+    let cs = img.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+    assert_eq!(cs[0], Object::Name(b"ICCBased".to_vec()));
+    // The image matrix turns the stored 300 × 200 pixels onto the page.
+    let pdf_bytes = {
+        let jpeg = jpeg_markers(&[(0xE1, exif_orientation_segment(6))], 300, 200, 3);
+        bytes(
+            run(
+                &c,
+                "pdf.convert.jpeg-pdf",
+                vec![jpeg_value(jpeg)],
+                json!({}),
+            )
+            .unwrap()
+            .remove(0),
+        )
+    };
+    let text = String::from_utf8_lossy(&all_stream_text(&pdf_bytes)).into_owned();
+    assert!(text.contains("0 -300 200 0 0 300 cm"), "{text}");
+}
+
+#[test]
+fn jpeg_to_pdf_strips_exif_when_asked_and_uses_the_jfif_resolution() {
+    let mut c = ctx();
+    c.strip_metadata = true;
+    let mut jfif = b"JFIF\0\x01\x02\x01".to_vec();
+    jfif.extend_from_slice(&[0, 144, 0, 144, 0, 0]);
+    let jpeg = jpeg_markers(
+        &[(0xE0, jfif), (0xE1, exif_orientation_segment(1))],
+        288,
+        144,
+        1,
+    );
+    let out = run(
+        &c,
+        "pdf.convert.jpeg-pdf",
+        vec![jpeg_value(jpeg)],
+        json!({}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    let img = first_image(&doc);
+    assert!(!img.content.windows(4).any(|w| w == b"Exif"));
+    assert_eq!(
+        img.dict.get(b"ColorSpace").unwrap(),
+        &Object::Name(b"DeviceGray".to_vec())
+    );
+    // 288 px at 144 dpi is two inches, 144 points.
+    assert_eq!(media_box(&doc), (144.0, 72.0));
+}
+
+#[test]
+fn jpeg_to_pdf_refuses_broken_input_with_a_code() {
+    let c = ctx();
+    for bad in [
+        b"not a jpeg".to_vec(),
+        vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF],
+        vec![0xFF, 0xD8, 0xFF, 0xD9],
+    ] {
+        let e = run(&c, "pdf.convert.jpeg-pdf", vec![jpeg_value(bad)], json!({})).unwrap_err();
+        assert_eq!(e.code, "E-PDF-JPEG-CORRUPT");
+        assert_eq!(e.kind, ErrorKind::Corrupt);
+    }
+}
+
+#[test]
+fn images_to_pdf_keep_an_icc_profile() {
+    let c = ctx();
+    let mut r = raster(4, 4);
+    let mut icc = vec![0u8; 160];
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[36..40].copy_from_slice(b"acsp");
+    r.icc = Some(icc.into());
+    let out = run(
+        &c,
+        "pdf.encode.raster",
+        vec![Value::Raster(Arc::new(r))],
+        json!({}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    let img = first_image(&doc);
+    let cs = img.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+    assert_eq!(cs[0], Object::Name(b"ICCBased".to_vec()));
+    // A profile for another colour space is left out rather than misapplied.
+    let mut r = raster(4, 4);
+    let mut cmyk = vec![0u8; 160];
+    cmyk[16..20].copy_from_slice(b"CMYK");
+    cmyk[36..40].copy_from_slice(b"acsp");
+    r.icc = Some(cmyk.into());
+    let out = run(
+        &c,
+        "pdf.encode.raster",
+        vec![Value::Raster(Arc::new(r))],
+        json!({}),
+    )
+    .unwrap();
+    let doc = parse(&bytes(out.into_iter().next().unwrap()));
+    assert!(matches!(
+        first_image(&doc).dict.get(b"ColorSpace").unwrap(),
+        Object::Name(_)
+    ));
+}

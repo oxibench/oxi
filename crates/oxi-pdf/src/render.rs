@@ -38,6 +38,28 @@ pdf_tool! {
     }
 }
 
+/// Whether an ICC profile can describe an image in `device` colour (`DeviceRGB`
+/// or `DeviceGray`): a well-formed header whose data colour space matches.
+pub(crate) fn icc_fits(icc: &[u8], device: &[u8]) -> bool {
+    let space = if device == b"DeviceGray" {
+        b"GRAY"
+    } else {
+        b"RGB "
+    };
+    icc.len() >= 132 && icc.get(36..40) == Some(b"acsp") && icc.get(16..20) == Some(space)
+}
+
+impl FromImagesOpts {
+    /// Each page the size of its image at `dpi` (when the image does not say), no margin.
+    pub(crate) fn fit(dpi: f32) -> Self {
+        Self {
+            page_size: "fit".into(),
+            dpi,
+            margin: 0.0,
+        }
+    }
+}
+
 /// Build a PDF from rasters.
 pub(crate) fn images_to_pdf(ctx: &Ctx, rasters: &[Raster], o: &FromImagesOpts) -> Result<Vec<u8>> {
     ctx.limits.check_pages(rasters.len() as u64)?;
@@ -55,6 +77,23 @@ pub(crate) fn images_to_pdf(ctx: &Ctx, rasters: &[Raster], o: &FromImagesOpts) -
         }
         let (img, smask) = image::raster_to_xobject(ctx, r)?;
         let mut img = img;
+        let device = match img.dict.get(b"ColorSpace") {
+            Ok(Object::Name(n)) if n.as_slice() == b"DeviceGray" => &b"DeviceGray"[..],
+            _ => &b"DeviceRGB"[..],
+        };
+        if let Some(icc) = r.icc.as_deref().filter(|p| icc_fits(p, device)) {
+            let mut d = Dictionary::new();
+            d.set("N", if device == b"DeviceGray" { 1 } else { 3 });
+            d.set("Alternate", Object::Name(device.to_vec()));
+            let icc_id = doc.add_object(util::compressed_stream(d, icc.to_vec()));
+            img.dict.set(
+                "ColorSpace",
+                vec![
+                    Object::Name(b"ICCBased".to_vec()),
+                    Object::Reference(icc_id),
+                ],
+            );
+        }
         if let Some(m) = smask {
             let mid = doc.add_object(m);
             img.dict.set("SMask", Object::Reference(mid));
@@ -155,11 +194,7 @@ fn encode_raster(ctx: &Ctx, inputs: Vec<Value>, o: EncodeRasterOpts) -> Result<V
         .next()
         .ok_or_else(|| OxiError::internal("no input"))?
         .into_raster()?;
-    let opts = FromImagesOpts {
-        page_size: "fit".into(),
-        dpi: o.dpi,
-        margin: 0.0,
-    };
+    let opts = FromImagesOpts::fit(o.dpi);
     Ok(vec![pdf_value(
         images_to_pdf(ctx, std::slice::from_ref(&raster), &opts)?,
         None,

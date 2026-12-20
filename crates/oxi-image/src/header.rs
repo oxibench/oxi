@@ -58,6 +58,9 @@ pub(crate) fn scan(format: FormatId, data: &[u8]) -> Result<HeaderInfo> {
         f if f == QOI => qoi(data),
         f if f == AVIF || f == HEIC => heif(data),
         f if f == SVG => return crate::svg::scan(data),
+        f if f == crate::legacy::PSD => crate::legacy::psd_header(data),
+        f if f == crate::legacy::TGA => crate::legacy::tga_header(data),
+        f if f == crate::legacy::PNM => crate::legacy::pnm_header(data),
         other => {
             return Err(OxiError::unsupported(
                 "E-IMAGE-FORMAT",

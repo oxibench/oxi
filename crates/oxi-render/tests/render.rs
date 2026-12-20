@@ -1191,7 +1191,8 @@ fn vector_raster_tool() {
     )
     .unwrap();
     let r = out[0].as_raster().unwrap();
-    assert_eq!((r.width, r.height), (96, 48));
+    // 150 dpi by default, the same as PDF pages to raster.
+    assert_eq!((r.width, r.height), (150, 75));
     let out = run_tool(
         &ctx,
         "render.convert.vector-raster",

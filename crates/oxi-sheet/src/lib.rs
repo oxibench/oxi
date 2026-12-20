@@ -25,6 +25,7 @@ mod probe;
 mod strip;
 mod table;
 mod tools;
+mod xls;
 mod xlsx;
 mod xml;
 mod zipio;
@@ -39,6 +40,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(csvio::EncodeTsv);
     reg.add(xlsx::DecodeXlsx);
     reg.add(xlsx::EncodeXlsx);
+    reg.add(xls::DecodeXls);
     reg.add(ods::DecodeOds);
     reg.add(ods::EncodeOds);
     #[cfg(feature = "parquet")]

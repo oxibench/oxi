@@ -91,6 +91,14 @@ pub fn sniff_binary(data: &[u8]) -> Option<Hit> {
     if at(data, 0, b"ID3") {
         return Some(container::id3(data));
     }
+    if at(data, 0, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")
+        && let Some(hit) = container::ole2(data)
+    {
+        return Some(hit);
+    }
+    if at(data, 0, b"8BPS") && u16be(data, 4) == Some(1) {
+        return Some(Hit::new(crate::extra::PSD, 0.95));
+    }
     for s in SIGNATURES {
         if at(data, s.offset, s.bytes) {
             return Some(Hit::new(s.format, s.confidence));
@@ -173,6 +181,72 @@ mod tests {
             let hit = sniff_binary(&data).unwrap();
             assert_eq!(hit.format, s.format, "{:?}", s.bytes);
         }
+    }
+
+    /// An OLE2 header and one directory slot holding a stream named `name`.
+    fn ole(name: &str) -> Vec<u8> {
+        let mut d = vec![0u8; 1024];
+        d[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        let utf16: Vec<u8> = name.bytes().flat_map(|b| [b, 0]).collect();
+        d[512 + 128..512 + 128 + utf16.len()].copy_from_slice(&utf16);
+        let len = (utf16.len() + 2) as u16;
+        d[512 + 128 + 64..512 + 128 + 66].copy_from_slice(&len.to_le_bytes());
+        d[512 + 128 + 66] = 2;
+        d
+    }
+
+    #[test]
+    fn office_97_files_are_told_apart_by_their_streams() {
+        assert_eq!(
+            sniff_binary(&ole("Workbook")).unwrap().format,
+            crate::extra::XLS
+        );
+        assert_eq!(
+            sniff_binary(&ole("Book")).unwrap().format,
+            crate::extra::XLS
+        );
+        assert_eq!(
+            sniff_binary(&ole("WordDocument")).unwrap().format,
+            crate::extra::DOC
+        );
+        assert_eq!(
+            sniff_binary(&ole("PowerPoint Document")).unwrap().format,
+            crate::extra::PPT
+        );
+        // A compound file with none of those streams is not claimed as Office.
+        let other = sniff_binary(&ole("Contents")).map(|h| h.format);
+        assert!(!matches!(other, Some(f) if f == crate::extra::XLS || f == crate::extra::DOC));
+        // Cut short and hostile lengths never panic.
+        let mut bad = ole("Workbook");
+        bad[512 + 128 + 64] = 0xFF;
+        bad[512 + 128 + 65] = 0xFF;
+        let _ = sniff_binary(&bad);
+        let _ = sniff_binary(&ole("Workbook")[..600]);
+    }
+
+    #[test]
+    fn photoshop_files_are_detected_and_psb_is_not() {
+        let mut psd = b"8BPS\x00\x01".to_vec();
+        psd.extend_from_slice(&[0u8; 40]);
+        assert_eq!(sniff_binary(&psd).unwrap().format, crate::extra::PSD);
+        psd[5] = 2;
+        assert!(sniff_binary(&psd).is_none_or(|h| h.format != crate::extra::PSD));
+        assert_eq!(
+            crate::extra::from_file_name("Holiday.PSD").map(|f| f.0),
+            Some("psd")
+        );
+        assert_eq!(
+            crate::extra::from_file_name("a.ppm").map(|f| f.0),
+            Some("pnm")
+        );
+        assert_eq!(
+            crate::extra::from_file_name("a.tga").map(|f| f.0),
+            Some("tga")
+        );
+        assert_eq!(
+            crate::extra::from_file_name("a.xls").map(|f| f.0),
+            Some("xls")
+        );
     }
 
     #[test]

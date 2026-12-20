@@ -60,79 +60,33 @@ pub fn module_name() -> &'static str {
 
 /// The registry of this module: detection plus the enabled families. Same
 /// order as `oxi::registry()`.
+///
+/// Each module registers only what its jobs need, so LTO drops the rest of a
+/// family's code. The aim is that every conversion the site offers runs in a
+/// family module, never in the 16 MB `all` module: the comments say which
+/// conversions each extra registration keeps out of `all`.
 pub fn registry() -> Arc<Registry> {
     let mut reg = Registry::new();
     oxi_detect::register(&mut reg);
-    #[cfg(feature = "render")]
+    // The render family's tools work on vector pages, which only slides and
+    // SVG give. `office-pdf` links the crate for Typst's fonts but has no
+    // pages: its `render.to-svg` would make the site pick it for documents to
+    // SVG and fail there.
+    #[cfg(all(feature = "render", any(feature = "slides", feature = "image-svg")))]
     oxi_render::register(&mut reg);
-    // `pdf` has the structure tools, `pdf-render` the hayro tools; `all` both.
-    #[cfg(feature = "pdf")]
-    oxi_pdf::register_structure(&mut reg);
-    #[cfg(feature = "pdf-render")]
-    oxi_pdf::register_render(&mut reg);
-    #[cfg(all(feature = "pdf-render", not(feature = "pdf")))]
-    reg.add_prober(oxi_pdf::PdfProber);
-    // `image`: every codec compiled in plus the image tools; `all` has it with
-    // every codec feature on. The smaller image modules carry no tools and only
-    // the PNG, JPEG and WebP codecs their jobs need: `image-avif` converts both
-    // ways (decoders and encoders), `image-svg` reads SVG and writes the web
-    // formats (encoders), `image-trace` reads them and writes SVG (decoders).
-    #[cfg(feature = "image")]
-    {
-        oxi_image::register_codecs(&mut reg);
-        oxi_image::register_tools(&mut reg);
-    }
-    #[cfg(all(
-        not(feature = "image"),
-        any(feature = "image-avif", feature = "image-svg", feature = "image-trace")
-    ))]
-    oxi_image::register_prober(&mut reg);
-    // `ml`: the web formats in and out, for the rasters its tools take and give.
-    #[cfg(all(
-        feature = "ml",
-        not(any(
-            feature = "image",
-            feature = "image-avif",
-            feature = "image-svg",
-            feature = "image-trace"
-        ))
-    ))]
-    oxi_image::register_web_codecs(&mut reg);
-    #[cfg(all(
-        not(feature = "image"),
-        any(feature = "image-avif", feature = "image-trace")
-    ))]
-    oxi_image::register_web_decoders(&mut reg);
-    #[cfg(all(
-        not(feature = "image"),
-        any(feature = "image-avif", feature = "image-svg")
-    ))]
-    oxi_image::register_web_encoders(&mut reg);
-    #[cfg(all(not(feature = "image"), feature = "image-avif"))]
-    oxi_image::register_avif(&mut reg);
-    #[cfg(all(not(feature = "image"), feature = "image-svg"))]
-    oxi_image::register_svg(&mut reg);
-    #[cfg(all(not(feature = "image"), feature = "image-trace"))]
-    oxi_image::register_trace(&mut reg);
-    // `video`: the raster codecs its frame and GIF tools convert through.
-    // oxi-image has no smaller way to get the GIF decoder; the encoders and
-    // web decoders alone measured only 0.08 MB gzipped less.
-    #[cfg(all(feature = "video", not(feature = "image")))]
-    oxi_image::register_codecs(&mut reg);
-    // PDF pages to PNG or JPEG in one module: those two encoders; and PNG, JPEG
-    // or WebP to PDF: the web decoders, so that job does not need `all`.
-    #[cfg(all(feature = "pdf-render", not(feature = "image-codecs")))]
-    {
-        oxi_image::register_png_jpeg_encoders(&mut reg);
-        oxi_image::register_web_decoders(&mut reg);
-    }
+    register_pdf(&mut reg);
+    register_image(&mut reg);
     #[cfg(feature = "office")]
     oxi_office::register(&mut reg);
+    // A sheet as a web page or a Markdown table, in the sheet module.
+    #[cfg(all(feature = "sheet", not(feature = "office")))]
+    oxi_office::codecs::register_web_encoders(&mut reg);
     #[cfg(feature = "office-pdf")]
     oxi_typst_bridge::register(&mut reg);
     #[cfg(feature = "slides")]
     oxi_slides::register(&mut reg);
-    #[cfg(feature = "sheet")]
+    // `office-pdf` reads spreadsheets too: XLSX, ODS, CSV and TSV to PDF.
+    #[cfg(any(feature = "sheet", feature = "office-pdf"))]
     oxi_sheet::register(&mut reg);
     #[cfg(feature = "archive")]
     oxi_archive::register(&mut reg);
@@ -141,6 +95,11 @@ pub fn registry() -> Arc<Registry> {
         oxi_data::register(&mut reg);
         oxi_text::register(&mut reg);
         oxi_crypto::register(&mut reg);
+    }
+    #[cfg(all(feature = "base", not(feature = "core")))]
+    {
+        oxi_data::register_codecs(&mut reg);
+        oxi_text::register_prober(&mut reg);
     }
     #[cfg(feature = "font")]
     oxi_font::register(&mut reg);
@@ -153,6 +112,106 @@ pub fn registry() -> Arc<Registry> {
     Arc::new(reg)
 }
 
+/// The PDF family's share of this module.
+#[allow(unused_variables)]
+fn register_pdf(reg: &mut Registry) {
+    // `pdf` has the structure tools, `pdf-render` the hayro tools; `all` both.
+    #[cfg(feature = "pdf")]
+    oxi_pdf::register_structure(reg);
+    #[cfg(feature = "pdf-render")]
+    oxi_pdf::register_render(reg);
+    #[cfg(all(feature = "pdf-render", not(feature = "pdf")))]
+    reg.add_prober(oxi_pdf::PdfProber);
+    // Images to PDF (`pdf.encode.raster`, lopdf only) where the images are
+    // decoded: PNG, TIFF, GIF and the rest in `pdf-render`, AVIF in `image-avif`.
+    #[cfg(all(
+        any(feature = "pdf-render", feature = "image-avif"),
+        not(feature = "pdf")
+    ))]
+    reg.add(oxi_pdf::EncodeRaster);
+    // JPEG to PDF without re-encoding, where the JPEG decoder is linked too
+    // (it decodes the JPEGs a PDF reader may not take as they are).
+    #[cfg(any(
+        feature = "pdf-render",
+        feature = "image-avif",
+        all(feature = "pdf", feature = "image")
+    ))]
+    reg.add(oxi_pdf::JpegToPdf);
+    // Documents and sheets to PNG, JPEG, WebP or SVG go through PDF: the
+    // hayro edges (Typst links hayro anyway).
+    // The site renders every page of a document with `pdf.render` and
+    // `pdf.to-svg` after the planner's route to PDF.
+    #[cfg(all(feature = "office-pdf", not(feature = "pdf-render")))]
+    {
+        reg.add(oxi_pdf::ConvertPdfRaster);
+        reg.add(oxi_pdf::ConvertPdfSvg);
+        reg.add(oxi_pdf::Render);
+        reg.add(oxi_pdf::ToSvg);
+    }
+}
+
+/// The image family's share of this module.
+#[allow(unused_variables)]
+fn register_image(reg: &mut Registry) {
+    // `image`: every codec compiled in plus the image tools; `all` has it with
+    // every codec feature on. The smaller modules carry no image tools.
+    #[cfg(feature = "image")]
+    {
+        oxi_image::register_codecs(reg);
+        oxi_image::register_tools(reg);
+    }
+    // `image-avif` and `video`: every raster codec (AVIF too in `image-avif`),
+    // so BMP, GIF, ICO, QOI and TIFF convert to and from AVIF, and video frames
+    // come out (and GIFs go in) in any raster format.
+    #[cfg(all(not(feature = "image"), any(feature = "image-avif", feature = "video")))]
+    oxi_image::register_codecs(reg);
+    // To ICO the site first fits the picture in 256 px with `image.resize`.
+    #[cfg(all(
+        not(feature = "image"),
+        any(feature = "image-avif", feature = "image-svg")
+    ))]
+    oxi_image::register_resize(reg);
+    // `image-svg`: SVG to every raster format, and to vector pages for PDF.
+    #[cfg(all(not(feature = "image"), feature = "image-svg"))]
+    {
+        oxi_image::register_svg(reg);
+        oxi_image::register_svg_vector(reg);
+        oxi_image::register_encoders(reg);
+        oxi_image::register_prober(reg);
+    }
+    // `image-trace`: every raster format to SVG.
+    #[cfg(all(not(feature = "image"), feature = "image-trace"))]
+    {
+        oxi_image::register_decoders(reg);
+        oxi_image::register_trace(reg);
+        oxi_image::register_prober(reg);
+    }
+    // `ml`: the web formats in and out, for the rasters its tools take and give.
+    #[cfg(all(
+        feature = "ml",
+        not(any(
+            feature = "image",
+            feature = "image-avif",
+            feature = "image-svg",
+            feature = "image-trace",
+            feature = "video"
+        ))
+    ))]
+    oxi_image::register_web_codecs(reg);
+    // `pdf-render`: PDF pages to PNG, JPEG or WebP, and any raster format to PDF.
+    #[cfg(all(feature = "pdf-render", not(feature = "image-codecs")))]
+    {
+        oxi_image::register_decoders(reg);
+        oxi_image::register_web_encoders(reg);
+    }
+    // Pages (documents, sheets, slides) to PNG, JPEG or WebP.
+    #[cfg(all(
+        any(feature = "office-pdf", feature = "slides"),
+        not(any(feature = "image-codecs", feature = "pdf-render"))
+    ))]
+    oxi_image::register_web_encoders(reg);
+}
+
 /// An engine over [`registry`].
 pub fn engine(config: oxi::Config) -> Result<Engine> {
     Engine::with_registry(config, registry())
@@ -162,19 +221,41 @@ pub fn engine(config: oxi::Config) -> Result<Engine> {
 pub fn families() -> Vec<&'static str> {
     let mut f = vec!["detect"];
     for (on, name) in [
-        (cfg!(feature = "render"), "render"),
-        (cfg!(feature = "core"), "data"),
-        (cfg!(feature = "core"), "text"),
+        (
+            cfg!(all(
+                feature = "render",
+                any(feature = "slides", feature = "image-svg")
+            )),
+            "render",
+        ),
+        (cfg!(feature = "base"), "data"),
+        (cfg!(feature = "base"), "text"),
         (cfg!(feature = "core"), "crypto"),
         (
-            cfg!(any(feature = "image-codecs", feature = "pdf-render")),
+            cfg!(any(
+                feature = "image-codecs",
+                feature = "pdf-render",
+                feature = "office-pdf",
+                feature = "slides"
+            )),
             "image",
         ),
-        (cfg!(any(feature = "pdf", feature = "pdf-render")), "pdf"),
-        (cfg!(feature = "office"), "office"),
+        (
+            cfg!(any(
+                feature = "pdf",
+                feature = "pdf-render",
+                feature = "image-avif",
+                feature = "office-pdf"
+            )),
+            "pdf",
+        ),
+        (cfg!(any(feature = "office", feature = "sheet")), "office"),
         (cfg!(feature = "office-pdf"), "typst"),
         (cfg!(feature = "slides"), "slides"),
-        (cfg!(feature = "sheet"), "sheet"),
+        (
+            cfg!(any(feature = "sheet", feature = "office-pdf")),
+            "sheet",
+        ),
         (cfg!(feature = "archive"), "archive"),
         (cfg!(feature = "font"), "font"),
         (cfg!(feature = "audio"), "audio"),
@@ -245,8 +326,11 @@ pub fn module_info(reg: &Registry) -> Json {
             writes.insert(f.as_str());
         }
     }
+    // The core table, then the inputs `oxi-detect` knows beyond it (XLS, DOC,
+    // PPT, PSD, TGA, Netpbm) so the site maps their extensions too.
     let formats: serde_json::Map<String, Json> = oxi::format::FORMATS
         .iter()
+        .chain(oxi_detect::extra::FORMATS)
         .map(|f| (f.id.as_str().to_string(), json!(f.extensions)))
         .collect();
     json!({
@@ -605,6 +689,8 @@ mod tests {
         assert!(!info["tools"].as_array().unwrap().is_empty());
         assert!(info["reads"].is_array() && info["writes"].is_array());
         assert_eq!(info["formats"]["jpeg"][0], "jpg");
+        assert_eq!(info["formats"]["xls"][0], "xls");
+        assert_eq!(info["formats"]["psd"][0], "psd");
         assert!(info["routes"].is_object());
     }
 

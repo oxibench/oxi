@@ -210,6 +210,30 @@ function quadPixels(w = T.w, h = T.h) {
   }
   return px;
 }
+/** The quadrant picture as a Photoshop file: 8-bit RGB, one layer, composite PackBits-compressed (what Photoshop
+ *  saves with Maximize Compatibility), a 300 dpi resolution resource. */
+export function psd(w = T.w, h = T.h) {
+  const px = quadPixels(w, h);
+  const be16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16BE(v); return b; };
+  const be32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v); return b; };
+  const res = Buffer.concat([Buffer.from('8BIM', 'latin1'), be16(0x03ed), Buffer.alloc(2), be32(16), be32(300 << 16), be16(1), be16(1), be32(300 << 16), be16(1), be16(1)]);
+  const counts = []; const rows = [];
+  for (let c = 0; c < 3; c++) for (let y = 0; y < h; y++) {
+    const row = Buffer.alloc(w);
+    for (let x = 0; x < w; x++) row[x] = px[(y * w + x) * 3 + c];
+    // Runs of equal bytes as repeats, anything else as literals (at most 128 bytes each).
+    const enc = []; let i = 0;
+    while (i < w) {
+      let n = 1; while (i + n < w && n < 128 && row[i + n] === row[i]) n++;
+      if (n >= 3) { enc.push(257 - n, row[i]); i += n; continue; }
+      let j = i; while (j < w && j - i < 128 && !(j + 2 < w && row[j] === row[j + 1] && row[j] === row[j + 2])) j++;
+      enc.push(j - i - 1, ...row.subarray(i, j)); i = j;
+    }
+    counts.push(be16(enc.length)); rows.push(Buffer.from(enc));
+  }
+  return Buffer.concat([Buffer.from('8BPS', 'latin1'), be16(1), Buffer.alloc(6), be16(3), be32(h), be32(w), be16(8), be16(3),
+    be32(0), be32(res.length), res, be32(0), be16(1), ...counts, ...rows]);
+}
 function pngChunk(type, data) {
   const t = Buffer.from(type, 'latin1');
   const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
@@ -328,7 +352,19 @@ export function makeFixtures(dir) {
   ff('clip.mov', [...av, ...h264]);
   ff('clip.mkv', [...av, ...h264]);
   ff('clip.webm', [...av, ...vp9]);
-  fs.rmSync(path.join(dir, 'quad.ppm'), { force: true });
+  // Inputs common converters take that the site lists only once convert.js knows them: Netpbm, TGA (ffmpeg writes
+  // it run-length encoded), Photoshop, and Excel 97-2003 written by LibreOffice (an independent BIFF8 writer).
+  fs.renameSync(path.join(dir, 'quad.ppm'), path.join(dir, 'photo.ppm'));
+  ff('photo.tga', ['-i', 'photo.ppm', '-frames:v', '1']);
+  w('photo.psd', psd());
+  const soffice = ['/opt/homebrew/bin/soffice', '/usr/local/bin/soffice', '/usr/bin/soffice', '/Applications/LibreOffice.app/Contents/MacOS/soffice'].find((p) => fs.existsSync(p));
+  if (!soffice) skipped.push('book.xls: no LibreOffice (soffice)');
+  else {
+    const profile = fs.mkdtempSync(path.join(dir, 'lo-'));
+    const r = spawnSync(soffice, [`-env:UserInstallation=file://${profile}`, '--headless', '--convert-to', 'xls', 'book.xlsx'], { cwd: dir, encoding: 'utf8', timeout: 180000 });
+    fs.rmSync(profile, { recursive: true, force: true });
+    if (r.status !== 0 || !fs.existsSync(path.join(dir, 'book.xls'))) skipped.push(`book.xls: soffice failed ${String(r.stderr).slice(0, 160)}`);
+  }
 
   const py = spawnSync('python3', ['-I', '-c', `
 import zipfile, tarfile, gzip, bz2, lzma, io, os, sys, time

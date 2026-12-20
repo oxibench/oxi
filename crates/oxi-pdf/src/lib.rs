@@ -67,6 +67,7 @@ mod extract;
 mod fonts;
 mod image;
 mod interp;
+mod jpeg;
 mod layout;
 mod linearize;
 #[cfg(feature = "render")]
@@ -87,6 +88,7 @@ mod util;
 pub use content::{Annotate, FillForm, Flatten, PageNumbers, Redact, SignVisual, Watermark};
 pub use doc::DecodeDoc;
 pub use extract::{DecodeTable, ExtractAttachments, ExtractImages, ExtractTables, ExtractText};
+pub use jpeg::JpegToPdf;
 #[cfg(feature = "render")]
 pub use ocr::Ocr;
 pub use probe::PdfProber;
@@ -103,6 +105,9 @@ pub use svgout::{ConvertPdfSvg, ToSvg};
 /// plus, with the `render` feature (on by default), [`register_render`].
 pub fn register(reg: &mut Registry) {
     register_structure(reg);
+    // JPEG to PDF without re-encoding. It decodes the JPEGs a PDF reader may
+    // not take as they are, so it belongs only in builds with the JPEG decoder.
+    reg.add(JpegToPdf);
     #[cfg(feature = "render")]
     register_render(reg);
 }

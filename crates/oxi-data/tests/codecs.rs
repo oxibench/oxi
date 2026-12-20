@@ -556,3 +556,24 @@ fn every_format_round_trips_through_data() {
     let nd = j(json!([{"a": 1}, {"a": 2}]));
     assert_eq!(decode(&encode(&nd, NDJSON).unwrap(), NDJSON).unwrap(), nd);
 }
+
+// ---------------------------------------------------------------- registration
+
+#[test]
+fn register_codecs_leaves_the_user_tools_out() {
+    let mut reg = oxi_core::Registry::new();
+    oxi_data::register_codecs(&mut reg);
+    let ids: Vec<&str> = reg.tools().map(|t| t.id()).collect();
+    assert!(ids.contains(&"data.decode.json"), "{ids:?}");
+    assert!(ids.contains(&"data.encode.yaml"), "{ids:?}");
+    assert!(
+        ids.iter().any(|i| i.starts_with("data.convert.")),
+        "bridges missing: {ids:?}"
+    );
+    assert!(!ids.contains(&"data.validate"), "{ids:?}");
+    assert!(!ids.contains(&"data.query"), "{ids:?}");
+    let mut full = oxi_core::Registry::new();
+    oxi_data::register(&mut full);
+    assert!(full.tools().any(|t| t.id() == "data.validate"));
+    assert!(full.tools().count() > reg.tools().count());
+}

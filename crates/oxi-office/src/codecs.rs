@@ -28,6 +28,14 @@ impl Tool for Decoder {
     fn signature(&self) -> Signature {
         Signature::decode(self.format, IrKind::Doc)
     }
+    fn estimate(&self, _probe: Option<&ProbeReport>) -> Cost {
+        // The Word 97-2003 reader leaves pictures, notes and headers out.
+        if self.format == crate::doc::DOC {
+            Cost::LOSSY
+        } else {
+            Cost::default()
+        }
+    }
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
         let mut out = Vec::with_capacity(inputs.len());
         for v in inputs {
@@ -86,9 +94,35 @@ impl Tool for Encoder {
     }
 }
 
+/// Register only the HTML and Markdown encoders: what a spreadsheet module
+/// needs to write a sheet as a web page or a Markdown table, without linking
+/// the DOCX, ODT, RTF and EPUB writers or any decoder.
+pub fn register_web_encoders(reg: &mut Registry) {
+    reg.add(Encoder {
+        id: "office.encode.html",
+        summary: "Write a standalone HTML page with embedded images",
+        format: HTML,
+        lossy: false,
+        f: crate::html::encode,
+    });
+    reg.add(Encoder {
+        id: "office.encode.markdown",
+        summary: "Write GitHub-flavoured Markdown (loses character formatting)",
+        format: MARKDOWN,
+        lossy: true,
+        f: crate::markdown::encode,
+    });
+}
+
 /// Register every office codec.
 pub fn register(reg: &mut Registry) {
-    let decoders: [(&'static str, &'static str, FormatId, DecodeFn); 7] = [
+    let decoders: [(&'static str, &'static str, FormatId, DecodeFn); 8] = [
+        (
+            "office.decode.doc",
+            "Read a Word 97-2003 document (text, styles, lists, tables; not pictures or notes)",
+            crate::doc::DOC,
+            crate::doc::decode,
+        ),
         (
             "office.decode.docx",
             "Read a Word document (styles, lists, tables, images, notes, headers)",

@@ -15,11 +15,13 @@ fn one(inputs: Vec<Value>) -> Result<Value> {
         .ok_or_else(|| OxiError::internal("tool called without an input"))
 }
 
-/// Options shared by the rasterizing tools.
+/// Options shared by the rasterizing tools. 150 dpi like `pdf.convert.pdf-raster`,
+/// so a slide or a page comes out the same size whichever route a module takes
+/// (through PDF or straight from the vector drawing).
 #[derive(ToolOptions, Debug)]
 struct DpiOpts {
     /// Resolution in dots per inch (points are 1/72 inch)
-    #[opt(default = 96.0, range = 1.0..=2400.0)]
+    #[opt(default = 150.0, range = 1.0..=2400.0)]
     dpi: f32,
     /// Leave the background transparent instead of white
     transparent: bool,

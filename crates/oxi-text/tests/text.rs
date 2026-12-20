@@ -656,3 +656,13 @@ mod props {
         }
     }
 }
+
+#[test]
+fn register_prober_registers_no_tools() {
+    let mut reg = Registry::new();
+    oxi_text::register_prober(&mut reg);
+    assert_eq!(reg.tools().count(), 0);
+    let mut full = Registry::new();
+    oxi_text::register(&mut full);
+    assert!(full.tools().any(|t| t.id() == "text.diff"));
+}

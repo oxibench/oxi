@@ -682,3 +682,20 @@ fn html_list_types_small_caps_and_letter_spacing() {
         matches!(&again.blocks[0], Block::List { style, .. } if style.format == NumberFormat::LowerRoman)
     );
 }
+
+#[test]
+fn web_encoders_alone_write_the_same_html_and_markdown() {
+    let mut reg = Registry::new();
+    oxi_office::codecs::register_web_encoders(&mut reg);
+    let mut ids: Vec<&str> = reg.tools().map(|t| t.id()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["office.encode.html", "office.encode.markdown"]);
+    let web = Ctx::new(Arc::new(reg));
+    let full = ctx();
+    let doc = rich();
+    for fmt in ["html", "markdown"] {
+        assert_eq!(encode(&web, fmt, &doc), encode(&full, fmt, &doc), "{fmt}");
+    }
+    // No decoders, so a hostile input has nothing to reach.
+    assert!(web.registry.get("office.decode.docx").is_none());
+}

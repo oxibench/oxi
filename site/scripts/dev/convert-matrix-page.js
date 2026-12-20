@@ -19,9 +19,9 @@ window.__cm = (() => {
   const KIND = {};
   for (const [k, list] of Object.entries({
     doc: ["docx", "odt", "rtf", "html", "markdown", "txt", "epub", "typst"], pdf: ["pdf"], slides: ["pptx", "odp"],
-    raster: ["png", "jpeg", "webp", "avif", "gif", "tiff", "bmp", "ico", "qoi", "heic"], svg: ["svg"],
+    raster: ["png", "jpeg", "webp", "avif", "gif", "tiff", "bmp", "ico", "qoi", "heic", "psd", "tga", "pnm"], svg: ["svg"],
     audio: ["wav", "flac", "ogg", "opus", "mp3", "aac", "m4a", "audio-track"], video: ["mp4", "mov", "mkv", "webm"],
-    sheet: ["csv", "tsv", "xlsx", "ods", "parquet"], data: ["json", "ndjson", "yaml", "toml", "xml"],
+    sheet: ["csv", "tsv", "xlsx", "ods", "parquet", "xls"], data: ["json", "ndjson", "yaml", "toml", "xml"],
     archive: ["zip", "7z", "tar", "tgz", "tbz2", "txz", "tzst"], compressed: ["gz", "bz2", "xz", "zstd"], font: ["ttf", "otf", "woff", "woff2"],
   })) for (const f of list) KIND[f] = k;
   const kind = (f) => KIND[f] || "other";
@@ -165,7 +165,7 @@ window.__cm = (() => {
     if (fmt === "pdf") return (await (await engine(tool("pdf.extract-text"), file))[0].text());
     if (fmt === "pptx" || fmt === "odp") return (await (await engine(tool("slides.extract-text"), file))[0].text());
     if (["docx", "odt", "epub"].includes(fmt)) return (await (await engine({ format: "txt" }, file))[0].text());
-    if (["xlsx", "ods", "parquet"].includes(fmt)) return (await (await engine({ format: "csv" }, file))[0].text());
+    if (["xlsx", "ods", "parquet", "xls"].includes(fmt)) return (await (await engine({ format: "csv" }, file))[0].text());
     return null;
   }
   const fam = (rep) => Object.assign({}, ...Object.entries(rep || {}).filter(([k, v]) => v && typeof v === "object" && !Array.isArray(v) && k !== "flags").map(([, v]) => v));
