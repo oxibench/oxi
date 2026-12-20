@@ -23,8 +23,9 @@ const smallTargets = (b, sel) => b.ev(`[...document.querySelectorAll(${JSON.stri
 async function tapMore(b, re) {
   await b.tapSel('.ed-doc-bar .ed-fr-tmore');
   await b.until(`document.querySelector('.ed-fr-menu')`, 3000, 'More menu');
-  const at = await b.ev(`(() => { const x = [...document.querySelectorAll('.ed-fr-menu [role^=menuitem]')].find((m) => ${re}.test(m.textContent)); if (!x) return null; const r = x.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const at = await b.ev(`(() => { const x = [...document.querySelectorAll('.ed-fr-menu [role^=menuitem]')].find((m) => ${re}.test(m.textContent)); if (!x) return null; x.scrollIntoView({ block: 'nearest' }); const r = x.getBoundingClientRect(); if (r.bottom > innerHeight || r.top < 0) return { off: r.top }; return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   if (!at) throw new Error(`not in the More menu: ${re}`);
+  if (at.off !== undefined) throw new Error(`More menu item off screen and the menu does not scroll: ${re} at ${at.off}`);
   await b.tap(at.x, at.y);
 }
 const overflowX = (b) => b.ev(`Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth`);

@@ -41,6 +41,9 @@ const SUITES = [
   // Selections, layer masks, adjustment layers, retouching, gradient and bucket, distort, background removal, hostile files, phone.
   ['image-editor-pro', dev('image-editor-pro.mjs'), [], {}, 8],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
+  // Fillable forms (fill, flatten, hostile forms), find, notes, underline and strike-out, page numbers on export.
+  ['pdf-editor-forms', dev('pdf-editor-forms.mjs'), [], {}, 5],
+  ['pdf-editor-review', dev('pdf-editor-review.mjs'), [], {}, 5],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
   ['sheet-editor-touch', dev('sheet-editor-touch.mjs'), [], {}, 10],
@@ -53,6 +56,9 @@ const SUITES = [
   ['doc-editor-export', dev('doc-editor-export.mjs'), [], {}, 15],
   ['doc-editor-paste', dev('doc-editor-paste.mjs'), [], {}, 15],
   ['doc-editor-phone', dev('doc-editor-phone.mjs'), [], {}, 15],
+  // Colours, fonts, spacing, footnotes, header/footer fields, page setup; table merge/split, widths, cell fills, DOCX round trip.
+  ['doc-editor-format', dev('doc-editor-format.mjs'), [], {}, 5],
+  ['doc-editor-tables', dev('doc-editor-tables.mjs'), [], {}, 5],
   // X → Y → Z from files the new editors write themselves (their own XLSX/ODS/DOCX), content checked per step.
   ['editor-chains', dev('editor-chains.mjs'), [], {}, 10],
   // The shared editor header and toolbars (editors/frame.js, DESIGN.md §4.1) in all six editors, desktop and phone.

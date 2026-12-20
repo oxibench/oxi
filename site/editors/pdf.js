@@ -102,6 +102,14 @@
     alignR: "M4 6h16 M10 10h10 M4 14h16 M10 18h10",
     front: "M8 8h12v12H8z M4 16V4h12",
     bell: "M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9 M10 21h4",
+    next: "M5 12h14 M13 6l6 6-6 6",
+    eraser: "M7 20l-3.5-3.5a2 2 0 010-2.8L14 3.2a2 2 0 012.8 0l4 4a2 2 0 010 2.8L11 20 M7 20h13",
+    form: "M4 4h16v16H4z M7 8h10 M7 12h6 M7 16h4 M15 15l1.5 1.5L19 14",
+    search: "M11 19a8 8 0 100-16 8 8 0 000 16z M21 21l-4.35-4.35",
+    note: "M4 5h16v11H9l-5 4z M8 9h8 M8 12h5",
+    underline: "M7 4v7a5 5 0 0010 0V4 M5 20h14",
+    strike: "M5 12h14 M16 6.5c-.7-1.5-2.3-2.5-4.3-2.5-2.5 0-4.2 1.4-4.2 3.2 0 1.3.8 2.2 2.3 2.8 M8 17c.6 1.8 2.3 3 4.4 3 2.6 0 4.4-1.4 4.4-3.4",
+    hash: "M5 9h14 M4 15h14 M10 4L8 20 M16 4l-2 16",
   };
   function ico(name, size) {
     const sv = s("svg", { viewBox: "0 0 24 24", width: size || 18, height: size || 18, fill: "none", stroke: "currentColor", "stroke-width": name === "grip" ? 3 : 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "ed-pdf-ico" });
@@ -218,7 +226,8 @@
 
   /* ================================================================ the editor */
   const TOOLS = [
-    ["select", "select", "Select", "V"], ["text", "text", "Text", "T"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
+    ["select", "select", "Select", "V"], ["text", "text", "Text", "T"], ["note", "note", "Note", "N", "a comment readers open in any PDF app"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
+    ["underline", "underline", "Underline", "Y"], ["strike", "strike", "Strike-out", "K"],
     ["rect", "rect", "Rectangle", "U"], ["ellipse", "ellipse", "Ellipse", "O"], ["line", "line", "Line", "L"], ["arrow", "arrow", "Arrow", "A"],
     ["redact", "redact", "Redact", "X", "removes what is under it when you export"], ["whiteout", "whiteout", "White-out", "W", "cosmetic: covers with white, the text stays in the file"],
     ["image", "image", "Image", "I"], ["sign", "sign", "Signature", "S"], ["date", "date", "Date", "D"],
@@ -260,7 +269,9 @@
   }
   const THUMB_STEPS = [112, 140, 168, 208, 260, 320];
   const DPI_LADDER = [16, 24, 36, 54, 80, 120, 170, 240, 340, 480];
-  const BOX_TYPES = new Set(["text", "highlight", "rect", "ellipse", "whiteout", "redact", "image", "sig"]);
+  const BOX_TYPES = new Set(["text", "highlight", "underline", "strike", "note", "rect", "ellipse", "whiteout", "redact", "image", "sig"]);
+  const NOTE_PT = 22; // a note's icon, in points
+  const NOTE_SWATCHES = ["#f59f00", "#fab005", "#40c057", "#339af0", "#f06595", "#ff922b"];
   const REDACT_DPI = 220; // pages with a redaction are rebuilt as pictures at this resolution (never below 200, see rasterDpi)
   const mb1 = (n) => `${(n / 1e6).toFixed(1)}`;
   const TEXT_FAMILY = { sans: 'Helvetica, "Helvetica Neue", Arial, "Liberation Sans", sans-serif', mono: 'Courier, "Courier New", "Liberation Mono", monospace' };
@@ -268,6 +279,9 @@
     text: { color: "#111111", size: 14, bold: false, italic: false, font: "sans", align: "left" },
     ink: { color: "#1d4ed8", width: 2.5 },
     highlight: { color: "#fff200" },
+    underline: { color: "#1d4ed8" },
+    strike: { color: "#dc2626" },
+    note: { color: "#f59f00" },
     rect: { color: "#dc2626", width: 2, fill: null },
     ellipse: { color: "#dc2626", width: 2, fill: null },
     line: { color: "#dc2626", width: 2.5 },
@@ -306,6 +320,7 @@
       sigs: [],
       opts: JSON.parse(JSON.stringify(DEFAULT_OPTS)),
       sheet: false,
+      forms: {}, // form field values the user set: `${source id}|${field name}` -> string ("Off" or an on-state for buttons)
     };
     Object.assign(S.opts, store.get("oxi.pdfed.opts", {}));
     const saveOpts = () => store.set("oxi.pdfed.opts", S.opts);
@@ -328,7 +343,7 @@
 
     /* ------------------------------------------------ history */
     const hist = { list: [], i: -1 };
-    function histReset() { hist.list = [{ pages: S.pages, label: "Open" }]; hist.i = 0; }
+    function histReset() { hist.list = [{ pages: S.pages, forms: S.forms, label: "Open" }]; hist.i = 0; }
     function cleanSelection() {
       const ids = new Set(S.pages.map((p) => p.id));
       for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
@@ -344,10 +359,10 @@
     function commit(label, merge) {
       const now = performance.now();
       const top = hist.list[hist.i];
-      if (merge && hist.i > 0 && hist.i === hist.list.length - 1 && top && top.merge === merge && now - top.t < 1000) { top.pages = S.pages; top.t = now; }
+      if (merge && hist.i > 0 && hist.i === hist.list.length - 1 && top && top.merge === merge && now - top.t < 1000) { top.pages = S.pages; top.forms = S.forms; top.t = now; }
       else {
         hist.list.length = hist.i + 1;
-        hist.list.push({ pages: S.pages, label, merge, t: now });
+        hist.list.push({ pages: S.pages, forms: S.forms, label, merge, t: now });
         hist.i++;
         if (hist.list.length > 120) { hist.list.shift(); hist.i--; }
       }
@@ -358,6 +373,7 @@
       const lbl = hist.list[hist.i].label;
       hist.i--;
       S.pages = hist.list[hist.i].pages;
+      S.forms = hist.list[hist.i].forms || {};
       S.editing = null;
       afterChange();
       toast(`Undid: ${lbl}`);
@@ -366,6 +382,7 @@
       if (hist.i >= hist.list.length - 1) return;
       hist.i++;
       S.pages = hist.list[hist.i].pages;
+      S.forms = hist.list[hist.i].forms || {};
       S.editing = null;
       afterChange();
       toast(`Redid: ${hist.list[hist.i].label}`);
@@ -389,7 +406,7 @@
       if (!S.pages.length) { await idb.del(["session"]); if (ui.frame) ui.frame.status(""); return; }
       const srcs = [...S.sources.values()].map((x) => ({ id: x.id, name: x.name, kind: x.kind, n: x.n, sizes: x.sizes, color: x.color, size: x.size, asset: x.asset || null }));
       const assets = [...S.assets.values()].map((a) => ({ id: a.id, mime: a.mime, w: a.w, h: a.h, name: a.name || "" }));
-      const ok = await idb.set("session", { v: 1, name: S.name, pages: S.pages, srcs, assets, view: S.view, cur: S.cur, t: Date.now() });
+      const ok = await idb.set("session", { v: 1, name: S.name, pages: S.pages, srcs, assets, forms: S.forms, view: S.view, cur: S.cur, t: Date.now() });
       persistOk = ok || persistOk;
       if (!disposed && ui.frame) ui.frame.status(!S.pages.length ? "" : ok ? "saved" : "error");
     }
@@ -409,13 +426,14 @@
           if (x.kind === "pdf") {
             const bytes = await idb.get(`src:${x.id}`);
             if (!(bytes instanceof Uint8Array)) throw new Error("missing source");
-            S.sources.set(x.id, { ...x, bytes });
+            S.sources.set(x.id, { ...x, bytes, form: await readForm(bytes).catch(() => null) });
           } else S.sources.set(x.id, { ...x });
         }
         const ok = (p) => p.blank || S.sources.has(p.src);
         S.pages = sess.pages.filter(ok);
         if (!S.pages.length) { S.sources.clear(); S.assets.clear(); return false; }
         S.name = sess.name || "document";
+        S.forms = sess.forms && typeof sess.forms === "object" ? sess.forms : {};
         S.focusId = S.pages[0].id;
         histReset();
         if (ui.frame) ui.frame.status("saved"); // what was restored is what is stored
@@ -623,7 +641,7 @@
     const SRC_CLASSES = 6;
     async function addPdfSource(name, bytes) {
       const infos = await L.pageInfo(bytes);
-      const src = { id: uid("s"), name, kind: "pdf", bytes, n: infos.length, sizes: infos.map((i) => ({ w: i.w, h: i.h })), color: S.sources.size % SRC_CLASSES, size: bytes.length };
+      const src = { id: uid("s"), name, kind: "pdf", bytes, n: infos.length, sizes: infos.map((i) => ({ w: i.w, h: i.h })), color: S.sources.size % SRC_CLASSES, size: bytes.length, form: await readForm(bytes).catch(() => null) };
       S.sources.set(src.id, src);
       persistSource(src);
       return src;
@@ -692,7 +710,7 @@
       return annots.map((a) => {
         if (BOX_TYPES.has(a.type)) {
           const [cx, cy] = mapPt([a.cx, a.cy]);
-          return { ...a, cx, cy, rot: (((a.rot || 0) + dir) % 360 + 360) % 360 };
+          return { ...a, cx, cy, rot: a.type === "note" ? 0 : (((a.rot || 0) + dir) % 360 + 360) % 360 };
         }
         return { ...a, pts: a.pts.map(mapPt) };
       });
@@ -784,6 +802,25 @@
           place();
           g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: a.color, style: "mix-blend-mode:multiply" }));
           break;
+        case "underline":
+        case "strike": {
+          place();
+          const lw = markLine(a);
+          const y = a.type === "underline" ? hh - lw / 2 : 0;
+          g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: "transparent", class: "ed-pdf-hit" }),
+            s("line", { x1: -hw, y1: y, x2: hw, y2: y, stroke: a.color, "stroke-width": lw, "stroke-linecap": "butt" }));
+          break;
+        }
+        case "note": {
+          place();
+          const k = a.w / 24;
+          const icon = s("g", { transform: `translate(${-hw} ${-hh}) scale(${k})` });
+          icon.append(s("path", { d: "M3 3.5h18a1.5 1.5 0 011.5 1.5v11a1.5 1.5 0 01-1.5 1.5H10l-5 4.5V17.5H3A1.5 1.5 0 011.5 16V5A1.5 1.5 0 013 3.5z", fill: a.color, stroke: "#1f2328", "stroke-width": 1.2, "stroke-linejoin": "round" }),
+            s("path", { d: "M6 8.5h12 M6 12.5h8", stroke: "#1f2328", "stroke-width": 1.4, "stroke-linecap": "round" }));
+          g.append(s("rect", { x: -hw - 4, y: -hh - 4, width: a.w + 8, height: a.h + 8, fill: "transparent", class: "ed-pdf-hit" }), icon);
+          if (!opt.inline) g.append(s("title", {}, a.text ? a.text.slice(0, 300) : "Empty note"));
+          break;
+        }
         case "whiteout":
           place();
           g.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, fill: "#ffffff", class: "ed-pdf-whiteout" }));
@@ -843,6 +880,8 @@
       }
       return g;
     }
+    /** Line weight of an underline or strike-out: a little under a tenth of the text height it marks. */
+    function markLine(a) { return clamp(round1(a.h * 0.08), 0.75, 4); }
     function pathD(segs) {
       return segs.map((sg) => `${sg[0]}${sg.slice(1).map(round2).join(" ")}`).join(" ");
     }
@@ -884,13 +923,15 @@
     ui.zoomOut = iconBtn("zoomOut", "Zoom out (−)", () => zoomBy(-1));
     ui.zoomIn = iconBtn("zoomIn", "Zoom in (+)", () => zoomBy(1));
     ui.zoomLabel = h("button", { type: "button", class: "ed-pdf-zoomlabel", title: "Fit page (0)", "aria-label": "Fit page", onClick: () => { S.scale = 0; refreshPageView(); refreshTop(); } });
+    ui.findBtn = iconBtn("search", "Find text (⌘F)", () => openFind(), { class: "ed-pdf-findbtn" });
+    ui.findBtn.setAttribute("data-fr-pin", ""); // stays in the bar longer than the view switch and zoom: phones keep it
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · view, zoom · add new · help · more · export.
     const FR = window.OXI_EDFRAME;
     ui.frame = FR.create({
       editor: "pdf", root, ctx, title: "PDF editor", name: ui.name, ext: h("span", { class: "ed-pdf-ext", text: ".pdf" }), meta: ui.meta,
       back: { run: goBack },
       undo: { run: () => undo() }, redo: { run: () => redo() },
-      extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn)],
+      extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn), ui.findBtn],
       open: { run: () => pickFiles(S.pages.length ? insertAfterSelection() : 0), text: "Add", label: "Add PDFs or pictures as pages" },
       newDoc: { run: () => confirmNew(), label: "New document", title: "New document (clears this one)", cls: "ed-pdf-newbtn" },
       help: { run: () => openShortcuts() },
@@ -929,7 +970,8 @@
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
 
     ui.engMeter = EP.meter({ stage: true, quiet: true });
-    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.engMeter, ui.veil, emptyInput);
+    ui.find = h("div", { class: "ed-pdf-find", role: "search", hidden: true });
+    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.find, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.engMeter, ui.veil, emptyInput);
     ui.inspector = h("aside", { class: "ed-pdf-inspector", "aria-label": "Properties" });
     ui.sheetHandle = h("button", { type: "button", class: "ed-pdf-sheethandle", "aria-label": "Close properties", onClick: () => { S.sheet = false; refreshInspector(); } }, h("span"));
     ui.strip = h("div", { class: "ed-pdf-strip", role: "tablist", "aria-label": "Pages" });
@@ -963,6 +1005,8 @@
       ui.zoomLabel.textContent = S.view === "page" ? `${zoomPct()}%` : `${Math.round((S.thumbW / 168) * 100)}%`;
       ui.zoomOut.disabled = !has;
       ui.zoomIn.disabled = !has;
+      ui.findBtn.disabled = !has;
+      ui.findBtn.setAttribute("aria-pressed", String(Boolean(F.open)));
     }
     function toolBtn(icon, label, key, onClick, pressed, disabled) {
       return h("button", { type: "button", class: "ed-pdf-tool", title: key ? `${label} (${key})` : label, "aria-label": label, "aria-pressed": pressed === undefined ? null : String(pressed), disabled: Boolean(disabled), onClick }, ico(icon, 20), h("span", { class: "ed-pdf-tool-lbl", text: label }));
@@ -1437,6 +1481,10 @@
           histReset();
           S.view = "organize";
           afterChange();
+          // A form is there to be filled: open its first page with fields.
+          const sc = S.sources.get(pages[0].src);
+          const fp = sc && sc.form && formsIn(pages).length === 1 ? firstFieldPage(sc) : null;
+          if (fp) { openPage(fp.id); toast(`This PDF is a form with ${plural(sc.form.fields.length, "field")}. ${TOUCH ? "Tap" : "Click"} a field to fill it in.`); return; }
         } else insertPages(pages, idx, `Add ${plural(pages.length, "page")}`);
         toast(`Added ${plural(pages.length, "page")}.`);
       } finally { setBusy(null); }
@@ -1543,6 +1591,7 @@
           const node = e.target.closest?.("[data-aid]");
           const a = node && pageById(S.cur)?.annots.find((x) => x.id === node.dataset.aid);
           if (a && a.type === "text") startEdit(a.id);
+          else if (a && a.type === "note") { S.annSel = a.id; refreshAnnSel(); focusNoteText(); }
         });
       }
       if (shownPage !== p.id) { annNodes.clear(); ui.ann.firstChild.textContent = ""; shownPage = p.id; }
@@ -1552,6 +1601,7 @@
       ui.ann.setAttribute("viewBox", `0 0 ${ps.w} ${ps.h}`);
       fillPaper(ui.paper, p, ps.w * k, ps.h * k, [], 10);
       drawAnnotLayer();
+      drawFormLayer();
       drawHandles();
       positionEditor();
       refreshQbar();
@@ -1594,6 +1644,429 @@
       for (const [id, n] of annNodes) if (!seen.has(id)) { n.remove(); annNodes.delete(id); }
       ordered.forEach((n, i) => { if (layer.children[i] !== n) layer.insertBefore(n, layer.children[i] || null); });
     }
+    /* ================================================================ find text
+     * Per-page text from the PDF core (no positions, so matches are listed by page with a snippet), plus the text of
+     * your own text marks. Cached per source file. */
+    const F = { open: false, q: "", hits: [], i: -1, stale: false, seq: 0 };
+    const fold = (t) => String(t || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    async function sourceText(sc) {
+      if (sc.kind !== "pdf") return [];
+      if (!sc.textP) sc.textP = L.extractText(sc.bytes).then((r) => r.pages.map((t) => String(t || "")), () => []);
+      return sc.textP;
+    }
+    async function pageTexts() {
+      const out = [];
+      for (const p of S.pages) {
+        const sc = p.blank ? null : srcOf(p);
+        const base = sc ? (await sourceText(sc))[p.idx] || "" : "";
+        const marks = p.annots.filter((a) => (a.type === "text" || a.type === "note") && a.text).map((a) => a.text).join("\n");
+        out.push({ p, text: base, marks });
+      }
+      return out;
+    }
+    function snippet(text, at, len) {
+      const a = Math.max(0, at - 36), b = Math.min(text.length, at + len + 48);
+      const pre = (a ? "…" : "") + text.slice(a, at).replace(/\s+/g, " ").trimStart();
+      const post = text.slice(at + len, b).replace(/\s+/g, " ") + (b < text.length ? "…" : "");
+      return [pre, text.slice(at, at + len).replace(/\s+/g, " "), post];
+    }
+    async function runFind() {
+      const seq = ++F.seq;
+      const q = F.q.trim();
+      F.stale = false;
+      F.seen = S.pages;
+      if (!q) { F.hits = []; F.i = -1; paintFind(); return; }
+      F.busy = true; paintFind();
+      const all = await pageTexts();
+      if (seq !== F.seq) return;
+      const nq = fold(q);
+      F.hits = [];
+      F.noText = all.every((x) => !x.text.trim());
+      for (const { p, text, marks } of all) {
+        const found = [];
+        for (const [src, kind] of [[text, "page"], [marks, "mark"]]) {
+          if (!src) continue;
+          const ft = fold(src);
+          // folding can change lengths (ligatures); fall back to the folded text for the snippet when it does
+          const same = ft.length === src.length;
+          let at = ft.indexOf(nq), n = 0;
+          while (at >= 0 && n < 500) { if (found.length < 3) found.push({ kind, snip: snippet(same ? src : ft, at, nq.length) }); n++; at = ft.indexOf(nq, at + Math.max(1, nq.length)); }
+          if (n) found.count = (found.count || 0) + n;
+        }
+        if (found.length) F.hits.push({ id: p.id, n: found.count, snips: found });
+      }
+      F.busy = false;
+      const curIdx = F.hits.findIndex((x) => x.id === S.cur);
+      F.i = F.hits.length ? (curIdx >= 0 ? curIdx : 0) : -1;
+      paintFind();
+      markHits();
+    }
+    function markHits() {
+      const counts = new Map(F.open ? F.hits.map((x) => [x.id, x.n]) : []);
+      for (const [id, t] of thumbs) { const n = counts.get(id) || 0; t.card.classList.toggle("has-hit", n > 0); t.card.dataset.hits = n ? String(n) : ""; }
+      for (const [id, t] of stripThumbs) { const n = counts.get(id) || 0; t.el.classList.toggle("has-hit", n > 0); t.el.dataset.hits = n ? String(n) : ""; }
+    }
+    let findTimer = 0;
+    const phoneFind = () => window.matchMedia("(max-width: 760px)").matches;
+    function openFind() {
+      if (!S.pages.length) return;
+      if (!F.open) {
+        F.open = true;
+        ui.find.hidden = false;
+        ui.find.textContent = "";
+        F.input = h("input", { type: "search", class: "ed-pdf-input ed-pdf-find-in", placeholder: "Find in the document", "aria-label": "Find text", autocomplete: "off", spellcheck: "false", value: F.q });
+        F.input.addEventListener("focus", () => ui.find.classList.remove("is-folded"));
+        F.input.addEventListener("input", () => { ui.find.classList.remove("is-folded"); F.q = F.input.value; clearTimeout(findTimer); findTimer = setTimeout(runFind, 160); });
+        F.input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); if (F.stale) runFind().then(() => findStep(0)); else findStep(e.shiftKey ? -1 : 1); }
+          else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); }
+        });
+        F.count = h("span", { class: "ed-pdf-find-count", role: "status", "aria-live": "polite" });
+        F.prev = iconBtn("chevL", "Previous page with a match (⇧⌘G)", () => findStep(-1));
+        F.next = iconBtn("chevR", "Next page with a match (⌘G)", () => findStep(1));
+        F.list = h("ol", { class: "ed-pdf-find-list", "aria-label": "Pages with matches" });
+        ui.find.append(h("div", { class: "ed-pdf-find-bar" }, h("span", { class: "ed-pdf-find-ico", "aria-hidden": "true" }, ico("search", 16)), F.input, F.count, F.prev, F.next, iconBtn("close", "Close find (Esc)", () => closeFind())), F.list);
+        refreshTop();
+      }
+      F.input.focus();
+      F.input.select();
+      if (F.q) runFind();
+      else paintFind();
+    }
+    function closeFind() {
+      F.open = false; F.seq++;
+      ui.find.hidden = true;
+      ui.find.classList.remove("is-folded");
+      markHits();
+      refreshTop();
+      (S.view === "page" ? ui.pv : ui.org).focus({ preventScroll: true });
+    }
+    function paintFind() {
+      if (!F.open) return;
+      const pages = F.hits.length, total = F.hits.reduce((n, x) => n + x.n, 0);
+      F.count.textContent = !F.q.trim() ? "" : F.busy ? "Searching…" : pages ? `${F.i + 1} of ${plural(pages, "page")} · ${plural(total, "match", "matches")}` : "No matches";
+      F.prev.disabled = F.next.disabled = pages < 1;
+      F.list.textContent = "";
+      F.list.hidden = !F.q.trim() || F.busy;
+      if (F.list.hidden) return;
+      if (!pages) {
+        F.list.append(h("li", { class: "ed-pdf-find-empty", text: F.noText ? "This document has no text to search. Its pages may be scans (pictures of text)." : `Nothing matches “${F.q.trim()}”.` }));
+        return;
+      }
+      F.hits.forEach((hit, i) => {
+        const idx = pageIndex(hit.id);
+        F.list.append(h("li", {}, h("button", { type: "button", class: `ed-pdf-find-hit${i === F.i ? " is-cur" : ""}`, "aria-current": i === F.i ? "true" : null, onClick: () => { F.i = i; goHit(); } },
+          h("span", { class: "ed-pdf-find-pg", text: `Page ${idx + 1}` }), h("span", { class: "ed-pdf-find-n", text: plural(hit.n, "match", "matches") }),
+          ...hit.snips.map((sn) => h("span", { class: "ed-pdf-find-snip" }, sn.kind === "mark" ? h("em", { text: "Your text: " }) : null, sn.snip[0], h("mark", { text: sn.snip[1] }), sn.snip[2])))));
+      });
+    }
+    function findStep(d) {
+      if (!F.hits.length) return;
+      // the first step shows the current result; later ones move on from the page that is open
+      const showing = S.view === "page" && F.hits[F.i] && F.hits[F.i].id === S.cur;
+      F.i = d === 0 || !showing ? Math.max(0, F.i) : (F.i + d + F.hits.length) % F.hits.length;
+      goHit();
+    }
+    function goHit() {
+      const hit = F.hits[F.i];
+      if (!hit || !pageById(hit.id)) return;
+      openPage(hit.id);
+      paintFind();
+      markHits();
+      const cur = F.list.querySelector(".is-cur");
+      if (cur) cur.scrollIntoView({ block: "nearest" });
+      // on a phone the list would cover the page just opened: fold it away (the bar's arrows keep stepping), and keep
+      // the keyboard down; on a desktop the box keeps focus for Enter / Shift+Enter
+      if (phoneFind()) { ui.find.classList.add("is-folded"); if (document.activeElement === F.input) F.input.blur(); }
+      else if (F.input) F.input.focus({ preventScroll: true });
+    }
+
+    /* ================================================================ form fields (AcroForm)
+     * Fields are read from the file with the PDF core (names, types, flags, options, widget rectangles), shown as real
+     * inputs over the page, kept in S.forms (undoable, saved with the session) and written with the engine's
+     * pdf.fill-form on export, which also draws their appearances. */
+    const FORM_MAX = 2000;
+    const fkey = (srcId, name) => `${srcId}|${name}`;
+    function pdfStr(v) {
+      const I = window.OXI_PDF_CORE._internal;
+      if (v instanceof I.PdfString) {
+        const b = v.bytes;
+        let out = "";
+        if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) { for (let i = 2; i + 1 < b.length; i += 2) out += String.fromCharCode((b[i] << 8) | b[i + 1]); }
+        else for (let i = 0; i < b.length; i++) out += String.fromCharCode(b[i]);
+        return out.slice(0, 20000);
+      }
+      if (v instanceof I.PdfName) return v.v;
+      if (typeof v === "number" && Number.isFinite(v)) return String(v);
+      return null;
+    }
+    /** The page's crop box and /Rotate, as the renderer uses them. */
+    function formPageGeo(doc, pg) {
+      const R = (v) => doc.resolve(v);
+      const box = (k) => {
+        const b = R(pg.dict.has(k) ? pg.dict.get(k) : pg.inh[k]);
+        if (!Array.isArray(b) || b.length < 4) return null;
+        const n = b.slice(0, 4).map((x) => Number(R(x)));
+        if (!n.every(Number.isFinite)) return null;
+        return [Math.min(n[0], n[2]), Math.min(n[1], n[3]), Math.max(n[0], n[2]), Math.max(n[1], n[3])];
+      };
+      const media = box("MediaBox") || [0, 0, 612, 792];
+      const crop = box("CropBox") || media;
+      const r = Number(R(pg.dict.has("Rotate") ? pg.dict.get("Rotate") : pg.inh.Rotate)) || 0;
+      return { crop, rotate: (((Math.round(r / 90) * 90) % 360) + 360) % 360 };
+    }
+    /** Every fillable field of a PDF, or null when it has none. Hostile files: depth, count and string sizes are capped. */
+    async function readForm(bytes) {
+      const I = window.OXI_PDF_CORE && window.OXI_PDF_CORE._internal;
+      if (!I) return null;
+      const doc = await I.openDoc(bytes);
+      const R = (v) => doc.resolve(v);
+      const af = R(doc.catalog().get("AcroForm"));
+      if (!(af instanceof I.PdfDict)) return null;
+      const roots = R(af.get("Fields"));
+      if (!Array.isArray(roots) || !roots.length) return null;
+      const pages = doc.pages();
+      const geo = pages.map((pg) => formPageGeo(doc, pg));
+      const annPage = new Map();
+      pages.forEach((pg, i) => { const an = R(pg.dict.get("Annots")); if (Array.isArray(an)) for (const r of an.slice(0, 5000)) if (r instanceof I.PdfRef) annPage.set(r.num, i); });
+      const pageByRef = new Map(pages.map((pg, i) => [pg.ref ? pg.ref.num : -1, i]));
+      const daSize = (da) => { const m = /([\d.]+)\s+Tf/.exec(da || ""); return m ? clamp(Number(m[1]) || 0, 0, 200) : 0; };
+      const num = (v, d) => { const x = R(v); return typeof x === "number" && Number.isFinite(x) ? x : d; };
+      const fields = [];
+      const seen = new Set();
+      const stack = roots.slice(0, FORM_MAX).reverse().map((r) => ({ r, parent: "", ft: null, ff: 0, v: undefined, da: pdfStr(R(af.get("DA"))) || "", q: 0, opt: null, maxLen: 0, depth: 0 }));
+      let visits = 0;
+      while (stack.length && fields.length < FORM_MAX && visits++ < FORM_MAX * 8) {
+        const it = stack.pop();
+        if (it.depth > 32) continue;
+        if (it.r instanceof I.PdfRef) { if (seen.has(it.r.num)) continue; seen.add(it.r.num); }
+        const d = R(it.r);
+        if (!(d instanceof I.PdfDict)) continue;
+        const t = d.has("T") ? pdfStr(R(d.get("T"))) : null;
+        const name = t === null ? it.parent : it.parent ? `${it.parent}.${t}` : t;
+        const ft = d.has("FT") ? pdfStr(R(d.get("FT"))) : it.ft;
+        const ff = num(d.get("Ff"), it.ff);
+        const v = d.has("V") ? R(d.get("V")) : it.v;
+        const da = d.has("DA") ? pdfStr(R(d.get("DA"))) || it.da : it.da;
+        const q = num(d.get("Q"), it.q);
+        const opt = d.has("Opt") ? R(d.get("Opt")) : it.opt;
+        const maxLen = num(d.get("MaxLen"), it.maxLen);
+        const kids = R(d.get("Kids"));
+        const kidList = Array.isArray(kids) ? kids.slice(0, FORM_MAX) : [];
+        const kidFields = kidList.filter((k) => { const kd = R(k); return kd instanceof I.PdfDict && kd.has("T"); });
+        if (kidFields.length) {
+          for (const k of kidFields.reverse()) stack.push({ r: k, parent: name, ft, ff, v, da, q, opt, maxLen, depth: it.depth + 1 });
+          continue;
+        }
+        const widgets = [];
+        for (const w of kidList.length ? kidList : [it.r]) {
+          const wd = R(w);
+          if (!(wd instanceof I.PdfDict)) continue;
+          const rect = R(wd.get("Rect"));
+          if (!Array.isArray(rect) || rect.length < 4) continue;
+          const rr = rect.slice(0, 4).map((x) => Number(R(x)));
+          if (!rr.every(Number.isFinite)) continue;
+          let page = w instanceof I.PdfRef && annPage.has(w.num) ? annPage.get(w.num) : -1;
+          if (page < 0) { const pr = wd.get("P"); if (pr instanceof I.PdfRef && pageByRef.has(pr.num)) page = pageByRef.get(pr.num); }
+          if (page < 0) continue;
+          const flags = num(wd.get("F"), 0);
+          if (flags & 2) continue; // hidden
+          const ap = R(wd.get("AP"));
+          const n = ap instanceof I.PdfDict ? R(ap.get("N")) : null;
+          const on = n instanceof I.PdfDict ? n.keys().find((x) => x !== "Off") || null : null;
+          widgets.push({
+            page, rect: [Math.min(rr[0], rr[2]), Math.min(rr[1], rr[3]), Math.max(rr[0], rr[2]), Math.max(rr[1], rr[3])],
+            on, as: pdfStr(R(wd.get("AS"))), size: daSize(wd.has("DA") ? pdfStr(R(wd.get("DA"))) : da), q: num(wd.get("Q"), q),
+          });
+        }
+        if (!widgets.length || !name) continue;
+        let type = null;
+        if (ft === "Tx") type = "text";
+        else if (ft === "Btn") type = ff & (1 << 16) ? null : ff & (1 << 15) ? "radio" : "check";
+        else if (ft === "Ch") type = ff & (1 << 17) ? "combo" : "list";
+        if (!type) continue; // push buttons and signature fields have nothing to fill
+        const options = Array.isArray(opt) ? opt.slice(0, 500).map((o) => { const x = R(o); if (Array.isArray(x)) return [pdfStr(R(x[0])) || "", pdfStr(R(x[1])) || pdfStr(R(x[0])) || ""]; const sv = pdfStr(x) || ""; return [sv, sv]; }) : [];
+        let value;
+        if (type === "check" || type === "radio") { const vv = pdfStr(v); value = vv && vv !== "Off" ? vv : ((widgets.find((w) => w.as && w.as !== "Off") || {}).as || "Off"); }
+        else value = (Array.isArray(v) ? pdfStr(R(v[0])) : pdfStr(v)) || "";
+        if (fields.some((f) => f.name === name)) continue;
+        fields.push({
+          name, type, value, options, widgets, maxLen: maxLen > 0 ? Math.min(maxLen, 100000) : 0,
+          readonly: Boolean(ff & 1), required: Boolean(ff & 2), multiline: type === "text" && Boolean(ff & (1 << 12)), password: type === "text" && Boolean(ff & (1 << 13)),
+        });
+      }
+      return fields.length ? { fields, geo } : null;
+    }
+    const formOf = (p) => { const sc = p && !p.blank ? srcOf(p) : null; return sc && sc.form ? sc.form : null; };
+    const fieldValue = (srcId, f) => { const k = fkey(srcId, f.name); return Object.prototype.hasOwnProperty.call(S.forms, k) ? S.forms[k] : f.value; };
+    const fieldLabel = (f) => (f.name.split(".").pop() || f.name).replace(/[_]+/g, " ").trim() || "Field";
+    const filledCount = (src) => src.form.fields.filter((f) => { const v = fieldValue(src.id, f); return f.type === "check" || f.type === "radio" ? v !== "Off" : v !== ""; }).length;
+    /** A widget's rectangle on the page as shown: source /Rotate and crop box, then the editor's own turns. */
+    function widgetRect(src, p, w) {
+      const g = src.form.geo[w.page] || { crop: [0, 0, 612, 792], rotate: 0 };
+      const [x0, y0, x1, y1] = g.crop;
+      const W0 = x1 - x0, H0 = y1 - y0;
+      const vis = ([ux, uy]) => {
+        let vx, vy, W, H;
+        if (g.rotate === 90) { vx = uy - y0; vy = x1 - ux; W = H0; H = W0; }
+        else if (g.rotate === 180) { vx = x1 - ux; vy = y1 - uy; W = W0; H = H0; }
+        else if (g.rotate === 270) { vx = y1 - uy; vy = ux - x0; W = H0; H = W0; }
+        else { vx = ux - x0; vy = uy - y0; W = W0; H = H0; }
+        let pt = [vx, H - vy], bw = W, bh = H;
+        for (let t = 0; t < ((p.rot || 0) / 90) % 4; t++) { pt = [bh - pt[1], pt[0]]; [bw, bh] = [bh, bw]; }
+        return pt;
+      };
+      const a = vis([w.rect[0], w.rect[1]]), b = vis([w.rect[2], w.rect[3]]);
+      return { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(a[0] - b[0]), h: Math.abs(a[1] - b[1]), turned: (g.rotate + (p.rot || 0)) % 180 !== 0 };
+    }
+    function setField(srcId, f, value) {
+      const k = fkey(srcId, f.name);
+      if (fieldValue(srcId, f) === value) return;
+      S.forms = { ...S.forms, [k]: value };
+      commit(`Fill “${fieldLabel(f)}”`, `form:${k}`);
+    }
+    let formKey = "";
+    function drawFormLayer() {
+      const p = pageById(S.cur);
+      const form = formOf(p);
+      if (!ui.form) {
+        if (!form) return;
+        ui.form = h("div", { class: "ed-pdf-formlayer", role: "group", "aria-label": "Form fields" });
+        ui.sheet.append(ui.form);
+      }
+      ui.form.classList.toggle("is-off", S.tool !== "select");
+      const k = currentScale();
+      const key = form ? `${p.id}:${p.rot}:${k.toFixed(4)}:${p.src}` : "";
+      const src = form ? srcOf(p) : null;
+      if (key === formKey) {
+        // Same page and zoom: only bring values up to date (undo, redo), never touching the field being typed in.
+        for (const el of ui.form.querySelectorAll("[data-fname]")) {
+          if (el === document.activeElement) continue;
+          const f = form.fields.find((x) => x.name === el.dataset.fname);
+          if (!f) continue;
+          const v = fieldValue(src.id, f);
+          if (el.type === "checkbox") el.checked = v !== "Off";
+          else if (el.type === "radio") el.checked = v === el.value;
+          else if (el.value !== v) el.value = v;
+        }
+        return;
+      }
+      formKey = key;
+      ui.form.textContent = "";
+      if (!form) return;
+      for (const f of form.fields) {
+        f.widgets.forEach((w, wi) => {
+          if (w.page !== p.idx) return;
+          const r = widgetRect(src, p, w);
+          if (r.w < 2 || r.h < 2) return;
+          const v = fieldValue(src.id, f);
+          const label = fieldLabel(f);
+          const auto = f.multiline ? 11 : clamp(r.h * (r.turned ? 0.5 : 0.62), 6, 14);
+          const fs = (w.size || auto) * k;
+          let el;
+          if (f.type === "text") {
+            el = f.multiline ? h("textarea", { rows: "1" }) : h("input", { type: f.password ? "password" : "text", autocomplete: "off" });
+            el.value = v;
+            if (f.maxLen) el.maxLength = f.maxLen;
+            el.spellcheck = true;
+            el.addEventListener("input", () => setField(src.id, f, el.value));
+          } else if (f.type === "check" || f.type === "radio") {
+            el = h("input", { type: f.type === "radio" ? "radio" : "checkbox", name: `ff-${p.id}-${f.name}`, value: w.on || "Yes" });
+            el.checked = f.type === "radio" ? v === (w.on || "Yes") : v !== "Off";
+            el.addEventListener("change", () => setField(src.id, f, f.type === "radio" ? (el.checked ? el.value : "Off") : el.checked ? w.on || "Yes" : "Off"));
+          } else {
+            el = h("select", {}, (f.options.some(([ex]) => ex === v) || !v ? [] : [h("option", { value: v, text: v })]).concat(f.type === "combo" && !f.options.some(([ex]) => ex === "") ? [h("option", { value: "", text: "" })] : [], f.options.map(([ex, disp]) => h("option", { value: ex, text: disp }))));
+            el.value = v;
+            el.addEventListener("change", () => setField(src.id, f, el.value));
+          }
+          el.dataset.fname = f.name;
+          el.classList.add("ed-pdf-ff", `ed-pdf-ff--${f.type}`);
+          if (f.readonly) { el.disabled = f.type !== "text"; el.readOnly = true; el.classList.add("is-ro"); }
+          if (f.required) el.required = true;
+          el.setAttribute("aria-label", label + (f.required ? " (required)" : ""));
+          el.title = f.name;
+          Object.assign(el.style, { left: `${r.x * k}px`, top: `${r.y * k}px`, width: `${r.w * k}px`, height: `${r.h * k}px`, fontSize: `${Math.max(6, fs)}px`, textAlign: w.q === 1 ? "center" : w.q === 2 ? "right" : "" });
+          el.dataset.w = String(wi);
+          // fingers: a field smaller than a fingertip gets a clear pad around it that passes the tap on
+          if (TOUCH && !f.readonly && (r.w * k < 40 || r.h * k < 40)) {
+            const pw = Math.max(40, r.w * k), ph = Math.max(40, r.h * k);
+            const pad = h("span", { class: "ed-pdf-ffpad", "aria-hidden": "true", style: { left: `${r.x * k + (r.w * k - pw) / 2}px`, top: `${r.y * k + (r.h * k - ph) / 2}px`, width: `${pw}px`, height: `${ph}px` } });
+            pad.addEventListener("click", (e) => {
+              e.preventDefault();
+              if (el.type === "checkbox" || el.type === "radio") el.click();
+              else { el.focus(); if (el.tagName === "SELECT" && el.showPicker) { try { el.showPicker(); } catch { /* needs a user gesture: the focus is enough */ } } }
+            });
+            ui.form.prepend(pad); // under every field, so a pad never covers a neighbour
+          }
+          ui.form.append(el);
+        });
+      }
+    }
+    /** Move to the next field without a value (in page order, then top to bottom), opening its page if needed. */
+    function focusNextEmpty() {
+      const p = pageById(S.cur);
+      const order = [];
+      for (const pg of S.pages) {
+        const sc = pg.blank ? null : srcOf(pg);
+        if (!sc || !sc.form) continue;
+        for (const f of sc.form.fields) {
+          if (f.readonly) continue;
+          const v = fieldValue(sc.id, f);
+          if (f.type === "check" || f.type === "radio" ? v !== "Off" : v !== "") continue;
+          const w = f.widgets.find((x) => x.page === pg.idx);
+          if (w) order.push({ pg, f, y: -w.rect[3], x: w.rect[0] });
+        }
+      }
+      const pos = (o) => pageIndex(o.pg.id) * 1e6 + o.y * 10 + o.x / 100;
+      order.sort((a, b) => pos(a) - pos(b));
+      const curName = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.fname : null;
+      const ci = p ? pageIndex(p.id) : 0;
+      const next = order.find((o) => pageIndex(o.pg.id) > ci || (pageIndex(o.pg.id) === ci && o.f.name !== curName && (!curName || pos(o) > pos(order.find((x) => x.f.name === curName) || { pg: o.pg, y: -Infinity, x: 0 })))) || order[0];
+      if (!next) { toast("Every field has a value."); return; }
+      if (S.view !== "page" || S.cur !== next.pg.id) openPage(next.pg.id);
+      if (S.tool !== "select") chooseTool("select");
+      requestAnimationFrame(() => { const el = ui.form && [...ui.form.querySelectorAll("[data-fname]")].find((x) => x.dataset.fname === next.f.name); if (el) { el.focus({ preventScroll: false }); el.scrollIntoView({ block: "nearest", inline: "nearest" }); } });
+    }
+    /** Clear every field of one file (text to empty, boxes unticked, choices unset). One undo step. */
+    function clearForm(src) {
+      const next = { ...S.forms };
+      for (const f of src.form.fields) if (!f.readonly) next[fkey(src.id, f.name)] = f.type === "check" || f.type === "radio" ? "Off" : "";
+      S.forms = next;
+      commit("Clear form");
+    }
+    function firstFieldPage(src) {
+      const minPage = Math.min(...src.form.fields.flatMap((f) => f.widgets.map((w) => w.page)));
+      return S.pages.find((p) => p.src === src.id && p.idx === minPage) || S.pages.find((p) => p.src === src.id && src.form.fields.some((f) => f.widgets.some((w) => w.page === p.idx))) || null;
+    }
+    /** The values to write for one file: only fields the user changed. */
+    function formValuesFor(src) {
+      const out = {};
+      if (!src.form) return out;
+      for (const f of src.form.fields) { const k = fkey(src.id, f.name); if (Object.prototype.hasOwnProperty.call(S.forms, k) && S.forms[k] !== f.value) out[f.name] = S.forms[k]; }
+      return out;
+    }
+    /** Fill (and, when asked, flatten) the forms of the files these pages come from; the build then reads the filled copies. */
+    let filledBytes = null;
+    const bytesOf = (sc) => (filledBytes && filledBytes.get(sc.id)) || sc.bytes;
+    async function withForms(pages, o, fn) {
+      const map = new Map();
+      for (const id of new Set(pages.map((p) => p.src).filter(Boolean))) {
+        const sc = S.sources.get(id);
+        if (!sc || sc.kind !== "pdf" || !sc.form) continue;
+        const vals = formValuesFor(sc);
+        const flatten = Boolean(o.flattenForm);
+        if (!Object.keys(vals).length && !flatten) continue;
+        if (o.cancelled()) throw cancelledErr();
+        const step = Object.keys(vals).length ? { tool: "pdf.fill-form", opts: { values: JSON.stringify(vals), flatten } } : { tool: "pdf.flatten", opts: {} };
+        if (o.onForm) o.onForm();
+        const run = engine.run([step.tool], { pipeline: { steps: [step] } }, sc.bytes, "form.pdf");
+        o.setCancel(run.cancel);
+        map.set(id, new Uint8Array(engineOutputs(await run.promise)[0].data));
+      }
+      filledBytes = map;
+      try { return await fn(); } finally { filledBytes = null; }
+    }
+    const formsIn = (pages) => [...new Set(pages.map((p) => p.src).filter(Boolean))].map((id) => S.sources.get(id)).filter((sc) => sc && sc.form);
     const selAnnot = () => { const p = pageById(S.cur); return p && S.annSel ? p.annots.find((a) => a.id === S.annSel) || null : null; };
     function annotBounds(a) {
       if (a.type === "ink" || a.type === "line" || a.type === "arrow") {
@@ -1610,7 +2083,7 @@
       if (!a || S.view !== "page") return;
       const u = 1 / currentScale();
       const hs = 5 * u;
-      if (BOX_TYPES.has(a.type)) {
+      if (BOX_TYPES.has(a.type) && a.type !== "note") {
         const hw = a.w / 2, hh = a.h / 2;
         const grp = s("g", { transform: `translate(${a.cx} ${a.cy}) rotate(${a.rot || 0})` });
         grp.append(s("rect", { x: -hw, y: -hh, width: a.w, height: a.h, class: "ed-pdf-sel", "stroke-width": 1.5 * u, "stroke-dasharray": `${4 * u} ${3 * u}`, "pointer-events": "none" }));
@@ -1675,6 +2148,12 @@
       const x0 = Math.max(r.left, v.left), x1 = Math.min(r.right, v.right), y0 = Math.max(r.top, v.top), y1 = Math.min(r.bottom, v.bottom);
       if (x1 <= x0 || y1 <= y0) return { x: ps.w / 2, y: ps.h / 2 };
       return { x: clamp(((x0 + x1) / 2 - r.left) / k, 0, ps.w), y: clamp(((y0 + y1) / 2 - r.top) / k, 0, ps.h) };
+    }
+    /** Put the caret in the selected note's text box (on a phone the options sheet opens for it). */
+    function focusNoteText() {
+      if (isPhone()) S.sheet = true;
+      refreshInspector(true);
+      requestAnimationFrame(() => { const ta = ui.inspector.querySelector(".ed-pdf-notein"); if (ta) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); } });
     }
     function patchAnnot(patch, label, merge, rebuild) {
       const a = selAnnot();
@@ -1868,6 +2347,20 @@
         });
         return;
       }
+      if (tool === "note") {
+        beginGesture(e, {
+          onMove() {},
+          onUp() {
+            const ps = pageSize(pageById(S.cur));
+            const a = { id, type: "note", cx: round1(clamp(pt[0] + NOTE_PT / 2, NOTE_PT / 2, ps.w - NOTE_PT / 2)), cy: round1(clamp(pt[1] - NOTE_PT / 2, NOTE_PT / 2, ps.h - NOTE_PT / 2)), w: NOTE_PT, h: NOTE_PT, rot: 0, color: o.color, text: "" };
+            addAnnot(a);
+            S.annSel = id; S.tool = "select";
+            commit("Add note");
+            focusNoteText();
+          },
+        });
+        return;
+      }
       // box tools and the text tool: drag a rectangle
       beginGesture(e, {
         onMove(ev) {
@@ -1876,7 +2369,7 @@
           if (ev.shiftKey && (tool === "rect" || tool === "ellipse")) { w = hh = Math.max(w, hh); }
           const cx = pt[0] + (q[0] >= pt[0] ? w / 2 : -w / 2), cy = pt[1] + (q[1] >= pt[1] ? hh / 2 : -hh / 2);
           if (tool === "text") { gesture.box = { cx, cy, w, h: hh, dragged: Math.hypot(q[0] - pt[0], q[1] - pt[1]) * k > 6 }; return; }
-          const a = { id, type: tool, cx: round1(cx), cy: round1(cy), w: round1(w), h: round1(hh), rot: 0, ...(tool === "highlight" ? { color: o.color } : tool === "whiteout" || tool === "redact" ? {} : { color: o.color, width: o.width, fill: o.fill || null }) };
+          const a = { id, type: tool, cx: round1(cx), cy: round1(cy), w: round1(w), h: round1(hh), rot: 0, ...(tool === "highlight" || tool === "underline" || tool === "strike" ? { color: o.color } : tool === "whiteout" || tool === "redact" ? {} : { color: o.color, width: o.width, fill: o.fill || null }) };
           if (!selFound(id)) addAnnot(a); else updateAnnot(a);
           liveRedraw();
         },
@@ -1900,8 +2393,8 @@
           }
           const cur = selFound(id);
           if (!cur || (cur.w < 4 && cur.h < 4)) { if (cur) removeAnnot(id); liveRedraw(); return; }
-          const label = { highlight: "Highlight", rect: "Add rectangle", ellipse: "Add ellipse", whiteout: "White-out", redact: "Add redaction" }[tool];
-          if (tool === "highlight" || tool === "redact") S.annSel = null; else { S.annSel = id; S.tool = "select"; }
+          const label = { highlight: "Highlight", underline: "Underline", strike: "Strike-out", rect: "Add rectangle", ellipse: "Add ellipse", whiteout: "White-out", redact: "Add redaction" }[tool];
+          if (tool === "highlight" || tool === "underline" || tool === "strike" || tool === "redact") S.annSel = null; else { S.annSel = id; S.tool = "select"; }
           commit(label);
         },
       });
@@ -2110,6 +2603,20 @@
         case "highlight":
           color("Colour", "color", HL_SWATCHES);
           break;
+        case "underline":
+        case "strike":
+          color("Colour", "color");
+          break;
+        case "note": {
+          if (acc.get("text") !== undefined) {
+            const ta = h("textarea", { class: "ed-pdf-input ed-pdf-notein", rows: "5", maxlength: "5000", "aria-label": "Note text", placeholder: "Write your comment. Readers see it when they open the note." });
+            ta.value = acc.get("text") || "";
+            ta.addEventListener("input", () => acc.set({ text: ta.value }, true, "note-text"));
+            out.push(fld("Note", ta));
+          }
+          color("Colour", "color", NOTE_SWATCHES);
+          break;
+        }
         case "rect":
         case "ellipse":
           color("Outline", "color");
@@ -2124,7 +2631,7 @@
       return out;
     }
     const REDACT_COPY = `Removes what is under the box for good, but only when you export. Each page with a redaction becomes a ${REDACT_DPI} dpi picture with the black box burned in, so the text, images and marks under it are gone from the file, not just hidden. The rest of that page can then no longer be selected or searched. Other pages keep their text. Until you export, undo still works.`;
-    const MARK_NAMES = { text: "Text", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature" };
+    const MARK_NAMES = { text: "Text", note: "Note", underline: "Underline", strike: "Strike-out", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature" };
 
     function inspOrganize() {
       const ids = selectedIds();
@@ -2153,7 +2660,8 @@
       if (files.length) {
         out.push(section("Files", h("ul", { class: "ed-pdf-files" }, files.map((x) => {
           const used = S.pages.filter((p) => p.src === x.id).length;
-          return h("li", {}, h("span", { class: `ed-pdf-dot ed-pdf-src-${x.color}`, "aria-hidden": "true" }), h("span", { class: "ed-pdf-fname", title: x.name, text: x.name }), h("span", { class: "ed-pdf-fmeta", text: `${used}${used !== x.n ? `/${x.n}` : ""} p · ${fmtBytes(x.size)}` }));
+          return h("li", {}, h("span", { class: `ed-pdf-dot ed-pdf-src-${x.color}`, "aria-hidden": "true" }), h("span", { class: "ed-pdf-fname", title: x.name, text: x.name }), h("span", { class: "ed-pdf-fmeta", text: `${used}${used !== x.n ? `/${x.n}` : ""} p · ${fmtBytes(x.size)}` }),
+            x.form ? h("button", { type: "button", class: "ed-pdf-linkbtn ed-pdf-formlink", onClick: () => { const fp = firstFieldPage(x); if (fp) openPage(fp.id); } }, `Form: ${filledCount(x)} of ${plural(x.form.fields.length, "field")} filled · Fill in`) : null);
         }))));
       }
       return out;
@@ -2192,6 +2700,15 @@
       const ps = pageSize(p);
       const idx = pageIndex(p.id);
       const src = srcOf(p);
+      const form = formOf(p);
+      if (form) {
+        const here = form.fields.filter((f) => f.widgets.some((w) => w.page === p.idx)).length;
+        out.push(section("Form",
+          h("p", { class: "ed-pdf-hint", text: `${plural(here, "field")} on this page · ${filledCount(src)} of ${form.fields.length} filled in the whole form.${S.tool !== "select" ? " Switch to Select to fill them in." : ""}` }),
+          h("div", { class: "ed-pdf-actgrid" },
+            actBtn("next", "Next empty field", () => focusNextEmpty()),
+            actBtn("eraser", "Clear all fields", () => clearForm(src), { danger: true }))));
+      }
       out.push(section(`Page ${idx + 1} of ${S.pages.length}`,
         h("p", { class: "ed-pdf-hint", text: `${Math.round(ps.w)} × ${Math.round(ps.h)} pt${p.rot ? ` · turned ${p.rot}°` : ""}${src ? ` · ${src.name}` : p.blank ? " · blank page" : ""}` }),
         pageHasRedact(p) ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: `${plural(p.annots.filter(isRedact).length, "redaction")} on this page. On export it becomes a ${REDACT_DPI} dpi picture and the covered content is removed.` }) : null,
@@ -2227,6 +2744,7 @@
       }
       refreshInspector();
       scheduleWant();
+      if (F.open) { if (F.seen !== S.pages) F.stale = true; markHits(); }
     }
     afterChange = () => {
       cleanSelection();
@@ -2269,7 +2787,7 @@
       });
     }
     async function clearSession() {
-      S.pages = []; S.sel = new Set(); S.cur = null; S.view = "organize"; S.annSel = null; S.editing = null; S.name = "document";
+      S.pages = []; S.sel = new Set(); S.cur = null; S.view = "organize"; S.annSel = null; S.editing = null; S.name = "document"; S.forms = {};
       for (const src of S.sources.values()) for (const k of [...R.pages.keys()]) if (k.startsWith(`${src.id}:`)) R.pages.delete(k);
       for (const [k, url] of R.cache) { URL.revokeObjectURL(url); R.cache.delete(k); }
       R.failed.clear();
@@ -2277,6 +2795,7 @@
       S.sources.clear(); S.assets.clear();
       annNodes.clear(); shownPage = null;
       if (ui.paper) { ui.paper.paper.remove(); ui.ann.remove(); ui.paper = null; ui.ann = null; }
+      if (ui.form) { ui.form.remove(); ui.form = null; formKey = ""; }
       hist.list = []; hist.i = -1;
       refresh();
       const keys = await idb.keys();
@@ -2556,7 +3075,8 @@
       return asset.dataUrl;
     }
     /** Draw marks onto a canvas that shows the page at W x H pixels. */
-    async function drawMarks(c2, annots, ps, W, H) {
+    async function drawMarks(c2, annots0, ps, W, H) {
+      const annots = annots0.filter((a) => a.type !== "note"); // comments are not page content
       if (!annots.length) return;
       for (const a of annots) if (a.type === "image") { const as = S.assets.get(a.img); if (as) await dataUrlOf(as); }
       const svg = s("svg", { xmlns: SVGNS, viewBox: `0 0 ${ps.w} ${ps.h}`, width: W, height: H });
@@ -2594,7 +3114,7 @@
               const want = [];
               for (let j = i; j < list.length && want.length < 6; j++) { const q = list[j].p; if (q.src === sc.id && !bmps.has(`${sc.id}:${q.idx}`) && !want.includes(q.idx)) want.push(q.idx); }
               want.sort((a, b) => a - b);
-              const run = engine.run(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: Math.round(k * 72), pages: want.map((x) => x + 1).join(",") } }] } }, sc.bytes, "in.pdf");
+              const run = engine.run(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: Math.round(k * 72), pages: want.map((x) => x + 1).join(",") } }] } }, bytesOf(sc), "in.pdf");
               o.setCancel(run.cancel);
               const outs = engineOutputs(await run.promise);
               if (outs.length !== want.length) throw new Error("The renderer returned an unexpected number of pages.");
@@ -2637,29 +3157,93 @@
       o.lowDpiPages = lowDpi.length;
       return out;
     }
+    /** Marks as the PDF builder draws them: notes leave (they become real comments), underline and strike-out become lines. */
+    function drawable(annots) {
+      const out = [];
+      for (const a of annots) {
+        if (a.type === "note") continue;
+        if (a.type === "underline" || a.type === "strike") {
+          const lw = markLine(a), t = ((a.rot || 0) * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
+          const off = a.type === "underline" ? a.h / 2 - lw / 2 : 0;
+          const at = (u) => [round1(a.cx + u * c - off * sn), round1(a.cy + u * sn + off * c)];
+          out.push({ id: a.id, type: "line", pts: [at(-a.w / 2), at(a.w / 2)], color: a.color, width: lw, cap: "butt" });
+        } else out.push(a);
+      }
+      return out;
+    }
     function vectorSpec(pages, red) {
       const sources = {};
       const extra = {};
       const specPages = pages.map((p) => {
         const src = srcOf(p);
         const r = red && red.get(p.id);
-        if (r) { extra[r.imgId] = r.img; return { kind: "image", img: r.imgId, w: r.w, h: r.h, rot: 0, annots: r.keep }; }
-        if (p.blank) return { kind: "blank", w: p.blank.w, h: p.blank.h, rot: p.rot, annots: p.annots };
-        if (src.kind === "pdf") { sources[src.id] = src.bytes; return { kind: "pdf", src: src.id, idx: p.idx, rot: p.rot, annots: p.annots }; }
-        return { kind: "image", img: src.asset, w: src.sizes[0].w, h: src.sizes[0].h, rot: p.rot, annots: p.annots };
+        if (r) { extra[r.imgId] = r.img; return { kind: "image", img: r.imgId, w: r.w, h: r.h, rot: 0, annots: drawable(r.keep) }; }
+        if (p.blank) return { kind: "blank", w: p.blank.w, h: p.blank.h, rot: p.rot, annots: drawable(p.annots) };
+        if (src.kind === "pdf") { sources[src.id] = bytesOf(src); return { kind: "pdf", src: src.id, idx: p.idx, rot: p.rot, annots: drawable(p.annots) }; }
+        return { kind: "image", img: src.asset, w: src.sizes[0].w, h: src.sizes[0].h, rot: p.rot, annots: drawable(p.annots) };
       });
-      const pdfSrcs = Object.keys(sources);
-      const single = pdfSrcs.length === 1 && specPages.every((x) => x.kind === "pdf") && specPages.length === S.sources.get(pdfSrcs[0]).n;
-      return { sources, images: pdfImages(pages, extra), pages: specPages, keepCatalog: single };
+      return { sources, images: pdfImages(pages, extra), pages: specPages, keepCatalog: catalogKept(pages, red) };
+    }
+    /** Only a whole single file, pages unchanged in number, keeps its catalog (bookmarks, the form) on export. */
+    function catalogKept(pages, red) {
+      const ids = new Set(pages.map((p) => (p.blank ? "" : p.src)));
+      if (ids.size !== 1 || ids.has("") || (red && red.size)) return false;
+      const sc = S.sources.get([...ids][0]);
+      return Boolean(sc) && sc.kind === "pdf" && pages.length === sc.n;
     }
     const buildOpts = (o) => ({ cancelled: () => false, setCancel: () => {}, onProgress: () => {}, onRedact: () => {}, ...o });
     async function buildVector(pages, opts) {
       const o = buildOpts(opts);
-      const red = await redactPages(pages, o);
-      if (opts) opts.lowDpiPages = o.lowDpiPages || 0;
+      // A form only stays fillable when the file keeps its catalog; otherwise its values are burned into the page.
+      if (formsIn(pages).length && !catalogKept(pages, new Map(pages.filter(pageHasRedact).map((p) => [p.id, 1])))) o.flattenForm = true;
+      if (opts) opts.formFlattened = Boolean(o.flattenForm && formsIn(pages).length);
+      return withForms(pages, o, async () => {
+        const red = await redactPages(pages, o);
+        if (opts) opts.lowDpiPages = o.lowDpiPages || 0;
+        if (o.cancelled()) throw cancelledErr();
+        const spec = vectorSpec(pages, red);
+        const built = await L.build({ sources: spec.sources, images: spec.images, pages: spec.pages, opts: { title: o.title, keepCatalog: spec.keepCatalog, onProgress: o.onProgress, cancelled: o.cancelled } });
+        return addNotes(built, pages, red, o);
+      });
+    }
+    /** The crop box and /Rotate of every page of a source PDF (cached), so a note lands where it was put. */
+    function sourceGeo(sc) {
+      if (!sc.geoP) sc.geoP = window.OXI_PDF_CORE._internal.openDoc(sc.bytes).then((doc) => doc.pages().map((pg) => formPageGeo(doc, pg)), () => []);
+      return sc.geoP;
+    }
+    /** Notes become real PDF comments (sticky notes) with the engine's pdf.annotate, all in one run. */
+    async function addNotes(bytes, pages, red, o) {
+      const steps = [];
+      for (let i = 0; i < pages.length; i++) {
+        const p = pages[i];
+        const notes = (red && red.get(p.id) ? red.get(p.id).keep : p.annots).filter((a) => a.type === "note");
+        if (!notes.length) continue;
+        const ps = pageSize(p);
+        let crop, rotate;
+        if (red && red.get(p.id)) { crop = [0, 0, ps.w, ps.h]; rotate = 0; }
+        else if (p.blank || srcOf(p).kind !== "pdf") { const b = baseSize(p); crop = [0, 0, b.w, b.h]; rotate = p.rot || 0; }
+        else { const g = (await sourceGeo(srcOf(p)))[p.idx] || { crop: [0, 0, 612, 792], rotate: 0 }; crop = g.crop; rotate = (g.rotate + (p.rot || 0)) % 360; }
+        const [x0, y0, x1, y1] = crop;
+        const H = rotate % 180 ? x1 - x0 : y1 - y0;
+        const toUser = ([x, yDown]) => {
+          const vx = x, vy = H - yDown;
+          if (rotate === 90) return [x1 - vy, y0 + vx];
+          if (rotate === 180) return [x1 - vx, y1 - vy];
+          if (rotate === 270) return [x0 + vy, y1 - vx];
+          return [x0 + vx, y0 + vy];
+        };
+        for (const a of notes) {
+          const q = [toUser([a.cx - a.w / 2, a.cy - a.h / 2]), toUser([a.cx + a.w / 2, a.cy + a.h / 2])];
+          const rx = Math.min(q[0][0], q[1][0]), ry = Math.min(q[0][1], q[1][1]);
+          steps.push({ tool: "pdf.annotate", opts: { kind: "note", page: i + 1, rect: [rx, ry, Math.abs(q[0][0] - q[1][0]), Math.abs(q[0][1] - q[1][1])].map((v) => round1(v)).join(","), text: a.text || "", color: a.color || "#f59f00" } });
+        }
+      }
+      if (!steps.length) return bytes;
       if (o.cancelled()) throw cancelledErr();
-      const spec = vectorSpec(pages, red);
-      return L.build({ sources: spec.sources, images: spec.images, pages: spec.pages, opts: { title: o.title, keepCatalog: spec.keepCatalog, onProgress: o.onProgress, cancelled: o.cancelled } });
+      if (o.onNotes) o.onNotes(steps.length);
+      const run = engine.run(["pdf.annotate"], { pipeline: { steps } }, bytes, "notes.pdf");
+      o.setCancel(run.cancel);
+      return new Uint8Array(engineOutputs(await run.promise)[0].data);
     }
     const unlockedWarn = () => {
       const bad = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "text" && L.toWin(a.text) !== a.text.replace(/\t/g, "    ")).length, 0);
@@ -2667,13 +3251,13 @@
     };
     /** Every page as one picture: engine pictures, then marks drawn on top. */
     async function buildFlattened(pages, opts) {
-      const o = buildOpts(opts);
+      const o = buildOpts({ ...opts, flattenForm: true });
       const items = [];
-      await paintPages(pages.map((p) => ({ p, dpi: o.dpi })), o, async (i, p, cv, c2, g) => {
+      await withForms(pages, o, () => paintPages(pages.map((p) => ({ p, dpi: o.dpi })), o, async (i, p, cv, c2, g) => {
         await drawMarks(c2, p.annots, g.ps, g.W, g.H);
         items.push({ jpeg: await jpegOf(cv, 0.86), wPx: g.W, hPx: g.H, wPt: round1(g.ps.w), hPt: round1(g.ps.h) });
         o.onProgress(i + 1, pages.length);
-      });
+      }));
       return L.buildFromJpegs(items, { title: o.title });
     }
 
@@ -2742,7 +3326,7 @@
       if (!S.pages.length) return;
       if (S.editing) finishEdit();
       const allCount = S.pages.length, selCount = selectedIds().length;
-      const o = { range: "all", flatten: false, dpi: 150, compress: false, quality: 75, password: "" };
+      const o = { range: "all", flatten: false, dpi: 150, compress: false, quality: 75, password: "", flattenForm: false, numbers: false, numPos: "bottom-center", numFmt: "{n}" };
       const nameIn = h("input", { type: "text", class: "ed-pdf-input", value: exportName(), "aria-label": "File name", maxlength: "80", spellcheck: "false" });
       const rangeSeg = selCount && selCount < allCount ? segField([["all", `All ${allCount} pages`], ["sel", `${selCount} selected`]], "all", (v) => { o.range = v; syncUi(); }) : null;
       const modeSeg = segField([["vec", "Keep text and vectors"], ["flat", "Flatten to images"]], "vec", (v) => { o.flatten = v === "flat"; syncUi(); });
@@ -2755,12 +3339,25 @@
       const annCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => !isRedact(a)).length, 0);
       const warnChars = unlockedWarn();
       const dpiFld = fld("Picture quality", dpiSeg);
+      const formSeg = segField([["keep", "Keep fillable"], ["flat", "Flatten"]], "keep", (v) => { o.flattenForm = v === "flat"; syncUi(); });
+      const formFld = fld("Form fields", formSeg);
+      const formNote = h("p", { class: "ed-pdf-hint" });
       const qFld = fld("Image quality", qr);
+      const numChk = h("input", { type: "checkbox", id: "ed-pdf-num", onChange: () => { o.numbers = numChk.checked; syncUi(); } });
+      const numPosSeg = segField([["bottom-center", "Bottom centre"], ["bottom-right", "Bottom right"], ["top-right", "Top right"]], o.numPos, (v) => { o.numPos = v; syncUi(); });
+      const numFmtSeg = segField([["{n}", "1, 2, 3"], ["Page {n} of {total}", "Page 1 of 9"]], o.numFmt, (v) => { o.numFmt = v; syncUi(); });
+      const numOpts = h("div", { class: "ed-pdf-numopts" }, numPosSeg, numFmtSeg);
+      const noteCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "note").length, 0);
+      const notesNote = h("p", { class: "ed-pdf-hint" });
       const form = h("div", { class: "ed-pdf-form" },
         fld("File name", h("div", { class: "ed-pdf-namerow" }, nameIn, h("span", { class: "ed-pdf-ext", text: ".pdf" }))),
         rangeSeg ? fld("Pages", rangeSeg) : null,
         fld("Page content", modeSeg),
         dpiFld,
+        formFld,
+        formNote,
+        h("div", { class: "ed-pdf-fld" }, h("label", { class: "ed-pdf-check" }, numChk, h("span", { text: "Add page numbers" })), numOpts),
+        notesNote,
         h("div", { class: "ed-pdf-fld" }, h("label", { class: "ed-pdf-check" }, compChk, h("span", { text: "Make the file smaller (compress images)" }))),
         qFld,
         fld("Password (optional)", pwIn),
@@ -2769,6 +3366,24 @@
         warnChars ? h("p", { class: "ed-pdf-warn", text: `${plural(warnChars, "text box")} use characters outside the standard PDF fonts. Those characters will show as ?.` }) : null);
       function syncUi() {
         dpiFld.hidden = !o.flatten;
+        numOpts.hidden = !o.numbers;
+        for (const b of numPosSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === o.numPos));
+        for (const b of numFmtSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === o.numFmt));
+        notesNote.hidden = !noteCount;
+        notesNote.textContent = o.flatten ? `${plural(noteCount, "note")} will be left out: pages that become pictures cannot hold comments.` : `${plural(noteCount, "note")} become comments readers can open in any PDF app.`;
+        {
+          const pgs = o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages;
+          const forms = formsIn(pgs);
+          const kept = catalogKept(pgs, new Map(pgs.filter(pageHasRedact).map((p) => [p.id, 1])));
+          formFld.hidden = !forms.length || o.flatten || !kept;
+          formNote.hidden = !forms.length;
+          const filled = forms.reduce((n, sc) => n + filledCount(sc), 0), total = forms.reduce((n, sc) => n + sc.form.fields.length, 0);
+          formNote.textContent = !forms.length ? "" : o.flatten ? `Form: ${filled} of ${total} fields filled. They become part of the page pictures.`
+            : !kept ? `Form: ${filled} of ${total} fields filled. Pages were added, removed or combined, so the fields are flattened: their values become part of the page and can no longer be edited.`
+            : o.flattenForm ? `Form: ${filled} of ${total} fields filled. Flattened, the values become part of the page and can no longer be edited.`
+            : `Form: ${filled} of ${total} fields filled. The fields stay fillable in any PDF reader.`;
+          for (const b of formSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.v === "flat") === o.flattenForm));
+        }
         qFld.hidden = !o.compress;
         const pages = o.range === "sel" ? selCount : allCount;
         note.textContent = o.flatten
@@ -2802,7 +3417,7 @@
         dlg.body.textContent = "";
         dlg.body.append(status, bar, EP.meter({ dlOnly: true }));
         dlg.btns.go.hidden = true;
-        const steps = 1 + (o.compress ? 1 : 0) + (o.password ? 1 : 0);
+        const steps = 1 + (o.numbers ? 1 : 0) + (o.compress ? 1 : 0) + (o.password ? 1 : 0);
         let stepNo = 0;
         const stepProg = (f, text) => setProg((stepNo + clamp(f, 0, 1)) / steps, text);
         try {
@@ -2811,15 +3426,23 @@
           let bytes;
           const hasRed = !o.flatten && redactCount(pages) > 0;
           const common = {
-            title: name, cancelled: () => cancelled, setCancel: (f) => { cancelFn = f; },
+            title: name, cancelled: () => cancelled, setCancel: (f) => { cancelFn = f; }, flattenForm: o.flattenForm, onForm: () => stepProg(0, "Filling in the form…"), onNotes: (n) => stepProg(0.95, `Adding ${plural(n, "note")}…`),
             onProgress: (d, t) => stepProg(hasRed ? 0.7 + (0.3 * d) / t : d / t, `Building page ${Math.min(d + 1, t)} of ${t}…`),
             onRedact: (d, t) => stepProg((0.7 * d) / t, `Removing redacted content: page ${d} of ${t}…`),
           };
           if (o.flatten) bytes = await buildFlattened(pages, { ...common, dpi: o.dpi });
           else bytes = await buildVector(pages, common);
           lowDpi = common.lowDpiPages || 0;
+          const formDone = formsIn(pages).length ? (o.flatten || common.formFlattened ? " · form flattened" : " · form kept fillable") : "";
           if (cancelled) throw new Error("Cancelled");
           stepNo++;
+          if (o.numbers) {
+            setProg(stepNo / steps, "Numbering the pages…");
+            const run = engine.run(["pdf.page-numbers"], { pipeline: { steps: [{ tool: "pdf.page-numbers", opts: { format: o.numFmt, position: o.numPos, size: 10, margin: 24 } }] } }, bytes, `${name}.pdf`);
+            cancelFn = run.cancel;
+            bytes = new Uint8Array(engineOutputs(await run.promise)[0].data);
+            stepNo++;
+          }
           if (o.compress) {
             setProg(stepNo / steps, "Compressing…");
             const run = engine.run(["pdf.compress"], { pipeline: { steps: [{ tool: "pdf.compress", opts: { quality: o.quality, max_dpi: 150 } }] } }, bytes, `${name}.pdf`);
@@ -2843,7 +3466,7 @@
           running = false;
           download(bytes, resultName);
           dlg.body.textContent = "";
-          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }))));
+          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${formDone}${o.numbers ? " · numbered" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }))));
           dlg.foot.textContent = "";
           dlg.foot.append(
             h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => dlg.close() }, "Close"),
@@ -2870,10 +3493,13 @@
     const visibleEditor = () => root.isConnected && root.getClientRects().length > 0;
     listen(window, "keydown", (e) => {
       if (disposed || !visibleEditor() || dialogOpen()) return;
-      if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key;
       const key = k.length === 1 ? k.toLowerCase() : k;
+      // find works from anywhere in the editor, also from a text box (the find box itself included)
+      if (mod && key === "f" && !e.altKey && S.pages.length) { e.preventDefault(); openFind(); return; }
+      if (mod && key === "g" && F.open) { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); return; }
+      if (isTyping(e.target)) return;
       if (mod && key === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (mod && key === "y") { e.preventDefault(); redo(); return; }
       if (mod && key === "e") { e.preventDefault(); openExport(); return; }
@@ -2886,6 +3512,7 @@
       if (k === "Escape") {
         // Handled here, so the shell must not also leave the editor; with nothing to close or clear, Esc is left to the shell (back to the previous page).
         if (menuEl) { e.preventDefault(); closeMenu(); return; }
+        if (F.open) { e.preventDefault(); closeFind(); return; }
         if (S.view === "page") { e.preventDefault(); if (S.annSel) { S.annSel = null; refreshAnnSel(); } else if (S.tool !== "select") chooseTool("select"); else setView("organize"); } else if (S.sel.size) { e.preventDefault(); S.sel = new Set(); refreshSelection(); }
         return;
       }
@@ -2959,7 +3586,8 @@
         toast("Restored your last session. New clears it.");
       }
       refresh();
-      if (S.pages.length) ui.org.focus({ preventScroll: true });
+      // a restored session gets keyboard focus, unless the person is already working in the editor (a sample opened meanwhile)
+      if (S.pages.length && !root.contains(document.activeElement)) ui.org.focus({ preventScroll: true });
     })().catch((e) => toast(e && e.message ? e.message : "The editor could not start."));
 
     return () => {

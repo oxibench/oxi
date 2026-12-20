@@ -386,7 +386,7 @@ try {
   await ev(`T.paste({ 'text/html': '<h2 style="color:red">Pasted head</h2><p>Para with <b>bold</b> and <a href="https://x.org" onclick="evil()">a link</a></p><ul><li>one</li><li>two</li></ul>', 'text/plain': 'Pasted head' })`);
   await settle(80);
   const pasted = await html();
-  t.ok('pasting HTML keeps heading, bold, link and list, drops styles and handlers', /<h2>Pasted head<\/h2>/.test(pasted) && /<strong>bold<\/strong>/.test(pasted) && /<a href="https:\/\/x.org\/?">a link<\/a>/.test(pasted) && /<ul><li>one<\/li><li>two<\/li><\/ul>/.test(pasted) && !/color|onclick/.test(pasted), pasted);
+  t.ok('pasting HTML keeps heading, bold, link, list and text colour, drops handlers', /<h2><span class="ed-doc-st" style="color: #ff0000">Pasted head<\/span><\/h2>/.test(pasted) && /<strong>bold<\/strong>/.test(pasted) && /<a href="https:\/\/x.org\/?">a link<\/a>/.test(pasted) && /<ul><li>one<\/li><li>two<\/li><\/ul>/.test(pasted) && !/onclick|<h2 style/.test(pasted), pasted);
   await b.key('z', MOD);
   await settle(80);
   t.ok('one undo removes the whole paste', (await html()) === '<p>Start&nbsp;</p>' || (await html()) === '<p>Start </p>', await html());

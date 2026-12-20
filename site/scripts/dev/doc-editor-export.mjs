@@ -97,9 +97,10 @@ try {
   /* ---------------------------------------------------------------- RTF */
   {
     const r = await exportVia('rtf', 'rtf');
-    t.ok('RTF: the note lists what RTF loses', r.loss && /List nesting/.test(r.note) && /start number/.test(r.note) && /Horizontal lines/.test(r.note) && /alt text/.test(r.note), r.note);
+    t.ok('RTF: the note lists what RTF loses (list nesting is no longer one of them)', r.loss && !/List nesting/.test(r.note) && /start number/.test(r.note) && /Horizontal lines/.test(r.note) && /alt text/.test(r.note), r.note);
     t.ok('RTF: downloads an RTF file', Boolean(r.bytes) && r.bytes.subarray(0, 5).toString() === '{\\rtf', r.err);
     const { s } = await readBack(r.bytes, 'rtf', 'rtf');
+    t.ok('RTF read back keeps nested lists', s.nested === 2, s);
     t.ok('RTF read back: headings, bold, italic, underline, link, table, picture', s.h1 === 1 && s.h2 === 2 && s.strong >= 2 && s.em >= 1 && s.u >= 1 && s.link === 'https://example.com/report' && s.th + s.td >= 9 && Boolean(s.img), s);
   }
 

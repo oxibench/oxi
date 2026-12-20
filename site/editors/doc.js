@@ -35,6 +35,9 @@
   const MOD = MAC ? "⌘" : "Ctrl+";
   const SHIFT = MAC ? "⇧" : "Shift+";
   const ALT = MAC ? "⌥" : "Alt+";
+  /** Paper sizes in points, portrait. */
+  const PAGE_SIZES = { a4: { w: 595.3, h: 841.9, label: "A4" }, letter: { w: 612, h: 792, label: "Letter" }, legal: { w: 612, h: 1008, label: "Legal" }, a5: { w: 419.5, h: 595.3, label: "A5" } };
+  const MARGIN_PRESETS = [["normal", "Normal", [72, 72, 72, 72]], ["narrow", "Narrow", [36, 36, 36, 36]], ["moderate", "Moderate", [72, 54, 72, 54]], ["wide", "Wide", [72, 144, 72, 144]]];
 
   function h(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -105,6 +108,18 @@
     alt: "M4 5h16v14H4z M7.5 15l2.5-6 2.5 6 M8.5 13h3 M15.5 9v6",
     outline: "M4 6h10 M8 12h12 M8 18h12",
     format: "M4 20l5-14h2l5 14 M6.5 14h7 M17 8h4 M19 6v4",
+    textA: "M6.5 16L12 3.5 17.5 16 M8.6 11.5h6.8",
+    marker: "M14.5 3.5l5 5-7.5 7.5H7v-5z M9.5 13.5l2 2",
+    lineSp: "M11 6h9 M11 12h9 M11 18h9 M5.5 4.5v15 M3.5 6.5l2-2 2 2 M3.5 17.5l2 2 2-2",
+    sup: "M4 8l7 10 M11 8l-7 10 M15 6.2c0-.9.7-1.5 1.6-1.5.9 0 1.6.6 1.6 1.4 0 1.5-3.2 2.4-3.2 4.2h3.4",
+    sub: "M4 6l7 10 M11 6l-7 10 M15 15.2c0-.9.7-1.5 1.6-1.5.9 0 1.6.6 1.6 1.4 0 1.5-3.2 2.4-3.2 4.2h3.4",
+    footnote: "M4 8h9 M4 13h9 M4 18h6 M17.5 4v6 M16 5.3l1.5-1.3",
+    pageSetup: "M5 3h14v18H5z M8.5 7h7v10h-7z",
+    headerFooter: "M5 3h14v18H5z M8 6.5h8 M8 17.5h8 M8 10.5h8 M8 13.5h5",
+    merge: "M4 5h16v14H4z M12 5v3.5 M12 15.5V19 M7.5 12h9 M9.5 10l-2 2 2 2 M14.5 10l2 2-2 2",
+    split: "M4 5h16v14H4z M12 5v14 M8 12h-2 M18 12h-2",
+    fill: "M5.5 12.5l6.5-6.5 6 6-6.5 6.5z M12 6L9.5 3.5 M19.5 15.5c.8 1.1 1.2 2 1.2 2.6a1.2 1.2 0 01-2.4 0c0-.6.4-1.5 1.2-2.6z",
+    minus: "M6 12h12",
   };
   function ico(name, size) {
     const sv = svgEl("svg", { viewBox: "0 0 24 24", width: size || 18, height: size || 18, fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "ed-doc-ico" });
@@ -213,7 +228,7 @@
   const DROP = new Set(["script", "style", "template", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "svg", "math", "canvas", "video", "audio", "source", "track", "form", "input", "button", "select", "textarea", "option", "optgroup", "datalist", "link", "meta", "head", "title", "base", "param", "map", "area", "dialog", "slot", "xml", "portal", "fencedframe", "rp", "colgroup", "col"]);
   const BLOCK_TAGS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "blockquote", "pre", "hr", "section", "article", "header", "footer", "main", "aside", "nav", "figure", "figcaption", "address", "dl", "dt", "dd", "center", "details", "summary", "fieldset", "legend", "hgroup", "body", "html", "menu", "dir", "listing", "plaintext", "xmp"]);
   const BLOCK_SEL = [...BLOCK_TAGS].filter((t) => t !== "body" && t !== "html").join(",");
-  const MERGEABLE = new Set(["A", "STRONG", "EM", "U", "S", "CODE", "SUP", "SUB"]);
+  const MERGEABLE = new Set(["A", "STRONG", "EM", "U", "S", "CODE", "SUP", "SUB", "SPAN"]);
   const PB_MARK = new WeakSet();
   const tagOf = (n) => (n.localName || n.nodeName || "").toLowerCase();
   const styleOf = (n) => (n.getAttribute && n.getAttribute("style")) || "";
@@ -247,6 +262,116 @@
     const k = { px: 1, pt: 96 / 72, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pc: 16, em: 16 }[u];
     return n * k;
   }
+  /** Declarations with their values' case kept (font names). */
+  function rawDecls(style) {
+    const out = [];
+    for (const part of String(style).split(";")) {
+      const i = part.indexOf(":");
+      if (i < 0) continue;
+      out.push([part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()]);
+    }
+    return out;
+  }
+  /* Colours are read with a canvas context, which accepts every CSS colour form (names, rgb(), hsl(), #rgb) and hands back
+   * #rrggbb or rgba(). Anything it does not accept, or that is mostly transparent, is no colour. */
+  let colorCx = null;
+  function cssColor(v) {
+    const s = String(v || "").trim();
+    if (!s || s.length > 80 || /url\(|var\(|expression|attr\(|calc\(/i.test(s)) return null;
+    if (/^(inherit|initial|unset|revert|currentcolor|transparent|auto|windowtext|none)$/i.test(s)) return null;
+    if (!colorCx) { try { colorCx = document.createElement("canvas").getContext("2d"); } catch { return null; } if (!colorCx) return null; }
+    colorCx.fillStyle = "#010203";
+    colorCx.fillStyle = s;
+    const out = String(colorCx.fillStyle);
+    if (out === "#010203" && !/^#010203$/i.test(s)) return null;
+    if (/^#[0-9a-f]{6}$/i.test(out)) return out.toLowerCase();
+    const m = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/.exec(out);
+    if (!m || Number(m[4]) < 0.5) return null;
+    return `#${[m[1], m[2], m[3]].map((x) => Number(x).toString(16).padStart(2, "0")).join("")}`;
+  }
+  const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  /** A text colour worth keeping: not the automatic near-black, and not so light it would vanish on white paper. */
+  function textColor(v) {
+    const c = cssColor(v);
+    if (!c) return null;
+    const [r, g, b] = rgbOf(c);
+    if (Math.max(r, g, b) <= 0x40 && Math.max(r, g, b) - Math.min(r, g, b) <= 16) return null;
+    if (Math.min(r, g, b) >= 0xf0) return null;
+    return c;
+  }
+  /** A highlight worth keeping: not white or the page colour. */
+  function markColor(v) {
+    const c = cssColor(v);
+    if (!c) return null;
+    const [r, g, b] = rgbOf(c);
+    if (Math.min(r, g, b) >= 0xf6) return null;
+    return c;
+  }
+  const GENERIC_FONTS = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded|-apple-system|blinkmacsystemfont|emoji|math|fangsong|inherit|initial|unset|revert|segoe ui|helvetica neue)$/i;
+  /** The first named family of a font-family list, when it is a real font name. */
+  function cssFont(v) {
+    for (const part of String(v || "").split(",")) {
+      const name = part.trim().replace(/^["']|["']$/g, "").trim();
+      if (!name) continue;
+      if (GENERIC_FONTS.test(name)) return null;
+      if (!/^[\p{L}\p{N} ._-]{1,48}$/u.test(name) || /^(var|calc)\b/i.test(name)) return null;
+      return name;
+    }
+    return null;
+  }
+  const HTML_FONT_SIZES = { 1: 7.5, 2: 10, 3: 12, 4: 13.5, 5: 18, 6: 24, 7: 36 };
+  /** A font size in points from an absolute CSS length, 6 to 96 pt. */
+  function cssSizePt(v) {
+    const m = /^([\d.]+)\s*(px|pt)$/i.exec(String(v || "").trim());
+    if (!m) return null;
+    const pt = m[2].toLowerCase() === "px" ? Number(m[1]) * 0.75 : Number(m[1]);
+    if (!isFinite(pt) || pt < 6 || pt > 96) return null;
+    return Math.round(pt * 2) / 2;
+  }
+  /** The generic family shown when a font is not on this device (the file keeps the name). */
+  const fontFallback = (f) => (/mono|courier|consol|menlo|code/i.test(f) ? "monospace" : /georgia|times|garamond|cambria|serif|book|palatino|baskerville|minion|roman/i.test(f) && !/sans/i.test(f) ? "serif" : "sans-serif");
+  /** Fonts offered in the font menu: common to Word, Pages and Google Docs. */
+  const FONTS = ["Arial", "Calibri", "Cambria", "Georgia", "Garamond", "Times New Roman", "Verdana", "Trebuchet MS", "Courier New"];
+  const quoteFont = (f) => (/^[\p{L}\p{N}_-]+$/u.test(f) ? f : `'${f.replace(/'/g, "")}'`);
+  /** The style attribute of a styled run (class ed-doc-st), in a fixed order so equal runs compare equal. */
+  function runCss(m) {
+    const p = [];
+    if (m.fg) p.push(`color: ${m.fg}`);
+    if (m.bg) p.push(`background-color: ${m.bg}`);
+    if (m.ff) p.push(`font-family: ${quoteFont(m.ff)}, ${fontFallback(m.ff)}`);
+    if (m.fs) p.push(`font-size: ${m.fs}pt`);
+    return p.join("; ");
+  }
+  /** Style of a styled run read back from its style attribute. */
+  function runMarks(style) {
+    const m = {};
+    for (const [k, v] of rawDecls(style)) {
+      if (k === "color") m.fg = textColor(v) || undefined;
+      else if (k === "background-color" || k === "background") m.bg = markColor(v) || undefined;
+      else if (k === "font-family") m.ff = cssFont(v) || undefined;
+      else if (k === "font-size") m.fs = cssSizePt(v) || undefined;
+    }
+    for (const k of Object.keys(m)) if (m[k] === undefined) delete m[k];
+    return m;
+  }
+  /** Paragraph look kept from a block: line spacing (a multiple) and left indent (points). */
+  function paraLook(n) {
+    const o = {};
+    for (const [k, v] of decls(styleOf(n))) {
+      if (k === "line-height") { const x = /^([\d.]+)(%)?$/.exec(v); if (x) { const lh = x[2] ? Number(x[1]) / 100 : Number(x[1]); if (lh >= 0.8 && lh <= 4) o.lh = Math.round(lh * 100) / 100; } }
+      else if (k === "margin-left" || k === "padding-left") { const px = lengthPx(v); if (px !== null && px > 4) o.ind = clamp(Math.round((px * 0.75) / 18) * 18, 0, 288); }
+    }
+    if (o.ind === 0) delete o.ind;
+    if (o.lh === 1.6) delete o.lh; // the page's own spacing
+    return o;
+  }
+  function applyLook(b, look) {
+    if (!look) return b;
+    if (look.lh) b.style.lineHeight = String(look.lh);
+    if (look.ind) b.style.marginLeft = `${look.ind}pt`;
+    return b;
+  }
+
   /** A link target we allow: http(s), mailto or an in-document #anchor. Tracking parameters and Google's redirect wrapper are removed. */
   function safeHref(raw) {
     if (!raw) return null;
@@ -282,6 +407,9 @@
 
   function makeSanitizer(images) {
     const mk = (t) => document.createElement(t);
+    /* Pasted and dropped HTML keeps colours, highlights and the usual marks, but not other apps' fonts, sizes and line spacing,
+     * which would leave a document in a dozen fonts. Our own runs (class ed-doc-st, copied from this editor) keep everything. */
+    let PASTE = false;
     function pageBreak() { const d = mk("div"); d.className = "ed-doc-pb"; d.setAttribute("contenteditable", "false"); return d; }
     function marksFor(node, tag, base) {
       const m = Object.assign({}, base);
@@ -294,8 +422,31 @@
         case "sup": m.sup = true; m.sub = false; break;
         case "sub": m.sub = true; m.sup = false; break;
         case "a": { const href = safeHref(node.getAttribute("href")); if (href) { m.href = href; m.u = false; } break; }
+        case "mark": m.bg = "#ffff00"; break;
+        case "font": {
+          const fg = textColor(node.getAttribute("color"));
+          if (fg) m.fg = fg; else if (node.hasAttribute("color")) delete m.fg;
+          if (PASTE) break;
+          const ff = cssFont(node.getAttribute("face"));
+          if (ff) m.ff = ff;
+          const sz = HTML_FONT_SIZES[parseInt(node.getAttribute("size") || "", 10)];
+          if (sz) m.fs = sz;
+          break;
+        }
         default: break;
       }
+      const block = BLOCK_TAGS.has(tag);
+      const fontsOk = !PASTE || hasClass(node, /\bed-doc-st\b/);
+      for (const [k, v] of rawDecls(styleOf(node))) {
+        if (k === "color") { const c = textColor(v); if (c) m.fg = c; else if (cssColor(v)) delete m.fg; }
+        else if ((k === "background-color" || k === "background") && !block) { const c = markColor(v); if (c) m.bg = c; else if (cssColor(v)) delete m.bg; }
+        else if (k === "font-family" && fontsOk) { const f = cssFont(v); if (f) m.ff = f; }
+        else if (k === "font-size" && fontsOk) { const s = cssSizePt(v); if (s) m.fs = s; }
+      }
+      // Headings, code and links carry their own look: a size or a link colour on them is not run formatting.
+      if (/^h[1-6]$/.test(tag)) delete m.fs;
+      if (m.code) { delete m.ff; }
+      if (m.href && m.fg && /^#(0000ee|0563c1|1155cc|1a0dab|0645ad|1a5fd0)$/.test(m.fg)) delete m.fg;
       for (const [k, v] of decls(styleOf(node))) {
         if (k === "font-weight") { if (/bold|bolder|^[6-9]00/.test(v)) m.b = true; else if (/normal|lighter|^[1-5]00/.test(v)) m.b = false; }
         else if (k === "font-style") { if (/italic|oblique/.test(v)) m.i = true; else if (/normal/.test(v)) m.i = false; }
@@ -317,6 +468,7 @@
       if (m.u) wrap("u");
       if (m.i) wrap("em");
       if (m.b) wrap("strong");
+      if (m.fg || m.bg || m.ff || m.fs) { const sp = mk("span"); sp.className = "ed-doc-st"; sp.setAttribute("style", runCss(m)); sp.append(n); n = sp; }
       if (m.href) { const a = mk("a"); a.setAttribute("href", m.href); a.append(n); n = a; }
       return n;
     }
@@ -363,13 +515,44 @@
       }
       return marks.href ? wrapMarks(img, { href: marks.href }) : img;
     }
+    function fieldChip(kind) {
+      const f = mk("span");
+      f.className = "oxi-field";
+      f.setAttribute("data-field", kind === "page-count" ? "page-count" : "page-number");
+      f.setAttribute("contenteditable", "false");
+      f.textContent = "#";
+      return f;
+    }
+    function noteChip(text, W) {
+      const f = mk("sup");
+      f.className = "ed-doc-fn";
+      f.setAttribute("contenteditable", "false");
+      f.setAttribute("data-note", String(text || "").replace(/\s+/g, " ").trim().slice(0, 4000));
+      f.textContent = String(++W.fnN);
+      return f;
+    }
+    /** The note a reference points to, when it is a footnote reference (ours, or the engine's and pandoc's `a.footnote-ref`). */
+    function noteOf(node, tag, W) {
+      if (tag === "sup" && hasClass(node, /\bed-doc-fn\b/)) return { text: node.getAttribute("data-note") || "" };
+      let a = null;
+      if (tag === "a") a = node;
+      else if (tag === "sup") { const kids = [...node.children]; if (kids.length === 1 && tagOf(kids[0]) === "a" && !/\S/.test([...node.childNodes].filter((c) => c.nodeType === 3).map((c) => c.data).join(""))) a = kids[0]; }
+      if (!a || !W.notes.size) return null;
+      const id = String(a.getAttribute("href") || "").replace(/^#/, "");
+      if (!id || !W.notes.has(id)) return null;
+      if (!hasClass(a, /\bfootnote-ref\b/) && !/noteref/.test(a.getAttribute("epub:type") || "") && tag !== "sup" && !hasClass(node.parentNode || node, /\bfootnote-ref\b/)) return null;
+      return { text: W.notes.get(id) };
+    }
     function inl(node, marks, dest, W) {
       if (++W.count > W.limit) { W.stats.truncated = true; return; }
       if (node.nodeType === 3) { addText(dest, node.data, marks, W); return; }
       if (node.nodeType !== 1) return;
       const tag = tagOf(node);
       if (DROP.has(tag)) { if (tag === "script") W.stats.scripts++; return; }
-      if (isHeaderFooter(node, tag)) { W.stats.headerFooter++; return; }
+      if (W.skip.has(node)) return;
+      if (isHeaderFooter(node, tag)) { keepHeaderFooter(node, tag, W); return; }
+      if (tag === "span" && hasClass(node, /\boxi-field\b/)) { dest.append(fieldChip(node.getAttribute("data-field"))); return; }
+      if (tag === "sup" || tag === "a") { const note = noteOf(node, tag, W); if (note) { dest.append(noteChip(note.text, W)); return; } }
       if (tag === "br") {
         if (PB_BEFORE.test(styleOf(node)) || PB_AFTER.test(styleOf(node))) { const p = mk("hr"); PB_MARK.add(p); dest.append(p); return; }
         dest.append(mk("br"));
@@ -408,7 +591,7 @@
       let c = el.firstChild;
       while (c) {
         const nx = c.nextSibling;
-        if (c.nodeType === 1 && nx && nx.nodeType === 1 && c.tagName === nx.tagName && MERGEABLE.has(c.tagName) && (c.tagName !== "A" || c.getAttribute("href") === nx.getAttribute("href"))) {
+        if (c.nodeType === 1 && nx && nx.nodeType === 1 && c.tagName === nx.tagName && MERGEABLE.has(c.tagName) && (c.tagName !== "A" || c.getAttribute("href") === nx.getAttribute("href")) && (c.tagName !== "SPAN" || (c.className === "ed-doc-st" && nx.className === "ed-doc-st" && c.getAttribute("style") === nx.getAttribute("style"))) && !(c.classList.contains("ed-doc-fn") || nx.classList.contains("ed-doc-fn"))) {
           while (nx.firstChild) c.append(nx.firstChild);
           nx.remove();
           continue;
@@ -435,7 +618,7 @@
         break;
       }
       // empty inline wrappers
-      for (const e of [...el.querySelectorAll("a,strong,em,u,s,code,sup,sub")]) if (!e.firstChild) e.remove();
+      for (const e of [...el.querySelectorAll("a,strong,em,u,s,code,sup:not(.ed-doc-fn),sub,span.ed-doc-st")]) if (!e.firstChild) e.remove();
     }
     function removeUp(n, stop) {
       let p = n.parentNode;
@@ -461,7 +644,23 @@
         out.append(p);
       }
     }
-    function newBlock(tag, align) { const b = mk(tag); if (align) b.style.textAlign = align; return b; }
+    function newBlock(tag, align, look) {
+      const b = mk(tag);
+      if (align) b.style.textAlign = align;
+      if (look && PASTE && look.lh && ![1, 1.15, 1.5, 2].includes(look.lh)) delete look.lh;
+      return applyLook(b, look);
+    }
+    /** The first page header and footer are kept (W.hf), sanitized like the body; later ones are counted. */
+    function keepHeaderFooter(node, tag, W) {
+      const key = tag === "header" ? "head" : "foot";
+      if (!W.hf || W.hf[key]) { W.stats.headerFooter++; return; }
+      const f = document.createDocumentFragment();
+      const keepNotes = W.fnN;
+      blocks(node, f, { marks: {}, align: "" }, W);
+      W.fnN = keepNotes;
+      for (const n of f.querySelectorAll ? f.querySelectorAll("sup.ed-doc-fn, .ed-doc-pb") : []) n.remove();
+      W.hf[key] = f;
+    }
     function isHeaderFooter(node, tag) { return (tag === "header" || tag === "footer") && hasClass(node, /\boxi-(header|footer)\b/); }
     function isBreakEl(node, tag) {
       if (tag === "img" || tag === "table") return false;
@@ -484,7 +683,8 @@
         if (node.nodeType !== 1) continue;
         const tag = tagOf(node);
         if (DROP.has(tag)) { if (tag === "script") W.stats.scripts++; continue; }
-        if (isHeaderFooter(node, tag)) { W.stats.headerFooter++; continue; }
+        if (W.skip.has(node)) continue;
+        if (isHeaderFooter(node, tag)) { keepHeaderFooter(node, tag, W); continue; }
         if (isBreakEl(node, tag)) { flush(); out.append(pageBreak()); continue; }
         if (BLOCK_TAGS.has(tag) || (node.querySelector && node.querySelector(BLOCK_SEL))) { flush(); block(node, tag, out, C, W); continue; }
         para = para || newBlock("p", C.align);
@@ -500,14 +700,14 @@
       const marks = marksFor(el, tag, C.marks);
       switch (tag) {
         case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": {
-          const hb = newBlock(C.inQuote ? "p" : tag, align);
+          const hb = newBlock(C.inQuote ? "p" : tag, align, paraLook(el));
           for (const c of [...el.childNodes]) inl(c, marks, hb, W);
           emit(hb, out, W);
           break;
         }
         case "p": case "dt": case "dd": case "figcaption": case "caption": case "summary": case "legend": case "address": case "li": {
           const asHead = tag === "p" && hasClass(el, /\bMsoTitle\b/) && !C.inQuote;
-          const b = newBlock(asHead ? "h1" : "p", align);
+          const b = newBlock(asHead ? "h1" : "p", align, C.inQuote ? null : Object.assign(paraLook(el), tag === "li" ? { ind: undefined } : {}));
           for (const c of [...el.childNodes]) inl(c, marks, b, W);
           emit(b, out, W);
           break;
@@ -576,7 +776,7 @@
         if (c.nodeType !== 1) continue;
         const t = tagOf(c);
         if (DROP.has(t)) continue;
-        if (t === "li") { const li = addLi(); const a = alignOf(c); if (a) li.style.textAlign = a; liContent(c, li, depth, W, marksFor(c, t, {})); continue; }
+        if (t === "li") { const li = addLi(); const a = alignOf(c); if (a) li.style.textAlign = a; const lk = paraLook(c); if (lk.lh) li.style.lineHeight = String(lk.lh); liContent(c, li, depth, W, marksFor(c, t, {})); continue; }
         if (t === "ul" || t === "ol") {
           if (depth >= 8) { liContent(c, last || addLi(), depth, W, {}); continue; }
           const sub = list(c, depth + 1, W);
@@ -623,6 +823,23 @@
       if (!rows.length) return null;
       if (!rows.some((r) => r.head) && [...rows[0].tr.children].every((c) => tagOf(c) === "th")) rows[0].head = true;
       const T = mk("table");
+      // Column widths (points) from <colgroup><col>: the engine writes them and reads them back.
+      const widths = [];
+      for (const cg of [...el.children].filter((c) => tagOf(c) === "colgroup")) {
+        const cols = [...cg.children].filter((c) => tagOf(c) === "col");
+        for (const col of (cols.length ? cols : [cg])) {
+          let px = null;
+          for (const [k, v] of decls(styleOf(col))) if (k === "width") px = lengthPx(v);
+          if (px === null && /^\s*[\d.]+\s*(px)?\s*$/.test(col.getAttribute("width") || "")) px = parseFloat(col.getAttribute("width"));
+          const span = clamp(parseInt(col.getAttribute("span") || "1", 10) || 1, 1, 100);
+          for (let i = 0; i < span && widths.length < 100; i++) widths.push(px);
+        }
+      }
+      if (widths.length && widths.every((w) => w !== null && w >= 8 && w <= 4000)) {
+        const cg = mk("colgroup");
+        for (const w of widths) { const col = mk("col"); col.style.width = `${Math.round(w * 0.75 * 10) / 10}pt`; cg.append(col); }
+        T.append(cg);
+      }
       const thead = mk("thead"), tbody = mk("tbody");
       let n = 0;
       for (const r of rows.slice(0, 2000)) {
@@ -637,6 +854,10 @@
           if (rs > 1 && rs <= 2000) cell.setAttribute("rowspan", String(rs));
           const a = alignOf(c);
           if (a) cell.style.textAlign = a;
+          let fill = null;
+          for (const [k, v] of decls(styleOf(c))) if (k === "background-color" || k === "background") fill = markColor(v) || fill;
+          if (!fill && c.getAttribute("bgcolor")) fill = markColor(c.getAttribute("bgcolor"));
+          if (fill) cell.style.backgroundColor = fill;
           cellContent(c, cell, W, marksFor(c, tagOf(c), {}));
           mergeAdjacent(cell);
           trimEdges(cell, W);
@@ -712,30 +933,57 @@
       }
       return "";
     }
+    /** Page size and margins (points) from the first @page rule, as the engine writes it. */
     function pageOf(doc) {
       for (const st of doc.querySelectorAll ? doc.querySelectorAll("style") : []) {
-        const m = /@page[^{]*\{[^}]*size\s*:\s*([\d.]+)(pt|px|in|mm|cm)?\s+([\d.]+)(pt|px|in|mm|cm)?/i.exec(st.textContent || "");
-        if (m) {
-          const w = (lengthPx(m[1] + (m[2] || "pt")) || 0) * 0.75;
-          if (Math.abs(w - 612) < 12) return "letter";
-          if (Math.abs(w - 595) < 12) return "a4";
+        const rule = /@page[^{]*\{([^}]*)\}/i.exec(st.textContent || "");
+        if (!rule) continue;
+        const out = {};
+        for (const [k, v] of decls(rule[1])) {
+          const nums = v.split(/\s+/).map((x) => lengthPx(x)).filter((x) => x !== null).map((x) => x * 0.75);
+          if (k === "size" && nums.length === 2 && nums.every((x) => x >= 72 && x <= 5000)) { out.w = nums[0]; out.h = nums[1]; }
+          else if (k === "size" && /landscape/.test(v)) out.landscape = true;
+          else if (k === "margin" && nums.length && nums.every((x) => x >= 0 && x <= 400)) {
+            const [t, r = t, b = t, l = r] = nums;
+            out.m = [t, r, b, l];
+          }
         }
+        if (out.w || out.m) return out;
       }
       return null;
     }
+    /** Footnote texts by id, and the note blocks to leave out of the body (they come back as footnotes). */
+    function collectNotes(doc, W) {
+      const refs = [...doc.querySelectorAll("a[href^='#']")].filter((a) => hasClass(a, /\bfootnote-ref\b/) || /noteref/.test(a.getAttribute("epub:type") || "") || (a.parentElement && tagOf(a.parentElement) === "sup" && hasClass(a.parentElement, /\bfootnote-ref\b/)));
+      for (const a of refs.slice(0, 5000)) {
+        const id = (a.getAttribute("href") || "").slice(1);
+        if (!id || W.notes.has(id)) continue;
+        let el = null;
+        try { el = doc.getElementById(id); } catch { el = null; }
+        if (!el || el.contains(a)) continue;
+        const c = el.cloneNode(true);
+        for (const x of c.querySelectorAll("a.footnote-back, a[role='doc-backlink'], a[href^='#fnref']")) x.remove();
+        W.notes.set(id, (c.textContent || "").replace(/[↩︎]/g, "").replace(/\s+/g, " ").trim().slice(0, 4000));
+        const box = el.closest("section.footnotes, div.footnotes, aside.footnotes, section[epub\\:type~='footnotes'], aside");
+        W.skip.add(box && box !== doc.body ? box : el);
+      }
+      for (const hr of doc.querySelectorAll("hr.footnotes-sep")) W.skip.add(hr);
+    }
     return function sanitize(input, opts) {
       const o = opts || {};
-      const W = { keep: Boolean(o.keepSpaces), keepEmpty: Boolean(o.keepEmpty), count: 0, limit: o.limit || 400000, stats: { remoteImages: 0, droppedImages: 0, scripts: 0, headerFooter: 0, truncated: false } };
+      PASTE = Boolean(o.paste);
+      const W = { keep: Boolean(o.keepSpaces), keepEmpty: Boolean(o.keepEmpty), count: 0, limit: o.limit || 400000, notes: new Map(), skip: new WeakSet(), fnN: 0, hf: o.headerFooter === false ? null : { head: null, foot: null }, stats: { remoteImages: 0, droppedImages: 0, scripts: 0, headerFooter: 0, truncated: false } };
       let doc = null, root = input;
       if (typeof input === "string") {
         doc = new DOMParser().parseFromString(String(input).replace(/<base\b[^>]*>/gi, ""), "text/html");
         root = doc.body || doc.documentElement;
         wordLists(doc);
+        collectNotes(doc, W);
       }
       const frag = document.createDocumentFragment();
       blocks(root, frag, { marks: {}, align: "" }, W);
       const titleEl = doc && doc.querySelector("title");
-      return { frag, stats: W.stats, title: titleEl ? titleEl.textContent.trim().slice(0, 120) : "", page: doc ? pageOf(doc) : null };
+      return { frag, stats: W.stats, title: titleEl ? titleEl.textContent.trim().slice(0, 120) : "", page: doc ? pageOf(doc) : null, header: W.hf && W.hf.head, footer: W.hf && W.hf.foot };
     };
   }
 
@@ -771,7 +1019,7 @@
   }
 
   /* ================================================================ selection as text offsets (survives DOM rebuilds) */
-  const isAtom = (n) => n.nodeType === 1 && (n.tagName === "IMG" || n.tagName === "BR" || n.tagName === "HR" || (n.classList && n.classList.contains("ed-doc-pb")));
+  const isAtom = (n) => n.nodeType === 1 && (n.tagName === "IMG" || n.tagName === "BR" || n.tagName === "HR" || (n.classList && (n.classList.contains("ed-doc-pb") || n.classList.contains("ed-doc-fn") || n.classList.contains("oxi-field"))));
   const BLOCK_RE = /^(P|H[1-6]|LI|PRE|TD|TH|BLOCKQUOTE|UL|OL|TABLE|TR|THEAD|TBODY|DIV)$/;
   const isBlockEl = (n) => n.nodeType === 1 && BLOCK_RE.test(n.tagName);
   function offsetOf(root, node, off) {
@@ -822,6 +1070,8 @@
       open: false,
       name: "Untitled document",
       page: store.get("oxi.doced.page", "a4"),
+      pw: 595.3, ph: 841.9, landscape: false, margins: [72, 72, 72, 72],
+      hf: { head: "", foot: "" },
       panel: store.get("oxi.doced.panel", typeof innerWidth === "number" ? innerWidth >= 1180 : true),
       panelTab: "outline",
       typing: null, typingBefore: null, typeTimer: 0,
@@ -984,32 +1234,56 @@
     TB.style = ui.styleBtn;
     ui.tableOps = h("button", { type: "button", class: "ed-doc-tb ed-doc-tb--txt", title: "Table: rows, columns, header", "aria-label": "Table options", "aria-haspopup": "menu", "data-cmd": "tableops", hidden: true, onClick: () => openTableMenu() }, ico("tableEdit"), h("span", { text: "Table" }), ico("chevD", 14));
     TB.tableops = ui.tableOps;
+    ui.fontBtn = h("button", { type: "button", class: "ed-doc-tb ed-doc-fontbtn", "aria-haspopup": "menu", "aria-label": "Font", title: "Font", "data-cmd": "font", onClick: () => openFontMenu() }, h("span", { class: "ed-doc-fontlbl", text: "Default" }), ico("chevD", 14));
+    TB.font = ui.fontBtn;
+    ui.sizeIn = h("input", { type: "text", class: "ed-doc-sizein", inputmode: "decimal", "aria-label": "Font size in points", title: "Font size", autocomplete: "off", spellcheck: "false", maxlength: "4", value: "12" });
+    ui.sizeIn.addEventListener("mousedown", () => { S.saved = selOffsets() || S.saved; });
+    ui.sizeIn.addEventListener("focus", () => { ui.sizeIn.select(); });
+    ui.sizeIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); const v = Math.round(clamp(parseFloat(ui.sizeIn.value) || 12, 6, 96) * 2) / 2; focusEditor(); styleRun("fs", v, "Font size"); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); focusEditor(); refreshToolbar(); }
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); focusEditor(); bumpSize(e.key === "ArrowUp" ? 1 : -1); setTimeout(() => ui.sizeIn.focus(), 0); }
+    });
+    ui.sizeGroup = h("span", { class: "ed-doc-size", role: "group", "aria-label": "Font size" },
+      tbBtn("sizeDown", "minus", "Smaller text", `${SHIFT}${MOD},`, () => bumpSize(-1)), ui.sizeIn, tbBtn("sizeUp", "plus", "Bigger text", `${SHIFT}${MOD}.`, () => bumpSize(1)));
+    const swatchBtn = (id, icon, label, onClick) => { const b = tbBtn(id, icon, label, "", onClick); b.classList.add("ed-doc-tb--swatch"); b.setAttribute("aria-haspopup", "dialog"); b.append(h("i", { class: "ed-doc-swbar", "aria-hidden": "true" })); return b; };
     ui.bar = h("div", { class: "ed-doc-bar", role: "toolbar", "aria-label": "Formatting" },
       ui.styleBtn, sep(),
       tbBtn("bold", "bold", "Bold", `${MOD}B`, () => inlineCmd("bold", "Bold")),
       tbBtn("italic", "italic", "Italic", `${MOD}I`, () => inlineCmd("italic", "Italic")),
       tbBtn("underline", "underline", "Underline", `${MOD}U`, () => inlineCmd("underline", "Underline")),
-      tbBtn("strike", "strike", "Strikethrough", `${SHIFT}${MOD}X`, () => inlineCmd("strikeThrough", "Strikethrough")),
-      tbBtn("code", "code", "Inline code", `${SHIFT}${MOD}C`, () => toggleInlineCode()),
+      swatchBtn("color", "textA", "Text colour", () => openColorPop("fg")),
+      swatchBtn("highlight", "marker", "Highlight colour", () => openColorPop("bg")),
       tbBtn("link", "link", "Link", `${MOD}K`, () => openLinkEditor()),
       sep(),
-      tbBtn("ul", "ul", "Bulleted list", `${SHIFT}${MOD}8`, () => toggleList("ul")),
-      tbBtn("ol", "ol", "Numbered list", `${SHIFT}${MOD}7`, () => toggleList("ol")),
-      tbBtn("outdent", "outdent", "Decrease indent", `${SHIFT}Tab`, () => listIndent(-1)),
-      tbBtn("indent", "indent", "Increase indent", "Tab", () => listIndent(1)),
+      ui.fontBtn, ui.sizeGroup,
       sep(),
       tbBtn("alignL", "alignL", "Align left", `${SHIFT}${MOD}L`, () => setAlign("")),
       tbBtn("alignC", "alignC", "Center", `${SHIFT}${MOD}E`, () => setAlign("center")),
       tbBtn("alignR", "alignR", "Align right", `${SHIFT}${MOD}R`, () => setAlign("right")),
       tbBtn("alignJ", "alignJ", "Justify", `${SHIFT}${MOD}J`, () => setAlign("justify")),
+      tbBtn("spacing", "lineSp", "Line spacing", "", () => openSpacingMenu()),
+      sep(),
+      tbBtn("ul", "ul", "Bulleted list", `${SHIFT}${MOD}8`, () => toggleList("ul")),
+      tbBtn("ol", "ol", "Numbered list", `${SHIFT}${MOD}7`, () => toggleList("ol")),
+      tbBtn("outdent", "outdent", "Decrease indent", `${MOD}[`, () => listIndent(-1)),
+      tbBtn("indent", "indent", "Increase indent", `${MOD}]`, () => listIndent(1)),
       sep(),
       tbBtn("table", "table", "Insert table", "", () => openTablePicker()),
       ui.tableOps,
       tbBtn("image", "image", "Insert picture", "", () => pickImages()),
+      tbBtn("footnote", "footnote", "Footnote", `${ALT}${MOD}F`, () => insertFootnote()),
       tbBtn("rule", "rule", "Horizontal line", "", () => insertRule()),
       tbBtn("pagebreak", "pagebreak", "Page break", `${MOD}Enter`, () => insertPageBreak()),
       sep(),
+      tbBtn("strike", "strike", "Strikethrough", `${SHIFT}${MOD}X`, () => inlineCmd("strikeThrough", "Strikethrough")),
+      tbBtn("sup", "sup", "Superscript", `${MOD}.`, () => toggleScript("sup")),
+      tbBtn("sub", "sub", "Subscript", `${MOD},`, () => toggleScript("sub")),
+      tbBtn("code", "code", "Inline code", `${SHIFT}${MOD}C`, () => toggleInlineCode()),
       tbBtn("clear", "clear", "Clear formatting", `${MOD}\\`, () => clearFormatting()),
+      sep(),
+      tbBtn("pagesetup", "pageSetup", "Page setup", "", () => openPageSetup()),
+      tbBtn("headfoot", "headerFooter", "Header, footer and page numbers", "", () => openHeaderFooter("head")),
       h("span", { class: "ed-doc-grow" }),
       tbBtn("find", "search", "Find and replace", `${MOD}F`, () => openFind()));
     // Toolbar buttons never take focus from the page: the selection stays where it was.
@@ -1020,16 +1294,27 @@
 
     /* ---- the page */
     ui.ed = h("div", { class: "ed-doc-content", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Document", spellcheck: "true", translate: "no" });
-    ui.page = h("div", { class: "ed-doc-page" }, ui.ed);
+    const hfBox = (key, label) => {
+      const el = h("div", { class: `ed-doc-hf ed-doc-hf--${key}`, role: "button", tabindex: "0", "aria-label": `${label}: click to edit`, title: `${label}: click to edit`, hidden: true, onClick: () => openHeaderFooter(key), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openHeaderFooter(key); } } });
+      return el;
+    };
+    ui.hdr = hfBox("head", "Header");
+    ui.ftr = hfBox("foot", "Footer");
+    ui.notes = h("div", { class: "ed-doc-notes", hidden: true });
+    ui.page = h("div", { class: "ed-doc-page" }, ui.hdr, ui.ed, ui.notes, ui.ftr);
     ui.imgBox = h("div", { class: "ed-doc-imgbox", hidden: true, "aria-hidden": "true" }, h("span", { class: "ed-doc-imgh", title: "Drag to resize" }));
     ui.imgBar = h("div", { class: "ed-doc-imgbar", role: "toolbar", "aria-label": "Picture", hidden: true },
       h("button", { type: "button", class: "ed-doc-chip", onClick: () => sizeImage(0.33), title: "One third of the page width" }, "Small"),
       h("button", { type: "button", class: "ed-doc-chip", onClick: () => sizeImage(0.5), title: "Half the page width" }, "Medium"),
       h("button", { type: "button", class: "ed-doc-chip", onClick: () => sizeImage(1), title: "The full page width" }, "Full width"),
+      h("span", { class: "ed-doc-imgalign", role: "group", "aria-label": "Place on the line" },
+        ...[["left", "alignL", "Left"], ["center", "alignC", "Centre"], ["right", "alignR", "Right"]].map(([v, icon, name]) =>
+          h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", "data-align": v, "aria-pressed": "false", "aria-label": `Picture on the ${name.toLowerCase()}`, title: name === "Centre" ? "Centre the picture" : `Picture on the ${name.toLowerCase()}`, onClick: () => alignImage(v) }, ico(icon, 16)))),
       h("button", { type: "button", class: "ed-doc-chip", onClick: () => editAlt() }, ico("alt", 16), "Alt text"),
       h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", "aria-label": "Delete picture", title: "Delete picture", onClick: () => deleteImage() }, ico("trash", 16)));
     ui.linkBubble = h("div", { class: "ed-doc-linkbub", hidden: true, role: "toolbar", "aria-label": "Link" });
-    ui.sheetWrap = h("div", { class: "ed-doc-sheetwrap" }, ui.page, ui.imgBox, ui.imgBar, ui.linkBubble);
+    ui.colLayer = h("div", { class: "ed-doc-collayer", "aria-hidden": "true" });
+    ui.sheetWrap = h("div", { class: "ed-doc-sheetwrap" }, ui.page, ui.colLayer, ui.imgBox, ui.imgBar, ui.linkBubble);
     ui.stage = h("main", { class: "ed-doc-stage" }, ui.sheetWrap);
     listen(ui.imgBar, "mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
     listen(ui.linkBubble, "mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
@@ -1083,12 +1368,15 @@
     ui.body = h("div", { class: "ed-doc-body" }, ui.stage, ui.side, ui.scrim);
     root.append(ui.top, ui.bar, ui.body, ui.empty, ui.busy, ui.live, docInput, imgInput);
     mount.append(root);
+    setPage(store.get("oxi.doced.setup", null) || S.page, true);
     const say = (t) => { ui.live.textContent = ""; setTimeout(() => { ui.live.textContent = t; }, 20); };
 
     const ed = ui.ed;
     try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch { /* old browser */ }
     const inEd = (n) => Boolean(n) && (n === ed || ed.contains(n));
-    const focusEditor = () => { if (S.open) { ed.focus({ preventScroll: true }); restoreSaved(); } };
+    // Coming back from a toolbar field, popover or dialog: put back the selection the page had when it lost focus
+    // (focusing a contenteditable on its own drops the caret at the start).
+    const focusEditor = () => { if (!S.open) return; const back = document.activeElement !== ed; ed.focus({ preventScroll: true }); if (back && S.saved) setSelOffsets(S.saved); restoreSaved(); };
 
     /* ================================================================ selection helpers */
     function curRange() {
@@ -1137,7 +1425,7 @@
       if (!curRange()) { const last = ed.lastElementChild; if (last) caretAtEnd(last); }
     }
     function ensureRange() {
-      if (document.activeElement !== ed) ed.focus({ preventScroll: true });
+      if (document.activeElement !== ed) { ed.focus({ preventScroll: true }); if (S.saved) setSelOffsets(S.saved); }
       restoreSaved();
       return curRange();
     }
@@ -1224,12 +1512,20 @@
 
     /* ================================================================ history */
     const H = { list: [], i: -1 };
-    function snap(label, before) { return { html: ed.innerHTML, sel: selOffsets(), before: before || null, label }; }
+    const docMeta = () => JSON.stringify({ hf: S.hf, ps: pageState() });
+    function snap(label, before) {
+      // the chosen-cells highlight is screen state, not document state: keep it out of history
+      const on = [...ed.querySelectorAll(".is-csel")];
+      for (const c of on) { c.classList.remove("is-csel"); if (!c.className) c.removeAttribute("class"); }
+      const html = ed.innerHTML;
+      for (const c of on) c.classList.add("is-csel");
+      return { html, meta: docMeta(), sel: selOffsets(), before: before || null, label };
+    }
     function histReset(label) { H.list = [snap(label || "Open")]; H.i = 0; S.typing = null; refreshTop(); }
     function push(label, before) {
       const s = snap(label, before);
       const top = H.list[H.i];
-      if (top && top.html === s.html) { top.sel = s.sel; return false; }
+      if (top && top.html === s.html && top.meta === s.meta) { top.sel = s.sel; return false; }
       H.list.length = H.i + 1;
       H.list.push(s);
       H.i++;
@@ -1247,6 +1543,11 @@
     }
     function restoreSnap(s, sel) {
       ed.innerHTML = s.html;
+      CS.table = CS.a = CS.b = null;
+      ed.classList.remove("is-csel-on");
+      if (s.meta && s.meta !== docMeta()) {
+        try { const m = JSON.parse(s.meta); S.hf = m.hf; setPage(m.ps, true); paintHeaderFooter(); } catch { /* keep */ }
+      }
       hideImageUi();
       ed.focus({ preventScroll: true });
       setSelOffsets(sel || s.sel);
@@ -1295,7 +1596,8 @@
           if (c.nodeType !== 1) return true;
           if (!/^(P|H[1-6]|UL|OL|TABLE|BLOCKQUOTE|PRE|HR)$/.test(c.tagName) && !(c.tagName === "DIV" && c.classList.contains("ed-doc-pb"))) return true;
         }
-        if (ed.querySelector("span, font, div:not(.ed-doc-pb), section, article, b, i, strike, del, ins, center")) return true;
+        if (ed.querySelector("span:not(.ed-doc-st):not(.oxi-field), font, div:not(.ed-doc-pb), section, article, b, i, strike, del, ins, center")) return true;
+        for (const sp of ed.querySelectorAll("span.ed-doc-st")) if (sp.getAttribute("style") !== runCss(runMarks(sp.getAttribute("style") || "")) || !sp.firstChild) return true;
         const last = ed.lastElementChild;
         return Boolean(last && /^(TABLE|HR)$/.test(last.tagName)) || Boolean(last && last.classList.contains("ed-doc-pb"));
       };
@@ -1314,7 +1616,14 @@
         run0.append(c);
       }
       // inline artifacts: unwrap spans/fonts (their inline styles are not part of the model), canonical tags
-      for (const e of [...ed.querySelectorAll("span, font, section, article, center")]) { if (!e.isConnected || e.classList.contains("ed-doc-pb")) continue; const p = e.parentNode; while (e.firstChild) p.insertBefore(e.firstChild, e); e.remove(); }
+      for (const e of [...ed.querySelectorAll("span, font, section, article, center")]) {
+        if (!e.isConnected || e.classList.contains("ed-doc-pb") || e.classList.contains("oxi-field")) continue;
+        if (e.tagName === "SPAN" && e.className === "ed-doc-st") {
+          const css = runCss(runMarks(e.getAttribute("style") || ""));
+          if (css && e.firstChild) { if (e.getAttribute("style") !== css) e.setAttribute("style", css); continue; }
+        }
+        const p = e.parentNode; while (e.firstChild) p.insertBefore(e.firstChild, e); e.remove();
+      }
       for (const e of [...ed.querySelectorAll("b")]) retag(e, "strong");
       for (const e of [...ed.querySelectorAll("i")]) retag(e, "em");
       for (const e of [...ed.querySelectorAll("strike, del")]) retag(e, "s");
@@ -1362,7 +1671,10 @@
       S.open = true;
       S.name = safeName(opt.name || res.title || "Untitled document") || "Untitled document";
       if (opt.page || res.page) setPage(opt.page || res.page, true);
+      S.hf = { head: fragHtml(res.header), foot: fragHtml(res.footer) };
+      paintHeaderFooter();
       setContent(res.frag);
+      renumberNotes();
       hideImageUi();
       root.dataset.empty = "false";
       ui.emptyErr.hidden = true;
@@ -1381,7 +1693,7 @@
       const notes = [];
       if (st.remoteImages) notes.push(`${plural(st.remoteImages, "picture")} from the web ${st.remoteImages === 1 ? "was" : "were"} left out (pictures are only kept when they are inside the file)`);
       if (st.droppedImages) notes.push(`${plural(st.droppedImages, "picture")} that could not be read ${st.droppedImages === 1 ? "was" : "were"} left out`);
-      if (st.headerFooter) notes.push("page headers and footers are not shown here and are not exported");
+      if (st.headerFooter) notes.push("only the first page header and footer are kept (first-page and even-page variants are not)");
       if (st.truncated) notes.push("the document is very long and was cut short");
       if (notes.length) toast(`${notes.join("; ").replace(/^./, (c) => c.toUpperCase())}.`, "info");
     }
@@ -1541,7 +1853,7 @@
         const nodes = splitTextNodes(r);
         for (const n of nodes) {
           let p = n.parentElement;
-          while (p && p !== ed && /^(STRONG|B|EM|I|U|S|STRIKE|DEL|CODE|SUP|SUB)$/.test(p.tagName)) {
+          while (p && p !== ed && (/^(STRONG|B|EM|I|U|S|STRIKE|DEL|CODE|SUP|SUB)$/.test(p.tagName) || (p.tagName === "SPAN" && p.className === "ed-doc-st"))) {
             // move the node out of the formatting element, splitting it
             const el = p;
             const after = el.cloneNode(false);
@@ -1556,6 +1868,112 @@
         for (const b of new Set(nodes.map(blockOf).filter(Boolean))) b.normalize();
         return true;
       });
+    }
+
+    /* ================================================================ run styles: colour, highlight, font, size */
+    /** Moves every sibling around `child` inside `par` into clones of `par` before and after it, so `par` holds only `child`. */
+    function splitAround(par, child) {
+      const before = par.cloneNode(false), after = par.cloneNode(false);
+      while (par.firstChild && par.firstChild !== child) before.append(par.firstChild);
+      while (child.nextSibling) after.append(child.nextSibling);
+      if (before.firstChild) par.before(before);
+      if (after.firstChild) par.after(after);
+    }
+    /** Splits the elements from `n` up to `anc` so that `anc` holds only the branch leading to `n`. */
+    function isolate(n, anc) {
+      let node = n;
+      while (node.parentNode && node.parentNode !== anc) { const par = node.parentNode; splitAround(par, node); node = par; }
+      if (node.parentNode === anc) splitAround(anc, node);
+    }
+    /** The word around a collapsed caret, or null. */
+    function wordAt(r) {
+      const n = r.startContainer;
+      if (n.nodeType !== 3) return null;
+      const t = n.data, re = /[\p{L}\p{N}_'’-]/u;
+      let a = r.startOffset, z = r.startOffset;
+      while (a > 0 && re.test(t[a - 1])) a--;
+      while (z < t.length && re.test(t[z])) z++;
+      if (a === z) return null;
+      const w = document.createRange();
+      w.setStart(n, a); w.setEnd(n, z);
+      return w;
+    }
+    function normalizeRuns(block) {
+      if (!block) return;
+      for (const sp of [...block.querySelectorAll("span.ed-doc-st span.ed-doc-st")]) {
+        // An inner run inside an outer one: the inner one wins, so the outer one is split around it.
+        const outer = sp.parentElement.closest("span.ed-doc-st");
+        if (!outer || !sp.isConnected) continue;
+        const m = Object.assign(runMarks(outer.getAttribute("style")), runMarks(sp.getAttribute("style")));
+        isolate(sp, outer);
+        outer.setAttribute("style", runCss(m));
+        unwrap(sp);
+      }
+      for (const sp of [...block.querySelectorAll("span.ed-doc-st")]) {
+        if (!sp.isConnected) continue;
+        const css = runCss(runMarks(sp.getAttribute("style") || ""));
+        if (!css || !sp.firstChild) { unwrap(sp); continue; }
+        sp.setAttribute("style", css);
+        let nx = sp.nextSibling;
+        while (nx && nx.nodeType === 1 && nx.tagName === "SPAN" && nx.className === "ed-doc-st" && nx.getAttribute("style") === css) { while (nx.firstChild) sp.append(nx.firstChild); const gone = nx; nx = nx.nextSibling; gone.remove(); }
+      }
+      block.normalize();
+    }
+    /** Sets (or with value null, removes) one run style on the selection: fg, bg, ff (font name) or fs (points). A caret applies it to its word. */
+    function styleRun(prop, value, label) {
+      if (!S.open) return;
+      let r0 = ensureRange();
+      if (!r0) return;
+      if (r0.collapsed) {
+        const w = wordAt(r0);
+        if (!w) { toast("Select some text first.", "info"); return; }
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(w);
+        r0 = w;
+      }
+      run(label, () => {
+        const r = curRange();
+        if (!r || r.collapsed) return false;
+        const nodes = splitTextNodes(r).filter((n) => n.data.length && !n.parentElement.closest("pre, .oxi-field, .ed-doc-fn") && inEd(n));
+        if (!nodes.length) return false;
+        for (const n of nodes) {
+          const spans = [];
+          for (let p = n.parentElement; p && p !== ed; p = p.parentElement) if (p.tagName === "SPAN" && p.className === "ed-doc-st") spans.push(p);
+          let m = {};
+          let sp = spans[spans.length - 1] || null; // the outermost run
+          if (sp) {
+            isolate(n, sp);
+            for (const x of [...spans].reverse()) Object.assign(m, runMarks(x.getAttribute("style")));
+            for (const x of spans) if (x !== sp) unwrap(x);
+          } else {
+            sp = mk("span"); sp.className = "ed-doc-st"; n.replaceWith(sp); sp.append(n);
+          }
+          if (value === null || value === undefined || value === "") delete m[prop]; else m[prop] = value;
+          const css = runCss(m);
+          if (css) sp.setAttribute("style", css); else unwrap(sp);
+        }
+        for (const b of new Set(nodes.map((n) => blockOf(n)).filter(Boolean))) normalizeRuns(b);
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        if (first.isConnected && last.isConnected) getSelection().setBaseAndExtent(first, 0, last, last.data.length);
+        return true;
+      });
+    }
+    /** Look of the text at the caret: colour, highlight, font name and size in points. */
+    function runAt(r) {
+      const n = r ? (r.startContainer.nodeType === 1 ? r.startContainer.childNodes[r.startOffset] || r.startContainer : r.startContainer.parentElement) : null;
+      const el = n && (n.nodeType === 1 ? n : n.parentElement);
+      if (!el || !inEd(el)) return null;
+      const m = {};
+      for (let p = el; p && p !== ed; p = p.parentElement) if (p.tagName === "SPAN" && p.className === "ed-doc-st") for (const [k, v] of Object.entries(runMarks(p.getAttribute("style")))) if (!(k in m)) m[k] = v;
+      const cs = getComputedStyle(el);
+      m.size = Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2;
+      return m;
+    }
+    const FONT_STEPS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
+    function bumpSize(dir) {
+      const m = runAt(curRange()) || { size: 12 };
+      const cur = m.fs || m.size || 12;
+      const next = dir > 0 ? FONT_STEPS.find((x) => x > cur + 0.01) || 96 : [...FONT_STEPS].reverse().find((x) => x < cur - 0.01) || 6;
+      styleRun("fs", next, dir > 0 ? "Bigger text" : "Smaller text");
     }
 
     /* ================================================================ paragraph styles */
@@ -1728,7 +2146,23 @@
       if (!S.open) return;
       const r = ensureRange();
       const lis = selectedBlocks(r).filter((b) => b.tagName === "LI");
-      if (!lis.length) { toast("Indent works on list items. Start a list first.", "info"); return; }
+      if (!lis.length) {
+        const paras = selectedBlocks(r).filter((b) => /^(P|H[1-6])$/.test(b.tagName) && b.parentNode === ed);
+        if (!paras.length) { toast("Indent works on paragraphs and list items.", "info"); return; }
+        run(dir > 0 ? "Indent" : "Outdent", () => {
+          let did = false;
+          for (const b of paras) {
+            const cur = parseFloat(b.style.marginLeft) || 0;
+            const next = clamp(Math.round((cur + dir * 36) / 36) * 36, 0, 288);
+            if (next === cur) continue;
+            b.style.marginLeft = next ? `${next}pt` : "";
+            if (!b.getAttribute("style")) b.removeAttribute("style");
+            did = true;
+          }
+          return did;
+        });
+        return;
+      }
       run(dir > 0 ? "Indent" : "Outdent", () => {
         const bm = bookmark();
         let did = false;
@@ -1889,6 +2323,7 @@
             if (after) after.before(nc); else tr.append(nc);
             if (tr === cell.parentNode) focus = nc;
           });
+          colgroupInsert(table, op === "colLeft" ? c : c + 1, c);
         } else if (op === "delRow") {
           const r = p.r;
           const tr = M.rows[r];
@@ -1919,6 +2354,7 @@
             seen.add(at);
             if (at.colSpan > 1) at.colSpan -= 1; else at.remove();
           }
+          colgroupRemove(table, p.c);
           for (const tr of M.rows) if (!tr.cells.length) tr.remove();
           const tr0 = cell.isConnected ? cell.parentNode : M.rows.find((x) => x.isConnected);
           focus = cell.isConnected ? cell : tr0 && (tr0.cells[Math.max(0, p.c - 1)] || tr0.cells[0]);
@@ -1952,6 +2388,289 @@
       if (!next || !inEd(next)) { next = newP(); ed.append(next); }
       caretAtStart(next.tagName === "UL" || next.tagName === "OL" ? next.querySelector("li") : next);
     }
+    /* ---- chosen cells: drag across cells (or Shift+click) to pick a block of them, then merge, colour or clear it */
+    const CS = { table: null, a: null, b: null, down: null };
+    const cellOf = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); const c = el && el.closest && el.closest("td,th"); return c && inEd(c) ? c : null; };
+    /** The block of grid positions that a and b span, grown until no merged cell sticks out of it. */
+    function cselRect(M, a, b) {
+      const pa = M.pos(a), pb = M.pos(b);
+      if (!pa || !pb) return null;
+      let r0 = Math.min(pa.r, pb.r), c0 = Math.min(pa.c, pb.c);
+      let r1 = Math.max(pa.r + a.rowSpan - 1, pb.r + b.rowSpan - 1), c1 = Math.max(pa.c + a.colSpan - 1, pb.c + b.colSpan - 1);
+      for (let grew = true, n = 0; grew && n < 200; n++) {
+        grew = false;
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+          const x = M.grid[r] && M.grid[r][c];
+          const px = x && M.pos(x);
+          if (!px) continue;
+          const xr1 = px.r + x.rowSpan - 1, xc1 = px.c + x.colSpan - 1;
+          if (px.r < r0) { r0 = px.r; grew = true; }
+          if (px.c < c0) { c0 = px.c; grew = true; }
+          if (xr1 > r1) { r1 = xr1; grew = true; }
+          if (xc1 > c1) { c1 = xc1; grew = true; }
+        }
+      }
+      return { r0, c0, r1: Math.min(r1, M.grid.length - 1), c1: Math.min(c1, M.width - 1) };
+    }
+    function cselCells() {
+      if (!CS.table || !CS.a || !CS.b || !CS.table.isConnected || !CS.a.isConnected || !CS.b.isConnected) return [];
+      const M = tableMap(CS.table);
+      const R = cselRect(M, CS.a, CS.b);
+      if (!R) return [];
+      const out = [];
+      for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) { const x = M.grid[r] && M.grid[r][c]; if (x && !out.includes(x)) out.push(x); }
+      return out;
+    }
+    function paintCsel() {
+      const on = new Set(cselCells());
+      for (const c of ed.querySelectorAll(".is-csel")) if (!on.has(c)) { c.classList.remove("is-csel"); if (!c.className) c.removeAttribute("class"); }
+      for (const c of on) c.classList.add("is-csel");
+      ed.classList.toggle("is-csel-on", on.size > 1);
+      if (on.size < 2) for (const c of on) { c.classList.remove("is-csel"); if (!c.className) c.removeAttribute("class"); }
+    }
+    function clearCsel() {
+      CS.table = CS.a = CS.b = null;
+      if (ed.classList.contains("is-csel-on") || ed.querySelector(".is-csel")) paintCsel();
+    }
+    const cselOn = () => ed.classList.contains("is-csel-on") && cselCells().length > 1;
+    /** The cells a table command works on: the chosen block, else the caret's cell. */
+    function targetCells() {
+      if (cselOn()) return cselCells();
+      const c = cellAtCaret();
+      return c ? [c] : [];
+    }
+    function setCsel(a, b) {
+      CS.table = a.closest("table"); CS.a = a; CS.b = b;
+      paintCsel();
+      refreshToolbar();
+    }
+    /** After cells leave a table: drop rows left with no cells of their own (only spans from above cross them). */
+    function dropHollowRows(table) {
+      for (let guard = 0; guard < 2000; guard++) {
+        const M = tableMap(table);
+        const r = M.rows.findIndex((tr) => !tr.cells.length);
+        if (r < 0) return;
+        for (const x of new Set(M.grid[r] || [])) if (x && x.rowSpan > 1) x.rowSpan -= 1;
+        M.rows[r].remove();
+      }
+    }
+    const tidySpan = (c) => { if (c.colSpan <= 1) c.removeAttribute("colspan"); if (c.rowSpan <= 1) c.removeAttribute("rowspan"); };
+    function mergeCells(cellsIn) {
+      const cells = cellsIn || cselCells();
+      if (cells.length < 2) { toast("Choose two or more cells first: drag across them, or Shift+click.", "info"); return; }
+      const table = cells[0].closest("table");
+      if (new Set(cells.map((c) => c.parentNode.parentNode.tagName)).size > 1) { toast("Header cells and body cells cannot be merged together.", "info"); return; }
+      run("Merge cells", () => {
+        const M = tableMap(table);
+        let r0 = Infinity, c0 = Infinity, r1 = -1, c1 = -1;
+        for (const x of cells) { const p = M.pos(x); if (!p) return false; r0 = Math.min(r0, p.r); c0 = Math.min(c0, p.c); r1 = Math.max(r1, p.r + x.rowSpan - 1); c1 = Math.max(c1, p.c + x.colSpan - 1); }
+        const keep = M.grid[r0][c0];
+        // the other cells' words follow on new lines in the kept cell, in reading order
+        for (const x of cells) {
+          if (x === keep) continue;
+          if (!isEmptyBlock(x)) {
+            if (isEmptyBlock(keep)) keep.textContent = ""; else keep.append(mk("br"));
+            while (x.firstChild) keep.append(x.firstChild);
+            const lb = keep.lastChild;
+            if (lb && lb.nodeName === "BR" && keep.childNodes.length > 1) lb.remove();
+          }
+          x.remove();
+        }
+        keep.colSpan = c1 - c0 + 1;
+        keep.rowSpan = r1 - r0 + 1;
+        tidySpan(keep);
+        dropHollowRows(table);
+        ensureBr(keep);
+        clearCsel();
+        caretAtEnd(keep);
+        return true;
+      });
+    }
+    /** Every cell in the block that a and b span (merges stick out, so the block grows to hold them). */
+    function mergeBlock(a, b) {
+      const M = tableMap(a.closest("table"));
+      const R = cselRect(M, a, b);
+      if (!R) return [a];
+      const out = [];
+      for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) { const x = M.grid[r] && M.grid[r][c]; if (x && !out.includes(x)) out.push(x); }
+      return out;
+    }
+    function splitCell() {
+      const cell = cellAtCaret();
+      if (!cell || (cell.colSpan <= 1 && cell.rowSpan <= 1)) { toast("Only merged cells can be split.", "info"); return; }
+      run("Split cell", () => {
+        const table = cell.closest("table");
+        const M = tableMap(table);
+        const p = M.pos(cell);
+        if (!p) return false;
+        const cs = cell.colSpan, rs = Math.min(cell.rowSpan, M.rows.length - p.r);
+        cell.removeAttribute("colspan"); cell.removeAttribute("rowspan");
+        for (let r = p.r; r < p.r + rs; r++) {
+          const tr = M.rows[r];
+          const tag = tr.parentNode.tagName === "THEAD" ? "th" : cell.tagName.toLowerCase();
+          for (let c = p.c; c < p.c + cs; c++) {
+            if (r === p.r && c === p.c) continue;
+            const after = [...tr.cells].find((x) => { const xp = M.pos(x); return xp && xp.r === r && xp.c > c; });
+            const nc = newCell(tag);
+            if (after) after.before(nc); else tr.append(nc);
+          }
+        }
+        caretAtEnd(cell);
+        return true;
+      });
+    }
+    function clearCells(cells) {
+      run(cells.length > 1 ? `Clear ${cells.length} cells` : "Clear cell", () => {
+        for (const c of cells) { c.textContent = ""; c.append(mk("br")); }
+        caretAtStart(cells[0]);
+        clearCsel();
+        return true;
+      });
+    }
+    const CELL_COLORS = [["Light grey", "#f2f2f2"], ["Grey", "#d9d9d9"], ["Light red", "#f4cccc"], ["Light orange", "#fce5cd"], ["Light yellow", "#fff2cc"], ["Light green", "#d9ead3"], ["Light teal", "#d0e0e3"], ["Light blue", "#cfe2f3"], ["Light purple", "#d9d2e9"], ["Light pink", "#ead1dc"]];
+    function shadeCells(hex, name) {
+      const cells = targetCells();
+      if (!cells.length) return;
+      run(hex ? `Cell colour: ${name}` : "No cell colour", () => {
+        for (const c of cells) { c.style.backgroundColor = hex || ""; if (!c.getAttribute("style")) c.removeAttribute("style"); }
+        return true;
+      });
+      paintCsel();
+    }
+    function openCellColor() {
+      const cells = targetCells();
+      if (!cells.length) return;
+      const cur = cells[0].style.backgroundColor ? rgbHex(cells[0].style.backgroundColor) : "";
+      const pick = (hex, name) => { closePop(); focusEditor(); shadeCells(hex, name); };
+      const sw = ([name, hex]) => { const b = h("button", { type: "button", class: "ed-doc-sw", title: name, "aria-label": name, "aria-pressed": String(cur === hex), "data-color": hex, style: `--sw: ${hex}`, onClick: () => pick(hex, name) }); b.addEventListener("mousedown", (e) => e.preventDefault()); return b; };
+      const custom = h("input", { type: "color", class: "ed-doc-swcustom", "aria-label": "Custom colour", value: /^#[0-9a-f]{6}$/.test(cur) ? cur : "#fff2cc" });
+      custom.addEventListener("change", () => pick(custom.value.toLowerCase(), custom.value));
+      const none = h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost ed-doc-btn--sm ed-doc-swnone", onClick: () => pick(null) }, "None");
+      none.addEventListener("mousedown", (e) => e.preventDefault());
+      const grid = h("div", { class: "ed-doc-swgrid", role: "group", "aria-label": "Cell colour" }, CELL_COLORS.map(sw));
+      openPop(ui.tableOps, h("div", { class: "ed-doc-colors" }, h("div", { class: "ed-doc-swhead" }, none, h("label", { class: "ed-doc-swcustomlbl" }, custom, h("span", { text: "Custom" }))), grid), { label: cells.length > 1 ? `Colour of ${cells.length} cells` : "Cell colour", cls: "ed-doc-pop--colors", onEsc: () => focusEditor() });
+      setTimeout(() => { const on = grid.querySelector('[aria-pressed="true"]') || grid.firstChild; if (on) on.focus({ preventScroll: true }); }, 0);
+    }
+    function rgbHex(v) {
+      const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(v || "");
+      if (!m) return /^#[0-9a-f]{6}$/i.test(v || "") ? v.toLowerCase() : "";
+      return "#" + [m[1], m[2], m[3]].map((x) => clamp(Number(x), 0, 255).toString(16).padStart(2, "0")).join("");
+    }
+
+    /* ---- column widths: drag a column's right edge. Widths go in <colgroup> (points), which Word, ODT and HTML keep. */
+    const CR = { table: null, drag: null };
+    function colEdges(table) {
+      const M = tableMap(table);
+      const tr = table.getBoundingClientRect();
+      const right = new Array(M.width).fill(null);
+      for (let r = 0; r < M.grid.length; r++) for (let c = 0; c < M.width; c++) {
+        const x = M.grid[r][c];
+        if (!x || right[c] !== null) continue;
+        const p = M.pos(x);
+        if (p && p.c + x.colSpan - 1 === c && p.r === r) right[c] = x.getBoundingClientRect().right;
+      }
+      // a column no cell ends in (inside a merge everywhere): share the merge evenly
+      for (let c = 0; c < M.width; c++) if (right[c] === null) {
+        let n = c; while (n < M.width && right[n] === null) n++;
+        const lo = c ? right[c - 1] : tr.left, hi = n < M.width ? right[n] : tr.right;
+        for (let k = c; k < n; k++) right[k] = lo + ((hi - lo) * (k - c + 1)) / (n - c + 1);
+      }
+      return { M, left: tr.left, right, top: tr.top, height: tr.height };
+    }
+    function placeColUi() {
+      const t = CR.drag ? CR.drag.table : CR.table && CR.table.isConnected && inEd(CR.table) ? CR.table : null;
+      if (!t || !S.open || ui.page.hidden) { if (ui.colLayer.firstChild) ui.colLayer.textContent = ""; ui.colLayer.dataset.n = ""; return; }
+      const E = colEdges(t);
+      const wrap = ui.sheetWrap.getBoundingClientRect();
+      const kids = [...ui.colLayer.children];
+      for (let c = 0; c < E.right.length; c++) {
+        let hd = kids[c];
+        if (!hd) { hd = h("div", { class: "ed-doc-colres", title: "Drag to change the column width. Double-click: even widths" }); ui.colLayer.append(hd); }
+        hd.dataset.col = String(c);
+        hd.classList.toggle("is-on", Boolean(CR.drag && CR.drag.col === c));
+        Object.assign(hd.style, { left: `${E.right[c] - wrap.left}px`, top: `${E.top - wrap.top}px`, height: `${E.height}px` });
+      }
+      for (const k of kids.slice(E.right.length)) k.remove();
+      ui.colLayer.dataset.n = String(E.right.length);
+    }
+    function setColWidths(table, px) {
+      // screen pixels to points, through any zoom of the page
+      const k = table.offsetWidth ? table.offsetWidth / Math.max(1, table.getBoundingClientRect().width) : 1;
+      let cg = table.querySelector(":scope > colgroup");
+      if (!cg) { cg = mk("colgroup"); table.prepend(cg); }
+      while (cg.children.length > px.length) cg.lastChild.remove();
+      while (cg.children.length < px.length) cg.append(mk("col"));
+      [...cg.children].forEach((col, i) => { col.style.width = `${Math.round(px[i] * k * 0.75 * 10) / 10}pt`; });
+    }
+    function evenColumns(table) {
+      run("Even column widths", () => { const cg = table.querySelector(":scope > colgroup"); if (!cg) return false; cg.remove(); return true; });
+      placeColUi();
+    }
+    /** Keep <colgroup> in step when columns come and go. */
+    function colgroupInsert(table, at, of) {
+      const cg = table.querySelector(":scope > colgroup");
+      if (!cg) return;
+      const ref = cg.children[of];
+      if (!ref) { cg.remove(); return; }
+      const w = parseFloat(ref.style.width) || 0;
+      const half = Math.max(18, Math.round((w / 2) * 10) / 10);
+      ref.style.width = `${half}pt`;
+      const col = mk("col"); col.style.width = `${half}pt`;
+      if (cg.children[at]) cg.children[at].before(col); else cg.append(col);
+    }
+    function colgroupRemove(table, at) {
+      const cg = table.querySelector(":scope > colgroup");
+      if (cg && cg.children[at]) cg.children[at].remove();
+      if (cg && !cg.children.length) cg.remove();
+    }
+    {
+      const MIN = 24;
+      const move = (e) => {
+        const d = CR.drag;
+        if (!d || e.pointerId !== d.id) return;
+        const dx = e.clientX - d.x;
+        const w = d.w.slice();
+        const c = d.col;
+        if (c < w.length - 1) {
+          const sum = d.w[c] + d.w[c + 1];
+          w[c] = clamp(d.w[c] + dx, MIN, sum - MIN);
+          w[c + 1] = sum - w[c];
+        } else {
+          const room = d.max - d.w.slice(0, c).reduce((a, b) => a + b, 0);
+          w[c] = clamp(d.w[c] + dx, MIN, Math.max(MIN, room));
+        }
+        setColWidths(d.table, w);
+        placeColUi();
+      };
+      const end = (e) => {
+        const d = CR.drag;
+        if (!d || (e && e.pointerId !== d.id)) return;
+        CR.drag = null;
+        window.removeEventListener("pointermove", move, true);
+        window.removeEventListener("pointerup", end, true);
+        window.removeEventListener("pointercancel", end, true);
+        if (!d.table.isConnected) return;
+        run("Column width", () => true);
+        placeColUi();
+      };
+      ui.colLayer.addEventListener("pointerdown", (e) => {
+        const hd = e.target.closest(".ed-doc-colres");
+        if (!hd || CR.drag || !CR.table) return;
+        e.preventDefault();
+        e.stopPropagation();
+        commitTyping();
+        const E = colEdges(CR.table);
+        const w = E.right.map((r, i) => r - (i ? E.right[i - 1] : E.left));
+        CR.drag = { id: e.pointerId, x: e.clientX, col: Number(hd.dataset.col), w, table: CR.table, max: Math.max(E.right[E.right.length - 1] - E.left, ed.getBoundingClientRect().right - parseFloat(getComputedStyle(ed).paddingRight || "0") - E.left) };
+        window.addEventListener("pointermove", move, true);
+        window.addEventListener("pointerup", end, true);
+        window.addEventListener("pointercancel", end, true);
+        placeColUi();
+      });
+      ui.colLayer.addEventListener("dblclick", (e) => { if (e.target.closest(".ed-doc-colres") && CR.table) evenColumns(CR.table); });
+      cleanups.push(() => end(CR.drag ? { pointerId: CR.drag.id } : null));
+    }
+
     function moveCell(dir) {
       const cell = cellAtCaret();
       if (!cell) return false;
@@ -2160,6 +2879,9 @@
       Object.assign(ui.imgBox.style, { left: `${r.left - wrap.left}px`, top: `${r.top - wrap.top}px`, width: `${r.width}px`, height: `${r.height}px` });
       ui.imgBox.hidden = false;
       ui.imgBar.hidden = false;
+      const bl = blockOf(img);
+      const al = (bl && bl.style.textAlign) || "left";
+      for (const x of ui.imgBar.querySelectorAll("[data-align]")) x.setAttribute("aria-pressed", String(x.dataset.align === (al === "start" ? "left" : al)));
       placeFloat(ui.imgBar, r, false);
       root.classList.add("has-imgsel");
     }
@@ -2181,6 +2903,18 @@
       const img = S.imgSel;
       if (!img) return;
       run("Resize picture", () => { setImgWidth(img, textWidth() * frac); return true; });
+      selectImage(img);
+    }
+    /** Pictures sit in the text line: placing one left, centre or right aligns its paragraph (or cell), which every export keeps. */
+    function alignImage(v) {
+      const img = S.imgSel;
+      const b = img && blockOf(img);
+      if (!b) return;
+      run(v === "left" ? "Picture on the left" : v === "center" ? "Centre picture" : "Picture on the right", () => {
+        b.style.textAlign = v === "left" ? "" : v;
+        if (!b.getAttribute("style")) b.removeAttribute("style");
+        return true;
+      });
       selectImage(img);
     }
     function deleteImage() {
@@ -2323,7 +3057,7 @@
       const html = cd.getData("text/html");
       const files = [...(cd.files || [])].filter(isImageFile);
       if (html && /<[a-z!]/i.test(html)) {
-        const res = sanitize(html, { keepEmpty: false });
+        const res = sanitize(html, { keepEmpty: false, paste: true, headerFooter: false });
         if (!res.frag.childNodes.length && files.length) { insertImageFiles(files); return; }
         if (res.frag.childNodes.length) insertFragment(res, "Paste");
         else reportStats(res.stats);
@@ -2359,7 +3093,7 @@
       e.preventDefault();
       ed.focus({ preventScroll: true });
       placeCaret();
-      if (html) insertFragment(sanitize(html, { keepEmpty: false }), "Drop"); else pasteText(text);
+      if (html) insertFragment(sanitize(html, { keepEmpty: false, paste: true, headerFooter: false }), "Drop"); else pasteText(text);
     });
 
     /* ================================================================ typing: history grouping, Markdown shortcuts, keys */
@@ -2502,6 +3236,11 @@
     }
     listen(ed, "keydown", (e) => {
       if (!S.open || e.isComposing) return;
+      if (cselOn()) {
+        if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); clearCells(cselCells()); return; }
+        if (e.key === "Escape") { e.preventDefault(); const a = CS.a; clearCsel(); if (a) caretAtEnd(a); return; }
+        if (!/^(Shift|Meta|Control|Alt)$/.test(e.key) && !((e.metaKey || e.ctrlKey) && /^[cm]$/i.test(e.key))) clearCsel();
+      }
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key;
       const key = k.length === 1 ? k.toLowerCase() : k;
@@ -2524,12 +3263,17 @@
         if (key === "]") { e.preventDefault(); listIndent(1); return; }
         if (key === "[") { e.preventDefault(); listIndent(-1); return; }
         if (key === "\\") { e.preventDefault(); clearFormatting(); return; }
+        if ((key === "." || key === ">") && e.shiftKey) { e.preventDefault(); bumpSize(1); return; }
+        if ((key === "," || key === "<") && e.shiftKey) { e.preventDefault(); bumpSize(-1); return; }
+        if (key === "." && !e.shiftKey) { e.preventDefault(); toggleScript("sup"); return; }
+        if (key === "," && !e.shiftKey) { e.preventDefault(); toggleScript("sub"); return; }
         if (k === "Enter") { e.preventDefault(); insertPageBreak(); return; }
       }
       if (mod && e.altKey) {
         const code = e.code || "";
         const d = /^Digit([0-3])$/.exec(code) || /^Numpad([0-3])$/.exec(code);
         if (d) { e.preventDefault(); setBlockType(d[1] === "0" ? "p" : `h${d[1]}`); return; }
+        if (code === "KeyF") { e.preventDefault(); insertFootnote(); return; }
       }
       if (k === "Tab" && !mod && !e.altKey) {
         const r = curRange();
@@ -2639,12 +3383,42 @@
 
     // pointer: pictures, links, saving the selection
     listen(ed, "mousedown", () => { commitTyping(); });
+    // chosen cells: press in a cell and drag into another one of the same table, or Shift+click a second cell
+    listen(ed, "pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const cell = cellOf(e.target);
+      if (e.shiftKey && cell) {
+        const from = (cselOn() && CS.a) || cellAtCaret();
+        if (from && from !== cell && from.closest("table") === cell.closest("table")) { e.preventDefault(); setCsel(from, cell); return; }
+      }
+      clearCsel();
+      CS.down = cell && e.pointerType !== "touch" ? { cell, id: e.pointerId } : null;
+    });
+    listen(ed, "pointermove", (e) => {
+      if (CS.down && e.pointerId === CS.down.id && (e.buttons & 1)) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const cell = cellOf(el);
+        if (cell && cell.closest("table") === CS.down.cell.closest("table") && (cell !== CS.down.cell || cselOn())) {
+          if (cell !== CS.b || !cselOn()) setCsel(CS.down.cell, cell);
+        }
+        return;
+      }
+      if (CR.drag || e.pointerType === "touch") return;
+      const t = e.target.closest && e.target.closest("table");
+      if (t && inEd(t) && t !== CR.table) { CR.table = t; placeColUi(); }
+    });
+    listen(window, "pointerup", () => { CS.down = null; });
     listen(ed, "click", (e) => {
       const img = e.target.closest && e.target.closest("img");
       if (img && inEd(img)) { e.preventDefault(); selectImage(img); return; }
+      const fn = e.target.closest && e.target.closest("sup.ed-doc-fn");
+      if (fn && inEd(fn)) { e.preventDefault(); openNoteEditor(fn); return; }
       const a = e.target.closest && e.target.closest("a");
       if (a && inEd(a) && (e.metaKey || e.ctrlKey)) { const href = a.getAttribute("href") || ""; if (/^(https?:|mailto:)/i.test(href)) { e.preventDefault(); window.open(href, "_blank", "noopener,noreferrer"); } }
     });
+    // Keep the selection when focus leaves the page for a toolbar field (the size box, reached with Tab or a click):
+    // the selectionchange below runs a frame later, when the selection is already gone.
+    listen(ed, "blur", () => { const o = selOffsets(); if (o) S.saved = o; });
     let selRaf = 0;
     listen(document, "selectionchange", () => {
       if (disposed || selRaf) return;
@@ -2654,6 +3428,8 @@
         const o = selOffsets();
         if (o) S.saved = o;
         const r = curRange();
+        // the caret moved out of the chosen cells (arrow keys, a tap, a find): they are no longer chosen
+        if (r && r.collapsed && cselOn() && !cselCells().includes(cellOf(r.startContainer))) clearCsel();
         if (S.imgSel && !(r && r.startContainer === S.imgSel.parentNode && r.endOffset - r.startOffset === 1 && r.startContainer.childNodes[r.startOffset] === S.imgSel)) hideImageUi();
         refreshToolbar();
         showLinkBubble();
@@ -2699,11 +3475,24 @@
       ui.styleBtn.firstChild.textContent = lbl;
       const inCell = Boolean(n && n.closest("td,th") && inEd(n.closest("td,th")));
       ui.tableOps.hidden = !inCell;
+      if (inCell && !CR.drag) { const t = n.closest("table"); if (t !== CR.table) CR.table = t; }
+      placeColUi();
       TB.table.hidden = inCell;
       for (const id of ["ul", "ol", "indent", "outdent"]) TB[id].disabled = inCell || inPre;
       TB.indent.disabled = TB.indent.disabled || !li;
       TB.outdent.disabled = TB.outdent.disabled || !li;
-      for (const id of ["bold", "italic", "underline", "strike", "code", "link"]) if (inPre) TB[id].disabled = true;
+      for (const id of ["bold", "italic", "underline", "strike", "code", "link", "color", "highlight", "sup", "sub", "sizeUp", "sizeDown", "font", "footnote", "spacing"]) if (inPre && TB[id]) TB[id].disabled = true;
+      ui.sizeIn.disabled = !open || inPre;
+      press("sup", r && anc("sup:not(.ed-doc-fn)"));
+      press("sub", r && anc("sub"));
+      const m = runAt(r) || {};
+      ui.fontBtn.firstChild.textContent = m.ff || "Default";
+      ui.fontBtn.title = m.ff ? `Font: ${m.ff}` : "Font";
+      if (document.activeElement !== ui.sizeIn) ui.sizeIn.value = String(m.fs || m.size || 12);
+      TB.color.style.setProperty("--swc", m.fg || "var(--ed-ink, #1d1f23)");
+      TB.highlight.style.setProperty("--swc", m.bg || "transparent");
+      TB.highlight.classList.toggle("is-none", !m.bg);
+      press("spacing", b && Boolean(b.style.lineHeight));
     }
 
     /* ================================================================ menus and popovers */
@@ -2713,15 +3502,16 @@
       const p = pop;
       pop = null;
       p.el.remove();
-      if (p.anchor) p.anchor.setAttribute("aria-expanded", "false");
+      if (p.anchor && !p.noAria) p.anchor.setAttribute("aria-expanded", "false");
+      if (typeof p.onClose === "function") p.onClose();
     }
     function openPop(anchor, content, o) {
       closePop();
       const opt = o || {};
       const el = h("div", { class: `ed-doc-pop ${opt.cls || ""}`, role: opt.role || "dialog", "aria-label": opt.label || "" }, content);
       root.append(el);
-      pop = { el, anchor, onEsc: opt.onEsc };
-      if (anchor) anchor.setAttribute("aria-expanded", "true");
+      pop = { el, anchor, onEsc: opt.onEsc, noAria: Boolean(opt.noAria) };
+      if (anchor && !opt.noAria) anchor.setAttribute("aria-expanded", "true");
       const rr = root.getBoundingClientRect();
       const ar = anchor ? anchor.getBoundingClientRect() : { left: rr.left + 20, bottom: rr.top + 100, top: rr.top + 100 };
       const w = el.offsetWidth, hh = el.offsetHeight;
@@ -2760,8 +3550,21 @@
       if (toggled(ui.tableOps)) return;
       const cell = cellAtCaret();
       if (!cell) return;
-      const isHead = cell.closest("table").querySelector(":scope > thead") !== null;
+      const table = cell.closest("table");
+      const isHead = table.querySelector(":scope > thead") !== null;
+      const chosen = cselOn() ? cselCells() : [];
+      const M = tableMap(table), p = M.pos(cell);
+      const right = p && M.grid[p.r][p.c + cell.colSpan], below = p && M.grid[p.r + cell.rowSpan] && M.grid[p.r + cell.rowSpan][p.c];
+      const merged = cell.colSpan > 1 || cell.rowSpan > 1;
+      const hasWidths = Boolean(table.querySelector(":scope > colgroup"));
       const menu = h("div", { class: "ed-doc-menu", role: "menu" },
+        chosen.length > 1 ? menuItem(`Merge ${chosen.length} cells`, () => mergeCells(chosen), { icon: "merge" }) : null,
+        !chosen.length && right && right !== cell ? menuItem("Merge with the cell on the right", () => mergeCells(mergeBlock(cell, right)), { icon: "merge" }) : null,
+        !chosen.length && below && below !== cell ? menuItem("Merge with the cell below", () => mergeCells(mergeBlock(cell, below)), { icon: "merge" }) : null,
+        merged && !chosen.length ? menuItem("Split cell", () => splitCell(), { icon: "split" }) : null,
+        menuItem(chosen.length > 1 ? `Colour of ${chosen.length} cells…` : "Cell colour…", () => openCellColor(), { icon: "fill" }),
+        hasWidths ? menuItem("Even column widths", () => evenColumns(table)) : null,
+        h("hr", { class: "ed-doc-menusep" }),
         menuItem("Insert row above", () => tableOp("rowAbove")),
         menuItem("Insert row below", () => tableOp("rowBelow")),
         menuItem("Insert column left", () => tableOp("colLeft")),
@@ -2802,6 +3605,306 @@
       });
       paint();
       openPop(TB.table, h("div", { class: "ed-doc-tablepick" }, grid, lbl), { label: "Insert table", cls: "ed-doc-pop--grid", onEsc: () => focusEditor() });
+    }
+
+    /* ================================================================ font, colour and spacing popovers */
+    function openFontMenu() {
+      if (!S.open || toggled(ui.fontBtn)) return;
+      S.saved = selOffsets() || S.saved;
+      const cur = (runAt(curRange()) || {}).ff || "";
+      const menu = h("div", { class: "ed-doc-menu ed-doc-fontmenu", role: "menu" },
+        menuItem("Default font", () => styleRun("ff", null, "Default font"), { icon: !cur ? "check" : null }),
+        h("hr", { class: "ed-doc-menusep" }),
+        FONTS.map((f) => { const b = menuItem(f, () => styleRun("ff", f, `Font ${f}`), { icon: cur.toLowerCase() === f.toLowerCase() ? "check" : null }); b.querySelector(".ed-doc-menulbl").style.fontFamily = `${quoteFont(f)}, ${fontFallback(f)}`; return b; }),
+        cur && !FONTS.some((f) => f.toLowerCase() === cur.toLowerCase()) ? menuItem(cur, () => {}, { icon: "check", disabled: true }) : null);
+      menuKeys(menu);
+      openPop(ui.fontBtn, menu, { role: "presentation", cls: "ed-doc-pop--menu" });
+    }
+    const TEXT_COLORS = [["Dark red", "#980000"], ["Red", "#e00000"], ["Orange", "#e67700"], ["Gold", "#bf9000"], ["Green", "#38761d"], ["Teal", "#127c7c"], ["Blue", "#1155cc"], ["Navy", "#073763"], ["Purple", "#674ea7"], ["Magenta", "#a61c76"],
+      ["Light red", "#e06666"], ["Light orange", "#f6b26b"], ["Yellow", "#f1c232"], ["Light green", "#6aa84f"], ["Cyan", "#45a5b8"], ["Light blue", "#6fa8dc"], ["Cornflower", "#4a86e8"], ["Lavender", "#8e7cc3"], ["Pink", "#c27ba0"], ["Grey", "#757575"]];
+    const MARK_COLORS = [["Yellow", "#ffff00"], ["Green", "#b6f5a3"], ["Cyan", "#a6f0f5"], ["Pink", "#ffc2e2"], ["Orange", "#ffd8a8"], ["Light yellow", "#fff2cc"], ["Light green", "#d9ead3"], ["Light blue", "#cfe2f3"], ["Light purple", "#d9d2e9"], ["Light grey", "#e6e6e6"]];
+    function openColorPop(kind) {
+      const btn = kind === "fg" ? TB.color : TB.highlight;
+      if (!S.open || toggled(btn)) return;
+      S.saved = selOffsets() || S.saved;
+      const label = kind === "fg" ? "Text colour" : "Highlight colour";
+      const cur = (runAt(curRange()) || {})[kind] || "";
+      const pick = (hex, name) => { closePop(); focusEditor(); styleRun(kind, hex, hex ? `${label}: ${name}` : kind === "fg" ? "Automatic text colour" : "No highlight"); };
+      const sw = ([name, hex]) => { const b = h("button", { type: "button", class: "ed-doc-sw", title: name, "aria-label": name, "aria-pressed": String(cur === hex), "data-color": hex, style: `--sw: ${hex}`, onClick: () => pick(hex, name) }); b.addEventListener("mousedown", (e) => e.preventDefault()); return b; };
+      const custom = h("input", { type: "color", class: "ed-doc-swcustom", "aria-label": "Custom colour", value: /^#[0-9a-f]{6}$/.test(cur) ? cur : kind === "fg" ? "#e00000" : "#ffff00" });
+      custom.addEventListener("change", () => pick(custom.value.toLowerCase(), custom.value));
+      const none = h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost ed-doc-btn--sm ed-doc-swnone", onClick: () => pick(null) }, kind === "fg" ? "Automatic" : "None");
+      none.addEventListener("mousedown", (e) => e.preventDefault());
+      const grid = h("div", { class: "ed-doc-swgrid", role: "group", "aria-label": label }, (kind === "fg" ? TEXT_COLORS : MARK_COLORS).map(sw));
+      grid.addEventListener("keydown", (e) => {
+        const items = [...grid.children];
+        const i = items.indexOf(document.activeElement);
+        const d = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 10, ArrowUp: -10 }[e.key];
+        if (i < 0 || !d) return;
+        e.preventDefault();
+        (items[clamp(i + d, 0, items.length - 1)]).focus();
+      });
+      openPop(btn, h("div", { class: "ed-doc-colors" }, h("div", { class: "ed-doc-swhead" }, none, h("label", { class: "ed-doc-swcustomlbl" }, custom, h("span", { text: "Custom" }))), grid), { label, cls: "ed-doc-pop--colors", onEsc: () => focusEditor() });
+      setTimeout(() => { const on = grid.querySelector('[aria-pressed="true"]') || grid.firstChild; if (on && document.activeElement !== ed) on.focus({ preventScroll: true }); }, 0);
+    }
+    const SPACINGS = [[1, "Single"], [1.15, "1.15"], [1.5, "1.5"], [2, "Double"]];
+    function openSpacingMenu() {
+      if (!S.open || toggled(TB.spacing)) return;
+      S.saved = selOffsets() || S.saved;
+      const r = curRange();
+      const b = r ? blockOf(r.startContainer) : null;
+      const cur = b && b.style.lineHeight ? Number(b.style.lineHeight) : 0;
+      const menu = h("div", { class: "ed-doc-menu", role: "menu" },
+        SPACINGS.map(([v, l]) => menuItem(l, () => setSpacing(v), { icon: cur === v ? "check" : null })),
+        menuItem("Page default", () => setSpacing(0), { icon: !cur ? "check" : null }));
+      menuKeys(menu);
+      openPop(TB.spacing, menu, { role: "presentation", cls: "ed-doc-pop--menu" });
+    }
+    function setSpacing(v) {
+      run(v ? `Line spacing ${v}` : "Default line spacing", () => {
+        const r = ensureRange();
+        const blocks = selectedBlocks(r).filter((b) => b.tagName !== "PRE" && !/^(TD|TH)$/.test(b.tagName));
+        if (!blocks.length) return false;
+        for (const b of blocks) { b.style.lineHeight = v ? String(v) : ""; if (!b.getAttribute("style")) b.removeAttribute("style"); }
+        return true;
+      });
+    }
+    /** Superscript or subscript on the selection, or off when it all has it already. */
+    function toggleScript(tag) {
+      if (!S.open) return;
+      const r0 = ensureRange();
+      if (!r0 || r0.collapsed) { toast("Select some text first.", "info"); return; }
+      run(tag === "sup" ? "Superscript" : "Subscript", () => {
+        const r = curRange();
+        if (!r) return false;
+        const nodes = splitTextNodes(r).filter((n) => !n.parentElement.closest("pre, .ed-doc-fn, .oxi-field"));
+        if (!nodes.length) return false;
+        const T = tag.toUpperCase(), other = tag === "sup" ? "SUB" : "SUP";
+        const has = (n) => { for (let p = n.parentElement; p && p !== ed; p = p.parentElement) if (p.tagName === T && !p.classList.contains("ed-doc-fn")) return p; return null; };
+        const all = nodes.every(has);
+        for (const n of nodes) {
+          for (let p = n.parentElement; p && p !== ed; p = p.parentElement) if ((p.tagName === T || p.tagName === other) && !p.classList.contains("ed-doc-fn")) { isolate(n, p); unwrap(p); break; }
+          if (!all) { const w = mk(tag); n.replaceWith(w); w.append(n); }
+        }
+        for (const b of new Set(nodes.map(blockOf).filter(Boolean))) { mergeAdjacentIn(b, T); b.normalize(); }
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        if (first.isConnected && last.isConnected) getSelection().setBaseAndExtent(first, 0, last, last.data.length);
+        return true;
+      });
+    }
+    function mergeAdjacentIn(b, T) {
+      for (const e of [...b.querySelectorAll(T)]) { const nx = e.nextSibling; if (e.isConnected && nx && nx.nodeType === 1 && nx.tagName === T && !nx.classList.contains("ed-doc-fn") && !e.classList.contains("ed-doc-fn")) { while (nx.firstChild) e.append(nx.firstChild); nx.remove(); } }
+    }
+
+    /* ================================================================ footnotes */
+    function renumberNotes() {
+      const all = [...ed.querySelectorAll("sup.ed-doc-fn")];
+      all.forEach((n, i) => { const t = String(i + 1); if (n.textContent !== t) n.textContent = t; n.setAttribute("contenteditable", "false"); n.title = n.getAttribute("data-note") || "Empty footnote"; });
+      ui.notes.textContent = "";
+      ui.notes.hidden = !all.length;
+      if (!all.length) return;
+      ui.notes.append(h("div", { class: "ed-doc-notes-rule", "aria-hidden": "true" }), h("ol", { class: "ed-doc-notes-list", "aria-label": "Footnotes" }, all.map((n, i) => h("li", {}, h("button", { type: "button", class: "ed-doc-fnitem", onClick: () => openNoteEditor(n) }, h("span", { class: "ed-doc-fnitem-n", text: `${i + 1}` }), h("span", { class: "ed-doc-fnitem-t", text: n.getAttribute("data-note") || "Empty footnote: click to write it" }))))));
+    }
+    function insertFootnote() {
+      if (!S.open) return;
+      const r0 = ensureRange();
+      if (!r0) return;
+      if (blockOf(r0.startContainer) && blockOf(r0.startContainer).closest("pre")) { toast("Footnotes cannot go inside a code block.", "info"); return; }
+      let chip = null;
+      run("Footnote", () => {
+        const r = curRange();
+        if (!r) return false;
+        r.collapse(false);
+        chip = mk("sup");
+        chip.className = "ed-doc-fn";
+        chip.setAttribute("contenteditable", "false");
+        chip.setAttribute("data-note", "");
+        chip.textContent = "#";
+        r.insertNode(chip);
+        const after = chip.parentNode;
+        setCaret(after, [...after.childNodes].indexOf(chip) + 1);
+        renumberNotes();
+        return true;
+      });
+      if (chip && chip.isConnected) openNoteEditor(chip, true);
+    }
+    function openNoteEditor(chip, fresh) {
+      if (!chip || !chip.isConnected) return;
+      const ta = h("textarea", { class: "ed-doc-input ed-doc-notein", rows: "4", maxlength: "4000", "aria-label": `Footnote ${chip.textContent}`, placeholder: "Footnote text" });
+      ta.value = chip.getAttribute("data-note") || "";
+      const save = () => {
+        const v = ta.value.replace(/\s+/g, " ").trim();
+        if (v === (chip.getAttribute("data-note") || "")) return;
+        run("Edit footnote", () => { if (!chip.isConnected) return false; chip.setAttribute("data-note", v); renumberNotes(); return true; });
+      };
+      const del = () => {
+        if (pop) pop.onClose = null;
+        closePop();
+        run("Delete footnote", () => { if (!chip.isConnected) return false; const p = chip.parentNode, i = [...p.childNodes].indexOf(chip); chip.remove(); setCaret(p, i); renumberNotes(); return true; });
+        focusEditor();
+      };
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); closePop(); focusEditor(); } });
+      const box = h("div", { class: "ed-doc-noteed" },
+        h("div", { class: "ed-doc-lbl", text: `Footnote ${chip.textContent}` }), ta,
+        h("div", { class: "ed-doc-noteed-btns" },
+          h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost ed-doc-btn--sm", onClick: del }, ico("trash", 14), "Delete"),
+          h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--primary ed-doc-btn--sm", onClick: () => { save(); closePop(); focusEditor(); } }, "Done")));
+      chip.scrollIntoView({ block: "nearest" });
+      openPop(chip, box, { label: "Footnote", cls: "ed-doc-pop--note", focus: ta, noAria: true, onEsc: () => focusEditor() });
+      pop.onClose = save;
+      if (fresh) ta.placeholder = "Write the footnote. It is printed at the bottom of the page.";
+    }
+
+    /* ================================================================ headers, footers and page numbers */
+    function fragHtml(f) {
+      if (!f) return "";
+      const d = mk("div");
+      d.append(f);
+      if (!/\S/.test(d.textContent) && !d.querySelector("img,.oxi-field")) return "";
+      return d.innerHTML;
+    }
+    function paintHeaderFooter() {
+      for (const [key, el] of [["head", ui.hdr], ["foot", ui.ftr]]) {
+        const html = (S.hf && S.hf[key]) || "";
+        el.innerHTML = html;
+        for (const img of el.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
+        el.hidden = !html;
+      }
+      root.classList.toggle("has-head", Boolean(S.hf && S.hf.head));
+      root.classList.toggle("has-foot", Boolean(S.hf && S.hf.foot));
+    }
+    function openHeaderFooter(focusKey) {
+      if (!S.open) return;
+      commitTyping();
+      closePop();
+      const areas = {};
+      const mkArea = (key, title) => {
+        const area = h("div", { class: "ed-doc-hfedit", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": title, spellcheck: "true", "data-key": key });
+        area.innerHTML = (S.hf && S.hf[key]) || "";
+        for (const img of area.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
+        if (!area.firstChild) area.append(newP());
+        areas[key] = area;
+        const blockAt = () => {
+          const sel = getSelection();
+          let n = sel && sel.rangeCount && area.contains(sel.anchorNode) ? sel.anchorNode : area.firstChild;
+          while (n && n.parentNode !== area) n = n.parentNode;
+          if (!n || n.nodeType !== 1) { const p = newP(); area.append(p); n = p; }
+          return n;
+        };
+        const insertField = (kind) => {
+          area.focus();
+          const sel = getSelection();
+          let r = sel.rangeCount && area.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+          if (!r) { r = document.createRange(); const b = blockAt(); r.selectNodeContents(b); r.collapse(false); }
+          r.deleteContents();
+          const f = mk("span"); f.className = "oxi-field"; f.setAttribute("data-field", kind); f.setAttribute("contenteditable", "false"); f.textContent = "#";
+          r.insertNode(f);
+          const sp = document.createTextNode(" ");
+          f.after(sp);
+          sel.removeAllRanges(); const after = document.createRange(); after.setStart(sp, 1); after.collapse(true); sel.addRange(after);
+          for (const br of [...f.parentNode.querySelectorAll(":scope > br")]) if (br.previousSibling || br.nextSibling) br.remove();
+        };
+        const align = (a) => { const b = blockAt(); b.style.textAlign = a; if (!b.getAttribute("style")) b.removeAttribute("style"); area.focus(); };
+        const tool = (icon, label, fn) => { const b = h("button", { type: "button", class: "ed-doc-tb", title: label, "aria-label": label, onClick: fn }, ico(icon)); b.addEventListener("mousedown", (e) => e.preventDefault()); return b; };
+        const txt = (text, label, fn) => { const b = h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost ed-doc-btn--sm", title: label, onClick: fn }, text); b.addEventListener("mousedown", (e) => e.preventDefault()); return b; };
+        return h("section", { class: "ed-doc-hfsec" },
+          h("div", { class: "ed-doc-hfhead" }, h("h3", { text: title }),
+            h("div", { class: "ed-doc-hftools", role: "toolbar", "aria-label": `${title} tools` },
+              tool("alignL", "Align left", () => align("")), tool("alignC", "Center", () => align("center")), tool("alignR", "Align right", () => align("right")),
+              txt("Page number", "Insert the page number", () => insertField("page-number")),
+              txt("Page count", "Insert the number of pages", () => insertField("page-count")),
+              tool("trash", `Clear the ${title.toLowerCase()}`, () => { area.textContent = ""; area.append(newP()); area.focus(); }))),
+          area);
+      };
+      const presets = h("div", { class: "ed-doc-hfpresets" },
+        h("span", { class: "ed-doc-lbl", text: "Quick page numbers" }),
+        ...[["Centered: 1", '<p style="text-align: center;">{n}</p>'], ["Right: Page 1 of 3", '<p style="text-align: right;">Page {n} of {c}</p>'], ["Centered: 1 / 3", '<p style="text-align: center;">{n} / {c}</p>']].map(([label, tpl]) => {
+          const b = h("button", { type: "button", class: "ed-doc-chip", onClick: () => {
+            const f = (k) => `<span class="oxi-field" data-field="${k}" contenteditable="false">#</span>`;
+            areas.foot.innerHTML = tpl.replace("{n}", f("page-number")).replace("{c}", f("page-count"));
+            areas.foot.focus();
+          } }, label);
+          return b;
+        }));
+      const body = h("div", { class: "ed-doc-hfbody" },
+        mkArea("head", "Header"), mkArea("foot", "Footer"), presets,
+        h("p", { class: "ed-doc-hint", text: "Headers and footers repeat on every page of the exported Word, OpenDocument, RTF and PDF files. # stands for the page number or the page count." }));
+      const read = (area) => {
+        const res = sanitize(area, { keepEmpty: false, headerFooter: false });
+        for (const n of res.frag.querySelectorAll ? res.frag.querySelectorAll("sup.ed-doc-fn, .ed-doc-pb") : []) n.remove();
+        return fragHtml(res.frag);
+      };
+      dialog({
+        title: "Header and footer", cls: "ed-doc-dlg--wide ed-doc-dlg--hf", body, focusFirst: false,
+        onClose: () => focusEditor(),
+        actions: [
+          { label: "Remove both", id: "remove", onClick: (c) => { c.close(); applyHf({ head: "", foot: "" }); } },
+          { label: "Cancel", onClick: (c) => c.close() },
+          { label: "Apply", kind: "primary", id: "apply", onClick: (c) => { const v = { head: read(areas.head), foot: read(areas.foot) }; c.close(); applyHf(v); } },
+        ],
+      });
+      setTimeout(() => { const a = areas[focusKey] || areas.head; a.focus(); const r = document.createRange(); r.selectNodeContents(a); r.collapse(false); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }, 0);
+    }
+    function applyHf(v) {
+      if (v.head === S.hf.head && v.foot === S.hf.foot) return;
+      run(!v.head && !v.foot ? "Remove header and footer" : "Header and footer", () => { S.hf = { head: v.head, foot: v.foot }; paintHeaderFooter(); return true; });
+      say(!v.head && !v.foot ? "Header and footer removed" : "Header and footer updated");
+    }
+
+    /* ================================================================ page setup dialog */
+    function openPageSetup() {
+      if (!S.open) return;
+      commitTyping();
+      closePop();
+      const st = pageState();
+      const inch = st.page === "letter" || st.page === "legal";
+      const unit = inch ? "in" : "cm";
+      const toU = (pt) => Math.round((inch ? pt / 72 : (pt / 72) * 2.54) * 100) / 100;
+      const fromU = (v) => (inch ? v * 72 : (v / 2.54) * 72);
+      const seg = (label, opts, value, onPick) => {
+        const g = h("div", { class: "ed-doc-segs", role: "group", "aria-label": label }, opts.map(([v, l]) => h("button", { type: "button", "data-v": v, "aria-pressed": String(v === value), onClick: () => { for (const b of g.children) b.setAttribute("aria-pressed", String(b.dataset.v === v)); onPick(v); preview(); } }, l)));
+        return g;
+      };
+      const sizeSeg = seg("Paper size", Object.entries(PAGE_SIZES).map(([k, v]) => [k, v.label]).concat(st.page === "custom" ? [["custom", "Custom"]] : []), st.page, (v) => { st.page = v; });
+      const orientSeg = seg("Orientation", [["portrait", "Portrait"], ["landscape", "Landscape"]], st.landscape ? "landscape" : "portrait", (v) => { st.landscape = v === "landscape"; });
+      const mIns = ["Top", "Right", "Bottom", "Left"].map((l, i) => h("input", { type: "number", class: "ed-doc-input ed-doc-num", min: "0", max: inch ? "4" : "10", step: inch ? "0.05" : "0.1", value: String(toU(st.margins[i])), "aria-label": `${l} margin in ${unit === "in" ? "inches" : "centimetres"}`, onInput: () => { st.margins = mIns.map((x) => fromU(Math.max(0, parseFloat(x.value) || 0))); syncPreset(); preview(); } }));
+      const presetSeg = seg("Margins", MARGIN_PRESETS.map(([k, l]) => [k, l]), "", (v) => { const p = MARGIN_PRESETS.find((x) => x[0] === v); st.margins = p[2].slice(); mIns.forEach((x, i) => { x.value = String(toU(st.margins[i])); }); });
+      const syncPreset = () => { const hit = MARGIN_PRESETS.find((p) => p[2].every((x, i) => Math.abs(x - st.margins[i]) < 1)); for (const b of presetSeg.children) b.setAttribute("aria-pressed", String(Boolean(hit) && b.dataset.v === hit[0])); };
+      syncPreset();
+      const pv = h("div", { class: "ed-doc-pspv", "aria-hidden": "true" }, h("div", { class: "ed-doc-pspv-text" }));
+      const note = h("p", { class: "ed-doc-hint" });
+      function preview() {
+        const sz = PAGE_SIZES[st.page] || { w: st.pw, h: st.ph };
+        let w = sz.w, hh = sz.h;
+        if (st.landscape) [w, hh] = [Math.max(w, hh), Math.min(w, hh)];
+        const k = 96 / Math.max(w, hh);
+        pv.style.width = `${w * k}px`; pv.style.height = `${hh * k}px`;
+        const [t, r, b, l] = st.margins;
+        Object.assign(pv.firstChild.style, { top: `${t * k}px`, right: `${r * k}px`, bottom: `${b * k}px`, left: `${l * k}px` });
+        const bad = r + l > w * 0.8 || t + b > hh * 0.8;
+        note.textContent = bad ? "These margins leave almost no room for text." : `${toU(w)} × ${toU(hh)} ${unit}, writing area ${toU(Math.max(0, w - r - l))} × ${toU(Math.max(0, hh - t - b))} ${unit}.`;
+        note.classList.toggle("ed-doc-warn", bad);
+        dlg.btns.apply.disabled = bad;
+      }
+      const fld = (label, ctl) => h("div", { class: "ed-doc-fld" }, h("span", { class: "ed-doc-lbl", text: label }), ctl);
+      const body = h("div", { class: "ed-doc-psbody" },
+        h("div", { class: "ed-doc-form" },
+          fld("Paper size", sizeSeg), fld("Orientation", orientSeg), fld("Margins", presetSeg),
+          h("div", { class: "ed-doc-psm" }, ["Top", "Right", "Bottom", "Left"].map((l, i) => h("label", { class: "ed-doc-psmf" }, h("span", { text: l }), mIns[i], h("span", { class: "ed-doc-unit", text: unit })))),
+          note),
+        pv);
+      const dlg = dialog({
+        title: "Page setup", cls: "ed-doc-dlg--ps", body, focusFirst: false,
+        onClose: () => focusEditor(),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Apply", kind: "primary", id: "apply", onClick: (c) => { c.close(); applyPageSetup(st); } }],
+      });
+      preview();
+      setTimeout(() => { const on = sizeSeg.querySelector('[aria-pressed="true"]'); if (on) on.focus(); }, 0);
+    }
+    function applyPageSetup(st) {
+      const before = JSON.stringify(pageState());
+      run("Page setup", () => { setPage({ page: st.page, landscape: st.landscape, margins: st.margins, pw: st.pw, ph: st.ph }, true); return JSON.stringify(pageState()) !== before; });
+      say(`Page: ${(PAGE_SIZES[S.page] || { label: "custom" }).label} ${S.landscape ? "landscape" : "portrait"}`);
     }
 
     /* ================================================================ dialogs */
@@ -2845,8 +3948,8 @@
         return;
       }
       const rows = [
-        ["Text", [["Bold · Italic · Underline", `${MOD}B · ${MOD}I · ${MOD}U`], ["Strikethrough", `${SHIFT}${MOD}X`], ["Inline code", `${SHIFT}${MOD}C`], ["Link", `${MOD}K`], ["Clear formatting", `${MOD}\\`], ["Open a link", `${MOD} click`]]],
-        ["Paragraphs", [["Normal · Heading 1–3", `${ALT}${MOD}0 · ${ALT}${MOD}1 · ${ALT}${MOD}2 · ${ALT}${MOD}3`], ["Bulleted · numbered list", `${SHIFT}${MOD}8 · ${SHIFT}${MOD}7`], ["Indent · outdent a list item", `Tab · ${SHIFT}Tab`], ["Left · center · right · justify", `${SHIFT}${MOD}L · ${SHIFT}${MOD}E · ${SHIFT}${MOD}R · ${SHIFT}${MOD}J`], ["Line break", `${SHIFT}Enter`], ["Page break", `${MOD}Enter`]]],
+        ["Text", [["Bold · Italic · Underline", `${MOD}B · ${MOD}I · ${MOD}U`], ["Strikethrough", `${SHIFT}${MOD}X`], ["Superscript · subscript", `${MOD}. · ${MOD},`], ["Bigger · smaller text", `${SHIFT}${MOD}. · ${SHIFT}${MOD},`], ["Inline code", `${SHIFT}${MOD}C`], ["Link", `${MOD}K`], ["Footnote", `${ALT}${MOD}F`], ["Clear formatting", `${MOD}\\`], ["Open a link", `${MOD} click`]]],
+        ["Paragraphs", [["Normal · Heading 1–3", `${ALT}${MOD}0 · ${ALT}${MOD}1 · ${ALT}${MOD}2 · ${ALT}${MOD}3`], ["Bulleted · numbered list", `${SHIFT}${MOD}8 · ${SHIFT}${MOD}7`], ["Indent · outdent a list item", `Tab · ${SHIFT}Tab`], ["Indent · outdent a paragraph", `${MOD}] · ${MOD}[`], ["Left · center · right · justify", `${SHIFT}${MOD}L · ${SHIFT}${MOD}E · ${SHIFT}${MOD}R · ${SHIFT}${MOD}J`], ["Line break", `${SHIFT}Enter`], ["Page break", `${MOD}Enter`]]],
         ["Typing shortcuts", [["Heading 1 · 2 · 3", "# · ## · ### then space"], ["Bulleted · numbered list", "- · 1. then space"], ["Quote · code block", "> then space · ```"], ["Bold · italic · code", "**bold** · _italic_ · `code`"], ["Horizontal line", "--- then Enter"]]],
         ["Document", [["Undo · Redo", `${MOD}Z · ${SHIFT}${MOD}Z`], ["Find and replace", `${MOD}F`], ["Next cell · previous cell", `Tab · ${SHIFT}Tab`], ["Open · Export", `${MOD}O · ${MOD}E`]]],
       ];
@@ -2895,7 +3998,9 @@
       ui.outline.textContent = "";
       if (!hs.length) { ui.outline.append(h("p", { class: "ed-doc-hint", text: "Headings show up here. Use Heading 1–3 from the style menu, or type # and a space." })); return; }
       for (const hd of hs) {
-        const t = hd.textContent.replace(/\s+/g, " ").trim() || "(empty heading)";
+        const c = hd.cloneNode(true);
+        for (const n of c.querySelectorAll("sup.ed-doc-fn")) n.remove(); // a footnote number is not part of the title
+        const t = c.textContent.replace(/\s+/g, " ").trim() || "(empty heading)";
         const b = h("button", { type: "button", class: `ed-doc-oitem ed-doc-oitem--${hd.tagName.toLowerCase()}`, title: t, onClick: () => jumpTo(hd) }, t);
         b._target = hd;
         ui.outline.append(b);
@@ -3117,10 +4222,12 @@
       clearTimeout(changeT);
       const work = () => {
         if (disposed) return;
+        renumberNotes();
         refreshStats();
         refreshOutline();
         if (S.panel && S.panelTab === "find" && ui.findIn.value) runFind(true);
         if (S.imgSel) placeImageUi();
+        placeColUi();
         showLinkBubble();
       };
       if (now) work(); else changeT = setTimeout(work, 180);
@@ -3145,8 +4252,14 @@
       box.append(res.frag);
       const ids = new Set();
       for (const img of box.querySelectorAll("img")) { ids.add(img.getAttribute("data-id")); img.removeAttribute("src"); }
+      const hf = {};
+      for (const key of ["head", "foot"]) {
+        const t = mk("div"); t.innerHTML = S.hf[key] || "";
+        for (const img of t.querySelectorAll("img")) { ids.add(img.getAttribute("data-id")); img.removeAttribute("src"); }
+        hf[key] = t.innerHTML;
+      }
       const recs = [...ids].map((id) => IMGS.get(id)).filter(Boolean);
-      return { sess: { v: 1, name: S.name, page: S.page, html: box.innerHTML, images: [...ids], t: Date.now() }, ids, recs };
+      return { sess: { v: 1, name: S.name, page: S.page, setup: pageState(), hf, html: box.innerHTML, images: [...ids], t: Date.now() }, ids, recs };
     }
     function saveSession() {
       const data = collectSession(); // taken now: the page may be closing
@@ -3170,10 +4283,18 @@
           const rec = await idb.get(`img:${id}`);
           if (rec && rec.blob instanceof Blob) addImage(rec.blob, rec.mime, rec.w, rec.h, id);
         }
-        const tmp = new DOMParser().parseFromString(`<!doctype html><body>${sess.html}</body>`, "text/html");
-        for (const img of tmp.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
-        const res = sanitize(tmp.body.innerHTML, { keepSpaces: true, keepEmpty: true });
-        if (sess.page) setPage(sess.page, true);
+        const clean = (html, o2) => {
+          const tmp = new DOMParser().parseFromString(`<!doctype html><body>${String(html || "")}</body>`, "text/html");
+          for (const img of tmp.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
+          return sanitize(tmp.body.innerHTML, o2);
+        };
+        const res = clean(sess.html, { keepSpaces: true, keepEmpty: true, headerFooter: false });
+        if (sess.hf && typeof sess.hf === "object") {
+          res.header = clean(sess.hf.head, { keepEmpty: false, headerFooter: false }).frag;
+          res.footer = clean(sess.hf.foot, { keepEmpty: false, headerFooter: false }).frag;
+        }
+        if (sess.setup && typeof sess.setup === "object") setPage(sess.setup, true);
+        else if (sess.page) setPage(sess.page, true);
         load(res, { name: sess.name || "Untitled document", label: "Open" });
         S.saveState = "Saved in this browser";
         refreshStats();
@@ -3181,11 +4302,46 @@
       } catch { return false; }
     }
 
-    /* ================================================================ page size */
+    /* ================================================================ page setup: size, orientation, margins (points) */
+    /** Page size in points with the orientation applied. */
+    function pageDims() {
+      const sz = PAGE_SIZES[S.page];
+      let w = sz ? sz.w : S.pw, hh = sz ? sz.h : S.ph;
+      if (S.landscape !== w > hh) [w, hh] = [hh, w];
+      return { w, h: hh };
+    }
+    function pageState() { return ({ page: S.page, pw: S.pw, ph: S.ph, landscape: S.landscape, margins: S.margins.slice() }); }
+    /** Size id ("a4", "letter", "legal", "a5") or a setup object: {w, h} in points (any orientation), margins [t, r, b, l], landscape. */
     function setPage(p, quiet) {
-      S.page = p === "letter" ? "letter" : "a4";
+      if (typeof p === "string") {
+        S.page = PAGE_SIZES[p] ? p : "a4";
+      } else if (p && typeof p === "object") {
+        if (p.page && (PAGE_SIZES[p.page] || p.page === "custom")) S.page = p.page;
+        if (isFinite(p.pw) && isFinite(p.ph) && p.pw >= 72 && p.ph >= 72) { S.pw = Math.min(p.pw, p.ph); S.ph = Math.max(p.pw, p.ph); }
+        if (isFinite(p.w) && isFinite(p.h) && p.w >= 72 && p.h >= 72) {
+          const lo = Math.min(p.w, p.h), hi = Math.max(p.w, p.h);
+          const id = Object.keys(PAGE_SIZES).find((k) => Math.abs(PAGE_SIZES[k].w - lo) < 4 && Math.abs(PAGE_SIZES[k].h - hi) < 4);
+          S.page = id || "custom";
+          if (!id) { S.pw = Math.min(lo, 3000); S.ph = Math.min(hi, 5000); }
+          S.landscape = p.w > p.h;
+        }
+        if (typeof p.landscape === "boolean") S.landscape = p.landscape;
+        if (Array.isArray(p.margins || p.m) && (p.margins || p.m).length === 4) S.margins = (p.margins || p.m).map((x) => clamp(Number(x) || 0, 0, 400));
+      }
+      const d = pageDims();
+      // Margins never take more than 80 % of the page.
+      if (S.margins[1] + S.margins[3] > d.w * 0.8 || S.margins[0] + S.margins[2] > d.h * 0.8) S.margins = [72, 72, 72, 72];
       root.dataset.page = S.page;
+      root.dataset.orient = S.landscape ? "landscape" : "portrait";
+      const px = (pt) => `${Math.round((pt * 96) / 72)}px`;
+      root.style.setProperty("--ed-page-w", px(d.w));
+      root.style.setProperty("--ed-page-h", px(d.h));
+      root.style.setProperty("--ed-mt", px(S.margins[0]));
+      root.style.setProperty("--ed-mr", px(S.margins[1]));
+      root.style.setProperty("--ed-mb", px(S.margins[2]));
+      root.style.setProperty("--ed-ml", px(S.margins[3]));
       store.set("oxi.doced.page", S.page);
+      store.set("oxi.doced.setup", pageState());
       if (!quiet) scheduleSave();
     }
 
@@ -3219,6 +4375,13 @@
       f.headings = Boolean(ed.querySelector("h1,h2,h3,h4,h5,h6"));
       f.lists = Boolean(ed.querySelector("ul,ol"));
       f.quote = Boolean(ed.querySelector("blockquote"));
+      f.colors = Boolean(ed.querySelector("span.ed-doc-st[style*='color']"));
+      f.fonts = Boolean(ed.querySelector("span.ed-doc-st[style*='font']"));
+      f.spacing = Boolean(ed.querySelector("[style*='line-height'], [style*='margin-left']"));
+      f.cells = Boolean(ed.querySelector("td[style*='background'], th[style*='background'], colgroup"));
+      f.hf = Boolean(S.hf.head || S.hf.foot);
+      f.notes = Boolean(ed.querySelector("sup.ed-doc-fn"));
+      f.setup = S.page !== "a4" || S.landscape || S.margins.some((x) => x !== 72);
       return f;
     }
     /** What the chosen format drops, for this document only. Learnt by round-tripping each format through the engine. */
@@ -3232,8 +4395,12 @@
         add(f.pageBreak, "Page breaks");
         add(f.merged, "Merged table cells (they are split again)");
         add(f.images, "Picture sizes (pictures stay, at their own size)");
+        add(f.colors, "Text and highlight colours");
+        add(f.fonts, "Fonts and text sizes");
+        add(f.spacing, "Line spacing and indents");
+        add(f.cells, "Table cell shading and column widths");
+        add(f.hf, "The header and footer, and page numbers");
       } else if (fmt === "rtf") {
-        add(f.nested, "List nesting (nested items come back as separate lists)");
         add(f.olStart, "The start number of numbered lists");
         add(f.rule, "Horizontal lines");
         add(f.imgAlt, "Picture alt text");
@@ -3243,7 +4410,11 @@
         add(f.headings || f.format || f.links || f.tables || f.images || f.lists || f.quote || f.align, "All formatting: headings, bold and italic, links, tables, pictures and alignment become plain text (lists keep - and 1. markers; pictures become their alt text)");
       } else if (fmt === "docx" || fmt === "odt" || fmt === "epub" || fmt === "pdf") {
         add(f.headingAlign, "Alignment of headings (paragraph alignment is kept)");
-        if (fmt === "epub") add(f.pageBreak, "Page breaks become chapter breaks in some readers");
+        if (fmt === "epub") {
+          add(f.pageBreak, "Page breaks become chapter breaks in some readers");
+          add(f.hf, "The header and footer (e-books have no fixed pages)");
+          add(f.setup, "Page size and margins (the reader sets them)");
+        }
       }
       return out;
     }
@@ -3251,9 +4422,41 @@
       const opt = o || {};
       const res = sanitize(ed, { keepSpaces: false, keepEmpty: true });
       const box = mk("div");
+      const headBox = mk("header"), footBox = mk("footer");
+      headBox.className = "oxi-header"; footBox.className = "oxi-footer";
+      for (const [key, el] of [["head", headBox], ["foot", footBox]]) {
+        if (!S.hf[key]) continue;
+        const tmp = mk("div"); tmp.innerHTML = S.hf[key];
+        for (const img of tmp.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
+        const r2 = sanitize(tmp, { keepSpaces: false, keepEmpty: false, headerFooter: false });
+        el.append(r2.frag);
+      }
+      if (headBox.firstChild) box.append(headBox);
       box.append(res.frag);
       for (const pb of box.querySelectorAll(".ed-doc-pb")) { const d = mk("div"); d.className = "page-break"; d.setAttribute("style", "page-break-after: always"); pb.replaceWith(d); }
       while (box.lastElementChild && box.lastElementChild.tagName === "P" && isEmptyBlock(box.lastElementChild) && box.children.length > 1) box.lastElementChild.remove();
+      // Footnotes: the engine's (and pandoc's) form, a numbered reference and a list of notes at the end.
+      const notes = [...box.querySelectorAll("sup.ed-doc-fn")];
+      if (notes.length) {
+        const sec = mk("section"); sec.className = "footnotes";
+        const ol = mk("ol");
+        notes.forEach((n, i) => {
+          const k = i + 1;
+          const sup = mk("sup"), a = mk("a");
+          a.className = "footnote-ref"; a.setAttribute("href", `#fn${k}`); a.id = `fnref${k}`; a.textContent = String(k);
+          sup.append(a);
+          const text = n.getAttribute("data-note") || "";
+          n.replaceWith(sup);
+          const li = mk("li"); li.id = `fn${k}`;
+          const p = mk("p"); p.textContent = text || " ";
+          li.append(p); ol.append(li);
+        });
+        sec.append(ol);
+        box.append(sec);
+      }
+      if (footBox.firstChild) box.append(footBox);
+      for (const f of box.querySelectorAll(".oxi-field")) f.removeAttribute("contenteditable");
+      for (const sp of box.querySelectorAll("span.ed-doc-st")) sp.removeAttribute("class");
       for (const img of [...box.querySelectorAll("img")]) {
         const rec = IMGS.get(img.getAttribute("data-id") || "");
         img.removeAttribute("data-id");
@@ -3264,10 +4467,12 @@
         img.setAttribute("src", await blobToDataUrl(blob));
       }
       const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const size = S.page === "letter" ? "612pt 792pt" : "595.3pt 841.9pt";
+      const d = pageDims();
+      const n1 = (x) => String(Math.round(x * 10) / 10);
+      const pageCss = `@page { size: ${n1(d.w)}pt ${n1(d.h)}pt; margin: ${S.margins.map((x) => `${n1(x)}pt`).join(" ")}; }`;
       const css = opt.standalone
-        ? `@page { size: ${size}; margin: 72pt; }\nbody { max-width: 46em; margin: 2em auto; padding: 0 1em; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1f2328; }\nimg { max-width: 100%; height: auto; }\ntable { border-collapse: collapse; }\nth, td { border: 1px solid #c8ccd1; padding: 4px 8px; vertical-align: top; }\nblockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid #c8ccd1; color: #444; }\npre { background: #f4f5f7; padding: 12px; overflow-x: auto; }\n.page-break { break-after: page; }`
-        : `@page { size: ${size}; margin: 72pt; }`;
+        ? `${pageCss}\nbody { max-width: 46em; margin: 2em auto; padding: 0 1em; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1f2328; }\nimg { max-width: 100%; height: auto; }\ntable { border-collapse: collapse; }\nth, td { border: 1px solid #c8ccd1; padding: 4px 8px; vertical-align: top; }\nblockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid #c8ccd1; color: #444; }\npre { background: #f4f5f7; padding: 12px; overflow-x: auto; }\n.page-break { break-after: page; }\nheader.oxi-header, footer.oxi-footer { color: #555; font-size: 0.85em; }\nheader.oxi-header { border-bottom: 1px solid #ddd; margin-bottom: 1.5em; }\nfooter.oxi-footer { border-top: 1px solid #ddd; margin-top: 2em; }\nsection.footnotes { border-top: 1px solid #ddd; margin-top: 2em; font-size: 0.9em; }`
+        : pageCss;
       return `<!DOCTYPE html>\n<html lang="${esc(document.documentElement.lang || "en")}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(S.name)}</title>\n<style>\n${css}\n</style>\n</head>\n<body>\n${box.innerHTML}\n</body>\n</html>\n`;
     }
     function download(bytes, name, mime) {
@@ -3295,9 +4500,9 @@
       const extLbl = h("span", { class: "ed-doc-ext" });
       const grid = h("div", { class: "ed-doc-fmts", role: "radiogroup", "aria-label": "Format" });
       const pageSeg = h("div", { class: "ed-doc-segs", role: "group", "aria-label": "Page size" },
-        h("button", { type: "button", "data-v": "a4", onClick: () => { setPage("a4"); sync(); } }, "A4"),
-        h("button", { type: "button", "data-v": "letter", onClick: () => { setPage("letter"); sync(); } }, "Letter"));
-      const pageFld = h("div", { class: "ed-doc-fld" }, h("span", { class: "ed-doc-lbl", text: "Page size" }), pageSeg);
+        Object.entries(PAGE_SIZES).map(([k, v]) => h("button", { type: "button", "data-v": k, onClick: () => { setPage(k); sync(); } }, v.label)));
+      const pageMore = h("button", { type: "button", class: "ed-doc-linkbtn", onClick: () => { dlg.close(); openPageSetup(); } }, "Orientation and margins…");
+      const pageFld = h("div", { class: "ed-doc-fld" }, h("span", { class: "ed-doc-lbl", text: "Page size" }), pageSeg, pageMore);
       const note = h("div", { class: "ed-doc-note", role: "note" });
       for (const F of FORMATS) {
         const b = h("button", { type: "button", role: "radio", class: "ed-doc-fmt", "data-fmt": F.id, onClick: () => { fmt = F; store.set("oxi.doced.fmt", F.id); sync(); } }, h("b", { text: F.label }), h("span", { class: "ed-doc-fmt-ext", text: `.${F.ext}` }), h("span", { class: "ed-doc-fmt-sub", text: F.sub }));
@@ -3415,7 +4620,7 @@
       if (key === "/" && S.open) { e.preventDefault(); openShortcuts(); return; }
       if (!inEd(e.target) && S.open && (key === "z" || key === "y") && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); if (key === "y" || e.shiftKey) redo(); else undo(); }
     }, true);
-    listen(window, "resize", () => { if (S.imgSel) placeImageUi(); if (pop) closePop(); });
+    listen(window, "resize", () => { if (S.imgSel) placeImageUi(); placeColUi(); if (pop) closePop(); });
     listen(ui.stage, "scroll", () => { if (S.imgSel) placeImageUi(); if (!ui.linkBubble.hidden) showLinkBubble(); }, { passive: true });
 
     // Files dropped or pasted anywhere on the page (the shell routes them here).

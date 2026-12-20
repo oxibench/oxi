@@ -84,10 +84,11 @@ try {
   {
     const h = await html();
     t.ok('HTML: heading and table kept', (await text('h1'))[0] === 'News' && (await q('table th')) === 2, h);
-    t.ok('HTML: no script ran, no style or handler kept', !(await ev('window.__pwned')) && !/style=|onload|script|font-family/.test(h), h);
+    t.ok('HTML: no script ran, no handler or page style kept; the heading font stays as a run style', !(await ev('window.__pwned')) && !/onload|script|color|<h1 style/.test(h) && /<h1><span class="ed-doc-st" style="font-family: 'Comic Sans', sans-serif">News<\/span><\/h1>/.test(h), h);
     t.ok('HTML: javascript: link loses its address, tracking parameter dropped', !/javascript/i.test(h) && /<a href="https:\/\/example.org\/\?id=7">that<\/a>/.test(h), h);
     t.ok('HTML: remote picture and iframe left out', (await q('img, iframe')) === 0, h);
-    t.ok('HTML: page header left out, page break kept', !/Running head/.test(h) && (await q('.ed-doc-pb')) === 1, h);
+    t.ok('HTML: page header left out of the body, page break kept', !/Running head/.test(h) && (await q('.ed-doc-pb')) === 1, h);
+    t.ok('HTML: the page header becomes the document header', await ev(`(document.querySelector('.ed-doc-hf--head') || {}).textContent === 'Running head' && !document.querySelector('.ed-doc-hf--head').hidden`), await ev(`(document.querySelector('.ed-doc-hf--head') || {}).outerHTML`));
     t.ok('HTML: a note says the remote picture was left out', await ev(`/from the web/.test(document.body.innerText)`));
   }
 

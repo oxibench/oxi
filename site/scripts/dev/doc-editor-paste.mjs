@@ -18,7 +18,17 @@ async function paste(data, { into, at } = {}) {
   return { prevented, html: await ev('T.html()'), raw: await ev('T.ed().innerHTML') };
 }
 const clean = (raw) => !/\son[a-z]+=|javascript:|vbscript:|<script|<style|<iframe|<object|<embed|<svg|<math|<form|<input|<link|<meta|<base|<template|<noscript|srcdoc|xlink/i.test(raw)
-  && !/style="(?!text-align: (left|center|right|justify);")/.test(raw.replace(/<div class="ed-doc-pb"[^>]*>/g, ''));
+  && safeStyles(raw.replace(/<div class="ed-doc-pb"[^>]*>/g, ''));
+// The only inline styles the editor writes: alignment, run colour/highlight/font/size, line spacing, indent,
+// cell fill and column width. Nothing that can load or run anything.
+const STYLE_PROPS = new Set(['text-align', 'color', 'background-color', 'font-family', 'font-size', 'line-height', 'margin-left', 'width']);
+function safeStyles(raw) {
+  for (const [, v] of raw.matchAll(/style="([^"]*)"/g)) {
+    if (/url\(|expression|javascript|@import|behavior|position|&lt;/i.test(v)) return false;
+    for (const d of v.split(';').map((x) => x.trim()).filter(Boolean)) if (!STYLE_PROPS.has(d.split(':')[0].trim())) return false;
+  }
+  return true;
+}
 
 try {
   await ev(PAGE_HELPERS);
@@ -33,7 +43,7 @@ try {
   r = await paste({ 'text/html': '<p>pic <img src="x" onerror="window.__pwn=2"> end</p><svg onload="window.__pwn=3"><circle r=5></circle></svg>' });
   t.ok('img onerror and svg onload never run, both dropped', clean(r.raw) && !/<img/.test(r.raw), r.raw);
   r = await paste({ 'text/html': '<p onclick="window.__pwn=4" onmouseover="x()" style="color:red;background:url(javascript:alert(1))" class="evil" id="T" data-x="1" title="t">Styled</p>' });
-  t.ok('handlers, styles, classes, ids and data attributes dropped', r.html === '<p>Styled</p>' && clean(r.raw), r.raw);
+  t.ok('handlers, url() styles, classes, ids and data attributes dropped; the text colour stays', r.html === '<p><span class="ed-doc-st" style="color: #ff0000">Styled</span></p>' && clean(r.raw) && !/evil|data-x|title=|id="T"/.test(r.raw), r.raw);
   r = await paste({ 'text/html': '<iframe src="https://evil.example/" srcdoc="<script>window.__pwn=5</script>"></iframe><object data="x.swf"></object><embed src="x"><form action="https://evil.example"><input name="a" value="v"><button>Go</button></form><p>left</p>' });
   t.ok('iframe, object, embed, form and inputs dropped', clean(r.raw) && /left/.test(r.html) && !/Go/.test(r.html), r.raw);
   r = await paste({ 'text/html': '<style>body{display:none}</style><link rel="stylesheet" href="https://evil.example/x.css"><meta http-equiv="refresh" content="0;url=https://evil.example"><base href="https://evil.example/"><p>still here</p>' });

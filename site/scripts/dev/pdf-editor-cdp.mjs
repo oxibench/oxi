@@ -25,6 +25,8 @@ export async function launch({ width = 1440, height = 900, mobile = false, schem
     proc.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });
     proc.on('exit', () => rej(new Error('chrome exited')));
   });
+  // suites that call process.exit() right after close() still leave no profile behind
+  process.once('exit', () => { try { proc.kill('SIGKILL'); } catch { /* gone */ } try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch { /* busy */ } });
   const ws = new WebSocket(wsUrl);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
   let seq = 0;
@@ -93,7 +95,12 @@ export async function launch({ width = 1440, height = 900, mobile = false, schem
       const { nodeId } = await S('DOM.querySelector', { nodeId: root.nodeId, selector });
       await S('DOM.setFileInputFiles', { files, nodeId });
     },
-    close() { try { proc.kill(); } catch {} },
+    close() {
+      // the profile is a temp folder of ours: remove it once Chrome has let go of it
+      proc.once('exit', () => { try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* busy */ } });
+      try { ws.close(); } catch { /* gone */ }
+      try { proc.kill(); } catch { /* gone */ }
+    },
   };
   return api;
 }
