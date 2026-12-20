@@ -354,10 +354,48 @@
   display: grid; gap: 4px; padding: 3px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; cursor: pointer; min-width: 0;
 }
 .ed-image-fthumb canvas { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); background: var(--bg-sunken); }
-.ed-image-fthumb span { font-size: 12px; font-weight: 500; color: var(--text-secondary); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-image-fthumb span { font-size: 12px; line-height: 1.25; font-weight: 500; color: var(--text-secondary); text-align: center; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-wrap: balance; }
 .ed-image-fthumb:hover { background: var(--bg-elevated); }
 .ed-image-fthumb[aria-checked="true"] { border-color: var(--accent-primary); background: var(--accent-surface); }
 .ed-image-fthumb[aria-checked="true"] span { color: var(--accent-text); }
+
+/* two buttons side by side: tighter padding so labels such as "From selection" fit */
+.ed-image-grid2 > .ed-image-b { padding: 0 8px; gap: 4px; }
+
+/* shape kinds wrap onto two rows */
+.ed-image-seg--wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); }
+
+/* layer effects and text styles */
+.ed-image-sec > summary > .ed-image-badge { flex: none; }
+.ed-image-badge { font-size: 11px; font-weight: 600; padding: 1px 6px; margin-right: 6px; border-radius: 999px; background: var(--accent-surface); color: var(--accent-text); border: 1px solid var(--accent-border); }
+.ed-image-looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ed-image-look, .ed-image-tlook {
+  display: grid; justify-items: center; gap: 4px; padding: 6px 2px; min-width: 0; cursor: pointer;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--text-secondary); font-size: 11px; font-weight: 500;
+}
+.ed-image-look > span:last-child, .ed-image-tlookn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-image-look:hover:not(:disabled), .ed-image-tlook:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-strong); }
+.ed-image-look:disabled, .ed-image-tlook:disabled { opacity: 0.5; cursor: default; }
+.ed-image-lookic { width: 26px; height: 20px; border-radius: 4px; background: var(--accent-primary); }
+.ed-image-lookic--none { background: transparent; border: 1.5px dashed var(--border-strong); }
+.ed-image-lookic--sticker { box-shadow: 0 0 0 3px #fff, 0 3px 5px 3px rgb(0 0 0 / 0.35); }
+.ed-image-lookic--soft { box-shadow: 0 4px 8px rgb(0 0 0 / 0.45); }
+.ed-image-lookic--lift { box-shadow: 0 8px 12px -2px rgb(0 0 0 / 0.4); }
+.ed-image-lookic--hard { box-shadow: 4px 4px 0 rgb(0 0 0 / 0.8); }
+.ed-image-lookic--glow { box-shadow: 0 0 8px 3px #ffd166; }
+.ed-image-lookic--outline { box-shadow: 0 0 0 2.5px #111, 0 0 0 3.5px rgb(255 255 255 / 0.5); }
+.ed-image-fxblock { display: grid; gap: 10px; }
+.ed-image-fxbody { display: grid; gap: 12px; padding: 10px; border-radius: var(--radius-md); background: var(--bg-sunken); border: 1px solid var(--border-subtle); }
+.ed-image-tlooks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ed-image-tlook[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-text); }
+.ed-image-tlookic { font: 800 20px/24px system-ui, sans-serif; color: #fff; letter-spacing: -0.02em; height: 26px; display: grid; place-items: center; width: 100%; border-radius: 4px; background: linear-gradient(135deg, #6f7fae, #c98f78); }
+.ed-image-tlookic--shadow { text-shadow: 1px 2px 2px rgb(0 0 0 / 0.6); }
+.ed-image-tlookic--lift { text-shadow: 0 3px 6px rgb(0 0 0 / 0.5); }
+.ed-image-tlookic--hollow { color: transparent; -webkit-text-stroke: 1.2px #fff; }
+.ed-image-tlookic--splice { color: transparent; -webkit-text-stroke: 1.2px #fff; text-shadow: 2px 2px 0 #f27842; }
+.ed-image-tlookic--outline { -webkit-text-stroke: 1px #111; paint-order: stroke fill; }
+.ed-image-tlookic--neon { color: #ffe0f0; text-shadow: 0 0 4px #ff3ea5, 0 0 8px #ff3ea5; background: #1b1530; }
+.ed-image-tlookic--pill { background: #111; color: #fff; border-radius: 999px; }
 
 /* layers */
 .ed-image-layers { list-style: none; margin: 0; padding: 4px; display: grid; gap: 2px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); max-height: 320px; overflow-y: auto; }
@@ -555,3 +593,24 @@
 .ed-image-tab { flex-direction: column; gap: 2px; height: 44px; padding: 0 2px; font-size: 11px; line-height: 13px; }
 .ed-image-tab svg { flex: none; }
 @media (pointer: coarse) { .ed-image-tab { height: 44px; } }
+.ed-image-sizenote.is-warn { color: var(--warning); }
+
+/* export presets and file size limit */
+.ed-image-expresets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.ed-image-exppre {
+  display: grid; gap: 2px; padding: 7px 6px; min-width: 0; text-align: left; cursor: pointer;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--text-primary);
+}
+.ed-image-exppre b { font-size: 12px; font-weight: 600; }
+.ed-image-exppre small { font-size: 11px; line-height: 1.3; color: var(--text-tertiary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ed-image-exppre:hover { border-color: var(--border-strong); }
+.ed-image-limitrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 10px; }
+.ed-image-limitrow .ed-image-mini { grid-template-columns: auto 92px auto; }
+.ed-image-sizerow--one { grid-template-columns: minmax(0, 200px); }
+@media (max-width: 560px) {
+  .ed-image-expresets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Your own fonts: "Add a font…" under the font list */
+.ed-image-fontadd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ed-image-fontadd .ed-image-hint { font-size: 12px; color: var(--text-secondary); }

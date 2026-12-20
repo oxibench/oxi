@@ -140,6 +140,39 @@ try {
   const back = await evj(`${E}.detailInfo()`);
   check('zooming back out drops the detail render', !back.ready && !back.wanted, J(back));
 
+  /* ---- layer effects on the large photo */
+  // A big shape with Sticker (outline + drop shadow) and a heading with a glow: effect sliders must stay live, export must finish.
+  await b.ev(`(() => { const E = __T.ed(); const D = E.S.doc;
+    D.layers.push({ id: 'bigshape', type: 'shape', name: 'Star', kind: 'star', points: 5, inner: 45, visible: true, locked: false, opacity: 1, blend: 'source-over', x: D.w / 2, y: D.h / 2, w: D.w * 0.5, h: D.h * 0.6, rot: 0, fill: { on: true, color: '#ffcc00' }, stroke: { on: false, color: '#ffffff', width: 4 }, radius: 0 },
+      { id: 'bigtext', type: 'text', name: 'Heading', text: 'Summer sale', font: 'System', size: 480, weight: 800, color: '#ffffff', align: 'center', lineHeight: 1.1, letterSpacing: 0, stroke: { on: false, color: '#000000', width: 2 }, shadow: { on: false, color: '#000000', blur: 0, x: 0, y: 0 }, bg: { on: false, color: '#000000' }, visible: true, locked: false, opacity: 1, blend: 'source-over', x: D.w / 2, y: D.h * 0.2, w: 3200, h: 600, rot: 0 });
+    E.commit('Add effect layers'); E.S.sel = 'bigtext'; E.setTool('move'); E.S.tab = 'tool'; E.renderPanel();
+    document.querySelector('.ed-image-look[data-look="glow"]').click();
+    E.S.sel = 'bigshape'; E.renderPanel(); document.querySelector('.ed-image-look[data-look="sticker"]').click(); })()`);
+  await b.ev('__T.frames(3)'); await sleep(300);
+  check('the big shape and heading have their effects', await b.ev(`(() => { const L = __T.ed().S.doc.layers; const s = L.find((l) => l.id === 'bigshape'), t = L.find((l) => l.id === 'bigtext'); return Boolean(s.fx && s.fx.stroke.on && s.fx.shadow.on && t.fx && t.fx.glow.on); })()`));
+  // A plain recompose of the same document (the photo's opacity nudged) is the yardstick: on a loaded machine every frame
+  // is slower, and effects must not add more than one plain frame on top.
+  const plainFrames = async () => med(await b.ev(`(async () => { const E = __T.ed(); const P = E.S.doc.layers[0]; const out = []; for (let i = 0; i < 12; i++) { P.opacity = 1 - (i % 2) * 0.001; const a = performance.now(); E.commit('Opacity', { merge: true, panel: false }); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); out.push(performance.now() - a); } P.opacity = 1; return JSON.stringify(out); })()`).then(JSON.parse));
+  const fxBound = (plain) => Math.max(LIMIT, 2 * plain);
+  for (const [label, from, to] of [['Blur', 10, 80], ['Width', 10, 60]]) {
+    const plain = await plainFrames();
+    const f = await sliderFrames(label, from, to, 16);
+    note(`effect ${label}: median ${med(f).toFixed(1)} ms per frame, worst ${Math.max(...f).toFixed(1)} ms (plain frame ${plain.toFixed(0)} ms)`);
+    check(`effect ${label} slider on a 24 MP photo: median frame ${med(f).toFixed(0)} ms (< ${fxBound(plain).toFixed(0)} ms: ${LIMIT} ms or two plain frames)`, med(f) < fxBound(plain), `worst ${Math.max(...f).toFixed(0)}`);
+  }
+  const mf = await b.ev(`(async () => { const E = __T.ed(); const L = E.S.doc.layers.find((l) => l.id === 'bigshape'); const out = []; for (let i = 0; i < 16; i++) { const a = performance.now(); L.x += 20; E.commit('Move', { merge: true, panel: false }); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); out.push(performance.now() - a); } return JSON.stringify(out); })()`).then(JSON.parse);
+  const plainM = await plainFrames();
+  note(`moving the stickered shape: median ${med(mf).toFixed(1)} ms per frame (plain frame ${plainM.toFixed(0)} ms)`);
+  check(`moving a layer with effects: median frame ${med(mf).toFixed(0)} ms (< ${fxBound(plainM).toFixed(0)} ms: ${LIMIT} ms or two plain frames)`, med(mf) < fxBound(plainM));
+  const fx0 = Date.now();
+  const fxe = await b.ev(`(async () => { const bl = await __T.ed().exportBlob({ fmt: 'jpeg', q: 90 }); const bmp = await createImageBitmap(bl); const c = new OffscreenCanvas(1, 1); const x = c.getContext('2d'); x.drawImage(bmp, -3000, -2400 + 600); return JSON.stringify([bmp.width, bmp.height, bl.size]); })()`).then(JSON.parse);
+  const fxMs = Date.now() - fx0;
+  note(`export with effects: ${fxe[0]} × ${fxe[1]}, ${(fxe[2] / 1e6).toFixed(1)} MB, ${fxMs} ms`);
+  check('export with effects is full size', fxe[0] === W && fxe[1] === H, J(fxe));
+  check(`export with effects finishes in under 25 s (${fxMs} ms)`, fxMs < 25000);
+  await b.ev(`(() => { const E = __T.ed(); E.S.doc.layers = E.S.doc.layers.filter((l) => l.id !== 'bigshape' && l.id !== 'bigtext'); E.S.sel = null; E.commit('Remove effect layers'); E.S.tab = 'adjust'; E.renderPanel(); })()`);
+  await b.ev(`__T.tab('Adjust')`); await sleep(300);
+
   /* ---- export at full resolution */
   await b.ev(`${E}.fitView()`);
   await b.ev(`(() => { const row = [...document.querySelectorAll('.ed-image-slider')].find((r) => r.querySelector('.ed-image-lbl').textContent === 'Exposure'); const n = row.querySelector('.ed-image-num'); n.value = 20; n.dispatchEvent(new Event('change', { bubbles: true })); })()`);

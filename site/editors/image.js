@@ -55,6 +55,16 @@
     move: ["M4.5 3.5l6.5 16 2.2-6.8 6.8-2.2z"],
     crop: ["M6 2v14a2 2 0 0 0 2 2h14", "M18 22V8a2 2 0 0 0-2-2H2"],
     text: ["M4 7V5h16v2", "M12 5v14", "M9 19h6"],
+    underline: ["M6 4v6a6 6 0 0 0 12 0V4", "M4 20h16"],
+    strike: ["M16 6.5A4.5 4.5 0 0 0 12 4.5c-2.5 0-4 1.4-4 3.2 0 1.6 1 2.6 3 3.3", "M4 12h16", "M15.4 14.2c.4.5.6 1.1.6 1.8 0 2-1.8 3.5-4 3.5a4.6 4.6 0 0 1-4.5-2.6"],
+    caps: ["M2.5 18L7 6l4.5 12", "M4.2 14h5.6", "M13.5 18L17 9l3.5 9", "M14.7 15.2h4.6"],
+    ruler: ["M3 8h18v8H3z", "M7 8v3", "M11 8v4", "M15 8v3", "M19 8v4"],
+    guides: ["M8 3v18", "M3 15h18", "M14 3v2", "M14 8v2"],
+    triangle: ["M12 4l9 16H3z"],
+    polygon: ["M12 3l8.5 6.2-3.3 10H6.8l-3.3-10z"],
+    star: ["M12 3l2.7 5.8 6.3.8-4.6 4.3 1.2 6.3L12 17.1l-5.6 3.1 1.2-6.3L3 9.6l6.3-.8z"],
+    heart: ["M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"],
+    bubble: ["M4 5h16v11H10l-4 4v-4H4z"],
     brush: ["M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08", "M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"],
     eraser: ["M7 21l-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21", "M22 21H7", "M5 11l9 9"],
     highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"],
@@ -187,7 +197,12 @@
     ["Marker", '"Marker Felt", Chalkduster, "Segoe Print", "Comic Sans MS", "Permanent Marker", cursive'],
     ["Script", '"Snell Roundhand", "Brush Script MT", "Segoe Script", "Dancing Script", cursive'],
   ];
-  const fontStack = (name) => (FONTS.find((f) => f[0] === name) || FONTS[0])[1];
+  // Fonts the user added (their own .ttf/.otf/.woff/.woff2 files): [name, stack]. Kept in IndexedDB as a small library.
+  const userFonts = [];
+  const FONT_EXT = /\.(ttf|otf|woff2?)$/i;
+  const FONT_MAX = 20 * 1024 * 1024;
+  const isFontFile = (f) => Boolean(f && (FONT_EXT.test(f.name || "") || /^font\/|application\/(x-)?font/i.test(f.type || "")));
+  const fontStack = (name) => (userFonts.find((f) => f[0] === name) || FONTS.find((f) => f[0] === name) || FONTS[0])[1];
 
   /* Adjustments. Values are the slider values; the shader gets them normalised in uniformsOf(). */
   const ADJ_GROUPS = [
@@ -236,6 +251,13 @@
     ["Letter at 150 dpi", 1275, 1650], ["Twitter / X post", 1600, 900], ["Open Graph", 1200, 630],
   ];
 
+  /** Crop presets: the frame keeps the shape and Apply resizes the result to exactly these pixels. */
+  const CROP_SIZES = [
+    ["Social", [["Instagram post", 1080, 1080], ["Instagram portrait", 1080, 1350], ["Story, Reel, TikTok", 1080, 1920], ["Facebook post", 1200, 630], ["Facebook cover", 1640, 624], ["X post", 1600, 900], ["X header", 1500, 500], ["LinkedIn post", 1200, 627], ["LinkedIn banner", 1584, 396], ["YouTube thumbnail", 1280, 720], ["YouTube banner", 2560, 1440], ["Pinterest pin", 1000, 1500]]],
+    ["Print (300 dpi)", [["4 × 6 in photo", 1800, 1200], ["5 × 7 in photo", 2100, 1500], ["A4 portrait", 2480, 3508], ["US Letter portrait", 2550, 3300], ["Passport 2 × 2 in", 600, 600]]],
+    ["Screens", [["Full HD", 1920, 1080], ["4K UHD", 3840, 2160], ["Phone wallpaper", 1290, 2796], ["Desktop wallpaper", 2560, 1440], ["Open Graph", 1200, 630]]],
+  ];
+  const CROP_SIZE_BY_NAME = Object.fromEntries(CROP_SIZES.flatMap(([, list]) => list.map((z) => [z[0], z])));
   const ASPECTS = [["free", "Free"], ["original", "Original"], ["1:1", "1:1"], ["4:5", "4:5"], ["3:2", "3:2"], ["16:9", "16:9"], ["9:16", "9:16"], ["custom", "Custom"]];
 
   const DEFAULT_CURVES = () => ({ rgb: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] });
@@ -1304,19 +1326,80 @@ void main() {
     for (const ch of chars) w += mctx.measureText(ch).width;
     return w + sp * Math.max(0, chars.length - 1);
   }
-  function textMetrics(L) {
+  const textOf = (L) => { const t = String(L.text == null ? "" : L.text); return L.caps ? t.toUpperCase() : t; };
+  const curveOf = (L) => clamp(Number(L.curve) || 0, -100, 100);
+  /** Wrap width of a text layer's lines (document px), or 0 when the box fits the text. */
+  const wrapOf = (L) => (Number(L.wrap) > 0 ? clamp(Number(L.wrap), Math.max(1, L.size * 0.6), 100000) : 0);
+  /** Break paragraphs into lines no wider than W (mctx.font must be set): at spaces, and inside words longer than W. */
+  function wrapLines(paras, W, sp) {
+    const out = [];
+    for (const para of paras) {
+      if (!para) { out.push(""); continue; }
+      let cur = "";
+      for (const tok of para.split(/(\s+)/)) {
+        if (!tok) continue;
+        const test = cur + tok;
+        if (!cur || lineWidth(test.trimEnd(), sp) <= W) {
+          if (cur || !/^\s+$/.test(tok)) cur = test;
+        } else {
+          out.push(cur.trimEnd());
+          cur = /^\s+$/.test(tok) ? "" : tok;
+        }
+        // A single word wider than the box: break it between letters (trailing spaces never count).
+        while (cur && lineWidth(cur.trimEnd(), sp) > W && [...cur.trimEnd()].length > 1) {
+          const ch = [...cur.trimEnd()];
+          let n = 1;
+          while (n < ch.length && lineWidth(ch.slice(0, n + 1).join(""), sp) <= W) n++;
+          out.push(ch.slice(0, n).join(""));
+          cur = ch.slice(n).join("");
+        }
+      }
+      out.push(cur.trimEnd());
+    }
+    return out;
+  }
+  /** Layout of a text layer. With a curve, lines follow concentric arcs and each glyph has its own place and angle
+   *  (glyphs: [{ t, x, y, rot }] around the arc centre, which sits at ox, oy in the box). flat ignores the curve. */
+  function textMetrics(L, flat) {
     mctx.font = textFont(L, L.size);
     const sp = ((L.letterSpacing || 0) * L.size) / 100;
-    const lines = String(L.text == null ? "" : L.text).split("\n");
+    const wrapW = wrapOf(L);
+    const lines = wrapW ? wrapLines(textOf(L).split("\n"), wrapW, sp) : textOf(L).split("\n");
     const widths = lines.map((t) => lineWidth(t, sp));
     const lh = L.size * (L.lineHeight || 1.2);
     const pad = L.bg && L.bg.on ? L.size * 0.45 : L.size * 0.08;
-    return { lines, widths, lh, pad, sp, w: Math.max(L.size * 0.6, ...widths) + pad * 2, h: Math.max(1, lines.length) * lh + pad * 2 };
+    const maxW = wrapW || Math.max(L.size * 0.6, ...widths);
+    const cv = flat ? 0 : curveOf(L);
+    if (Math.abs(cv) < 0.5) return { lines, widths, lh, pad, sp, w: maxW + pad * 2, h: Math.max(1, lines.length) * lh + pad * 2 };
+    const up = cv > 0, n = lines.length;
+    const R = Math.max(lh * 0.6, maxW / ((Math.abs(cv) / 100) * Math.PI * 2 * 0.96));
+    const glyphs = [], arcs = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    lines.forEach((t, i) => {
+      const Ri = Math.max(lh * 0.5, up ? R + ((n - 1) / 2 - i) * lh : R + (i - (n - 1) / 2) * lh);
+      const lw = widths[i];
+      let s = L.align === "left" ? -maxW / 2 : L.align === "right" ? maxW / 2 - lw : -lw / 2;
+      arcs.push({ R: Ri, a0: s / Ri, a1: (s + lw) / Ri });
+      for (const ch of t) {
+        const cw = mctx.measureText(ch).width;
+        const phi = (s + cw / 2) / Ri;
+        const gx = Ri * Math.sin(phi), gy = up ? -Ri * Math.cos(phi) : Ri * Math.cos(phi), rot = up ? phi : -phi;
+        glyphs.push({ t: ch, x: gx, y: gy, rot });
+        const c = Math.cos(rot), sn = Math.sin(rot);
+        for (const [u, v] of [[-cw / 2, -lh / 2], [cw / 2, -lh / 2], [cw / 2, lh / 2], [-cw / 2, lh / 2]]) {
+          const px = gx + u * c - v * sn, py = gy + u * sn + v * c;
+          if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+        }
+        s += cw + sp;
+      }
+    });
+    if (!glyphs.length) { x0 = -L.size * 0.3; x1 = L.size * 0.3; y0 = -lh / 2; y1 = lh / 2; }
+    return { lines, widths, lh, pad, sp, curve: { up, glyphs, arcs }, ox: pad - x0, oy: pad - y0, w: x1 - x0 + pad * 2, h: y1 - y0 + pad * 2 };
   }
   function fitText(L) { const m = textMetrics(L); L.w = m.w; L.h = m.h; return m; }
   function textMargin(L) {
     let m = 2;
-    if (L.stroke && L.stroke.on) m += L.stroke.width;
+    if (L.stroke && (L.stroke.on || L.hollow)) m += Math.max(L.stroke.width, L.hollow ? L.size * 0.03 : 0);
     if (L.shadow && L.shadow.on) m += L.shadow.blur * 1.5 + Math.max(Math.abs(L.shadow.x), Math.abs(L.shadow.y));
     return m;
   }
@@ -1329,11 +1412,11 @@ void main() {
     x.scale(kx, ky);
     x.translate(m, m);
     const sh = L.shadow && L.shadow.on ? L.shadow : null;
-    const shadowOn = () => {
+    const shadowOn = (far = 0) => {
       if (!sh) return;
       x.shadowColor = rgba(sh.color, sh.opacity == null ? 0.5 : sh.opacity);
       x.shadowBlur = sh.blur * kx;
-      x.shadowOffsetX = sh.x * kx;
+      x.shadowOffsetX = (sh.x + far) * kx;
       x.shadowOffsetY = sh.y * ky;
     };
     const shadowOff = () => { x.shadowColor = "transparent"; x.shadowBlur = 0; x.shadowOffsetX = 0; x.shadowOffsetY = 0; };
@@ -1346,27 +1429,72 @@ void main() {
     }
     x.font = textFont(L, L.size);
     x.textBaseline = "middle";
-    x.textAlign = "left";
     x.lineJoin = "round";
     x.miterLimit = 2;
-    const each = (fn) => M.lines.forEach((t, i) => {
-      const lw = M.widths[i];
-      const y = M.pad + i * M.lh + M.lh / 2;
-      const x0 = L.align === "center" ? (M.w - lw) / 2 : L.align === "right" ? M.w - M.pad - lw : M.pad;
-      if (!M.sp) { fn(t, x0, y); return; }
-      let xx = x0;
-      for (const ch of t) { fn(ch, xx, y); xx += mctx.measureText(ch).width + M.sp; }
-    });
     mctx.font = x.font;
-    if (!(L.bg && L.bg.on)) shadowOn();
-    if (L.stroke && L.stroke.on && L.stroke.width > 0) {
-      x.strokeStyle = L.stroke.color;
-      x.lineWidth = L.stroke.width * 2;
+    const C = M.curve;
+    // Decoration lines (underline, strike-through): straight per line, or arcs along a curve.
+    const deco = L.deco === "underline" ? 0.36 : L.deco === "strike" ? 0.04 : null;
+    const decoPath = () => {
+      x.beginPath();
+      if (C) {
+        for (const a of C.arcs) {
+          if (a.a1 <= a.a0) continue;
+          if (C.up) x.arc(M.ox, M.oy, Math.max(1, a.R - deco * L.size), a.a0 - Math.PI / 2, a.a1 - Math.PI / 2);
+          else x.arc(M.ox, M.oy, a.R + deco * L.size, Math.PI / 2 - a.a0, Math.PI / 2 - a.a1, true);
+        }
+      } else {
+        M.lines.forEach((t, i) => {
+          const lw = M.widths[i];
+          if (!lw) return;
+          const y = M.pad + i * M.lh + M.lh / 2 + deco * L.size;
+          const x0 = L.align === "center" ? (M.w - lw) / 2 : L.align === "right" ? M.w - M.pad - lw : M.pad;
+          x.moveTo(x0, y); x.lineTo(x0 + lw, y);
+        });
+      }
+    };
+    const each = (fn) => {
+      if (C) {
+        x.textAlign = "center";
+        for (const g of C.glyphs) { x.save(); x.translate(M.ox + g.x, M.oy + g.y); x.rotate(g.rot); fn(g.t, 0, 0); x.restore(); }
+        return;
+      }
+      x.textAlign = "left";
+      M.lines.forEach((t, i) => {
+        const lw = M.widths[i];
+        const y = M.pad + i * M.lh + M.lh / 2;
+        const x0 = L.align === "center" ? (M.w - lw) / 2 : L.align === "right" ? M.w - M.pad - lw : M.pad;
+        if (!M.sp) { fn(t, x0, y); return; }
+        let xx = x0;
+        for (const ch of t) { fn(ch, xx, y); xx += mctx.measureText(ch).width + M.sp; }
+      });
+    };
+    const decoW = Math.max(1, L.size * 0.06);
+    const fillAll = (dx = 0) => {
+      each((t, a, b) => x.fillText(t, a + dx, b));
+      if (deco != null) { x.save(); x.translate(dx, 0); x.lineWidth = decoW; x.lineCap = "butt"; x.strokeStyle = x.fillStyle; decoPath(); x.stroke(); x.restore(); }
+    };
+    const strokeW = L.hollow ? Math.max(L.stroke && L.stroke.on ? L.stroke.width : 0, L.size * 0.03) : L.stroke && L.stroke.on ? L.stroke.width : 0;
+    const strokeC = L.hollow ? (L.stroke && L.stroke.on ? L.stroke.color : L.color) : L.stroke && L.stroke.color;
+    if (L.hollow) {
+      // Hollow letters: only an outline; a shadow is cast by the filled letters, so "Splice" reads as a solid offset copy.
+      if (sh && !(L.bg && L.bg.on)) { const far = M.w + m * 4 + 64; shadowOn(far); x.fillStyle = "#000000"; fillAll(-far); shadowOff(); }
+      x.strokeStyle = strokeC;
+      x.lineWidth = strokeW;
       each((t, a, b) => x.strokeText(t, a, b));
+      if (deco != null) { x.lineWidth = decoW; x.lineCap = "butt"; decoPath(); x.stroke(); }
+      return { img: c, mx: m, my: m };
+    }
+    if (!(L.bg && L.bg.on)) shadowOn();
+    if (strokeW > 0) {
+      x.strokeStyle = strokeC;
+      x.lineWidth = strokeW * 2;
+      each((t, a, b) => x.strokeText(t, a, b));
+      if (deco != null) { x.lineWidth = decoW + strokeW * 2; x.lineCap = "butt"; decoPath(); x.stroke(); }
       shadowOff();
     }
     x.fillStyle = L.color;
-    each((t, a, b) => x.fillText(t, a, b));
+    fillAll();
     return { img: c, mx: m, my: m };
   }
 
@@ -1375,6 +1503,82 @@ void main() {
   function shapeMargin(L) {
     const sw = L.stroke && (L.stroke.on || isLine(L)) ? L.stroke.width : 0;
     return sw / 2 + 2 + (L.kind === "arrow" ? arrowHead(L) * 0.7 : 0);
+  }
+  /** Corner points of the polygon-like shapes, scaled to fill the w × hh box. */
+  function shapePoints(L, w, hh) {
+    let pts;
+    if (L.kind === "triangle") pts = [[0.5, 0], [1, 1], [0, 1]];
+    else {
+      const star = L.kind === "star";
+      const n = star ? clamp(Math.round(L.points || 5), 3, 24) : clamp(Math.round(L.sides || 6), 3, 24);
+      const inner = clamp((L.inner == null ? 45 : L.inner) / 100, 0.05, 0.95);
+      const raw = [];
+      for (let i = 0; i < (star ? 2 * n : n); i++) {
+        const a = -Math.PI / 2 + (i * Math.PI * 2) / (star ? 2 * n : n), r = star && i % 2 ? inner : 1;
+        raw.push([Math.cos(a) * r, Math.sin(a) * r]);
+      }
+      const xs = raw.map((p) => p[0]), ys = raw.map((p) => p[1]);
+      const x0 = Math.min(...xs), y0 = Math.min(...ys), sw = Math.max(...xs) - x0 || 1, sh = Math.max(...ys) - y0 || 1;
+      pts = raw.map(([a, b]) => [(a - x0) / sw, (b - y0) / sh]);
+    }
+    return pts.map(([a, b]) => [a * w, b * hh]);
+  }
+  /** A closed path through pts with corners rounded by r (clamped so neighbouring corners never overlap). */
+  function roundedPoly(x, pts, r) {
+    const n = pts.length;
+    x.beginPath();
+    if (!(r > 0)) { pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.closePath(); return; }
+    const m = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    const start = m(pts[n - 1], pts[0]);
+    x.moveTo(start[0], start[1]);
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], prev = pts[(i + n - 1) % n], next = pts[(i + 1) % n];
+      const lim = Math.min(Math.hypot(p[0] - prev[0], p[1] - prev[1]), Math.hypot(next[0] - p[0], next[1] - p[1])) / 2;
+      // arcTo's radius is the circle's; keep the tangent points inside each half edge.
+      const a1 = Math.atan2(prev[1] - p[1], prev[0] - p[0]), a2 = Math.atan2(next[1] - p[1], next[0] - p[0]);
+      let ang = Math.abs(a1 - a2); if (ang > Math.PI) ang = 2 * Math.PI - ang;
+      const t = Math.tan(ang / 2) || 1;
+      x.arcTo(p[0], p[1], next[0], next[1], Math.max(0, Math.min(r, lim * t)));
+    }
+    x.closePath();
+  }
+  function shapePath(x, L, w, hh) {
+    const r = Math.max(0, L.radius || 0);
+    if (L.kind === "ellipse") { x.beginPath(); x.ellipse(w / 2, hh / 2, w / 2, hh / 2, 0, 0, Math.PI * 2); return; }
+    if (L.kind === "triangle" || L.kind === "polygon" || L.kind === "star") { roundedPoly(x, shapePoints(L, w, hh), r); return; }
+    if (L.kind === "heart") {
+      x.beginPath();
+      const P = (u, v) => [u * w, v * hh];
+      x.moveTo(...P(0.5, 0.24));
+      x.bezierCurveTo(...P(0.5, 0.06), ...P(0.3, 0), ...P(0.18, 0));
+      x.bezierCurveTo(...P(0.06, 0), ...P(0, 0.12), ...P(0, 0.28));
+      x.bezierCurveTo(...P(0, 0.56), ...P(0.3, 0.72), ...P(0.5, 1));
+      x.bezierCurveTo(...P(0.7, 0.72), ...P(1, 0.56), ...P(1, 0.28));
+      x.bezierCurveTo(...P(1, 0.12), ...P(0.94, 0), ...P(0.82, 0));
+      x.bezierCurveTo(...P(0.7, 0), ...P(0.5, 0.06), ...P(0.5, 0.24));
+      x.closePath();
+      return;
+    }
+    if (L.kind === "bubble") {
+      const bh = hh * 0.78;
+      const pts = [[0, 0], [w, 0], [w, bh], [w * 0.36, bh], [w * 0.14, hh], [w * 0.2, bh], [0, bh]];
+      // Round the body's corners only; the tail keeps its point.
+      const rr = Math.min(r, w / 2, bh / 2);
+      x.beginPath();
+      x.moveTo(rr, 0);
+      x.arcTo(w, 0, w, bh, rr); x.arcTo(w, bh, pts[3][0], bh, rr);
+      x.lineTo(pts[3][0], bh); x.lineTo(pts[4][0], pts[4][1]); x.lineTo(pts[5][0], bh);
+      x.arcTo(0, bh, 0, 0, rr); x.arcTo(0, 0, w, 0, rr);
+      x.closePath();
+      return;
+    }
+    roundRectPath(x, 0, 0, w, hh, r);
+  }
+  function setDash(x, st) {
+    const lw = Math.max(0.5, st.width || 1);
+    if (st.dash === "dash") { x.setLineDash([lw * 3, lw * 2]); x.lineCap = "butt"; }
+    else if (st.dash === "dot") { x.setLineDash([0.001, lw * 2]); x.lineCap = "round"; }
+    else x.setLineDash([]);
   }
   function renderShape(L, s) {
     const m = shapeMargin(L);
@@ -1390,10 +1594,13 @@ void main() {
       x.fillStyle = L.stroke.color;
       x.lineWidth = L.stroke.width;
       const head = L.kind === "arrow" ? arrowHead(L) : 0;
+      x.save();
+      setDash(x, L.stroke);
       x.beginPath();
       x.moveTo(0, hh / 2);
       x.lineTo(Math.max(0, w - head * 0.7), hh / 2);
       x.stroke();
+      x.restore();
       if (head) {
         x.beginPath();
         x.moveTo(w, hh / 2);
@@ -1405,10 +1612,9 @@ void main() {
       }
       return { img: c, mx: m, my: m };
     }
-    if (L.kind === "ellipse") { x.beginPath(); x.ellipse(w / 2, hh / 2, w / 2, hh / 2, 0, 0, Math.PI * 2); }
-    else roundRectPath(x, 0, 0, w, hh, L.radius || 0);
+    shapePath(x, L, w, hh);
     if (L.fill && L.fill.on) { x.fillStyle = L.fill.color; x.fill(); }
-    if (L.stroke && L.stroke.on && L.stroke.width > 0) { x.strokeStyle = L.stroke.color; x.lineWidth = L.stroke.width; x.stroke(); }
+    if (L.stroke && L.stroke.on && L.stroke.width > 0) { x.strokeStyle = L.stroke.color; x.lineWidth = L.stroke.width; setDash(x, L.stroke); x.stroke(); }
     return { img: c, mx: m, my: m };
   }
 
@@ -1519,6 +1725,190 @@ void main() {
     x.restore();
   }
 
+  /* Layer effects: drop shadow, outer glow and outline on any picture layer. Sizes are document pixels;
+   * L.fx = { shadow: { on, color, opacity, blur, x, y }, glow: { on, color, opacity, size }, stroke: { on, color, opacity, width } }. */
+  const fxPart = (L, k) => { const f = L && L.fx && L.fx[k]; return f && f.on ? f : null; };
+  const fxOn = (L) => Boolean(L && L.fx && L.type !== "adjust" && L.type !== "redact" && (fxPart(L, "shadow") || fxPart(L, "glow") || (fxPart(L, "stroke") && L.fx.stroke.width > 0)));
+  const num0 = (v, lo, hi) => clamp(Number.isFinite(Number(v)) ? Number(v) : 0, lo, hi);
+  /** How far (document pixels) the effects reach beyond the layer's own pixels. */
+  function fxReach(L) {
+    const st = fxPart(L, "stroke"), sh = fxPart(L, "shadow"), gl = fxPart(L, "glow");
+    const sw = st ? num0(st.width, 0, 2000) : 0;
+    let r = sw;
+    if (sh) r = Math.max(r, sw + Math.max(Math.abs(num0(sh.x, -5000, 5000)), Math.abs(num0(sh.y, -5000, 5000))) + num0(sh.blur, 0, 2000) * 1.5);
+    if (gl) r = Math.max(r, sw + num0(gl.size, 0, 2000) * 1.5);
+    return r;
+  }
+  /** The layer's pixels drawn onto tx (a canvas covering output pixels offX.., offY..) at full opacity. */
+  function paintLayer(tx, L, r, sx, sy, ox, oy, offX, offY) {
+    tx.save();
+    tx.setTransform(sx, 0, 0, sy, -ox * sx - offX, -oy * sy - offY);
+    tx.translate(L.x, L.y);
+    tx.rotate(rad(L.rot || 0));
+    if (hasSkew(L)) tx.transform(1, skewY(L), skewT(L), 1, 0, 0);
+    tx.scale(L.flipX ? -1 : 1, L.flipY ? -1 : 1);
+    tx.imageSmoothingEnabled = true;
+    tx.imageSmoothingQuality = "high";
+    if (hasPersp(L)) drawPersp(tx, r.img, L, r.mx, r.my);
+    else tx.drawImage(r.img, -L.w / 2 - r.mx, -L.h / 2 - r.my, L.w + 2 * r.mx, L.h + 2 * r.my);
+    tx.restore();
+  }
+  /** Only the shadow of img (no img itself), offset dx, dy and blurred by blur canvas pixels. */
+  function castShadow(x, img, dx, dy, blur, color, alpha) {
+    if (!(alpha > 0)) return;
+    const far = img.width + Math.abs(dx) + blur * 4 + 64;
+    x.save();
+    x.shadowColor = rgba(color, clamp(alpha, 0, 1));
+    x.shadowBlur = Math.max(0, blur);
+    x.shadowOffsetX = dx + far;
+    x.shadowOffsetY = dy;
+    x.drawImage(img, -far, 0);
+    x.restore();
+  }
+  /** One row or column of the squared Euclidean distance transform (Felzenszwalb and Huttenlocher). */
+  function edt1(f, n, d, v, z) {
+    let k = 0;
+    v[0] = 0; z[0] = -1e20; z[1] = 1e20;
+    for (let q = 1; q < n; q++) {
+      let p = v[k], s = (f[q] + q * q - (f[p] + p * p)) / (2 * (q - p));
+      while (s <= z[k] && k > 0) { k--; p = v[k]; s = (f[q] + q * q - (f[p] + p * p)) / (2 * (q - p)); }
+      if (s <= z[k]) { v[0] = q; z[1] = 1e20; continue; } // k is 0: q replaces the only parabola
+      k++; v[k] = q; z[k] = s; z[k + 1] = 1e20;
+    }
+    k = 0;
+    for (let q = 0; q < n; q++) { while (z[k + 1] < q) k++; const t = q - v[k]; d[q] = t * t + f[v[k]]; }
+  }
+  const EDT_AREA = 32e6; // largest region the distance transform takes (a Float32 per pixel, plus the pixels)
+  /** The layer's silhouette in one colour, grown by rpx canvas pixels. Narrow outlines copy the silhouette around
+   *  small circles; wider ones use a distance transform, which costs the same for any width and has round corners. */
+  function outlineOf(src, color, rpx) {
+    const w = src.width, hh = src.height;
+    if (rpx > 3 && w * hh <= EDT_AREA) {
+      const id = src.getContext("2d").getImageData(0, 0, w, hh), a = id.data, n = w * hh;
+      const f = new Float32Array(n), INF = 1e20;
+      for (let i = 0, j = 3; i < n; i++, j += 4) f[i] = a[j] >= 128 ? 0 : INF;
+      const m = Math.max(w, hh), col = new Float64Array(m), out = new Float64Array(m), v = new Int32Array(m), z = new Float64Array(m + 1);
+      for (let x = 0; x < w; x++) {
+        let any = false;
+        for (let y = 0, i = x; y < hh; y++, i += w) { col[y] = f[i]; if (col[y] === 0) any = true; }
+        if (!any) continue; // stays "far" all the way down
+        edt1(col, hh, out, v, z);
+        for (let y = 0, i = x; y < hh; y++, i += w) f[i] = out[y];
+      }
+      const lim = (rpx + 1) * (rpx + 1);
+      for (let y = 0; y < hh; y++) {
+        const o = y * w;
+        let any = false;
+        for (let x = 0; x < w; x++) { col[x] = f[o + x]; if (col[x] < lim) any = true; }
+        if (!any) { for (let x = 0; x < w; x++) f[o + x] = INF; continue; }
+        edt1(col, w, out, v, z);
+        for (let x = 0; x < w; x++) f[o + x] = out[x];
+      }
+      const [cr, cg, cb] = hexToRgb(color) || [255, 255, 255];
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        const cov = Math.min(1, Math.max(0, rpx + 1 - Math.sqrt(f[i])));
+        a[j] = cr; a[j + 1] = cg; a[j + 2] = cb;
+        a[j + 3] = Math.max(a[j + 3], Math.round(cov * 255));
+      }
+      const c = newCanvas(w, hh);
+      c.getContext("2d").putImageData(id, 0, 0);
+      return c;
+    }
+    const sil = newCanvas(w, hh), s = sil.getContext("2d");
+    s.drawImage(src, 0, 0);
+    s.globalCompositeOperation = "source-in";
+    s.fillStyle = color;
+    s.fillRect(0, 0, sil.width, sil.height);
+    const c = newCanvas(w, hh), x = c.getContext("2d");
+    x.drawImage(sil, 0, 0);
+    const rings = rpx <= 2 ? 1 : Math.min(5, Math.ceil(rpx / 3));
+    for (let k = 1; k <= rings; k++) {
+      const rr = (rpx * k) / rings, n = clamp(Math.ceil(rr * 1.7), 8, 56);
+      for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; x.drawImage(sil, Math.cos(a) * rr, Math.sin(a) * rr); }
+    }
+    sil.width = sil.height = 0; // free it now: on a 24 MP photo every full-size canvas is about 100 MB
+    return c;
+  }
+  const FX_AREA = 64e6; // largest effect canvas (output pixels); past that the layer is drawn plain
+  /** Draw a layer with its effects into x. Returns false when it cannot (the caller then draws it plain). */
+  const fxImgIds = new WeakMap();
+  let fxImgSeq = 0;
+  const fxImgId = (im) => { let v = fxImgIds.get(im); if (!v) { v = ++fxImgSeq; fxImgIds.set(im, v); } return v; };
+  function fxBlit(x, L, g, gx0, gy0, q = 1) {
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalAlpha = clamp(L.opacity == null ? 1 : L.opacity, 0, 1);
+    x.globalCompositeOperation = L.blend || "source-over";
+    if (q === 1) x.drawImage(g, gx0, gy0);
+    else { x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "low"; x.drawImage(g, gx0 / q, gy0 / q, g.width / q, g.height / q); }
+    x.restore();
+  }
+  /** Draw a layer with its effects into x. Returns false when it cannot (the caller then draws it plain).
+   *  fc (optional, the live preview's): layer key → the finished effect picture, so moving a layer only redraws it.
+   *  q < 1 draws a quicker draft at that fraction of the resolution (while an effect slider is being dragged). */
+  function drawWithFx(x, L, r, sx0, sy0, ox, oy, fc, q = 1) {
+    const c = x.canvas;
+    if (!(q > 0 && q < 1)) q = 1;
+    if (q !== 1) { // small effects are quick at full quality: draft only big ones
+      const bb = bboxOf(L), rr = fxReach(L) * Math.max(sx0, sy0) * 2;
+      if (((bb.r - bb.l) * sx0 + rr) * ((bb.b - bb.t) * sy0 + rr) < 1e6) q = 1;
+    }
+    const sx = sx0 * q, sy = sy0 * q, k = Math.max(sx, sy), cw = c.width * q, ch = c.height * q;
+    if (q !== 1) fc = null;
+    const reach = Math.ceil(fxReach(L) * k) + 4;
+    const b = bboxOf(L), mm = Math.max(r.mx || 0, r.my || 0) * 1.5;
+    const ux0 = Math.floor((b.l - mm - ox) * sx) - reach, uy0 = Math.floor((b.t - mm - oy) * sy) - reach;
+    const ux1 = Math.ceil((b.r + mm - ox) * sx) + reach, uy1 = Math.ceil((b.b + mm - oy) * sy) + reach;
+    const x0 = Math.max(ux0, -reach), y0 = Math.max(uy0, -reach), x1 = Math.min(ux1, Math.ceil(cw) + reach), y1 = Math.min(uy1, Math.ceil(ch) + reach);
+    const rw = x1 - x0, rh = y1 - y0;
+    if (rw < 1 || rh < 1) return true;
+    if (rw * rh > FX_AREA) return false;
+    let ckey = null, slot = null;
+    if (fc) {
+      slot = `${L.id}|${sx}|${sy}|${ox}|${oy}`;
+      ckey = JSON.stringify([fxImgId(r.img), r.mx, r.my, L.fx, L.w, L.h, L.rot, L.skx, L.sky, L.flipX, L.flipY, L.persp]);
+      const e = fc.get(slot);
+      if (e && e.key === ckey) {
+        // Same picture, only moved: draw the finished effect at the new place (whole output pixels).
+        fxBlit(x, L, e.g, e.x0 + Math.round((L.x - e.lx) * sx), e.y0 + Math.round((L.y - e.ly) * sy));
+        return true;
+      }
+    }
+    const lay = newCanvas(rw, rh);
+    paintLayer(lay.getContext("2d"), L, r, sx, sy, ox, oy, x0, y0);
+    const st = fxPart(L, "stroke"), sh = fxPart(L, "shadow"), gl = fxPart(L, "glow");
+    const g = newCanvas(rw, rh), gx = g.getContext("2d");
+    let outline = null, body = lay;
+    const stA = st && st.opacity != null ? clamp(st.opacity, 0, 1) : 1;
+    if (st && st.width > 0) {
+      outline = outlineOf(lay, st.color || "#ffffff", num0(st.width, 0, 2000) * k);
+      if (stA >= 1) { outline.getContext("2d").drawImage(lay, 0, 0); body = outline; outline = null; } // opaque: the outline canvas becomes the body
+      else {
+        body = newCanvas(rw, rh);
+        const bx = body.getContext("2d");
+        bx.drawImage(outline, 0, 0);
+        bx.drawImage(lay, 0, 0);
+      }
+    }
+    if (sh) castShadow(gx, body, num0(sh.x, -5000, 5000) * k, num0(sh.y, -5000, 5000) * k, num0(sh.blur, 0, 2000) * k, sh.color || "#000000", sh.opacity == null ? 0.5 : sh.opacity);
+    if (gl) {
+      const a = gl.opacity == null ? 0.8 : clamp(gl.opacity, 0, 1), sz = num0(gl.size, 0, 2000) * k;
+      // Two passes: a wide halo and a tighter, brighter core, as a glow looks in other editors.
+      castShadow(gx, body, 0, 0, sz, gl.color || "#ffd166", a);
+      castShadow(gx, body, 0, 0, sz * 0.4, gl.color || "#ffd166", a * 0.7);
+    }
+    if (outline) { gx.globalAlpha = stA; gx.drawImage(outline, 0, 0); gx.globalAlpha = 1; }
+    gx.drawImage(body === lay || outline ? lay : body, 0, 0);
+    fxBlit(x, L, g, x0, y0, q);
+    // Keep it for moves only when nothing was cut off at the canvas edge (a move could bring that part in).
+    if (fc && x0 === ux0 && y0 === uy0 && x1 === ux1 && y1 === uy1) {
+      fc.delete(slot);
+      fc.set(slot, { key: ckey, g, x0, y0, lx: L.x, ly: L.y });
+      while (fc.size > 6) fc.delete(fc.keys().next().value);
+    } else if (fc) fc.delete(slot);
+    return true;
+  }
+
   /** Draw a document into context x: sx, sy are output pixels per document pixel; get(L) returns
    *  { img, mx, my } (the layer's pixels covering its box grown by mx, my) or null. */
   function compose(x, doc, sx, sy, get, o = {}) {
@@ -1543,6 +1933,8 @@ void main() {
       let r = get(L);
       if (!r || !r.img) continue;
       if (maskOn(L) && fx && fx.mask) r = fx.mask(L, r) || r;
+      // Text and shape pictures are always new canvases when they change, so their effects can be kept for moves.
+      if (fxOn(L) && drawWithFx(x, L, r, sx, sy, ox, oy, (L.type === "text" || L.type === "shape") && !maskOn(L) ? o.fxc : null, o.fxq)) continue;
       x.save();
       x.setTransform(sx, 0, 0, sy, -ox * sx, -oy * sy);
       x.translate(L.x, L.y);
@@ -1704,7 +2096,9 @@ void main() {
   const RETOUCH_NAME = Object.fromEntries(RETOUCH.map((r) => [r[0], r[1]]));
   const TYPE_NAMES = { image: "Photo", text: "Text", shape: "Shape", draw: "Drawing", redact: "Redaction", adjust: "Adjustment" };
   const TYPE_ICONS = { image: "image", text: "textLayer", shape: "shape", draw: "drawLayer", redact: "redactLayer", adjust: "adjLayer" };
-  const SHAPE_NAMES = { rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow" };
+  const SHAPE_NAMES = { rect: "Rectangle", ellipse: "Ellipse", triangle: "Triangle", polygon: "Polygon", star: "Star", heart: "Heart", bubble: "Speech bubble", line: "Line", arrow: "Arrow" };
+  const SHAPE_KINDS = [["rect", "Rectangle", "rect"], ["ellipse", "Ellipse", "ellipse"], ["triangle", "Triangle", "triangle"], ["polygon", "Polygon", "polygon"], ["star", "Star", "star"], ["heart", "Heart", "heart"], ["bubble", "Speech bubble", "bubble"], ["line", "Line", "line"], ["arrow", "Arrow", "arrow"]];
+  const ROUNDABLE = new Set(["rect", "triangle", "polygon", "star", "bubble"]);
   const ACCEPT = "image/*,.tif,.tiff,.qoi,.ico,.bmp,.svg,.avif,.heic,.heif,.webp";
   const LIMIT_SIDE = 16384, LIMIT_AREA = 268e6, HIST_MAX = 80;
   function sizeProblem(w, hh) {
@@ -1721,10 +2115,10 @@ void main() {
   const DEFAULTS = {
     brush: { size: 24, hard: 0.85, color: "#ff5a36", opacity: 1, mode: "brush" },
     eraser: { size: 48, hard: 0.7 },
-    text: { font: "System", size: 0, weight: 700, italic: false, color: "#ffffff", align: "center", lineHeight: 1.15, letterSpacing: 0,
+    text: { font: "System", size: 0, weight: 700, italic: false, color: "#ffffff", align: "center", lineHeight: 1.15, letterSpacing: 0, curve: 0, deco: "none", caps: false, hollow: false,
       stroke: { on: false, color: "#000000", width: 4 }, shadow: { on: true, color: "#000000", blur: 14, x: 0, y: 4, opacity: 0.45 },
       bg: { on: false, color: "#111111", radius: 40, opacity: 0.85 } },
-    shape: { kind: "rect", fill: { on: true, color: "#f27842" }, stroke: { on: false, color: "#ffffff", width: 6 }, radius: 16 },
+    shape: { kind: "rect", fill: { on: true, color: "#f27842" }, stroke: { on: false, color: "#ffffff", width: 6, dash: "solid" }, radius: 16, sides: 6, points: 5, inner: 45 },
     redact: { mode: "pixelate", strength: 18, color: "#000000" },
     select: { mode: "rect", op: "new", tol: 32, contiguous: true },
     fill: { mode: "gradient", kind: "linear", to: "transparent", c2: "#ffffff", opacity: 1, tol: 32, contiguous: true },
@@ -1733,7 +2127,8 @@ void main() {
     bgTol: 40,
     cut: { size: 24, mode: "keep" }, // background refine strokes: screen pixels, and keep / remove / box
     recent: ["#ffffff", "#000000", "#f27842", "#ffd166", "#06d6a0", "#118ab2", "#ef476f", "#8338ec"],
-    exp: { fmt: "png", q: 85, mode: "scale", scale: 100, strip: true },
+    exp: { fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, long: 2048, limit: false, maxKB: 500, trim: false },
+    view: { rulers: false, guides: true },
   };
   function mergeSettings(def, saved) {
     const out = structuredClone(def);
@@ -1880,7 +2275,8 @@ void main() {
     const panel = h("div", { class: "ed-image-panel", role: "tabpanel", tabindex: "-1" });
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
     const insp = h("aside", { class: "ed-image-insp", "aria-label": "Inspector" }, sheetGrip, tabsEl, panel);
-    const root = h("div", { class: "ed-image", "data-tool": "move" }, topEl, toolsEl, stage, insp, fileIn);
+    // The open-a-picture input stays the first file input in the editor (the panel's "Add a font…" input comes later).
+    const root = h("div", { class: "ed-image", "data-tool": "move" }, fileIn, topEl, toolsEl, stage, insp);
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · zoom compare · open new · help · more · export.
     const FR = window.OXI_EDFRAME;
     const fr = FR.create({
@@ -1902,7 +2298,15 @@ void main() {
 
     /* ---------------------------------------------------------- theme (overlay colours) */
     let accent = "#f27842";
-    const readTheme = () => { const v = getComputedStyle(root).getPropertyValue("--accent-primary").trim(); if (v) accent = v; requestDraw(); };
+    const theme = { surface: "#1a1b1f", text: "#8a8f98", line: "#3a3d44" };
+    const readTheme = () => {
+      const cs = getComputedStyle(root);
+      const v = cs.getPropertyValue("--accent-primary").trim(); if (v) accent = v;
+      theme.surface = cs.getPropertyValue("--bg-surface").trim() || theme.surface;
+      theme.text = cs.getPropertyValue("--text-tertiary").trim() || theme.text;
+      theme.line = cs.getPropertyValue("--border-strong").trim() || theme.line;
+      requestDraw();
+    };
     const themeObs = new MutationObserver(readTheme);
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
     offs.push(() => themeObs.disconnect());
@@ -1968,11 +2372,16 @@ void main() {
       ps = Math.min(1, PREVIEW_LONG / Math.max(D.w, D.h), Math.sqrt(PREVIEW_AREA / (D.w * D.h)));
       const w = Math.max(1, Math.round(D.w * ps)), hh = Math.max(1, Math.round(D.h * ps));
       if (docCanvas.width !== w || docCanvas.height !== hh) { docCanvas.width = w; docCanvas.height = hh; }
-      compose(dctx, D, w / D.w, hh / D.h, previewContent, { skipId: S.editing, fx: previewFx });
+      compose(dctx, D, w / D.w, hh / D.h, previewContent, { skipId: S.editing, fx: previewFx, fxc: fxCache, fxq: fxDraft ? 0.5 : 1 });
       detail.stale = true; detail.gen++; // the sharp zoomed-in render no longer matches the document
       sideSoon();
     }
     const cache = new Map();   // layer id → { key, val } for text and shapes
+    const fxCache = new Map(); // layer and scale → its finished layer effects, so a move does not redo them
+    // While an effect slider is dragged the effects are drawn at half resolution; full quality follows on release.
+    let fxDraft = false, fxDraftT = 0;
+    function fxLive() { fxDraft = true; clearTimeout(fxDraftT); fxDraftT = setTimeout(() => { fxDraft = false; requestDraw(true); }, 400); }
+    function fxSettle() { clearTimeout(fxDraftT); if (fxDraft) { fxDraft = false; requestDraw(true); } }
     const pcache = new Map();  // layer id → processed photo
     const mcache = new Map();  // layer id → photo with eraser mask
     const dcache = new Map();  // layer id → drawing strokes
@@ -2000,8 +2409,8 @@ void main() {
     function previewContent(L) {
       const s = ps;
       if (L.type === "image") return imageContent(L);
-      if (L.type === "text") return cached(L, `t${s}${JSON.stringify([L.text, L.font, L.size, L.weight, L.italic, L.color, L.align, L.lineHeight, L.letterSpacing, L.stroke, L.shadow, L.bg])}`, () => renderText(L, s));
-      if (L.type === "shape") return cached(L, `s${s}${JSON.stringify([L.kind, L.w, L.h, L.fill, L.stroke, L.radius])}`, () => renderShape(L, s));
+      if (L.type === "text") return cached(L, `t${s}${JSON.stringify([L.text, L.font, L.size, L.weight, L.italic, L.color, L.align, L.lineHeight, L.letterSpacing, L.stroke, L.shadow, L.bg, L.curve, L.deco, L.caps, L.hollow, L.wrap])}`, () => renderText(L, s));
+      if (L.type === "shape") return cached(L, `s${s}${JSON.stringify([L.kind, L.w, L.h, L.fill, L.stroke, L.radius, L.sides, L.points, L.inner])}`, () => renderShape(L, s));
       if (L.type === "draw") return drawContent(L, s);
       return null;
     }
@@ -2202,8 +2611,162 @@ void main() {
       }
       x.restore();
       drawOverlays(x);
+      drawGuides(x);
+      drawRulers(x);
       if (S.editing) positionTextEd();
       detailSoon();
+    }
+
+    /* ---------------------------------------------------------- rulers and guides
+       Guides live in the document (D.guides = { x: [], y: [] }, document pixels), so undo, the session and
+       canvas transforms carry them. Drag one out of a ruler; drag it with the Move tool; drop it on a ruler to remove it. */
+    const RULER = 20;
+    const rulersOn = () => Boolean(S.doc && set.view && set.view.rulers);
+    const guidesOn = () => Boolean(S.doc && (!set.view || set.view.guides !== false));
+    const docGuides = () => { const G = S.doc && S.doc.guides; return { x: G && Array.isArray(G.x) ? G.x.filter(Number.isFinite) : [], y: G && Array.isArray(G.y) ? G.y.filter(Number.isFinite) : [] }; };
+    const GUIDE_COLOUR = "#1fb6ff";
+    function drawGuides(x) {
+      if (!S.doc || S.crop) return;
+      const G = docGuides(), A = act && act.type === "guide" ? act : null;
+      if (!guidesOn() && !A) return;
+      x.save();
+      x.lineWidth = 1;
+      const line = (axis, v, col) => {
+        x.strokeStyle = col;
+        x.beginPath();
+        if (axis === "x") { const sx = Math.round(v * V.z + V.x) + 0.5; x.moveTo(sx, 0); x.lineTo(sx, stageH); }
+        else { const sy = Math.round(v * V.z + V.y) + 0.5; x.moveTo(0, sy); x.lineTo(stageW, sy); }
+        x.stroke();
+      };
+      if (guidesOn()) for (const axis of ["x", "y"]) G[axis].forEach((v, i) => { if (!(A && A.axis === axis && A.idx === i)) line(axis, v, GUIDE_COLOUR); });
+      if (A && A.started) {
+        if (!A.out) line(A.axis, A.pos, accent);
+        const [px, py] = A.p || [0, 0];
+        const label = A.out ? (A.idx >= 0 ? "Remove guide" : "Drop to cancel") : `${A.axis === "x" ? "X" : "Y"} ${Math.round(A.pos)} px`;
+        x.font = "600 11px system-ui, sans-serif";
+        const tw = x.measureText(label).width + 12;
+        const lx = clamp(px + 12, 2, stageW - tw - 2), ly = clamp(py + 14, 2, stageH - 22);
+        x.fillStyle = "rgba(0,0,0,0.78)"; roundRectPath(x, lx, ly, tw, 20, 5); x.fill();
+        x.fillStyle = "#ffffff"; x.textBaseline = "middle"; x.fillText(label, lx + 6, ly + 10);
+      }
+      x.restore();
+    }
+    const RULER_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000];
+    function drawRulers(x) {
+      if (!rulersOn()) return;
+      const D = S.doc, z = V.z;
+      const step = RULER_STEPS.find((v) => v * z >= 64) || 20000;
+      const sub = [10, 5, 2].map((n) => step / n).find((v) => v * z >= 6 && Number.isInteger(v)) || step;
+      x.save();
+      x.fillStyle = theme.surface;
+      x.fillRect(0, 0, stageW, RULER); x.fillRect(0, 0, RULER, stageH);
+      // The document's extent, a little lighter.
+      x.fillStyle = "rgba(127,127,127,0.12)";
+      x.fillRect(Math.max(RULER, V.x), 0, Math.max(0, Math.min(stageW, V.x + D.w * z) - Math.max(RULER, V.x)), RULER);
+      x.fillRect(0, Math.max(RULER, V.y), RULER, Math.max(0, Math.min(stageH, V.y + D.h * z) - Math.max(RULER, V.y)));
+      x.strokeStyle = theme.line; x.fillStyle = theme.text; x.lineWidth = 1;
+      x.font = "10px system-ui, sans-serif"; x.textBaseline = "top";
+      x.beginPath();
+      const a0 = Math.floor(toD(RULER, 0)[0] / sub) * sub, a1 = toD(stageW, 0)[0];
+      for (let d = a0, n = 0; d <= a1 && n < 4000; d += sub, n++) {
+        const sx = Math.round(d * z + V.x) + 0.5;
+        if (sx < RULER) continue;
+        const major = Math.abs(d / step - Math.round(d / step)) < 1e-9, half = !major && Math.abs((2 * d) / step - Math.round((2 * d) / step)) < 1e-9;
+        x.moveTo(sx, RULER); x.lineTo(sx, major ? 2 : half ? RULER - 8 : RULER - 5);
+        if (major) x.fillText(String(Math.round(d)), sx + 3, 2);
+      }
+      const b0 = Math.floor(toD(0, RULER)[1] / sub) * sub, b1 = toD(0, stageH)[1];
+      for (let d = b0, n = 0; d <= b1 && n < 4000; d += sub, n++) {
+        const sy = Math.round(d * z + V.y) + 0.5;
+        if (sy < RULER) continue;
+        const major = Math.abs(d / step - Math.round(d / step)) < 1e-9, half = !major && Math.abs((2 * d) / step - Math.round((2 * d) / step)) < 1e-9;
+        x.moveTo(RULER, sy); x.lineTo(major ? 2 : half ? RULER - 8 : RULER - 5, sy);
+        if (major) { x.save(); x.translate(2, sy + 3); x.rotate(Math.PI / 2); x.fillText(String(Math.round(d)), 0, -10); x.restore(); }
+      }
+      x.moveTo(0, RULER + 0.5); x.lineTo(stageW, RULER + 0.5);
+      x.moveTo(RULER + 0.5, 0); x.lineTo(RULER + 0.5, stageH);
+      x.stroke();
+      // Where the pointer is.
+      if (S.pointer) {
+        x.strokeStyle = accent; x.beginPath();
+        const [px, py] = S.pointer;
+        if (px > RULER) { x.moveTo(Math.round(px) + 0.5, 0); x.lineTo(Math.round(px) + 0.5, RULER); }
+        if (py > RULER) { x.moveTo(0, Math.round(py) + 0.5); x.lineTo(RULER, Math.round(py) + 0.5); }
+        x.stroke();
+      }
+      x.fillStyle = theme.surface; x.fillRect(0, 0, RULER, RULER);
+      x.restore();
+    }
+    /** Pointer down on a ruler (a new guide) or on a guide with the Move tool (move it). */
+    function guideDown(p, e) {
+      if (!S.doc || S.crop) return false;
+      const onTop = rulersOn() && p[1] < RULER, onLeft = rulersOn() && p[0] < RULER;
+      if (onTop && onLeft) return true;
+      if (onTop || onLeft) {
+        const axis = onTop ? "y" : "x";
+        act = { type: "guide", axis, idx: -1, pos: toD(...p)[axis === "x" ? 0 : 1], p, out: true, started: false };
+        return true;
+      }
+      if (!guidesOn() || S.tool !== "move" || e.altKey) return false;
+      const G = docGuides(), tol = coarse ? 10 : 4;
+      for (const axis of ["x", "y"]) {
+        const i = G[axis].findIndex((v) => Math.abs((axis === "x" ? v * V.z + V.x - p[0] : v * V.z + V.y - p[1])) <= tol);
+        if (i >= 0) { act = { type: "guide", axis, idx: i, pos: G[axis][i], p, out: false, started: false }; return true; }
+      }
+      return false;
+    }
+    function guideMove(p, e) {
+      const A = act;
+      A.started = true;
+      A.p = p;
+      let v = toD(...p)[A.axis === "x" ? 0 : 1];
+      if (!(e && (e.metaKey || e.ctrlKey))) {
+        const D = S.doc, c = A.axis === "x" ? [0, D.w / 2, D.w] : [0, D.h / 2, D.h];
+        for (const o of D.layers) { if (!o.visible || o.type === "adjust") continue; const bb = bboxOf(o); if (A.axis === "x") c.push(bb.l, bb.cx, bb.r); else c.push(bb.t, bb.cy, bb.b); }
+        const sn = snap1([v], c);
+        if (sn) v = sn.v;
+      }
+      A.pos = Math.round(v * 2) / 2;
+      A.out = rulersOn() ? (A.axis === "x" ? p[0] < RULER : p[1] < RULER) : A.axis === "x" ? p[0] < 0 || p[0] > stageW : p[1] < 0 || p[1] > stageH;
+      setCursor(A.axis === "x" ? "ew-resize" : "ns-resize");
+      requestDraw();
+    }
+    function guideUp(A) {
+      setCursor();
+      requestDraw();
+      if (!A.started) return;
+      const G = docGuides();
+      let label = null;
+      if (A.idx >= 0) {
+        if (A.out) { G[A.axis].splice(A.idx, 1); label = "Remove guide"; }
+        else if (G[A.axis][A.idx] !== A.pos) { G[A.axis][A.idx] = A.pos; label = "Move guide"; }
+      } else if (!A.out) { G[A.axis].push(A.pos); label = "Add guide"; }
+      if (!label) return;
+      S.doc.guides = G;
+      if (!guidesOn()) set.view.guides = true;
+      commit(label, { panel: false });
+    }
+    function clearGuides() {
+      if (!S.doc) return;
+      const G = docGuides();
+      if (!G.x.length && !G.y.length) return;
+      S.doc.guides = { x: [], y: [] };
+      commit("Clear guides", { panel: false });
+    }
+    function toggleRulers() { set.view.rulers = !set.view.rulers; saveSettings(); requestDraw(); toast(set.view.rulers ? "Rulers on. Drag from a ruler to add a guide." : "Rulers off.", "info"); }
+    function toggleGuides() { set.view.guides = !guidesOn(); saveSettings(); requestDraw(); }
+    /** Carry guides through a canvas transform fn(x, y) → [x, y]; a guide that is no longer straight is dropped. */
+    function mapGuides(D, fn, W, H) {
+      const G = D.guides;
+      if (!G || !((G.x || []).length || (G.y || []).length)) return;
+      const out = { x: [], y: [] };
+      const put = (a, b) => {
+        if (Math.abs(a[0] - b[0]) < 0.01) out.x.push(Math.round(a[0] * 2) / 2);
+        else if (Math.abs(a[1] - b[1]) < 0.01) out.y.push(Math.round(a[1] * 2) / 2);
+      };
+      for (const v of G.x || []) if (Number.isFinite(v)) put(fn(v, 0, W, H), fn(v, H, W, H));
+      for (const v of G.y || []) if (Number.isFinite(v)) put(fn(0, v, W, H), fn(W, v, W, H));
+      D.guides = out;
     }
 
     /* ---------------------------------------------------------- sharp detail when zoomed in
@@ -2320,8 +2883,9 @@ void main() {
       const C = boxCorners(L).map(([a, b]) => toS(a, b)); // TL, TR, BR, BL of the unflipped frame, on screen
       const persp = (S.distort && L.type !== "text") || hasPersp(L);
       const out = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([hx, hy], i) => ({ k: persp ? "persp" : "scale", hx, hy, i, p: C[i] }));
-      if (L.type !== "text" && !persp) {
-        out.push({ k: "scale", hx: 0, hy: -1, p: mid(C[0], C[1]) }, { k: "scale", hx: 0, hy: 1, p: mid(C[2], C[3]) });
+      if (!persp) {
+        // Text has no top and bottom handles (its height follows its lines); its side handles set the wrap width.
+        if (L.type !== "text") out.push({ k: "scale", hx: 0, hy: -1, p: mid(C[0], C[1]) }, { k: "scale", hx: 0, hy: 1, p: mid(C[2], C[3]) });
         out.push({ k: "scale", hx: -1, hy: 0, p: mid(C[3], C[0]) }, { k: "scale", hx: 1, hy: 0, p: mid(C[1], C[2]) });
       }
       const base = mid(C[0], C[1]), cen = [(C[0][0] + C[1][0] + C[2][0] + C[3][0]) / 4, (C[0][1] + C[1][1] + C[2][1] + C[3][1]) / 4];
@@ -2719,6 +3283,7 @@ void main() {
         return;
       }
       if (e.button !== 0) return;
+      if (guideDown(p, e)) return;
       startAction(e, p);
     });
     on(canvas, "pointermove", (e) => {
@@ -2785,6 +3350,12 @@ void main() {
         const hd = hitHandle(L, p);
         if (hd) cur = hd.k === "rot" ? "alias" : hd.k === "end" ? "pointer" : hd.k === "persp" ? "crosshair" : resizeCursor(hd, L);
       }
+      if (rulersOn() && (p[0] < RULER || p[1] < RULER)) { setCursor(p[0] < RULER && p[1] < RULER ? undefined : p[1] < RULER ? "ns-resize" : "ew-resize"); requestDraw(); return; }
+      if (!cur && guidesOn() && S.tool === "move") {
+        const G = docGuides(), tol = coarse ? 10 : 4;
+        if (G.x.some((v) => Math.abs(v * V.z + V.x - p[0]) <= tol)) cur = "ew-resize";
+        else if (G.y.some((v) => Math.abs(v * V.z + V.y - p[1]) <= tol)) cur = "ns-resize";
+      }
       let hov = null;
       if (S.tool === "move" || S.tool === "text") {
         const [dx, dy] = toD(...p);
@@ -2839,6 +3410,7 @@ void main() {
     function snapTargets(L) {
       const D = S.doc;
       const xs = [0, D.w / 2, D.w], ys = [0, D.h / 2, D.h];
+      if (guidesOn()) { const G = docGuides(); xs.push(...G.x); ys.push(...G.y); }
       for (const o of D.layers) {
         if (o.id === L.id || !o.visible) continue;
         const b = bboxOf(o);
@@ -3045,7 +3617,7 @@ void main() {
       if (tool === "shape") {
         const d = set.shape;
         const sw = Math.max(1, Math.round(d.stroke.width * k));
-        L = mkLayer("shape", { kind: d.kind, fill: { ...d.fill }, stroke: { ...d.stroke, width: sw }, radius: Math.round(d.radius * k), x: dx, y: dy, w: 1, h: isLine({ type: "shape", kind: d.kind }) ? Math.max(2, sw) : 1 });
+        L = mkLayer("shape", { kind: d.kind, fill: { ...d.fill }, stroke: { ...d.stroke, width: sw }, radius: d.kind === "rect" || d.kind === "bubble" ? Math.round(d.radius * k) : 0, sides: d.sides, points: d.points, inner: d.inner, x: dx, y: dy, w: 1, h: isLine({ type: "shape", kind: d.kind }) ? Math.max(2, sw) : 1 });
       } else {
         const d = set.redact;
         L = mkLayer("redact", { mode: d.mode, strength: Math.round(d.strength * k), color: d.color, x: dx, y: dy, w: 1, h: 1 });
@@ -3060,6 +3632,7 @@ void main() {
       const k = size / 96;
       const L = mkLayer("text", {
         text: "Your text", font: d.font, size, weight: d.weight, italic: d.italic, color: d.color, align: d.align, lineHeight: d.lineHeight, letterSpacing: d.letterSpacing,
+        curve: d.curve || 0, deco: d.deco || "none", caps: Boolean(d.caps), hollow: Boolean(d.hollow),
         stroke: { ...d.stroke, width: Math.max(1, Math.round(d.stroke.width * k)) }, shadow: { ...d.shadow, blur: Math.round(d.shadow.blur * k), x: Math.round(d.shadow.x * k), y: Math.round(d.shadow.y * k) }, bg: { ...d.bg },
         x: dx, y: dy,
       });
@@ -3107,6 +3680,7 @@ void main() {
     function moveAction(p, e) {
       const L = act.id ? layerById(act.id) : null;
       switch (act.type) {
+        case "guide": guideMove(p, e); return;
         case "cut": {
           const d = toD(...p), last = act.pts[act.pts.length - 1];
           if (act.box) act.pts[1] = d;
@@ -3273,6 +3847,20 @@ void main() {
       let w = L0.w, hh = L0.h;
       if (hx) w = Math.max(minS, alt ? 2 * hx * lx : hx * lx + L0.w / 2);
       if (hy) hh = Math.max(minS, alt ? 2 * hy * ly : hy * ly + L0.h / 2);
+      if (L0.type === "text" && hx && !hy && !e.shiftKey) {
+        // A side handle on text sets the width the lines wrap at (the size stays); the top edge stays put.
+        const pad = textMetrics(L0, true).pad;
+        L.wrap = Math.max(L0.size * 0.6, w - pad * 2);
+        fitText(L);
+        const ww = L.w, h2 = L.h;
+        const ccx = alt ? 0 : -hx * (L0.w / 2) + hx * (ww / 2), ccy = (h2 - L0.h) / 2;
+        L.x = L0.x + ccx * c - ccy * s;
+        L.y = L0.y + ccx * s + ccy * c;
+        act.moved = true;
+        act.wrapped = true;
+        requestDraw(true);
+        return;
+      }
       if (e.shiftKey || L0.type === "text" || (coarse && hx && hy)) { // no Shift on a phone: corners keep the shape
         const f = hx && hy ? Math.max(w / L0.w, hh / L0.h) : hx ? w / L0.w : hh / L0.h;
         w = L0.w * f; hh = L0.h * f;
@@ -3280,6 +3868,7 @@ void main() {
       if (L0.type === "text") {
         const f = w / L0.w;
         L.size = Math.max(2, L0.size * f);
+        if (L0.wrap > 0) L.wrap = L0.wrap * f;
         L.stroke = { ...L0.stroke, width: L0.stroke.width * f };
         L.shadow = { ...L0.shadow, blur: L0.shadow.blur * f, x: L0.shadow.x * f, y: L0.shadow.y * f };
         fitText(L);
@@ -3298,6 +3887,7 @@ void main() {
       S.guides = [];
       const L = a.id ? layerById(a.id) : null;
       switch (a.type) {
+        case "guide": guideUp(a); return;
         case "cut": cutUp(a); requestDraw(); return;
         case "pan": setCursor(); requestDraw(); return;
         case "move":
@@ -3307,7 +3897,7 @@ void main() {
           syncPanelSoft();
           return;
         case "scale": case "rotate": case "end": case "persp": case "skew": case "skewy":
-          if (a.moved) commit({ rotate: "Rotate layer", persp: "Distort layer", skew: "Skew layer", skewy: "Skew layer" }[a.type] || "Resize layer", { panel: a.type === "persp" || a.type === "skew" || a.type === "skewy" });
+          if (a.moved) commit(a.wrapped ? "Text box width" : { rotate: "Rotate layer", persp: "Distort layer", skew: "Skew layer", skewy: "Skew layer" }[a.type] || "Resize layer", { panel: a.wrapped || a.type === "persp" || a.type === "skew" || a.type === "skewy" });
           syncPanelSoft();
           return;
         case "sel": {
@@ -3431,13 +4021,14 @@ void main() {
       if (!a || a === "free") return null;
       if (a === "original") return S.doc.w / S.doc.h;
       if (a === "custom") { const [cw, chh] = S.crop.custom; return cw > 0 && chh > 0 ? cw / chh : null; }
+      if (a === "size") { const z = S.crop.size; return z && z[1] > 0 && z[2] > 0 ? z[1] / z[2] : null; }
       const [p, q] = a.split(":").map(Number);
       return p / q;
     }
     function initCrop() {
       const D = S.doc;
       const prev = S.crop;
-      S.crop = { angle: 0, aspect: prev ? prev.aspect : "free", custom: prev ? prev.custom : [4, 3], rect: { x: 0, y: 0, w: D.w, h: D.h }, base: { x: 0, y: 0, w: D.w, h: D.h } };
+      S.crop = { angle: 0, aspect: prev ? prev.aspect : "free", custom: prev ? prev.custom : [4, 3], size: prev ? prev.size : null, rect: { x: 0, y: 0, w: D.w, h: D.h }, base: { x: 0, y: 0, w: D.w, h: D.h } };
       if (cropRatio()) setAspect(S.crop.aspect);
     }
     function cropValid(r, ang) {
@@ -3565,11 +4156,18 @@ void main() {
         const W0 = D.w, H0 = D.h;
         D.selection = mapSel(D.selection, affOf((x, y) => { const q = rotAbout(x, y, W0 / 2, H0 / 2, C.angle); return [q[0] - R.x, q[1] - R.y]; }), 1, 2);
       }
+      { const W0 = D.w, H0 = D.h; mapGuides(D, (x, y) => { const q = rotAbout(x, y, W0 / 2, H0 / 2, C.angle); return [q[0] - R.x, q[1] - R.y]; }, W0, H0); }
       D.w = nw; D.h = nh;
+      const Z = C.aspect === "size" && C.size ? C.size : null;
+      if (Z && !checkSize(Z[1], Z[2]) && (Z[1] !== nw || Z[2] !== nh)) {
+        if (D.selection) D.selection = mapSel(D.selection, affOf((x, y) => [(x * Z[1]) / nw, (y * Z[2]) / nh]), (Z[1] / nw + Z[2] / nh) / 2, 2);
+        mapGuides(D, (x, y) => [(x * Z[1]) / nw, (y * Z[2]) / nh], nw, nh);
+        resizeLayers(D, Z[1], Z[2]);
+      }
       fitAdjustLayers(D);
       S.crop = null;
       cropBar.hidden = true;
-      commit(C.angle ? "Crop and straighten" : "Crop");
+      commit(Z ? `Crop to ${Z[0]}` : C.angle ? "Crop and straighten" : "Crop");
       setTool("move");
       fitView();
     }
@@ -3583,6 +4181,7 @@ void main() {
       const W0 = S.doc.w, H0 = S.doc.h;
       fn(S.doc);
       if (S.doc.selection && selMap) S.doc.selection = mapSel(S.doc.selection, affOf((x, y) => selMap(x, y, W0, H0)), fk, 2);
+      if (selMap) mapGuides(S.doc, selMap, W0, H0);
       fitAdjustLayers(S.doc);
       if (S.crop) initCrop();
       commit(label);
@@ -3610,25 +4209,34 @@ void main() {
       }, axis === "h" ? "Flip horizontal" : "Flip vertical", (x, y, W, H) => (axis === "h" ? [W - x, y] : [x, H - y]));
     }
     const checkSize = sizeProblem;
+    /** Scale every layer of D to a new canvas size (no history step). */
+    function resizeLayers(D, nw, nh) {
+      const fx = nw / D.w, fy = nh / D.h, f = (fx + fy) / 2;
+      for (const L of D.layers) {
+        L.x *= fx; L.y *= fy;
+        if (L.type === "text") {
+          L.size *= Math.min(fx, fy);
+          if (L.wrap > 0) L.wrap *= Math.min(fx, fy);
+          L.stroke.width *= f; L.shadow.blur *= f; L.shadow.x *= f; L.shadow.y *= f;
+          fitText(L);
+        } else {
+          L.w *= fx; L.h *= fy;
+          if (L.type === "shape") { L.stroke.width *= f; L.radius *= f; if (isLine(L)) L.h = Math.max(2, L.stroke.width); }
+          if (L.type === "redact") L.strength *= f;
+        }
+        if (L.fx) {
+          const sh = L.fx.shadow, gl = L.fx.glow, st = L.fx.stroke;
+          if (sh) { sh.blur *= f; sh.x *= f; sh.y *= f; }
+          if (gl) gl.size *= f;
+          if (st) st.width *= f;
+        }
+      }
+      D.w = nw; D.h = nh;
+    }
     function resizeDoc(nw, nh) {
       const err = checkSize(nw, nh);
       if (err) { toast(err, "warn"); return; }
-      transformDoc((D) => {
-        const fx = nw / D.w, fy = nh / D.h, f = (fx + fy) / 2;
-        for (const L of D.layers) {
-          L.x *= fx; L.y *= fy;
-          if (L.type === "text") {
-            L.size *= Math.min(fx, fy);
-            L.stroke.width *= f; L.shadow.blur *= f; L.shadow.x *= f; L.shadow.y *= f;
-            fitText(L);
-          } else {
-            L.w *= fx; L.h *= fy;
-            if (L.type === "shape") { L.stroke.width *= f; L.radius *= f; if (isLine(L)) L.h = Math.max(2, L.stroke.width); }
-            if (L.type === "redact") L.strength *= f;
-          }
-        }
-        D.w = nw; D.h = nh;
-      }, "Resize image", (x, y, W, H) => [(x * nw) / W, (y * nh) / H], (nw / S.doc.w + nh / S.doc.h) / 2);
+      transformDoc((D) => resizeLayers(D, nw, nh), "Resize image", (x, y, W, H) => [(x * nw) / W, (y * nh) / H], (nw / S.doc.w + nh / S.doc.h) / 2);
     }
     function canvasSizeDoc(nw, nh, ax, ay) {
       const err = checkSize(nw, nh);
@@ -3657,15 +4265,21 @@ void main() {
     function positionTextEd() {
       const L = layerById(S.editing);
       if (!L) return;
-      const M = textMetrics(L);
+      const M = textMetrics(L, true);
       const z = V.z, st = textEd.style;
+      st.textTransform = L.caps ? "uppercase" : "none";
+      st.textDecoration = L.deco === "underline" ? "underline" : L.deco === "strike" ? "line-through" : "none";
       st.font = textFont(L, L.size * z);
       st.lineHeight = `${M.lh * z}px`;
       st.letterSpacing = `${M.sp * z}px`;
       st.textAlign = L.align;
       st.color = L.color;
       st.padding = `${M.pad * z}px`;
-      st.width = `${M.w * z + Math.max(8, L.size * z * 0.5)}px`;
+      // Wrapped text: the editing box wraps at the same width as the picture; otherwise lines never wrap.
+      const wrapping = wrapOf(L) > 0;
+      st.whiteSpace = wrapping ? "pre-wrap" : "pre";
+      st.overflowWrap = wrapping ? "break-word" : "normal";
+      st.width = wrapping ? `${(M.w - 2 * M.pad) * z + 1}px` : `${M.w * z + Math.max(8, L.size * z * 0.5)}px`;
       st.height = `${M.h * z}px`;
       const [cx, cy] = toS(L.x, L.y);
       st.left = `${cx}px`;
@@ -3935,8 +4549,8 @@ void main() {
         fields.push(() => { if (document.activeElement !== f.input) f.input.value = fmtN(get()); });
         return f;
       };
-      const setW = (v) => { v = Math.max(1, v); if (L.type === "text") { const f = v / L.w; L.size *= f; fitText(L); } else L.w = v; if (isLine(L)) L.h = Math.max(2, L.stroke.width); };
-      const setH = (v) => { v = Math.max(1, v); if (L.type === "text") { const f = v / L.h; L.size *= f; fitText(L); } else if (!isLine(L)) L.h = v; };
+      const setW = (v) => { v = Math.max(1, v); if (L.type === "text") { const f = v / L.w; L.size *= f; if (L.wrap > 0) L.wrap *= f; fitText(L); } else L.w = v; if (isLine(L)) L.h = Math.max(2, L.stroke.width); };
+      const setH = (v) => { v = Math.max(1, v); if (L.type === "text") { const f = v / L.h; L.size *= f; if (L.wrap > 0) L.wrap *= f; fitText(L); } else if (!isLine(L)) L.h = v; };
       panelSync = () => fields.forEach((f) => f());
       const align = (how) => {
         const b = bboxOf(L), D = S.doc;
@@ -3968,6 +4582,7 @@ void main() {
           ibtn("alignL", "Align left", () => align("l"), { attrs: dis }), ibtn("alignCH", "Centre horizontally", () => align("ch"), { attrs: dis }), ibtn("alignR", "Align right", () => align("r"), { attrs: dis }),
           ibtn("alignT", "Align top", () => align("t"), { attrs: dis }), ibtn("alignCV", "Centre vertically", () => align("cv"), { attrs: dis }), ibtn("alignB", "Align bottom", () => align("b"), { attrs: dis }))]),
         section("Blending", layerBlendControls(L)),
+        effectsSection(L),
       ];
       if (L.type === "image") {
         const cutOp = cutOpOf(L), refining = S.cut === L.id && Boolean(cutOp);
@@ -3994,6 +4609,103 @@ void main() {
       if (more.length) out.splice(1, 0, h("div", { class: "ed-image-grid2" }, more));
       return out;
     }
+    /** Layer effects (shadow, glow, outline) with one-click looks. Text has its own outline and shadow, so it only gets the glow here. */
+    function fxDefaults() {
+      const k = docK();
+      return {
+        shadow: { on: false, color: "#000000", opacity: 0.45, blur: Math.round(18 * k), x: 0, y: Math.round(10 * k) },
+        glow: { on: false, color: "#ffd166", opacity: 0.85, size: Math.round(28 * k) },
+        stroke: { on: false, color: "#ffffff", opacity: 1, width: Math.round(10 * k) },
+      };
+    }
+    const FX_LOOKS = [
+      ["none", "None"], ["sticker", "Sticker"], ["soft", "Soft"], ["lift", "Lifted"], ["hard", "Hard"], ["glow", "Glow"], ["outline", "Outline"],
+    ];
+    function applyLook(L, look) {
+      const d = fxDefaults(), k = docK();
+      const fx = { shadow: { ...d.shadow }, glow: { ...d.glow }, stroke: { ...d.stroke } };
+      if (look === "sticker") { fx.stroke = { ...d.stroke, on: true, width: Math.round(14 * k) }; fx.shadow = { ...d.shadow, on: true, blur: Math.round(14 * k), y: Math.round(6 * k), opacity: 0.35 }; }
+      if (look === "soft") fx.shadow = { ...d.shadow, on: true, blur: Math.round(30 * k), y: Math.round(14 * k), opacity: 0.4 };
+      if (look === "lift") fx.shadow = { ...d.shadow, on: true, blur: Math.round(60 * k), y: Math.round(34 * k), opacity: 0.32 };
+      if (look === "hard") fx.shadow = { ...d.shadow, on: true, blur: 0, x: Math.round(12 * k), y: Math.round(12 * k), opacity: 0.85 };
+      if (look === "glow") fx.glow = { ...d.glow, on: true };
+      if (look === "outline") fx.stroke = { ...d.stroke, on: true, color: "#111111", width: Math.round(6 * k) };
+      if (L.type === "text") { fx.shadow.on = false; fx.stroke.on = false; }
+      L.fx = look === "none" ? null : fx;
+    }
+    const TEXT_LOOKS = [["plain", "Plain"], ["shadow", "Shadow"], ["lift", "Lift"], ["hollow", "Hollow"], ["splice", "Splice"], ["outline", "Outline"], ["neon", "Neon"], ["pill", "Pill"]];
+    const darkHex = (hex) => { const c = hexToRgb(hex) || [255, 255, 255]; return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 110; };
+    function textLookOf(L) {
+      const glow = fxPart(L, "glow");
+      if (L.hollow) return L.shadow && L.shadow.on ? "splice" : "hollow";
+      if (glow) return "neon";
+      if (L.bg && L.bg.on) return "pill";
+      if (L.stroke && L.stroke.on) return "outline";
+      if (L.shadow && L.shadow.on) return L.shadow.x === 0 && L.shadow.blur >= L.size * 0.2 ? "lift" : "shadow";
+      return "plain";
+    }
+    function applyTextLook(L, id) {
+      const z = L.size || 96, r1 = (v) => Math.round(v * 10) / 10;
+      const glowOff = () => { if (L.fx && L.fx.glow) L.fx.glow.on = false; };
+      L.hollow = false; L.stroke = { ...L.stroke, on: false }; L.shadow = { ...L.shadow, on: false }; L.bg = { ...L.bg, on: false }; glowOff();
+      if (id === "shadow") L.shadow = { on: true, color: "#000000", blur: r1(z * 0.08), x: r1(z * 0.03), y: r1(z * 0.05), opacity: 0.55 };
+      if (id === "lift") L.shadow = { on: true, color: "#000000", blur: r1(z * 0.3), x: 0, y: r1(z * 0.08), opacity: 0.4 };
+      if (id === "hollow") { L.hollow = true; L.stroke = { on: true, color: L.color, width: r1(Math.max(1, z * 0.03)) }; }
+      if (id === "splice") { L.hollow = true; L.stroke = { on: true, color: L.color, width: r1(Math.max(1, z * 0.03)) }; L.shadow = { on: true, color: darkHex(L.color) ? "#ffd166" : "#f27842", blur: 0, x: r1(z * 0.06), y: r1(z * 0.06), opacity: 1 }; }
+      if (id === "outline") L.stroke = { on: true, color: darkHex(L.color) ? "#ffffff" : "#111111", width: r1(Math.max(1, z * 0.05)) };
+      if (id === "neon") {
+        const base = L.color && L.color.toLowerCase() !== "#ffffff" ? L.color : "#ff3ea5";
+        const c = hexToRgb(base) || [255, 62, 165];
+        L.color = rgbToHex(...c.map((v) => Math.round(v + (255 - v) * 0.7)));
+        if (!L.fx) L.fx = {};
+        L.fx.glow = { on: true, color: base, size: r1(z * 0.35), opacity: 0.95 };
+      }
+      if (id === "pill") L.bg = { on: true, color: darkHex(L.color) ? "#ffffff" : "#111111", radius: 40, opacity: 0.9 };
+    }
+    function effectsSection(L) {
+      if (!L || L.type === "adjust" || L.type === "redact") return null;
+      const text = L.type === "text";
+      const dis = L.locked;
+      const d = fxDefaults();
+      const part = (key) => { if (!L.fx) L.fx = {}; if (!L.fx[key]) L.fx[key] = { ...d[key] }; return L.fx[key]; };
+      const B0 = binder(L, true);
+      const B = {
+        live: (fn) => { const g = B0.live(fn); return (v) => { fxLive(); g(v); }; },
+        done: (label) => { const g = B0.done(label); return () => { fxSettle(); g(); }; },
+      };
+      const looks = h("div", { class: "ed-image-looks", role: "group", "aria-label": "Effect looks" },
+        (text ? FX_LOOKS.filter(([id]) => id === "none" || id === "glow") : FX_LOOKS).map(([id, label]) => h("button", {
+          type: "button", class: "ed-image-look", disabled: dis ? true : null, dataset: { look: id },
+          onClick: () => { applyLook(L, id); commit(id === "none" ? "Remove effects" : `Effect: ${label}`); },
+        }, h("span", { class: `ed-image-lookic ed-image-lookic--${id}` }), h("span", { text: label }))));
+      const block = (key, title, kids) => {
+        const f = (L.fx && L.fx[key]) || d[key];
+        return h("div", { class: "ed-image-fxblock" },
+          check(title, Boolean(f.on), (v) => { part(key).on = v; requestDraw(true); commit(v ? `${title} on` : `${title} off`); }),
+          f.on ? h("div", { class: "ed-image-fxbody" }, kids(part(key))) : null);
+      };
+      const k = docK(), big = Math.max(100, Math.round(200 * k));
+      const out = [looks];
+      if (!text) out.push(block("shadow", "Drop shadow", (f) => [
+        colorField({ label: "Shadow colour", value: f.color, onInput: B.live((c) => { f.color = c; }), onCommit: B.done("Shadow colour") }),
+        slider({ label: "Blur", min: 0, max: big, value: Math.round(f.blur), def: d.shadow.blur, unit: "px", onInput: B.live((v) => { f.blur = v; }), onCommit: B.done("Shadow blur") }),
+        slider({ label: "Offset X", min: -big, max: big, value: Math.round(f.x), def: 0, unit: "px", onInput: B.live((v) => { f.x = v; }), onCommit: B.done("Shadow offset") }),
+        slider({ label: "Offset Y", min: -big, max: big, value: Math.round(f.y), def: d.shadow.y, unit: "px", onInput: B.live((v) => { f.y = v; }), onCommit: B.done("Shadow offset") }),
+        slider({ label: "Opacity", min: 0, max: 100, value: Math.round((f.opacity == null ? 0.5 : f.opacity) * 100), def: 45, unit: "%", onInput: B.live((v) => { f.opacity = v / 100; }), onCommit: B.done("Shadow opacity") }),
+      ]));
+      out.push(block("glow", "Outer glow", (f) => [
+        colorField({ label: "Glow colour", value: f.color, onInput: B.live((c) => { f.color = c; }), onCommit: B.done("Glow colour") }),
+        slider({ label: "Size", min: 0, max: big, value: Math.round(f.size), def: d.glow.size, unit: "px", onInput: B.live((v) => { f.size = v; }), onCommit: B.done("Glow size") }),
+        slider({ label: "Opacity", min: 0, max: 100, value: Math.round((f.opacity == null ? 0.85 : f.opacity) * 100), def: 85, unit: "%", onInput: B.live((v) => { f.opacity = v / 100; }), onCommit: B.done("Glow opacity") }),
+      ]));
+      if (!text) out.push(block("stroke", "Outline", (f) => [
+        colorField({ label: "Outline colour", value: f.color, onInput: B.live((c) => { f.color = c; }), onCommit: B.done("Outline colour") }),
+        slider({ label: "Width", min: 0, max: Math.max(60, Math.round(120 * k)), value: Math.round(f.width), def: d.stroke.width, unit: "px", onInput: B.live((v) => { f.width = v; }), onCommit: B.done("Outline width") }),
+        slider({ label: "Opacity", min: 0, max: 100, value: Math.round((f.opacity == null ? 1 : f.opacity) * 100), def: 100, unit: "%", onInput: B.live((v) => { f.opacity = v / 100; }), onCommit: B.done("Outline opacity") }),
+      ]));
+      out.push(note(text ? "Use Outline and Shadow above for the letters; the glow lights up around them." : "Effects follow the layer's shape, including a removed background, and stay editable."));
+      return section("Effects", out, { open: fxOn(L), extra: fxOn(L) ? h("span", { class: "ed-image-badge", text: "On" }) : null });
+    }
     function layerBlendControls(L) {
       return [
         slider({ label: "Opacity", min: 0, max: 100, value: Math.round((L.opacity == null ? 1 : L.opacity) * 100), def: 100, unit: "%", onInput: (v) => { L.opacity = v / 100; requestDraw(true); }, onCommit: () => commit("Layer opacity", { panel: false }) }),
@@ -4005,12 +4717,29 @@ void main() {
       const C = S.crop, D = S.doc;
       const readout = h("p", { class: "ed-image-readout" });
       const straight = slider({ label: "Straighten", min: -45, max: 45, step: 0.1, value: C.angle, def: 0, unit: "°", onInput: (v) => { setStraighten(v); readout.textContent = `${Math.round(S.crop.rect.w)} × ${Math.round(S.crop.rect.h)} px`; } });
-      panelSync = () => { if (!S.crop) return; straight.setValue(S.crop.angle); readout.textContent = `${Math.round(S.crop.rect.w)} × ${Math.round(S.crop.rect.h)} px`; };
-      panelSync();
+      let paintSizeNote = () => {};
+      panelSync = () => { if (!S.crop) return; straight.setValue(S.crop.angle); readout.textContent = `${Math.round(S.crop.rect.w)} × ${Math.round(S.crop.rect.h)} px`; paintSizeNote(); };
       const aspects = h("div", { class: "ed-image-aspects", role: "radiogroup", "aria-label": "Aspect ratio" }, ASPECTS.map(([id, label]) => h("button", {
         type: "button", role: "radio", class: "ed-image-segb", "aria-checked": String(C.aspect === id),
         onClick: () => { setAspect(id); requestDraw(); renderPanel(); },
       }, h("span", { text: label }))));
+      const sizeSel = h("select", { class: "ed-image-select", id: nid(), "aria-label": "Crop to a size" },
+        h("option", { value: "", text: "Social and print sizes…" }),
+        CROP_SIZES.map(([group, list]) => h("optgroup", { label: group }, list.map(([n, w, hh]) => h("option", { value: n, selected: C.aspect === "size" && C.size && C.size[0] === n ? true : null }, `${n} · ${w} × ${hh}`)))));
+      sizeSel.addEventListener("change", () => {
+        const z = CROP_SIZE_BY_NAME[sizeSel.value];
+        if (z) { C.size = z; setAspect("size"); } else { C.size = null; setAspect("free"); }
+        requestDraw(); renderPanel();
+      });
+      const sizeNote = h("p", { class: "ed-image-note ed-image-sizenote" });
+      paintSizeNote = () => {
+        const z = S.crop && S.crop.aspect === "size" ? S.crop.size : null;
+        sizeNote.hidden = !z;
+        if (!z) return;
+        const up = Math.max(z[1] / Math.max(1, S.crop.rect.w), z[2] / Math.max(1, S.crop.rect.h));
+        sizeNote.textContent = `Apply makes it exactly ${z[1]} × ${z[2]} px${up > 1.02 ? `, enlarged ${Math.round(up * 100)} % from the crop (it may look soft)` : ""}.`;
+        sizeNote.classList.toggle("is-warn", up > 1.02);
+      };
       const custom = C.aspect === "custom" ? h("div", { class: "ed-image-grid2" },
         numIn("Ratio W", C.custom[0], (v) => { C.custom[0] = Math.max(0.01, v); setAspect("custom"); requestDraw(); syncPanelSoft(); }, { min: 0.01, step: "0.1" }),
         numIn("Ratio H", C.custom[1], (v) => { C.custom[1] = Math.max(0.01, v); setAspect("custom"); requestDraw(); syncPanelSoft(); }, { min: 0.01, step: "0.1" })) : null;
@@ -4029,9 +4758,12 @@ void main() {
         b.addEventListener("click", () => { anchor = [ax, ay]; for (const x of anchors.children) x.setAttribute("aria-checked", String(x === b)); });
         anchors.append(b);
       }
+      panelSync();
       return [
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Aspect ratio" }), aspects),
         custom,
+        sizeSel,
+        sizeNote,
         straight,
         readout,
         h("div", { class: "ed-image-btnrow" },
@@ -4068,24 +4800,52 @@ void main() {
         ta.addEventListener("change", () => { if (L.text.trim()) commit("Edit text", { panel: false }); });
         panelTextArea = ta;
         out.push(ta);
+        out.push(h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Text style" }),
+          h("div", { class: "ed-image-tlooks", role: "group", "aria-label": "Text styles" }, TEXT_LOOKS.map(([id, label]) => h("button", {
+            type: "button", class: "ed-image-tlook", dataset: { look: id }, disabled: L.locked ? true : null, "aria-pressed": String(textLookOf(L) === id),
+            onClick: () => { applyTextLook(L, id); fitText(L); commit(`Text style: ${label}`); },
+          }, h("span", { class: `ed-image-tlookic ed-image-tlookic--${id}`, text: "Ag" }), h("span", { class: "ed-image-tlookn", text: label }))))));
       } else out.push(note("Click the image to add text. These settings apply to new text; select a text layer to change it."));
       const maxSize = Math.max(400, Math.round(Math.min(S.doc.w, S.doc.h) * 0.8));
+      const toggle = (key, ic, label, val, on) => { const b = ibtn(ic, label, () => { const v = on(); b.setAttribute("aria-pressed", String(v)); B.both(() => {}, label)(); renderPanel(); }, { attrs: { "aria-pressed": String(Boolean(val)) }, cls: `ed-image-${key}` }); return b; };
       out.push(
-        selectEl("Font", FONTS.map(([n, stack]) => [n, n, `font-family:${stack}`]), T.font, B.both((v) => { T.font = v; }, "Font")),
+        selectEl("Font", [...FONTS, ...userFonts].map(([n, stack]) => [n, n, `font-family:${stack}`]), T.font, B.both((v) => { T.font = v; }, "Font")),
+        (() => {
+          const inp = h("input", { type: "file", accept: ".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2", multiple: true, hidden: true, class: "ed-image-fontfile", "aria-label": "Choose a font file", tabindex: "-1" });
+          inp.addEventListener("change", () => { const fs = [...(inp.files || [])]; inp.value = ""; if (fs.length) addFontFiles(fs); });
+          return h("div", { class: "ed-image-fontadd" },
+            tbtn("Add a font…", () => inp.click(), { icon: "plus", cls: "ed-image-fontaddb", title: "Use your own font file (.ttf, .otf, .woff or .woff2)" }), inp,
+            userFonts.length ? null : h("span", { class: "ed-image-hint", text: ".ttf, .otf or .woff file" }));
+        })(),
         h("div", { class: "ed-image-grid2" },
           selectEl("Weight", WEIGHTS, T.weight, B.both((v) => { T.weight = Number(v); }, "Font weight")),
-          h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Style" }), h("div", { class: "ed-image-btnrow ed-image-btnrow--tight" },
-            (() => { const b = ibtn("text", "Italic", () => { T.italic = !T.italic; b.setAttribute("aria-pressed", String(T.italic)); B.both(() => {}, "Italic")(); }, { attrs: { "aria-pressed": String(Boolean(T.italic)) }, cls: "ed-image-italic" }); return b; })(),
-            seg([["left", "Align left", "textL"], ["center", "Centre", "textC"], ["right", "Align right", "textR"]], T.align, B.both((v) => { T.align = v; }, "Text alignment"), "Alignment", { bare: true })))),
+          h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Alignment" }),
+            seg([["left", "Align left", "textL"], ["center", "Centre", "textC"], ["right", "Align right", "textR"]], T.align, B.both((v) => { T.align = v; }, "Text alignment"), "Alignment", { bare: true }))),
+        h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Style" }), h("div", { class: "ed-image-btnrow ed-image-btnrow--tight", role: "group", "aria-label": "Style" },
+          toggle("italic", "text", "Italic", T.italic, () => (T.italic = !T.italic)),
+          toggle("underline", "underline", "Underline", T.deco === "underline", () => { T.deco = T.deco === "underline" ? "none" : "underline"; return T.deco === "underline"; }),
+          toggle("strike", "strike", "Strike-through", T.deco === "strike", () => { T.deco = T.deco === "strike" ? "none" : "strike"; return T.deco === "strike"; }),
+          toggle("caps", "caps", "All capitals", T.caps, () => (T.caps = !T.caps)))),
+        slider({ label: "Curve", min: -100, max: 100, value: Math.round(T.curve || 0), def: 0, unit: "%", onInput: B.live((v) => { T.curve = v; }), onCommit: B.done("Curve text") }),
+        isL ? check("Wrap lines at a set width", wrapOf(T) > 0, (v) => {
+          if (v) { const m = textMetrics({ ...T, wrap: 0 }, true); T.wrap = Math.ceil(m.w - m.pad * 2) + 1; } else T.wrap = 0;
+          fitText(T);
+          if (S.editing === T.id) positionTextEd();
+          commit(v ? "Wrap text" : "Fit the box to the text");
+          renderPanel();
+        }) : null,
+        isL && wrapOf(T) > 0 ? slider({ label: "Box width", min: Math.max(4, Math.round(T.size * 0.6)), max: Math.max(200, Math.round(S.doc.w * 1.5)), numMax: 100000, value: Math.round(wrapOf(T)), def: Math.round(wrapOf(T)), unit: "px", onInput: B.live((v) => { T.wrap = v; }), onCommit: B.done("Text box width") }) : null,
+        isL && wrapOf(T) > 0 ? note("Or drag a side handle of the text box.") : null,
         slider({ label: isL ? "Size" : "Size (0 = fit the image)", min: isL ? 4 : 0, max: maxSize, numMax: 4000, value: Math.round(T.size || 0), def: isL ? Math.round(T.size) : 0, unit: "px", onInput: B.live((v) => { T.size = isL ? Math.max(4, v) : v; }), onCommit: B.done("Text size") }),
         colorField({ label: "Colour", value: T.color, onInput: B.live((c) => { T.color = c; }), onCommit: B.done("Text colour") }),
         slider({ label: "Line height", min: 0.7, max: 3, step: 0.05, value: T.lineHeight, def: 1.15, onInput: B.live((v) => { T.lineHeight = v; }), onCommit: B.done("Line height") }),
         slider({ label: "Letter spacing", min: -20, max: 100, value: T.letterSpacing || 0, def: 0, unit: "%", onInput: B.live((v) => { T.letterSpacing = v; }), onCommit: B.done("Letter spacing") }),
         section("Outline", [
           check("Outline", T.stroke.on, B.both((v) => { T.stroke.on = v; }, "Outline")),
+          check("Hollow letters (outline only)", Boolean(T.hollow), B.both((v) => { T.hollow = v; }, "Hollow letters")),
           colorField({ label: "Outline colour", value: T.stroke.color, onInput: B.live((c) => { T.stroke.color = c; }), onCommit: B.done("Outline colour") }),
           slider({ label: "Width", min: 0, max: Math.max(40, Math.round((T.size || 96) / 3)), step: 0.5, value: T.stroke.width, def: 0, unit: "px", onInput: B.live((v) => { T.stroke.width = v; if (v > 0) T.stroke.on = true; }), onCommit: B.done("Outline width") }),
-        ], { open: Boolean(T.stroke.on) }),
+        ], { open: Boolean(T.stroke.on || T.hollow) }),
         section("Shadow", [
           check("Shadow", T.shadow.on, B.both((v) => { T.shadow.on = v; }, "Shadow")),
           colorField({ label: "Shadow colour", value: T.shadow.color, onInput: B.live((c) => { T.shadow.color = c; }), onCommit: B.done("Shadow colour") }),
@@ -4101,6 +4861,7 @@ void main() {
           slider({ label: "Roundness", min: 0, max: 100, value: T.bg.radius, def: 40, unit: "%", onInput: B.live((v) => { T.bg.radius = v; }), onCommit: B.done("Background roundness") }),
           slider({ label: "Opacity", min: 0, max: 100, value: Math.round((T.bg.opacity == null ? 1 : T.bg.opacity) * 100), def: 85, unit: "%", onInput: B.live((v) => { T.bg.opacity = v / 100; }), onCommit: B.done("Background opacity") }),
         ], { open: Boolean(T.bg.on) }),
+        isL ? effectsSection(L) : null,
       );
       return out;
     }
@@ -4111,21 +4872,27 @@ void main() {
       const B = binder(T, isL);
       const line = T.kind === "line" || T.kind === "arrow";
       const out = [isL ? layerHead(L) : note(coarse ? "Drag on the image to draw a shape." : "Drag on the image to draw a shape. Shift makes squares and circles and snaps lines to 15°.")];
-      out.push(seg([["rect", "Rectangle", "rect"], ["ellipse", "Ellipse", "ellipse"], ["line", "Line", "line"], ["arrow", "Arrow", "arrow"]], T.kind, (v) => {
+      out.push(seg(SHAPE_KINDS, T.kind, (v) => {
         const wasLine = isLine(T);
         T.kind = v;
         if (isL) {
           if (isLine(T) && !wasLine) { T.h = Math.max(2, T.stroke.width); }
           else if (!isLine(T) && wasLine) { T.h = Math.max(8, T.w * 0.6); }
+          if (/^(Rectangle|Ellipse|Triangle|Polygon|Star|Heart|Speech bubble|Line|Arrow)( \d+)?$/.test(T.name || "")) T.name = SHAPE_NAMES[v];
           requestDraw(true);
           commit("Shape type");
         } else { saveSettings(); renderPanel(); }
-      }, "Shape"));
+      }, "Shape", { cls: "ed-image-seg--wrap" }));
+      if (T.kind === "polygon") out.push(slider({ label: "Sides", min: 3, max: 12, value: T.sides || 6, def: 6, onInput: B.live((v) => { T.sides = v; }), onCommit: B.done("Polygon sides") }));
+      if (T.kind === "star") out.push(
+        slider({ label: "Points", min: 3, max: 20, value: T.points || 5, def: 5, onInput: B.live((v) => { T.points = v; }), onCommit: B.done("Star points") }),
+        slider({ label: "Inner size", min: 10, max: 90, value: T.inner == null ? 45 : T.inner, def: 45, unit: "%", onInput: B.live((v) => { T.inner = v; }), onCommit: B.done("Star inner size") }));
       const maxW = Math.max(60, Math.round(Math.min(S.doc.w, S.doc.h) / 10));
       if (line) {
         out.push(
           colorField({ label: "Colour", value: T.stroke.color, onInput: B.live((c) => { T.stroke.color = c; }), onCommit: B.done("Line colour") }),
-          slider({ label: "Width", min: 1, max: maxW, step: 0.5, value: T.stroke.width, def: 6, unit: "px", onInput: B.live((v) => { T.stroke.width = v; }), onCommit: B.done("Line width") }));
+          slider({ label: "Width", min: 1, max: maxW, step: 0.5, value: T.stroke.width, def: 6, unit: "px", onInput: B.live((v) => { T.stroke.width = v; }), onCommit: B.done("Line width") }),
+          seg([["solid", "Solid"], ["dash", "Dashed"], ["dot", "Dotted"]], T.stroke.dash || "solid", B.both((v) => { T.stroke.dash = v; }, "Line style"), "Line style"));
       } else {
         out.push(
           section("Fill", [
@@ -4136,11 +4903,12 @@ void main() {
             check("Outline", T.stroke.on, B.both((v) => { T.stroke.on = v; }, "Outline")),
             colorField({ label: "Outline colour", value: T.stroke.color, onInput: B.live((c) => { T.stroke.color = c; T.stroke.on = true; }), onCommit: B.done("Outline colour") }),
             slider({ label: "Width", min: 0, max: maxW, step: 0.5, value: T.stroke.width, def: 6, unit: "px", onInput: B.live((v) => { T.stroke.width = v; }), onCommit: B.done("Outline width") }),
+            seg([["solid", "Solid"], ["dash", "Dashed"], ["dot", "Dotted"]], T.stroke.dash || "solid", B.both((v) => { T.stroke.dash = v; }, "Line style"), "Line style"),
           ], { open: Boolean(T.stroke.on) }),
         );
-        if (T.kind === "rect") out.push(slider({ label: "Corner radius", min: 0, max: Math.max(200, Math.round(Math.min(T.w || 400, T.h || 400) / 2)), value: Math.round(T.radius || 0), def: 0, unit: "px", onInput: B.live((v) => { T.radius = v; }), onCommit: B.done("Corner radius") }));
+        if (ROUNDABLE.has(T.kind)) out.push(slider({ label: "Corner radius", min: 0, max: Math.max(200, Math.round(Math.min(T.w || 400, T.h || 400) / 2)), value: Math.round(T.radius || 0), def: 0, unit: "px", onInput: B.live((v) => { T.radius = v; }), onCommit: B.done("Corner radius") }));
       }
-      if (isL) out.push(section("Blending", layerBlendControls(L), { open: false }));
+      if (isL) out.push(effectsSection(L), section("Blending", layerBlendControls(L), { open: false }));
       return out;
     }
     function drawTargetNote(eraser) {
@@ -5000,6 +5768,15 @@ void main() {
       insertLayer(c);
       commit("Duplicate layer");
     }
+    function moveLayerToEnd(top) {
+      const i = idxOf(S.sel);
+      if (i < 0) return;
+      const j = top ? S.doc.layers.length - 1 : 0;
+      if (i === j) return;
+      const [m] = S.doc.layers.splice(i, 1);
+      S.doc.layers.splice(j, 0, m);
+      commit(top ? "Bring to front" : "Send to back");
+    }
     function moveLayer(dir) {
       const i = idxOf(S.sel), j = i + dir;
       if (i < 0 || j < 0 || j >= S.doc.layers.length) return;
@@ -5010,7 +5787,7 @@ void main() {
     function addShapeCentred() {
       const D = S.doc, d = set.shape, k = docK(), m = Math.min(D.w, D.h);
       const sw = Math.max(1, Math.round(d.stroke.width * k));
-      const L = mkLayer("shape", { kind: d.kind, fill: { ...d.fill }, stroke: { ...d.stroke, width: sw }, radius: Math.round(d.radius * k), x: D.w / 2, y: D.h / 2, w: m * 0.3, h: m * 0.2 });
+      const L = mkLayer("shape", { kind: d.kind, fill: { ...d.fill }, stroke: { ...d.stroke, width: sw }, radius: d.kind === "rect" || d.kind === "bubble" ? Math.round(d.radius * k) : 0, sides: d.sides, points: d.points, inner: d.inner, x: D.w / 2, y: D.h / 2, w: m * 0.3, h: m * 0.2 });
       if (isLine(L)) { L.w = m * 0.36; L.h = Math.max(2, sw); }
       insertLayer(L);
       if (S.tool !== "shape" && S.tool !== "move") setTool("move");
@@ -5124,6 +5901,10 @@ void main() {
         { sep: true },
         { label: "Zoom in", icon: "zoom", kbd: `${MOD}+`, onClick: () => zoomBy(1.25) },
         { label: "Zoom out", icon: "zoomOut", kbd: `${MOD}−`, onClick: () => zoomBy(1 / 1.25) },
+        { sep: true },
+        { label: rulersOn() ? "Hide rulers" : "Show rulers", icon: "ruler", kbd: `${MOD}R`, onClick: () => toggleRulers() },
+        { label: guidesOn() ? "Hide guides" : "Show guides", icon: "guides", kbd: `${MOD};`, onClick: () => toggleGuides() },
+        { label: "Clear guides", icon: "trash", onClick: () => clearGuides(), disabled: !(docGuides().x.length || docGuides().y.length) },
       ];
     }
 
@@ -5161,11 +5942,12 @@ void main() {
       }
       const rows = [
         ["Tools", [["V", "Move and transform"], ["M / L / W", "Select: rectangle, lasso, magic wand"], ["C", "Crop, rotate and straighten"], ["T", "Text"], ["U", "Shapes"], ["B", "Brush"], ["E", "Eraser"], ["G / K", "Gradient / paint bucket"], ["J / S / O", "Spot heal / clone / dodge"], ["R", "Redact"], ["I", "Eyedropper"], ["H", "Hand"], ["Z", "Zoom"]]],
-        ["Edit", [[`${MOD}Z`, "Undo"], [`⇧${MOD}Z / Ctrl+Y`, "Redo"], [`${MOD}J`, "Duplicate layer (or copy the selection to one)"], ["Delete", "Delete layer (or the selected pixels)"], ["Arrows", "Nudge 1 px (Shift: 10 px)"], ["[  ]", "Brush size"], ["Enter / Esc", "Apply / cancel crop"]]],
+        ["Edit", [[`${MOD}Z`, "Undo"], [`⇧${MOD}Z / Ctrl+Y`, "Redo"], [`${MOD}C`, "Copy the selection or the layer"], [`⇧${MOD}C`, "Copy merged"], [`${MOD}J`, "Duplicate layer (or copy the selection to one)"], ["Delete", "Delete layer (or the selected pixels)"], ["Alt+Delete", "Fill the selection with the brush colour"], ["Arrows", "Nudge 1 px (Shift: 10 px)"], ["[  ]", "Brush size"], ["Enter / Esc", "Apply / cancel crop"]]],
+        ["Layers", [["1 … 9, 0", "Opacity 10 … 90 %, 100 % (brush opacity with the brush)"], ["Two digits", "Exact opacity, such as 4 5 for 45 %"], [`${MOD}]  /  ${MOD}[`, "Bring forward / send backward"], [`⇧${MOD}]  /  ⇧${MOD}[`, "Bring to front / send to back"]]],
         ["Select", [[`${MOD}A`, "Select all"], [`${MOD}D`, "Deselect"], [`⇧${MOD}I`, "Invert selection"], ["Shift / Alt + drag", "Add to / subtract from it"], ["Alt-click", "Set the clone or heal source"]]],
-        ["View", [[`${MOD}0`, "Fit on screen"], [`${MOD}1`, "100 %"], [`${MOD}+ / ${MOD}−`, "Zoom in / out"], [`${MOD}-scroll, pinch`, "Zoom at the pointer"], ["Space-drag", "Pan"], ["Hold \\", "Show the original"]]],
+        ["View", [[`${MOD}0`, "Fit on screen"], [`${MOD}1`, "100 %"], [`${MOD}R`, "Rulers"], [`${MOD};`, "Show or hide guides"], [`${MOD}+ / ${MOD}−`, "Zoom in / out"], [`${MOD}-scroll, pinch`, "Zoom at the pointer"], ["Space-drag", "Pan"], ["Hold \\", "Show the original"]]],
         ["Transform", [["Shift + drag handle", "Keep proportions"], ["Alt + drag handle", "Scale from the centre"], ["Shift + rotate", "Snap to 15°"], [`${MOD} + drag`, "Move without snapping"], [`${MOD} + drag corner`, "Distort (perspective)"], [`${MOD} + drag top edge`, "Skew"]]],
-        ["File", [[`${MOD}O`, "Open image"], [`${MOD}V`, "Paste an image (as a layer when one is open)"], [`${MOD}E`, "Export"], ["?", "This list"]]],
+        ["File", [[`${MOD}O`, "Open image"], [`${MOD}V`, "Paste an image (as a layer when one is open)"], [`${MOD}E / ${MOD}S`, "Export"], ["?", "This list"]]],
       ];
       dialog("Keyboard shortcuts", h("div", { class: "ed-image-keys" }, rows.map(([t, list]) => h("section", {}, h("h3", { text: t }), h("dl", {}, list.map(([k, d]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: d })]))))), null, { cls: "ed-image-dlg--wide" });
     }
@@ -5303,6 +6085,7 @@ void main() {
       const D = S.doc;
       let w, hh;
       if (X.mode === "exact") { w = Math.max(1, Math.round(X.w)); hh = Math.max(1, Math.round(X.h)); }
+      else if (X.mode === "long") { const k = Math.max(1, Math.round(Number(X.long) || 0)) / Math.max(D.w, D.h); w = Math.max(1, Math.round(D.w * k)); hh = Math.max(1, Math.round(D.h * k)); }
       else { w = Math.max(1, Math.round((D.w * X.scale) / 100)); hh = Math.max(1, Math.round((D.h * X.scale) / 100)); }
       if (X.fmt === "ico" && (w > 256 || hh > 256)) { const s = 256 / Math.max(w, hh); w = Math.max(1, Math.round(w * s)); hh = Math.max(1, Math.round(hh * s)); }
       return [w, hh];
@@ -5317,21 +6100,27 @@ void main() {
       exifCache = { seg };
       return seg;
     }
-    async function exportBlob(X, tok, onProg) {
-      const F = EXPORT_BY_ID[X.fmt];
-      const [ow, oh] = exportSize(X);
-      const e = checkSize(ow, oh);
-      if (e) throw new Error(e);
-      let c = await renderDocAt(S.doc, ow, oh, tok, onProg);
-      if (tok && tok.cancelled) throw new Error("cancelled");
-      if (X.fmt === "jpeg" || (X.fmt === "bmp" && !S.doc.bg)) {
-        const f = newCanvas(ow, oh), x = f.getContext("2d");
-        x.fillStyle = S.doc.bg || "#ffffff"; x.fillRect(0, 0, ow, oh); x.drawImage(c, 0, 0);
-        if (X.fmt === "jpeg") c = f;
+    const ALPHA_FMTS = new Set(["png", "webp", "avif", "tiff", "gif", "ico", "qoi"]);
+    /** The canvas cut down to its non-transparent pixels (unchanged when it is all opaque or all empty). */
+    function trimCanvas(c) {
+      const w = c.width, hh = c.height;
+      const d = c.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, hh).data;
+      let x0 = w, y0 = hh, x1 = -1, y1 = -1;
+      for (let y = 0; y < hh; y++) {
+        const row = y * w * 4;
+        for (let x = 0; x < w; x++) if (d[row + x * 4 + 3] > 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
       }
+      if (x1 < 0 || (x0 === 0 && y0 === 0 && x1 === w - 1 && y1 === hh - 1)) return c;
+      const t = newCanvas(x1 - x0 + 1, y1 - y0 + 1);
+      t.getContext("2d").drawImage(c, -x0, -y0);
+      return t;
+    }
+    /** Encode a rendered canvas in format X.fmt at quality q (1–100). */
+    async function encodeCanvas(c, X, q, tok, onProg) {
+      const F = EXPORT_BY_ID[X.fmt];
       if (onProg) onProg(0.9, `Encoding ${F.label}…`);
       if (F.via === "canvas") {
-        const blob = await canvasBlob(c, F.mime, F.lossy ? X.q / 100 : undefined);
+        const blob = await canvasBlob(c, F.mime, F.lossy ? q / 100 : undefined);
         if (blob.type === F.mime) {
           if (X.fmt === "jpeg" && !X.strip) { const seg = await sourceExif(); if (seg) return withExif(blob, seg); }
           return blob;
@@ -5341,9 +6130,48 @@ void main() {
       const png = await canvasBlob(c, "image/png");
       if (tok && tok.cancelled) throw new Error("cancelled");
       if (onProg) onProg(0.92, `Encoding ${F.label} with the Oxibench engine…`);
-      const job = { format: X.fmt === "jpeg" ? "jpeg" : X.fmt, strip_metadata: Boolean(X.strip), convert_opts: F.lossy ? { quality: Math.round(X.q) } : {} };
+      const job = { format: X.fmt === "jpeg" ? "jpeg" : X.fmt, strip_metadata: Boolean(X.strip), convert_opts: F.lossy ? { quality: Math.round(q) } : {} };
       const out = await engineRun(job, [{ name: "image.png", blob: png }], F.module || "image", (hd) => { if (tok) tok.handle = hd; });
       return new Blob([out.data], { type: F.mime });
+    }
+    /** Export the document as X describes. With X.limit and a lossy format, the quality is lowered (never raised past X.q)
+     *  until the file fits X.maxKB; the blob then carries .quality and, when even the lowest quality is too big, .over. */
+    async function exportBlob(X, tok, onProg) {
+      const F = EXPORT_BY_ID[X.fmt];
+      const [ow, oh] = exportSize(X);
+      const e = checkSize(ow, oh);
+      if (e) throw new Error(e);
+      let c = await renderDocAt(S.doc, ow, oh, tok, onProg);
+      if (tok && tok.cancelled) throw new Error("cancelled");
+      if (X.trim && ALPHA_FMTS.has(X.fmt) && !S.doc.bg) c = trimCanvas(c);
+      if (X.fmt === "jpeg" || (X.fmt === "bmp" && !S.doc.bg)) {
+        const f = newCanvas(c.width, c.height), x = f.getContext("2d");
+        x.fillStyle = S.doc.bg || "#ffffff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(c, 0, 0);
+        if (X.fmt === "jpeg") c = f;
+      }
+      const q0 = clamp(Math.round(Number(X.q) || 85), 1, 100);
+      const target = X.limit && F.lossy ? Math.max(1, Number(X.maxKB) || 0) * 1024 : 0;
+      if (!target) return encodeCanvas(c, X, q0, tok, onProg);
+      // Highest quality that fits: binary search between 1 and the chosen quality.
+      let best = await encodeCanvas(c, X, q0, tok, onProg);
+      best.quality = q0;
+      if (best.size <= target) return best;
+      let lo = 1, hi = q0 - 1, smallest = best;
+      best = null;
+      const rounds = F.via === "canvas" ? 8 : 5;
+      for (let i = 0; i < rounds && lo <= hi; i++) {
+        if (tok && tok.cancelled) throw new Error("cancelled");
+        const q = Math.round((lo + hi) / 2);
+        if (onProg) onProg(0.9 + (0.08 * i) / rounds, `Finding the quality for ${fmtBytes(target)}… (${q} %)`);
+        const bl = await encodeCanvas(c, X, q, tok, null);
+        bl.quality = q;
+        if (bl.size < smallest.size) smallest = bl;
+        if (bl.size <= target) { best = bl; lo = q + 1; } else hi = q - 1;
+      }
+      if (best) return best;
+      if (smallest.quality > 1) { const bl = await encodeCanvas(c, X, 1, tok, null); bl.quality = 1; if (bl.size < smallest.size) smallest = bl; }
+      smallest.over = true;
+      return smallest;
     }
     function openExport() {
       if (!S.doc) { toast("Open an image first."); return; }
@@ -5355,6 +6183,18 @@ void main() {
       X.fmt = D.expFmt || SRC_FMT[(/\.([a-z0-9]+)$/i.exec(D.name || "") || [])[1]?.toLowerCase()] || X.fmt;
       if (!EXPORT_BY_ID[X.fmt]) X.fmt = "png";
       if (X.mode === "exact") X.mode = "scale";
+      const EXP_PRESETS = [
+        ["web", "Web", "JPEG · 2048 px", { fmt: "jpeg", q: 82, mode: "long", long: 2048, limit: false, strip: true }],
+        ["email", "Email", "JPEG · under 500 KB", { fmt: "jpeg", q: 85, mode: "long", long: 1600, limit: true, maxKB: 500, strip: true }],
+        ["social", "Social", "JPEG · 1080 px", { fmt: "jpeg", q: 90, mode: "long", long: 1080, limit: false, strip: true }],
+        ["print", "Print", "TIFF · full size", { fmt: "tiff", mode: "scale", scale: 100, limit: false, strip: false }],
+        ["cutout", "Cut-out", "PNG · trimmed", { fmt: "png", mode: "scale", scale: 100, limit: false, trim: true, strip: true }],
+      ];
+      let stripBox = null;
+      const presets = h("div", { class: "ed-image-expresets", role: "group", "aria-label": "Presets" }, EXP_PRESETS.map(([id, label, sub, o]) => h("button", {
+        type: "button", class: "ed-image-exppre", dataset: { preset: id }, title: sub,
+        onClick: () => { Object.assign(X, o); if (o.trim == null) X.trim = false; D.expFmt = X.fmt; for (const b of fmtGrid.children) b.setAttribute("aria-checked", String(b.dataset.f === X.fmt)); if (stripBox) stripBox.checked = X.strip; trimRow.querySelector("input").checked = Boolean(X.trim); paint(); },
+      }, h("b", { text: label }), h("small", { text: sub }))));
       const fmtGrid = h("div", { class: "ed-image-fmts", role: "radiogroup", "aria-label": "Format" });
       const noteEl = h("p", { class: "ed-image-fmtnote" });
       const qWrap = h("div", {});
@@ -5365,6 +6205,7 @@ void main() {
       nameIn.addEventListener("input", () => { X.name = nameIn.value; });
       const prog = h("div", { class: "ed-image-prog", hidden: true }, h("div", { class: "ed-image-progbar" }, h("span", {})), h("span", { class: "ed-image-progtext", text: "" }));
       const err = h("p", { class: "ed-image-err", role: "alert", hidden: true });
+      const trimRow = check("Trim transparent edges", Boolean(X.trim), (v) => { X.trim = v; estimate(); });
       for (const F of EXPORTS) {
         fmtGrid.append(h("button", {
           type: "button", role: "radio", class: "ed-image-fmt", "aria-checked": String(F.id === X.fmt), dataset: { f: F.id },
@@ -5376,14 +6217,22 @@ void main() {
         extEl.textContent = `.${F.ext}`;
         noteEl.textContent = F.note + (X.fmt === "ico" ? " Larger images are scaled down to fit." : "") + (F.via === "engine" ? " Encoded by the Oxibench engine in your browser; it downloads once (about 2.6 MB)." : "") + (X.fmt === "jpeg" && !D.bg ? " Transparent areas become white." : "");
         qWrap.textContent = "";
-        if (F.lossy) qWrap.append(slider({ label: "Quality", min: 1, max: 100, value: X.q, def: 85, unit: "%", onInput: (v) => { X.q = v; estimate(); } }));
+        if (F.lossy) {
+          qWrap.append(slider({ label: X.limit ? "Highest quality" : "Quality", min: 1, max: 100, value: X.q, def: 85, unit: "%", onInput: (v) => { X.q = v; estimate(); } }));
+          const kb = numIn("Largest file", X.maxKB, (v) => { X.maxKB = Math.max(1, Math.round(v)); estimate(); }, { min: 1, unit: "KB" });
+          kb.input.disabled = !X.limit;
+          qWrap.append(h("div", { class: "ed-image-limitrow" }, check("Limit the file size", Boolean(X.limit), (v) => { X.limit = v; paint(); }), kb));
+        }
+        trimRow.hidden = !(ALPHA_FMTS.has(X.fmt) && !D.bg);
         paintSize();
         estimate();
       };
       const paintSize = () => {
         sizeWrap.textContent = "";
-        sizeWrap.append(seg([["scale", "Scale"], ["exact", "Exact size"]], X.mode, (v) => { X.mode = v; paintSize(); estimate(); }, "Size"));
-        if (X.mode === "scale") {
+        sizeWrap.append(seg([["scale", "Scale"], ["long", "Long side"], ["exact", "Exact size"]], X.mode, (v) => { X.mode = v; paintSize(); estimate(); }, "Size"));
+        if (X.mode === "long") {
+          sizeWrap.append(h("div", { class: "ed-image-sizerow ed-image-sizerow--one" }, numIn("Longest side", X.long, (v) => { X.long = Math.max(1, Math.round(v)); estimate(); }, { min: 1, unit: "px" })));
+        } else if (X.mode === "scale") {
           sizeWrap.append(slider({ label: "Scale", min: 25, max: 400, value: X.scale, def: 100, unit: "%", onInput: (v) => { X.scale = v; estimate(); } }));
         } else {
           const r = D.w / D.h;
@@ -5424,7 +6273,7 @@ void main() {
               const k = { tiff: 1.15, qoi: 1.5, gif: 0.55, ico: 1.1 }[X.fmt] || 1;
               bytes = b.size * Math.pow(ratio, 0.9) * k;
             }
-            if (job === estJob) est.textContent = `${ow} × ${oh} px · about ${fmtBytes(Math.round(bytes))}`;
+            if (job === estJob) est.textContent = X.limit && F.lossy ? (bytes <= X.maxKB * 1024 ? `${ow} × ${oh} px · about ${fmtBytes(Math.round(bytes))}, within ${fmtBytes(X.maxKB * 1024)}` : `${ow} × ${oh} px · the quality is lowered on export to fit ${fmtBytes(X.maxKB * 1024)}`) : `${ow} × ${oh} px · about ${fmtBytes(Math.round(bytes))}`;
           } catch {
             if (job === estJob) est.textContent = `${ow} × ${oh} px`;
           }
@@ -5438,7 +6287,7 @@ void main() {
       const run = async (copy) => {
         err.hidden = true;
         X.name = (nameIn.value || "image").replace(/[\\/:*?"<>|]+/g, "-").trim() || "image";
-        set.exp = { fmt: X.fmt, q: X.q, mode: X.mode, scale: X.scale, strip: X.strip };
+        set.exp = { fmt: X.fmt, q: X.q, mode: X.mode === "exact" ? "scale" : X.mode, scale: X.scale, strip: X.strip, long: X.long, limit: Boolean(X.limit), maxKB: X.maxKB, trim: Boolean(X.trim) };
         saveSettings();
         tok = { cancelled: false, handle: null };
         goB.disabled = true; copyB.disabled = true;
@@ -5456,7 +6305,8 @@ void main() {
           const F = EXPORT_BY_ID[X.fmt];
           const fname = `${X.name}.${F.ext}`;
           if (typeof ctx.download === "function") ctx.download(blob, fname, F.mime);
-          toast(`Exported ${fname} · ${fmtBytes(blob.size)}`);
+          if (blob.over) toast(`Exported ${fname} · ${fmtBytes(blob.size)}: even at the lowest quality it is over ${fmtBytes(X.maxKB * 1024)}. Try a smaller size.`, "warn");
+          else toast(`Exported ${fname} · ${fmtBytes(blob.size)}${blob.quality != null && X.limit ? ` at quality ${blob.quality} %` : ""}`);
           dlg.close();
         } catch (e2) {
           const cancelled = tok && tok.cancelled || (e2 && (e2.code === "E-CANCELLED" || e2.message === "cancelled"));
@@ -5469,16 +6319,44 @@ void main() {
           goB.disabled = false; copyB.disabled = false;
         }
       };
+      const stripRow = check("Remove metadata (camera, location)", X.strip, (v) => { X.strip = v; });
+      stripBox = stripRow.querySelector("input");
       const body = [
+        h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Presets" }), presets),
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Format" }), fmtGrid, noteEl),
         qWrap, sizeWrap,
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "File name" }), h("div", { class: "ed-image-namerow" }, nameIn, extEl)),
-        check("Remove metadata (camera, location)", X.strip, (v) => { X.strip = v; }),
+        trimRow,
+        stripRow,
         est, prog, err,
       ];
       const dlg = dialog("Export image", body, [copyB, h("span", { class: "ed-image-sp" }), cancelB, goB], { cls: "ed-image-dlg--export", modalOnly: true, onClose: () => { if (tok) { tok.cancelled = true; if (tok.handle && tok.handle.cancel) tok.handle.cancel(); } } });
       paint();
       goB.focus();
+    }
+    /** ⌘C: the selected pixels of the picture; else the selected layer on its own, trimmed; else the whole picture. ⇧⌘C always copies merged. */
+    function copyPixels(merged) {
+      if (!S.doc) return;
+      const D = S.doc, L = selLayer();
+      const sel = !selEmpty(D.selection);
+      const layerOnly = !merged && !sel && L && L.visible && L.type !== "adjust" && L.type !== "redact";
+      const what = sel ? "the selection" : layerOnly ? `“${lname(L)}”` : "the image";
+      const make = async () => {
+        let c;
+        if (layerOnly) c = trimCanvas(await renderDocAt({ ...D, bg: null, layers: [L], selection: null }, D.w, D.h));
+        else {
+          c = await renderDocAt(D, D.w, D.h);
+          if (sel) {
+            const m = renderSel(D.selection, D.w, D.h, 1, 1, getMask), x = c.getContext("2d");
+            x.globalCompositeOperation = "destination-in";
+            x.drawImage(m, 0, 0);
+            c = trimCanvas(c);
+          }
+        }
+        return canvasBlob(c, "image/png");
+      };
+      if (!navigator.clipboard || !window.ClipboardItem) { toast("This browser cannot copy images. Use Export instead.", "warn"); return; }
+      navigator.clipboard.write([new ClipboardItem({ "image/png": make() })]).then(() => toast(`Copied ${what}`), (e) => toast(`Could not copy: ${e && e.message ? e.message : e}`, "err"));
     }
     async function copyImage() {
       if (!S.doc) return;
@@ -5531,6 +6409,8 @@ void main() {
     }
     async function openFiles(files, asLayers) {
       files = files.filter(Boolean);
+      const fonts = files.filter(isFontFile);
+      if (fonts.length) { files = files.filter((f) => !isFontFile(f)); await addFontFiles(fonts); }
       if (!files.length) return;
       setBusy(files.length > 1 ? `Opening ${files.length} images…` : `Opening ${files[0].name || "image"}…`);
       emptyErr.hidden = true;
@@ -5638,6 +6518,70 @@ void main() {
         return true;
       } finally { setBusy(null); }
     }
+    /* ---------------------------------------------------------- your own fonts */
+    const fontFaces = new Map(); // name → FontFace in document.fonts
+    async function installFont(name, data) {
+      const fam = `oxi-user-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${fontFaces.size + 1}`;
+      const face = new FontFace(fam, data);
+      await face.load(); // rejects when the browser's font checker refuses the file
+      const old = fontFaces.get(name);
+      if (old) { try { document.fonts.delete(old); } catch { /* gone */ } }
+      document.fonts.add(face);
+      fontFaces.set(name, face);
+      const stack = `"${fam}", system-ui, sans-serif`;
+      const i = userFonts.findIndex((f) => f[0] === name);
+      if (i >= 0) userFonts[i] = [name, stack]; else userFonts.push([name, stack]);
+      cache.clear(); // text drawn with an older face of this name
+    }
+    async function loadFonts() {
+      let list = null;
+      try { list = await idbGet("kv", "fonts"); } catch { return; }
+      if (!Array.isArray(list)) return;
+      for (const f of list) {
+        if (!f || typeof f.name !== "string" || !(f.blob instanceof Blob) || f.blob.size > FONT_MAX) continue;
+        try { await installFont(f.name.slice(0, 60), await f.blob.arrayBuffer()); } catch { /* unreadable now: skip it */ }
+      }
+    }
+    function fontNameOf(file) {
+      let n = String(file.name || "").replace(FONT_EXT, "").replace(/[_]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "My font";
+      if (FONTS.some((f) => f[0].toLowerCase() === n.toLowerCase())) n += " (yours)";
+      return n;
+    }
+    /** Add font files: install them, keep them for next time, and use the last one on the selected text. */
+    async function addFontFiles(files) {
+      let last = null;
+      for (const f of files) {
+        if (f.size > FONT_MAX) { toast(`${f.name || "That font"} is over 20 MB, too large for a font file.`, "error"); continue; }
+        const name = fontNameOf(f);
+        let data;
+        try { data = await f.arrayBuffer(); await installFont(name, data); } catch {
+          toast(`${f.name || "That file"} could not be read as a font. Use a .ttf, .otf, .woff or .woff2 file.`, "error");
+          continue;
+        }
+        last = name;
+        try {
+          const list = await idbGet("kv", "fonts");
+          const next = (Array.isArray(list) ? list : []).filter((x) => x && x.name !== name);
+          next.push({ name, blob: new Blob([data], { type: f.type || "font/ttf" }) });
+          await idbPut("kv", "fonts", next.slice(-24));
+        } catch { /* storage blocked: the font still works until the page closes */ }
+      }
+      if (!alive || !last) return;
+      const L = selLayer();
+      if (L && L.type === "text" && !L.locked) {
+        L.font = last;
+        fitText(L);
+        if (S.editing === L.id) positionTextEd();
+        commit(`Font: ${last}`);
+      } else {
+        set.text.font = last;
+        saveSettings();
+        toast(`Added the font ${last}. New text uses it.`, "info");
+      }
+      requestDraw(true);
+      renderPanel();
+    }
+
     /** New: close this image and return to "Open a photo". Asks first when there are edits to lose. */
     function askNew() {
       if (!S.doc) return;
@@ -5693,12 +6637,44 @@ void main() {
       if (mod && (k === "-" || k === "_")) { e.preventDefault(); zoomBy(1 / 1.25); return; }
       if (mod && k === "0") { e.preventDefault(); fitView(); return; }
       if (mod && k === "1") { e.preventDefault(); zoomTo(1); return; }
+      if (mod && !e.shiftKey && (k === "r" || k === "R")) { e.preventDefault(); toggleRulers(); return; }
+      if (mod && k === ";") { e.preventDefault(); toggleGuides(); return; }
       if (mod && (k === "e" || k === "E")) { e.preventDefault(); openExport(); return; }
+      if (mod && (k === "s" || k === "S")) { e.preventDefault(); openExport(); if (!S.savedHint) { S.savedHint = true; toast("Your work is saved in this browser as you go. Export makes a file.", "info"); } return; }
+      if (mod && (k === "c" || k === "C")) { e.preventDefault(); copyPixels(e.shiftKey); return; }
+      if (mod && (e.code === "BracketLeft" || e.code === "BracketRight" || k === "[" || k === "]" || k === "{" || k === "}")) {
+        e.preventDefault();
+        if (!S.sel) return;
+        const up = e.code === "BracketRight" || k === "]" || k === "}";
+        if (e.shiftKey) moveLayerToEnd(up); else moveLayer(up ? 1 : -1);
+        return;
+      }
       if (mod && (k === "j" || k === "J")) { e.preventDefault(); copySelToLayer(); return; }
       if (mod && (k === "a" || k === "A")) { e.preventDefault(); selectAll(); return; }
       if (mod && (k === "d" || k === "D")) { e.preventDefault(); deselect(); return; }
       if (mod && e.shiftKey && (k === "i" || k === "I")) { e.preventDefault(); invertSel(); return; }
+      if (e.altKey && !mod && (k === "Delete" || k === "Backspace")) {
+        e.preventDefault();
+        if (selEmpty(S.doc.selection)) toast("Select an area first. Alt+Delete fills it with the brush colour.", "info"); else fillSel();
+        return;
+      }
       if (mod || e.altKey) return;
+      if (/^[0-9]$/.test(k) && !e.repeat) {
+        // Opacity in tens, as in other editors: 1 = 10 %, 0 = 100 %; two quick digits set it exactly (4 then 5 = 45 %).
+        e.preventDefault();
+        const now = performance.now();
+        const two = numKey && now - numKey.t < 800 && numKey.first;
+        const v = two ? Number(numKey.first + k) || 100 : k === "0" ? 100 : Number(k) * 10;
+        numKey = { t: now, first: two ? null : k };
+        if (S.tool === "brush") { set.brush.opacity = v / 100; saveSettings(); if (S.tab === "tool") renderPanel(); toast(`Brush opacity ${v} %`, "info"); return; }
+        const L = selLayer();
+        if (!L) { toast("Select a layer to set its opacity.", "info"); return; }
+        if (L.locked) return;
+        L.opacity = v / 100;
+        commit("Layer opacity", { merge: two, panel: false });
+        renderPanel();
+        return;
+      }
       if (k === " ") { if (!spaceDown) { spaceDown = true; setCursor("grab"); } e.preventDefault(); return; }
       if (k === "\\") { e.preventDefault(); if (!e.repeat) setCompare(true, true); return; }
       if (k === "?") { e.preventDefault(); openHelp(); return; }
@@ -5734,6 +6710,7 @@ void main() {
       const t = TOOL_BY_KEY[k.toUpperCase()];
       if (t && k.length === 1) { e.preventDefault(); setTool(t.id); }
     });
+    let numKey = null;
     on(window, "keyup", (e) => {
       if (e.key === " " && spaceDown) { spaceDown = false; setCursor(); }
       if (e.key === "\\" && S.compareHold) setCompare(false);
@@ -5778,13 +6755,15 @@ void main() {
       try { set = mergeSettings(DEFAULTS, await idbGet("kv", "settings")); } catch { /* defaults */ }
       if (!alive) return;
       if (ctx.file) { await openFiles([ctx.file], false); return; }
+      await loadFonts();
+      if (!alive) return;
       let ok = false;
       try { ok = await restore(); } catch { ok = false; }
       if (!ok && alive) { emptyEl.hidden = false; renderPanel(); }
     })();
 
     /* Test hook (dev scripts only read it). */
-    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
+    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), fxState: () => ({ draft: fxDraft, cache: fxCache }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
 
     return () => {
       alive = false;
