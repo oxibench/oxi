@@ -461,6 +461,34 @@ try {
     await btn('Reset distortion');
     check('Reset distortion clears skew and perspective', await doc(`(() => { const L = D.layers.find((l) => l.id === ${J(id)}); return !L.persp && !L.skx; })()`));
     await b.ev(`document.querySelector('.ed-image-ib[aria-label="Distort: drag the corners freely"]').click()`);
+    // ⌘-drag the right edge down: vertical skew (the right side moves down 40 px, the left side up 40 px).
+    await snap();
+    await dragDoc(280, 150, 280, 190, { modifiers: META });
+    const sv = await doc(`D.layers.find((l) => l.id === ${J(id)}).sky`);
+    check('⌘-dragging the right edge skews vertically', Math.abs(sv - 26.57) < 1.5 && !(await doc(`D.layers.find((l) => l.id === ${J(id)}).skx`)), J(sv));
+    check('  history says Skew layer', (await histLabel()) === 'Skew layer');
+    await snap();
+    const vs = [await px(270, 110), await px(270, 230), await px(130, 70), await px(130, 190)];
+    check('  the export is skewed vertically', vs[0][0] > 200 && vs[1][0] < 40 && vs[2][0] < 40 && vs[3][0] > 200, J(vs));
+    const field = (name) => `[...document.querySelectorAll('.ed-image-mini')].find((m) => m.textContent.trim().startsWith(${J(name)})).querySelector('input')`;
+    await b.ev(`__T.tab('Move & rotate') || true`);
+    check('  the Skew V field shows it', Math.abs(Number(await b.ev(`${field('Skew V')}.value`)) - sv) < 0.2);
+    check('  clicking the skewed shape still selects it', await (async () => { await b.ev(`${E}.S.sel = null; true`); await clickDoc(270, 230); return b.ev(`${E}.S.sel === ${J(id)}`); })());
+    // Both skews at once are capped so the shape never folds flat: with 26.57° vertical (tan 0.5), horizontal stops at atan(1.6) = 58°.
+    await b.ev(`${E}.S.sel = ${J(id)}; ${E}.renderPanel(); true`);
+    await b.ev(`__T.tab('Move & rotate') || true`);
+    await b.ev(`(() => { const i = ${field('Skew H')}; i.value = '70'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await sleep(100);
+    const both = await doc(`(() => { const L = D.layers.find((l) => l.id === ${J(id)}); return [L.skx, L.sky]; })()`);
+    check('  typing 70° horizontal with a vertical skew is capped at 58° (the shape stays solid)', Math.abs(both[0] - 57.99) < 0.2 && Math.abs(both[1] - sv) < 0.01, J(both));
+    await snap();
+    const cxy = await doc(`(() => { const L = D.layers.find((l) => l.id === ${J(id)}); return [L.x, L.y]; })()`);
+    check('  the doubly skewed layer still draws at its centre', (await px(Math.round(cxy[0]), Math.round(cxy[1])))[0] < 40, J(await px(Math.round(cxy[0]), Math.round(cxy[1]))));
+    await undo();
+    check('  undo takes the horizontal skew back off', !(await doc(`D.layers.find((l) => l.id === ${J(id)}).skx`)) && Math.abs((await doc(`D.layers.find((l) => l.id === ${J(id)}).sky`)) - sv) < 0.01);
+    await b.ev(`${E}.S.sel = ${J(id)}; ${E}.renderPanel(); true`);
+    await btn('Reset distortion');
+    check('  Reset distortion clears the vertical skew too', await doc(`(() => { const L = D.layers.find((l) => l.id === ${J(id)}); return !L.sky && !L.skx; })()`));
   }
 
   /* ---------------------------------------------------------------- background removal */

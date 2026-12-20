@@ -931,6 +931,18 @@ void main() {
      that way). Content → document: perspective (L.persp: the four corners' offsets, in box units), flip, skew (L.skx,
      degrees), rotation, then the box centre. compose() draws with the same order. */
   const skewT = (L) => (L.skx ? Math.tan(rad(clamp(L.skx, -80, 80))) : 0);
+  /** Vertical skew (L.sky, degrees): the left and right edges stay upright, the top and bottom tilt. The two skews act
+   *  as one shear [1 tx; ty 1]; skewSet keeps |tx·ty| ≤ 0.8 so the shape never folds flat. */
+  const skewY = (L) => (L.sky ? Math.tan(rad(clamp(L.sky, -80, 80))) : 0);
+  const SHEAR_MAX = 0.8;
+  function skewSet(L, axis, degs) {
+    let d = clamp(Number(degs) || 0, -70, 70);
+    const other = axis === "x" ? skewY(L) : skewT(L);
+    if (other) { const lim = deg(Math.atan(SHEAR_MAX / Math.abs(other))); d = clamp(d, -lim, lim); }
+    d = Math.abs(d) < 0.05 ? 0 : +d.toFixed(2);
+    if (axis === "x") L.skx = d; else L.sky = d;
+  }
+  const hasSkew = (L) => Boolean(L.skx || L.sky);
   /** Homography taking the unit square to the quad q (8 numbers: TL, TR, BR, BL). */
   function homography(q) {
     const [x0, y0, x1, y1, x2, y2, x3, y3] = q;
@@ -964,14 +976,16 @@ void main() {
     let [px, py] = contentLocal(L, u, v);
     if (L.flipX) px = -px;
     if (L.flipY) py = -py;
-    px += skewT(L) * py;
+    const tx = skewT(L), ty = skewY(L);
+    [px, py] = [px + tx * py, py + ty * px];
     return rotAbout(L.x + px, L.y + py, L.x, L.y, L.rot || 0);
   }
   /** Document point → content (box units). */
   function docToLayer(L, dx, dy) {
     const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
     let lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
-    lx -= skewT(L) * ly;
+    const tx = skewT(L), ty = skewY(L);
+    if (tx || ty) { const det = 1 - tx * ty || 1e-9; [lx, ly] = [(lx - tx * ly) / det, (ly - ty * lx) / det]; }
     if (L.flipX) lx = -lx;
     if (L.flipY) ly = -ly;
     const q = [lx / L.w + 0.5, ly / L.h + 0.5];
@@ -986,12 +1000,12 @@ void main() {
   /** Corners of a layer's box in document coordinates (TL, TR, BR, BL of its unflipped frame). */
   function boxCorners(L, grow = 0) {
     if (!grow && !hasPersp(L)) {
-      const t = skewT(L), hw = L.w / 2, hh = L.h / 2;
-      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b, L.x, L.y, L.rot || 0));
+      const t = skewT(L), ty = skewY(L), hw = L.w / 2, hh = L.h / 2;
+      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b + ty * a, L.x, L.y, L.rot || 0));
     }
     if (grow) {
-      const t = skewT(L), hw = L.w / 2 + grow, hh = L.h / 2 + grow;
-      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b, L.x, L.y, L.rot || 0));
+      const t = skewT(L), ty = skewY(L), hw = L.w / 2 + grow, hh = L.h / 2 + grow;
+      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([a, b]) => rotAbout(L.x + a + t * b, L.y + b + ty * a, L.x, L.y, L.rot || 0));
     }
     return [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => layerToDoc(L, L.flipX ? 1 - u : u, L.flipY ? 1 - v : v));
   }
@@ -1533,7 +1547,7 @@ void main() {
       x.setTransform(sx, 0, 0, sy, -ox * sx, -oy * sy);
       x.translate(L.x, L.y);
       x.rotate(rad(L.rot || 0));
-      if (L.skx) x.transform(1, 0, skewT(L), 1, 0, 0);
+      if (hasSkew(L)) x.transform(1, skewY(L), skewT(L), 1, 0, 0);
       x.scale(L.flipX ? -1 : 1, L.flipY ? -1 : 1);
       x.globalAlpha = clamp(L.opacity == null ? 1 : L.opacity, 0, 1);
       x.globalCompositeOperation = L.blend || "source-over";
@@ -2531,7 +2545,7 @@ void main() {
         const L = S.doc.layers[i];
         if (!L.visible || L.locked || L.id === S.editing || L.type === "adjust" || (filter && !filter(L))) continue;
         const tol = 4 / V.z;
-        if (isLine(L) || (!L.skx && !hasPersp(L))) {
+        if (isLine(L) || (!hasSkew(L) && !hasPersp(L))) {
           const a = -rad(L.rot || 0), ox = dx - L.x, oy = dy - L.y;
           const lx = ox * Math.cos(a) - oy * Math.sin(a), ly = ox * Math.sin(a) + oy * Math.cos(a);
           const tolY = isLine(L) ? Math.max(10 / V.z, L.h) : tol;
@@ -2849,6 +2863,7 @@ void main() {
       if (type === "scale" && e && (e.metaKey || e.ctrlKey) && L.type !== "text") {
         if (hd.hx && hd.hy) type = "persp";
         else if (hd.hy && !hd.hx) type = "skew";
+        else if (hd.hx && !hd.hy) type = "skewy";
       }
       act = { type, id: L.id, hd, L0: structuredClone(L), p0: p, c0: toS(L.x, L.y), moved: false };
     }
@@ -3218,7 +3233,21 @@ void main() {
           const t = skewT(L0) + (act.hd.hy * lx) / Math.max(1, L0.h / 2);
           let sk = clamp(deg(Math.atan(t)), -70, 70);
           if (e.shiftKey) sk = Math.round(sk / 5) * 5;
-          L.skx = Math.abs(sk) < 0.05 ? 0 : +sk.toFixed(2);
+          skewSet(L, "x", sk);
+          act.moved = true;
+          requestDraw(true);
+          return;
+        }
+        case "skewy": {
+          if (!L) return;
+          const L0 = act.L0, r0 = rad(L0.rot || 0);
+          const [ax, ay] = toD(...act.p0), [bx, by] = toD(...p);
+          const ddx = bx - ax, ddy = by - ay;
+          const ly = -ddx * Math.sin(r0) + ddy * Math.cos(r0);
+          const t = skewY(L0) + (act.hd.hx * ly) / Math.max(1, L0.w / 2);
+          let sk = clamp(deg(Math.atan(t)), -70, 70);
+          if (e.shiftKey) sk = Math.round(sk / 5) * 5;
+          skewSet(L, "y", sk);
           act.moved = true;
           requestDraw(true);
           return;
@@ -3277,8 +3306,8 @@ void main() {
           requestDraw();
           syncPanelSoft();
           return;
-        case "scale": case "rotate": case "end": case "persp": case "skew":
-          if (a.moved) commit({ rotate: "Rotate layer", persp: "Distort layer", skew: "Skew layer" }[a.type] || "Resize layer", { panel: a.type === "persp" || a.type === "skew" ? true : false });
+        case "scale": case "rotate": case "end": case "persp": case "skew": case "skewy":
+          if (a.moved) commit({ rotate: "Rotate layer", persp: "Distort layer", skew: "Skew layer", skewy: "Skew layer" }[a.type] || "Resize layer", { panel: a.type === "persp" || a.type === "skew" || a.type === "skewy" });
           syncPanelSoft();
           return;
         case "sel": {
@@ -3547,7 +3576,7 @@ void main() {
     /** The affine map of a point function (document → document), for moving selections with the canvas. */
     const affOf = (fn) => { const o = fn(0, 0), a = fn(1, 0), b = fn(0, 1); return [a[0] - o[0], a[1] - o[1], b[0] - o[0], b[1] - o[1], o[0], o[1]]; };
     function fitAdjustLayers(D) {
-      for (const L of D.layers) if (L.type === "adjust" && !L.lmask) Object.assign(L, { x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, rot: 0, skx: 0, flipX: false, flipY: false });
+      for (const L of D.layers) if (L.type === "adjust" && !L.lmask) Object.assign(L, { x: D.w / 2, y: D.h / 2, w: D.w, h: D.h, rot: 0, skx: 0, sky: 0, flipX: false, flipY: false });
     }
     function transformDoc(fn, label, selMap, fk = 1) {
       if (!S.doc) return;
@@ -3576,6 +3605,7 @@ void main() {
           if (axis === "h") { L.x = D.w - L.x; L.flipX = !L.flipX; } else { L.y = D.h - L.y; L.flipY = !L.flipY; }
           L.rot = normAngle(-(L.rot || 0));
           if (L.skx) L.skx = -L.skx;
+          if (L.sky) L.sky = -L.sky;
         }
       }, axis === "h" ? "Flip horizontal" : "Flip vertical", (x, y, W, H) => (axis === "h" ? [W - x, y] : [x, H - y]));
     }
@@ -3923,15 +3953,16 @@ void main() {
             numF("W", () => L.w, setW, "px"),
             numF("H", () => L.h, setH, "px"),
             numF("Angle", () => L.rot || 0, (v) => { L.rot = normAngle(v); }, "°"),
-            L.type !== "text" && !isLine(L) ? numF("Skew", () => L.skx || 0, (v) => { L.skx = clamp(v, -70, 70); }, "°") : null),
+            L.type !== "text" && !isLine(L) ? numF("Skew H", () => L.skx || 0, (v) => { skewSet(L, "x", v); }, "°") : null,
+            L.type !== "text" && !isLine(L) ? numF("Skew V", () => L.sky || 0, (v) => { skewSet(L, "y", v); }, "°") : null),
           h("div", { class: "ed-image-btnrow" },
             ibtn("flipH", "Flip layer horizontally", () => { L.flipX = !L.flipX; commit("Flip layer"); }, { attrs: dis }),
             ibtn("flipV", "Flip layer vertically", () => { L.flipY = !L.flipY; commit("Flip layer"); }, { attrs: dis }),
             ibtn("rotateL", "Rotate layer 90° left", () => { L.rot = normAngle((L.rot || 0) - 90); commit("Rotate layer"); }, { attrs: dis }),
             ibtn("rotateR", "Rotate layer 90° right", () => { L.rot = normAngle((L.rot || 0) + 90); commit("Rotate layer"); }, { attrs: dis }),
             L.type !== "text" && !isLine(L) ? ibtn("persp", "Distort: drag the corners freely", () => { S.distort = !S.distort; requestDraw(); renderPanel(); }, { attrs: { ...dis, "aria-pressed": String(S.distort) }, cls: S.distort ? "is-on" : "" }) : null),
-          hasPersp(L) || L.skx ? tbtn("Reset distortion", () => { L.persp = null; L.skx = 0; commit("Reset distortion"); }, { attrs: dis }) : null,
-          L.type !== "text" && !isLine(L) ? note(coarse ? "Turn on Distort to drag each corner for perspective." : `Distort (or ${MOD}-drag a corner) moves corners freely for perspective. ${MOD}-drag the top or bottom edge to skew.`) : null,
+          hasPersp(L) || hasSkew(L) ? tbtn("Reset distortion", () => { L.persp = null; L.skx = 0; L.sky = 0; commit("Reset distortion"); }, { attrs: dis }) : null,
+          L.type !== "text" && !isLine(L) ? note(coarse ? "Turn on Distort to drag each corner for perspective." : `Distort (or ${MOD}-drag a corner) moves corners freely for perspective. ${MOD}-drag the top or bottom edge to skew sideways, the left or right edge to skew up or down.`) : null,
         ]),
         section("Align to canvas", [h("div", { class: "ed-image-btnrow" },
           ibtn("alignL", "Align left", () => align("l"), { attrs: dis }), ibtn("alignCH", "Centre horizontally", () => align("ch"), { attrs: dis }), ibtn("alignR", "Align right", () => align("r"), { attrs: dis }),
