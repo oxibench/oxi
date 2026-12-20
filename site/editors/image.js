@@ -660,6 +660,38 @@ void main() {
     return { canvas: c, count: r.count || 0 };
   }
 
+  /** Background removal (graph cut, see image-worker.js) in a worker of its own, so Cancel stops it at once. The picture
+   *  goes at most CUT_REFINE_AREA pixels; the mask comes back at that size. tok.stop() cancels. Resolves with
+   *  { canvas: white, alpha = how much to hide, mode: "plain" | "cut", fg: share of the picture kept }. */
+  const CUT_REFINE_AREA = 1.2e6;
+  function cutMask(img, o, onProgress, tok) {
+    const s = Math.min(1, Math.sqrt(CUT_REFINE_AREA / Math.max(1, img.width * img.height)));
+    const w = Math.max(1, Math.round(img.width * s)), hh = Math.max(1, Math.round(img.height * s));
+    const c = newCanvas(w, hh);
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.imageSmoothingQuality = "high";
+    x.drawImage(img, 0, 0, w, hh);
+    const data = x.getImageData(0, 0, w, hh).data;
+    return new Promise((res, rej) => {
+      const wk = new Worker(new URL("image-worker.js", SCRIPT_BASE));
+      const stop = (err) => { wk.terminate(); tok.stop = null; rej(err); };
+      tok.stop = () => stop(new Error("cancelled"));
+      wk.onerror = (e) => { e.preventDefault(); stop(new Error(e.message || "The background worker failed.")); };
+      wk.onmessage = (e) => {
+        const d = e.data;
+        if (d.progress != null) { if (onProgress) onProgress(d.progress); return; }
+        wk.terminate();
+        tok.stop = null;
+        if (d.error) { rej(new Error(d.error)); return; }
+        const a = new Uint8Array(d.alpha), out = x.createImageData(w, hh);
+        for (let i = 0; i < a.length; i++) { const j = i * 4; out.data[j] = 255; out.data[j + 1] = 255; out.data[j + 2] = 255; out.data[j + 3] = a[i]; }
+        x.putImageData(out, 0, 0);
+        res({ canvas: c, mode: d.mode, fg: d.fg });
+      };
+      wk.postMessage({ type: "cut", id: 1, w, h: hh, data: data.buffer, tol: o.tol, rect: o.rect || null, strokes: o.strokes || [] }, [data.buffer]);
+    });
+  }
+
   /* ================================================================ IndexedDB session store */
   const DB_NAME = "oxi-image-editor";
   let dbP = null;
@@ -1685,6 +1717,7 @@ void main() {
     retouch: { mode: "spot", size: 40, hard: 0.5, amt: 0.5 },
     mask: { hide: true },
     bgTol: 40,
+    cut: { size: 24, mode: "keep" }, // background refine strokes: screen pixels, and keep / remove / box
     recent: ["#ffffff", "#000000", "#f27842", "#ffd166", "#06d6a0", "#118ab2", "#ef476f", "#8338ec"],
     exp: { fmt: "png", q: 85, mode: "scale", scale: 100, strip: true },
   };
@@ -1722,6 +1755,7 @@ void main() {
       compare: false, compareHold: false, editing: null, editBefore: "", live: null, sheet: false, busy: false,
       pickFor: null, guides: [], hover: null, pointer: null,
       maskEdit: null, cloneSrc: null, cloneOff: null, pickSrc: false, distort: false,
+      cut: null, // the layer id whose background cut is being refined (Keep / Remove strokes, a box)
     };
     const V = { z: 1, x: 0, y: 0 };
     const sources = new Map();
@@ -1814,9 +1848,20 @@ void main() {
       icon("mask", 16), maskBarText,
       tbtn("Done", () => setMaskEdit(null), { primary: true, icon: "check", title: "Stop painting the mask (Esc)" }));
     const busyText = h("span", { text: "Working…" });
-    const busyEl = h("div", { class: "ed-image-busy", hidden: true, role: "status", "aria-live": "polite" }, h("span", { class: "ed-image-spin", "aria-hidden": "true" }), busyText);
+    let busyStop = null, busyBase = "";
+    const busyCancel = tbtn("Cancel", () => { if (busyStop) busyStop(); }, { attrs: { hidden: true } });
+    const busyEl = h("div", { class: "ed-image-busy", hidden: true, role: "status", "aria-live": "polite" }, h("span", { class: "ed-image-spin", "aria-hidden": "true" }), busyText, busyCancel);
+    const cutModeBtns = [["keep", "Keep", "plus"], ["remove", "Remove", "minus"], ["box", "Box", "rect"]].map(([v, text, ic]) => {
+      const b = h("button", { type: "button", role: "radio", class: "ed-image-segb", "aria-checked": "false", title: { keep: "Paint over parts to keep", remove: "Paint over parts to remove", box: "Drag a box around the subject" }[v] }, icon(ic, 16), h("span", { text }));
+      b.addEventListener("click", () => setCutMode(v));
+      b.dataset.v = v;
+      return b;
+    });
+    const cutBar = h("div", { class: "ed-image-floatbar ed-image-cutbar", hidden: true, role: "toolbar", "aria-label": "Refine the background cut" },
+      h("div", { class: "ed-image-seg", role: "radiogroup", "aria-label": "Refine with" }, cutModeBtns),
+      tbtn("Done", () => setCut(null), { primary: true, icon: "check", title: "Stop refining (Esc)" }));
     const dropHint = h("div", { class: "ed-image-drophint", hidden: true }, icon("plus", 20), h("span", { text: "Drop to add as a layer" }));
-    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, maskBar, busyEl, dropHint);
+    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, maskBar, cutBar, busyEl, dropHint);
     const tabsEl = h("div", { class: "ed-image-tabs", role: "tablist", "aria-label": "Inspector" });
     const panel = h("div", { class: "ed-image-panel", role: "tabpanel", tabindex: "-1" });
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
@@ -2289,6 +2334,7 @@ void main() {
         if (H) { x.strokeStyle = accent; x.globalAlpha = 0.7; x.lineWidth = 1; outlinePath(x, H); x.stroke(); x.globalAlpha = 1; }
       }
       drawSelectionOverlay(x);
+      if (S.cut) { drawCutOverlay(x); if (S.pointer && set.cut.mode !== "box" && !(act && act.type === "pan")) { const r = Math.max(1, set.cut.size / 2); x.beginPath(); x.arc(S.pointer[0], S.pointer[1], r, 0, Math.PI * 2); x.strokeStyle = "rgba(0,0,0,0.7)"; x.lineWidth = 3; x.stroke(); x.strokeStyle = "rgba(255,255,255,0.95)"; x.lineWidth = 1.25; x.stroke(); } x.restore(); return; }
       const L = selLayer();
       if (L && L.visible && L.type !== "adjust" && !S.editing && !["hand", "zoom", "picker", "select", "retouch", "fill"].includes(S.tool)) {
         x.strokeStyle = accent;
@@ -2565,6 +2611,7 @@ void main() {
       S.doc = structuredClone(e.doc);
       S.sel = layerById(e.sel) ? e.sel : null;
       if (S.maskEdit && !(layerById(S.maskEdit) || {}).lmask) setMaskEdit(null, true);
+      if (S.cut && !cutOpOf(layerById(S.cut))) setCut(null, true);
       if (S.crop) initCrop();
       pruneCaches();
       updateUndo();
@@ -2602,6 +2649,7 @@ void main() {
         if (S.tool === id) { renderPanel(); setCursor(); requestDraw(); if (!(phoneMq.matches && fromUser)) return; }
       }
       if (!keepPick) S.pickFor = null;
+      if (S.cut && id !== "move") setCut(null, true);
       // Tapping the tool you already have opens its settings sheet on a phone. Opening a file must not: the photo gets the whole screen.
       if (S.tool === id && id !== "crop") { if (phoneMq.matches && fromUser) setTab("tool", true); return; }
       endTextEdit();
@@ -2619,6 +2667,7 @@ void main() {
       requestDraw();
     }
     function setCursor(c) {
+      if (S.cut && !spaceDown) { canvas.style.cursor = set.cut.mode === "box" ? "crosshair" : "none"; return; }
       if (c) { canvas.style.cursor = c; return; }
       const t = S.tool;
       canvas.style.cursor = spaceDown || t === "hand" ? "grab" : t === "zoom" ? "zoom-in" : t === "text" ? "text" : t === "brush" || t === "eraser" || t === "retouch" ? "none" : t === "picker" || t === "shape" || t === "redact" || t === "select" || t === "fill" ? "crosshair" : "default";
@@ -2731,7 +2780,7 @@ void main() {
       }
       if (hov !== S.hover) { S.hover = hov; requestDraw(); }
       setCursor(cur || undefined);
-      if (S.tool === "brush" || S.tool === "eraser" || S.tool === "retouch") requestDraw();
+      if (S.tool === "brush" || S.tool === "eraser" || S.tool === "retouch" || S.cut) requestDraw();
     }
     function resizeCursor(hd, L) {
       const a = normAngle(deg(Math.atan2(hd.hy, hd.hx)) + (L.rot || 0));
@@ -2743,6 +2792,7 @@ void main() {
       const [dx, dy] = toD(...p);
       const L = selLayer();
       const tool = S.tool;
+      if (S.cut) { cutDown(dx, dy); return; }
       if (tool === "crop") { cropDown(p); return; }
       if (tool === "zoom") { zoomBy(e.altKey ? 1 / 1.6 : 1.6, p[0], p[1]); return; }
       if (tool === "picker") { pickColor(dx, dy); return; }
@@ -3042,6 +3092,13 @@ void main() {
     function moveAction(p, e) {
       const L = act.id ? layerById(act.id) : null;
       switch (act.type) {
+        case "cut": {
+          const d = toD(...p), last = act.pts[act.pts.length - 1];
+          if (act.box) act.pts[1] = d;
+          else if (Math.hypot(d[0] - last[0], d[1] - last[1]) * V.z >= 2) act.pts.push(d);
+          requestDraw();
+          return;
+        }
         case "pan":
           V.x = act.x0 + p[0] - act.p0[0]; V.y = act.y0 + p[1] - act.p0[1]; S.fit = false; requestDraw(); return;
         case "move": {
@@ -3212,6 +3269,7 @@ void main() {
       S.guides = [];
       const L = a.id ? layerById(a.id) : null;
       switch (a.type) {
+        case "cut": cutUp(a); requestDraw(); return;
         case "pan": setCursor(); requestDraw(); return;
         case "move":
           if (a.moved) commit("Move layer", { panel: false });
@@ -3881,11 +3939,20 @@ void main() {
         section("Blending", layerBlendControls(L)),
       ];
       if (L.type === "image") {
+        const cutOp = cutOpOf(L), refining = S.cut === L.id && Boolean(cutOp);
         out.push(section("Remove background", [
-          slider({ label: "Tolerance", min: 4, max: 128, value: set.bgTol, def: 40, onInput: (v) => { set.bgTol = v; }, onCommit: () => saveSettings() }),
           tbtn("Remove background", () => removeBackground(L), { icon: "target", attrs: dis }),
-          note("Works on plain or near-plain backgrounds, such as product shots and logos. It hides them with a layer mask you can paint to fix."),
-        ], { open: false }));
+          cutOp ? h("div", { class: "ed-image-grid2" },
+            tbtn("Refine", () => { setCut(refining ? null : L.id); if (!refining && phoneMq.matches) setSheet(false); }, { icon: "brush", title: "Paint Keep or Remove, or drag a box around the subject", attrs: L.locked ? { disabled: true } : { "aria-pressed": String(refining) }, cls: refining ? "is-on" : "" }),
+            tbtn("Start over", () => removeBackground(L, { rect: null, strokes: [] }, "Refine background: start over"), { title: "Drop the strokes and the box", attrs: !L.locked && cutOp.cut && (cutOp.cut.rect || (cutOp.cut.strokes || []).length) ? {} : { disabled: true } })) : null,
+          refining ? h("div", { class: "ed-image-maskbox" },
+            seg([["keep", "Keep"], ["remove", "Remove"], ["box", "Box"]], set.cut.mode, (v) => setCutMode(v), "Refine with"),
+            set.cut.mode === "box" ? note("Drag a box around the subject: everything outside it is background.")
+              : slider({ label: "Brush size", min: 4, max: 120, value: set.cut.size, def: 24, unit: "px", onInput: (v) => { set.cut.size = v; requestDraw(); }, onCommit: () => saveSettings() }),
+            tbtn("Done refining", () => setCut(null), { icon: "check" })) : null,
+          slider({ label: "Plain backdrop tolerance", min: 4, max: 128, value: set.bgTol, def: 40, onInput: (v) => { set.bgTol = v; }, onCommit: () => saveSettings() }),
+          note("A plain backdrop is removed by colour; a busy one by finding the subject. Each stroke or box re-runs the cut. It all lives in the layer mask, so undo and mask painting work."),
+        ], { open: Boolean(cutOp) }));
       }
       const more = [];
       if (L.type === "text") more.push(tbtn("Edit text", () => startTextEdit(L, true), { icon: "text" }), tbtn("Text style", () => setTool("text"), { icon: "sliders" }));
@@ -4165,23 +4232,117 @@ void main() {
       renderTabs();
       commit(L.lmask ? "Adjustment layer from selection" : "Add adjustment layer");
     }
-    /** Remove a plain background from a photo layer: the colour range joined to its edges is hidden with the layer mask. */
-    async function removeBackground(L) {
+    /** The layer-mask operation that holds a layer's background cut (it records its box and strokes in `cut`). */
+    const cutOpOf = (L) => (L && L.lmask && L.lmask.on !== false && (L.lmask.ops || []).find((o) => o.cut)) || null;
+    /** Remove the background of a photo layer: a plain backdrop by colour, anything else by a graph cut in the worker.
+     *  The result hides the background through the layer mask (one operation, replaced when the cut is refined), so it
+     *  stays editable and undoable. spec: { rect: [u0, v0, u1, v1] | null, strokes: [{ keep, r, pts }] } in box units. */
+    async function removeBackground(L, spec, label) {
       const src = L && sources.get(L.src);
-      if (!src || L.locked) return;
-      setBusy("Removing the background…");
+      if (!src || L.locked || S.busy) return false;
+      const id = L.id;
+      const cut = spec || { rect: null, strokes: [] };
+      const tok = { stop: null, cancelled: false };
+      setBusy(spec ? "Refining the cut…" : "Removing the background…", { cancel: () => { tok.cancelled = true; if (tok.stop) tok.stop(); } });
       try {
-        const r = await floodMask(retouchedPreview(L, src).img, { mode: "border", tol: set.bgTol });
-        if (!r.count) { toast("No plain background found at the edges. Try a higher tolerance.", "warn"); return; }
-        const total = r.canvas.width * r.canvas.height;
-        if (r.count > total * 0.97) { toast("That would remove almost everything. Try a lower tolerance.", "warn"); return; }
-        const id = await addCanvasSource(r.canvas, "background");
-        const clip = { ops: [{ mode: "add", kind: "mask", src: id, m: [1, 0, 0, 1, 0, 0] }], inv: false, feather: +(0.7 / r.canvas.width).toFixed(6) };
-        if (!L.lmask || L.lmask.on === false) L.lmask = { fill: 255, inv: false, on: true, ops: [] };
-        L.lmask.ops.push({ id: uid(), tool: "fill", hide: !L.lmask.inv, clip });
-        commit("Remove background");
-        toast(`Removed ${Math.round((r.count / total) * 100)}% of the layer. Paint its mask to fix edges.`);
-      } catch (err) { toast(`Could not remove the background: ${err && err.message ? err.message : err}`, "err"); } finally { setBusy(null); }
+        const r = await cutMask(retouchedPreview(L, src).img, { tol: set.bgTol, rect: cut.rect, strokes: cut.strokes }, busyProgress, tok);
+        const L2 = layerById(id);
+        if (tok.cancelled || !L2) return false;
+        if (r.fg < 0.002) { toast("No subject found. Use Refine to draw a box around it or paint Keep over it.", "warn"); return false; }
+        if (r.fg > 0.995) { toast(r.mode === "plain" ? "That would remove almost everything. Try a lower tolerance." : "The whole layer looks like the subject. Use Refine and paint Remove over the background.", "warn"); return false; }
+        const srcId = await addCanvasSource(r.canvas, "background");
+        const clip = { ops: [{ mode: "add", kind: "mask", src: srcId, m: [1, 0, 0, 1, 0, 0] }], inv: false, feather: r.mode === "plain" ? +(0.7 / r.canvas.width).toFixed(6) : 0 };
+        const prev = cutOpOf(L2);
+        if (prev) { prev.clip = clip; prev.cut = cut; prev.hide = !L2.lmask.inv; }
+        else {
+          if (!L2.lmask || L2.lmask.on === false) L2.lmask = { fill: 255, inv: false, on: true, ops: [] };
+          L2.lmask.ops.push({ id: uid(), tool: "fill", hide: !L2.lmask.inv, clip, cut });
+        }
+        commit(label || "Remove background");
+        if (!spec) toast(`Removed ${Math.round((1 - r.fg) * 100)}% of the layer. Refine fixes what it missed.`);
+        return true;
+      } catch (err) {
+        if (!tok.cancelled) toast(`Could not remove the background: ${err && err.message ? err.message : err}`, "err");
+        return false;
+      } finally { setBusy(null); }
+    }
+    /* Refining the cut: Keep and Remove strokes and a box re-run it with those as hard seeds. */
+    function setCut(id, quiet) {
+      const L = id ? layerById(id) : null;
+      S.cut = L && cutOpOf(L) ? id : null;
+      if (S.cut && S.maskEdit) setMaskEdit(null, true);
+      if (S.cut && S.tool !== "move") setTool("move");
+      cutBar.hidden = !S.cut;
+      root.classList.toggle("is-cutedit", Boolean(S.cut));
+      for (const b of cutModeBtns) b.setAttribute("aria-checked", String(b.dataset.v === set.cut.mode));
+      setCursor();
+      if (!quiet) { renderPanel(); requestDraw(); }
+    }
+    function setCutMode(v) {
+      set.cut.mode = v;
+      saveSettings();
+      for (const b of cutModeBtns) b.setAttribute("aria-checked", String(b.dataset.v === v));
+      setCursor();
+      renderPanel();
+      requestDraw();
+    }
+    function cutDown(dx, dy) {
+      const L = layerById(S.cut);
+      if (!L || !cutOpOf(L)) { setCut(null); return; }
+      if (L.locked) { toast("This layer is locked. Unlock it in Layers to refine it."); return; }
+      act = { type: "cut", id: L.id, box: set.cut.mode === "box", keep: set.cut.mode !== "remove", size: set.cut.size / V.z, pts: [[dx, dy], [dx, dy]] };
+      requestDraw();
+    }
+    function cutUp(a) {
+      const L = layerById(a.id), op = cutOpOf(L);
+      if (!L || !op) return;
+      const toBox = (p) => docToLayer(L, p[0], p[1]).map((v) => +clamp(v, -0.05, 1.05).toFixed(5));
+      const cut = structuredClone(op.cut || { rect: null, strokes: [] });
+      if (a.box) {
+        const [u0, v0] = toBox(a.pts[0]), [u1, v1] = toBox(a.pts[1]);
+        const r = [clamp(Math.min(u0, u1), 0, 1), clamp(Math.min(v0, v1), 0, 1), clamp(Math.max(u0, u1), 0, 1), clamp(Math.max(v0, v1), 0, 1)].map((v) => +v.toFixed(5));
+        if ((r[2] - r[0]) * L.w < 8 || (r[3] - r[1]) * L.h < 8) { toast("Drag a box around the subject."); return; }
+        cut.rect = r;
+      } else {
+        const pts = [];
+        for (const p of a.pts.length > 2 ? a.pts.slice(1) : a.pts.slice(0, 1)) pts.push(...toBox(p));
+        cut.strokes = (cut.strokes || []).concat([{ keep: a.keep, r: +((a.size / 2) / Math.max(1, L.w)).toFixed(6), pts }]);
+      }
+      removeBackground(L, cut, `Refine background: ${a.box ? "box" : a.keep ? "keep" : "remove"}`);
+    }
+    /** The refine marks over the canvas: the box and the strokes so far, and the one being drawn. */
+    function drawCutOverlay(x) {
+      const L = layerById(S.cut), op = cutOpOf(L);
+      if (!L || !op) return;
+      const cut = op.cut || {};
+      const line = (pts, keep, wpx) => {
+        if (!pts.length) return;
+        x.save();
+        x.lineCap = "round"; x.lineJoin = "round"; x.lineWidth = Math.max(2, wpx);
+        x.strokeStyle = keep ? "rgba(40, 200, 90, 0.5)" : "rgba(235, 60, 60, 0.5)";
+        x.beginPath();
+        pts.forEach((p, i) => { const [sx, sy] = toS(p[0], p[1]); if (i) x.lineTo(sx, sy); else { x.moveTo(sx, sy); x.lineTo(sx + 0.01, sy); } });
+        x.stroke();
+        x.restore();
+      };
+      for (const st of cut.strokes || []) {
+        const pts = [];
+        for (let i = 0; i + 1 < st.pts.length; i += 2) pts.push(layerToDoc(L, st.pts[i], st.pts[i + 1]));
+        line(pts, st.keep, st.r * 2 * L.w * V.z);
+      }
+      const boxPath = (q) => { x.beginPath(); q.forEach((p, i) => { const [sx, sy] = toS(p[0], p[1]); if (i) x.lineTo(sx, sy); else x.moveTo(sx, sy); }); x.closePath(); };
+      if (cut.rect) {
+        const [u0, v0, u1, v1] = cut.rect;
+        boxPath([[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => layerToDoc(L, u, v)));
+        x.save(); x.setLineDash([6, 4]); x.lineWidth = 1.5; x.strokeStyle = accent; x.stroke(); x.restore();
+      }
+      if (act && act.type === "cut") {
+        if (act.box) {
+          const [a, b] = act.pts;
+          boxPath([a, [b[0], a[1]], b, [a[0], b[1]]]);
+          x.save(); x.setLineDash([6, 4]); x.lineWidth = 1.5; x.strokeStyle = accent; x.stroke(); x.restore();
+        } else line(act.pts.slice(1), act.keep, act.size * V.z);
+      }
     }
     function selectPanel() {
       const sl = set.select, D = S.doc, has = !selEmpty(D.selection);
@@ -5393,13 +5554,19 @@ void main() {
         await openFiles([new File([blob], "sample-landscape.jpg", { type: "image/jpeg" })], false);
       } catch (e) { setBusy(null); toast(String(e && e.message || e), "err"); }
     }
-    function setBusy(text) {
+    /** Show or clear the busy pill. o.cancel: a Cancel button that calls it. busyProgress(f) adds a percentage. */
+    function setBusy(text, o = {}) {
       S.busy = Boolean(text);
       busyEl.hidden = !text;
+      busyStop = (text && o.cancel) || null;
+      busyCancel.hidden = !busyStop;
+      busyBase = text || "";
       if (text) busyText.textContent = text;
       root.classList.toggle("is-busy", Boolean(text));
       fr.busy(text || null);
     }
+
+    function busyProgress(f) { if (S.busy && busyBase) busyText.textContent = `${busyBase} ${Math.round(clamp(f, 0, 1) * 100)}%`; }
 
     /* ---------------------------------------------------------- session */
     let saveT = 0, setT = 0;
@@ -5506,7 +5673,7 @@ void main() {
       if (k === "?") { e.preventDefault(); openHelp(); return; }
       if (k === "Escape") {
         // Handled Esc must say so (preventDefault), otherwise the shell takes it as "leave the editor".
-        if (act) { e.preventDefault(); cancelAct(); } else if (S.crop) { e.preventDefault(); cancelCrop(); } else if (S.maskEdit) { e.preventDefault(); setMaskEdit(null); } else if (S.pickSrc) { e.preventDefault(); S.pickSrc = false; renderPanel(); } else if (S.doc.selection && (S.tool === "select" || !S.sel)) { e.preventDefault(); deselect(); } else if (S.sel) { e.preventDefault(); select(null); }
+        if (act) { e.preventDefault(); cancelAct(); } else if (S.crop) { e.preventDefault(); cancelCrop(); } else if (S.cut) { e.preventDefault(); setCut(null); } else if (S.maskEdit) { e.preventDefault(); setMaskEdit(null); } else if (S.pickSrc) { e.preventDefault(); S.pickSrc = false; renderPanel(); } else if (S.doc.selection && (S.tool === "select" || !S.sel)) { e.preventDefault(); deselect(); } else if (S.sel) { e.preventDefault(); select(null); }
         return;
       }
       if (k === "Enter" && S.crop) { e.preventDefault(); applyCrop(); return; }

@@ -38,8 +38,31 @@ const histLabel = () => b.ev(`${E}.S.hist[${E}.S.hi].label`);
 const undo = async () => { await b.key('z', { modifiers: META }); await sleep(150); };
 const redo = async () => { await b.key('z', { modifiers: META | SHIFT }); await sleep(150); };
 const key = async (k, modifiers = 0) => { await b.key(k, modifiers ? { modifiers } : { text: k }); await sleep(120); };
+const iou = (shape) => evj(iouExpr(shape));
 const setBrush = (o) => b.ev(`Object.assign(${E}.set().brush, ${J(o)}), true`);
 let c = null;
+// Background-removal fixtures (drawn in the page; x, w, h are the canvas context and size).
+const NOISE = (seed, amp) => `{ const d = x.getImageData(0, 0, w, h); let s = ${seed}; for (let i = 0; i < d.data.length; i++) { if ((i & 3) === 3) continue; s = (s * 1103515245 + 12345) & 0x7fffffff; d.data[i] += ((s >> 16) % ${2 * amp + 1}) - ${amp}; } x.putImageData(d, 0, 0); }`;
+const BUSY_BG = `{ const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, 'rgb(30,160,150)'); g.addColorStop(0.5, 'rgb(235,205,70)'); g.addColorStop(1, 'rgb(225,95,45)'); x.fillStyle = g; x.fillRect(0, 0, w, h);
+  const t = Math.round(w / 16); x.fillStyle = 'rgba(255,255,255,0.28)'; for (let j = 0; j * t < h; j++) for (let i = 0; i * t < w; i++) if ((i + j) % 2) x.fillRect(i * t, j * t, t, t);
+  let r = 3; const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+  for (let i = 0; i < 60; i++) { x.fillStyle = 'hsl(' + Math.floor(rnd() * 360) + ',70%,55%)'; x.beginPath(); x.arc(rnd() * w, rnd() * h, (0.01 + rnd() * 0.03) * w, 0, 7); x.fill(); } }`;
+const SUBJ_A = `x.beginPath(); x.ellipse(w * 0.5, h * 0.56, w * 0.17, h * 0.3, 0, 0, Math.PI * 2); x.rect(w * 0.36, h * 0.17, w * 0.28, h * 0.14);`;
+const SUBJ_A_DRAW = `{ x.save(); ${SUBJ_A} x.fillStyle = 'rgb(35,40,110)'; x.fill(); x.clip(); x.fillStyle = 'rgb(70,80,160)'; for (let i = 0; i < 40; i++) x.fillRect(w * (0.3 + i * 0.03), 0, w * 0.012, h); x.restore(); }`;
+const SHARED_BG = `{ const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, 'rgb(95,60,150)'); g.addColorStop(1, 'rgb(60,150,95)'); x.fillStyle = g; x.fillRect(0, 0, w, h);
+  const red = [[0.08, 0.15], [0.9, 0.2], [0.1, 0.86], [0.86, 0.84], [0.5, 0.05], [0.97, 0.52], [0.03, 0.5], [0.16, 0.5], [0.84, 0.5]];
+  x.fillStyle = 'rgb(205,35,35)'; for (const [u, v] of red) { x.beginPath(); x.arc(u * w, v * h, 0.045 * w, 0, 7); x.fill(); }
+  x.fillStyle = 'rgb(240,210,60)'; for (const [u, v] of [[0.3, 0.1], [0.7, 0.92], [0.94, 0.05], [0.05, 0.95]]) { x.beginPath(); x.arc(u * w, v * h, 0.05 * w, 0, 7); x.fill(); } }`;
+const SUBJ_B = `x.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = (i % 2 ? 0.2 : 0.42) * h; x.lineTo(w * 0.5 + Math.cos(a) * rr, h * 0.53 + Math.sin(a) * rr); } x.closePath();`;
+const SUBJ_B_DRAW = `{ ${SUBJ_B} x.fillStyle = 'rgb(205,35,35)'; x.fill(); }`;
+const ARM_BG = `{ x.fillStyle = 'rgb(30,150,150)'; x.fillRect(0, 0, w / 2, h); x.fillStyle = 'rgb(230,120,50)'; x.fillRect(w / 2, 0, w / 2, h);
+  const t = Math.round(w / 20); x.fillStyle = 'rgba(255,255,255,0.18)'; for (let j = 0; j * t < h; j++) for (let i = 0; i * t < w; i++) if ((i + j) % 2) x.fillRect(i * t, j * t, t, t); }`;
+const SUBJ_D = `x.beginPath(); x.arc(w * 0.3, h * 0.5, w * 0.2, 0, Math.PI * 2); x.rect(w * 0.48, h * 0.44, w * 0.42, h * 0.12);`;
+const SUBJ_D_DRAW = `{ x.fillStyle = 'rgb(30,150,150)'; x.fillRect(w * 0.48, h * 0.44, w * 0.42, h * 0.12); x.fillStyle = 'rgb(35,40,110)'; x.beginPath(); x.arc(w * 0.3, h * 0.5, w * 0.2, 0, Math.PI * 2); x.fill(); }`;
+const SUBJ_E = `x.beginPath(); x.arc(w * 0.5, h * 0.4, h * 0.2, 0, Math.PI * 2); x.rect(w * 0.3, h * 0.62, w * 0.4, h * 0.4);`;
+const SUBJ_E_DRAW = `{ x.save(); ${SUBJ_E} x.fillStyle = 'rgb(120,40,60)'; x.fill(); x.clip(); x.fillStyle = 'rgb(160,70,90)'; for (let i = 0; i < 30; i++) x.fillRect(0, h * i * 0.04, w, h * 0.015); x.restore(); }`;
+/** Intersection over union of the snapshot's alpha (≥ 128) and the subject path drawn alone. */
+const iouExpr = (shape) => `(() => { const I = __T.img, w = I.width, h = I.height; const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.fillStyle = '#fff'; ${shape} x.fill(); const g = x.getImageData(0, 0, w, h).data; let a = 0, u = 0; for (let i = 3; i < g.length; i += 4) { const p = I.data[i] >= 128, q = g[i] >= 128; if (p && q) a++; if (p || q) u++; } return +(a / Math.max(1, u)).toFixed(4); })()`;
 const RED = 'x.fillStyle = "rgb(220,30,30)"; x.fillRect(0, 0, w / 2, h); x.fillStyle = "rgb(30,60,220)"; x.fillRect(w / 2, 0, w / 2, h);';
 
 try {
@@ -467,6 +490,88 @@ try {
     await sleep(150);
     await snap();
     check('  deleting it removes the background too', (await px(10, 10))[3] === 0 && (await px(150, 150))[3] === 255, J([await px(10, 10), await px(150, 150), await histLabel(), await b.ev(`${E}.S.sel`), await doc('D.layers[0].mask')]));
+
+    // Busy backgrounds: a graph cut (colour models + min cut) finds the subject. Fixtures are drawn here; the subject's
+    // path is drawn again on its own as the ground truth, and the exported alpha is compared with it (IoU).
+    const cut = async (name, w, hh, draw, shape, o = {}) => {
+      await openImage(b, { w, h: hh, name, draw });
+      await key('v');
+      await b.ev(`${E}.S.sel = ${E}.S.doc.layers[0].id; ${E}.renderPanel(); true`);
+      const t1 = Date.now();
+      await btn('Remove background');
+      await sleep(30);
+      await idle();
+      const ms = Date.now() - t1;
+      await snap();
+      const score = await iou(shape);
+      note(`${name}: IoU ${score}, ${ms} ms`);
+      return { ms, score };
+    };
+    let r = await cut('busy.png', 400, 300, BUSY_BG + SUBJ_A_DRAW + NOISE(11, 24), SUBJ_A);
+    check(`busy gradient + checker + dots: the subject's mask has IoU ≥ 0.9 (${r.score})`, r.score >= 0.9, J(r));
+    check('  it is a layer mask with one cut operation', await doc(`(() => { const m = D.layers[0].lmask; return Boolean(m) && m.ops.length === 1 && m.ops[0].clip.ops[0].kind === 'mask' && Boolean(m.ops[0].cut); })()`), J(await doc('D.layers[0].lmask')));
+    check('  the photo itself is untouched', await doc(`!(D.layers[0].mask || []).length`));
+    check('  edges are soft (some alpha between 0 and 255)', await b.ev(`(() => { const d = __T.img.data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 10 && d[i] < 245) n++; return n > 50; })()`));
+    await undo();
+    await snap();
+    check('  undo brings the busy background back', (await px(10, 10))[3] === 255 && (await doc('!D.layers[0].lmask || !D.layers[0].lmask.ops.length')));
+    await redo();
+    await snap();
+    check('  redo removes it again', (await px(10, 10))[3] === 0 && (await iou(SUBJ_A)) >= 0.9);
+
+    r = await cut('shared.png', 400, 300, SHARED_BG + SUBJ_B_DRAW + NOISE(5, 20), SUBJ_B);
+    check(`subject colour also in the background: IoU ≥ 0.9 (${r.score})`, r.score >= 0.9, J(r));
+    check('  a red disc of the background is removed', (await px(Math.round(400 * 0.9), Math.round(300 * 0.2)))[3] < 128, J(await px(360, 60)));
+    // A box around the subject: everything outside it is background.
+    await btn('Refine');
+    check('Refine shows the refine bar', await b.ev(`!document.querySelector('.ed-image-cutbar').hidden`));
+    await b.ev(`__T.click('.ed-image-cutbar .ed-image-segb', 'Box')`);
+    await dragDoc(70, 20, 330, 285);
+    await idle();
+    await snap();
+    const boxScore = await iou(SUBJ_B);
+    check(`  a box around the subject re-runs the cut (IoU ${boxScore})`, boxScore >= 0.9 && (await doc(`Array.isArray(D.layers[0].lmask.ops[0].cut.rect)`)) && (await histLabel()) === 'Refine background: box', J([boxScore, await histLabel()]));
+    await b.ev(`__T.click('.ed-image-cutbar .ed-image-b', 'Done')`);
+    check('  Done closes the refine bar', await b.ev(`document.querySelector('.ed-image-cutbar').hidden && !${E}.S.cut`));
+
+    // A part of the subject coloured like the background is missed; a Keep stroke over it brings it back.
+    r = await cut('arm.png', 400, 300, ARM_BG + SUBJ_D_DRAW + NOISE(3, 16), SUBJ_D);
+    check(`the automatic cut misses the background-coloured arm (IoU ${r.score} < 0.9)`, r.score < 0.9 && (await px(300, 150))[3] < 128, J([r, await px(300, 150)]));
+    await btn('Refine');
+    await b.ev(`__T.click('.ed-image-cutbar .ed-image-segb', 'Keep')`);
+    await b.ev(`${E}.set().cut.size = 24; true`);
+    await dragDoc(215, 150, 345, 150, {}, 16);
+    await idle();
+    await snap();
+    const armScore = await iou(SUBJ_D);
+    check(`  a Keep stroke along it fixes the arm (IoU ${armScore} ≥ 0.9)`, armScore >= 0.9 && (await px(300, 150))[3] === 255 && (await px(352, 142))[3] > 200, J([armScore, await px(300, 150), await px(352, 142)]));
+    check('  as one history step', (await histLabel()) === 'Refine background: keep' && (await doc('D.layers[0].lmask.ops.length')) === 1);
+    await undo();
+    await snap();
+    check('  undo puts the arm back to removed', (await px(300, 150))[3] < 128);
+    await redo();
+    await snap();
+    check('  redo keeps it', (await px(300, 150))[3] === 255);
+    await b.ev(`__T.click('.ed-image-cutbar .ed-image-segb', 'Remove')`);
+    await dragDoc(120, 70, 160, 70, {}, 8);
+    await idle();
+    await snap();
+    check('  a Remove stroke takes part of the subject away', (await px(140, 70))[3] < 64 && (await px(120, 150))[3] === 255, J([await px(140, 70), await px(120, 150)]));
+    await b.ev(`__T.click('.ed-image-cutbar .ed-image-b', 'Done')`);
+
+    // A portrait: the subject runs off the bottom edge, which must not be cut away with the border.
+    r = await cut('portrait.png', 400, 300, BUSY_BG + SUBJ_E_DRAW + NOISE(9, 20), SUBJ_E);
+    check(`a subject that runs off the bottom edge keeps it (IoU ${r.score})`, r.score >= 0.9 && (await px(200, 299))[3] === 255 && (await px(10, 299))[3] === 0, J([r, await px(200, 299), await px(10, 299)]));
+
+    // A 2000 × 1500 photo of the busy fixture: the cut stays quick, and Cancel stops it.
+    r = await cut('busy-big.png', 2000, 1500, BUSY_BG + SUBJ_A_DRAW + NOISE(11, 24), SUBJ_A);
+    check(`2000 × 1500 busy photo: IoU ≥ 0.9 (${r.score}) in under 4 s (${r.ms} ms)`, r.score >= 0.9 && r.ms < 4000, J(r));
+    await undo();
+    await btn('Remove background');
+    await sleep(60);
+    const cancelled = await b.ev(`__T.click('.ed-image-busy .ed-image-b', 'Cancel')`);
+    await idle();
+    check('  Cancel stops a running cut and changes nothing', cancelled && (await doc('!D.layers[0].lmask || !D.layers[0].lmask.ops.length')) && (await histLabel()) !== 'Remove background', J([cancelled, await histLabel()]));
   }
 
   /* ---------------------------------------------------------------- session restore */
@@ -610,6 +715,33 @@ try {
     const done = await b.ev(`(() => { const e = document.querySelector('.ed-image-maskbar .ed-image-b'); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, r.height]; })()`);
     await b.tap(done[0], done[1]); await sleep(150);
     check('  its Done button ends mask editing', await b.ev(`${E}.S.maskEdit === null`));
+    // Remove background and refine it with a finger.
+    await openImage(b, { w: 400, h: 300, name: 'arm-phone.png', draw: ARM_BG + SUBJ_D_DRAW + NOISE(3, 16) });
+    await key('v');
+    await b.ev(`${E}.S.sel = ${E}.S.doc.layers[0].id; ${E}.renderPanel(); true`); await sleep(150);
+    await sheet(true);
+    const sum = await b.ev(`(() => { const e = [...document.querySelectorAll('.ed-image-sec > summary')].find((x) => x.textContent.trim() === 'Remove background'); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    if (sum) { await b.tap(sum[0], sum[1]); await sleep(150); }
+    const rb = await tapBtn('Remove background');
+    await idle();
+    check('Remove background is a touch-sized button on the phone and works', rb && rb[3] >= 40 && (await doc('Boolean(D.layers[0].lmask && D.layers[0].lmask.ops[0].cut)')), J(rb));
+    const rf = await tapBtn('Refine');
+    const cb = await b.ev(`__T.rect('.ed-image-cutbar')`);
+    check('  Refine is touch-sized, closes the sheet and shows the refine bar over the photo', rf && rf[3] >= 40 && (await b.ev(`${E}.S.cut === ${E}.S.doc.layers[0].id && !document.querySelector('.ed-image').classList.contains('is-sheet')`)) && cb && cb.w > 0 && cb.x >= 0 && cb.x + cb.w <= 390, J([rf, cb]));
+    const segH = await b.ev(`Math.min(...[...document.querySelectorAll('.ed-image-cutbar .ed-image-segb, .ed-image-cutbar .ed-image-b')].map((e) => e.getBoundingClientRect().height))`);
+    check('  its buttons are touch-sized', segH >= 40, String(segH));
+    await sheet(true);
+    check('  the sheet offers Keep, Remove and Box too', await b.ev(`[...document.querySelectorAll('.ed-image-panel .ed-image-segb')].filter((e) => ['Keep', 'Remove', 'Box'].includes(e.textContent.trim()) && e.getBoundingClientRect().width > 0).length === 3`));
+    const overR = await b.ev(`document.querySelector('.ed-image-panel').scrollWidth - document.querySelector('.ed-image-panel').clientWidth`);
+    check('  the refine controls fit the phone width', overR <= 1, String(overR));
+    await sheet(false);
+    await b.ev(`${E}.set().cut.size = 24; true`);
+    const [k1, k2] = await scr(215, 150), [k3, k4] = await scr(345, 150);
+    await b.touchDrag(k1, k2, k3, k4, 12);
+    await sleep(100);
+    await idle();
+    await snap();
+    check('  a finger Keep stroke brings back the missed arm', (await px(300, 150))[3] === 255 && (await histLabel()) === 'Refine background: keep', J([await px(300, 150), await histLabel()]));
   }
 } catch (err) {
   check('the run finished without an exception', false, err && err.stack ? err.stack : String(err));

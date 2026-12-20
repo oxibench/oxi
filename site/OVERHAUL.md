@@ -22,6 +22,35 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 (newest first)
 
+- Remove background on busy backdrops (2026-12-20). The image editor's Remove background only worked on plain colours; it now finds the subject on textured, gradient and patterned backgrounds, with no model download and no network request.
+  - **How:** a GrabCut-style graph cut in `image-worker.js`: colour mixtures (5 for the subject, 8 for the background) and a Boykov-Kolmogorov minimum cut on the 8-connected pixel grid, five rounds, on a copy of at most 110 000 pixels. The border seeds the background; the middle (where the background model explains it least) seeds the subject. Small stray islands are dropped and pin holes filled. The cut is brought up to at most 1.2 MP with a colour guided filter, so the edge follows the photo and is soft.
+  - **Subjects cut by the frame** (a portrait at the chest): border stretches inside one side whose colour is far more common in the middle than on the rest of the border do not teach the background model, and the cut may reach the edge there.
+  - **Plain backdrops** keep the old colour-range fast path (90 % of the border within the tolerance).
+  - **Refine:** Keep and Remove strokes and a Box around the subject re-run the cut with them as hard seeds. A bar over the photo on desktop; on phones Refine closes the sheet and the bar takes over, and the sheet has the same controls. Each stroke or box is one history step: the cut is a single layer-mask operation that records its box and strokes and is replaced on each refine, so undo, redo, the session and mask painting all work. Start over drops the seeds.
+  - **Progress and Cancel** in the busy pill. Each cut runs in a worker of its own, which Cancel terminates at once.
+  - **Tests (`image-editor-pro`, background and phone sections, 154 checks, about 75 s):** IoU of the exported alpha against the drawn shape. Busy gradient + checker + 60 dots 0.99. A red star on a background with red discs 0.99, and 0.99 with a box. An arm coloured like the background is missed (0.77), and a Keep stroke fixes it (0.997). A portrait off the bottom edge 0.998. 2000 × 1500 busy photo 0.96 in about 0.8 s. Undo, redo, Cancel, and finger strokes on a 390 × 844 phone are checked too. Before the change, the busy fixture scored 0.22 and the shared-colour one 0.37.
+  - **Known limits:** colour only, no texture or semantics. A background blob that touches the subject and whose colour appears nowhere else in the background stays attached (the 0.96 above); a Remove stroke fixes it. A background band that runs from the middle of the picture to one edge, such as a road, can be taken for a subject cut by the frame.
+
+- Video editor: smooth reverse preview, pitch kept on ramps and in reverse (2026-12-20).
+  - **Reverse in the live preview:**
+    - Before, a reversed clip seeked its `<video>` every frame: 5.3 distinct frames/s on a 720p, 30 fps clip with 2 s key-frame spacing.
+    - Now a `BackFeed` in `video.js` decodes ahead of the playhead in short forward-decoded chunks (WebCodecs via `openSource`; seeking an offscreen `<video>` when the codec does not decode). Frames go into a ring of bitmaps of at most 192 MB, scaled to at most 1280 px on the long side.
+    - The feed warms up when the playhead rests on a reversed clip, and J on a forward clip uses it too.
+    - Paused, the full-resolution element takes over again. If the feed fails, the old seeking path runs.
+    - Result: 30.3 distinct frames/s at 1×, 58.2 at 2×, 30.3 for J. Brightness only falls (frames in order).
+  - **Keep pitch on ramps and in reverse** (on by default), in the live preview, J/L and export.
+    - `timestretch.js` takes a variable-rate map (output → input sample positions) so WSOLA follows the ramp curve.
+    - `V.stretchPlan` builds the map every 10 ms of output. A reversed clip's samples are reversed, then stretched.
+    - Keep pitch off still plays like tape. The inspector hint now says which of the two happens.
+  - **Tests:** `video-editor-pro` gains two sections. Each check failed on the old code where it should.
+    - `reverse-preview`: frames per second and order, read from the preview canvas.
+    - `pitch`: zero-crossing Hz of the exported and live audio.
+      - Montage ramp with Keep pitch: 440 / 440 / 440 Hz in its 1×, 3× and 0.5× parts (was 440 / 1320 / 220). Without it: 440 / 1320 / 220.
+      - Reversed 2× with Keep pitch: 440 Hz (was 880). Without it: 880.
+      - A 440 → 660 Hz step tone changes at the expected output time for both.
+  - **Results:** `video-editor-pro` 88/88. Video shell, e2e, verify, ui, editor-frame and editor-chains pass; so do audio smoke, e2e, features and `audio-editor-dsp`.
+  - **Open:** `video-editor-fixes.mjs` (not in `qa-all`) still checks smooth J by counting the `<video>` element's `currentTime` values. The element now stays paused while the feed draws, so that one check fails; it should read the preview canvas instead.
+
 - Image editor pro features (2026-12-19). The editor gains the main tools of the free web editors. All of them are non-destructive, run locally, and live in the document JSON, so undo, the session and export cover them.
   - **Selections:**
     - rectangle, ellipse, lasso and magic wand (tolerance, connected pixels only);

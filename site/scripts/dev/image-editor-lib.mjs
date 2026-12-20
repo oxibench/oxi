@@ -40,7 +40,8 @@ const PAGE_LIB = `(() => {
     const dt = new DataTransfer(); dt.items.add(file);
     document.querySelector('.ed-image-stage').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
   };
-  T.frames = (n = 2) => new Promise((r) => { const f = () => (n-- > 0 ? requestAnimationFrame(f) : r()); f(); });
+  // A throttled or busy headless tab can hold animation frames back: each frame waits at most 100 ms.
+  T.frames = (n = 2) => new Promise((r) => { const f = () => { if (n-- <= 0) return r(); let done = false; const go = () => { if (!done) { done = true; f(); } }; requestAnimationFrame(go); setTimeout(go, 100); }; f(); });
   /** Export through the editor at 100 % (or opts) and keep the decoded pixels for T.at / T.stat. */
   T.snap = async (opts = {}, key = 'img') => {
     const blob = await T.ed().exportBlob(opts);
