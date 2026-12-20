@@ -61,6 +61,9 @@ const SUITES = [
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],
   ['audio-editor-e2e', dev('audio-editor-e2e.mjs'), [], {}, 5],
   ['audio-editor-features', dev('audio-editor-features.mjs'), [], {}, 10],
+  // Noise reduction, EQ, dynamics, loudness, regions, ringtones, recording and pitch, measured with ffmpeg; the DSP in node.
+  ['audio-editor-pro', dev('audio-editor-pro.mjs'), [], {}, 10],
+  ['audio-editor-fx', dev('audio-editor-fx.mjs'), [], {}, 2],
   ['video-editor-e2e', dev('video-editor-e2e.mjs'), [], {}, 5],
   ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
   ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],

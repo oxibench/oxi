@@ -9,6 +9,742 @@
 "use strict";
 
 (function () {
+  /* ================================================================== DSP library
+   * Pure functions on Float32Array channels, no DOM. The editor runs them in a Blob worker (the worker's
+   * source is this function's text), on the main thread when workers are blocked, and the offline checks
+   * load them in Node (module.exports.DSP, see scripts/dev/audio-editor-fx.mjs). */
+  function DSP_LIB() {
+    "use strict";
+    const dbToLin = (db) => Math.pow(10, db / 20);
+    const linToDb = (l) => (l > 1e-10 ? 20 * Math.log10(l) : -200);
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const NOOP = () => {};
+    const NEVER = () => false;
+
+    /* ---------------- FFT (radix 2, in place, Float64Array re/im) */
+    const plans = new Map();
+    function plan(n) {
+      let p = plans.get(n);
+      if (p) return p;
+      let bits = 0;
+      while ((1 << bits) < n) bits++;
+      const rev = new Uint32Array(n);
+      for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+      const cos = new Float64Array(n >> 1), sin = new Float64Array(n >> 1);
+      for (let i = 0; i < n >> 1; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = -Math.sin((2 * Math.PI * i) / n); }
+      const win = new Float64Array(n); // periodic Hann
+      let w2 = 0;
+      for (let i = 0; i < n; i++) { win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n); w2 += win[i] * win[i]; }
+      p = { n, rev, cos, sin, win, w2 };
+      plans.set(n, p);
+      return p;
+    }
+    function fft(re, im, p, inverse) {
+      const n = p.n, rev = p.rev, C = p.cos, Sn = p.sin;
+      for (let i = 0; i < n; i++) {
+        const j = rev[i];
+        if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+      }
+      const sg = inverse ? -1 : 1;
+      for (let size = 2; size <= n; size <<= 1) {
+        const half = size >> 1, step = n / size;
+        for (let i = 0; i < n; i += size) {
+          for (let k = 0, t = 0; k < half; k++, t += step) {
+            const wr = C[t], wi = sg * Sn[t];
+            const a = i + k, b = a + half;
+            const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+            re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          }
+        }
+      }
+    }
+    /** Power per bin (0..n/2) of a packed spectrum X = FFT(a + i·b), summed over the pair: |A|² + |B|². */
+    function pairPower(re, im, n, out, add) {
+      for (let k = 0; k <= n >> 1; k++) {
+        const j = (n - k) & (n - 1);
+        const ar = (re[k] + re[j]) * 0.5, ai = (im[k] - im[j]) * 0.5;
+        const br = (im[k] + im[j]) * 0.5, bi = (re[j] - re[k]) * 0.5;
+        const v = ar * ar + ai * ai + br * br + bi * bi;
+        out[k] = add ? out[k] + v : v;
+      }
+    }
+    const fftSizeFor = (sr) => (sr >= 32000 ? 2048 : 1024);
+    /** Windowed spectra of frame s for every channel pair; power (summed over channels) into `power`. */
+    function frameSpectrum(chans, s, N, P, re, im, power) {
+      const len = chans[0].length, w = P.win;
+      power.fill(0);
+      for (let c = 0; c < chans.length; c += 2) {
+        const a = chans[c], b = chans[c + 1];
+        for (let i = 0; i < N; i++) { const j = s + i; const inside = j >= 0 && j < len; re[i] = inside ? a[j] * w[i] : 0; im[i] = inside && b ? b[j] * w[i] : 0; }
+        fft(re, im, P, false);
+        pairPower(re, im, N, power, true);
+      }
+    }
+
+    /* ---------------- noise profile: noise power per bin and per sample, in dB (so the FFT size cancels out) */
+    function finishProfile(acc, frames, ch, sr, N, P) {
+      const db = new Array(acc.length);
+      for (let k = 0; k < acc.length; k++) db[k] = Math.round(10 * Math.log10(acc[k] / frames / ch / P.w2 + 1e-20) * 100) / 100;
+      return { sr, n: N, db };
+    }
+    /** Average power spectrum of the frames that lie in [f0, f1). */
+    function profileOf(chans, sr, f0, f1) {
+      const N = fftSizeFor(sr), P = plan(N), hop = N >> 2, B = (N >> 1) + 1;
+      const len = chans[0].length;
+      f0 = clamp(Math.floor(f0), 0, len); f1 = clamp(Math.ceil(f1), f0, len);
+      const re = new Float64Array(N), im = new Float64Array(N), acc = new Float64Array(B), tmp = new Float64Array(B);
+      let frames = 0;
+      for (let s = f0; s + N <= f1; s += hop) {
+        frameSpectrum(chans, s, N, P, re, im, tmp);
+        for (let k = 0; k < B; k++) acc[k] += tmp[k];
+        frames++;
+      }
+      if (!frames) return null;
+      return finishProfile(acc, frames, chans.length, sr, N, P);
+    }
+    /** No noise sample given: the quietest tenth of the frames (by broadband energy) is taken as the noise. */
+    function autoProfile(chans, sr) {
+      const N = fftSizeFor(sr), P = plan(N), B = (N >> 1) + 1;
+      const len = chans[0].length;
+      const count = Math.max(1, Math.min(1500, Math.floor((len - N) / (N >> 2)) + 1));
+      const step = count > 1 ? (len - N) / (count - 1) : 0;
+      const re = new Float64Array(N), im = new Float64Array(N), tmp = new Float64Array(B);
+      const specs = [], energy = [];
+      for (let f = 0; f < count; f++) {
+        const s = Math.max(0, Math.round(f * step));
+        frameSpectrum(chans, s, N, P, re, im, tmp);
+        let e = 0;
+        for (let k = 1; k < B; k++) e += tmp[k];
+        specs.push(Float32Array.from(tmp)); energy.push(e);
+      }
+      const order = energy.map((e, i) => i).sort((a, b) => energy[a] - energy[b]);
+      const take = Math.max(Math.min(5, order.length), Math.ceil(order.length * 0.1));
+      const acc = new Float64Array(B);
+      for (let i = 0; i < take; i++) { const sp = specs[order[i]]; for (let k = 0; k < B; k++) acc[k] += sp[k]; }
+      // Audio with no quiet moments (a held note, continuous music): its quietest frames are not noise. The closer
+      // they are to the typical level, the further below each bin's median the estimate is held, so the sound stays.
+      let quiet = 0;
+      for (let i = 0; i < take; i++) quiet += energy[order[i]];
+      quiet /= take;
+      // compare with the loud frames (90th percentile), not the median: speech with long pauses has a quiet median
+      const loud = energy[order[Math.min(order.length - 1, Math.floor(order.length * 0.9))]];
+      const gapDb = 10 * Math.log10((loud + 1e-30) / (quiet + 1e-30));
+      const weak = gapDb < AUTO_GAP_DB;
+      if (weak) {
+        const capK = Math.pow(10, -(AUTO_GAP_DB + (AUTO_GAP_DB - Math.max(0, gapDb))) / 10);
+        const col = new Float64Array(specs.length);
+        for (let k = 0; k < B; k++) {
+          for (let f = 0; f < specs.length; f++) col[f] = specs[f][k];
+          col.sort();
+          const cap = col[col.length >> 1] * capK * take;
+          if (acc[k] > cap) acc[k] = cap;
+        }
+      }
+      const pr = finishProfile(acc, take, chans.length, sr, N, P);
+      if (pr) pr.weak = weak;
+      return pr;
+    }
+    const AUTO_GAP_DB = 15;
+    /** Noise power per bin for an FFT of size N at rate sr (one channel), from a stored profile. */
+    function profileBins(prof, sr, N, P) {
+      const B = (N >> 1) + 1, out = new Float64Array(B);
+      const pb = prof.db.length, pHz = prof.sr / prof.n;
+      for (let k = 0; k < B; k++) {
+        const x = (k * sr) / N / pHz;
+        const i = Math.min(pb - 1, Math.floor(x)), f = Math.min(1, x - i);
+        const d = i + 1 < pb ? prof.db[i] * (1 - f) + prof.db[i + 1] * f : prof.db[pb - 1];
+        out[k] = Math.pow(10, d / 10) * P.w2;
+      }
+      return out;
+    }
+
+    /* ---------------- STFT gain processor: Hann analysis and synthesis at hop N/4 (perfect reconstruction when every
+     *                  gain is 1). maskFor(get, f, mask) sets gains (bins 0..N/2) for frame f; get(j) gives the slot of
+     *                  frame j for j in [f − 1, f + LA] (its `pw` holds the power per bin summed over channels). */
+    function stftProcess(chans, sr, N, LA, maskFor, onProgress = NOOP, stop = NEVER) {
+      const len = chans[0].length, ch = chans.length;
+      const outs = chans.map(() => new Float32Array(len));
+      if (!len) return outs;
+      const P = plan(N), hop = N >> 2, B = (N >> 1) + 1, G = Math.ceil(ch / 2), w = P.win;
+      const s0 = -(N - hop);
+      const F = Math.floor((len - 1 - s0) / hop) + 1;
+      const RS = LA + 2;
+      const ring = Array.from({ length: RS }, () => ({ re: Array.from({ length: G }, () => new Float64Array(N)), im: Array.from({ length: G }, () => new Float64Array(N)), pw: new Float64Array(B), mask: new Float64Array(B), f: -9, s: 0, raw: new Float64Array(B), rawFor: -9 }));
+      const get = (j) => { const sl = ring[((j % RS) + RS) % RS]; return j >= 0 && j < F && sl.f === j ? sl : null; };
+      const scale = 1 / (N * 1.5); // inverse FFT 1/N; Hann² at hop N/4 sums to 1.5
+      for (let a = 0; a < F + LA; a++) {
+        if (a < F) {
+          const sl = ring[a % RS], s = s0 + a * hop;
+          sl.f = a; sl.s = s; sl.rawFor = -9;
+          sl.pw.fill(0);
+          for (let g = 0; g < G; g++) {
+            const xa = chans[2 * g], xb = chans[2 * g + 1], re = sl.re[g], im = sl.im[g];
+            for (let i = 0; i < N; i++) { const j = s + i; const inside = j >= 0 && j < len; re[i] = inside ? xa[j] * w[i] : 0; im[i] = inside && xb ? xb[j] * w[i] : 0; }
+            fft(re, im, P, false);
+            pairPower(re, im, N, sl.pw, true);
+          }
+        }
+        const f = a - LA;
+        if (f < 0) continue;
+        const sl = get(f);
+        maskFor(get, f, sl.mask, F);
+        const m = sl.mask;
+        for (let g = 0; g < G; g++) {
+          const re = sl.re[g], im = sl.im[g];
+          let unity = true;
+          for (let k = 0; k < B; k++) if (m[k] !== 1) { unity = false; break; }
+          if (!unity) {
+            for (let k = 0; k < B; k++) {
+              const mk = m[k];
+              re[k] *= mk; im[k] *= mk;
+              if (k > 0 && k < N >> 1) { re[N - k] *= mk; im[N - k] *= mk; }
+            }
+          }
+          fft(re, im, P, true);
+          const oa = outs[2 * g], ob = outs[2 * g + 1];
+          for (let i = 0; i < N; i++) {
+            const j = sl.s + i;
+            if (j < 0 || j >= len) continue;
+            const wi = w[i] * scale;
+            oa[j] += re[i] * wi;
+            if (ob) ob[j] += im[i] * wi;
+          }
+        }
+        if ((f & 255) === 0) { onProgress(f / F); if (stop()) throw new Error("cancelled"); }
+      }
+      return outs;
+    }
+
+    /* ---------------- noise reduction: spectral gating against a noise profile.
+     *   A bin opens when its power stays above the noise (+ sensitivity) in three frames running, so random noise
+     *   peaks do not; 2 frames (~20 ms) of look-ahead open it before an onset, it falls back by the full amount in
+     *   ~120 ms, and the gains are smoothed over 5 bins (no "musical noise"). */
+    function denoise(chans, sr, o, onProgress = NOOP, stop = NEVER) {
+      const ch = chans.length;
+      if (!chans[0].length) return chans.map(() => new Float32Array(0));
+      const N = fftSizeFor(sr), P = plan(N), hop = N >> 2, B = (N >> 1) + 1;
+      const prof = o.profile && o.profile.db ? o.profile : autoProfile(chans, sr);
+      denoise.weak = !!(prof && prof.weak);
+      const floor = dbToLin(-clamp(Number(o.amount) || 0, 0, 60));
+      const noise = profileBins(prof, sr, N, P);
+      const sens = Math.pow(10, clamp(Number(o.sens == null ? 6 : o.sens), -6, 30) / 10);
+      const thr = noise.map((v) => v * sens * ch);
+      const ATT = 2, atk = Math.pow(floor, 1 / (ATT + 1)), relStep = Math.pow(floor, hop / (sr * 0.12));
+      const prevM = new Float64Array(B).fill(1), mask = new Float64Array(B);
+      const decide = (get, j) => {
+        const sl = get(j);
+        if (!sl) return null;
+        if (sl.rawFor === j) return sl.raw;
+        const a = get(j - 1) || sl, c = get(j + 1) || sl;
+        for (let k = 0; k < B; k++) {
+          const q = Math.min(a.pw[k], sl.pw[k], c.pw[k]) / (thr[k] || 1e-30);
+          let gk;
+          if (q >= 1) gk = 1;
+          else if (q <= 0.5) gk = floor;
+          else { const x = (10 * Math.log10(q) + 3) / 3; gk = floor + (1 - floor) * x * x * (3 - 2 * x); }
+          sl.raw[k] = gk;
+        }
+        sl.rawFor = j;
+        return sl.raw;
+      };
+      return stftProcess(chans, sr, N, ATT + 1, (get, f, out) => {
+        mask.fill(0);
+        for (let d = 0; d <= ATT; d++) {
+          const r = decide(get, f + d);
+          if (!r) break;
+          const k0 = Math.pow(atk, d);
+          for (let k = 0; k < B; k++) { const v = r[k] * k0; if (v > mask[k]) mask[k] = v; }
+        }
+        for (let k = 0; k < B; k++) {
+          const held = Math.max(floor, prevM[k] * relStep);
+          const v = Math.max(mask[k], held, floor);
+          prevM[k] = v;
+          mask[k] = v;
+        }
+        for (let k = 0; k < B; k++) {
+          let a = 0, n = 0;
+          for (let dd = -2; dd <= 2; dd++) { const kk = k + dd; if (kk < 0 || kk >= B) continue; const wt = 3 - Math.abs(dd); a += mask[kk] * wt; n += wt; }
+          out[k] = a / n;
+        }
+        if (floor === 1) out.fill(1);
+      }, onProgress, stop);
+    }
+
+    /* ---------------- de-click: AR(24) prediction residual forward and backward; flagged gaps are rebuilt by AR extrapolation */
+    function levinson(r, p) {
+      const a = new Float64Array(p + 1), tmp = new Float64Array(p + 1);
+      a[0] = 1;
+      let e = r[0];
+      if (!(e > 0)) return null;
+      for (let i = 1; i <= p; i++) {
+        let acc = r[i];
+        for (let j = 1; j < i; j++) acc += a[j] * r[i - j];
+        const k = -acc / e;
+        tmp.set(a);
+        for (let j = 1; j < i; j++) a[j] = tmp[j] + k * tmp[i - j];
+        a[i] = k;
+        e *= 1 - k * k;
+        if (!(e > 0)) break;
+      }
+      return a; // x[n] + Σ a_k x[n−k] = residual
+    }
+    function quickMedian(arr, n) {
+      let lo = 0, hi = n - 1;
+      const k = n >> 1;
+      while (hi > lo) {
+        const pivot = arr[(lo + hi) >> 1];
+        let i = lo, j = hi;
+        while (i <= j) {
+          while (arr[i] < pivot) i++;
+          while (arr[j] > pivot) j--;
+          if (i <= j) { const t = arr[i]; arr[i] = arr[j]; arr[j] = t; i++; j--; }
+        }
+        if (k <= j) hi = j; else if (k >= i) lo = i; else break;
+      }
+      return arr[k];
+    }
+    /** Least-squares (covariance method) AR(p) model of x[a0..a1): x[n] + Σ a_k x[n−k] is minimal. */
+    function arCov(x, a0, a1, p) {
+      const n0 = a0 + p;
+      if (a1 - n0 < 2 * p) return null;
+      const Phi = new Float64Array(p * p), phi = new Float64Array(p);
+      for (let j = 1; j <= p; j++) {
+        let s = 0, t = 0;
+        for (let n = n0; n < a1; n++) { s += x[n - j] * x[n - 1]; t += x[n] * x[n - j]; }
+        Phi[(j - 1) * p] = s; Phi[j - 1] = s; phi[j - 1] = t;
+      }
+      for (let j = 1; j < p; j++) for (let k = j; k < p; k++) {
+        // Φ[j][k] = Φ[j−1][k−1] + x[n0−1−j]·x[n0−1−k] − x[a1−1−j]·x[a1−1−k]
+        Phi[j * p + k] = Phi[(j - 1) * p + (k - 1)] + x[n0 - 1 - j] * x[n0 - 1 - k] - x[a1 - 1 - j] * x[a1 - 1 - k];
+      }
+      for (let j = 0; j < p; j++) for (let k = 0; k < j; k++) Phi[j * p + k] = Phi[k * p + j];
+      let tr = 0;
+      for (let j = 0; j < p; j++) tr += Phi[j * p + j];
+      for (let j = 0; j < p; j++) Phi[j * p + j] += (1e-7 * tr) / p + 1e-20; // pure tones make Φ singular: a little loading
+      // Cholesky: Phi = L Lᵀ, solve L Lᵀ c = −phi
+      const L = new Float64Array(p * p);
+      for (let i = 0; i < p; i++) {
+        for (let j = 0; j <= i; j++) {
+          let v = Phi[i * p + j];
+          for (let k = 0; k < j; k++) v -= L[i * p + k] * L[j * p + k];
+          if (i === j) { if (!(v > 0)) return null; L[i * p + i] = Math.sqrt(v); } else L[i * p + j] = v / L[j * p + j];
+        }
+      }
+      const z = new Float64Array(p), c = new Float64Array(p);
+      for (let i = 0; i < p; i++) { let v = -phi[i]; for (let k = 0; k < i; k++) v -= L[i * p + k] * z[k]; z[i] = v / L[i * p + i]; }
+      for (let i = p - 1; i >= 0; i--) { let v = z[i]; for (let k = i + 1; k < p; k++) v -= L[k * p + i] * c[k]; c[i] = v / L[i * p + i]; }
+      const a = new Float64Array(p + 1);
+      a[0] = 1;
+      for (let k = 1; k <= p; k++) a[k] = c[k - 1];
+      return a;
+    }
+    function repairWith(y, s, e, fa, ba, p) {
+      const L = e - s, fw = new Float64Array(p + L), bw = new Float64Array(p + L);
+      for (let i = 0; i < p; i++) { fw[i] = y[s - p + i]; bw[L + i] = y[e + i]; }
+      for (let i = 0; i < L; i++) { let v = 0; for (let k = 1; k <= p; k++) v -= fa[k] * fw[p + i - k]; fw[p + i] = v; }
+      for (let i = L - 1; i >= 0; i--) { let v = 0; for (let k = 1; k <= p; k++) v -= ba[k] * bw[i + k]; bw[i] = v; }
+      for (let i = 0; i < L; i++) { const t = 0.5 - 0.5 * Math.cos((Math.PI * (i + 1)) / (L + 1)); y[s + i] = (1 - t) * fw[p + i] + t * bw[i]; }
+      return true;
+    }
+    /** Rebuild y[s..e): a model of the clean stretch before the gap predicts forwards, one of the stretch after it
+     *  predicts backwards, and the two are cross-faded. Context stops at other flagged samples. */
+    function repairGap(y, s, e, flag, fallback, p) {
+      const L = e - s, len = y.length, W = 1024;
+      let l0 = s;
+      while (l0 > 0 && s - l0 < W && flag[l0 - 1] !== 2) l0--;
+      let r1 = e;
+      while (r1 < len && r1 - e < W && flag[r1] !== 2) r1++;
+      const fa = arCov(y, l0, s, p) || fallback;
+      const right = new Float64Array(r1 - e);
+      for (let i = 0; i < right.length; i++) right[i] = y[r1 - 1 - i]; // reversed: predicting backwards is predicting forwards in it
+      const ba = arCov(right, 0, right.length, p) || fallback;
+      if (s - l0 < p || r1 - e < p) return false;
+      const fw = new Float64Array(p + L), bw = new Float64Array(p + L);
+      for (let i = 0; i < p; i++) fw[i] = y[s - p + i];
+      for (let i = 0; i < L; i++) { let v = 0; for (let k = 1; k <= p; k++) v -= fa[k] * fw[p + i - k]; fw[p + i] = v; }
+      for (let i = 0; i < p; i++) bw[L + i] = y[e + i];
+      for (let i = L - 1; i >= 0; i--) { let v = 0; for (let k = 1; k <= p; k++) v -= ba[k] * bw[i + k]; bw[i] = v; }
+      // a least-squares model is not always stable: if a prediction runs away, use the block's (stable) model
+      let lim = 0;
+      for (let i = l0; i < s; i++) lim = Math.max(lim, Math.abs(y[i]));
+      for (let i = e; i < r1; i++) lim = Math.max(lim, Math.abs(y[i]));
+      lim = 2 * lim + 1e-6;
+      const wild = (arr, from, to) => { for (let i = from; i < to; i++) if (!(Math.abs(arr[i]) <= lim)) return true; return false; };
+      if ((fa !== fallback || ba !== fallback) && (wild(fw, p, p + L) || wild(bw, 0, L))) return fallback && (fa !== fallback || ba !== fallback) ? repairWith(y, s, e, fallback, fallback, p) : false;
+      for (let i = 0; i < L; i++) { const t = 0.5 - 0.5 * Math.cos((Math.PI * (i + 1)) / (L + 1)); y[s + i] = (1 - t) * fw[p + i] + t * bw[i]; }
+      return true;
+    }
+    function declick(chans, sr, o, onProgress = NOOP, stop = NEVER) {
+      const strength = clamp(Number(o.strength) || 5, 1, 10);
+      const K = 10.5 - 0.7 * strength; // threshold in robust standard deviations (strength 5: 7σ)
+      const p = 24, Bk = 4096, maxGap = Math.max(8, Math.round(0.003 * sr));
+      const len = chans[0].length;
+      const nB = Math.ceil(len / Bk);
+      const outs = [];
+      let fixed = 0;
+      const ef = new Float64Array(Bk), eb = new Float64Array(Bk), abs = new Float64Array(Bk), r = new Float64Array(p + 1);
+      const seg = new Float64Array(Bk + 2 * p);
+      const total = chans.length * nB * 2;
+      let done = 0;
+      for (const x of chans) {
+        const y = Float32Array.from(x);
+        // two passes: the second models the signal again once the big clicks are gone
+        for (let pass = 0; pass < 2; pass++) {
+          const flag = new Uint8Array(len);
+          const coefs = new Array(nB).fill(null);
+          let any = false;
+          for (let bi = 0; bi < nB; bi++) {
+            const b0 = bi * Bk, n = Math.min(Bk, len - b0);
+            done++;
+            if ((done & 63) === 0) { onProgress(done / total); if (stop()) throw new Error("cancelled"); }
+            if (n < 4 * p) continue;
+            const a0 = Math.max(0, b0 - p), a1 = Math.min(len, b0 + n + p), an = a1 - a0;
+            let ms = 0;
+            for (let i = 0; i < an; i++) { const v = y[a0 + i]; ms += v * v; seg[i] = v * (0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / an)); }
+            if (ms / an < 1e-12) continue;
+            for (let lag = 0; lag <= p; lag++) { let acc = 0; for (let i = lag; i < an; i++) acc += seg[i] * seg[i - lag]; r[lag] = acc; }
+            r[0] *= 1.000001; // a touch of white noise keeps the model stable
+            const a = levinson(r, p);
+            if (!a) continue;
+            coefs[bi] = a;
+            for (let i = 0; i < n; i++) {
+              const t = b0 + i;
+              let sf = y[t], sb = y[t];
+              for (let k = 1; k <= p; k++) { sf += a[k] * (t - k >= 0 ? y[t - k] : 0); sb += a[k] * (t + k < len ? y[t + k] : 0); }
+              ef[i] = sf; eb[i] = sb;
+            }
+            for (let i = 0; i < n; i++) abs[i] = Math.abs(ef[i]);
+            const sigF = quickMedian(abs, n) / 0.6745;
+            for (let i = 0; i < n; i++) abs[i] = Math.abs(eb[i]);
+            const sigB = quickMedian(abs, n) / 0.6745;
+            const floorS = Math.max(2e-4, 0.004 * Math.sqrt(ms / an));
+            const tf = K * Math.max(sigF, floorS), tb = K * Math.max(sigB, floorS);
+            for (let i = 0; i < n; i++) if (Math.abs(ef[i]) > tf || Math.abs(eb[i]) > tb) {
+              // a click is where the forward and the backward prediction both fail, give or take p samples
+              flag[b0 + i] = Math.abs(ef[i]) > tf && Math.abs(eb[i]) > tb ? 2 : 1;
+              any = true;
+            }
+          }
+          if (!any) break;
+          // gaps: runs of "both fail" samples (closer than 6 merge), widened by up to 3 one-sided failures on each side
+          for (let i = 0; i < len;) {
+            if (flag[i] !== 2) { i++; continue; }
+            let s = i, e = i + 1;
+            for (let j = e; j < len && j < e + 6; j++) if (flag[j] === 2) { e = j + 1; j = e - 1; }
+            i = e;
+            for (let k = 0; k < 3 && s > 0 && flag[s - 1]; k++) s--;
+            for (let k = 0; k < 3 && e < len && flag[e]; k++) e++;
+            const mg = 2 + Math.ceil((e - s) / 4); // a scratch fades in and out below the detector: widen long gaps more
+            const gs = s - mg, ge = e + mg;
+            const a = coefs[Math.floor(Math.max(0, gs) / Bk)];
+            if (!a || ge - gs > maxGap || gs < p || ge + p > len) continue;
+            for (let k = gs; k < ge; k++) flag[k] = 2;
+            if (repairGap(y, gs, ge, flag, a, p) && pass === 0) fixed++;
+            for (let k = gs; k < ge; k++) flag[k] = 0; // rebuilt: clean context for the next gap
+            i = ge;
+          }
+        }
+        outs.push(y);
+      }
+      outs.fixed = fixed;
+      return outs;
+    }
+
+    /* ---------------- biquads (RBJ cookbook, the formulas Web Audio uses) */
+    function biquad(type, f, q, gainDb, sr) {
+      const w0 = (2 * Math.PI * clamp(f, 1, sr * 0.499)) / sr, cw = Math.cos(w0), sw = Math.sin(w0);
+      const A = Math.pow(10, (gainDb || 0) / 40), Q = Math.max(1e-4, q || 0.7071), al = sw / (2 * Q);
+      let b0, b1, b2, a0, a1, a2;
+      if (type === "highpass") { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
+      else if (type === "lowpass") { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
+      else if (type === "peaking") { b0 = 1 + al * A; b1 = -2 * cw; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cw; a2 = 1 - al / A; }
+      else {
+        // shelves with Web Audio's fixed slope S = 1
+        const sq = 2 * Math.sqrt(A) * (sw / 2) * Math.SQRT2;
+        if (type === "lowshelf") { b0 = A * ((A + 1) - (A - 1) * cw + sq); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - sq); a0 = (A + 1) + (A - 1) * cw + sq; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - sq; }
+        else { b0 = A * ((A + 1) + (A - 1) * cw + sq); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - sq); a0 = (A + 1) - (A - 1) * cw + sq; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - sq; }
+      }
+      return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+    }
+    /** Magnitude in dB of a biquad at frequency f. */
+    function biquadDb(c, f, sr) {
+      const w = (2 * Math.PI * f) / sr, cw = Math.cos(w), sw = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+      const nr = c.b0 + c.b1 * cw + c.b2 * c2, ni = -(c.b1 * sw + c.b2 * s2);
+      const dr = 1 + c.a1 * cw + c.a2 * c2, di = -(c.a1 * sw + c.a2 * s2);
+      return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di) + 1e-30);
+    }
+    function runBiquad(c, x, y) {
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < x.length; i++) {
+        const v = x[i], o = c.b0 * v + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+        x2 = x1; x1 = v; y2 = y1; y1 = o; y[i] = o;
+      }
+      return y;
+    }
+
+    /* ---------------- de-esser: STFT (1024 at 48 kHz, ~5 ms hop). When the band above `freq` is louder than the threshold
+     *                  it is turned down by the excess (at most `amount` dB); below the threshold nothing changes. */
+    function deess(chans, sr, o, onProgress = NOOP, stop = NEVER) {
+      const thr = clamp(Number(o.thr == null ? -30 : o.thr), -60, 0), maxCut = clamp(Number(o.amount == null ? 8 : o.amount), 0, 30);
+      const f = clamp(Number(o.freq) || 5000, 2000, sr * 0.45);
+      const N = sr >= 32000 ? 1024 : 512, P = plan(N), B = (N >> 1) + 1, hop = N >> 2, ch = chans.length;
+      const k0 = Math.round((f * N) / sr);
+      const toMs = 2 / (N * P.w2 * ch); // band power → mean square of the band signal
+      const rel = hop / (sr * 0.06);
+      let cut = 0;
+      return stftProcess(chans, sr, N, 1, (get, fr, out) => {
+        let want = 0;
+        for (let d = 0; d <= 1; d++) {
+          const sl = get(fr + d);
+          if (!sl) continue;
+          let e = 0;
+          for (let k = k0; k < B; k++) e += sl.pw[k];
+          const over = 10 * Math.log10(e * toMs + 1e-20) - thr;
+          if (over > want) want = over;
+        }
+        want = Math.min(maxCut, want);
+        cut = want > cut ? want : Math.max(want, cut - maxCut * rel);
+        out.fill(1);
+        if (cut > 0.01) {
+          const g = dbToLin(-cut);
+          for (let k = Math.max(0, k0 - 2); k < B; k++) { const t = clamp((k - (k0 - 2)) / 3, 0, 1); out[k] = 1 + (g - 1) * t; }
+        }
+      }, onProgress, stop);
+    }
+
+    /* ---------------- noise gate: envelope follower, 30 ms hold, 3 ms attack, 60 ms release */
+    function gate(chans, sr, o) {
+      const n = chans[0].length;
+      const thr = dbToLin(Number(o.thr == null ? -45 : o.thr)), thrClose = thr * 0.8;
+      const hold = Math.round(0.03 * sr), aCoef = 1 - Math.exp(-1 / (0.003 * sr)), rCoef = 1 - Math.exp(-1 / (0.06 * sr));
+      const outs = chans.map(() => new Float32Array(n));
+      let env = 0, open = false, held = 0, g = 0;
+      for (let i = 0; i < n; i++) {
+        let pk = 0;
+        for (const d of chans) { const v = Math.abs(d[i]); if (v > pk) pk = v; }
+        env = pk > env ? pk : env + (pk - env) * 0.002;
+        if (env > thr) { open = true; held = hold; } else if (open && env < thrClose) { if (held > 0) held--; else open = false; }
+        g += ((open ? 1 : 0) - g) * (open ? aCoef : rCoef);
+        for (let ch = 0; ch < chans.length; ch++) outs[ch][i] = chans[ch][i] * g;
+      }
+      return outs;
+    }
+
+    /* ---------------- true peak: 4× oversampling with a windowed sinc (BS.1770 annex 2 style) */
+    const TP_TAPS = 12;
+    const tpPhases = [0.25, 0.5, 0.75].map((fr) => {
+      const h = new Float64Array(2 * TP_TAPS);
+      let s = 0;
+      for (let k = 0; k < 2 * TP_TAPS; k++) {
+        const t = k - TP_TAPS + 1 - fr; // tap k multiplies x[n + k − TP_TAPS + 1]
+        const sinc = Math.abs(t) < 1e-9 ? 1 : Math.sin(Math.PI * t) / (Math.PI * t);
+        h[k] = sinc * (0.5 + 0.5 * Math.cos((Math.PI * t) / (TP_TAPS + 0.5)));
+        s += h[k];
+      }
+      for (let k = 0; k < h.length; k++) h[k] /= s;
+      return h;
+    });
+    /** Largest of |x[n]| and the three 4× points after it. */
+    function peakAround(x, n, len) {
+      let m = Math.abs(x[n]);
+      for (const h of tpPhases) {
+        let v = 0;
+        for (let k = 0; k < h.length; k++) { const j = n + k - TP_TAPS + 1; if (j >= 0 && j < len) v += h[k] * x[j]; }
+        v = Math.abs(v);
+        if (v > m) m = v;
+      }
+      return m;
+    }
+    function truePeak(chans) {
+      let m = 0;
+      for (const x of chans) {
+        const len = x.length;
+        for (let i = 0; i < len; i++) {
+          // an inter-sample peak is at most ~4 dB above its neighbours: only look near loud samples
+          if (Math.abs(x[i]) * 1.7 > m || (i + 1 < len && Math.abs(x[i + 1]) * 1.7 > m)) { const v = peakAround(x, i, len); if (v > m) m = v; }
+        }
+      }
+      return m;
+    }
+    function samplePeak(chans) { let m = 0; for (const x of chans) for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); if (a > m) m = a; } return m; }
+
+    /* ---------------- limiter: look-ahead brick wall on the true peak. Gain = sliding minimum of the needed gain,
+     *                  box-smoothed over the look-ahead (so it is at or under the need at every sample), then a release. In place. */
+    function limit(chans, sr, o = {}, onProgress = NOOP) {
+      const ceil = dbToLin(Number(o.ceiling == null ? -1 : o.ceiling) - 0.05);
+      const L = Math.max(16, Math.round(((o.lookahead || 5) * sr) / 1000));
+      const W = L + 1, R = W + 1;
+      const relCoef = 1 - Math.exp(-1 / (((o.release || 80) * sr) / 1000));
+      const len = chans[0].length;
+      const dqI = new Float64Array(R), dqV = new Float64Array(R);
+      let dh = 0, dt = 0;
+      const hb = new Float64Array(W).fill(1);
+      let hsum = W, G = 1, reduced = 0, minG = 1;
+      for (let m = 0; m < len + L; m++) {
+        let req = 1;
+        if (m < len) {
+          let pk = 0;
+          for (const x of chans) { if (Math.abs(x[m]) * 1.7 > ceil || (m + 1 < len && Math.abs(x[m + 1]) * 1.7 > ceil)) { const v = peakAround(x, m, len); if (v > pk) pk = v; } }
+          req = pk > ceil ? ceil / pk : 1;
+        }
+        while (dt !== dh && dqV[(dt - 1 + R) % R] >= req) dt = (dt - 1 + R) % R;
+        dqI[dt] = m; dqV[dt] = req; dt = (dt + 1) % R;
+        while (dqI[dh] <= m - W) dh = (dh + 1) % R;
+        const h = dqV[dh];
+        const slot = m % W;
+        hsum += h - hb[slot]; hb[slot] = h;
+        const s = Math.min(1, hsum / W);
+        G = s < G ? s : G + (s - G) * relCoef;
+        const j = m - L;
+        if (j >= 0) {
+          for (const x of chans) x[j] *= G;
+          if (G < 0.9886) reduced++; // more than 0.1 dB
+          if (G < minG) minG = G;
+        }
+        if ((m & 262143) === 0) onProgress(m / (len + L));
+      }
+      return { chans, reducedFrac: len ? reduced / len : 0, maxReductionDb: -linToDb(minG) };
+    }
+
+    /* ---------------- loudness (ITU-R BS.1770-4, gated), in LUFS */
+    function kSteps(chans, sr) {
+      const G = 3.999843853973347, Q = 0.7071752369554196, fc = 1681.9744509555319;
+      let K = Math.tan((Math.PI * fc) / sr);
+      const Vh = 10 ** (G / 20), Vb = Vh ** 0.4996667741545416;
+      let a0 = 1 + K / Q + K * K;
+      const sb = [(Vh + (Vb * K) / Q + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - (Vb * K) / Q + K * K) / a0], sa = [(2 * (K * K - 1)) / a0, (1 - K / Q + K * K) / a0];
+      const Q2 = 0.5003270373238773, fc2 = 38.13547087602444;
+      K = Math.tan((Math.PI * fc2) / sr);
+      a0 = 1 + K / Q2 + K * K;
+      const ha = [(2 * (K * K - 1)) / a0, (1 - K / Q2 + K * K) / a0];
+      const step = Math.max(1, Math.round(sr * 0.1));
+      const frames = chans[0] ? chans[0].length : 0;
+      const energy = new Float64Array(Math.ceil(frames / step));
+      for (const x of chans) {
+        let s1x1 = 0, s1x2 = 0, s1y1 = 0, s1y2 = 0, s2x1 = 0, s2x2 = 0, s2y1 = 0, s2y2 = 0;
+        for (let i = 0; i < frames; i++) {
+          const xi = x[i];
+          const y1 = sb[0] * xi + sb[1] * s1x1 + sb[2] * s1x2 - sa[0] * s1y1 - sa[1] * s1y2;
+          s1x2 = s1x1; s1x1 = xi; s1y2 = s1y1; s1y1 = y1;
+          const y2 = y1 - 2 * s2x1 + s2x2 - ha[0] * s2y1 - ha[1] * s2y2;
+          s2x2 = s2x1; s2x1 = y1; s2y2 = s2y1; s2y1 = y2;
+          energy[(i / step) | 0] += y2 * y2;
+        }
+      }
+      return { energy, step, frames };
+    }
+    const lk = (z) => -0.691 + 10 * Math.log10(z || 1e-12);
+    function gatedMean(blocks) {
+      const abs = blocks.filter((z) => lk(z) > -70);
+      if (!abs.length) return -Infinity;
+      const rel = lk(abs.reduce((a, b) => a + b, 0) / abs.length) - 10;
+      const g = abs.filter((z) => lk(z) > rel);
+      return g.length ? lk(g.reduce((a, b) => a + b, 0) / g.length) : -Infinity;
+    }
+    function blocksOf({ energy, step, frames }) {
+      const blocks = [];
+      for (let i = 0; i + 4 <= energy.length; i++) blocks.push((energy[i] + energy[i + 1] + energy[i + 2] + energy[i + 3]) / Math.min(step * 4, frames - i * step));
+      return blocks;
+    }
+    function lufs(chans, sr) {
+      const frames = chans[0] ? chans[0].length : 0;
+      if (frames < sr * 0.4) return -Infinity;
+      return gatedMean(blocksOf(kSteps(chans, sr)));
+    }
+    /** Integrated loudness, the loudest 3 s (short-term max), true and sample peak in dB. */
+    function loudness(chans, sr) {
+      const ks = kSteps(chans, sr);
+      const { energy, step, frames } = ks;
+      let st = -Infinity;
+      for (let i = 0; i + 30 <= energy.length; i++) { let s = 0; for (let k = 0; k < 30; k++) s += energy[i + k]; st = Math.max(st, lk(s / (step * 30))); }
+      return { integrated: frames < sr * 0.4 ? -Infinity : gatedMean(blocksOf(ks)), shortTermMax: st, truePeakDb: linToDb(truePeak(chans)), samplePeakDb: linToDb(samplePeak(chans)), seconds: frames / sr };
+    }
+
+    /* ---------------- silences: 10 ms windows quieter than thrDb (loudest channel), at least minDur long, in seconds */
+    function silences(chans, sr, thrDb, minDur) {
+      const win = Math.max(1, Math.round(sr * 0.01));
+      const len = chans[0] ? chans[0].length : 0;
+      const thr = dbToLin(thrDb);
+      const out = [];
+      let start = -1;
+      const nW = Math.ceil(len / win);
+      for (let wI = 0; wI <= nW; wI++) {
+        let quiet = false;
+        if (wI < nW) {
+          let m = 0;
+          const a = wI * win, b = Math.min(len, a + win);
+          for (const x of chans) { let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; m = Math.max(m, Math.sqrt(s / Math.max(1, b - a))); }
+          quiet = m < thr;
+        }
+        if (quiet && start < 0) start = wI;
+        if (!quiet && start >= 0) {
+          const a = (start * win) / sr, b = Math.min(len, wI * win) / sr;
+          if (b - a >= minDur) out.push([a, b]);
+          start = -1;
+        }
+      }
+      return out;
+    }
+
+    /* ---------------- spectrogram column: power in dB of bins 0..N/2−1 around `center` (mean of the channels) */
+    let colRe = null, colIm = null;
+    function specColumn(chans, center, N, outDb) {
+      const P = plan(N);
+      if (!colRe || colRe.length !== N) { colRe = new Float64Array(N); colIm = new Float64Array(N); }
+      const len = chans[0].length, s = Math.round(center - N / 2), k = 1 / chans.length;
+      for (let i = 0; i < N; i++) { const j = s + i; let v = 0; if (j >= 0 && j < len) for (const x of chans) v += x[j]; colRe[i] = v * k * P.win[i]; colIm[i] = 0; }
+      fft(colRe, colIm, P, false);
+      const norm = 4 / (N * N * 0.25); // a full-scale sine reads 0 dB (Hann coherent gain 0.5)
+      for (let b = 0; b < N >> 1; b++) outDb[b] = 10 * Math.log10((colRe[b] * colRe[b] + colIm[b] * colIm[b]) * norm + 1e-20);
+      return outDb;
+    }
+
+    /* ---------------- spectrogram: a column every `hop` samples, `rows` log-spaced bands from fLo to sr/2 (row 0 lowest),
+     *                   bytes 0..255 for −96..0 dB (the loudest bin of each band) */
+    function spectrogram(chans, sr, opts = {}, onProgress = NOOP) {
+      const N = opts.N || 1024, hop = opts.hop || 512, rows = opts.rows || 96, fLo = opts.fLo || 40;
+      const len = chans[0] ? chans[0].length : 0, half = N >> 1, nyq = sr / 2;
+      const cols = Math.max(1, Math.ceil(len / hop));
+      const data = new Uint8Array(cols * rows);
+      const db = new Float64Array(half), lo = new Int32Array(rows), hi = new Int32Array(rows);
+      for (let r = 0; r < rows; r++) {
+        const f0 = fLo * Math.pow(nyq / fLo, r / rows), f1 = fLo * Math.pow(nyq / fLo, (r + 1) / rows);
+        lo[r] = clamp(Math.floor((f0 / sr) * N), 0, half - 1);
+        hi[r] = clamp(Math.ceil((f1 / sr) * N), lo[r] + 1, half);
+      }
+      for (let c = 0; c < cols; c++) {
+        specColumn(chans, c * hop + hop / 2, N, db);
+        for (let r = 0; r < rows; r++) {
+          let m = -200;
+          for (let b = lo[r]; b < hi[r]; b++) if (db[b] > m) m = db[b];
+          data[c * rows + r] = clamp(Math.round(((m + 96) / 96) * 255), 0, 255);
+        }
+        if ((c & 511) === 0) onProgress(c / cols);
+      }
+      return { cols, rows, hop, sr, data };
+    }
+
+    /** Steps on one set of channels, in order: [{ type: 'declick'|'denoise'|'deess'|'gate', ...options }]. Returns new arrays. */
+    function chain(chans, sr, steps, onProgress = NOOP, stop = NEVER) {
+      let cur = chans;
+      const info = {};
+      steps.forEach((st, i) => {
+        const prog = (p) => onProgress((i + clamp(p, 0, 1)) / steps.length);
+        if (stop()) throw new Error("cancelled");
+        if (st.type === "declick") { cur = declick(cur, sr, st, prog, stop); info.clicks = cur.fixed; }
+        else if (st.type === "denoise") { cur = denoise(cur, sr, st, prog, stop); if (denoise.weak) info.noPauses = true; }
+        else if (st.type === "deess") cur = deess(cur, sr, st, prog, stop);
+        else if (st.type === "gate") cur = gate(cur, sr, st);
+        prog(1);
+      });
+      return { chans: cur === chans ? chans.map((c) => Float32Array.from(c)) : Array.from(cur), info };
+    }
+
+    return { plan, fft, profileOf, autoProfile, denoise, declick, deess, gate, biquad, biquadDb, runBiquad, truePeak, samplePeak, limit, lufs, loudness, silences, specColumn, spectrogram, chain, dbToLin, linToDb };
+  }
+  const DSP = DSP_LIB();
+  if (typeof window === "undefined") { if (typeof module !== "undefined" && module.exports) module.exports = { DSP, DSP_LIB }; return; }
+
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
 
   /* ================================================================== utilities */
@@ -107,6 +843,11 @@
     newDoc: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6",
     sample: "M3 12h2l2-6 3 12 3-9 2 3h2M19 12h2",
     back: "M15 18l-6-6 6-6",
+    spectrum: "M4 20V10M8 20V5M12 20v-8M16 20V8M20 20v-5",
+    record: "M12 7a5 5 0 100 10 5 5 0 000-10z",
+    mic: "M9 5a3 3 0 016 0v6a3 3 0 01-6 0zM5 11a7 7 0 0014 0M12 18v3",
+    wand: "M4 20L15 9M14 4v3M19 9h-3M18 5l-2 2M17 13v2M9 4H7",
+    region: "M4 5h16v14H4zM4 9h16",
   };
   function icon(name) {
     const s = document.createElementNS(SVGNS, "svg");
@@ -146,52 +887,6 @@
       }
     }
     return out;
-  }
-
-  /** Integrated loudness (ITU-R BS.1770-4, gated), in LUFS, of equal-weight channels. */
-  function measureLufs(chans, sr) {
-    const shelf = (() => {
-      const G = 3.999843853973347, Q = 0.7071752369554196, fc = 1681.9744509555319;
-      const K = Math.tan(Math.PI * fc / sr), Vh = 10 ** (G / 20), Vb = Vh ** 0.4996667741545416;
-      const a0 = 1 + K / Q + K * K;
-      return { b: [(Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0], a: [2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0] };
-    })();
-    const hp = (() => {
-      const Q = 0.5003270373238773, fc = 38.13547087602444;
-      const K = Math.tan(Math.PI * fc / sr);
-      const a0 = 1 + K / Q + K * K;
-      return { b: [1, -2, 1], a: [2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0] };
-    })();
-    const step = Math.max(1, Math.round(sr * 0.1));
-    const frames = chans[0] ? chans[0].length : 0;
-    const nSteps = Math.ceil(frames / step);
-    if (frames < sr * 0.4) return -Infinity;
-    const energy = new Float64Array(nSteps);
-    for (const x of chans) {
-      let s1x1 = 0, s1x2 = 0, s1y1 = 0, s1y2 = 0, s2x1 = 0, s2x2 = 0, s2y1 = 0, s2y2 = 0;
-      for (let i = 0; i < frames; i++) {
-        const xi = x[i];
-        const y1 = shelf.b[0] * xi + shelf.b[1] * s1x1 + shelf.b[2] * s1x2 - shelf.a[0] * s1y1 - shelf.a[1] * s1y2;
-        s1x2 = s1x1; s1x1 = xi; s1y2 = s1y1; s1y1 = y1;
-        const y2 = hp.b[0] * y1 + hp.b[1] * s2x1 + hp.b[2] * s2x2 - hp.a[0] * s2y1 - hp.a[1] * s2y2;
-        s2x2 = s2x1; s2x1 = y1; s2y2 = s2y1; s2y1 = y2;
-        energy[(i / step) | 0] += y2 * y2;
-      }
-    }
-    const blocks = [];
-    for (let i = 0; i + 4 <= nSteps; i++) {
-      const n = Math.min(step * 4, frames - i * step);
-      const z = (energy[i] + energy[i + 1] + energy[i + 2] + energy[i + 3]) / n;
-      blocks.push(z);
-    }
-    const lk = (z) => -0.691 + 10 * Math.log10(z || 1e-12);
-    const abs = blocks.filter((z) => lk(z) > -70);
-    if (!abs.length) return -Infinity;
-    const mean1 = abs.reduce((a, b) => a + b, 0) / abs.length;
-    const rel = lk(mean1) - 10;
-    const g = abs.filter((z) => lk(z) > rel);
-    if (!g.length) return -Infinity;
-    return lk(g.reduce((a, b) => a + b, 0) / g.length);
   }
 
   /* ================================================================== IndexedDB session store */
@@ -339,13 +1034,11 @@
 
     /* ---------------------------------------------------------- project state */
     let SR = DEFAULT_SR; // project sample rate: every source is decoded to it
-    const newState = () => ({ name: "Untitled project", sources: {}, tracks: [], markers: [], masterDb: 0, rate: SR });
+    const newState = () => ({ name: "Untitled project", sources: {}, tracks: [], markers: [], masterDb: 0, rate: SR, noise: {}, limiter: { on: false, ceiling: -1 } });
     let S = newState();
     const buffers = new Map();   // source id -> AudioBuffer (48 kHz)
     const peaksOf = new Map();   // source id -> peak pyramid
     const srcBlobs = new Map();  // source id -> { name, type, bytes } kept for the session store
-    const reversedCache = new Map();
-    const gateCache = new Map();
 
     const clipDur = (c) => c.srcDur / c.speed;
     const clipEnd = (c) => c.start + clipDur(c);
@@ -359,7 +1052,7 @@
     const hasClips = () => S.tracks.some((t) => t.clips.length > 0);
     const clone = (o) => JSON.parse(JSON.stringify(o));
 
-    const view = { pps: 80, t0: 0, tool: "move", snap: true, loop: false, follow: true };
+    const view = { pps: 80, t0: 0, tool: "move", snap: true, loop: false, follow: true, spec: false };
     const sel = { clips: new Set(), track: null, range: null, rangeAll: false, marker: null };
     let playPos = 0;
     let clipboard = null;
@@ -389,7 +1082,7 @@
       return true;
     }
     function applySnapshot(str) {
-      S = JSON.parse(str);
+      S = upgradeState(JSON.parse(str));
       S.rate = SR; // the project rate is a setting, not an edit: undo never changes it
       for (const id of [...sel.clips]) if (!findClip(id)) sel.clips.delete(id);
       if (sel.track && !trackById(sel.track)) sel.track = null;
@@ -415,7 +1108,7 @@
     const TRACK_COLORS = ["--accent-primary", "--info", "--success", "--warning", "--fmt-media-fg", "--fmt-image-fg"];
     function addTrack(name) {
       const n = S.tracks.length;
-      const t = { id: uid("t"), name: name || `Track ${n + 1}`, vol: 0, pan: 0, mute: false, solo: false, color: n % TRACK_COLORS.length, clips: [] };
+      const t = { id: uid("t"), name: name || `Track ${n + 1}`, vol: 0, pan: 0, mute: false, solo: false, color: n % TRACK_COLORS.length, comp: defaultComp(), clips: [] };
       S.tracks.push(t);
       return t;
     }
@@ -423,8 +1116,56 @@
       const src = S.sources[srcId];
       return {
         id: uid("c"), src: srcId, name: stem(src.name), start, srcIn: 0, srcDur: buffers.has(srcId) ? buffers.get(srcId).duration : src.frames / SR, speed: 1, keepPitch: true,
-        gainDb: 0, fadeIn: 0, fadeOut: 0, reverse: false, norm: 0, eq: { low: 0, mid: 0, high: 0 }, gate: { on: false, thr: -45 },
+        gainDb: 0, fadeIn: 0, fadeOut: 0, fadeInShape: "linear", fadeOutShape: "linear", reverse: false, norm: 0, pitch: 0,
+        eq: { bands: defaultEq() }, gate: { on: false, thr: -45 }, fx: defaultFx(),
       };
+    }
+    /* ---- clip and track settings added after the first release; old projects and sessions are upgraded on load */
+    const defaultEq = () => [
+      { t: "highpass", f: 80, q: 0.7071, g: 0, on: false },
+      { t: "lowshelf", f: 120, q: 0.7071, g: 0 },
+      { t: "peaking", f: 400, q: 1, g: 0 },
+      { t: "peaking", f: 2500, q: 1, g: 0 },
+      { t: "highshelf", f: 8000, q: 0.7071, g: 0 },
+      { t: "lowpass", f: 16000, q: 0.7071, g: 0, on: false },
+    ];
+    const defaultFx = () => ({ nr: { on: false, amount: 15, sens: 6, profile: null }, declick: { on: false, strength: 5 }, deess: { on: false, thr: -30, amount: 8 } });
+    const defaultComp = () => ({ on: false, thr: -24, ratio: 3, attack: 10, release: 150, knee: 6, makeup: 0 });
+    const isPass = (b) => b.t === "highpass" || b.t === "lowpass";
+    const bandActive = (b) => (isPass(b) ? !!b.on : Math.abs(b.g) > 0.01);
+    const eqBands = (c) => (c.eq && Array.isArray(c.eq.bands) ? c.eq.bands : []);
+    function upgradeClip(c) {
+      if (!c.eq || !Array.isArray(c.eq.bands)) {
+        const o = c.eq || {}, b = defaultEq();
+        if (o.low || o.mid || o.high) { b[1] = { t: "lowshelf", f: 200, q: 0.7071, g: o.low || 0 }; b[2] = { t: "peaking", f: 1000, q: 0.8, g: o.mid || 0 }; b[4] = { t: "highshelf", f: 4000, q: 0.7071, g: o.high || 0 }; }
+        c.eq = { bands: b };
+      }
+      const fx = defaultFx();
+      c.fx = c.fx && typeof c.fx === "object" ? { nr: { ...fx.nr, ...c.fx.nr }, declick: { ...fx.declick, ...c.fx.declick }, deess: { ...fx.deess, ...c.fx.deess } } : fx;
+      if (!c.gate) c.gate = { on: false, thr: -45 };
+      if (!FADE_SHAPES.some((x) => x[0] === c.fadeInShape)) c.fadeInShape = "linear";
+      if (!FADE_SHAPES.some((x) => x[0] === c.fadeOutShape)) c.fadeOutShape = "linear";
+      if (!Number.isFinite(c.pitch)) c.pitch = 0;
+      return c;
+    }
+    function upgradeState(s) {
+      if (!s.noise || typeof s.noise !== "object") s.noise = {};
+      if (!s.limiter || typeof s.limiter !== "object") s.limiter = { on: false, ceiling: -1 };
+      if (!Array.isArray(s.markers)) s.markers = [];
+      for (const t of s.tracks || []) {
+        t.comp = { ...defaultComp(), ...(t.comp || {}) };
+        for (const c of t.clips) upgradeClip(c);
+      }
+      return s;
+    }
+    const FADE_SHAPES = [["linear", "Linear"], ["equal", "Equal power"], ["exp", "Exponential"], ["scurve", "S-curve"]];
+    /** Fade shapes, k from 0 (silent) to 1 (full): equal power keeps crossfades level, exponential is even in dB (−60 dB start). */
+    function fadeCurve(shape, k) {
+      k = k <= 0 ? 0 : k >= 1 ? 1 : k;
+      if (shape === "equal") return Math.sin((k * Math.PI) / 2);
+      if (shape === "exp") return k <= 0 ? 0 : (Math.pow(10, -3 * (1 - k)) - 0.001) / 0.999;
+      if (shape === "scurve") return 0.5 - 0.5 * Math.cos(k * Math.PI);
+      return k;
     }
     const f32b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let t = ""; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(t); };
     function fixFades(c) {
@@ -506,82 +1247,212 @@
     const rangeOk = () => sel.range && sel.range.b - sel.range.a > 0.002;
 
     /* ---------------------------------------------------------- audio graph */
-    let ac = null, masterGain = null, anaL = null, anaR = null;
+    let ac = null, masterGain = null, masterBus = null, limiterNode = null, anaL = null, anaR = null;
     function ensureAudio() {
       if (!ac) {
         ac = new AudioContext({ latencyHint: "interactive" });
         masterGain = ac.createGain();
         masterGain.gain.value = dbToLin(S.masterDb);
+        masterBus = ac.createGain(); // after the optional limiter: what the speakers and the meter get
         const split = ac.createChannelSplitter(2);
         anaL = ac.createAnalyser(); anaR = ac.createAnalyser();
         anaL.fftSize = 1024; anaR.fftSize = 1024;
-        masterGain.connect(ac.destination);
-        masterGain.connect(split);
+        masterBus.connect(ac.destination);
+        masterBus.connect(split);
         split.connect(anaL, 0); split.connect(anaR, 1);
+        wireLimiter();
       }
       return ac;
     }
+    /** The master limiter in the live preview: a fast compressor at the ceiling. The export uses the exact
+     *  look-ahead limiter of the DSP library instead (true peak, brick wall). */
+    function wireLimiter() {
+      if (!ac) return;
+      try { masterGain.disconnect(); } catch { /* not connected */ }
+      if (limiterNode) { try { limiterNode.disconnect(); } catch { /* gone */ } limiterNode = null; }
+      const lim = S.limiter || {};
+      if (lim.on) {
+        limiterNode = ac.createDynamicsCompressor();
+        limiterNode.threshold.value = clamp(lim.ceiling == null ? -1 : lim.ceiling, -12, 0) - 1;
+        limiterNode.knee.value = 0; limiterNode.ratio.value = 20; limiterNode.attack.value = 0.001; limiterNode.release.value = 0.08;
+        masterGain.connect(limiterNode); limiterNode.connect(masterBus);
+      } else masterGain.connect(masterBus);
+    }
 
-    function reversedFull(srcId) {
-      let r = reversedCache.get(srcId);
+    /* ---- the offline clean-up chain of a clip (de-click → noise reduction → de-ess → gate), run in a worker.
+     *      Results are keyed by source, window and settings, so trimming, moving or splitting a clip reuses them. */
+    const fxCache = new Map();   // key -> { buf, off0, peaks, src, info }
+    const fxJobs = new Map();    // key -> { promise, progress, cancel, src }
+    const fxLast = new Map();    // clip id -> the last view it played (kept while a new setting is prepared)
+    function fxSteps(c) {
+      const fx = c.fx || {}, st = [];
+      if (fx.declick && fx.declick.on) st.push({ type: "declick", strength: fx.declick.strength });
+      if (fx.nr && fx.nr.on) st.push({ type: "denoise", amount: fx.nr.amount, sens: fx.nr.sens, profileId: fx.nr.profile && S.noise && S.noise[fx.nr.profile] ? fx.nr.profile : null });
+      if (fx.deess && fx.deess.on) st.push({ type: "deess", thr: fx.deess.thr, amount: fx.deess.amount });
+      if (c.gate && c.gate.on) st.push({ type: "gate", thr: c.gate.thr });
+      return st;
+    }
+    /** The part of the source the chain runs on: all of it up to 10 minutes, otherwise the clip ±1 s. */
+    function fxWindow(c) {
+      const sl = srcLen(c);
+      if (sl <= 600) return [0, sl];
+      return [Math.max(0, Math.floor(c.srcIn) - 1), Math.min(sl, Math.ceil(c.srcIn + c.srcDur) + 1)];
+    }
+    function fxKey(c) {
+      const st = fxSteps(c);
+      if (!st.length || !buffers.has(c.src)) return "";
+      const [a, b] = fxWindow(c);
+      return `${c.src}|${a}|${b}|${SR}|${JSON.stringify(st)}`;
+    }
+    /** Where a clip reads its samples: { buf, off0 (source seconds at buf[0]), peaks }; null while the chain runs. */
+    function srcView(c, stale) {
+      const key = fxKey(c);
+      if (!key) return buffers.has(c.src) ? { buf: buffers.get(c.src), off0: 0, peaks: peaksOf.get(c.src), src: c.src } : null;
+      const v = fxCache.get(key);
+      if (v) { fxCache.delete(key); fxCache.set(key, v); fxLast.set(c.id, v); return v; }
+      requestFx(c).catch(() => {});
+      if (stale) {
+        const l = fxLast.get(c.id);
+        if (l && l.src === c.src && c.srcIn >= l.off0 - 1e-6 && c.srcIn + c.srcDur <= l.off0 + l.buf.duration + 1e-6) return l;
+      }
+      return null;
+    }
+    let fxRunning = 0;
+    const fxQueue = [];
+    function requestFx(c) {
+      const key = fxKey(c);
+      if (!key) return Promise.resolve(null);
+      if (fxCache.has(key)) return Promise.resolve(fxCache.get(key));
+      const running = fxJobs.get(key);
+      if (running) return running.promise;
+      const b = buffers.get(c.src);
+      const [w0, w1] = fxWindow(c);
+      const f0 = clamp(Math.floor(w0 * SR), 0, b.length), f1 = clamp(Math.ceil(w1 * SR), f0, b.length);
+      const steps = fxSteps(c).map((s) => (s.type === "denoise" ? { ...s, profile: s.profileId ? S.noise[s.profileId] : null } : s));
+      const entry = { progress: 0, src: c.src, name: c.name, cancel: () => {}, promise: null };
+      const make = () => { const out = []; for (let ch = 0; ch < b.numberOfChannels; ch++) out.push(b.getChannelData(ch).slice(f0, f1)); return out; };
+      entry.promise = new Promise((resolve, reject) => {
+        const start = () => {
+          if (entry.dead) { reject(new Error("cancelled")); return; }
+          fxRunning++;
+          const job = runDsp("chain", make, SR, steps, (p) => { entry.progress = p; refreshPrep(); });
+          entry.cancel = job.cancel;
+          job.promise.then(resolve, reject).finally(() => { fxRunning--; const nx = fxQueue.shift(); if (nx) nx(); });
+        };
+        entry.cancel = () => { entry.dead = true; const i = fxQueue.indexOf(start); if (i >= 0) fxQueue.splice(i, 1); reject(new Error("cancelled")); };
+        if (fxRunning < 2) start(); else fxQueue.push(start);
+      }).then((res) => {
+        const ab = new AudioBuffer({ length: Math.max(1, res.chans[0].length), numberOfChannels: res.chans.length, sampleRate: SR });
+        res.chans.forEach((d, i) => ab.copyToChannel(d, i));
+        const v = { buf: ab, off0: f0 / SR, key, src: c.src, peaks: buildPeaks(ab), info: res.info || {} };
+        fxCache.set(key, v);
+        let bytes = 0;
+        for (const x of fxCache.values()) bytes += x.buf.length * x.buf.numberOfChannels * 4;
+        for (const [k, x] of fxCache) { if (bytes < 700e6 || fxCache.size <= 2) break; if (k !== key) { fxCache.delete(k); bytes -= x.buf.length * x.buf.numberOfChannels * 4; } }
+        return v;
+      });
+      fxJobs.set(key, entry);
+      if (alive) setTimeout(() => { if (alive) renderInspector(false); }, 0);
+      const done = () => { if (fxJobs.get(key) === entry) fxJobs.delete(key); refreshPrep(); };
+      entry.promise.then((v) => {
+        done();
+        if (!alive) return;
+        if (v.info && v.info.clicks != null) announce(`De-click repaired ${v.info.clicks} click${v.info.clicks === 1 ? "" : "s"}`);
+        if (playing) restartSoon();
+        markDirty(); renderInspector(false);
+      }, (e) => { done(); if (alive && e && e.message !== "cancelled") toast(`Could not clean up ${c.name}: ${e.message || e}`, "err"); });
+      refreshPrep();
+      return entry.promise;
+    }
+    /** Cancel chain runs that no clip needs any more (a slider moved on). */
+    function pruneFx() {
+      const want = new Set();
+      for (const t of S.tracks) for (const c of t.clips) { const k = fxKey(c); if (k) want.add(k); }
+      for (const [k, j] of fxJobs) if (!want.has(k)) { try { j.cancel(); } catch { /* done */ } fxJobs.delete(k); }
+      refreshPrep();
+    }
+
+    function clearFx() {
+      for (const j of fxJobs.values()) { try { j.cancel(); } catch { /* done */ } }
+      fxJobs.clear(); fxCache.clear(); fxLast.clear(); refreshPrep();
+    }
+
+    /* ---- DSP jobs in a Blob worker built from DSP_LIB (CSP: worker-src blob:); the main thread when workers are blocked. */
+    let dspUrl = null, dspBroken = false;
+    function runDsp(op, makeChans, sr, opts, onProgress) {
+      let worker = null, settled = false, rejectFn = null;
+      const promise = new Promise((resolve, reject) => {
+        rejectFn = reject;
+        const here = () => setTimeout(() => {
+          if (settled) return;
+          try { const r = op === "chain" ? DSP.chain(makeChans(), sr, opts, onProgress) : DSP[op](makeChans(), sr, opts, onProgress); settled = true; resolve(r); }
+          catch (e) { settled = true; reject(e); }
+        }, 16);
+        if (!dspBroken) {
+          try {
+            if (!dspUrl) dspUrl = URL.createObjectURL(new Blob([`"use strict";const DSP=(${DSP_LIB.toString()})();self.onmessage=(e)=>{const d=e.data;try{const p=(v)=>self.postMessage({progress:v});const r=d.op==="chain"?DSP.chain(d.chans,d.sr,d.opts,p):DSP[d.op](d.chans,d.sr,d.opts,p);const out=r.chans||(Array.isArray(r)?r:null);if(out)self.postMessage({result:{chans:out,info:r.info||null}},out.map((x)=>x.buffer));else self.postMessage({result:r},r&&r.data?[r.data.buffer]:[]);}catch(err){self.postMessage({error:String(err&&err.message||err)});}};`], { type: "text/javascript" }));
+            worker = new Worker(dspUrl);
+          } catch { dspBroken = true; worker = null; }
+        }
+        if (!worker) { here(); return; }
+        worker.onmessage = (e) => {
+          const d = e.data || {};
+          if (d.progress != null) { if (onProgress) onProgress(d.progress); return; }
+          settled = true;
+          worker.terminate(); worker = null;
+          if (d.error) reject(new Error(d.error)); else resolve(d.result);
+        };
+        worker.onerror = (e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          if (worker) { worker.terminate(); worker = null; }
+          if (settled) return;
+          dspBroken = true; // a worker that cannot even start (blocked): do the work here
+          here();
+        };
+        const chans = makeChans();
+        worker.postMessage({ op, chans, sr, opts }, chans.map((x) => x.buffer));
+      });
+      return { promise, cancel() { if (settled) return; settled = true; if (worker) { worker.terminate(); worker = null; } rejectFn(new Error("cancelled")); } };
+    }
+
+    const reversedOf = new WeakMap();
+    function reversedBuf(b) {
+      let r = reversedOf.get(b);
       if (!r) {
-        const b = buffers.get(srcId);
         r = new AudioBuffer({ length: b.length, numberOfChannels: b.numberOfChannels, sampleRate: b.sampleRate });
         for (let ch = 0; ch < b.numberOfChannels; ch++) { const d = b.getChannelData(ch).slice(); d.reverse(); r.copyToChannel(d, ch); }
-        reversedCache.set(srcId, r);
+        reversedOf.set(b, r);
       }
       return r;
     }
-    /** The audio a clip plays: the source (or its reverse) with an offset, or a gated copy. */
-    function clipBuffer(c) {
+    /** The audio a clip plays: its stretched copy, or the (cleaned) source with an offset. */
+    function clipBuffer(c, stale) {
       if (needsStretch(c)) {
         const st = stretchCache.get(stretchKey(c));
-        if (!st) { requestStretch(c); return null; } // not ready: the clip stays silent rather than play at the wrong pitch
-        return { buf: st, offset: 0, stretched: true };
+        if (!st) { requestStretch(c).catch(() => {}); return null; } // not ready: silent rather than at the wrong pitch
+        return { buf: st, offset: 0, rate: stretchPlan(c).play };
       }
-      return rawClipBuffer(c);
+      return rawClipBuffer(c, stale);
     }
-    function rawClipBuffer(c) {
-      const b = buffers.get(c.src);
-      if (!c.gate || !c.gate.on) {
-        if (c.reverse) return { buf: reversedFull(c.src), offset: b.duration - (c.srcIn + c.srcDur) };
-        return { buf: b, offset: c.srcIn };
-      }
-      const key = `${c.src}|${c.srcIn.toFixed(5)}|${c.srcDur.toFixed(5)}|${c.reverse ? 1 : 0}|${c.gate.thr}`;
-      let g = gateCache.get(key);
-      if (!g) {
-        g = applyGate(b, c.srcIn, c.srcDur, c.gate.thr, c.reverse);
-        gateCache.set(key, g);
-        if (gateCache.size > 10) gateCache.delete(gateCache.keys().next().value);
-      }
-      return { buf: g, offset: 0 };
-    }
-    /** Noise gate on a region of a buffer: envelope follower, 30 ms hold, 3 ms attack, 60 ms release. */
-    function applyGate(b, srcIn, srcDur, thrDb, rev) {
-      const f0 = clamp(Math.floor(srcIn * SR), 0, b.length);
-      const n = clamp(Math.ceil(srcDur * SR), 1, b.length - f0);
-      const out = new AudioBuffer({ length: n, numberOfChannels: b.numberOfChannels, sampleRate: SR });
-      const thr = dbToLin(thrDb), thrClose = thr * 0.8;
-      const hold = Math.round(0.03 * SR), aCoef = 1 - Math.exp(-1 / (0.003 * SR)), rCoef = 1 - Math.exp(-1 / (0.06 * SR));
-      const dat = [];
-      for (let ch = 0; ch < b.numberOfChannels; ch++) dat.push(b.getChannelData(ch));
-      const o = dat.map(() => new Float32Array(n));
-      let env = 0, open = false, held = 0, gain = 0;
-      for (let i = 0; i < n; i++) {
-        let pk = 0;
-        for (const d of dat) { const v = Math.abs(d[f0 + i]); if (v > pk) pk = v; }
-        env = pk > env ? pk : env + (pk - env) * 0.002;
-        if (env > thr) { open = true; held = hold; } else if (open && env < thrClose) { if (held > 0) held--; else open = false; }
-        gain += ((open ? 1 : 0) - gain) * (open ? aCoef : rCoef);
-        for (let ch = 0; ch < dat.length; ch++) o[ch][i] = dat[ch][f0 + i] * gain;
-      }
-      o.forEach((d, ch) => { if (rev) d.reverse(); out.copyToChannel(d, ch); });
-      return out;
+    function rawClipBuffer(c, stale) {
+      const v = srcView(c, stale);
+      if (!v) return null;
+      const rel = c.srcIn - v.off0;
+      if (c.reverse) { const r = reversedBuf(v.buf); return { buf: r, offset: Math.max(0, v.buf.duration - (rel + c.srcDur)), rate: null }; }
+      return { buf: v.buf, offset: Math.max(0, rel), rate: null };
     }
 
-    /* ---------------------------------------------------------- pitch-preserving speed (WSOLA, off the main thread) */
-    const needsStretch = (c) => Math.abs(c.speed - 1) > 1e-6 && c.keepPitch !== false;
-    const stretchKey = (c) => `${c.src}|${c.srcIn.toFixed(5)}|${c.srcDur.toFixed(5)}|${c.reverse ? 1 : 0}|${c.gate && c.gate.on ? c.gate.thr : "-"}|${c.speed}|${SR}`;
+    /* ---------------------------------------------------------- speed and pitch (WSOLA, off the main thread)
+     *   A clip plays at `play` (its tape rate: the speed when Keep pitch is off, times the pitch shift) after a
+     *   stretch by `ts` = speed / play, so its length is srcDur / speed and its pitch is play × the original. */
+    const pitchRatio = (c) => Math.pow(2, clamp(Number(c.pitch) || 0, -24, 24) / 12);
+    function stretchPlan(c) {
+      const play = (c.keepPitch === false ? c.speed : 1) * pitchRatio(c);
+      return { play, ts: c.speed / play };
+    }
+    const needsStretch = (c) => Math.abs(stretchPlan(c).ts - 1) > 1e-6;
+    const stretchKey = (c) => `${fxKey(c) || c.src}|${c.srcIn.toFixed(5)}|${c.srcDur.toFixed(5)}|${c.reverse ? 1 : 0}|${c.speed}|${c.keepPitch === false ? 0 : 1}|${c.pitch || 0}|${SR}`;
+
     const stretchCache = new Map(); // key -> AudioBuffer
     const stretchJobs = new Map();  // key -> { clipId, job, promise, progress }
     let tsReady = null;
@@ -601,12 +1472,14 @@
     }
     function refreshPrep() {
       if (!prepEl) return;
-      const n = stretchJobs.size;
+      const n = stretchJobs.size + fxJobs.size;
       prepEl.hidden = n === 0;
       if (!n) return;
       let p = 0;
       for (const j of stretchJobs.values()) p += j.progress || 0;
-      prepEl.lastChild.textContent = ` Preparing ${n > 1 ? n + " clips" : "speed change"}… ${Math.round((p / n) * 100)}%`;
+      for (const j of fxJobs.values()) p += j.progress || 0;
+      const what = fxJobs.size && !stretchJobs.size ? (fxJobs.size > 1 ? `Cleaning up ${fxJobs.size} clips` : "Cleaning up") : n > 1 ? `Preparing ${n} clips` : "Preparing speed change";
+      prepEl.lastChild.textContent = ` ${what}… ${Math.round((p / n) * 100)}%`;
     }
     /** Start (or join) the stretch of clip c; resolves with the stretched AudioBuffer. */
     function requestStretch(c) {
@@ -619,16 +1492,19 @@
       for (const [k, j] of stretchJobs) if (j.clipId === c.id && k !== key) { j.job && j.job.cancel(); stretchJobs.delete(k); }
       const entry = { clipId: c.id, job: null, promise: null, progress: 0 };
       stretchJobs.set(key, entry);
-      const sp = c.speed, rate = SR, frames0 = Math.round(c.srcDur * SR);
+      const rate = SR, frames0 = Math.round(c.srcDur * SR), plan = stretchPlan(c);
+      const snapC = clone(c);
       entry.promise = (async () => {
         const TS = await loadStretcher();
-        const cb = rawClipBuffer(c);
+        if (fxKey(snapC)) await requestFx(snapC);
+        const cb = rawClipBuffer(snapC);
+        if (!cb) throw new Error("empty");
         const chans = [];
         const f0 = clamp(Math.round(cb.offset * SR), 0, cb.buf.length);
         const f1 = clamp(f0 + frames0, f0, cb.buf.length);
         for (let ch = 0; ch < cb.buf.numberOfChannels; ch++) chans.push(cb.buf.getChannelData(ch).slice(f0, f1));
         if (!chans.length || !chans[0].length) throw new Error("empty");
-        entry.job = TS.job(chans, rate, sp, { onProgress: (p) => { entry.progress = p; refreshPrep(); } });
+        entry.job = TS.job(chans, rate, plan.ts, { onProgress: (p) => { entry.progress = p; refreshPrep(); } });
         const out = await entry.job.promise;
         const ab = new AudioBuffer({ length: out[0].length, numberOfChannels: out.length, sampleRate: rate });
         out.forEach((d, i) => ab.copyToChannel(d, i));
@@ -639,33 +1515,40 @@
         return ab;
       })();
       const done = () => { if (stretchJobs.get(key) === entry) stretchJobs.delete(key); refreshPrep(); };
-      entry.promise.then(() => { done(); if (alive) { if (playing) restartSoon(); markDirty(); } }, (e) => { done(); if (alive && e && e.message !== "cancelled" && e.message !== "empty") toast("Could not change the speed without changing the pitch. Turn off Keep pitch to use tape-style speed."); });
+      entry.promise.then(() => { done(); if (alive) { if (playing) restartSoon(); markDirty(); } }, (e) => { done(); if (alive && e && e.message !== "cancelled" && e.message !== "empty") toast("Could not change the speed or pitch here. Turn off Keep pitch and set the pitch to 0 to use tape-style speed."); });
       refreshPrep();
       return entry.promise;
     }
-    /** Ask for every stretch the project needs (called after edits so Play does not wait). */
+    /** Ask for every clean-up and stretch the project needs (after edits, so Play does not wait). */
     let prefetchTimer = 0;
     function prefetchStretches() {
       clearTimeout(prefetchTimer);
       prefetchTimer = setTimeout(() => {
         if (!alive) return;
-        for (const t of S.tracks) for (const c of t.clips) if (needsStretch(c) && buffers.has(c.src)) requestStretch(c).catch(() => {});
+        pruneFx();
+        for (const t of S.tracks) for (const c of t.clips) {
+          if (!buffers.has(c.src)) continue;
+          if (fxKey(c)) requestFx(c).catch(() => {});
+          if (needsStretch(c)) requestStretch(c).catch(() => {});
+        }
       }, 220);
     }
-    /** Resolve once every stretched clip that overlaps [from, to) is ready. */
+    const clipReady = (c) => (!fxKey(c) || fxCache.has(fxKey(c))) && (!needsStretch(c) || stretchCache.has(stretchKey(c)));
+    /** Resolve once every clip that overlaps [from, to) is cleaned up and stretched. */
     async function ensureStretched(from, to) {
       const waits = [];
       for (const t of S.tracks) for (const c of t.clips) {
-        if (!needsStretch(c) || !buffers.has(c.src) || clipEnd(c) <= from || c.start >= to) continue;
-        if (!stretchCache.has(stretchKey(c))) waits.push(requestStretch(c).catch(() => null));
+        if (!buffers.has(c.src) || clipEnd(c) <= from || c.start >= to || clipReady(c)) continue;
+        waits.push((needsStretch(c) ? requestStretch(c) : requestFx(c)).catch(() => null));
       }
       if (waits.length) await Promise.all(waits);
     }
+    const anyUnready = (from, to) => S.tracks.some((t) => t.clips.some((c) => buffers.has(c.src) && clipEnd(c) > from && c.start < to && !clipReady(c)));
 
     const panGains = (pan) => { const p = clamp(pan, -1, 1); return [p > 0 ? Math.cos(p * Math.PI / 2) : 1, p < 0 ? Math.cos(-p * Math.PI / 2) : 1]; };
     const trackLevel = (t, anySolo) => (anySolo ? (t.solo ? 1 : 0) : (t.mute ? 0 : 1)) * dbToLin(t.vol);
 
-    /** Gain automation for one clip: its gain, normalisation and the two fades.
+    /** Gain automation for one clip: its gain, normalisation and the two fades (with their shapes).
      *  `fromPos` (timeline seconds) happens at ctx time `baseT`. */
     function scheduleGain(param, c, fromPos, baseT) {
       const g = dbToLin(c.gainDb) * (c.norm || 1);
@@ -673,22 +1556,49 @@
       const fi = Math.min(c.fadeIn, dur), fo = Math.min(c.fadeOut, dur - fi);
       const tau0 = Math.max(fromPos, c.start) - c.start;
       const T = (tau) => baseT + (c.start + tau - fromPos);
-      const env = (tau) => (fi > 0 && tau < fi ? tau / fi : fo > 0 && tau > dur - fo ? Math.max(0, (dur - tau) / fo) : 1);
       param.cancelScheduledValues(0);
-      param.setValueAtTime(g * env(tau0), T(tau0));
-      if (fi > 0 && tau0 < fi) param.linearRampToValueAtTime(g, T(fi));
+      param.setValueAtTime(g * clipEnv(c, tau0), T(tau0));
+      const curve = (a, b, fn) => {
+        // a ramp drawn from 2 points per 10 ms (Web Audio interpolates linearly between them)
+        if (b - a < 1e-4) return;
+        const n = clamp(Math.ceil((b - a) * 200), 2, 2048);
+        const v = new Float32Array(n);
+        for (let i = 0; i < n; i++) v[i] = g * fn(a + ((b - a) * i) / (n - 1));
+        try { param.setValueCurveAtTime(v, T(a), b - a); } catch { param.linearRampToValueAtTime(v[n - 1], T(b)); }
+      };
+      const inCurve = fi > 0 && tau0 < fi;
+      if (inCurve) curve(tau0, fi, (tau) => fadeCurve(c.fadeInShape, tau / fi));
       if (fo > 0) {
         const ts = Math.max(tau0, fi, dur - fo);
-        if (ts > tau0) param.setValueAtTime(g, T(ts));
-        param.linearRampToValueAtTime(0, T(dur));
+        if (ts > tau0 && !(inCurve && ts - fi < 1e-6)) { try { param.setValueAtTime(g * clipEnv(c, ts), T(ts)); } catch { /* overlaps the fade-in curve end */ } }
+        curve(ts, dur, (tau) => fadeCurve(c.fadeOutShape, (dur - tau) / fo));
       }
     }
+    /** The fade envelope (0..1) of a clip at tau seconds into it. */
+    function clipEnv(c, tau) {
+      const dur = clipDur(c), fi = Math.min(c.fadeIn, dur), fo = Math.min(c.fadeOut, dur - fi);
+      if (fi > 0 && tau < fi) return fadeCurve(c.fadeInShape, tau / fi);
+      if (fo > 0 && tau > dur - fo) return fadeCurve(c.fadeOutShape, (dur - tau) / fo);
+      return 1;
+    }
 
+    const activeBands = (c) => eqBands(c).filter(bandActive);
+    const bandSig = (c) => activeBands(c).map((b) => b.t).join(",");
+    /** Band settings onto a BiquadFilterNode. Web Audio reads the Q of low/high-pass filters in dB (resonance), so a
+     *  linear Q (0.7071 = Butterworth) is converted; shelves ignore Q (fixed slope), as in DSP.biquad. */
+    function setBand(node, b, now) {
+      const q = isPass(b) ? 20 * Math.log10(Math.max(0.1, b.q || 0.7071)) : b.q || 1;
+      const f = clamp(b.f, 10, SR * 0.49);
+      if (now == null) { node.frequency.value = f; node.Q.value = q; node.gain.value = b.g || 0; return; }
+      node.frequency.setTargetAtTime(f, now, 0.012);
+      node.Q.setTargetAtTime(q, now, 0.012);
+      node.gain.setTargetAtTime(b.g || 0, now, 0.012);
+    }
     function buildClip(actx, out, c, o) {
       if (!buffers.has(c.src)) return null;
-      const cb = clipBuffer(c);
+      const cb = clipBuffer(c, o.stale);
       if (!cb) return null;
-      const sp = cb.stretched ? 1 : clamp(c.speed, 0.05, 16);
+      const sp = cb.rate != null ? cb.rate : clamp(c.speed, 0.05, 16);
       const end = Math.min(clipEnd(c), o.to);
       const startPos = Math.max(c.start, o.from);
       const dur = end - startPos;
@@ -698,23 +1608,29 @@
       src.playbackRate.value = sp;
       const eq = [];
       let tail = src;
-      if (c.eq && (c.eq.low || c.eq.mid || c.eq.high)) {
-        const mk = (type, f, gdb, q) => { const n = actx.createBiquadFilter(); n.type = type; n.frequency.value = f; n.gain.value = gdb; if (q) n.Q.value = q; return n; };
-        eq.push(mk("lowshelf", 200, c.eq.low), mk("peaking", 1000, c.eq.mid, 0.8), mk("highshelf", 4000, c.eq.high));
-        for (const n of eq) { tail.connect(n); tail = n; }
-      }
+      for (const b of activeBands(c)) { const n = actx.createBiquadFilter(); n.type = b.t; setBand(n, b); tail.connect(n); tail = n; eq.push(n); }
       const gn = actx.createGain();
       tail.connect(gn); gn.connect(out);
-      const when = o.base + (startPos - o.from);
-      const skip = startPos - c.start;
+      const lead = o.lead || 0; // a compressed track starts early by the compressor's look-ahead
+      let when = o.base + (startPos - o.from) - lead;
+      let skip = startPos - c.start;
+      if (when < o.floor) { skip += o.floor - when; when = o.floor; }
       src.start(when, Math.min(cb.offset + skip * sp, Math.max(0, cb.buf.duration - 1e-4)));
-      src.stop(when + dur);
-      scheduleGain(gn.gain, c, o.from, o.base);
-      return { src, gn, eq };
+      src.stop(o.base + (end - o.from) - lead);
+      scheduleGain(gn.gain, c, o.from, o.base - lead);
+      return { src, gn, eq, sig: bandSig(c), fk: fxKey(c) };
     }
+    /** Track compressor (Web Audio's): settings onto a DynamicsCompressorNode. */
+    function setComp(node, cp, now) {
+      const set = (p, v) => (now == null ? (p.value = v) : p.setTargetAtTime(v, now, 0.02));
+      set(node.threshold, clamp(cp.thr, -60, 0)); set(node.ratio, clamp(cp.ratio, 1, 20)); set(node.knee, clamp(cp.knee == null ? 6 : cp.knee, 0, 40));
+      set(node.attack, clamp(cp.attack / 1000, 0.0005, 1)); set(node.release, clamp(cp.release / 1000, 0.01, 1));
+    }
+    const compOn = (t) => !!(t.comp && t.comp.on);
     function buildGraph(actx, dest, o) {
       const g = { clipNodes: new Map(), trackNodes: new Map(), srcs: [], from: o.from, to: o.to, base: o.base };
       const anySolo = S.tracks.some((t) => t.solo);
+      const floorT = actx instanceof OfflineAudioContext ? 0 : actx.currentTime;
       for (const t of S.tracks) {
         const lvl = trackLevel(t, anySolo);
         if (o.skipSilent && lvl === 0) continue;
@@ -727,10 +1643,22 @@
         gL.gain.value = pl; gR.gain.value = pr;
         gain.connect(split); split.connect(gL, 0); split.connect(gR, 1);
         gL.connect(merge, 0, 0); gR.connect(merge, 0, 1); merge.connect(dest);
-        g.trackNodes.set(t.id, { gain, gL, gR, split, merge });
+        let input = gain, comp = null, makeup = null;
+        if (compOn(t)) {
+          // clips → compressor → make-up gain → volume and pan
+          input = actx.createGain();
+          input.channelCount = 2; input.channelCountMode = "explicit"; input.channelInterpretation = "speakers";
+          comp = actx.createDynamicsCompressor();
+          setComp(comp, t.comp);
+          makeup = actx.createGain();
+          makeup.gain.value = dbToLin(clamp(t.comp.makeup || 0, -12, 24));
+          input.connect(comp); comp.connect(makeup); makeup.connect(gain);
+        }
+        g.trackNodes.set(t.id, { gain, gL, gR, split, merge, input, comp, makeup });
+        const lead = comp ? compLatency : 0;
         for (const c of t.clips) {
           if (clipEnd(c) <= o.from || c.start >= o.to) continue;
-          const n = buildClip(actx, gain, c, o);
+          const n = buildClip(actx, input, c, { ...o, lead, floor: floorT });
           if (n) { g.clipNodes.set(c.id, n); g.srcs.push(n.src); }
         }
       }
@@ -738,8 +1666,24 @@
     }
     function killGraph(g) {
       for (const s of g.srcs) { try { s.stop(); } catch { /* not started */ } try { s.disconnect(); } catch { /* gone */ } }
-      for (const tn of g.trackNodes.values()) { try { tn.gain.disconnect(); tn.merge.disconnect(); } catch { /* gone */ } }
+      for (const tn of g.trackNodes.values()) { try { tn.gain.disconnect(); tn.merge.disconnect(); if (tn.input !== tn.gain) tn.input.disconnect(); } catch { /* gone */ } }
     }
+    /** How late a DynamicsCompressorNode's output is (its look-ahead), measured once: compressed tracks start that much earlier. */
+    let compLatency = 0.006;
+    (async () => {
+      try {
+        const oc = new OfflineAudioContext(1, 2048, 48000);
+        const b = new AudioBuffer({ length: 64, numberOfChannels: 1, sampleRate: 48000 });
+        b.getChannelData(0)[0] = 0.5;
+        const s = oc.createBufferSource(); s.buffer = b;
+        const cp = oc.createDynamicsCompressor(); cp.threshold.value = 0; cp.ratio.value = 1;
+        s.connect(cp); cp.connect(oc.destination); s.start(0);
+        const out = (await oc.startRendering()).getChannelData(0);
+        let bi = 0;
+        for (let i = 1; i < out.length; i++) if (Math.abs(out[i]) > Math.abs(out[bi])) bi = i;
+        if (Math.abs(out[bi]) > 0.01) compLatency = bi / 48000;
+      } catch { /* keep the default */ }
+    })();
 
     /* ---------------------------------------------------------- playback */
     let playing = false;
@@ -761,7 +1705,7 @@
       return clamp(it.from + Math.max(0, now - it.base), it.from, it.to);
     }
     function mkIter(from, to, base) {
-      const g = buildGraph(ac, masterGain, { from, to, base });
+      const g = buildGraph(ac, masterGain, { from, to, base, stale: true });
       return { g, from, to, base, end: base + (to - from) };
     }
     async function play(mode) {
@@ -779,7 +1723,7 @@
         from = playPos >= r.a && playPos < r.b - 0.01 ? playPos : r.a; to = r.b;
       } else if (from >= total - 0.01) from = 0;
       if (to - from < 0.005) return;
-      if (S.tracks.some((t) => t.clips.some((c) => needsStretch(c) && clipEnd(c) > from && c.start < to && !stretchCache.has(stretchKey(c))))) {
+      if (anyUnready(from, to)) {
         if (starting) return;
         starting = true;
         try { await ensureStretched(from, to); } finally { starting = false; }
@@ -905,10 +1849,12 @@
       if (now - lastGrainAt < 90) return;
       lastGrainAt = now;
       stopGrain();
-      grain = buildGraph(ac, masterGain, { from: t, to: t + 0.14, base: ac.currentTime + 0.005 });
+      grain = buildGraph(ac, masterGain, { from: t, to: t + 0.14, base: ac.currentTime + 0.005, stale: true });
     }
     /** Push parameter changes (volume, pan, mute, solo, gain, fades, EQ) into the running preview. */
+    let limSig = "";
     function applyLive() {
+      if (ac) { const ls = JSON.stringify(S.limiter || {}); if (ls !== limSig) { limSig = ls; wireLimiter(); } }
       if (!playing || !ac) { if (ac && masterGain) masterGain.gain.setTargetAtTime(dbToLin(S.masterDb), ac.currentTime, 0.01); return; }
       const now = ac.currentTime;
       masterGain.gain.setTargetAtTime(dbToLin(S.masterDb), now, 0.01);
@@ -919,15 +1865,18 @@
           const tn = it.g.trackNodes.get(t.id);
           if (!tn) { restartSoon(); return; }
           tn.gain.gain.setTargetAtTime(trackLevel(t, anySolo), now, 0.012);
+          if (!!tn.comp !== compOn(t)) { restartSoon(); return; }
+          if (tn.comp) { setComp(tn.comp, t.comp, now); tn.makeup.gain.setTargetAtTime(dbToLin(clamp(t.comp.makeup || 0, -12, 24)), now, 0.02); }
           const [pl, pr] = panGains(t.pan);
           tn.gL.gain.setTargetAtTime(pl, now, 0.012); tn.gR.gain.setTargetAtTime(pr, now, 0.012);
           for (const c of t.clips) {
             const n = it.g.clipNodes.get(c.id);
             const active = clipEnd(c) > pos && c.start < it.to;
             if (!n) { if (active) { restartSoon(); return; } continue; }
-            const wantEq = c.eq.low || c.eq.mid || c.eq.high;
-            if (wantEq && !n.eq.length) { restartSoon(); return; }
-            if (n.eq.length) { n.eq[0].gain.setTargetAtTime(c.eq.low, now, 0.012); n.eq[1].gain.setTargetAtTime(c.eq.mid, now, 0.012); n.eq[2].gain.setTargetAtTime(c.eq.high, now, 0.012); }
+            if (n.sig !== bandSig(c)) { restartSoon(); return; }
+            const fk = fxKey(c);
+            if (n.fk !== fk && (!fk || fxCache.has(fk))) { restartSoon(); return; }
+            activeBands(c).forEach((b, i) => setBand(n.eq[i], b, now));
             scheduleGain(n.gn.gain, c, Math.max(pos, it.from), now + 0.004);
           }
         }
@@ -1010,6 +1959,13 @@
       // markers
       for (const m of S.markers) {
         const x = xOf(m.t);
+        if (m.end != null) {
+          const xe = xOf(m.end);
+          if (xe >= 0 && x <= laneW) {
+            g.fillStyle = sel.marker === m.id ? COL["--accent-primary"] : COL["--warning"];
+            g.globalAlpha = 0.22; g.fillRect(x, 0, xe - x, ruler - 8); g.globalAlpha = 0.8; g.fillRect(xe - 0.5, 0, 1.5, ruler); g.globalAlpha = 1;
+          }
+        }
         if (x < -80 || x > laneW + 8) continue;
         const on = sel.marker === m.id;
         g.fillStyle = on ? COL["--accent-primary"] : COL["--warning"];
@@ -1030,6 +1986,53 @@
     }
 
     const tmpPk = [0, 0];
+    /* ---- spectrogram view: computed once per (cleaned) source in the DSP worker, kept as 2048-column image tiles */
+    const specOf = new WeakMap();
+    const SPEC_STOPS = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
+    function specFor(buf) {
+      let s = specOf.get(buf);
+      if (s) return s.tiles ? s : null;
+      s = { tiles: null };
+      specOf.set(buf, s);
+      const job = runDsp("spectrogram", () => { const out = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) out.push(buf.getChannelData(ch).slice()); return out; }, buf.sampleRate, { N: 1024, hop: 512, rows: 96 });
+      job.promise.then((r) => {
+        const TW = 2048, tiles = [];
+        const lut = new Uint8ClampedArray(256 * 3);
+        for (let v = 0; v < 256; v++) {
+          const p = (v / 255) * (SPEC_STOPS.length - 1), i = Math.min(SPEC_STOPS.length - 2, Math.floor(p)), f = p - i;
+          for (let k = 0; k < 3; k++) lut[v * 3 + k] = SPEC_STOPS[i][k] + (SPEC_STOPS[i + 1][k] - SPEC_STOPS[i][k]) * f;
+        }
+        for (let c0 = 0; c0 < r.cols; c0 += TW) {
+          const w = Math.min(TW, r.cols - c0);
+          const cv = document.createElement("canvas");
+          cv.width = w; cv.height = r.rows;
+          const cx = cv.getContext("2d"), img = cx.createImageData(w, r.rows);
+          for (let x = 0; x < w; x++) for (let y = 0; y < r.rows; y++) {
+            const v = r.data[(c0 + x) * r.rows + (r.rows - 1 - y)], o = (y * w + x) * 4;
+            img.data[o] = lut[v * 3]; img.data[o + 1] = lut[v * 3 + 1]; img.data[o + 2] = lut[v * 3 + 2]; img.data[o + 3] = 255;
+          }
+          cx.putImageData(img, 0, 0);
+          tiles.push({ cv, c0, w });
+        }
+        s.cols = r.cols; s.rows = r.rows; s.hop = r.hop; s.sr = r.sr; s.tiles = tiles;
+        if (alive) markDirty();
+      }, () => { specOf.delete(buf); });
+      return null;
+    }
+    function drawSpec(g, c, sp, off0, x0, yT, yB) {
+      const k = sp.hop / sp.sr; // seconds per column
+      const sEnd = c.srcIn + c.srcDur;
+      // timeline x of a column edge
+      const xAt = (col) => x0 + ((c.reverse ? sEnd - (col * k + off0) : col * k + off0 - c.srcIn) / c.speed) * view.pps;
+      g.imageSmoothingEnabled = true;
+      for (const t of sp.tiles) {
+        const xa = xAt(t.c0), xb = xAt(t.c0 + t.w);
+        const l = Math.min(xa, xb), r = Math.max(xa, xb);
+        if (r < -2 || l > laneW + 2) continue;
+        if (!c.reverse) g.drawImage(t.cv, 0, 0, t.w, sp.rows, xa, yT, xb - xa, yB - yT);
+        else { g.save(); g.translate(xa, 0); g.scale(-1, 1); g.drawImage(t.cv, 0, 0, t.w, sp.rows, 0, yT, xa - xb, yB - yT); g.restore(); }
+      }
+    }
     function drawClip(g, c, ti, H, selected, dim) {
       const x0 = xOf(c.start), x1 = xOf(clipEnd(c));
       if (x1 < -2 || x0 > laneW + 2) return;
@@ -1044,10 +2047,13 @@
       g.fillStyle = col;
       g.fillRect(x0, top, w, bot - top);
       g.globalAlpha = dim ? 0.35 : 1;
-      // waveform
-      const pk = peaksOf.get(c.src);
+      // waveform (of the cleaned audio once it is ready), or the spectrogram
+      const vw = srcView(c, true) || { peaks: peaksOf.get(c.src), off0: 0, buf: buffers.get(c.src) };
+      const pk = vw.peaks, off0 = vw.off0 || 0;
       const midY = (top + lab + bot) / 2, hh = (bot - top - lab) / 2 - 2;
-      if (pk) {
+      const spec = view.spec && vw.buf ? specFor(vw.buf) : null;
+      if (spec) drawSpec(g, c, spec, off0, x0, top + lab, bot);
+      else if (pk) {
         const amp = dbToLin(c.gainDb) * (c.norm || 1);
         const dur = clipDur(c);
         const fi = Math.min(c.fadeIn, dur), fo = Math.min(c.fadeOut, dur - fi);
@@ -1061,10 +2067,10 @@
           let s0, s1;
           if (!c.reverse) { s0 = c.srcIn + tl0 * sp; s1 = c.srcIn + tl1 * sp; }
           else { s0 = sEnd - tl1 * sp; s1 = sEnd - tl0 * sp; }
+          s0 -= off0; s1 -= off0;
           peakRange(pk, s0 * SR, Math.max(s0 * SR + 1, s1 * SR), tmpPk);
           const tm = (tl0 + tl1) / 2;
-          const e = fi > 0 && tm < fi ? tm / fi : fo > 0 && tm > dur - fo ? (dur - tm) / fo : 1;
-          const k = amp * e;
+          const k = amp * (fi > 0 || fo > 0 ? clipEnv(c, tm) : 1);
           const mx = clamp(tmpPk[1] * k, -1, 1), mn = clamp(tmpPk[0] * k, -1, 1);
           const y0 = midY - mx * hh, hgt = Math.max(1 / dpr + 0.4, (mx - mn) * hh);
           g.fillRect(px, y0, step + 0.3, hgt);
@@ -1077,22 +2083,19 @@
       g.globalAlpha = 1;
       // fades
       const dur = clipDur(c);
-      if (c.fadeIn > 0) {
-        const fx = x0 + c.fadeIn * view.pps;
+      // fades: the shaded part is what the fade takes away, the line is its shape
+      const fadeShape = (xa, xb, shape, rising) => {
+        const n = clamp(Math.ceil(Math.abs(xb - xa) / 3), 2, 200), yT = top + lab, yB = bot;
+        const pts = [];
+        for (let i = 0; i <= n; i++) { const k = i / n; const x = xa + (xb - xa) * k; pts.push([x, yB - (yB - yT) * fadeCurve(shape, rising ? k : 1 - k)]); }
         g.fillStyle = COL["--bg-surface"]; g.globalAlpha = 0.55;
-        g.beginPath(); g.moveTo(x0, top + lab); g.lineTo(fx, top + lab); g.lineTo(x0, bot); g.closePath(); g.fill();
+        g.beginPath(); g.moveTo(xa, yT); g.lineTo(xb, yT); for (let i = n; i >= 0; i--) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); g.fill();
         g.globalAlpha = 1;
         g.strokeStyle = COL["--text-primary"]; g.lineWidth = 1.2;
-        g.beginPath(); g.moveTo(x0, bot); g.lineTo(fx, top + lab); g.stroke();
-      }
-      if (c.fadeOut > 0) {
-        const fx = x1 - c.fadeOut * view.pps;
-        g.fillStyle = COL["--bg-surface"]; g.globalAlpha = 0.55;
-        g.beginPath(); g.moveTo(x1, top + lab); g.lineTo(fx, top + lab); g.lineTo(x1, bot); g.closePath(); g.fill();
-        g.globalAlpha = 1;
-        g.strokeStyle = COL["--text-primary"]; g.lineWidth = 1.2;
-        g.beginPath(); g.moveTo(fx, top + lab); g.lineTo(x1, bot); g.stroke();
-      }
+        g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
+      };
+      if (c.fadeIn > 0) fadeShape(x0, x0 + Math.min(c.fadeIn, dur) * view.pps, c.fadeInShape, true);
+      if (c.fadeOut > 0) fadeShape(x1 - Math.min(c.fadeOut, dur) * view.pps, x1, c.fadeOutShape, false);
       // label strip
       g.fillStyle = col; g.globalAlpha = selected ? 0.9 : 0.55;
       g.fillRect(x0, top, w, lab);
@@ -1100,7 +2103,8 @@
       g.fillStyle = COL["--bg-canvas"];
       g.font = "600 11px " + getComputedStyle(root).getPropertyValue("--font-sans");
       g.textBaseline = "middle";
-      const tags = [c.reverse ? "rev" : "", c.speed !== 1 ? `${+c.speed.toFixed(2)}×${c.keepPitch === false ? " tape" : ""}` : "", c.gate && c.gate.on ? "gate" : "", c.norm ? "norm" : "", c.gainDb ? `${c.gainDb > 0 ? "+" : ""}${c.gainDb.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
+      const fxOn = c.fx && ((c.fx.nr && c.fx.nr.on) || (c.fx.declick && c.fx.declick.on) || (c.fx.deess && c.fx.deess.on));
+      const tags = [c.reverse ? "rev" : "", c.speed !== 1 ? `${+c.speed.toFixed(2)}×${c.keepPitch === false ? " tape" : ""}` : "", c.pitch ? `${c.pitch > 0 ? "+" : ""}${c.pitch} st` : "", fxOn ? "clean" : "", activeBands(c).length ? "EQ" : "", c.gate && c.gate.on ? "gate" : "", c.norm ? "norm" : "", c.gainDb ? `${c.gainDb > 0 ? "+" : ""}${c.gainDb.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
       if (w > 28) g.fillText(tags ? `${c.name}  ·  ${tags}` : c.name, Math.max(x0, 0) + 6, top + lab / 2 + 0.5);
       g.restore();
       // border + handles
@@ -1277,6 +2281,8 @@
         drawMeter();
         again = again || meterL > 0.002 || meterR > 0.002;
       }
+      if (grEl) { updateGr(); if (playing) again = true; }
+      if (rec) { drawRec(); again = true; }
       if (again) kick();
     }
     function drawMeter() {
@@ -1327,6 +2333,7 @@
         btn("zin", { ic: "zoomIn", label: "Zoom in", key: "+", cls: "ed-audio-hide-s", onClick: () => zoomStep(1) }),
         btn("fit", { ic: "fit", label: "Fit project in view", key: "F", cls: "ed-audio-hide-s", onClick: fitView }),
         btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
+        btn("spec", { ic: "spectrum", label: "Spectrogram view", key: "G", toggle: true, onClick: () => toggleSpec() }),
       ],
       open: { run: () => fileInput.click(), text: "Add", label: "Add audio or video files", attrs: { "data-id": "add" } },
       newDoc: { run: () => newProject(true), label: "New project", title: "New project (clears this session)", attrs: { "data-id": "new" } },
@@ -1384,6 +2391,10 @@
     const clockEl = el("output", { class: "ed-audio-clock", "aria-label": "Playhead position", text: "0:00.00" });
     const selReadout = el("span", { class: "ed-audio-selro" });
     const prepEl = el("span", { class: "ed-audio-prep", role: "status", hidden: true }, el("span", { class: "ed-audio-spin", "aria-hidden": "true" }), " Preparing…");
+    const recTime = el("output", { class: "ed-audio-rec__t", text: "0:00.0" });
+    const recBar = el("i");
+    const recLvl = el("span", { class: "ed-audio-rec__lvl", role: "meter", "aria-label": "Input level", "aria-valuemin": "-60", "aria-valuemax": "0", "aria-valuenow": "-60" }, recBar);
+    const recEl = el("span", { class: "ed-audio-rec", hidden: true, role: "status" }, el("span", { class: "ed-audio-rec__dot", "aria-hidden": "true" }), el("span", { text: "Recording" }), recTime, recLvl);
     const meterCv = el("canvas", { class: "ed-audio-meter", width: 120, height: 14, "aria-label": "Output level" });
     const meterCtx = meterCv.getContext("2d");
     const masterRange = el("input", { type: "range", min: "-40", max: "12", step: "0.5", value: "0", class: "ed-audio-range", "aria-label": "Master volume", title: TOUCH ? "Master volume (double-tap the speaker to reset)" : "Master volume (double-click to reset)" });
@@ -1395,8 +2406,9 @@
         btn("stop", { ic: "stop", label: "Stop and return to where playing began", onClick: stop }),
         btn("toend", { ic: "end", label: "Go to end", key: "End", onClick: () => { seek(projectDur()); ensureVisible(projectDur()); } }),
         btn("loop", { ic: "loop", label: "Loop the selection (or the whole project)", key: "⇧L", toggle: true, onClick: toggleLoop }),
+        btn("rec", { ic: "record", label: "Record", key: "⇧R", toggle: true, cls: "ed-audio-recb", onClick: () => toggleRecord() }),
         btn("playsel", { text: "Play selection", label: "Play the selected range once", key: "⇧Space", cls: "ed-audio-btn--text ed-audio-hide-s", onClick: () => play("selection") })),
-      el("div", { class: "ed-audio-tp__t" }, clockEl, selReadout, prepEl),
+      el("div", { class: "ed-audio-tp__t" }, clockEl, selReadout, prepEl, recEl),
       el("div", { class: "ed-audio-tp__r" },
         el("label", { class: "ed-audio-vol" }, icon("volume"), masterRange, masterOut),
         meterCv));
@@ -1513,19 +2525,19 @@
     const selectedClips = () => [...sel.clips].map(findClip).filter(Boolean);
 
     /* ---------------------------------------------------------- snapping */
-    function snapPoints(excludeIds) {
+    function snapPoints(excludeIds, noRange) {
       const pts = [0, playPos];
       for (const m of S.markers) pts.push(m.t);
-      if (rangeOk()) pts.push(sel.range.a, sel.range.b);
+      if (rangeOk() && !noRange) pts.push(sel.range.a, sel.range.b); // a range being drawn never snaps to itself (its end would stick)
       for (const t of S.tracks) for (const c of t.clips) if (!excludeIds || !excludeIds.has(c.id)) pts.push(c.start, clipEnd(c));
       return pts;
     }
     /** Closest snap point to any of `ts`: returns the offset to add (0 when none is near). */
-    function snapDelta(ts, excludeIds, off) {
+    function snapDelta(ts, excludeIds, off, noRange) {
       if (!view.snap || off) { snapGuide = null; return 0; }
       const thr = (coarseMQ.matches ? 14 : 9) / view.pps;
       let best = null, bestAbs = thr;
-      const pts = snapPoints(excludeIds);
+      const pts = snapPoints(excludeIds, noRange);
       for (const t of ts) for (const p of pts) { const d = p - t; if (Math.abs(d) < bestAbs) { bestAbs = Math.abs(d); best = { d, p }; } }
       snapGuide = best ? best.p : null;
       return best ? best.d : 0;
@@ -1641,9 +2653,11 @@
         longPress = setTimeout(() => {
           longPress = 0;
           if (!drag || drag.pid !== e.pointerId || drag.moved || pinch) return;
-          const d = drag; drag = null; snapGuide = null;
+          const d = drag; snapGuide = null;
           if (d.before !== snap()) applySnapshot(d.before);
-          try { navigator.vibrate && navigator.vibrate(12); } catch { /* no haptics */ }
+          // Hold, then drag: the finger now selects a time range (no tool switch). Lifting it leaves the menu open.
+          drag = { ...d, type: "holdRange", anchor: Math.max(0, t), moved: false, before: snap(), sx: cx, sy: cy };
+          try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(12); } catch { /* no haptics */ }
           openContextMenu(cx, cy, ti, t);
         }, 480);
       }
@@ -1676,6 +2690,7 @@
       const t = tOf(e.clientX - laneLeft());
       d.lastEv = e;
       if (d.type === "tap") { drag = { ...d, type: "pan" }; return; }
+      if (d.type === "holdRange") { closeMenu(); d.type = "range"; if (sel.clips.size) { sel.clips.clear(); } announce("Selecting a range"); }
       if (d.type === "pan") { view.t0 = Math.max(0, d.t0 - dx / view.pps); markDirty(); return; }
       autoScroll(e.clientX);
       if (d.type === "move") {
@@ -1717,7 +2732,7 @@
         if (playing) applyLive();
       } else if (d.type === "range") {
         let a = d.anchor, b = t;
-        b += snapDelta([b], null, e.altKey);
+        b += snapDelta([b], null, e.altKey, true);
         if (!sel.range) { sel.clips.clear(); }
         sel.range = { a: Math.max(0, Math.min(a, b)), b: Math.max(0, Math.max(a, b)) };
         sel.track = S.tracks[d.ti] ? S.tracks[d.ti].id : null;
@@ -1726,7 +2741,7 @@
         markDirty(); refreshInfo();
       } else if (d.type === "rangeEdge") {
         let tt = Math.max(0, t);
-        tt += snapDelta([tt], null, e.altKey);
+        tt += snapDelta([tt], null, e.altKey, true);
         const r = sel.range;
         if (d.which === "a") r.a = Math.min(tt, r.b - 0.002); else r.b = Math.max(tt, r.a + 0.002);
         markDirty(); refreshInfo();
@@ -1755,6 +2770,8 @@
       const d = drag;
       cancelLongPress();
       if (!d || e.pointerId !== d.pid) return;
+      // the last move can arrive coalesced into the up event: apply its position before finishing
+      if (!cancelled && d.moved && d.lastEv && (e.clientX !== d.lastEv.clientX || e.clientY !== d.lastEv.clientY)) dragMove(e);
       drag = null; snapGuide = null;
       const cv = e.target;
       if (cv && cv.style) cv.style.cursor = "";
@@ -1957,10 +2974,106 @@
       p.title = `${playing ? "Pause" : "Play"} (Space)`;
       btns.loop.setAttribute("aria-pressed", String(view.loop));
       btns.snap.setAttribute("aria-pressed", String(view.snap));
+      btns.spec.setAttribute("aria-pressed", String(view.spec));
+      btns.rec.setAttribute("aria-pressed", String(!!rec));
+      btns.rec.setAttribute("aria-label", rec ? "Stop recording" : "Record");
+      btns.rec.title = rec ? "Stop recording (⇧R)" : "Record from the microphone (⇧R)";
       btns["t-move"].setAttribute("aria-pressed", String(view.tool === "move"));
       btns["t-range"].setAttribute("aria-pressed", String(view.tool === "range"));
       root.dataset.tool = view.tool;
       root.classList.toggle("is-playing", playing);
+    }
+
+    function toggleSpec() {
+      view.spec = !view.spec;
+      refreshTransport(); markDirty();
+      announce(view.spec ? "Spectrogram view: low frequencies at the bottom, louder is brighter" : "Waveform view");
+    }
+
+    /* ---------------------------------------------------------- recording: the microphone onto a new track at the playhead */
+    let rec = null;
+    function toggleRecord() { if (rec) stopRecording(); else startRecording(); }
+    async function startRecording() {
+      if (rec || recStarting) return;
+      const md = navigator.mediaDevices;
+      if (!md || !md.getUserMedia) { toast("This browser cannot record on this page (recording needs a secure https page)."); return; }
+      recStarting = true;
+      try {
+        try { ensureAudio(); if (ac.state !== "running") await ac.resume(); } catch { toast("The browser would not start audio. Click the page and try again."); return; }
+        let stream;
+        try { stream = await md.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+        catch (e) { toast(e && (e.name === "NotAllowedError" || e.name === "SecurityError") ? "The browser blocked the microphone. Allow it from the address bar, then press Record again." : "No microphone was found. Plug one in and try again."); return; }
+        if (!alive) { stream.getTracks().forEach((t) => t.stop()); return; }
+        if (playing) pause();
+        stopGrain();
+        const node = ac.createMediaStreamSource(stream);
+        const sp = ac.createScriptProcessor(4096, 2, 2);
+        sp.channelCountMode = "explicit"; sp.channelInterpretation = "speakers";
+        const sink = ac.createGain(); sink.gain.value = 0;
+        node.connect(sp); sp.connect(sink); sink.connect(ac.destination);
+        const r = { stream, node, sp, sink, L: [], R: [], frames: 0, at: playPos, sr: ac.sampleRate, peak: 0, clipAt: 0, stereo: false };
+        sp.onaudioprocess = (e) => {
+          if (rec !== r) return;
+          const ib = e.inputBuffer;
+          const l = ib.getChannelData(0).slice(), rr = ib.numberOfChannels > 1 ? ib.getChannelData(1).slice() : l;
+          let pk = 0;
+          for (let i = 0; i < l.length; i++) { const a = Math.max(Math.abs(l[i]), Math.abs(rr[i])); if (a > pk) pk = a; if (!r.stereo && Math.abs(l[i] - rr[i]) > 1e-6) r.stereo = true; }
+          r.L.push(l); r.R.push(rr); r.frames += l.length;
+          r.peak = Math.max(pk, r.peak * 0.8);
+          if (pk >= 0.99) r.clipAt = performance.now();
+          if (r.frames > r.sr * 3 * 3600) stopRecording(); // three hours
+        };
+        rec = r;
+        root.classList.add("is-recording"); recEl.hidden = false;
+        refreshTransport(); kick();
+        announce("Recording. Press Shift R or the record button to stop.");
+      } finally { recStarting = false; }
+    }
+    let recStarting = false;
+    function drawRec() {
+      if (!rec) return;
+      recTime.textContent = fmtTime(rec.frames / rec.sr, 1);
+      const db = linToDb(rec.peak);
+      recBar.style.width = `${clamp(((db + 60) / 60) * 100, 0, 100)}%`;
+      recLvl.classList.toggle("is-clip", performance.now() - rec.clipAt < 1500);
+      recLvl.setAttribute("aria-valuenow", Number.isFinite(db) ? db.toFixed(0) : "-60");
+    }
+    async function stopRecording() {
+      const r = rec;
+      if (!r) return;
+      rec = null;
+      r.sp.onaudioprocess = null;
+      for (const n of [r.node, r.sp, r.sink]) { try { n.disconnect(); } catch { /* gone */ } }
+      r.stream.getTracks().forEach((t) => t.stop());
+      root.classList.remove("is-recording"); recEl.hidden = true;
+      refreshTransport();
+      if (r.frames < r.sr * 0.05) { toast("The recording was too short to keep."); return; }
+      const cat = (parts) => { const out = new Float32Array(r.frames); let o = 0; for (const p of parts) { out.set(p.subarray(0, Math.min(p.length, r.frames - o)), o); o += p.length; } return out; };
+      const chans = r.stereo ? [cat(r.L), cat(r.R)] : [cat(r.L)];
+      let buf = new AudioBuffer({ length: r.frames, numberOfChannels: chans.length, sampleRate: r.sr });
+      chans.forEach((d, i) => buf.copyToChannel(d, i));
+      if (r.sr !== SR) {
+        const oc = new OfflineAudioContext(chans.length, Math.max(1, Math.round((r.frames * SR) / r.sr)), SR);
+        const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start(0);
+        buf = await oc.startRendering();
+      }
+      if (!alive) return;
+      const n = Object.values(S.sources).filter((x) => /^Recording \d+/.test(x.name)).length + 1;
+      const name = `Recording ${n}.wav`;
+      const outCh = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) outCh.push(buf.getChannelData(ch));
+      const { id, meta } = registerSource(name, buf, encodeWav(outCh, SR, 24));
+      meta.name = name;
+      let clipId = null;
+      edit("Record", () => {
+        S.sources[id] = meta;
+        const t = addTrack(`Recording ${n}`);
+        const c = makeClip(id, r.at);
+        t.clips.push(c); clipId = c.id; sel.track = t.id;
+        if (S.name === "Untitled project") S.name = `Recording ${n}`;
+      });
+      selectClips([clipId], false);
+      ensureVisible(r.at + buf.duration);
+      announce(`Recorded ${fmtDur(buf.duration)} on a new track`);
     }
 
     /* ---------------------------------------------------------- editing commands */
@@ -2107,7 +3220,11 @@
       else if (lk === "l") { if (!e.repeat) shuttleKey(1); }
       else if (lk === "s") opSplit();
       else if (k === "Delete" || k === "Backspace") opDelete();
+      else if (lk === "m" && e.shiftKey) { if (rangeOk()) opAddRegion(); else toast("Select a range first, then add it as a region."); }
       else if (lk === "m") opMarker();
+      else if (lk === "r" && e.shiftKey) toggleRecord();
+      else if (lk === "g") toggleSpec();
+      else if (lk === "i" && rangeOk()) opSplitRange();
       else if (lk === "v") setTool("move");
       else if (lk === "r") setTool("range");
       else if (lk === "n") { view.snap = !view.snap; refreshTransport(); }
@@ -2124,6 +3241,7 @@
         else if (sheetOpen) toggleSheet(false);
         else if (sel.clips.size || sel.range || sel.marker || drag) { if (drag) { drag = null; snapGuide = null; } clearSelection(); }
         else if (playing) pause();
+        else if (sel.track && trackById(sel.track)) { sel.track = null; syncRows(); renderInspector(true); markDirty(); announce("Project settings"); }
         else handled = false; // nothing to dismiss: the shell leaves the editor
       }
       else handled = false;
@@ -2212,12 +3330,13 @@
     }
     const SHORTCUTS = [
       ["Playback", [["Space", "Play / pause"], ["⇧ Space", "Play the selection"], ["K", "Pause"], ["L", "Play. Press again for 2×, then 4× (tape-style, the pitch follows)"], ["J", "Play backwards. Press again for 2×, then 4×"], ["K + J / K + L", "Step back / forward one frame (1/30 s)"], ["Home / End", "Go to start / end"], ["← / →", "Move the playhead (⇧ ×10, ⌥ fine)"], ["⇧ L", "Loop on / off"]]],
-      ["Editing", [["S", "Split at the playhead"], ["⌫ / Delete", "Delete clip, range (closes the gap) or marker"], [`${MOD}D`, "Duplicate clip"], [`${MOD}X / C / V`, "Cut / copy / paste"], [`${MOD}A`, "Select all clips"], ["[ / ]", "Set range start / end at the playhead"], ["M", "Add a marker"], [`${MOD}Z / ⇧${MOD}Z / Ctrl+Y`, "Undo / redo"]]],
-      ["View and tools", [["V / R", "Move tool / range tool"], ["N", "Snap on / off (hold ⌥ to skip once)"], ["+ / −", "Zoom in / out"], [`${MOD}scroll or pinch`, "Zoom at the pointer"], ["Shift+scroll", "Scroll sideways"], ["F", "Fit the project in view"], [`${MOD}E`, "Export"], [`${MOD}O`, "Add audio"], ["?", "This list"]]],
+      ["Editing", [["S", "Split at the playhead"], ["⌫ / Delete", "Delete clip, range (closes the gap) or marker"], [`${MOD}D`, "Duplicate clip"], [`${MOD}X / C / V`, "Cut / copy / paste"], [`${MOD}A`, "Select all clips"], ["[ / ]", "Set range start / end at the playhead"], ["I", "Split the range into its own clips"], ["M", "Add a marker"], ["⇧M", "Add the range as a region"], [`${MOD}Z / ⇧${MOD}Z / Ctrl+Y`, "Undo / redo"]]],
+      ["View and tools", [["V / R", "Move tool / range tool"], ["N", "Snap on / off (hold ⌥ to skip once)"], ["+ / −", "Zoom in / out"], [`${MOD}scroll or pinch`, "Zoom at the pointer"], ["Shift+scroll", "Scroll sideways"], ["F", "Fit the project in view"], ["G", "Spectrogram / waveform"], ["⇧R", "Record from the microphone / stop"], [`${MOD}E`, "Export"], [`${MOD}O`, "Add audio"], ["?", "This list"]]],
     ];
     const GESTURES = [
-      ["Timeline", [["Tap", "Select a clip, or move the playhead on the ruler"], ["Drag a selected clip", "Move it. Drag its edges to trim and the dots to fade"], ["Drag on empty space", "Scroll the timeline (with the range tool, select a span)"], ["Pinch", "Zoom the timeline"], ["Long-press", "Open the menu for that spot"], ["Double-tap a track name", "Rename the track"]]],
+      ["Timeline", [["Tap", "Select a clip, or move the playhead on the ruler"], ["Hold, then drag", "Select a time range (cut, copy, fade, clean up part of a clip)"], ["Drag a selected clip", "Move it. Drag its edges to trim and the dots to fade"], ["Drag on empty space", "Scroll the timeline (with the range tool, select a span)"], ["Pinch", "Zoom the timeline"], ["Long-press", "Open the menu for that spot"], ["Double-tap a track name", "Rename the track"]]],
       ["Sliders", [["Double-tap a slider's name or icon", "Reset it"]]],
+      ["Effects", [["Drag a numbered EQ dot", "Shape the sound: sideways for frequency, up and down for gain"], ["Hold and drag over pure noise, then Learn noise", "Teach noise reduction what to remove"]]],
     ];
     const HELP = TOUCH ? GESTURES : SHORTCUTS;
     const shortcutsDlg = makeDlg(TOUCH ? "Touch gestures" : "Keyboard shortcuts",
@@ -2272,6 +3391,15 @@
     }
     const act = (text, ic, fn, cls) => el("button", { type: "button", class: `ed-audio-btn ed-audio-btn--text ${cls || ""}`, onClick: fn }, ic ? icon(ic) : null, el("span", { text }));
 
+    function choice(label, opts, get, set, kind) {
+      const s = el("select", { class: "ed-audio-in", "aria-label": label }, opts.map(([v, t]) => el("option", { value: v, text: t })));
+      s.addEventListener("change", () => edit(label, () => set(s.value), { kind: kind || "params" }));
+      const refresh = () => { if (document.activeElement !== s) s.value = get(); };
+      inspCtl.push({ refresh }); refresh();
+      return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: label })), s);
+    }
+    const note = (text) => el("p", { class: "ed-audio-note", text });
+
     function rangePanel() {
       return sec("Selection",
         el("div", { class: "ed-audio-two" },
@@ -2280,9 +3408,159 @@
         el("div", { class: "ed-audio-acts" },
           act("Play", "play", () => play("selection")), act("Loop", "loop", () => { if (!view.loop) toggleLoop(); else play(); }),
           act("Cut", "cut", opCut), act("Copy", "copy", opCopy), act("Delete", "trash", opDelete),
-          act("Silence it", "silence", opSilenceRange), act("Trim to it", "trim", opTrimToSelection)),
-        el("p", { class: "ed-audio-note", text: sel.track && !sel.rangeAll ? (TOUCH ? "Applies to the selected track." : "Applies to the selected track. Shift-drag selects every track.") : "Applies to every track." }));
+          act("Silence it", "silence", opSilenceRange), act("Trim to it", "trim", opTrimToSelection),
+          act("Split into clips", "split", opSplitRange), act("Fade in", null, () => opFadeRange(true)), act("Fade out", null, () => opFadeRange(false)),
+          act("Learn noise", "wand", opLearnNoise), act("Shorten pauses…", null, () => openTruncate(true)), act("Add region", "region", opAddRegion)),
+        note(sel.track && !sel.rangeAll ? (TOUCH ? "Applies to the selected track." : "Applies to the selected track. Shift-drag selects every track.") : "Applies to every track."),
+        note("To clean up or EQ just this part, choose Split into clips: the part becomes its own clip with its own effects."));
     }
+
+    /* ---- EQ: six bands with a response curve; drag the dots, or pick a band and use the sliders */
+    let eqBand = 1;
+    const BAND_NAMES = ["Low cut", "Bass", "Low mid", "High mid", "Treble", "High cut"];
+    const EQ_PRESETS = [
+      ["", "Presets…", null],
+      ["flat", "Flat", () => {}],
+      ["voice", "Voice clarity", (b) => { b[0].on = true; b[0].f = 80; b[1].g = -2; b[2].f = 300; b[2].g = -3; b[3].f = 3000; b[3].g = 3; b[4].f = 10000; b[4].g = 2; }],
+      ["rumble", "Reduce rumble", (b) => { b[0].on = true; b[0].f = 100; }],
+      ["mud", "Less boomy (de-mud)", (b) => { b[2].f = 300; b[2].q = 1.2; b[2].g = -5; }],
+      ["bass", "Bass boost", (b) => { b[1].f = 100; b[1].g = 6; }],
+      ["bright", "Brighter", (b) => { b[4].f = 6000; b[4].g = 5; }],
+      ["phone", "Telephone", (b) => { b[0].on = true; b[0].f = 300; b[5].on = true; b[5].f = 3400; b[2].f = 1500; b[2].q = 0.7; b[2].g = 4; }],
+    ];
+    const EQ_F0 = 20, EQ_F1 = 20000, EQ_DB = 18;
+    function eqEditor() {
+      const cv = el("canvas", { class: "ed-audio-eqcv", role: "img", height: "150" });
+      const g = cv.getContext("2d");
+      const bands = () => eqBands(firstClip());
+      const fx = (f, w) => (Math.log(f / EQ_F0) / Math.log(EQ_F1 / EQ_F0)) * w;
+      const fOf = (x, w) => EQ_F0 * Math.pow(EQ_F1 / EQ_F0, clamp(x / w, 0, 1));
+      const yOf = (db, h) => h / 2 - (db / EQ_DB) * (h / 2 - 10);
+      const dbOf = (y, h) => clamp(((h / 2 - y) / (h / 2 - 10)) * EQ_DB, -EQ_DB, EQ_DB);
+      const respAt = (bs, f) => { let s = 0; for (const b of bs) if (bandActive(b)) s += DSP.biquadDb(DSP.biquad(b.t, b.f, b.q, b.g, SR), f, SR); return s; };
+      const dotY = (b, bs, h) => yOf(isPass(b) ? (b.on ? clamp(respAt(bs, b.f), -EQ_DB, EQ_DB) : 0) : b.g, h);
+      function draw() {
+        const w = Math.round(cv.getBoundingClientRect().width);
+        if (!w) { requestAnimationFrame(() => { if (cv.isConnected) draw(); }); return; }
+        const h = 150, d = dpr;
+        if (cv.width !== Math.round(w * d)) { cv.width = Math.round(w * d); cv.height = Math.round(h * d); cv.style.height = `${h}px`; }
+        g.setTransform(d, 0, 0, d, 0, 0);
+        g.fillStyle = COL["--bg-sunken"]; g.fillRect(0, 0, w, h);
+        g.font = "10px " + getComputedStyle(root).getPropertyValue("--font-mono");
+        g.fillStyle = COL["--border-subtle"];
+        for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(fx(f, w)) + 0.5; g.fillRect(x, 0, 1, h); }
+        for (const db of [-12, -6, 0, 6, 12]) g.fillRect(0, Math.round(yOf(db, h)) + 0.5, w, db ? 1 : 1.5);
+        g.fillStyle = COL["--text-tertiary"]; g.textBaseline = "top";
+        for (const [f, t] of [[100, "100"], [1000, "1k"], [10000, "10k"]]) g.fillText(t, fx(f, w) + 3, h - 13);
+        for (const db of [-12, 12]) g.fillText(`${db > 0 ? "+" : ""}${db}`, 3, yOf(db, h) + 2);
+        const bs = bands();
+        g.strokeStyle = COL["--accent-primary"]; g.lineWidth = 2;
+        g.beginPath();
+        for (let x = 0; x <= w; x += 2) { const y = yOf(clamp(respAt(bs, fOf(x, w)), -EQ_DB - 2, EQ_DB + 2), h); x ? g.lineTo(x, y) : g.moveTo(x, y); }
+        g.stroke();
+        bs.forEach((b, i) => {
+          const x = fx(b.f, w), y = dotY(b, bs, h), on = i === eqBand;
+          g.beginPath(); g.arc(x, y, on ? 7 : 5.5, 0, 6.2832);
+          g.fillStyle = bandActive(b) ? COL["--accent-primary"] : COL["--bg-elevated"];
+          g.fill(); g.lineWidth = on ? 2.5 : 1.5; g.strokeStyle = on ? COL["--text-primary"] : COL["--border-strong"]; g.stroke();
+          g.fillStyle = bandActive(b) ? COL["--bg-canvas"] : COL["--text-secondary"]; g.textBaseline = "middle"; g.textAlign = "center";
+          g.fillText(String(i + 1), x, y + 0.5); g.textAlign = "start";
+        });
+        const live = bs.filter(bandActive);
+        cv.setAttribute("aria-label", live.length ? `EQ curve: ${live.map((b) => `${BAND_NAMES[bs.indexOf(b)]} ${isPass(b) ? "" : sign(b.g) + " dB "}at ${fmtHz(b.f)}`).join(", ")}` : "EQ curve: flat");
+      }
+      let dragI = -1;
+      cv.addEventListener("pointerdown", (e) => {
+        const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, bs = bands();
+        let best = -1, bd = e.pointerType === "mouse" ? 14 : 26;
+        bs.forEach((b, i) => { const dd = Math.hypot(fx(b.f, r.width) - x, dotY(b, bs, 150) - y); if (dd < bd) { bd = dd; best = i; } });
+        if (best < 0) return;
+        e.preventDefault();
+        dragI = best; eqBand = best;
+        cv.setPointerCapture(e.pointerId);
+        refreshBand();
+      });
+      cv.addEventListener("pointermove", (e) => {
+        if (dragI < 0) return;
+        const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+        const f = Math.round(fOf(x, r.width)), db = Math.round(dbOf(y, 150) * 2) / 2, i = dragI;
+        edit("EQ", () => eachClip((c) => { const b = eqBands(c)[i]; if (!b) return; b.f = f; if (!isPass(b)) b.g = db; else b.on = true; }), { key: `eqdrag:${inspSig}:${i}`, kind: "params" });
+      });
+      const end = () => { dragI = -1; };
+      cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+      cv.addEventListener("wheel", (e) => {
+        const b = bands()[eqBand];
+        if (!b || b.t !== "peaking") return;
+        e.preventDefault();
+        const q = clamp(Math.round(b.q * (e.deltaY < 0 ? 1.1 : 0.9) * 100) / 100, 0.3, 8);
+        edit("EQ width", () => eachClip((c) => { const bb = eqBands(c)[eqBand]; if (bb) bb.q = q; }), { key: `eqq:${inspSig}`, kind: "params" });
+      }, { passive: false });
+      inspCtl.push({ refresh: draw });
+      const tabs = el("div", { class: "ed-audio-bands", role: "group", "aria-label": "EQ band" });
+      const tabBs = BAND_NAMES.map((n, i) => el("button", { type: "button", class: "ed-audio-band", "aria-pressed": "false", title: n, onClick: () => { eqBand = i; refreshBand(); } }, el("b", { text: String(i + 1) }), el("span", { text: n })));
+      tabs.append(...tabBs);
+      const bandOf = (c) => eqBands(c)[eqBand] || {};
+      const fSl = slider({ label: "Band frequency", min: Math.log2(EQ_F0), max: Math.log2(EQ_F1), step: 0.01, def: Math.log2(1000), get: () => Math.log2(bandOf(firstClip()).f || 1000), set: (v) => eachClip((c) => { const b = bandOf(c); b.f = Math.round(Math.pow(2, v)); if (isPass(b)) b.on = true; }), fmt: (v) => fmtHz(Math.pow(2, v)), kind: "params", key: `eqf:${inspSig}` });
+      const gSl = slider({ label: "Band gain", min: -EQ_DB, max: EQ_DB, step: 0.5, def: 0, get: () => bandOf(firstClip()).g || 0, set: (v) => eachClip((c) => { bandOf(c).g = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params", key: `eqg:${inspSig}` });
+      const qSl = slider({ label: "Band width (Q)", min: 0.3, max: 8, step: 0.05, def: 1, get: () => bandOf(firstClip()).q || 1, set: (v) => eachClip((c) => { bandOf(c).q = v; }), fmt: (v) => v.toFixed(2), kind: "params", key: `eqq:${inspSig}`, hint: "Low values shape a wide range, high values a narrow one." });
+      const onCk = check("Band on", () => bandOf(firstClip()).on, (on) => eachClip((c) => { bandOf(c).on = on; }), "params");
+      function refreshBand() {
+        const b = bandOf(firstClip());
+        tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(firstClip())[i] || {})); });
+        gSl.hidden = isPass(b); qSl.hidden = b.t !== "peaking"; onCk.hidden = !isPass(b);
+        for (const c of inspCtl) c.refresh();
+      }
+      inspCtl.push({ refresh: () => { const b = bandOf(firstClip()); tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(firstClip())[i] || {})); }); gSl.hidden = isPass(b); qSl.hidden = b.t !== "peaking"; onCk.hidden = !isPass(b); } });
+      const pre = el("select", { class: "ed-audio-in", "aria-label": "EQ preset" }, EQ_PRESETS.map(([v, t]) => el("option", { value: v, text: t })));
+      pre.addEventListener("change", () => {
+        const p = EQ_PRESETS.find((x) => x[0] === pre.value);
+        pre.value = "";
+        if (!p || !p[2]) return;
+        edit(`EQ preset ${p[1]}`, () => eachClip((c) => { const b = defaultEq(); p[2](b); c.eq = { bands: b }; }), { kind: "params" });
+        announce(`EQ: ${p[1]}`);
+      });
+      const sc = sec("EQ", el("div", { class: "ed-audio-eqtop" }, pre, act("Flat", null, () => edit("Flat EQ", () => eachClip((c) => { c.eq = { bands: defaultEq() }; }), { kind: "params" }))),
+        cv, note(TOUCH ? "Drag a numbered dot to shape the sound." : "Drag a numbered dot: sideways for frequency, up and down for gain. Scroll on a mid band to change its width."),
+        tabs, fSl, gSl, qSl, onCk);
+      refreshBand();
+      return sc;
+    }
+    const fmtHz = (f) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
+
+    function cleanSection() {
+      const c0 = firstClip();
+      const nr = () => firstClip().fx.nr;
+      const prof = c0.fx.nr.profile && S.noise[c0.fx.nr.profile];
+      const statEl = el("p", { class: "ed-audio-note ed-audio-fxstat", role: "status" });
+      const statText = () => {
+        const c = firstClip(), k = c && fxKey(c);
+        if (!k) return "";
+        if (fxJobs.has(k)) return "Working on it… you hear the previous version until it is ready.";
+        const v = fxCache.get(k);
+        if (!v || !v.info) return "";
+        const out = [];
+        if (v.info.noPauses && c.fx.nr.on && !c.fx.nr.profile) out.push("No quiet moments found to learn the noise from, so noise reduction is gentle here. Select a stretch of pure noise and choose Learn noise.");
+        if (v.info.clicks != null && c.fx.declick.on) out.push(`De-click repaired ${v.info.clicks} click${v.info.clicks === 1 ? "" : "s"} in this source.`);
+        return out.join(" ");
+      };
+      const refreshStat = () => { const t = statText(); if (statEl.textContent !== t) statEl.textContent = t; statEl.hidden = !t; };
+      inspCtl.push({ refresh: refreshStat }); refreshStat();
+      return sec("Clean up",
+        check("Reduce noise", () => nr().on, (on) => eachClip((c) => { c.fx.nr.on = on; }), "params", "Takes out steady hiss, hum and room noise."),
+        slider({ label: "Noise reduction", min: 3, max: 40, step: 1, def: 15, get: () => nr().amount, set: (v) => eachClip((c) => { c.fx.nr.amount = v; c.fx.nr.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `nra:${inspSig}` }),
+        slider({ label: "Sensitivity", min: 0, max: 18, step: 1, def: 6, get: () => nr().sens, set: (v) => eachClip((c) => { c.fx.nr.sens = v; c.fx.nr.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `nrs:${inspSig}`, hint: "Higher removes more, but quiet words can start to sound watery." }),
+        el("div", { class: "ed-audio-prof" },
+          note(prof ? `Noise profile: learned from ${prof.label || "a selection"}.` : "Noise profile: automatic (the quietest moments). For a better result, select a stretch of pure noise and choose Learn noise."),
+          prof ? act("Use automatic", null, () => edit("Automatic noise profile", () => eachClip((c) => { c.fx.nr.profile = null; }), { kind: "params" })) : null),
+        check("Remove clicks and pops", () => firstClip().fx.declick.on, (on) => eachClip((c) => { c.fx.declick.on = on; }), "params", "Rebuilds short clicks from the sound around them (vinyl, mouth clicks, digital ticks)."),
+        slider({ label: "Click sensitivity", min: 1, max: 10, step: 1, def: 5, get: () => firstClip().fx.declick.strength, set: (v) => eachClip((c) => { c.fx.declick.strength = v; c.fx.declick.on = true; }), fmt: (v) => String(v), kind: "params", key: `dcs:${inspSig}` }),
+        check("Soften harsh “s” sounds (de-ess)", () => firstClip().fx.deess.on, (on) => eachClip((c) => { c.fx.deess.on = on; }), "params"),
+        slider({ label: "De-ess threshold", min: -50, max: -10, step: 1, def: -30, get: () => firstClip().fx.deess.thr, set: (v) => eachClip((c) => { c.fx.deess.thr = v; c.fx.deess.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `des:${inspSig}`, hint: "Lower catches more sibilance." }),
+        check("Silence what is quieter than the threshold", () => firstClip().gate.on, (on) => eachClip((c) => { c.gate.on = on; }), "params", "A noise gate: mutes the gaps between words or notes."),
+        slider({ label: "Threshold", min: -80, max: -10, step: 1, def: -45, get: () => firstClip().gate.thr, set: (v) => eachClip((c) => { c.gate.thr = v; }), fmt: (v) => `${v} dB`, kind: "params", key: `gate:${inspSig}` }),
+        statEl);
+    }
+
     function clipPanel() {
       const picked = selectedClips();
       const multi = picked.length > 1;
@@ -2298,28 +3576,28 @@
           el("div", { class: "ed-audio-two" },
             timeField("Start", () => firstClip().start, (v) => { firstClip().start = v; }),
             el("div", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Length" })), el("output", { class: "ed-audio-ro", text: fmtTime(clipDur(c0), 3) }))),
-          el("p", { class: "ed-audio-note", text: `From ${src ? src.name : "source"}` })));
-      } else nodes.push(sec("Clips", el("p", { class: "ed-audio-note", text: `${picked.length} clips selected. Changes apply to all of them.` })));
+          note(`From ${src ? src.name : "source"}`)));
+      } else nodes.push(sec("Clips", note(`${picked.length} clips selected. Changes apply to all of them.`)));
       nodes.push(sec("Level",
         slider({ label: "Gain", min: -36, max: 24, step: 0.1, def: 0, get: () => firstClip().gainDb, set: (v) => eachClip((c) => { c.gainDb = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params" }),
-        slider({ label: "Fade in", min: 0, max: Math.max(0.01, clipDur(c0)), step: 0.01, def: 0, dyn: () => Math.max(0.01, clipDur(firstClip())), get: () => firstClip().fadeIn, set: (v) => eachClip((c) => { const d = clipDur(c); c.fadeIn = clamp(v, 0, d); if (c.fadeIn + c.fadeOut > d) c.fadeOut = d - c.fadeIn; }), fmt: (v) => `${v.toFixed(2)} s`, kind: "params", hint: "You can also drag the dot at the top-left of the clip." }),
+        slider({ label: "Fade in", min: 0, max: Math.max(0.01, clipDur(c0)), step: 0.01, def: 0, dyn: () => Math.max(0.01, clipDur(firstClip())), get: () => firstClip().fadeIn, set: (v) => eachClip((c) => { const d = clipDur(c); c.fadeIn = clamp(v, 0, d); if (c.fadeIn + c.fadeOut > d) c.fadeOut = d - c.fadeIn; }), fmt: (v) => `${v.toFixed(2)} s`, kind: "params", hint: TOUCH ? "You can also drag the dot at the bottom-left of the clip." : "You can also drag the dot at the top-left of the clip." }),
+        choice("Fade in shape", FADE_SHAPES, () => firstClip().fadeInShape, (v) => eachClip((c) => { c.fadeInShape = v; })),
         slider({ label: "Fade out", min: 0, max: Math.max(0.01, clipDur(c0)), step: 0.01, def: 0, dyn: () => Math.max(0.01, clipDur(firstClip())), get: () => firstClip().fadeOut, set: (v) => eachClip((c) => { const d = clipDur(c); c.fadeOut = clamp(v, 0, d); if (c.fadeIn + c.fadeOut > d) c.fadeIn = d - c.fadeOut; }), fmt: (v) => `${v.toFixed(2)} s`, kind: "params" }),
+        choice("Fade out shape", FADE_SHAPES, () => firstClip().fadeOutShape, (v) => eachClip((c) => { c.fadeOutShape = v; })),
         check("Normalize to −1 dBFS", () => firstClip().norm > 0, (on) => eachClip((c) => { c.norm = on ? normFactor(c) : 0; }), "params", "Raises the clip so its loudest peak reaches −1 dBFS.")));
-      nodes.push(sec("Tone",
-        slider({ label: "Low (200 Hz)", min: -18, max: 18, step: 0.5, def: 0, get: () => firstClip().eq.low, set: (v) => eachClip((c) => { c.eq.low = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params" }),
-        slider({ label: "Mid (1 kHz)", min: -18, max: 18, step: 0.5, def: 0, get: () => firstClip().eq.mid, set: (v) => eachClip((c) => { c.eq.mid = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params" }),
-        slider({ label: "High (4 kHz)", min: -18, max: 18, step: 0.5, def: 0, get: () => firstClip().eq.high, set: (v) => eachClip((c) => { c.eq.high = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params" })));
-      nodes.push(sec("Noise gate",
-        check("Silence what is quieter than the threshold", () => firstClip().gate.on, (on) => eachClip((c) => { c.gate.on = on; })),
-        slider({ label: "Threshold", min: -80, max: -10, step: 1, def: -45, get: () => firstClip().gate.thr, set: (v) => eachClip((c) => { c.gate.thr = v; }), fmt: (v) => `${v} dB`, key: `gate:${inspSig}` })));
-      nodes.push(sec("Time",
+      nodes.push(cleanSection());
+      nodes.push(eqEditor());
+      nodes.push(sec("Time and pitch",
         slider({ label: "Speed", min: 0.25, max: 4, step: 0.05, def: 1, get: () => firstClip().speed, set: (v) => eachClip((c) => { c.speed = v; fixFades(c); }), fmt: (v) => `${v.toFixed(2)}×` }),
         check("Keep pitch", () => firstClip().keepPitch !== false, (on) => eachClip((c) => { c.keepPitch = on; }), "structure", "On: faster or slower, same pitch. Off: like a tape, higher when faster."),
+        slider({ label: "Pitch", min: -12, max: 12, step: 0.5, def: 0, get: () => firstClip().pitch || 0, set: (v) => eachClip((c) => { c.pitch = v; }), fmt: (v) => (v ? `${sign(v, 1)} semitones` : "Original"), hint: "Changes the key without changing the length." }),
         check("Reverse", () => firstClip().reverse, (on) => eachClip((c) => { c.reverse = on; }))));
       nodes.push(sec("",
         el("div", { class: "ed-audio-acts" },
           act("Split at playhead", "split", opSplit), act("Duplicate", "dup", opDuplicate), act("Delete", "trash", opDelete),
-          act("Reset effects", null, () => edit("Reset effects", () => eachClip((c) => { c.gainDb = 0; c.fadeIn = 0; c.fadeOut = 0; c.norm = 0; c.eq = { low: 0, mid: 0, high: 0 }; c.gate = { on: false, thr: -45 }; c.reverse = false; c.speed = 1; c.keepPitch = true; }))))));
+          act("Reset effects", null, () => edit("Reset effects", () => eachClip((c) => {
+            Object.assign(c, { gainDb: 0, fadeIn: 0, fadeOut: 0, fadeInShape: "linear", fadeOutShape: "linear", norm: 0, eq: { bands: defaultEq() }, gate: { on: false, thr: -45 }, fx: defaultFx(), reverse: false, speed: 1, keepPitch: true, pitch: 0 });
+          }))))));
       return nodes;
     }
     function normFactor(c) {
@@ -2330,6 +3608,51 @@
       for (let ch = 0; ch < b.numberOfChannels; ch++) { const d = b.getChannelData(ch); for (let i = f0; i < f1; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; } }
       return pk > 1e-5 ? dbToLin(-1) / pk : 1;
     }
+
+    /* ---- track compressor (Web Audio's, live and in the export) with a gain-reduction meter */
+    const COMP_PRESETS = [
+      ["", "Presets…"],
+      ["voice", "Gentle voice", { thr: -20, ratio: 2.5, attack: 10, release: 150, knee: 6, makeup: 3 }],
+      ["podcast", "Podcast voice", { thr: -26, ratio: 4, attack: 5, release: 120, knee: 6, makeup: 6 }],
+      ["music", "Glue a music mix", { thr: -14, ratio: 2, attack: 30, release: 250, knee: 10, makeup: 2 }],
+      ["radio", "Loud and even (radio)", { thr: -32, ratio: 8, attack: 2, release: 80, knee: 3, makeup: 10 }],
+    ];
+    let grEl = null;
+    function compSection(t) {
+      const tt = () => trackById(sel.track) || t;
+      const cp = () => tt().comp;
+      const pre = el("select", { class: "ed-audio-in", "aria-label": "Compressor preset" }, COMP_PRESETS.map(([v, n]) => el("option", { value: v, text: n })));
+      pre.addEventListener("change", () => {
+        const p = COMP_PRESETS.find((x) => x[0] === pre.value);
+        pre.value = "";
+        if (!p || !p[2]) return;
+        edit(`Compressor ${p[1]}`, () => { Object.assign(tt().comp, p[2], { on: true }); }, { kind: "params" });
+        announce(`Compressor: ${p[1]}`);
+      });
+      const bar = el("i");
+      const val = el("span", { text: "0.0 dB" });
+      grEl = el("div", { class: "ed-audio-gr", role: "meter", "aria-label": "Gain reduction", "aria-valuemin": "0", "aria-valuemax": "24", "aria-valuenow": "0" }, el("span", { class: "ed-audio-gr__l", text: "Gain reduction" }), el("span", { class: "ed-audio-gr__b" }, bar), val);
+      grEl._bar = bar; grEl._val = val; grEl._track = t.id;
+      return sec("Compressor",
+        el("div", { class: "ed-audio-eqtop" }, check("Compress", () => cp().on, (on) => { cp().on = on; }, "params", "Evens out loud and quiet parts."), pre),
+        slider({ label: "Compressor threshold", min: -60, max: 0, step: 1, def: -24, get: () => cp().thr, set: (v) => { cp().thr = v; }, fmt: (v) => `${v} dB`, kind: "params", key: `cthr:${t.id}` }),
+        slider({ label: "Ratio", min: 1, max: 20, step: 0.5, def: 3, get: () => cp().ratio, set: (v) => { cp().ratio = v; }, fmt: (v) => `${v}:1`, kind: "params", key: `crat:${t.id}` }),
+        slider({ label: "Attack", min: 1, max: 200, step: 1, def: 10, get: () => cp().attack, set: (v) => { cp().attack = v; }, fmt: (v) => `${v} ms`, kind: "params", key: `catt:${t.id}` }),
+        slider({ label: "Release", min: 20, max: 1000, step: 10, def: 150, get: () => cp().release, set: (v) => { cp().release = v; }, fmt: (v) => `${v} ms`, kind: "params", key: `crel:${t.id}` }),
+        slider({ label: "Make-up gain", min: -12, max: 24, step: 0.5, def: 0, get: () => cp().makeup, set: (v) => { cp().makeup = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: `cmak:${t.id}` }),
+        grEl);
+    }
+    function updateGr() {
+      if (!grEl || !grEl.isConnected) { grEl = null; return; }
+      let red = 0;
+      const it = iters[0];
+      const tn = playing && it ? it.g.trackNodes.get(grEl._track) : null;
+      if (tn && tn.comp) red = Math.max(0, -(tn.comp.reduction || 0));
+      grEl._bar.style.width = `${clamp((red / 24) * 100, 0, 100)}%`;
+      grEl._val.textContent = `${red.toFixed(1)} dB`;
+      grEl.setAttribute("aria-valuenow", red.toFixed(1));
+    }
+
     function trackPanel() {
       const t = trackById(sel.track);
       const nm = el("input", { type: "text", class: "ed-audio-in", maxlength: "60", "aria-label": "Track name" });
@@ -2346,7 +3669,8 @@
         el("div", { class: "ed-audio-acts" },
           act("Delete track", "trash", () => { const id = t.id; edit("Delete track", () => { S.tracks = S.tracks.filter((x) => x.id !== id); }); sel.track = null; sel.clips.clear(); renderInspector(true); }, "ed-audio-danger"),
           act("Add track", "plus", () => edit("Add track", () => { sel.track = addTrack().id; })))),
-        sec("Project", rateField())];
+        compSection(t),
+        sec("Project", rateField(), el("div", { class: "ed-audio-acts" }, act("Loudness, limiter and regions", null, () => { sel.track = null; sel.clips.clear(); syncRows(); renderInspector(true); markDirty(); })))];
     }
     function rateField() {
       const rs = el("select", { class: "ed-audio-in", "aria-label": "Project sample rate" }, [48000, 44100].map((r) => el("option", { value: String(r), text: `${r / 1000} kHz` })));
@@ -2354,22 +3678,189 @@
       rs.addEventListener("change", () => setProjectRate(Number(rs.value)));
       return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Project sample rate" })), rs, el("small", { text: "Sources are converted to this rate when you add them. Exports use it unless you pick another." }));
     }
+    let lastLoud = null;
     function projectPanel() {
       const list = el("ul", { class: "ed-audio-markers" });
       for (const m of [...S.markers].sort((a, b) => a.t - b.t)) {
-        const lab = el("input", { type: "text", class: "ed-audio-in", value: m.label, maxlength: "40", "aria-label": `Label of the marker at ${fmtTime(m.t)}` });
-        lab.addEventListener("change", () => edit("Rename marker", () => { m.label = lab.value.trim().slice(0, 40); }, { kind: "params" }));
-        list.append(el("li", { class: sel.marker === m.id ? "is-sel" : "" },
-          el("button", { type: "button", class: "ed-audio-mt", title: "Go to this marker", text: fmtTime(m.t), onClick: () => { sel.marker = m.id; seek(m.t); ensureVisible(m.t); renderInspector(true); } }),
+        const isReg = m.end != null && m.end > m.t;
+        const lab = el("input", { type: "text", class: "ed-audio-in", value: m.label, maxlength: "40", "aria-label": `Label of the ${isReg ? "region" : "marker"} at ${fmtTime(m.t)}` });
+        lab.addEventListener("change", () => edit(isReg ? "Rename region" : "Rename marker", () => { m.label = lab.value.trim().slice(0, 40); }, { kind: "params" }));
+        list.append(el("li", { class: `${sel.marker === m.id ? "is-sel" : ""} ${isReg ? "is-region" : ""}` },
+          el("button", { type: "button", class: "ed-audio-mt", title: isReg ? "Select this region" : "Go to this marker", text: isReg ? `${fmtTime(m.t)}–${fmtTime(m.end)}` : fmtTime(m.t), onClick: () => {
+            sel.marker = m.id; seek(m.t); ensureVisible(m.t);
+            if (isReg) { sel.range = { a: m.t, b: m.end }; sel.rangeAll = true; sel.clips.clear(); }
+            renderInspector(true); refreshInfo(); markDirty();
+          } }),
           lab,
-          el("button", { type: "button", class: "ed-audio-btn ed-audio-btn--sm", "aria-label": `Delete marker ${m.label}`, onClick: () => { edit("Delete marker", () => { S.markers = S.markers.filter((x) => x.id !== m.id); }); } }, icon("trash"))));
+          el("button", { type: "button", class: "ed-audio-btn ed-audio-btn--sm", "aria-label": `Delete ${isReg ? "region" : "marker"} ${m.label}`, onClick: () => { edit(isReg ? "Delete region" : "Delete marker", () => { S.markers = S.markers.filter((x) => x.id !== m.id); }); } }, icon("trash"))));
       }
+      const lim = () => S.limiter;
+      const loudOut = el("output", { class: "ed-audio-loud", "aria-live": "polite" });
+      const showLoud = (r) => {
+        if (!r) { loudOut.replaceChildren(); return; }
+        loudOut.replaceChildren(
+          el("span", {}, el("b", { text: Number.isFinite(r.integrated) ? `${r.integrated.toFixed(1)} LUFS` : "silent" }), " integrated"),
+          el("span", {}, el("b", { text: `${Number.isFinite(r.truePeakDb) ? r.truePeakDb.toFixed(1) : "−∞"} dBTP` }), " true peak"),
+          el("span", {}, el("b", { text: Number.isFinite(r.shortTermMax) ? `${r.shortTermMax.toFixed(1)} LUFS` : "–" }), " loudest 3 s"),
+          el("small", { text: Number.isFinite(r.integrated) ? loudAdvice(r) : "" }));
+      };
+      showLoud(lastLoud);
+      const analyze = act("Analyze loudness", null, async () => {
+        if (!hasClips()) return;
+        analyze.disabled = true; loudOut.textContent = "Measuring…";
+        try {
+          await ensureStretched(0, projectDur());
+          const buf = await renderMaster(0, projectDur(), 2, SR);
+          lastLoud = DSP.loudness(chansOf(buf), SR);
+          if (alive) { showLoud(lastLoud); announce(`Integrated loudness ${lastLoud.integrated.toFixed(1)} LUFS, true peak ${lastLoud.truePeakDb.toFixed(1)} dBTP`); }
+        } catch (e) { loudOut.textContent = `Could not measure: ${e.message || e}`; }
+        analyze.disabled = false;
+      });
       return [sec("Project",
         slider({ label: "Master volume", min: -40, max: 12, step: 0.5, def: 0, get: () => S.masterDb, set: (v) => { S.masterDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "master" }),
         rateField()),
-        sec("Markers", S.markers.length ? list : el("p", { class: "ed-audio-note", text: TOUCH ? "Tap the flag button to drop a marker at the playhead." : "Press M to drop a marker at the playhead." })),
-        hasClips() ? sec("Tips", el("p", { class: "ed-audio-note", text: TOUCH ? "Tap a clip to select it, then drag to move it. Long-press for a menu. Switch to the range tool and drag to select a span to cut, copy or delete." : "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it." })) : null];
+        sec("Loudness",
+          check("Limit peaks", () => lim().on, (on) => { lim().on = on; }, "params", "A brick-wall limiter on the mix: nothing goes over the ceiling, so you can turn up without clipping."),
+          slider({ label: "Ceiling", min: -6, max: 0, step: 0.1, def: -1, get: () => lim().ceiling, set: (v) => { lim().ceiling = v; lim().on = true; }, fmt: (v) => `${v.toFixed(1)} dBTP`, kind: "params", key: "limc" }),
+          el("div", { class: "ed-audio-acts" }, analyze, act("Shorten pauses…", null, () => openTruncate(false))),
+          loudOut,
+          note("Podcasts aim for −16 LUFS and music streaming for −14 LUFS. The export presets get there for you.")),
+        sec("Markers and regions", S.markers.length ? list : note(TOUCH ? "Tap the flag button to drop a marker at the playhead. Select a range and choose Add region to name a part (a chapter, a ringtone)." : "Press M to drop a marker at the playhead. Select a range and press ⇧M to add a region. Regions can be exported as separate files.")),
+        hasClips() ? sec("Tips", note(TOUCH ? "Tap a clip to select it, then drag to move it. Long-press for a menu; keep your finger down and drag to select a span to cut, copy, fade or delete." : "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it.")) : null];
     }
+    function loudAdvice(r) {
+      const near = (x, t) => Math.abs(x - t) <= 1;
+      if (near(r.integrated, -16)) return "On target for podcasts (−16 LUFS).";
+      if (near(r.integrated, -14)) return "On target for music streaming (−14 LUFS).";
+      if (r.integrated < -20) return "Quiet next to most podcasts and music. Export with a loudness preset to bring it up.";
+      if (r.truePeakDb > -0.5) return "Peaks reach the top: turn on Limit peaks or export with a preset to avoid clipping.";
+      return "Export with a loudness preset to match podcasts (−16) or streaming (−14).";
+    }
+
+    /* ---- range operations */
+    function opSplitRange() {
+      if (!rangeOk()) return;
+      const { a, b } = sel.range, ids = affectedTracks();
+      const mids = [];
+      const done = edit("Split into clips", () => {
+        for (const id of ids) { const t = trackById(id); if (!t) continue; splitTrackAt(t, a); splitTrackAt(t, b); }
+        for (const id of ids) { const t = trackById(id); if (t) for (const c of t.clips) if (c.start >= a - EPS && clipEnd(c) <= b + EPS) mids.push(c.id); }
+      });
+      if (!mids.length) { toast("There is no audio in the selection."); return; }
+      sel.range = null; sel.clips = new Set(mids);
+      renderInspector(true); refreshInfo(); markDirty();
+      announce(done ? `Split into ${mids.length} clip${mids.length === 1 ? "" : "s"}. Their effects now apply to the selection only.` : "Selected the clips in the range");
+    }
+    /** Fade the selection: split at its edges, then a fade over the clip(s) inside it (Audacity's Fade In / Fade Out). */
+    function opFadeRange(fadeIn) {
+      if (!rangeOk()) return;
+      const { a, b } = sel.range, ids = affectedTracks();
+      let n = 0;
+      edit(fadeIn ? "Fade in" : "Fade out", () => {
+        for (const id of ids) {
+          const t = trackById(id); if (!t) continue;
+          splitTrackAt(t, a); splitTrackAt(t, b);
+          for (const c of t.clips) {
+            if (c.start < a - EPS || clipEnd(c) > b + EPS) continue;
+            const d = clipDur(c);
+            if (fadeIn) { c.fadeIn = d; c.fadeOut = 0; }
+            else { c.fadeOut = d; c.fadeIn = 0; }
+            n++;
+          }
+        }
+      });
+      if (!n) toast("There is no audio in the selection.");
+      else announce(fadeIn ? "Faded in" : "Faded out");
+    }
+    /** Learn the noise from the selection (pure background noise) and turn noise reduction on for that track's clips. */
+    function opLearnNoise() {
+      if (!rangeOk()) return;
+      const { a, b } = sel.range;
+      if (b - a < 0.1) { toast("Select at least 0.1 s of pure noise (a pause with no speech or music)."); return; }
+      const ids = sel.track && !sel.rangeAll ? [sel.track] : S.tracks.map((t) => t.id);
+      let hit = null;
+      for (const id of ids) { const t = trackById(id); const c = t && t.clips.find((x) => x.start < b && clipEnd(x) > a && buffers.has(x.src)); if (c) { hit = { t, c }; break; } }
+      if (!hit) { toast("There is no audio in the selection to learn from."); return; }
+      const { t, c } = hit;
+      const buf = buffers.get(c.src), sp = c.speed;
+      const ta = Math.max(a, c.start) - c.start, tb = Math.min(b, clipEnd(c)) - c.start;
+      let s0 = c.reverse ? c.srcIn + c.srcDur - tb * sp : c.srcIn + ta * sp, s1 = c.reverse ? c.srcIn + c.srcDur - ta * sp : c.srcIn + tb * sp;
+      const f0 = clamp(Math.floor(s0 * buf.sampleRate), 0, buf.length), f1 = clamp(Math.ceil(s1 * buf.sampleRate), f0, buf.length);
+      const pr = DSP.profileOf(chansOf(buf), buf.sampleRate, f0, f1);
+      if (!pr) { toast("That selection is too short to learn from."); return; }
+      const id = uid("n");
+      const label = `${t.name} at ${fmtTime(a)} (${(b - a).toFixed(1)} s)`;
+      edit("Learn noise", () => {
+        S.noise[id] = { sr: pr.sr, n: pr.n, db: Array.from(pr.db, (x) => Math.round(x * 10) / 10), label };
+        for (const x of t.clips) { x.fx.nr.on = true; x.fx.nr.profile = id; }
+        // forget profiles no clip uses
+        const used = new Set(); for (const tr of S.tracks) for (const x of tr.clips) if (x.fx.nr.profile) used.add(x.fx.nr.profile);
+        for (const k of Object.keys(S.noise)) if (!used.has(k)) delete S.noise[k];
+      }, { kind: "params" });
+      toast(`Learned the noise. Noise reduction is on for the clips of ${t.name}.`);
+      announce("Noise profile learned");
+    }
+    function opAddRegion() {
+      if (!rangeOk()) return;
+      const { a, b } = sel.range, id = uid("m");
+      const n = S.markers.filter((m) => m.end != null).length + 1;
+      edit("Add region", () => { S.markers.push({ id, t: a, end: b, label: `Region ${n}` }); }, { kind: "params" });
+      sel.marker = id;
+      renderInspector(true); markDirty();
+      announce(`Region ${n} added`);
+    }
+    /** Shorten every pause longer than `min` to `keep` seconds, on all tracks together (so they stay in sync). */
+    function openTruncate(inRange) {
+      if (!hasClips()) return;
+      const span = inRange && rangeOk() ? { a: sel.range.a, b: sel.range.b } : { a: 0, b: projectDur() };
+      const thr = el("input", { type: "number", class: "ed-audio-in", min: "-80", max: "-10", step: "1", value: "-40", "aria-label": "Quieter than (dB)" });
+      const min = el("input", { type: "number", class: "ed-audio-in", min: "0.1", max: "30", step: "0.1", value: "0.8", "aria-label": "Pauses longer than (seconds)" });
+      const keep = el("input", { type: "number", class: "ed-audio-in", min: "0", max: "10", step: "0.05", value: "0.4", "aria-label": "Shorten them to (seconds)" });
+      const ok = el("button", { type: "submit", class: "ed-audio-btn ed-audio-primary", text: "Shorten pauses" });
+      const form = el("form", { method: "dialog", class: "ed-audio-dlg__b" },
+        note(`Finds the pauses ${inRange && rangeOk() ? "in the selection" : "in the whole project"} and makes them shorter, on every track together.`),
+        el("label", { class: "ed-audio-fld" }, el("span", { text: "Quieter than (dB)" }), thr),
+        el("div", { class: "ed-audio-two" },
+          el("label", { class: "ed-audio-fld" }, el("span", { text: "Pauses longer than (s)" }), min),
+          el("label", { class: "ed-audio-fld" }, el("span", { text: "Shorten them to (s)" }), keep)),
+        el("div", { class: "ed-audio-dlg__f" }, el("button", { type: "button", class: "ed-audio-btn", text: "Cancel", onClick: () => d.close() }), ok));
+      const d = makeDlg("Shorten pauses", form);
+      let go = false;
+      form.addEventListener("submit", () => { go = true; });
+      d.addEventListener("close", () => {
+        d.remove();
+        if (go) truncateSilence(span, clamp(Number(thr.value) || -40, -90, -6), clamp(Number(min.value) || 0.8, 0.05, 60), clamp(Number(keep.value) || 0, 0, 30));
+      });
+      openDlg(d); thr.select();
+    }
+    async function truncateSilence(span, thrDb, minDur, keep) {
+      if (minDur <= keep) { toast("Pick a pause length longer than what you shorten them to."); return; }
+      setBusy("Finding pauses…");
+      try {
+        await ensureStretched(span.a, span.b);
+        const buf = await renderMix({ from: span.a, to: span.b, channels: 2, sr: SR, master: false });
+        const sil = DSP.silences(chansOf(buf), SR, thrDb, minDur);
+        if (!alive) return;
+        if (!sil.length) { toast("No pauses that long and that quiet were found."); return; }
+        const ids = S.tracks.map((t) => t.id);
+        let cut = 0;
+        edit("Shorten pauses", () => {
+          for (let i = sil.length - 1; i >= 0; i--) {
+            const [s0, s1] = sil[i];
+            const a = span.a + s0 + keep / 2, b = span.a + s1 - keep / 2;
+            if (b - a < 0.01) continue;
+            removeRange(ids, a, b, true);
+            for (const m of S.markers) { if (m.t >= b) m.t -= b - a; else if (m.t > a) m.t = a; if (m.end != null) { if (m.end >= b) m.end -= b - a; else if (m.end > a) m.end = a; } }
+            cut += b - a;
+          }
+        });
+        sel.range = null; renderInspector(true); markDirty();
+        toast(`Shortened ${sil.length} pause${sil.length === 1 ? "" : "s"}: ${cut.toFixed(1)} s shorter.`);
+        announce(`Shortened ${sil.length} pauses`);
+      } catch (e) { toast(`Could not shorten pauses: ${e.message || e}`, "err"); }
+      finally { setBusy(null); }
+    }
+    const chansOf = (buf) => { const out = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) out.push(buf.getChannelData(ch)); return out; };
     function renderInspector(force) {
       const sig = sel.clips.size ? `c:${[...sel.clips].join(",")}` : sel.track && trackById(sel.track) && S.tracks.length ? `t:${sel.track}` : `p:${S.markers.length}:${sel.marker || ""}`;
       const full = `${sig}|${rangeOk() ? "r" : ""}`;
@@ -2564,7 +4055,7 @@
         for (const id of ids) fresh.push([id, await browserDecode(srcBlobs.get(id).bytes)]);
         for (const [id, buf] of fresh) { buffers.set(id, buf); peaksOf.set(id, buildPeaks(buf)); if (S.sources[id]) S.sources[id].frames = buf.length; }
         S.rate = r;
-        reversedCache.clear(); gateCache.clear(); stretchCache.clear();
+        stretchCache.clear(); clearFx();
         for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } }
         stretchJobs.clear(); refreshPrep();
         changed("structure");
@@ -2606,9 +4097,8 @@
       }
       for (const t of st.tracks) t.clips = t.clips.filter((c) => st.sources[c.src]);
       if (!alive) return false;
-      S = st;
+      S = upgradeState(st);
       S.rate = SR;
-      if (!Array.isArray(S.markers)) S.markers = [];
       if (sess.view) { view.pps = clamp(sess.view.pps || 80, MIN_PPS, MAX_PPS); view.t0 = Math.max(0, sess.view.t0 || 0); }
       playPos = Math.max(0, sess.playPos || 0);
       setBusy(null);
@@ -2620,7 +4110,7 @@
       const go = () => {
         stopNodes(); playing = false; stopGrain();
         S = newState();
-        buffers.clear(); peaksOf.clear(); srcBlobs.clear(); reversedCache.clear(); gateCache.clear(); stretchCache.clear(); for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } } stretchJobs.clear(); refreshPrep();
+        buffers.clear(); peaksOf.clear(); srcBlobs.clear(); stretchCache.clear(); clearFx(); for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } } stretchJobs.clear(); refreshPrep();
         undoStack.length = 0; redoStack.length = 0; lastKey = null;
         sel.clips.clear(); sel.track = null; sel.range = null; sel.marker = null; clipboard = null;
         playPos = 0; view.t0 = 0; view.pps = 80;
@@ -2645,35 +4135,58 @@
     const FORMATS = [
       { id: "wav", label: "WAV", ext: "wav", mime: "audio/wav" },
       { id: "mp3", label: "MP3", ext: "mp3", mime: "audio/mpeg", needs: "mp3" },
+      { id: "m4a", label: "M4A (AAC)", ext: "m4a", mime: "audio/mp4", needs: "aac" },
       { id: "flac", label: "FLAC", ext: "flac", mime: "audio/flac" },
       { id: "opus", label: "Opus", ext: "opus", mime: "audio/ogg; codecs=opus" },
       { id: "ogg", label: "Ogg Vorbis", ext: "ogg", mime: "audio/ogg" },
     ];
-    const RATES = { wav: [48000, 44100, 32000, 22050, 16000], mp3: [48000, 44100, 32000, 22050, 16000], flac: [48000, 44100, 32000, 22050, 16000], opus: [48000, 24000, 16000], ogg: [48000, 44100, 32000, 22050] };
+    const RATES = { wav: [48000, 44100, 32000, 22050, 16000], mp3: [48000, 44100, 32000, 22050, 16000], m4a: [48000, 44100], flac: [48000, 44100, 32000, 22050, 16000], opus: [48000, 24000, 16000], ogg: [48000, 44100, 32000, 22050] };
+    const fmtOk = (f) => !f.needs || (f.needs === "mp3" ? mp3Ok : aacOk);
+    /** One click sets everything for a common job; changing any setting after that makes it a custom export. */
+    const PRESETS = [
+      { id: "podcast", label: "Podcast", sub: "−16 LUFS", set: () => ({ fmt: mp3Ok ? "mp3" : aacOk ? "m4a" : "opus", mp3rate: 128, bitrate: 128, norm: true, target: -16, rate: 44100, ring: false, fade: false }) },
+      { id: "stream", label: "Streaming", sub: "−14 LUFS WAV", set: () => ({ fmt: "wav", bits: 24, norm: true, target: -14, rate: 0, ch: 2, ring: false, fade: false }) },
+      { id: "lossless", label: "Lossless", sub: "FLAC 24-bit", set: () => ({ fmt: "flac", bits: 24, norm: false, rate: 0, ring: false, fade: false }) },
+      { id: "memo", label: "Voice memo", sub: "small, mono", set: () => ({ fmt: "opus", bitrate: 64, ch: 1, norm: true, target: -16, rate: 48000, ring: false, fade: false }) },
+      { id: "ring", label: "Ringtone", sub: "30 s, faded", set: () => ({ fmt: aacOk ? "m4a" : mp3Ok ? "mp3" : "ogg", bitrate: 192, mp3rate: 192, quality: 6, norm: true, target: -14, rate: 44100, ch: 2, ring: true, fade: true, scope: rangeOk() ? "sel" : "all" }) },
+    ];
+    const RING_MAX = 30;
     const EXP_KEY = "oxi-audio-export";
-    const EXP = Object.assign({ fmt: "wav", scope: "all", ch: 0, rate: 0, bits: 16, bitrate: 128, mp3rate: 192, quality: 5, norm: false, target: -16 }, (() => { try { return JSON.parse(localStorage.getItem(EXP_KEY) || "{}"); } catch { return {}; } })());
+    const EXP = Object.assign({ fmt: "wav", scope: "all", ch: 0, rate: 0, bits: 16, bitrate: 128, mp3rate: 192, quality: 5, norm: false, target: -16, preset: "", ring: false, fade: false }, (() => { try { return JSON.parse(localStorage.getItem(EXP_KEY) || "{}"); } catch { return {}; } })());
     let exporting = null;
     const expUi = {};
     function buildExportDialog() {
+      const custom = (fn) => () => { EXP.preset = ""; EXP.ring = false; fn(); expRefresh(); };
+      const segPre = el("div", { class: "ed-audio-presets", role: "group", "aria-label": "Presets" },
+        PRESETS.map((p) => el("button", { type: "button", class: "ed-audio-preset", "data-p": p.id, "aria-pressed": "false", onClick: () => {
+          Object.assign(EXP, p.set(), { preset: p.id });
+          if (EXP.scope === "regions" || EXP.scope === "markers") EXP.scope = rangeOk() ? "sel" : "all";
+          expRefresh();
+        } }, el("b", { text: p.label }), el("small", { text: p.sub }))));
       const segFmt = el("div", { class: "ed-audio-seg", role: "group", "aria-label": "Format" },
-        FORMATS.map((f) => el("button", { type: "button", "data-v": f.id, text: f.label, hidden: f.needs === "mp3" && !mp3Ok, onClick: () => { EXP.fmt = f.id; if (EXP.rate && !RATES[f.id].includes(EXP.rate)) EXP.rate = 0; expRefresh(); } })));
+        FORMATS.map((f) => el("button", { type: "button", "data-v": f.id, text: f.label, hidden: !fmtOk(f), onClick: custom(() => { EXP.fmt = f.id; if (EXP.rate && !RATES[f.id].includes(EXP.rate)) EXP.rate = 0; }) })));
       const segScope = el("div", { class: "ed-audio-seg", role: "group", "aria-label": "What to export" },
         el("button", { type: "button", "data-v": "all", onClick: () => { EXP.scope = "all"; expRefresh(); } }),
-        el("button", { type: "button", "data-v": "sel", onClick: () => { EXP.scope = "sel"; expRefresh(); } }));
+        el("button", { type: "button", "data-v": "sel", onClick: () => { EXP.scope = "sel"; expRefresh(); } }),
+        el("button", { type: "button", "data-v": "regions", onClick: () => { EXP.scope = "regions"; expRefresh(); } }),
+        el("button", { type: "button", "data-v": "markers", onClick: () => { EXP.scope = "markers"; expRefresh(); } }));
       const segCh = el("div", { class: "ed-audio-seg", role: "group", "aria-label": "Channels" },
-        el("button", { type: "button", "data-v": "0", text: "Auto", title: "Mono when every source is mono and nothing is panned, otherwise stereo", onClick: () => { EXP.ch = 0; expRefresh(); } }),
-        el("button", { type: "button", "data-v": "2", text: "Stereo", onClick: () => { EXP.ch = 2; expRefresh(); } }),
-        el("button", { type: "button", "data-v": "1", text: "Mono", onClick: () => { EXP.ch = 1; expRefresh(); } }));
-      const sel2 = (label, id, onChange) => { const s = el("select", { class: "ed-audio-in", "aria-label": label, id: `ed-audio-${id}` }); s.addEventListener("change", () => onChange(s.value)); return s; };
+        el("button", { type: "button", "data-v": "0", text: "Auto", title: "Mono when every source is mono and nothing is panned, otherwise stereo", onClick: custom(() => { EXP.ch = 0; }) }),
+        el("button", { type: "button", "data-v": "2", text: "Stereo", onClick: custom(() => { EXP.ch = 2; }) }),
+        el("button", { type: "button", "data-v": "1", text: "Mono", onClick: custom(() => { EXP.ch = 1; }) }));
+      const sel2 = (label, id, onChange) => { const s = el("select", { class: "ed-audio-in", "aria-label": label, id: `ed-audio-${id}` }); s.addEventListener("change", () => { EXP.preset = ""; onChange(s.value); }); return s; };
       const rate = sel2("Sample rate", "rate", (v) => { EXP.rate = Number(v); expRefresh(); });
       const bits = sel2("Bit depth", "bits", (v) => { EXP.bits = Number(v); expRefresh(); });
       const br = sel2("Opus bitrate", "br", (v) => { EXP.bitrate = Number(v); expRefresh(); });
+      const abr = sel2("AAC bitrate", "abr", (v) => { EXP.bitrate = Number(v); expRefresh(); });
       const mbr = sel2("MP3 bitrate", "mbr", (v) => { EXP.mp3rate = Number(v); expRefresh(); });
       const ql = sel2("Vorbis quality", "ql", (v) => { EXP.quality = Number(v); expRefresh(); });
       const norm = el("input", { type: "checkbox", "aria-label": "Normalize loudness" });
-      norm.addEventListener("change", () => { EXP.norm = norm.checked; expRefresh(); });
+      norm.addEventListener("change", () => { EXP.preset = ""; EXP.norm = norm.checked; expRefresh(); });
       const target = sel2("Loudness target", "tg", (v) => { EXP.target = Number(v); expRefresh(); });
-      for (const [v, t] of [[-14, "−14 LUFS (streaming)"], [-16, "−16 LUFS (podcasts)"], [-18, "−18 LUFS"], [-23, "−23 LUFS (broadcast)"]]) target.append(el("option", { value: String(v), text: t }));
+      for (const [v, t] of [[-14, "−14 LUFS (music streaming)"], [-16, "−16 LUFS (podcasts)"], [-18, "−18 LUFS"], [-19, "−19 LUFS (mono podcasts)"], [-23, "−23 LUFS (broadcast, EBU R128)"]]) target.append(el("option", { value: String(v), text: t }));
+      const fade = el("input", { type: "checkbox", "aria-label": "Fade the edges" });
+      fade.addEventListener("change", () => { EXP.preset = ""; EXP.fade = fade.checked; expRefresh(); });
       const info = el("p", { class: "ed-audio-exp-info" });
       const note = el("p", { class: "ed-audio-note" });
       const msg = el("p", { class: "ed-audio-note ed-audio-exp-msg", role: "status", hidden: true });
@@ -2685,18 +4198,20 @@
       const close = el("button", { type: "button", class: "ed-audio-btn", text: "Close", onClick: () => { if (exporting) cancelExport(); dlg.close(); } });
       const fld = (label, ...c) => el("div", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: label })), ...c);
       const form = el("div", { class: "ed-audio-dlg__b ed-audio-exp" },
+        fld("Preset", segPre),
         fld("Format", segFmt),
         (expUi.mp3Note = el("p", { class: "ed-audio-note ed-audio-mp3", text: "MP3 is not offered: the engine has no MP3 encoder yet. Use FLAC for lossless, Opus or Ogg Vorbis for small files, WAV for the widest support." })),
         fld("Export", segScope),
         el("div", { class: "ed-audio-two" }, fld("Channels", segCh), fld("Sample rate", rate)),
         el("div", { class: "ed-audio-two" },
-          (expUi.bitsF = fld("Bit depth", bits)), (expUi.brF = fld("Bitrate", br)), (expUi.mbrF = fld("Bitrate", mbr)), (expUi.qlF = fld("Quality", ql))),
-        el("label", { class: "ed-audio-chk" }, norm, el("span", {}, "Normalize loudness", el("small", { text: "Measures the mix (ITU-R BS.1770) and sets it to the target, keeping peaks under −1 dBFS." }))),
+          (expUi.bitsF = fld("Bit depth", bits)), (expUi.brF = fld("Bitrate", br)), (expUi.abrF = fld("Bitrate", abr)), (expUi.mbrF = fld("Bitrate", mbr)), (expUi.qlF = fld("Quality", ql))),
+        el("label", { class: "ed-audio-chk" }, norm, el("span", {}, "Normalize loudness", el("small", { text: "Measures the mix (ITU-R BS.1770) and sets it to the target. A true-peak limiter keeps peaks at −1 dBTP, so quiet recordings reach the target too." }))),
         (expUi.tgF = fld("Target", target)),
+        el("label", { class: "ed-audio-chk" }, fade, el("span", {}, "Fade the edges", el("small", { text: "A short fade in and out (0.3 s) so the file never starts or stops with a click." }))),
         info, note, msg, progWrap,
         el("div", { class: "ed-audio-dlg__f" }, close, go));
       const dlg = makeDlg("Export", form);
-      Object.assign(expUi, { dlg, segFmt, segScope, segCh, rate, bits, br, mbr, ql, norm, target, info, note, msg, bar, status, progWrap, go, close, cancelRun });
+      Object.assign(expUi, { dlg, segPre, segFmt, segScope, segCh, rate, bits, br, abr, mbr, ql, norm, target, fade, info, note, msg, bar, status, progWrap, go, close, cancelRun });
       dlg.addEventListener("close", () => { if (exporting) cancelExport(); try { localStorage.setItem(EXP_KEY, JSON.stringify(EXP)); } catch { /* storage blocked */ } });
       return dlg;
     }
@@ -2709,18 +4224,52 @@
       return true;
     };
     const outChannels = () => (EXP.ch === 1 || EXP.ch === 2 ? EXP.ch : autoMono() ? 1 : 2);
-    const exportScope = () => (EXP.scope === "sel" && rangeOk() ? { from: sel.range.a, to: sel.range.b } : { from: 0, to: projectDur() });
+    const regionsOf = () => S.markers.filter((m) => m.end != null && m.end - m.t > 0.01).sort((a, b) => a.t - b.t);
+    const cutPoints = () => [...new Set(S.markers.filter((m) => m.end == null).map((m) => m.t))].filter((t) => t > 0.01 && t < projectDur() - 0.01).sort((a, b) => a - b);
+    const safeName = (n) => (n || "audio").replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "audio";
+    /** The parts an export writes: one for the project or the selection, one per region, or one per stretch between markers. */
+    function exportParts() {
+      const base = safeName(S.name);
+      if (EXP.scope === "regions") {
+        const regs = regionsOf();
+        const pad = String(regs.length).length;
+        return regs.map((m, i) => ({ from: m.t, to: Math.min(m.end, projectDur()), name: `${String(i + 1).padStart(Math.max(2, pad), "0")} ${safeName(m.label || `Region ${i + 1}`)}` })).filter((p) => p.to - p.from > 0.01);
+      }
+      if (EXP.scope === "markers") {
+        const cuts = [0, ...cutPoints(), projectDur()];
+        const named = S.markers.filter((m) => m.end == null);
+        const out = [];
+        for (let i = 0; i + 1 < cuts.length; i++) {
+          const at = named.find((m) => Math.abs(m.t - cuts[i]) < 1e-6);
+          out.push({ from: cuts[i], to: cuts[i + 1], name: `${String(i + 1).padStart(2, "0")} ${at && at.label ? safeName(at.label) : `${base} part ${i + 1}`}` });
+        }
+        return out.filter((p) => p.to - p.from > 0.01);
+      }
+      let { from, to } = EXP.scope === "sel" && rangeOk() ? { from: sel.range.a, to: sel.range.b } : { from: 0, to: projectDur() };
+      if (EXP.ring) to = Math.min(to, from + RING_MAX);
+      return [{ from, to, name: base }];
+    }
+    const exportScope = () => { const ps = exportParts(); return ps.length ? { from: ps[0].from, to: ps[ps.length - 1].to } : { from: 0, to: 0 }; };
     function expRefresh() {
       const u = expUi;
       if (!u.dlg) return;
       if (EXP.scope === "sel" && !rangeOk()) EXP.scope = "all";
-      if (EXP.fmt === "mp3" && !mp3Ok) EXP.fmt = "wav";
-      for (const b of u.segFmt.children) { b.setAttribute("aria-pressed", String(b.dataset.v === EXP.fmt)); if (b.dataset.v === "mp3") b.hidden = !mp3Ok; }
+      if (EXP.scope === "regions" && !regionsOf().length) EXP.scope = "all";
+      if (EXP.scope === "markers" && !cutPoints().length) EXP.scope = "all";
+      const fcur = FORMATS.find((f) => f.id === EXP.fmt);
+      if (!fcur || !fmtOk(fcur)) EXP.fmt = "wav";
+      for (const b of u.segPre.children) b.setAttribute("aria-pressed", String(b.dataset.p === EXP.preset));
+      for (const b of u.segFmt.children) { const f = FORMATS.find((x) => x.id === b.dataset.v); b.setAttribute("aria-pressed", String(b.dataset.v === EXP.fmt)); b.hidden = !fmtOk(f); if (f.id === "m4a") b.textContent = EXP.ring ? "M4R (iPhone)" : "M4A (AAC)"; }
       u.mp3Note.hidden = mp3Ok;
-      const [bAll, bSel] = u.segScope.children;
+      const [bAll, bSel, bReg, bMk] = u.segScope.children;
       bAll.textContent = `Whole project (${fmtDur(projectDur())})`;
       bSel.textContent = rangeOk() ? `Selection (${fmtDur(sel.range.b - sel.range.a)})` : "Selection (none)";
       bSel.disabled = !rangeOk();
+      const nReg = regionsOf().length, nCut = cutPoints().length;
+      bReg.textContent = nReg ? `Each region (${nReg} file${nReg === 1 ? "" : "s"})` : "Each region (none)";
+      bReg.disabled = !nReg; bReg.hidden = !nReg && !nCut;
+      bMk.textContent = nCut ? `Split at markers (${nCut + 1} files)` : "Split at markers (none)";
+      bMk.disabled = !nCut; bMk.hidden = !nReg && !nCut;
       for (const b of u.segScope.children) b.setAttribute("aria-pressed", String(b.dataset.v === EXP.scope));
       for (const b of u.segCh.children) b.setAttribute("aria-pressed", String(b.dataset.v === String(EXP.ch)));
       u.segCh.firstChild.textContent = `Auto (${autoMono() ? "mono" : "stereo"})`;
@@ -2734,8 +4283,12 @@
       u.bits.replaceChildren(...bitChoices.map(([v, t]) => el("option", { value: String(v), text: t })));
       u.bits.value = String(EXP.bits);
       u.brF.hidden = EXP.fmt !== "opus";
-      u.br.replaceChildren(...[64, 96, 128, 160, 192, 256].map((v) => el("option", { value: String(v), text: `${v} kbps` })));
+      u.br.replaceChildren(...[32, 48, 64, 96, 128, 160, 192, 256].map((v) => el("option", { value: String(v), text: `${v} kbps` })));
       u.br.value = String(EXP.bitrate);
+      u.abrF.hidden = EXP.fmt !== "m4a";
+      u.abr.replaceChildren(...[96, 128, 160, 192, 256].map((v) => el("option", { value: String(v), text: `${v} kbps` })));
+      if (![96, 128, 160, 192, 256].includes(EXP.bitrate) && EXP.fmt === "m4a") EXP.bitrate = 192;
+      u.abr.value = String(EXP.bitrate);
       u.mbrF.hidden = EXP.fmt !== "mp3";
       u.mbr.replaceChildren(...[128, 192, 256, 320].map((v) => el("option", { value: String(v), text: `${v} kbps` })));
       u.mbr.value = String(EXP.mp3rate);
@@ -2745,21 +4298,24 @@
       u.norm.checked = EXP.norm;
       u.tgF.hidden = !EXP.norm;
       u.target.value = String(EXP.target);
-      const { from, to } = exportScope();
-      const dur = Math.max(0, to - from);
+      u.fade.checked = EXP.fade;
+      const parts = exportParts();
+      const dur = parts.reduce((s2, p) => s2 + Math.max(0, p.to - p.from), 0);
       let bytes;
       const nch = outChannels(), orate = EXP.rate || SR;
       if (EXP.fmt === "wav") bytes = dur * orate * nch * (EXP.bits / 8);
       else if (EXP.fmt === "flac") bytes = dur * orate * nch * (EXP.bits / 8) * 0.55;
       else if (EXP.fmt === "mp3") bytes = (dur * EXP.mp3rate * 1000) / 8;
-      else if (EXP.fmt === "opus") bytes = (dur * EXP.bitrate * 1000) / 8 * (nch === 1 ? 0.6 : 1);
+      else if (EXP.fmt === "opus" || EXP.fmt === "m4a") bytes = (dur * EXP.bitrate * 1000) / 8 * (nch === 1 && EXP.fmt === "opus" ? 0.6 : 1);
       else bytes = (dur * ({ 3: 110, 4: 130, 5: 160, 6: 190, 8: 256 }[EXP.quality] || 160) * 1000) / 8 * (nch === 1 ? 0.6 : 1);
-      u.info.textContent = `${fmtDur(dur)} · about ${fmtBytes(Math.round(bytes))}${EXP.fmt === "wav" ? "" : " (an estimate)"}`;
-      u.note.textContent = EXP.fmt === "wav" ? "WAV is written in this tab." : `${FORMATS.find((f) => f.id === EXP.fmt).label} is encoded by the Rust engine${window.OXI_WASM_BRIDGE ? "" : " (not available on this page)"}. The first time loads the audio module (about 6 MB).`;
+      u.info.textContent = `${parts.length > 1 ? `${parts.length} files in a .zip · ` : ""}${fmtDur(dur)} · about ${fmtBytes(Math.round(bytes))}${EXP.fmt === "wav" ? "" : " (an estimate)"}`;
+      const ringNote = EXP.ring ? ` Ringtones are cut to ${RING_MAX} s from the start of the ${EXP.scope === "sel" ? "selection" : "project"}.${EXP.fmt === "m4a" ? " On an iPhone, add the .m4r file in Finder or iTunes." : " Android takes this file as it is; iPhones need M4R, which this browser cannot encode."}` : "";
+      u.note.textContent = (EXP.fmt === "wav" ? "WAV is written in this tab." : EXP.fmt === "m4a" ? "AAC is encoded by your browser." : `${FORMATS.find((f) => f.id === EXP.fmt).label} is encoded by the Rust engine${window.OXI_WASM_BRIDGE ? "" : " (not available on this page)"}. The first time loads the audio module (about 6 MB).`) + ringNote;
       u.go.disabled = !!exporting || dur < 0.01;
     }
     /** MP3 is offered only when the engine's manifest lists an encoder for it. */
     async function detectMp3() {
+      detectAac();
       try {
         const bridge = window.OXI_WASM_BRIDGE;
         if (!bridge) return;
@@ -2767,6 +4323,219 @@
         const ok = (man.modules || []).some((m) => (m.writes || []).includes("mp3") && (m.tools || []).includes("audio.encode.mp3"));
         if (ok !== mp3Ok) { mp3Ok = ok; if (expUi.dlg) expRefresh(); }
       } catch { /* manifest not reachable: no MP3 */ }
+    }
+    /** M4A is offered when the browser has an AAC encoder (WebCodecs). */
+    let aacOk = false, aacChecked = false;
+    async function detectAac() {
+      if (aacChecked) return;
+      aacChecked = true;
+      try {
+        if (typeof AudioEncoder === "undefined") return;
+        const r = await AudioEncoder.isConfigSupported({ codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
+        aacOk = !!(r && r.supported);
+        if (aacOk && expUi.dlg) expRefresh();
+      } catch { aacOk = false; }
+    }
+
+    /* ---- AAC in an MP4 (M4A / M4R) with WebCodecs and the video editor's muxer */
+    let muxReady = null;
+    function loadMuxer() {
+      if (window.OXI_VIDEO && window.OXI_VIDEO.Mp4Muxer) return Promise.resolve(window.OXI_VIDEO);
+      if (!muxReady) {
+        muxReady = new Promise((resolve, reject) => {
+          const sc = document.createElement("script");
+          sc.src = new URL("editors/video-mux.js", document.baseURI).href;
+          sc.onload = () => (window.OXI_VIDEO && window.OXI_VIDEO.Mp4Muxer ? resolve(window.OXI_VIDEO) : reject(new Error("video-mux.js did not load")));
+          sc.onerror = () => reject(new Error("Could not load editors/video-mux.js. Check your connection and try again."));
+          document.head.append(sc);
+        });
+        muxReady.catch(() => { muxReady = null; });
+      }
+      return muxReady;
+    }
+    /** Encode planar chunks with an AudioEncoder; returns { chunks, meta }. */
+    async function aacEncode(chans, sr, cfg, onProg) {
+      const nch = chans.length, len = chans[0].length;
+      const out = [];
+      let meta = null, err = null;
+      const enc = new AudioEncoder({ output: (c, m) => { out.push(c); if (m && m.decoderConfig && !meta) meta = m.decoderConfig; }, error: (e) => { err = e; } });
+      enc.configure(cfg);
+      const step = 4096;
+      for (let i = 0; i < len; i += step) {
+        if (exportCancelled) { try { enc.close(); } catch { /* closed */ } throw new Error("cancelled"); }
+        const n = Math.min(step, len - i);
+        const data = new Float32Array(n * nch);
+        for (let ch = 0; ch < nch; ch++) data.set(chans[ch].subarray(i, i + n), ch * n);
+        const ad = new AudioData({ format: "f32-planar", sampleRate: sr, numberOfFrames: n, numberOfChannels: nch, timestamp: Math.round((i / sr) * 1e6), data });
+        enc.encode(ad); ad.close();
+        if (enc.encodeQueueSize > 32) await new Promise((r) => setTimeout(r, 0));
+        if (onProg && (i / step) % 64 === 0) onProg(i / len);
+      }
+      await enc.flush(); enc.close();
+      if (err) throw err;
+      return { chunks: out, meta };
+    }
+    /** The encoder delay of this AAC encoder at this rate: encode a click, decode, find it (cached). */
+    const aacDelay = new Map();
+    async function measureAacDelay(cfg) {
+      const key = `${cfg.sampleRate}/${cfg.numberOfChannels}`;
+      if (aacDelay.has(key)) return aacDelay.get(key);
+      let delay = 0;
+      try {
+        const n = Math.round(cfg.sampleRate / 4), sr = cfg.sampleRate;
+        const tone = new Float32Array(n);
+        for (let k = 0; k < n; k++) tone[k] = 0.5 * Math.sin((2 * Math.PI * 1000 * k) / sr);
+        const { chunks, meta } = await aacEncode(Array.from({ length: cfg.numberOfChannels }, () => tone), sr, cfg);
+        const pcm = [];
+        const dec = new AudioDecoder({ output: (a) => { const x = new Float32Array(a.numberOfFrames); a.copyTo(x, { planeIndex: 0, format: "f32-planar" }); pcm.push(x); a.close(); }, error: () => {} });
+        dec.configure({ codec: cfg.codec, sampleRate: sr, numberOfChannels: cfg.numberOfChannels, ...(meta && meta.description ? { description: meta.description } : {}) });
+        for (const c of chunks) dec.decode(c);
+        await dec.flush(); dec.close();
+        let i = 0;
+        outer: for (const x of pcm) { for (let k = 0; k < x.length; k++, i++) if (Math.abs(x[k]) > 0.05) break outer; }
+        delay = i < n ? Math.max(0, i - 1) : 0;
+      } catch { delay = 0; }
+      aacDelay.set(key, delay);
+      return delay;
+    }
+    async function encodeM4a(chans, sr, kbps, onProg) {
+      const NS = await loadMuxer();
+      const cfg = { codec: "mp4a.40.2", sampleRate: sr, numberOfChannels: chans.length, bitrate: kbps * 1000 };
+      const sup = await AudioEncoder.isConfigSupported(cfg);
+      if (!sup || !sup.supported) throw new Error(`this browser cannot encode AAC at ${sr / 1000} kHz`);
+      const priming = await measureAacDelay(cfg);
+      const { chunks, meta } = await aacEncode(chans, sr, cfg, onProg);
+      const mux = new NS.Mp4Muxer({ video: null, audio: { codec: cfg.codec, sampleRate: sr, channels: chans.length, description: meta && meta.description, duration: chans[0].length / sr, priming } });
+      for (const c of chunks) mux.addAudio(c, null);
+      const bytes = new Uint8Array(await mux.finish().arrayBuffer());
+      bytes.set([0x4d, 0x34, 0x41, 0x20], 8); // ftyp major brand "M4A ": players and iTunes treat it as audio
+      return bytes;
+    }
+
+    /* ---- a zip (stored, no compression: the audio is compressed already) */
+    const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+    const crc32 = (u) => { let c = 0xffffffff; for (let i = 0; i < u.length; i++) c = CRC_T[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    function zipStore(files) {
+      const enc = new TextEncoder(), parts = [], central = [];
+      let off = 0;
+      const u16 = (v) => [v & 255, (v >>> 8) & 255], u32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+      for (const f of files) {
+        const name = enc.encode(f.name), data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data), crc = crc32(data);
+        const head = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
+        parts.push(new Uint8Array([...u32(0x04034b50), ...head]), name, data);
+        central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...head, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
+        off += 30 + name.length + data.length;
+      }
+      const cdSize = central.reduce((s2, x) => s2 + x.length, 0);
+      const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cdSize), ...u32(off), ...u16(0)]);
+      return new Blob([...parts, ...central, end], { type: "application/zip" });
+    }
+
+    /** Loudness to `target` LUFS: gain, then the true-peak limiter at −1 dBTP, measured again and corrected (twice at most). */
+    function normalizeTo(chans, sr, target) {
+      const before = DSP.lufs(chans, sr);
+      if (!Number.isFinite(before)) return { note: "Too quiet or too short to measure, so the level was left as it is." };
+      let now = before, maxRed = 0;
+      for (let pass = 0; pass < 3 && Math.abs(target - now) > 0.2; pass++) {
+        const k = dbToLin(target - now);
+        for (const d of chans) for (let i = 0; i < d.length; i++) d[i] *= k;
+        if (DSP.linToDb(DSP.truePeak(chans)) > -1) { const r = DSP.limit(chans, sr, { ceiling: -1 }); maxRed = Math.max(maxRed, r.maxReductionDb || 0); }
+        now = DSP.lufs(chans, sr);
+      }
+      const tp = DSP.linToDb(DSP.truePeak(chans));
+      return { before, after: now, tp, note: `Loudness ${before.toFixed(1)} → ${now.toFixed(1)} LUFS, true peak ${tp.toFixed(1)} dBTP${maxRed > 0.05 ? ` (the limiter took up to ${maxRed.toFixed(1)} dB off the loudest peaks)` : ""}.` };
+    }
+    function fadeEdges(chans, sr, sec) {
+      const n = Math.min(Math.round(sec * sr), Math.floor(chans[0].length / 2));
+      for (const d of chans) for (let i = 0; i < n; i++) { const g = Math.sin(((i / n) * Math.PI) / 2); d[i] *= g; d[d.length - 1 - i] *= g; }
+    }
+    async function encodePart(chans, orate, fmt, setProg, p0, p1) {
+      const bits = fmt.id === "wav" || fmt.id === "flac" ? EXP.bits : 16;
+      const wav = encodeWav(chans, orate, bits);
+      if (fmt.id === "wav") return wav;
+      if (fmt.id === "m4a") return encodeM4a(chans, orate, EXP.bitrate, (q) => setProg(p0 + (p1 - p0) * q, "Encoding AAC…"));
+      setProg(p0, `Loading the engine to encode ${fmt.label}…`);
+      const job = fmt.id === "flac" ? { format: "flac" }
+        : fmt.id === "mp3" ? { pipeline: { steps: [{ tool: "audio.encode.mp3", opts: { bitrate: EXP.mp3rate } }] } }
+          : fmt.id === "opus" ? { pipeline: { steps: [{ tool: "audio.encode.opus", opts: { bitrate: EXP.bitrate } }] } }
+            : { pipeline: { steps: [{ tool: "audio.encode.ogg", opts: { quality: EXP.quality } }] } };
+      const out = await engineRun(job, "mix.wav", wav, {
+        inFmt: "wav", outFmt: fmt.id, tools: fmt.id === "mp3" ? ["audio.encode.mp3"] : undefined,
+        onEvent: (ev) => { if (ev && ev.event === "progress" && Number(ev.total)) setProg(p0 + (p1 - p0) * (Number(ev.done) / Number(ev.total)), `Encoding ${fmt.label}…`); },
+      });
+      return out.data;
+    }
+    async function runExport() {
+      if (exporting) return;
+      const u = expUi;
+      const fmt = FORMATS.find((f) => f.id === EXP.fmt);
+      const parts = exportParts();
+      if (!parts.length) return;
+      exportCancelled = false;
+      exporting = {};
+      pause();
+      u.progWrap.hidden = false; u.go.disabled = true; u.msg.hidden = true; u.msg.classList.remove("is-err");
+      u.cancelRun.disabled = false;
+      const setProg = (pct, text) => { u.bar.value = Math.round(pct); u.status.textContent = text; };
+      try {
+        const nch = outChannels(), orate = EXP.rate || SR;
+        const from = parts[0].from, to = parts[parts.length - 1].to;
+        if (anyUnready(from, to)) {
+          setProg(0, "Preparing cleaned-up and time-stretched clips…");
+          await ensureStretched(from, to);
+          if (exportCancelled) throw new Error("cancelled");
+        }
+        const ext = EXP.ring && fmt.id === "m4a" ? "m4r" : fmt.ext;
+        const files = [];
+        const notes = [];
+        for (let i = 0; i < parts.length; i++) {
+          const p = parts[i], span = 100 / parts.length, base = i * span;
+          const label = parts.length > 1 ? ` (${i + 1} of ${parts.length})` : "";
+          setProg(base, `Rendering the mix${label}…`);
+          const rendered = await renderMaster(p.from, p.to, nch, orate, (q) => setProg(base + span * 0.5 * q, `Rendering the mix${label}… ${Math.round(q * 100)}%`));
+          if (exportCancelled) throw new Error("cancelled");
+          const chans = chansOf(rendered);
+          if (EXP.norm) {
+            setProg(base + span * 0.55, `Setting the loudness${label}…`);
+            await new Promise((r) => setTimeout(r, 0));
+            const r = normalizeTo(chans, orate, EXP.target);
+            if (r.note) notes.push(r.note);
+          }
+          if (EXP.fade) fadeEdges(chans, orate, 0.3);
+          if (exportCancelled) throw new Error("cancelled");
+          setProg(base + span * 0.6, `Writing the file${label}…`);
+          await new Promise((r) => setTimeout(r, 0));
+          const bytes = await encodePart(chans, orate, fmt, setProg, base + span * 0.6, base + span * 0.98);
+          if (exportCancelled) throw new Error("cancelled");
+          files.push({ name: `${p.name}.${ext}`, data: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), dur: p.to - p.from });
+        }
+        let blob, outName, mime;
+        if (files.length === 1) { mime = ext === "m4r" ? "audio/mp4" : fmt.mime; blob = new Blob([files[0].data], { type: mime }); outName = files[0].name; }
+        else {
+          const seen = new Set();
+          for (const f of files) { let n = f.name, k = 2; while (seen.has(n)) n = f.name.replace(/(\.[^.]+)$/, ` (${k++})$1`); f.name = n; seen.add(n); }
+          blob = zipStore(files); mime = "application/zip"; outName = `${safeName(S.name)} ${EXP.scope === "regions" ? "regions" : "parts"}.zip`;
+        }
+        setProg(100, "Done.");
+        u.progWrap.hidden = true;
+        const total = files.reduce((s2, f) => s2 + f.dur, 0);
+        const loudNote = notes.length === 1 ? notes[0] : notes.length ? `${notes.length} files set to ${EXP.target} LUFS.` : "";
+        const meta = `${files.length > 1 ? `${files.length} files · ` : ""}${fmtDur(total)} · ${fmtBytes(blob.size)} · ${nch === 1 ? "mono" : "stereo"} · ${orate / 1000} kHz`;
+        lastExport = { blob, name: outName, mime, meta, note: loudNote, files: files.map((f) => f.name) };
+        // One action: Export makes the file and saves it, like the image, video and PDF editors.
+        ctx.download(blob, outName, mime);
+        toast(`Exported ${outName} · ${fmtBytes(blob.size)}${loudNote ? `. ${loudNote}` : ""}`);
+        announce("Export ready. The file was downloaded.");
+        u.dlg.close();
+      } catch (e) {
+        u.progWrap.hidden = true;
+        u.msg.hidden = false;
+        if (exportCancelled || (e && (e.message === "cancelled" || e.code === "E-CANCELLED"))) { u.msg.textContent = "Export cancelled. Nothing was saved."; }
+        else { u.msg.textContent = `The export failed: ${e && e.message ? e.message : e}`; u.msg.classList.add("is-err"); }
+      } finally {
+        exporting = null; exportCancelled = false; engineHandle = null;
+        expRefresh();
+      }
     }
     function openExport() {
       if (!hasClips()) { toast("Nothing to export yet. Add some audio first."); return; }
@@ -2788,13 +4557,21 @@
       if (exporting.rejectRender) exporting.rejectRender(new Error("cancelled"));
     }
     /** Render the project (or the selection) with the same graph the preview uses. */
+    /** The mix as it is heard: master volume and, when on, the master limiter (the exact look-ahead one). */
+    async function renderMaster(from, to, channels, sr, onProgress) {
+      const buf = await renderMix({ from, to, channels, sr, onProgress });
+      if (S.limiter && S.limiter.on) DSP.limit(chansOf(buf), sr, { ceiling: clamp(S.limiter.ceiling, -12, 0) });
+      return buf;
+    }
     async function renderMix({ from, to, channels, sr, onProgress, master = true }) {
       const frames = Math.max(1, Math.ceil((to - from) * sr));
-      const oc = new OfflineAudioContext(channels, frames, sr);
+      // A compressed track is scheduled early by the compressor's delay; render that much extra and drop it after.
+      const pad = S.tracks.some(compOn) ? Math.ceil((compLatency + 0.002) * sr) : 0;
+      const oc = new OfflineAudioContext(channels, frames + pad, sr);
       const mg = oc.createGain();
       mg.gain.value = master ? dbToLin(S.masterDb) : 1;
       mg.connect(oc.destination);
-      buildGraph(oc, mg, { from, to, base: 0, skipSilent: true });
+      buildGraph(oc, mg, { from, to, base: pad / sr, skipSilent: true });
       let rej;
       const cancelP = new Promise((_, r) => { rej = r; });
       if (exporting) exporting.rejectRender = rej;
@@ -2803,89 +4580,10 @@
         oc.suspend(f / sr).then(() => { if (exportCancelled) return; onProgress(f / frames); oc.resume(); }).catch(() => {});
       }
       const out = await Promise.race([oc.startRendering(), cancelP]);
-      return out;
-    }
-    async function runExport() {
-      if (exporting) return;
-      const u = expUi;
-      const fmt = FORMATS.find((f) => f.id === EXP.fmt);
-      const { from, to } = exportScope();
-      if (to - from < 0.01) return;
-      exportCancelled = false;
-      exporting = {};
-      pause();
-      u.progWrap.hidden = false; u.go.disabled = true; u.msg.hidden = true; u.msg.classList.remove("is-err");
-      u.cancelRun.disabled = false;
-      const setProg = (pct, text) => { u.bar.value = pct; u.status.textContent = text; };
-      const viaEngine = fmt.id !== "wav";
-      const t0 = performance.now();
-      try {
-        const nch = outChannels(), orate = EXP.rate || SR;
-        if (S.tracks.some((t) => t.clips.some((c) => needsStretch(c) && clipEnd(c) > from && c.start < to && !stretchCache.has(stretchKey(c))))) {
-          setProg(0, "Preparing time-stretched clips…");
-          await ensureStretched(from, to);
-          if (exportCancelled) throw new Error("cancelled");
-        }
-        setProg(0, "Rendering the mix…");
-        const rendered = await renderMix({ from, to, channels: nch, sr: orate, onProgress: (p) => setProg(Math.round(p * (viaEngine ? 55 : 80)), `Rendering the mix… ${Math.round(p * 100)}%`) });
-        if (exportCancelled) throw new Error("cancelled");
-        const chans = [];
-        for (let c = 0; c < rendered.numberOfChannels; c++) chans.push(rendered.getChannelData(c));
-        let loudNote = "";
-        if (EXP.norm) {
-          setProg(viaEngine ? 58 : 82, "Measuring loudness…");
-          await new Promise((r) => setTimeout(r, 0));
-          const lufs = measureLufs(chans, orate);
-          if (!isFinite(lufs)) loudNote = "Too quiet or too short to measure, so the level was left as it is.";
-          else {
-            let pk = 0;
-            for (const d of chans) for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; }
-            let gainDb = EXP.target - lufs;
-            const maxDb = linToDb(dbToLin(-1) / Math.max(pk, 1e-9));
-            let limited = false;
-            if (gainDb > maxDb) { gainDb = maxDb; limited = true; }
-            const k = dbToLin(gainDb);
-            for (const d of chans) for (let i = 0; i < d.length; i++) d[i] *= k;
-            loudNote = `Loudness ${lufs.toFixed(1)} → ${(lufs + gainDb).toFixed(1)} LUFS${limited ? " (limited by the −1 dBFS peak ceiling)" : ""}.`;
-          }
-        }
-        if (exportCancelled) throw new Error("cancelled");
-        const bits = fmt.id === "wav" || fmt.id === "flac" ? EXP.bits : 16;
-        setProg(viaEngine ? 62 : 90, "Writing the file…");
-        await new Promise((r) => setTimeout(r, 0));
-        const wav = encodeWav(chans, orate, bits);
-        let outBytes = wav, outName = `${(S.name || "audio").replace(/[\\/:*?"<>|]+/g, "-").trim() || "audio"}.${fmt.ext}`;
-        if (viaEngine) {
-          setProg(65, `Loading the engine to encode ${fmt.label}…`);
-          const job = fmt.id === "flac" ? { format: "flac" }
-            : fmt.id === "mp3" ? { pipeline: { steps: [{ tool: "audio.encode.mp3", opts: { bitrate: EXP.mp3rate } }] } }
-              : fmt.id === "opus" ? { pipeline: { steps: [{ tool: "audio.encode.opus", opts: { bitrate: EXP.bitrate } }] } }
-                : { pipeline: { steps: [{ tool: "audio.encode.ogg", opts: { quality: EXP.quality } }] } };
-          const out = await engineRun(job, "mix.wav", wav, {
-            inFmt: "wav", outFmt: fmt.id, tools: fmt.id === "mp3" ? ["audio.encode.mp3"] : undefined,
-            onEvent: (ev) => { if (ev && ev.event === "progress" && Number(ev.total)) setProg(70 + Math.round((Number(ev.done) / Number(ev.total)) * 28), `Encoding ${fmt.label}…`); else if (ev && ev.event === "started") setProg(70, `Encoding ${fmt.label}…`); },
-          });
-          outBytes = out.data;
-        }
-        const blob = new Blob([outBytes], { type: fmt.mime });
-        setProg(100, "Done.");
-        u.progWrap.hidden = true;
-        const meta = `${fmtDur(to - from)} · ${fmtBytes(blob.size)} · ${nch === 1 ? "mono" : "stereo"} · ${orate / 1000} kHz`;
-        lastExport = { blob, name: outName, mime: fmt.mime, meta, note: loudNote };
-        // One action: Export makes the file and saves it, like the image, video and PDF editors.
-        ctx.download(blob, outName, fmt.mime);
-        toast(`Exported ${outName} · ${fmtBytes(blob.size)}${loudNote ? `. ${loudNote}` : ""}`);
-        announce("Export ready. The file was downloaded.");
-        u.dlg.close();
-      } catch (e) {
-        u.progWrap.hidden = true;
-        u.msg.hidden = false;
-        if (exportCancelled || (e && (e.message === "cancelled" || e.code === "E-CANCELLED"))) { u.msg.textContent = "Export cancelled. Nothing was saved."; }
-        else { u.msg.textContent = `The export failed: ${e && e.message ? e.message : e}`; u.msg.classList.add("is-err"); }
-      } finally {
-        exporting = null; exportCancelled = false; engineHandle = null;
-        expRefresh();
-      }
+      if (!pad) return out;
+      const cut = new AudioBuffer({ length: frames, numberOfChannels: out.numberOfChannels, sampleRate: sr });
+      for (let ch = 0; ch < out.numberOfChannels; ch++) cut.copyToChannel(out.getChannelData(ch).subarray(pad, pad + frames), ch);
+      return cut;
     }
     let lastExport = null;
 
@@ -2923,6 +4621,11 @@
       get rate() { return SR; },
       get shuttle() { return shuttle ? { rate: shuttle.rate, a: shuttle.a, b: shuttle.b } : null; },
       get mp3() { return mp3Ok; },
+      get aac() { return aacOk; },
+      /** Clean-up and stretch jobs still running (0 when every clip plays its final sound). */
+      get busy() { return fxJobs.size + stretchJobs.size; },
+      get recording() { return rec ? { seconds: rec.frames / rec.sr } : null; },
+      specReady() { for (const t of S.tracks) for (const c of t.clips) { const v = srcView(c, true); if (!v || !v.buf || !specFor(v.buf)) return false; } return true; },
       /** The pitch-preserved buffer the preview plays for a clip (first channel), or null while it is being prepared. */
       stretched(clipId, full) {
         const f = findClip(clipId);
@@ -2936,6 +4639,8 @@
       alive = false;
       if (persistTimer) { clearTimeout(persistTimer); persistNow(); }
       try { stopNodes(); stopGrain(); } catch { /* closing */ }
+      if (rec) { try { rec.stream.getTracks().forEach((t) => t.stop()); } catch { /* stopped */ } rec = null; }
+      clearFx();
       if (exporting) cancelExport();
       if (ac) { try { ac.close(); } catch { /* closed */ } }
       if (rafId) cancelAnimationFrame(rafId);

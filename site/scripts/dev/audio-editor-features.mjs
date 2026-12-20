@@ -100,7 +100,10 @@ try {
     check(near(p.duration, 2.0, 0.03), 'Speed 2×: a 4 s clip becomes 2 s', `duration=${p.duration.toFixed(3)}`);
     check(near(rms(f, 1.5, 1.9), 0.7 * 0.354 * 0.96, 0.08) || rms(f, 1.5, 1.9) > 0.2, 'Speed 2×: still audible at the end of the ramp');
   });
-  await effectCase('low.wav', async () => { await setSlider('Low (200 Hz)', -18); }, (f) => {
+  await effectCase('low.wav', async () => {
+    await b.ev(`[...document.querySelectorAll('.ed-audio-insp .ed-audio-band')].find((x) => /Bass/.test(x.textContent)).click(); true`);
+    await setSlider('Band frequency', Math.log2(200)); await setSlider('Band gain', -18);
+  }, (f) => {
     const r = rms(f, 0.3, 2.5);
     check(r < 0.354 * 0.3, 'EQ: low shelf at −18 dB lowers a 100 Hz tone', `rms=${r.toFixed(4)} (was 0.354)`);
   });
