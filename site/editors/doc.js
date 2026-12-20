@@ -120,6 +120,9 @@
     split: "M4 5h16v14H4z M12 5v14 M8 12h-2 M18 12h-2",
     fill: "M5.5 12.5l6.5-6.5 6 6-6.5 6.5z M12 6L9.5 3.5 M19.5 15.5c.8 1.1 1.2 2 1.2 2.6a1.2 1.2 0 01-2.4 0c0-.6.4-1.5 1.2-2.6z",
     minus: "M6 12h12",
+    crop: "M6 2v14a2 2 0 002 2h14 M2 6h14a2 2 0 012 2v14",
+    toc: "M4 6h7 M4 12h7 M4 18h7 M14 6h6 M16 12h4 M16 18h4",
+    listStyle: "M11 6h9 M11 12h9 M11 18h9 M3.5 4.5h3v3h-3z M5 13.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3z M3.5 16.5h3l-1.5 3z",
   };
   function ico(name, size) {
     const sv = svgEl("svg", { viewBox: "0 0 24 24", width: size || 18, height: size || 18, fill: "none", stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "ed-doc-ico" });
@@ -230,6 +233,8 @@
   const BLOCK_SEL = [...BLOCK_TAGS].filter((t) => t !== "body" && t !== "html").join(",");
   const MERGEABLE = new Set(["A", "STRONG", "EM", "U", "S", "CODE", "SUP", "SUB", "SPAN"]);
   const PB_MARK = new WeakSet();
+  const OL_TYPES = new Set(["decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman", "decimal-leading-zero"]);
+  const UL_TYPES = new Set(["disc", "circle", "square"]);
   const tagOf = (n) => (n.localName || n.nodeName || "").toLowerCase();
   const styleOf = (n) => (n.getAttribute && n.getAttribute("style")) || "";
   function decls(style) {
@@ -701,6 +706,8 @@
       switch (tag) {
         case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": {
           const hb = newBlock(C.inQuote ? "p" : tag, align, paraLook(el));
+          // heading ids are link targets (the table of contents); a paste never brings one in, so ids stay unique
+          { const hid = el.getAttribute("id"); if (!PASTE && !C.inQuote && hid && /^[\p{L}\p{N}_][\p{L}\p{N}_.:-]{0,79}$/u.test(hid)) hb.id = hid; }
           for (const c of [...el.childNodes]) inl(c, marks, hb, W);
           emit(hb, out, W);
           break;
@@ -764,10 +771,21 @@
       if (isEmptyInline(li)) { li.textContent = ""; if (!subs.length) li.append(mk("br")); }
       for (const s of subs) li.append(s);
     }
+    /** The numbering or bullet style of a list, from list-style-type or the old type attribute; only the kinds every export understands. */
+    function listTypeOf(el, tag) {
+      const st = el.style && el.style.listStyleType ? el.style.listStyleType.trim().toLowerCase() : "";
+      const ty = (el.getAttribute && el.getAttribute("type")) || "";
+      let v = st || ({ "1": "decimal", a: "lower-alpha", A: "upper-alpha", i: "lower-roman", I: "upper-roman", disc: "disc", circle: "circle", square: "square" })[ty.trim()] || "";
+      if (v === "lower-latin") v = "lower-alpha";
+      if (v === "upper-latin") v = "upper-alpha";
+      const ok = tag === "ol" ? OL_TYPES : UL_TYPES;
+      return ok.has(v) ? v : "";
+    }
     function list(el, depth, W) {
       const tag = tagOf(el) === "ol" ? "ol" : "ul";
       const L = mk(tag);
       if (tag === "ol") { const st = parseInt(el.getAttribute("start") || "", 10); if (st > 1 && st < 1e6) L.setAttribute("start", String(st)); }
+      { const ls = listTypeOf(el, tag); if (ls) L.style.listStyleType = ls; }
       let last = null;
       const addLi = () => { last = mk("li"); L.append(last); return last; };
       for (const c of [...el.childNodes]) {
@@ -1003,6 +1021,65 @@
     x.fillStyle = "#1e293b"; x.font = "600 16px system-ui, sans-serif"; x.fillText("Monthly readers", 40, 22);
     const blob = await new Promise((r) => c.toBlob(r, "image/png"));
     return blob;
+  }
+  /** Starting points. Placeholder text says what goes where; headings carry ids so the report's contents link to them. */
+  const TEMPLATES = [
+    { id: "letter", label: "Letter", sub: "Addresses, date, greeting and sign-off", name: "Letter" },
+    { id: "resume", label: "Résumé", sub: "Experience, education and skills", name: "Résumé" },
+    { id: "report", label: "Report", sub: "Title, linked contents, sections and a table", name: "Report" },
+  ];
+  function templateHtml(id) {
+    const today = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+    if (id === "letter") return `<p>Your Name<br>Street address<br>Town and postcode<br>you@example.com · 01234 567890</p>
+<p>${today}</p>
+<p>Recipient Name<br>Job title<br>Organisation<br>Street address<br>Town and postcode</p>
+<p>Dear Recipient Name,</p>
+<p>Start with why you are writing, in one or two sentences.</p>
+<p>Give the details here: what happened, what you need, and any dates, numbers or references that help the reader act on it.</p>
+<p>Finish with what you would like to happen next, and thank the reader for their time.</p>
+<p>Yours sincerely,</p>
+<p><br></p>
+<p>Your Name</p>`;
+    if (id === "resume") return `<h1>Your Name</h1>
+<p>Town · you@example.com · 01234 567890 · <a href="https://example.com">example.com</a></p>
+<h2>Profile</h2>
+<p>Two or three sentences on who you are, what you are best at and the kind of role you want next.</p>
+<h2>Experience</h2>
+<h3>Job title, Organisation</h3>
+<p><em>Month Year – Present · Town</em></p>
+<ul><li>A result you are proud of, with a number: cut response times by 30%.</li><li>Something you built, led or improved, and what changed because of it.</li><li>A skill this job proves, shown through what you did.</li></ul>
+<h3>Job title, Organisation</h3>
+<p><em>Month Year – Month Year · Town</em></p>
+<ul><li>A result with a number.</li><li>A responsibility that matters for the job you want.</li></ul>
+<h2>Education</h2>
+<h3>Qualification, School or university</h3>
+<p><em>Year – Year</em></p>
+<h2>Skills</h2>
+<p>Skill one · Skill two · Skill three · Language (level)</p>`;
+    return `<h1>Report title</h1>
+<p><em>Prepared by Your Name · ${today}</em></p>
+<p><strong>Contents</strong></p>
+<p><a href="#summary">Summary</a></p>
+<p><a href="#background">Background</a></p>
+<p><a href="#findings">Findings</a></p>
+<p style="margin-left:18pt"><a href="#finding-one">Finding one</a></p>
+<p style="margin-left:18pt"><a href="#finding-two">Finding two</a></p>
+<p><a href="#recommendations">Recommendations</a></p>
+<p><a href="#next-steps">Next steps</a></p>
+<h2 id="summary">Summary</h2>
+<p>The whole report in one paragraph: the question, what you found and what you recommend.</p>
+<h2 id="background">Background</h2>
+<p>Why this report was written and what it covers. Say where the data came from.</p>
+<h2 id="findings">Findings</h2>
+<h3 id="finding-one">Finding one</h3>
+<p>What you found, with the evidence.</p>
+<table><thead><tr><th>Measure</th><th>Before</th><th>After</th></tr></thead><tbody><tr><td>First measure</td><td>0</td><td>0</td></tr><tr><td>Second measure</td><td>0</td><td>0</td></tr></tbody></table>
+<h3 id="finding-two">Finding two</h3>
+<p>What you found, with the evidence.</p>
+<h2 id="recommendations">Recommendations</h2>
+<ol><li>The most important thing to do.</li><li>The next thing to do.</li></ol>
+<h2 id="next-steps">Next steps</h2>
+<p>Who does what, by when. Add headings as you write, then choose Table of contents › Update.</p>`;
   }
   function sampleHtml(imgUrl) {
     return `<h1>Quarterly report</h1>
@@ -1266,6 +1343,7 @@
       sep(),
       tbBtn("ul", "ul", "Bulleted list", `${SHIFT}${MOD}8`, () => toggleList("ul")),
       tbBtn("ol", "ol", "Numbered list", `${SHIFT}${MOD}7`, () => toggleList("ol")),
+      tbBtn("liststyle", "listStyle", "List style: numbers, bullets, levels, start", "", () => openListMenu()),
       tbBtn("outdent", "outdent", "Decrease indent", `${MOD}[`, () => listIndent(-1)),
       tbBtn("indent", "indent", "Increase indent", `${MOD}]`, () => listIndent(1)),
       sep(),
@@ -1274,6 +1352,7 @@
       tbBtn("image", "image", "Insert picture", "", () => pickImages()),
       tbBtn("footnote", "footnote", "Footnote", `${ALT}${MOD}F`, () => insertFootnote()),
       tbBtn("rule", "rule", "Horizontal line", "", () => insertRule()),
+      tbBtn("toc", "toc", "Table of contents", "", () => openTocMenu()),
       tbBtn("pagebreak", "pagebreak", "Page break", `${MOD}Enter`, () => insertPageBreak()),
       sep(),
       tbBtn("strike", "strike", "Strikethrough", `${SHIFT}${MOD}X`, () => inlineCmd("strikeThrough", "Strikethrough")),
@@ -1311,6 +1390,7 @@
         ...[["left", "alignL", "Left"], ["center", "alignC", "Centre"], ["right", "alignR", "Right"]].map(([v, icon, name]) =>
           h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", "data-align": v, "aria-pressed": "false", "aria-label": `Picture on the ${name.toLowerCase()}`, title: name === "Centre" ? "Centre the picture" : `Picture on the ${name.toLowerCase()}`, onClick: () => alignImage(v) }, ico(icon, 16)))),
       h("button", { type: "button", class: "ed-doc-chip", onClick: () => editAlt() }, ico("alt", 16), "Alt text"),
+      h("button", { type: "button", class: "ed-doc-chip ed-doc-cropbtn", onClick: () => cropImage() }, ico("crop", 16), "Crop"),
       h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", "aria-label": "Delete picture", title: "Delete picture", onClick: () => deleteImage() }, ico("trash", 16)));
     ui.linkBubble = h("div", { class: "ed-doc-linkbub", hidden: true, role: "toolbar", "aria-label": "Link" });
     ui.colLayer = h("div", { class: "ed-doc-collayer", "aria-hidden": "true" });
@@ -1327,6 +1407,7 @@
     ui.replIn = h("input", { type: "text", class: "ed-doc-input", placeholder: "Replace with", "aria-label": "Replace with", autocomplete: "off", spellcheck: "false" });
     ui.findCase = h("input", { type: "checkbox", "aria-label": "Match case" });
     ui.findWord = h("input", { type: "checkbox", "aria-label": "Whole words" });
+    ui.findRe = h("input", { type: "checkbox", "aria-label": "Regular expression" });
     ui.findCount = h("span", { class: "ed-doc-findcount", "aria-live": "polite" });
     ui.findPrev = iconBtn("chevU", `Previous match (${SHIFT}Enter)`, () => stepFind(-1));
     ui.findNext = iconBtn("chevD", "Next match (Enter)", () => stepFind(1));
@@ -1336,7 +1417,7 @@
       h("div", { class: "ed-doc-findrow" }, ui.findIn, ui.findPrev, ui.findNext),
       h("div", { class: "ed-doc-findmeta" }, ui.findCount),
       h("div", { class: "ed-doc-findrow" }, ui.replIn),
-      h("div", { class: "ed-doc-findopts" }, h("label", { class: "ed-doc-check" }, ui.findCase, h("span", { text: "Match case" })), h("label", { class: "ed-doc-check" }, ui.findWord, h("span", { text: "Whole words" }))),
+      h("div", { class: "ed-doc-findopts" }, h("label", { class: "ed-doc-check" }, ui.findCase, h("span", { text: "Match case" })), h("label", { class: "ed-doc-check" }, ui.findWord, h("span", { text: "Whole words" })), h("label", { class: "ed-doc-check", title: "Patterns like \\d+ or (\\w+)@(\\w+); use $1, $2 in Replace with" }, ui.findRe, h("span", { text: "Pattern (regex)" }))),
       h("div", { class: "ed-doc-findrow ed-doc-findbtns" }, ui.replOne, ui.replAll));
     ui.outlinePane = h("div", { class: "ed-doc-outlinepane", role: "tabpanel" }, ui.outline);
     ui.stats = h("div", { class: "ed-doc-stats", "aria-live": "polite" });
@@ -1360,7 +1441,10 @@
       ui.emptyErr,
       h("div", { class: "ed-doc-empty-actions" },
         h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--primary", onClick: () => newBlank() }, ico("plus", 16), h("span", { text: "New blank document" })),
-        h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
+        h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))),
+      h("div", { class: "ed-doc-tpls", role: "group", "aria-label": "Start from a template" },
+        h("span", { class: "ed-doc-tpls-lbl", text: "Or start from a template" }),
+        h("div", { class: "ed-doc-tpls-row" }, TEMPLATES.map((t) => h("button", { type: "button", class: "ed-doc-tpl", "data-tpl": t.id, onClick: () => openTemplate(t.id) }, h("b", { text: t.label }), h("span", { text: t.sub }))))));
     ui.busyText = h("span", { class: "ed-doc-busy-txt" });
     ui.busy = h("div", { class: "ed-doc-busy", hidden: true, role: "status" }, h("div", { class: "ed-doc-busy-card" }, h("span", { class: "ed-doc-spin", "aria-hidden": "true" }), h("div", { class: "ed-doc-busy-body" }, ui.busyText, EP.meter(true))));
     ui.live = h("div", { class: "ed-doc-sr", "aria-live": "polite" });
@@ -1701,6 +1785,14 @@
       clearImages(true);
       load({ frag: (() => { const f = document.createDocumentFragment(); f.append(newP()); return f; })(), stats: null, title: "" }, { name: "Untitled document", label: "New" });
       say("New blank document");
+    }
+    function openTemplate(id) {
+      const t = TEMPLATES.find((x) => x.id === id);
+      if (!t) return;
+      clearImages(true);
+      const res = sanitize(templateHtml(id), { keepEmpty: true });
+      load(res, { name: t.name, label: `New ${t.label.toLowerCase()}` });
+      say(`${t.label} template opened.`);
     }
     async function openSample() {
       clearImages(true);
@@ -2173,6 +2265,115 @@
       });
     }
 
+    /* ---- list styles: numbering format, bullet shape, multi-level presets, start number */
+    const LIST_KINDS = [
+      ["ol", "decimal", "1. 2. 3."], ["ol", "lower-alpha", "a. b. c."], ["ol", "upper-alpha", "A. B. C."],
+      ["ol", "lower-roman", "i. ii. iii."], ["ol", "upper-roman", "I. II. III."], ["ol", "decimal-leading-zero", "01. 02. 03."],
+      ["ul", "disc", "● Filled dots"], ["ul", "circle", "○ Hollow dots"], ["ul", "square", "■ Squares"],
+    ];
+    const LIST_PRESETS = { outline: ["decimal", "lower-alpha", "lower-roman"], legal: ["upper-roman", "upper-alpha", "decimal", "lower-alpha", "lower-roman"] };
+    /** The default look of a list at its depth, as the page draws it (doc.css: ol ol is a., ol ol ol is i.; ul ul is ○, ul ul ul is ■). */
+    function defaultListType(L) {
+      let n = 0;
+      for (let p = L.parentElement; p; p = p.parentElement) if (p.tagName === L.tagName) n++;
+      return L.tagName === "OL" ? ["decimal", "lower-alpha", "lower-roman"][Math.min(n, 2)] : ["disc", "circle", "square"][Math.min(n, 2)];
+    }
+    const listTypeNow = (L) => (L.style.listStyleType || defaultListType(L));
+    function caretList() {
+      const r = curRange();
+      if (!r || !ed.contains(r.startContainer)) return null;
+      const n = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+      const L = n && n.closest("ul,ol");
+      return L && ed.contains(L) ? L : null;
+    }
+    function openListMenu() {
+      if (!S.open || toggled(TB.liststyle)) return;
+      S.saved = selOffsets() || S.saved;
+      const L = caretList();
+      const cur = L ? listTypeNow(L) : "";
+      const item = ([tag, v, label]) => menuItem(label, () => setListType(tag, v), { icon: L && L.tagName.toLowerCase() === tag && cur === v ? "check" : null, cls: `ed-doc-mi-list ed-doc-mi-list--${v}` });
+      const menu = h("div", { class: "ed-doc-menu ed-doc-listmenu", role: "menu" },
+        h("div", { class: "ed-doc-menuhead", text: "Numbers" }), h("div", { class: "ed-doc-listgrid" }, LIST_KINDS.filter((k) => k[0] === "ol").map(item)),
+        h("div", { class: "ed-doc-menuhead", text: "Bullets" }), h("div", { class: "ed-doc-listgrid" }, LIST_KINDS.filter((k) => k[0] === "ul").map(item)),
+        h("div", { class: "ed-doc-menuhead", text: "Levels" }),
+        menuItem("1. › a. › i.  Outline", () => setListPreset("outline"), { cls: "ed-doc-mi-list--outline" }),
+        menuItem("I. › A. › 1. › a.  Legal", () => setListPreset("legal"), { cls: "ed-doc-mi-list--legal" }),
+        h("hr", { class: "ed-doc-menusep" }),
+        menuItem(L && L.tagName === "OL" && Number(L.getAttribute("start")) > 1 ? `Start at ${L.getAttribute("start")}…` : "Start at…", () => askListStart(), { disabled: !(L && L.tagName === "OL"), cls: "ed-doc-mi-list--start" }));
+      menuKeys(menu);
+      openPop(TB.liststyle, menu, { role: "presentation", cls: "ed-doc-pop--menu" });
+    }
+    /** Lists the selection touches (innermost first), or none. */
+    function selectedLists() {
+      const r = ensureRange();
+      if (!r) return [];
+      const lists = new Set(selectedBlocks(r).filter((b) => b.tagName === "LI").map((li) => li.parentElement));
+      const L = caretList();
+      if (L) lists.add(L);
+      return [...lists].filter((x) => x && ed.contains(x));
+    }
+    function setListType(tag, v) {
+      if (!S.open) return;
+      if (!selectedLists().length) { toggleList(tag); if (!selectedLists().length) return; }
+      const label = (LIST_KINDS.find((k) => k[1] === v) || [0, 0, v])[2];
+      run(`List style ${label}`, () => {
+        const bm = bookmark();
+        let did = false;
+        for (let L of selectedLists()) {
+          if (L.tagName.toLowerCase() !== tag) { if (tag === "ul") L.removeAttribute("start"); L = retag(L, tag); }
+          L.style.listStyleType = v === defaultListType(L) ? "" : v;
+          if (!L.getAttribute("style")) L.removeAttribute("style");
+          did = true;
+        }
+        restoreBookmark(bm);
+        return did;
+      });
+    }
+    function setListPreset(name) {
+      if (!S.open) return;
+      if (!selectedLists().length) { toggleList("ol"); if (!selectedLists().length) return; }
+      const seq = LIST_PRESETS[name];
+      run(name === "legal" ? "Legal numbering" : "Outline numbering", () => {
+        const bm = bookmark();
+        // the whole list tree: from the outermost list around the selection down
+        const roots = new Set();
+        for (const L of selectedLists()) { let top = L; for (let p = L.parentElement; p && p !== ed; p = p.parentElement) if (/^(UL|OL)$/.test(p.tagName)) top = p; roots.add(top); }
+        for (let root of roots) {
+          if (root.tagName !== "OL") root = retag(root, "ol");
+          const walk = (L, d) => {
+            if (L.tagName !== "OL") L = retag(L, "ol");
+            const v = seq[d % seq.length];
+            L.style.listStyleType = v === defaultListType(L) ? "" : v;
+            if (!L.getAttribute("style")) L.removeAttribute("style");
+            for (const li of L.children) for (const sub of [...li.children]) if (/^(UL|OL)$/.test(sub.tagName)) walk(sub, d + 1);
+          };
+          walk(root, 0);
+        }
+        restoreBookmark(bm);
+        return roots.size > 0;
+      });
+    }
+    function askListStart() {
+      const L = caretList();
+      if (!L || L.tagName !== "OL") return;
+      const inp = h("input", { type: "number", class: "ed-doc-input", min: "1", max: "99999", step: "1", "aria-label": "First number", value: L.getAttribute("start") || "1" });
+      const save = (c) => {
+        const n = Math.round(Number(inp.value));
+        if (!(n >= 1 && n <= 99999)) { inp.setCustomValidity("A whole number from 1 to 99,999"); inp.reportValidity(); return; }
+        c.close();
+        run(`Start at ${n}`, () => { if (!L.isConnected) return false; if (n > 1) L.setAttribute("start", String(n)); else L.removeAttribute("start"); return true; });
+      };
+      inp.addEventListener("input", () => inp.setCustomValidity(""));
+      const ctl = dialog({
+        title: "Start numbering at", cls: "ed-doc-dlg--sm",
+        body: h("div", { class: "ed-doc-form" }, h("label", { class: "ed-doc-fld" }, h("span", { text: "First number" }), inp)),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Save", kind: "primary", onClick: save }],
+        onClose: () => focusEditor(),
+      });
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(ctl); } });
+      setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    }
+
     /* ================================================================ alignment */
     function setAlign(a) {
       if (!S.open) return;
@@ -2232,6 +2433,118 @@
       scrollCaretIntoView();
     }
     function insertRule() { insertBlock(mk("hr"), "Horizontal line"); }
+    /* ---- table of contents: one linked paragraph per heading (1 to 3), indented by level; Update rebuilds it in place */
+    const HEAD_ID = /^[\p{L}\p{N}_][\p{L}\p{N}_.:-]{0,79}$/u;
+    function tocHeadings() {
+      let hs = [...ed.querySelectorAll("h1,h2,h3")].filter((x) => x.textContent.trim());
+      // a single Heading 1 before every other heading is the document's title, not a chapter
+      const h1s = hs.filter((x) => x.tagName === "H1");
+      if (h1s.length === 1 && hs[0] === h1s[0] && hs.length > 1) hs = hs.slice(1);
+      const taken = new Set([...ed.querySelectorAll("[id]")].filter((x) => !/^H[1-3]$/.test(x.tagName)).map((x) => x.id));
+      for (const x of hs) {
+        if (x.id && HEAD_ID.test(x.id) && !taken.has(x.id)) { taken.add(x.id); continue; }
+        // GitHub's and pandoc's slug, so the links also work once the file is Markdown
+        const base = x.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]+/gu, "").replace(/\s+/g, "-").slice(0, 60).replace(/^[-_]+|[-_]+$/g, "") || "section";
+        let id = base, k = 1;
+        while (taken.has(id) || !HEAD_ID.test(id)) id = `${base}-${k++}`;
+        x.id = id;
+        taken.add(id);
+      }
+      return hs;
+    }
+    /** The heading id a contents line points at, when the paragraph is nothing but one link inside the document. */
+    function tocLineTarget(p) {
+      if (!p || p.tagName !== "P") return null;
+      const as = p.querySelectorAll("a");
+      if (as.length !== 1) return null;
+      const href = as[0].getAttribute("href") || "";
+      if (!/^#./.test(href) || p.textContent.trim() !== as[0].textContent.trim() || p.querySelector("img")) return null;
+      return href.slice(1);
+    }
+    /** Runs of contents lines; a run counts when at least one line still points at a heading. */
+    function tocRuns() {
+      const runs = [];
+      let cur = [];
+      const flush = () => { if (cur.length && cur.some((p) => { const id = tocLineTarget(p); const t = id && ed.querySelector(`#${CSS.escape(id)}`); return t && /^H[1-6]$/.test(t.tagName); })) runs.push(cur); cur = []; };
+      for (const c of ed.children) { if (tocLineTarget(c)) cur.push(c); else flush(); }
+      flush();
+      return runs;
+    }
+    function tocLines(hs) {
+      const top = Math.min(...hs.map((x) => Number(x.tagName[1])));
+      return hs.map((x) => {
+        const p = mk("p"), a = mk("a");
+        const lvl = Number(x.tagName[1]) - top;
+        if (lvl > 0) p.style.marginLeft = `${lvl * 18}pt`;
+        a.setAttribute("href", `#${x.id}`);
+        a.textContent = x.textContent.replace(/\s+/g, " ").trim().slice(0, 300);
+        p.append(a);
+        return p;
+      });
+    }
+    function openTocMenu() {
+      if (!S.open || toggled(TB.toc)) return;
+      S.saved = selOffsets() || S.saved;
+      const has = tocRuns().length > 0;
+      const menu = h("div", { class: "ed-doc-menu", role: "menu" },
+        menuItem("Insert table of contents", () => insertToc(), { cls: "ed-doc-mi-toc--insert" }),
+        menuItem("Update table of contents", () => updateToc(), { disabled: !has, cls: "ed-doc-mi-toc--update" }),
+        h("p", { class: "ed-doc-menunote", text: "Built from Heading 1, 2 and 3. Each line links to its heading." }));
+      menuKeys(menu);
+      openPop(TB.toc, menu, { role: "presentation", cls: "ed-doc-pop--menu" });
+    }
+    function insertToc() {
+      if (!S.open) return;
+      if (!ed.querySelector("h1,h2,h3")) { toast("Add some headings first (Heading 1, 2 or 3): the contents are made from them.", "info"); return; }
+      run("Table of contents", () => {
+        const r = ensureRange();
+        if (!r) return false;
+        r.collapse(false);
+        const hs = tocHeadings();
+        if (!hs.length) return false;
+        const lines = tocLines(hs);
+        const sp = splitAtCaret(r);
+        if (sp.empty && sp.before) sp.before.replaceWith(...lines);
+        else if (sp.before) sp.before.after(...lines);
+        else if (sp.after) sp.after.before(...lines);
+        else ed.append(...lines);
+        const last = lines[lines.length - 1];
+        let next = last.nextElementSibling;
+        if (!next || tocLineTarget(next) || !/^(P|H[1-6]|UL|OL|BLOCKQUOTE|PRE)$/.test(next.tagName)) { next = newP(); last.after(next); }
+        caretAtStart(next.tagName === "UL" || next.tagName === "OL" ? next.querySelector("li") : next);
+        return true;
+      });
+      scrollCaretIntoView();
+    }
+    function updateToc() {
+      if (!S.open) return;
+      let n = 0;
+      run("Update table of contents", () => {
+        const runs = tocRuns();
+        if (!runs.length) return false;
+        const bm = bookmark();
+        const hs = tocHeadings();
+        for (const ps of runs) {
+          const lines = hs.length ? tocLines(hs) : [newP()];
+          ps[0].before(...lines);
+          for (const p of ps) p.remove();
+          n = hs.length;
+        }
+        restoreBookmark(bm);
+        return true;
+      });
+      toast(n ? `Table of contents updated: ${plural(n, "heading")}.` : "No table of contents to update.", n ? "ok" : "info");
+    }
+    /** Follow a link inside the document (contents lines, footnotes) to its target. */
+    function jumpToAnchor(href) {
+      const id = String(href || "").slice(1);
+      const t = id && ed.querySelector(`#${CSS.escape(id)}`);
+      if (!t) { toast("That heading is not in the document any more. Update the table of contents.", "info"); return false; }
+      ed.focus({ preventScroll: true });
+      caretAtStart(t);
+      scrollToEl(t);
+      return true;
+    }
     function insertPageBreak() { const d = mk("div"); d.className = "ed-doc-pb"; d.setAttribute("contenteditable", "false"); insertBlock(d, "Page break"); }
     function makeTable(rows, cols) {
       const t = mk("table");
@@ -2775,11 +3088,12 @@
       if (!a || S.imgSel) { ui.linkBubble.hidden = true; return; }
       const href = a.getAttribute("href") || "";
       ui.linkBubble.textContent = "";
-      ui.linkBubble.append(
+      ui.linkBubble.append(...[
         h("span", { class: "ed-doc-linkurl", title: href, text: href.replace(/^mailto:/, "").replace(/^https?:\/\//, "") }),
         /^(https?:|mailto:)/i.test(href) ? h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", title: "Open link in a new tab", "aria-label": "Open link in a new tab", onClick: () => window.open(href, "_blank", "noopener,noreferrer") }, ico("external", 16)) : null,
+        /^#./.test(href) ? h("button", { type: "button", class: "ed-doc-chip ed-doc-golink", title: `Go to the heading (${MOD}click)`, onClick: () => { ui.linkBubble.hidden = true; jumpToAnchor(href); } }, "Go to") : null,
         h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", title: `Edit link (${MOD}K)`, "aria-label": "Edit link", onClick: () => openLinkEditor() }, ico("pencil", 16)),
-        h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", title: "Remove link", "aria-label": "Remove link", onClick: () => removeLink(a) }, ico("unlink", 16)));
+        h("button", { type: "button", class: "ed-doc-chip ed-doc-chip--icon", title: "Remove link", "aria-label": "Remove link", onClick: () => removeLink(a) }, ico("unlink", 16))].filter(Boolean));
       ui.linkBubble.hidden = false;
       placeFloat(ui.linkBubble, a.getBoundingClientRect(), true);
     }
@@ -2928,6 +3242,146 @@
         if (b) { ensureBr(b); caretAtEnd(b); }
         return true;
       });
+    }
+    /* ---- crop: drag the box or its corners (or use a shape); the picture is cut to a new image, Undo brings the old one back */
+    const CROP_SHAPES = [["free", "Free"], ["1", "Square"], ["4/3", "4:3"], ["3/2", "3:2"], ["16/9", "16:9"]];
+    function cropImage() {
+      const img = S.imgSel;
+      const rec = img && IMGS.get(img.getAttribute("data-id") || "");
+      if (!img || !rec) return;
+      const W = rec.w || img.naturalWidth, H = rec.h || img.naturalHeight;
+      if (!(W > 1 && H > 1)) { toast("This picture cannot be cropped.", "info"); return; }
+      const box = { x: 0, y: 0, w: W, h: H }; // in picture pixels
+      let shape = "free";
+      const pic = h("img", { class: "ed-doc-crop-img", src: rec.url, alt: "", draggable: "false" });
+      const shade = h("div", { class: "ed-doc-crop-shade" });
+      const frame = h("div", { class: "ed-doc-crop-box", tabindex: "0", role: "slider", "aria-label": "Crop area: drag, or use the arrow keys (Shift for bigger steps; Alt to change the size)" },
+        ...["nw", "ne", "sw", "se"].map((k) => h("span", { class: `ed-doc-crop-h ed-doc-crop-h--${k}`, "data-h": k })));
+      const stage = h("div", { class: "ed-doc-crop-stage" }, pic, shade, frame);
+      const sizeTxt = h("span", { class: "ed-doc-crop-size", "aria-live": "polite" });
+      const shapes = h("div", { class: "ed-doc-crop-shapes", role: "radiogroup", "aria-label": "Shape" }, CROP_SHAPES.map(([v, l]) => h("button", { type: "button", role: "radio", class: "ed-doc-chip", "data-shape": v, onClick: () => setShape(v) }, l)));
+      // the stage size: the picture scaled to fit the dialog
+      const maxW = Math.min(520, window.innerWidth - 64), maxH = Math.min(380, window.innerHeight - 280);
+      const k = Math.min(maxW / W, Math.max(120, maxH) / H, 1);
+      const sw = Math.max(1, Math.round(W * k)), sh = Math.max(1, Math.round(H * k));
+      stage.style.width = `${sw}px`; stage.style.height = `${sh}px`;
+      const ratioOf = (v) => (v === "free" ? 0 : v.includes("/") ? Number(v.split("/")[0]) / Number(v.split("/")[1]) : Number(v));
+      const MIN = Math.max(1, Math.min(8, W, H));
+      function fit() {
+        box.w = clamp(box.w, MIN, W); box.h = clamp(box.h, MIN, H);
+        box.x = clamp(box.x, 0, W - box.w); box.y = clamp(box.y, 0, H - box.h);
+      }
+      function paint() {
+        frame.style.left = `${box.x * k}px`; frame.style.top = `${box.y * k}px`; frame.style.width = `${box.w * k}px`; frame.style.height = `${box.h * k}px`;
+        shade.style.clipPath = `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${box.x * k}px ${box.y * k}px, ${box.x * k}px ${(box.y + box.h) * k}px, ${(box.x + box.w) * k}px ${(box.y + box.h) * k}px, ${(box.x + box.w) * k}px ${box.y * k}px, ${box.x * k}px ${box.y * k}px)`;
+        sizeTxt.textContent = `${Math.round(box.w)} × ${Math.round(box.h)} pixels`;
+        frame.setAttribute("aria-valuetext", sizeTxt.textContent);
+        for (const b of shapes.children) b.setAttribute("aria-checked", String(b.dataset.shape === shape));
+        if (ctl && ctl.btns.Crop) ctl.btns.Crop.disabled = Math.round(box.w) >= W && Math.round(box.h) >= H && box.x < 0.5 && box.y < 0.5;
+      }
+      function setShape(v) {
+        shape = v;
+        const r = ratioOf(v);
+        if (r) { // the largest box of that shape, centred on the current one
+          const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+          let w = Math.min(W, H * r), hh = w / r;
+          box.w = w; box.h = hh; box.x = cx - w / 2; box.y = cy - hh / 2;
+          fit();
+        }
+        paint();
+      }
+      let drag = null;
+      const onDown = (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        e.preventDefault();
+        const hd = e.target.closest(".ed-doc-crop-h");
+        drag = { id: e.pointerId, h: hd ? hd.dataset.h : "move", x: e.clientX, y: e.clientY, b: { ...box } };
+        try { frame.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      };
+      const onMove = (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = (e.clientX - drag.x) / k, dy = (e.clientY - drag.y) / k, b = drag.b;
+        if (drag.h === "move") { box.x = b.x + dx; box.y = b.y + dy; box.w = b.w; box.h = b.h; fit(); paint(); return; }
+        const r = ratioOf(shape);
+        const L = drag.h.includes("w"), T = drag.h.includes("n");
+        // the corner opposite the handle stays put
+        const ax = L ? b.x + b.w : b.x, ay = T ? b.y + b.h : b.y;
+        let px = clamp((L ? b.x : b.x + b.w) + dx, 0, W), py = clamp((T ? b.y : b.y + b.h) + dy, 0, H);
+        let w = Math.max(MIN, Math.abs(px - ax)), hh = Math.max(MIN, Math.abs(py - ay));
+        if (r) { if (w / hh > r) w = hh * r; else hh = w / r; }
+        w = Math.min(w, L ? ax : W - ax); hh = Math.min(hh, T ? ay : H - ay);
+        if (r) { if (w / hh > r) w = hh * r; else hh = w / r; }
+        box.w = w; box.h = hh; box.x = L ? ax - w : ax; box.y = T ? ay - hh : ay;
+        fit(); paint();
+      };
+      const onUp = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
+      frame.addEventListener("pointerdown", onDown);
+      frame.addEventListener("pointermove", onMove);
+      frame.addEventListener("pointerup", onUp);
+      frame.addEventListener("pointercancel", onUp);
+      frame.addEventListener("keydown", (e) => {
+        const step = (e.shiftKey ? 10 : 1) / k;
+        const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+        if (!d) return;
+        e.preventDefault();
+        if (e.altKey && shape === "free") { box.w += d[0]; box.h += d[1]; } else { box.x += d[0]; box.y += d[1]; }
+        fit(); paint();
+      });
+      let ctl = null;
+      const apply = async (c) => {
+        const cut = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) };
+        c.btns.Crop.disabled = true;
+        try {
+          const blob = await cropBlob(rec, cut, W, H);
+          const nrec = addImage(blob, blob.type, cut.w, cut.h);
+          const shownW = Number(img.getAttribute("width")) || img.getBoundingClientRect().width || W;
+          c.close();
+          run("Crop picture", () => {
+            if (!img.isConnected) return false;
+            img.setAttribute("data-id", nrec.id);
+            img.setAttribute("src", nrec.url);
+            setImgWidth(img, Math.max(16, shownW * (cut.w / W)));
+            return true;
+          });
+          selectImage(img);
+          say(`Picture cropped to ${cut.w} by ${cut.h} pixels.`);
+        } catch (err) {
+          c.btns.Crop.disabled = false;
+          toast(`Could not crop the picture: ${err && err.message ? err.message : err}`, "error");
+        }
+      };
+      ctl = dialog({
+        title: "Crop picture", cls: "ed-doc-dlg--md ed-doc-dlg--crop",
+        body: h("div", { class: "ed-doc-crop" }, stage, h("div", { class: "ed-doc-crop-bar" }, shapes, sizeTxt)),
+        actions: [{ label: "Reset", onClick: () => { box.x = 0; box.y = 0; box.w = W; box.h = H; shape = "free"; paint(); } }, { label: "Cancel", onClick: (c) => c.close() }, { label: "Crop", kind: "primary", onClick: apply }],
+        onClose: () => { if (img.isConnected) { ed.focus({ preventScroll: true }); selectImage(img); } },
+        focusFirst: false,
+      });
+      paint();
+      setTimeout(() => frame.focus(), 0);
+    }
+    /** The part {x, y, w, h} (picture pixels) of a stored picture, as a new PNG (or JPEG when it was one). */
+    async function cropBlob(rec, cut, W, H) {
+      if (cut.w * cut.h > 60e6) throw new Error("the picture is too large");
+      let src;
+      try { src = await createImageBitmap(rec.blob); } catch { src = null; }
+      if (!src) {
+        src = new Image();
+        src.src = rec.url;
+        await src.decode();
+      }
+      // the stored size may differ from the decoded one (EXIF, odd headers): scale the cut to match
+      const sx = (src.width || W) / W, sy = (src.height || H) / H;
+      const cv = document.createElement("canvas");
+      cv.width = cut.w; cv.height = cut.h;
+      const g = cv.getContext("2d");
+      if (!g) throw new Error("no canvas");
+      g.drawImage(src, cut.x * sx, cut.y * sy, cut.w * sx, cut.h * sy, 0, 0, cut.w, cut.h);
+      if (src.close) src.close();
+      const jpeg = rec.mime === "image/jpeg";
+      const blob = await new Promise((res) => cv.toBlob(res, jpeg ? "image/jpeg" : "image/png", 0.92));
+      if (!blob) throw new Error("the browser could not encode it");
+      return blob;
     }
     function editAlt() {
       const img = S.imgSel;
@@ -3414,7 +3868,7 @@
       const fn = e.target.closest && e.target.closest("sup.ed-doc-fn");
       if (fn && inEd(fn)) { e.preventDefault(); openNoteEditor(fn); return; }
       const a = e.target.closest && e.target.closest("a");
-      if (a && inEd(a) && (e.metaKey || e.ctrlKey)) { const href = a.getAttribute("href") || ""; if (/^(https?:|mailto:)/i.test(href)) { e.preventDefault(); window.open(href, "_blank", "noopener,noreferrer"); } }
+      if (a && inEd(a) && (e.metaKey || e.ctrlKey)) { const href = a.getAttribute("href") || ""; if (/^(https?:|mailto:)/i.test(href)) { e.preventDefault(); window.open(href, "_blank", "noopener,noreferrer"); } else if (/^#./.test(href)) { e.preventDefault(); jumpToAnchor(href); } }
     });
     // Keep the selection when focus leaves the page for a toolbar field (the size box, reached with Tab or a click):
     // the selectionchange below runs a frame later, when the selection is already gone.
@@ -3934,11 +4388,19 @@
     const dialogOpen = () => Boolean(root.querySelector("dialog[open]"));
     function confirmNew() {
       if (!S.open) { newBlank(); return; }
-      if (isEmptyDoc()) { newBlank(); return; }
-      dialog({
-        title: "Start a new document?", cls: "ed-doc-dlg--sm",
-        body: h("p", { class: "ed-doc-dlg-text", text: "This clears the document you are editing and its undo history. Export first if you want to keep it." }),
-        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Clear and start new", kind: "danger", id: "go", onClick: (c) => { c.close(); idb.del(["session"]); newBlank(); } }],
+      const empty = isEmptyDoc();
+      let pick = "blank";
+      const opts = [{ id: "blank", label: "Blank", sub: "An empty page" }, ...TEMPLATES];
+      const grid = h("div", { class: "ed-doc-tpls-row ed-doc-tpls-row--dlg", role: "radiogroup", "aria-label": "Start from" });
+      const sync = () => { for (const b of grid.children) b.setAttribute("aria-checked", String(b.dataset.tpl === pick)); };
+      for (const t of opts) grid.append(h("button", { type: "button", role: "radio", class: "ed-doc-tpl", "data-tpl": t.id, onClick: () => { pick = t.id; sync(); }, onDblclick: () => { pick = t.id; go(ctl); } }, h("b", { text: t.label }), h("span", { text: t.sub })));
+      sync();
+      const go = (c) => { c.close(); idb.del(["session"]); if (pick === "blank") newBlank(); else openTemplate(pick); };
+      const ctl = dialog({
+        title: "Start a new document", cls: "ed-doc-dlg--md",
+        body: h("div", { class: "ed-doc-form" }, grid, empty ? null : h("p", { class: "ed-doc-dlg-text", text: "This clears the document you are editing and its undo history. Export first if you want to keep it." })),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: empty ? "Create" : "Clear and start new", kind: empty ? "primary" : "danger", id: "go", onClick: go }],
+        focusFirst: false,
       });
     }
     function openShortcuts() {
@@ -4041,9 +4503,25 @@
     function findRegex() {
       const q = ui.findIn.value;
       if (!q) return null;
-      let src = escRe(q);
-      if (ui.findWord.checked) src = `(?<![\\p{L}\\p{N}_])${src}(?![\\p{L}\\p{N}_])`;
-      try { return new RegExp(src, `g${ui.findCase.checked ? "" : "i"}u`); } catch { return null; }
+      S.find.err = "";
+      if (ui.findRe.checked && q.length > 500) { S.find.err = "The pattern is too long"; return null; }
+      let src = ui.findRe.checked ? q : escRe(q);
+      if (ui.findWord.checked) src = `(?<![\\p{L}\\p{N}_])(?:${src})(?![\\p{L}\\p{N}_])`;
+      try { return new RegExp(src, `g${ui.findCase.checked ? "" : "i"}u`); } catch (e) { S.find.err = `Not a valid pattern: ${String(e && e.message || e).replace(/^Invalid regular expression: /, "").slice(0, 120)}`; return null; }
+    }
+    /** Replace text for one match: in pattern mode $1…$99, $<name>, $& and $$ work as in JavaScript. */
+    function replText(m) {
+      const t = ui.replIn.value;
+      if (!ui.findRe.checked || !m) return t;
+      return t.replace(/\$(\$|&|<([^>]*)>|\d{1,2})/g, (all, k, name) => {
+        if (k === "$") return "$";
+        if (k === "&") return m[0];
+        if (name !== undefined) return (m.groups && m.groups[name]) || "";
+        const n = Number(k);
+        if (n >= 1 && n < m.length) return m[n] || "";
+        if (k.length === 2 && Number(k[0]) >= 1 && Number(k[0]) < m.length) return (m[Number(k[0])] || "") + k[1];
+        return all;
+      });
     }
     function blockTextMap(b) {
       const nodes = [];
@@ -4080,7 +4558,7 @@
         while ((m = re.exec(map.s))) {
           if (!m[0].length) { re.lastIndex++; continue; }
           const r = rangeFromMap(map, m.index, m.index + m[0].length);
-          if (r) out.push(r);
+          if (r) { r.oxiMatch = m; out.push(r); }
           if (out.length > 5000) return out;
         }
       }
@@ -4104,7 +4582,7 @@
     }
     function paintFind() {
       const n = S.find.list.length;
-      ui.findCount.textContent = !ui.findIn.value ? "" : n ? `${S.find.cur + 1} of ${n.toLocaleString("en-US")}${n > 5000 ? "+" : ""}` : "No matches";
+      ui.findCount.textContent = !ui.findIn.value ? "" : S.find.err ? S.find.err : n ? `${S.find.cur + 1} of ${n.toLocaleString("en-US")}${n > 5000 ? "+" : ""}` : "No matches";
       ui.findCount.classList.toggle("is-none", Boolean(ui.findIn.value) && !n);
       ui.findPrev.disabled = ui.findNext.disabled = ui.replOne.disabled = ui.replAll.disabled = !n;
       if (HL) {
@@ -4136,12 +4614,11 @@
       const n = S.find.list.length;
       if (!n || S.find.cur < 0) return;
       const i = S.find.cur;
-      const text = ui.replIn.value;
       run("Replace", () => {
         const list = findAll();
         const m = list[i];
         if (!m) return false;
-        const [node, off] = replaceRange(m, text);
+        const [node, off] = replaceRange(m, replText(m.oxiMatch));
         setCaret(node, off);
         return true;
       });
@@ -4149,11 +4626,10 @@
       say(`Replaced. ${S.find.list.length} left.`);
     }
     function replaceAll() {
-      const text = ui.replIn.value;
       let count = 0;
       run("Replace all", () => {
         const list = findAll();
-        for (let i = list.length - 1; i >= 0; i--) { replaceRange(list[i], text); count++; }
+        for (let i = list.length - 1; i >= 0; i--) { replaceRange(list[i], replText(list[i].oxiMatch)); count++; }
         return count > 0;
       });
       runFind();
@@ -4163,6 +4639,7 @@
     ui.findIn.addEventListener("input", () => { clearTimeout(findT); findT = setTimeout(() => runFind(), 120); });
     ui.findCase.addEventListener("change", () => runFind());
     ui.findWord.addEventListener("change", () => runFind());
+    ui.findRe.addEventListener("change", () => runFind());
     ui.findIn.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFindToDoc(); }
@@ -4210,10 +4687,50 @@
       ui.stats.append(
         h("div", { class: "ed-doc-stat" }, h("b", { text: (selTxt ? selWords : words).toLocaleString("en-US") }), h("span", { text: selTxt ? ` of ${words.toLocaleString("en-US")} words selected` : words === 1 ? " word" : " words" })),
         h("div", { class: "ed-doc-stat" }, h("b", { text: (selTxt ? [...selTxt.replace(/\n/g, "")].length : chars).toLocaleString("en-US") }), h("span", { text: selTxt ? ` of ${chars.toLocaleString("en-US")} characters` : chars === 1 ? " character" : " characters" })));
-      ui.meta.textContent = S.open ? plural(words, "word") : "";
+      ui.meta.textContent = S.open ? (S.goal ? `${words.toLocaleString("en-US")} of ${plural(S.goal, "word")}` : plural(words, "word")) : "";
+      paintGoal(words);
       paintSave();
       S.words = words;
       S.chars = chars;
+    }
+
+    /* ---- word count goal: a bar under the counts, the count in the header, a note when it is reached */
+    function paintGoal(words) {
+      const g = S.goal || 0;
+      const box = h("div", { class: "ed-doc-goal" });
+      if (!g) box.append(h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost ed-doc-btn--sm ed-doc-goalset", onClick: () => askGoal() }, "Set a word goal"));
+      else {
+        const pct = Math.min(100, Math.round((words / g) * 100));
+        const bar = h("div", { class: "ed-doc-goalbar", role: "progressbar", "aria-label": "Word goal", "aria-valuemin": "0", "aria-valuemax": String(g), "aria-valuenow": String(Math.min(words, g)) }, h("i", { style: `width:${pct}%` }));
+        box.classList.toggle("is-met", words >= g);
+        box.append(
+          h("div", { class: "ed-doc-goalrow" }, h("span", { class: "ed-doc-goaltxt", text: words >= g ? `Goal reached: ${words.toLocaleString("en-US")} of ${g.toLocaleString("en-US")} words` : `${words.toLocaleString("en-US")} of ${g.toLocaleString("en-US")} words · ${pct}%` }),
+            h("button", { type: "button", class: "ed-doc-chip ed-doc-goaledit", title: "Change the goal", onClick: () => askGoal() }, "Change")),
+          bar);
+        if (words >= g && !S.goalMet && S.goalArmed) toast(`Word goal reached: ${plural(g, "word")}.`, "ok");
+        S.goalMet = words >= g;
+        S.goalArmed = true;
+      }
+      ui.stats.append(box);
+    }
+    function askGoal() {
+      const inp = h("input", { type: "number", class: "ed-doc-input", min: "1", max: "1000000", step: "50", "aria-label": "Words", placeholder: "For example 1000", value: S.goal ? String(S.goal) : "" });
+      const set = (c, v) => { c.close(); S.goal = v; S.goalMet = (S.words || 0) >= v; S.goalArmed = true; refreshStats(); scheduleSave(); };
+      const save = (c) => {
+        const n = Math.round(Number(inp.value));
+        if (!(n >= 1 && n <= 1e6)) { inp.setCustomValidity("A whole number from 1 to 1,000,000"); inp.reportValidity(); return; }
+        set(c, n);
+      };
+      inp.addEventListener("input", () => inp.setCustomValidity(""));
+      const actions = [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Set goal", kind: "primary", onClick: save }];
+      if (S.goal) actions.unshift({ label: "Remove goal", kind: "danger", onClick: (c) => set(c, 0) });
+      const ctl = dialog({
+        title: "Word goal", cls: "ed-doc-dlg--sm",
+        body: h("div", { class: "ed-doc-form" }, h("p", { class: "ed-doc-dlg-text", text: "How many words do you want to write? The count in the header and the bar in the side panel show how far you are." }), h("label", { class: "ed-doc-fld" }, h("span", { text: "Words" }), inp)),
+        actions,
+        onClose: () => focusEditor(),
+      });
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(ctl); } });
     }
 
     /* ================================================================ change tracking, autosave */
@@ -4259,7 +4776,7 @@
         hf[key] = t.innerHTML;
       }
       const recs = [...ids].map((id) => IMGS.get(id)).filter(Boolean);
-      return { sess: { v: 1, name: S.name, page: S.page, setup: pageState(), hf, html: box.innerHTML, images: [...ids], t: Date.now() }, ids, recs };
+      return { sess: { v: 1, name: S.name, page: S.page, setup: pageState(), hf, html: box.innerHTML, images: [...ids], goal: S.goal || 0, t: Date.now() }, ids, recs };
     }
     function saveSession() {
       const data = collectSession(); // taken now: the page may be closing
@@ -4296,6 +4813,8 @@
         if (sess.setup && typeof sess.setup === "object") setPage(sess.setup, true);
         else if (sess.page) setPage(sess.page, true);
         load(res, { name: sess.name || "Untitled document", label: "Open" });
+        S.goal = Number.isInteger(sess.goal) && sess.goal > 0 && sess.goal <= 1e6 ? sess.goal : 0;
+        S.goalMet = false;
         S.saveState = "Saved in this browser";
         refreshStats();
         return true;
@@ -4382,6 +4901,9 @@
       f.hf = Boolean(S.hf.head || S.hf.foot);
       f.notes = Boolean(ed.querySelector("sup.ed-doc-fn"));
       f.setup = S.page !== "a4" || S.landscape || S.margins.some((x) => x !== 72);
+      f.listLook = [...ed.querySelectorAll("ol,ul")].some((L) => L.style.listStyleType);
+      f.ulLook = [...ed.querySelectorAll("ul")].some((L) => L.style.listStyleType);
+      f.jumps = [...ed.querySelectorAll("a[href^='#']")].some((a) => a.getAttribute("href").length > 1);
       return f;
     }
     /** What the chosen format drops, for this document only. Learnt by round-tripping each format through the engine. */
@@ -4400,7 +4922,10 @@
         add(f.spacing, "Line spacing and indents");
         add(f.cells, "Table cell shading and column widths");
         add(f.hf, "The header and footer, and page numbers");
+        add(f.listLook, "Numbering and bullet styles (lists use 1. 2. 3. and dots)");
       } else if (fmt === "rtf") {
+        add(f.listLook, "Numbering and bullet styles (lists come back as 1. 2. 3. and dots)");
+        add(f.jumps, "Links to headings (the table of contents lines stay as text)");
         add(f.olStart, "The start number of numbered lists");
         add(f.rule, "Horizontal lines");
         add(f.imgAlt, "Picture alt text");
@@ -4410,6 +4935,9 @@
         add(f.headings || f.format || f.links || f.tables || f.images || f.lists || f.quote || f.align, "All formatting: headings, bold and italic, links, tables, pictures and alignment become plain text (lists keep - and 1. markers; pictures become their alt text)");
       } else if (fmt === "docx" || fmt === "odt" || fmt === "epub" || fmt === "pdf") {
         add(f.headingAlign, "Alignment of headings (paragraph alignment is kept)");
+        if (fmt === "odt") add(f.listLook, "Numbering and bullet styles you chose (OpenDocument lists use 1., a., i. and •, ◦, ▪ by level)");
+        if (fmt === "docx") add(f.ulLook && [...ed.querySelectorAll("ul ul")].some((L) => L.style.listStyleType), "Bullet shapes of nested lists (they use the default dot)");
+        if (fmt === "docx" || fmt === "odt") add(f.jumps, "Jumps from the table of contents (the lines and their text stay; Word and LibreOffice cannot follow them)");
         if (fmt === "epub") {
           add(f.pageBreak, "Page breaks become chapter breaks in some readers");
           add(f.hf, "The header and footer (e-books have no fixed pages)");
@@ -4434,6 +4962,8 @@
       if (headBox.firstChild) box.append(headBox);
       box.append(res.frag);
       for (const pb of box.querySelectorAll(".ed-doc-pb")) { const d = mk("div"); d.className = "page-break"; d.setAttribute("style", "page-break-after: always"); pb.replaceWith(d); }
+      // Nested lists look like a., i. and ○, ■ on the page (doc.css); say so in the file, or Word numbers them 1. again.
+      for (const L of box.querySelectorAll("ul,ol")) if (!L.style.listStyleType) { const v = defaultListType(L); if (v !== "decimal" && v !== "disc") L.style.listStyleType = v; }
       while (box.lastElementChild && box.lastElementChild.tagName === "P" && isEmptyBlock(box.lastElementChild) && box.children.length > 1) box.lastElementChild.remove();
       // Footnotes: the engine's (and pandoc's) form, a numbered reference and a list of notes at the end.
       const notes = [...box.querySelectorAll("sup.ed-doc-fn")];
@@ -4632,7 +5162,7 @@
 
     /* ================================================================ test and console hooks */
     const api = {
-      get state() { return { open: S.open, name: S.name, page: S.page, history: H.list.length, index: H.i, typing: S.typing, images: IMGS.size, words: S.words, chars: S.chars, saveState: S.saveState }; },
+      get state() { return { open: S.open, name: S.name, page: S.page, history: H.list.length, index: H.i, typing: S.typing, images: IMGS.size, words: S.words, chars: S.chars, saveState: S.saveState, goal: S.goal || 0 }; },
       html: () => { const res = sanitize(ed, { keepSpaces: true, keepEmpty: true }); const d = mk("div"); d.append(res.frag); for (const i of d.querySelectorAll("img")) i.removeAttribute("src"); return d.innerHTML; },
       sanitizeToHtml: (s) => { const res = sanitize(s, { keepEmpty: false }); const d = mk("div"); d.append(res.frag); return { html: d.innerHTML, stats: res.stats }; },
       exportHtml: (standalone) => exportHtml({ standalone }),

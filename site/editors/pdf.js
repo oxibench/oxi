@@ -110,6 +110,7 @@
     underline: "M7 4v7a5 5 0 0010 0V4 M5 20h14",
     strike: "M5 12h14 M16 6.5c-.7-1.5-2.3-2.5-4.3-2.5-2.5 0-4.2 1.4-4.2 3.2 0 1.3.8 2.2 2.3 2.8 M8 17c.6 1.8 2.3 3 4.4 3 2.6 0 4.4-1.4 4.4-3.4",
     hash: "M5 9h14 M4 15h14 M10 4L8 20 M16 4l-2 16",
+    editText: "M4 7V5h10v2 M9 5v12 M7 17h4 M14 19l1-3.5 5-5a1.4 1.4 0 012 2l-5 5z",
   };
   function ico(name, size) {
     const sv = s("svg", { viewBox: "0 0 24 24", width: size || 18, height: size || 18, fill: "none", stroke: "currentColor", "stroke-width": name === "grip" ? 3 : 1.75, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false", class: "ed-pdf-ico" });
@@ -224,9 +225,809 @@
     return { w: natW, h: natH, url: displayUrl, bytes, mime: o.whiteToAlpha ? "image/png" : mime, pdf: { w, h: hh, comps: 3, filter: "FlateDecode", data, alpha: hasAlpha ? await deflate(alpha) : null } };
   }
 
+  /* ================================================================ text on the page: positions, and editing it in place
+   * The PDF core extracts text without positions, so the editor reads page content itself: every text-showing operator
+   * becomes a run with its glyph boxes (user space), font, fill colour and the bytes it occupies in the page's content.
+   * Find paints its matches from these boxes. Edit text replaces a line for real: on export the source file gets an
+   * incremental update in which the old glyphs are gone (their advance is kept, so the rest of the line does not move)
+   * and the new text is drawn with the original font when every glyph it needs is in it, else the closest standard font.
+   * Hostile files: content size, operator, run, glyph, nesting and font counts are capped; odd input makes text
+   * read-only, it never throws past `lines()`. */
+  const PT = (() => {
+    const I = () => window.OXI_PDF_CORE._internal;
+    const LIM = { content: 24 << 20, ops: 600000, runs: 30000, glyphs: 400000, depth: 6, fonts: 200, cmap: 70000 };
+    const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+    const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+    const apply = (m, x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+    const WIN_HI = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
+    const MAC_HI = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄¤‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+    const winByte = (b) => (b >= 0x20 && b <= 0x7e) || b >= 0xa0 ? String.fromCharCode(b) : b >= 0x80 && b <= 0x9f ? WIN_HI[b - 0x80] : b === 9 ? " " : "";
+    const macByte = (b) => (b >= 0x80 ? MAC_HI[b - 0x80] || "" : winByte(b));
+    /** Unicode → WinAnsi byte, or -1. */
+    function toWinByte(ch) {
+      const c = ch.codePointAt(0);
+      if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff)) return c;
+      const k = WIN_HI.indexOf(ch);
+      return k >= 0 && !/[\u0081\u008d\u008f\u0090\u009d]/.test(ch) ? 0x80 + k : -1;
+    }
+    const GLYPHS = {
+      space: " ", exclam: "!", quotedbl: "\"", numbersign: "#", dollar: "$", percent: "%", ampersand: "&", quotesingle: "'", quoteright: "’", quoteleft: "‘",
+      parenleft: "(", parenright: ")", asterisk: "*", plus: "+", comma: ",", hyphen: "-", minus: "−", period: ".", slash: "/", colon: ":", semicolon: ";",
+      less: "<", equal: "=", greater: ">", question: "?", at: "@", bracketleft: "[", backslash: "\\", bracketright: "]", asciicircum: "^", underscore: "_",
+      grave: "`", braceleft: "{", bar: "|", braceright: "}", asciitilde: "~", zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6",
+      seven: "7", eight: "8", nine: "9", fi: "fi", fl: "fl", ff: "ff", ffi: "ffi", ffl: "ffl", endash: "–", emdash: "—", bullet: "•", ellipsis: "…",
+      quotedblleft: "“", quotedblright: "”", quotesinglbase: "‚", quotedblbase: "„", copyright: "©", registered: "®", trademark: "™", degree: "°",
+      section: "§", paragraph: "¶", dagger: "†", daggerdbl: "‡", Euro: "€", sterling: "£", yen: "¥", cent: "¢", nbspace: " ", periodcentered: "·",
+      germandbls: "ß", ae: "æ", AE: "Æ", oslash: "ø", Oslash: "Ø", oe: "œ", OE: "Œ", dotlessi: "ı", lslash: "ł", Lslash: "Ł", eth: "ð", thorn: "þ",
+    };
+    const ACCENTS = { acute: "́", grave: "̀", circumflex: "̂", dieresis: "̈", tilde: "̃", ring: "̊", cedilla: "̧", caron: "̌" };
+    function glyphChar(name) {
+      if (GLYPHS[name] !== undefined) return GLYPHS[name];
+      if (/^[A-Za-z]$/.test(name)) return name;
+      let m = /^uni([0-9A-Fa-f]{4})/.exec(name) || /^u([0-9A-Fa-f]{4,6})$/.exec(name);
+      if (m) { const cp = parseInt(m[1], 16); return cp <= 0x10ffff ? String.fromCodePoint(cp) : null; }
+      m = /^([A-Za-z])(acute|grave|circumflex|dieresis|tilde|ring|cedilla|caron)$/.exec(name);
+      if (m) return (m[1] + ACCENTS[m[2]]).normalize("NFC");
+      return null;
+    }
+    const bytesInt = (b) => { let v = 0; for (const x of b) v = v * 256 + x; return v; };
+    function utf16(b) {
+      if (b.length === 1) return String.fromCharCode(b[0]);
+      let s = "";
+      for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode((b[i] << 8) | b[i + 1]);
+      return s;
+    }
+    function parseCMap(data) {
+      const lx = new (I().Lexer)(data, 0);
+      const map = new Map(), spaces = [];
+      let stack = [], n = 0;
+      for (let guard = 0; guard < 3000000; guard++) {
+        const t = lx.next();
+        if (t.t === "eof") break;
+        if (t.t === "kw") {
+          if (t.v === "endcodespacerange") {
+            for (let i = 0; i + 1 < stack.length; i += 2) { const a = stack[i], b = stack[i + 1]; if (a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.length >= 1 && a.length <= 4) spaces.push({ len: a.length, lo: a, hi: b }); }
+          } else if (t.v === "endbfchar") {
+            for (let i = 0; i + 1 < stack.length; i += 2) { const a = stack[i], b = stack[i + 1]; if (a instanceof Uint8Array && n++ < LIM.cmap) map.set(bytesInt(a) + a.length * 0x100000000, b instanceof Uint8Array ? utf16(b) : typeof b === "string" ? glyphChar(b) || "" : ""); }
+          } else if (t.v === "endbfrange") {
+            for (let i = 0; i + 2 < stack.length; i += 3) {
+              const a = stack[i], b = stack[i + 1], dst = stack[i + 2];
+              if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array)) continue;
+              const lo = bytesInt(a), hi = bytesInt(b);
+              if (hi < lo || hi - lo > 65535 || (n += hi - lo + 1) > LIM.cmap) continue;
+              for (let c = lo; c <= hi; c++) {
+                const key = c + a.length * 0x100000000;
+                if (Array.isArray(dst)) { const d = dst[c - lo]; if (d instanceof Uint8Array) map.set(key, utf16(d)); }
+                else if (dst instanceof Uint8Array && dst.length) {
+                  const base = dst.slice();
+                  let carry = c - lo;
+                  for (let k = base.length - 1; k >= 0 && carry; k--) { const s2 = base[k] + carry; base[k] = s2 & 255; carry = Math.floor(s2 / 256); }
+                  map.set(key, utf16(base));
+                }
+              }
+            }
+          }
+          if (t.v.startsWith("begin") || t.v.startsWith("end")) stack = [];
+          continue;
+        }
+        if (t.t === "str" || t.t === "name" || t.t === "num") stack.push(t.v);
+        else if (t.t === "[") { const arr = []; for (let g = 0; g < 70000; g++) { const x = lx.next(); if (x.t === "]" || x.t === "eof") break; if (x.t === "str") arr.push(x.v); } stack.push(arr); }
+        if (stack.length > 200000) stack = [];
+      }
+      return { map, spaces };
+    }
+    const cleanBase = (s) => String(s || "").replace(/^[A-Z]{6}\+/, "");
+    async function makeFont(doc, ref, budget) {
+      const C = I(), R = (v) => doc.resolve(v);
+      const font = R(ref);
+      const f = { base: "", type: "", twoByte: false, widths: null, first: 0, dw: 1000, cidW: null, map: null, spaces: [], diffs: null, mac: false, scale: 0.001, family: "sans", bold: false, italic: false, embedded: false };
+      if (!(font instanceof C.PdfDict)) return f;
+      const sub = R(font.get("Subtype"));
+      f.type = sub instanceof C.PdfName ? sub.v : "";
+      const base = R(font.get("BaseFont"));
+      f.base = cleanBase(base instanceof C.PdfName ? base.v : "");
+      let desc = R(font.get("FontDescriptor"));
+      if (f.type === "Type0") {
+        f.twoByte = true;
+        const dfs = R(font.get("DescendantFonts"));
+        const df = Array.isArray(dfs) ? R(dfs[0]) : null;
+        if (df instanceof C.PdfDict) {
+          desc = R(df.get("FontDescriptor"));
+          const dw = R(df.get("DW"));
+          if (isNum(dw)) f.dw = dw;
+          const W = R(df.get("W"));
+          if (Array.isArray(W)) {
+            f.cidW = new Map();
+            for (let i = 0; i < W.length && f.cidW.size < 70000;) {
+              const a = R(W[i]), b = R(W[i + 1]);
+              if (isNum(a) && Array.isArray(b)) { b.slice(0, 70000).forEach((x, k) => { const v = R(x); if (isNum(v)) f.cidW.set(a + k, v); }); i += 2; }
+              else if (isNum(a) && isNum(b)) { const v = R(W[i + 2]); if (isNum(v) && b >= a && b - a < 70000) for (let c = a; c <= b; c++) f.cidW.set(c, v); i += 3; }
+              else break;
+            }
+          }
+        }
+      } else {
+        const ws = R(font.get("Widths"));
+        const fc = R(font.get("FirstChar"));
+        if (Array.isArray(ws)) { f.widths = ws.slice(0, 4096).map((x) => { const v = R(x); return isNum(v) ? v : 0; }); f.first = isNum(fc) ? fc : 0; }
+        if (f.type === "Type3") { const fm = R(font.get("FontMatrix")); const a = Array.isArray(fm) ? R(fm[0]) : null; f.scale = isNum(a) && Math.abs(a) < 10 ? Math.abs(a) : 0.001; }
+        const enc = R(font.get("Encoding"));
+        const benc = enc instanceof C.PdfDict ? R(enc.get("BaseEncoding")) : enc;
+        if (benc instanceof C.PdfName && benc.v === "MacRomanEncoding") f.mac = true;
+        if (enc instanceof C.PdfDict) {
+          const diffs = R(enc.get("Differences"));
+          if (Array.isArray(diffs)) {
+            f.diffs = new Map();
+            let code = 0;
+            for (const x of diffs.slice(0, 4096)) { const v = R(x); if (isNum(v)) code = v; else if (v instanceof C.PdfName) { const ch = glyphChar(v.v); if (ch !== null) f.diffs.set(code, ch); code++; } }
+          }
+        }
+      }
+      const tu = R(font.get("ToUnicode"));
+      if (tu instanceof C.PdfStream) {
+        try { const d = await C.decodeStream(doc, tu, budget); if (d && d.length < 4 << 20) { const cm = parseCMap(d); f.map = cm.map; f.spaces = cm.spaces; } } catch { /* unreadable map: fall back to the encoding */ }
+      }
+      if (f.type !== "Type0") f.spaces = [];
+      else if (f.spaces.length) f.twoByte = f.spaces.every((s2) => s2.len === 2);
+      let flags = 0, weight = 0, angle = 0;
+      if (desc instanceof C.PdfDict) {
+        flags = Number(R(desc.get("Flags"))) || 0; weight = Number(R(desc.get("FontWeight"))) || 0; angle = Number(R(desc.get("ItalicAngle"))) || 0;
+        f.embedded = ["FontFile", "FontFile2", "FontFile3"].some((k) => desc.has(k));
+      }
+      const nm = f.base;
+      f.family = /courier|mono|consol|menlo|typewriter/i.test(nm) || flags & 1 ? "mono"
+        : /sans|arial|helvetica|verdana|calibri|segoe|roboto|inter|gothic/i.test(nm) ? "sans"
+          : /times|serif|georgia|garamond|roman|minion|cambria|palatino|book|baskerville|caslon|didot|bodoni/i.test(nm) || flags & 2 ? "serif" : "sans";
+      f.bold = /bold|black|heavy|semibold|demi/i.test(nm) || weight >= 600 || Boolean(flags & 262144);
+      f.italic = /italic|oblique|kursiv/i.test(nm) || Boolean(flags & 64) || (angle !== 0 && Math.abs(angle) < 45);
+      return f;
+    }
+    function decodeShow(font, bytes) {
+      const out = [];
+      const sp = font.spaces;
+      for (let i = 0; i < bytes.length && out.length < 100000;) {
+        let len = font.twoByte ? 2 : 1;
+        if (sp.length && !font.twoByte) {
+          len = 1;
+          for (let Ln = 1; Ln <= 4; Ln++) {
+            if (i + Ln > bytes.length) break;
+            let hit = false;
+            for (const s2 of sp) { if (s2.len !== Ln) continue; let ok = true; for (let k = 0; k < Ln; k++) if (bytes[i + k] < s2.lo[k] || bytes[i + k] > s2.hi[k]) { ok = false; break; } if (ok) { hit = true; break; } }
+            if (hit) { len = Ln; break; }
+          }
+        }
+        if (i + len > bytes.length) len = bytes.length - i;
+        const code = bytesInt(bytes.subarray(i, i + len));
+        let ch;
+        if (font.map) {
+          ch = font.map.get(code + len * 0x100000000);
+          if (ch === undefined && font.type !== "Type0") ch = font.map.get(code + 2 * 0x100000000);
+        }
+        if (ch === undefined) ch = font.twoByte ? "" : font.diffs && font.diffs.has(code) ? font.diffs.get(code) : font.mac ? macByte(code) : winByte(code);
+        out.push({ ch: String(ch).replace(/[\u0000-\u0008\u000b-\u001f]/g, ""), code, len });
+        i += len;
+      }
+      return out;
+    }
+    const HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+    function glyphW(font, code, len) {
+      if (font.twoByte || len > 1) return ((font.cidW && font.cidW.has(code) ? font.cidW.get(code) : font.dw) || 0) / 1000;
+      if (font.widths) { const v = font.widths[code - font.first]; return (isNum(v) && v > 0 ? v : font.type === "Type3" ? 0 : 500) * font.scale; }
+      if (font.family === "mono") return 0.6;
+      return (code >= 32 && code <= 126 ? HELV[code - 32] : 556) / 1000;
+    }
+    function cmykRgb(c, m, y, k) { return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]; }
+
+    /** One page: {data (its content, decoded and joined), runs, crop, rotate}. */
+    async function analyze(doc, page) {
+      const C = I(), R = (v) => doc.resolve(v);
+      const budget = { left: 96 << 20 };
+      const contentsV = R(page.dict.get("Contents"));
+      const streams = Array.isArray(contentsV) ? contentsV.slice(0, 2000).map(R) : [contentsV];
+      const parts = [];
+      let total = 0;
+      for (const st of streams) {
+        if (!(st instanceof C.PdfStream)) continue;
+        let d = null;
+        try { d = await C.decodeStream(doc, st, budget); } catch { d = null; }
+        if (!d) continue;
+        total += d.length + 1;
+        if (total > LIM.content) throw Object.assign(new Error("The page content is too large to read here."), { code: "E-PDFED-CONTENT-LIMIT" });
+        parts.push(d, Uint8Array.of(10));
+      }
+      const data = new Uint8Array(total);
+      { let o = 0; for (const p of parts) { data.set(p, o); o += p.length; } }
+      const fonts = new Map();
+      const runs = [];
+      let glyphCount = 0, opCount = 0, truncated = false;
+      async function getFont(res, name) {
+        const fd = res instanceof C.PdfDict ? R(res.get("Font")) : null;
+        const fv = fd instanceof C.PdfDict ? fd.get(name) : undefined;
+        const key = fv instanceof C.PdfRef ? `r${fv.num}` : `n${name}`;
+        if (fonts.has(key)) return fonts.get(key);
+        if (fonts.size >= LIM.fonts) return null;
+        const f = await makeFont(doc, fv, budget);
+        f.key = key;
+        fonts.set(key, f);
+        return f;
+      }
+      async function run(bytes, res, ctm0, depth, inForm, seen) {
+        if (depth > LIM.depth) return;
+        const lx = new C.Lexer(bytes, 0);
+        let st = { ctm: ctm0.slice(), fill: [0, 0, 0], fcs: 1, font: null, fname: "", fs: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
+        const stack = [];
+        let tm = [1, 0, 0, 1, 0, 0], tlm = tm.slice();
+        let ops = [], opStart = -1;
+        const num = (i) => (isNum(ops[ops.length - i]) ? ops[ops.length - i] : 0);
+        const show = (items, kind, s0, e0, extra) => {
+          if (!st.font || runs.length >= LIM.runs || glyphCount >= LIM.glyphs) { if (runs.length >= LIM.runs || glyphCount >= LIM.glyphs) truncated = true; return; }
+          const f = st.font, fs = st.fs, th = st.th;
+          const gm = (t) => mul([fs * th, 0, 0, fs, 0, st.rise], mul(t, st.ctm));
+          const m0 = gm(tm);
+          if (!m0.every(Number.isFinite) || Math.abs(fs) > 1e5) return;
+          const gl = [];
+          let adv = 0;
+          for (const it of items) {
+            if (isNum(it)) { const dx = (-it / 1000) * fs * th; tm = mul([1, 0, 0, 1, dx, 0], tm); adv += dx; continue; }
+            if (!(it instanceof Uint8Array)) continue;
+            for (const g of decodeShow(f, it)) {
+              const m = gm(tm);
+              const w = glyphW(f, g.code, g.len);
+              const dx = (w * fs + st.tc + (g.len === 1 && g.code === 32 ? st.tw : 0)) * th;
+              const o = [m[4], m[5]];
+              tm = mul([1, 0, 0, 1, dx, 0], tm);
+              adv += dx;
+              const e = gm(tm);
+              gl.push({ ch: g.ch, code: g.code, len: g.len, o, e: [e[4], e[5]], w });
+              glyphCount++;
+            }
+          }
+          if (!gl.length) return;
+          runs.push({ i: runs.length, kind, s: s0, e: e0, m: m0, up: [m0[2], m0[3]], size: Math.hypot(m0[2], m0[3]), adv, fs, th, tc: st.tc, tw: st.tw, font: f, fname: st.fname, tr: st.tr, fill: st.fill.slice(), inForm, glyphs: gl, text: gl.map((g) => g.ch).join(""), extra });
+        };
+        for (let guard = 0; guard < 50000000; guard++) {
+          lx.skipWs();
+          const at = lx.pos;
+          const t = lx.next();
+          if (t.t === "eof") break;
+          if (t.t !== "kw") {
+            if (opStart < 0) opStart = at;
+            if (t.t === "[") {
+              const arr = [];
+              for (let g = 0; g < 100000; g++) {
+                const before = lx.pos;
+                const x = lx.next();
+                if (x.t === "]" || x.t === "eof") break;
+                if (x.t === "kw") { lx.pos = before; break; } // an unclosed array: the operator after it still counts
+                if (x.t === "str" || x.t === "num") arr.push(x.v);
+              }
+              ops.push(arr);
+            } else if (t.t === "<<") {
+              let dpt = 1;
+              for (let g = 0; g < 100000 && dpt > 0; g++) {
+                const before = lx.pos;
+                const x = lx.next();
+                if (x.t === "eof") break;
+                if (x.t === "kw" && !/^(true|false|null)$/.test(x.v)) { lx.pos = before; break; } // unclosed: stop at the next operator
+                if (x.t === "<<") dpt++; else if (x.t === ">>") dpt--;
+              }
+              ops.push(null);
+            } else if (t.t === "str" || t.t === "num" || t.t === "name") ops.push(t.t === "name" ? new C.PdfName(t.v) : t.v);
+            if (ops.length > 4096) ops.splice(0, ops.length - 64);
+            continue;
+          }
+          if (++opCount > LIM.ops) { truncated = true; break; }
+          const s0 = opStart < 0 ? at : opStart, e0 = lx.pos;
+          const op = t.v;
+          switch (op) {
+            case "BI": {
+              let it = lx.next();
+              for (let g = 0; g < 10000 && it.t !== "eof" && !(it.t === "kw" && it.v === "ID"); g++) it = lx.next();
+              let p = lx.pos + 1;
+              for (let g = 0; g < 100000; g++) {
+                let ei = -1;
+                for (let k = p; k + 1 < bytes.length; k++) if (bytes[k] === 69 && bytes[k + 1] === 73) { ei = k; break; }
+                if (ei < 0) { lx.pos = bytes.length; break; }
+                const before = bytes[ei - 1], after = bytes[ei + 2];
+                if ((before === 32 || before === 10 || before === 13 || before === 9) && (after === undefined || after === 32 || after === 10 || after === 13 || after === 9 || after === 47 || after === 81)) { lx.pos = ei + 2; break; }
+                p = ei + 2;
+              }
+              break;
+            }
+            case "q": if (stack.length < 256) stack.push({ ...st, ctm: st.ctm.slice(), fill: st.fill.slice() }); break;
+            case "Q": if (stack.length) st = stack.pop(); break;
+            case "cm": if (ops.length >= 6) st.ctm = mul([num(6), num(5), num(4), num(3), num(2), num(1)], st.ctm); break;
+            case "BT": tm = [1, 0, 0, 1, 0, 0]; tlm = tm.slice(); break;
+            case "Tf": { const nm = ops[ops.length - 2]; st.fs = num(1); if (nm instanceof C.PdfName) { st.font = await getFont(res, nm.v); st.fname = nm.v; } break; }
+            case "Tc": st.tc = num(1); break;
+            case "Tw": st.tw = num(1); break;
+            case "Tz": st.th = num(1) / 100; break;
+            case "TL": st.tl = num(1); break;
+            case "Ts": st.rise = num(1); break;
+            case "Tr": st.tr = num(1); break;
+            case "Td": tlm = mul([1, 0, 0, 1, num(2), num(1)], tlm); tm = tlm.slice(); break;
+            case "TD": st.tl = -num(1); tlm = mul([1, 0, 0, 1, num(2), num(1)], tlm); tm = tlm.slice(); break;
+            case "Tm": if (ops.length >= 6) { tlm = [num(6), num(5), num(4), num(3), num(2), num(1)]; tm = tlm.slice(); } break;
+            case "T*": tlm = mul([1, 0, 0, 1, 0, -st.tl], tlm); tm = tlm.slice(); break;
+            case "Tj": { const v = ops[ops.length - 1]; if (v instanceof Uint8Array) show([v], "Tj", s0, e0); break; }
+            case "'": { tlm = mul([1, 0, 0, 1, 0, -st.tl], tlm); tm = tlm.slice(); const v = ops[ops.length - 1]; if (v instanceof Uint8Array) show([v], "'", s0, e0); break; }
+            case "\"": { st.tw = num(3); st.tc = num(2); tlm = mul([1, 0, 0, 1, 0, -st.tl], tlm); tm = tlm.slice(); const v = ops[ops.length - 1]; if (v instanceof Uint8Array) show([v], "\"", s0, e0, { aw: st.tw, ac: st.tc }); break; }
+            case "TJ": { const v = ops[ops.length - 1]; if (Array.isArray(v)) show(v, "TJ", s0, e0); break; }
+            case "g": st.fill = [num(1), num(1), num(1)]; break;
+            case "rg": st.fill = [num(3), num(2), num(1)]; break;
+            case "k": st.fill = cmykRgb(num(4), num(3), num(2), num(1)); break;
+            case "cs": { const v = ops[ops.length - 1]; st.fcs = v instanceof C.PdfName ? ({ DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 }[v.v] || 0) : 0; st.fill = [0, 0, 0]; break; }
+            case "sc": case "scn": {
+              const nums = ops.filter(isNum);
+              if (st.fcs === 1 && nums.length >= 1) st.fill = [num(1), num(1), num(1)];
+              else if (st.fcs === 3 && nums.length >= 3) st.fill = [num(3), num(2), num(1)];
+              else if (st.fcs === 4 && nums.length >= 4) st.fill = cmykRgb(num(4), num(3), num(2), num(1));
+              break;
+            }
+            case "Do": {
+              const nm = ops[ops.length - 1];
+              const xo = res instanceof C.PdfDict ? R(res.get("XObject")) : null;
+              const ref = xo instanceof C.PdfDict && nm instanceof C.PdfName ? xo.get(nm.v) : null;
+              const key = ref instanceof C.PdfRef ? ref.num : null;
+              const x = R(ref);
+              if (x instanceof C.PdfStream && R(x.dict.get("Subtype")) instanceof C.PdfName && R(x.dict.get("Subtype")).v === "Form" && !(key !== null && seen.has(key))) {
+                let fd = null;
+                try { fd = await C.decodeStream(doc, x, budget); } catch { fd = null; }
+                if (fd && fd.length <= LIM.content) {
+                  const mt = R(x.dict.get("Matrix"));
+                  const fm = Array.isArray(mt) && mt.length === 6 && mt.every((v) => isNum(R(v))) ? mt.map(R) : [1, 0, 0, 1, 0, 0];
+                  const fres = R(x.dict.get("Resources"));
+                  if (key !== null) seen.add(key);
+                  await run(fd, fres instanceof C.PdfDict ? fres : res, mul(fm, st.ctm), depth + 1, true, seen);
+                  if (key !== null) seen.delete(key);
+                }
+              }
+              break;
+            }
+            default: break;
+          }
+          ops = [];
+          opStart = -1;
+        }
+      }
+      const res0 = R(page.dict.has("Resources") ? page.dict.get("Resources") : page.inh.Resources);
+      await run(data, res0, [1, 0, 0, 1, 0, 0], 0, false, new Set());
+      return { data, runs, res: res0, truncated };
+    }
+
+    /** Runs grouped into visual lines (same direction and baseline, no wide gap), each with its text and glyph boxes. */
+    function toLines(runs) {
+      const lines = [];
+      const items = runs.filter((r) => r.size > 0.2 && r.tr !== 3 && r.tr !== 7).map((r) => {
+        const L0 = Math.hypot(r.m[0], r.m[1]) || 1;
+        const u = [r.m[0] / L0, r.m[1] / L0];
+        const nrm = [-u[1], u[0]];
+        const o = r.glyphs[0].o;
+        return { r, u, along: o[0] * u[0] + o[1] * u[1], perp: o[0] * nrm[0] + o[1] * nrm[1], ang: Math.round(Math.atan2(u[1], u[0]) * 180 / Math.PI) };
+      });
+      items.sort((a, b) => a.ang - b.ang || a.perp - b.perp || a.along - b.along);
+      // bands of one baseline
+      const bands = [];
+      for (const it of items) {
+        const b = bands.find((x) => x.ang === it.ang && Math.abs(x.perp - it.perp) < Math.max(0.5, 0.3 * Math.min(x.size, it.r.size)));
+        if (b) b.items.push(it); else bands.push({ ang: it.ang, perp: it.perp, size: it.r.size, items: [it] });
+        if (bands.length > 20000) break;
+      }
+      for (const b of bands) {
+        b.items.sort((x, y) => x.along - y.along);
+        let cur = null, lastEnd = -Infinity;
+        for (const it of b.items) {
+          const g0 = it.r.glyphs, end = g0[g0.length - 1].e;
+          const startA = it.along, endA = end[0] * it.u[0] + end[1] * it.u[1];
+          const sz = Math.max(it.r.size, cur ? cur.size : 0);
+          if (!cur || startA - lastEnd > 1.6 * sz || startA < lastEnd - 3 * sz) { cur = { runs: [], u: it.u, size: it.r.size }; lines.push(cur); lastEnd = -Infinity; }
+          cur.runs.push(it.r);
+          cur.size = Math.max(cur.size, it.r.size);
+          lastEnd = Math.max(lastEnd, endA);
+        }
+      }
+      for (const ln of lines) {
+        const chars = [];
+        let prevEnd = null;
+        const u = ln.u;
+        for (const r of ln.runs) {
+          for (const g of r.glyphs) {
+            if (prevEnd) {
+              const gap = (g.o[0] - prevEnd[0]) * u[0] + (g.o[1] - prevEnd[1]) * u[1];
+              const last = chars[chars.length - 1];
+              if (gap > 0.18 * r.size && last && !/\s/.test(last.ch) && !/^\s/.test(g.ch)) chars.push({ ch: " ", o: prevEnd, e: g.o, up: r.up, gap: true });
+            }
+            if (g.ch) chars.push({ ch: g.ch, o: g.o, e: g.e, up: r.up });
+            prevEnd = g.e;
+          }
+        }
+        ln.chars = chars;
+        ln.text = chars.map((c) => c.ch).join("").replace(/\s+$/, "");
+        const r0 = ln.runs[0];
+        ln.m = r0.m;
+        ln.font = r0.font;
+        ln.fill = r0.fill;
+        ln.editable = ln.runs.every((r) => !r.inForm && r.fs !== 0) && ln.text.trim().length > 0 && ln.runs.length <= 400;
+      }
+      return lines.filter((l) => l.chars.length);
+    }
+    /** A quad (user space) around glyphs a..b of a line, as [x,y] corners. */
+    function quad(chars, a, b) {
+      const c0 = chars[a], c1 = chars[b];
+      const up = c0.up;
+      const lo = -0.24, hi = 0.86;
+      return [[c0.o[0] + up[0] * lo, c0.o[1] + up[1] * lo], [c1.e[0] + up[0] * lo, c1.e[1] + up[1] * lo], [c1.e[0] + up[0] * hi, c1.e[1] + up[1] * hi], [c0.o[0] + up[0] * hi, c0.o[1] + up[1] * hi]];
+    }
+
+    /* ---------------------------------------------------------------- reading, cached per file */
+    const docs = new WeakMap();
+    function docOf(bytes) {
+      let d = docs.get(bytes);
+      if (!d) { d = { p: I().openDoc(bytes), pages: new Map() }; docs.set(bytes, d); }
+      return d;
+    }
+    /** {lines, crop, rotate, truncated} for page idx of a PDF (cached). Rejects on a damaged page; callers treat that as "no text". */
+    function pageLines(bytes, idx) {
+      const d = docOf(bytes);
+      if (!d.pages.has(idx)) {
+        d.pages.set(idx, d.p.then(async (doc) => {
+          const pg = doc.pages()[idx];
+          if (!pg) throw new Error("no such page");
+          const a = await analyze(doc, pg);
+          return { lines: toLines(a.runs), runs: a.runs, truncated: a.truncated, geo: pageGeo(doc, pg) };
+        }));
+      }
+      return d.pages.get(idx);
+    }
+    function pageGeo(doc, pg) {
+      const R = (v) => doc.resolve(v);
+      const box = (k) => {
+        const b = R(pg.dict.has(k) ? pg.dict.get(k) : pg.inh[k]);
+        if (!Array.isArray(b) || b.length < 4) return null;
+        const n = b.slice(0, 4).map((x) => Number(R(x)));
+        if (!n.every(Number.isFinite)) return null;
+        return [Math.min(n[0], n[2]), Math.min(n[1], n[3]), Math.max(n[0], n[2]), Math.max(n[1], n[3])];
+      };
+      const media = box("MediaBox") || [0, 0, 612, 792];
+      const crop = box("CropBox") || media;
+      const r = Number(R(pg.dict.has("Rotate") ? pg.dict.get("Rotate") : pg.inh.Rotate)) || 0;
+      return { media, crop, rotate: (((Math.round(r / 90) * 90) % 360) + 360) % 360 };
+    }
+    /** User space → the editor's page coordinates (points from the top-left of the page as shown, after both turns). */
+    function viewMap(geo, rot) {
+      const [x0, y0, x1, y1] = geo.crop;
+      const W0 = x1 - x0, H0 = y1 - y0;
+      return ([ux, uy]) => {
+        let vx, vy, W, H;
+        if (geo.rotate === 90) { vx = uy - y0; vy = x1 - ux; W = H0; H = W0; }
+        else if (geo.rotate === 180) { vx = x1 - ux; vy = y1 - uy; W = W0; H = H0; }
+        else if (geo.rotate === 270) { vx = y1 - uy; vy = ux - x0; W = H0; H = W0; }
+        else { vx = ux - x0; vy = uy - y0; W = W0; H = H0; }
+        let pt = [vx, H - vy], bw = W, bh = H;
+        for (let t = 0; t < ((rot || 0) / 90) % 4; t++) { pt = [bh - pt[1], pt[0]]; [bw, bh] = [bh, bw]; }
+        return pt;
+      };
+    }
+
+    /* ---------------------------------------------------------------- writing: an incremental update */
+    const fmtN = (n) => { if (!Number.isFinite(n)) return "0"; if (Number.isInteger(n)) return String(n); let s2 = n.toFixed(5).replace(/0+$/, "").replace(/\.$/, ""); if (s2 === "-0" || s2 === "") s2 = "0"; return s2; };
+    function fmtName(v) {
+      let s2 = "/";
+      for (let i = 0; i < v.length; i++) { const c = v.charCodeAt(i) & 0xff; s2 += c < 0x21 || c > 0x7e || "()<>[]{}/%#".includes(String.fromCharCode(c)) ? "#" + c.toString(16).padStart(2, "0") : String.fromCharCode(c); }
+      return s2;
+    }
+    const hex = (b) => { let s2 = "<"; for (const x of b) s2 += x.toString(16).padStart(2, "0"); return s2 + ">"; };
+    function ser(v, depth) {
+      const C = I();
+      if (depth > 60) throw new Error("nested too deeply");
+      if (v === null || v === undefined) return "null";
+      if (typeof v === "boolean") return v ? "true" : "false";
+      if (typeof v === "number") return fmtN(v);
+      if (v instanceof C.PdfName) return fmtName(v.v);
+      if (v instanceof C.PdfRef) return `${v.num} ${v.gen} R`;
+      if (v instanceof C.PdfString) return hex(v.bytes);
+      if (Array.isArray(v)) return "[" + v.map((x) => ser(x, depth + 1)).join(" ") + "]";
+      if (v instanceof C.PdfDict) { let s2 = "<<"; for (const [k, x] of v.map) s2 += fmtName(k) + " " + ser(x, depth + 1) + "\n"; return s2 + ">>"; }
+      return "null";
+    }
+    const latin1 = (s2) => { const u = new Uint8Array(s2.length); for (let i = 0; i < s2.length; i++) u[i] = s2.charCodeAt(i) & 0xff; return u; };
+    async function zlib(u8) {
+      if (typeof CompressionStream !== "function") return null;
+      const cs = new CompressionStream("deflate");
+      const out = new Response(new Blob([u8]).stream().pipeThrough(cs)).arrayBuffer();
+      return new Uint8Array(await out);
+    }
+    function lastStartXref(b) {
+      for (let i = b.length - 9; i >= Math.max(0, b.length - 4096); i--) {
+        if (b[i] === 115 && String.fromCharCode(...b.subarray(i, i + 9)) === "startxref") { const m = /^\s*(\d+)/.exec(String.fromCharCode(...b.subarray(i + 9, Math.min(b.length, i + 40)))); return m ? Number(m[1]) : null; }
+      }
+      return null;
+    }
+    const STD = { sans: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"], serif: ["Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"], mono: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] };
+    const stdName = (fam, bold, italic) => (STD[fam] || STD.sans)[(bold ? 1 : 0) + (italic ? 2 : 0)];
+    /** For one edit: encode the new text with the original font when every character was drawn with it on this page,
+     *  else with the matching standard font. Returns {how: "original"|"standard", font, ops (TJ array body), lost}. */
+    function encodeText(text, runs, fontKey) {
+      const rev = new Map();
+      for (const r of runs) if (r.font && r.font.key === fontKey) for (const g of r.glyphs) if (g.ch && g.ch.length === 1 && !rev.has(g.ch)) rev.set(g.ch, { code: g.code, len: g.len });
+      const chars = [...text];
+      const f = runs.find((r) => r.font && r.font.key === fontKey)?.font;
+      // a font that is not embedded and uses the standard encoding is drawn by the reader from its own copy: any WinAnsi letter works
+      if (f && !f.embedded && !f.twoByte && !f.diffs && !f.mac && !f.map && /^(Type1|TrueType|MMType1)$/.test(f.type)) {
+        const bytes = [];
+        let lost = 0;
+        for (const c of chars) { const b = toWinByte(c); if (b < 0) { lost++; bytes.push(63); } else bytes.push(b); }
+        return { how: "original", body: hex(bytes), lost };
+      }
+      if (f && f.type !== "Type3" && chars.every((c) => c === " " || rev.has(c))) {
+        const parts = [];
+        let cur = [];
+        for (const c of chars) {
+          if (c === " " && !rev.has(" ")) { if (cur.length) parts.push(hex(cur)); cur = []; parts.push("-250"); continue; }
+          const g = rev.get(c);
+          if (g.len === 2) cur.push((g.code >> 8) & 255, g.code & 255); else if (g.len === 1) cur.push(g.code & 255); else return encodeStd();
+        }
+        if (cur.length) parts.push(hex(cur));
+        return { how: "original", body: parts.join(" "), lost: 0 };
+      }
+      return encodeStd();
+      function encodeStd() {
+        const bytes = [];
+        let lost = 0;
+        for (const c of chars) { const b = toWinByte(c); if (b < 0) { lost++; bytes.push(63); } else bytes.push(b); }
+        return { how: "standard", body: hex(bytes), lost };
+      }
+    }
+    /** Find the runs an edit was made on, in a fresh reading of the (possibly form-filled) file: same text, same origin. */
+    function matchRuns(runs, want) {
+      const out = [];
+      for (const w of want) {
+        const byIdx = runs[w.i];
+        const ok = (r) => r && r.text === w.text && Math.abs(r.glyphs[0].o[0] - w.o[0]) < 0.6 && Math.abs(r.glyphs[0].o[1] - w.o[1]) < 0.6;
+        const r = ok(byIdx) ? byIdx : runs.find(ok);
+        if (!r) return null;
+        out.push(r);
+      }
+      return out;
+    }
+    /** An incremental update: the objects [[ref, text, stream?]], an xref section with one subsection per object, a trailer pointing at the previous section. */
+    function writeUpdate(doc, bytes, objs, next, prev) {
+      const C = I();
+      const chunks = [bytes, latin1("\n")];
+      let off = bytes.length + 1;
+      const entries = [];
+      for (const [ref, text, stm] of objs) {
+        let u;
+        if (stm) {
+          const head = latin1(`${ref.num} ${ref.gen} obj\n<<${stm.Filter ? `/Filter /${stm.Filter} ` : ""}/Length ${stm.data.length}>>\nstream\n`);
+          const foot = latin1("\nendstream\nendobj\n");
+          u = new Uint8Array(head.length + stm.data.length + foot.length);
+          u.set(head, 0); u.set(stm.data, head.length); u.set(foot, head.length + stm.data.length);
+        } else u = latin1(`${ref.num} ${ref.gen} obj\n${text}\nendobj\n`);
+        entries.push([ref, off]);
+        chunks.push(u);
+        off += u.length;
+      }
+      entries.sort((x, y) => x[0].num - y[0].num);
+      let xr = "xref\n";
+      for (const [ref, o] of entries) xr += `${ref.num} 1\n${String(o).padStart(10, "0")} ${String(ref.gen).padStart(5, "0")} n \n`;
+      const tr = new C.PdfDict({ Size: next, Root: doc.trailer.get("Root"), Prev: prev });
+      if (doc.trailer.has("Info")) tr.set("Info", doc.trailer.get("Info"));
+      if (doc.trailer.has("ID")) tr.set("ID", doc.trailer.get("ID"));
+      chunks.push(latin1(`${xr}trailer\n${ser(tr, 0)}\nstartxref\n${off}\n%%EOF\n`));
+      let total = 0;
+      for (const c of chunks) total += c.length;
+      const res = new Uint8Array(total);
+      { let o = 0; for (const c of chunks) { res.set(c, o); o += c.length; } }
+      return res;
+    }
+    /**
+     * After pages were dropped from a form PDF whose catalog was kept: take the fields whose widgets were all on dropped
+     * pages out of /AcroForm /Fields (and out of their parents' /Kids), so the form lists only what is still on a page.
+     * Returns the bytes unchanged when there is nothing to prune; throws E-PDFED-* when the file cannot be updated.
+     */
+    async function pruneFields(bytes) {
+      const C = I();
+      const doc = await C.openDoc(bytes);
+      if (doc.repaired) throw Object.assign(new Error("damaged"), { code: "E-PDFED-REPAIRED" });
+      const R = (v) => doc.resolve(v);
+      const cat = doc.catalog();
+      const afRaw = cat.get("AcroForm");
+      const af = R(afRaw);
+      if (!(af instanceof C.PdfDict)) return { bytes, removed: 0 };
+      const fields = R(af.get("Fields"));
+      if (!Array.isArray(fields)) return { bytes, removed: 0 };
+      const onPage = new Set();
+      for (const pg of doc.pages()) { const an = R(pg.dict.get("Annots")); if (Array.isArray(an)) for (const a of an.slice(0, 5000)) if (a instanceof C.PdfRef) onPage.add(a.num); }
+      const changed = new Map(); // ref num -> new dict
+      let removed = 0, seen = 0;
+      // keep(ref) -> true when the field (or widget) still has a widget on some page
+      const visiting = new Set();
+      function keep(v, depth) {
+        if (++seen > 20000 || depth > 32) return true; // too big or too deep: leave it as it is
+        if (!(v instanceof C.PdfRef)) return true; // inline: cannot tell, leave it
+        if (visiting.has(v.num)) return true;
+        const d = R(v);
+        if (!(d instanceof C.PdfDict)) return false;
+        const kids = R(d.get("Kids"));
+        if (Array.isArray(kids) && kids.length) {
+          visiting.add(v.num);
+          const left = kids.filter((k) => keep(k, depth + 1));
+          visiting.delete(v.num);
+          if (left.length !== kids.length) {
+            removed += kids.length - left.length;
+            if (!left.length) return false;
+            const nd = new C.PdfDict();
+            for (const [k, x] of d.map) nd.set(k, x);
+            nd.set("Kids", left);
+            changed.set(v.num, [v, nd]);
+          }
+          return true;
+        }
+        // a terminal field: it is its own widget, or it has no widget at all (keep it then: nothing to show anyway)
+        const isWidget = d.get("Subtype") instanceof C.PdfName && d.get("Subtype").v === "Widget";
+        return !isWidget || onPage.has(v.num);
+      }
+      const left = fields.filter((f) => keep(f, 0));
+      if (left.length === fields.length && !changed.size) return { bytes, removed: 0 };
+      removed += fields.length - left.length;
+      const prev = lastStartXref(bytes);
+      if (prev === null) throw Object.assign(new Error("no xref"), { code: "E-PDFED-XREF" });
+      let next = 0;
+      for (const k of doc.xref.keys()) if (k >= next) next = k + 1;
+      const sz = doc.trailer.get("Size");
+      if (isNum(sz) && sz > next) next = sz;
+      const objs = [];
+      const naf = new C.PdfDict();
+      for (const [k, x] of af.map) naf.set(k, x);
+      naf.set("Fields", left);
+      if (afRaw instanceof C.PdfRef) objs.push([afRaw, ser(naf, 0)]);
+      else {
+        const rootRef = doc.trailer.get("Root");
+        if (!(rootRef instanceof C.PdfRef)) throw Object.assign(new Error("no root"), { code: "E-PDFED-TREE" });
+        const nc = new C.PdfDict();
+        for (const [k, x] of cat.map) nc.set(k, x);
+        nc.set("AcroForm", naf);
+        objs.push([rootRef, ser(nc, 0)]);
+      }
+      for (const [ref, nd] of changed.values()) objs.push([ref, ser(nd, 0)]);
+      const res = writeUpdate(doc, bytes, objs, next, prev);
+      const check = await C.openDoc(res);
+      if (check.pages().length !== doc.pages().length) throw Object.assign(new Error("The changed PDF did not read back correctly."), { code: "E-PDFED-VERIFY" });
+      return { bytes: res, removed };
+    }
+    /**
+     * Patch a PDF. plans: [{idx, variant, edits: [{runs: [{i,text,o}], text, fam, bold, italic, color:[r,g,b]}], crop?: [x0,y0,x1,y1]}]
+     * Plans with variant=false change the page in place; variant=true add a new page (a changed copy) at the end of the
+     * page tree. Returns {bytes, idx: [new page index per plan], fonts: [{how, lost}] per edit}.
+     */
+    async function patch(bytes, plans) {
+      const C = I();
+      const doc = await C.openDoc(bytes);
+      if (doc.repaired) throw Object.assign(new Error("This PDF is damaged, so its text cannot be changed in place. Use White-out and Text instead."), { code: "E-PDFED-REPAIRED" });
+      const pages = doc.pages();
+      const prev = lastStartXref(bytes);
+      if (prev === null) throw Object.assign(new Error("This PDF has no cross-reference table to update."), { code: "E-PDFED-XREF" });
+      let next = 0;
+      for (const k of doc.xref.keys()) if (k >= next) next = k + 1;
+      const sz = doc.trailer.get("Size");
+      if (isNum(sz) && sz > next) next = sz;
+      const objs = [];
+      const alloc = () => new C.PdfRef(next++, 0);
+      const report = [];
+      const out = [];
+      const variants = [];
+      const R = (v) => doc.resolve(v);
+      const cat = doc.catalog();
+      const pagesRef = cat.get("Pages");
+      for (const plan of plans) {
+        const pg = pages[plan.idx];
+        if (!pg) throw Object.assign(new Error("A page to change is missing."), { code: "E-PDFED-PAGE" });
+        const geo = pageGeo(doc, pg);
+        const res0 = R(pg.dict.has("Resources") ? pg.dict.get("Resources") : pg.inh.Resources);
+        const res = new C.PdfDict();
+        if (res0 instanceof C.PdfDict) for (const [k, v] of res0.map) res.set(k, v);
+        let contents = null;
+        if (plan.edits && plan.edits.length) {
+          const a = await analyze(doc, pg);
+          const repl = [];
+          const tail = [];
+          const fontsDict = new C.PdfDict();
+          const fd0 = R(res.get("Font"));
+          if (fd0 instanceof C.PdfDict) for (const [k, v] of fd0.map) fontsDict.set(k, v);
+          let fN = 0;
+          for (const ed of plan.edits) {
+            const rs = matchRuns(a.runs, ed.runs);
+            if (!rs || rs.some((r) => r.inForm)) throw Object.assign(new Error("The text you changed could not be found in the file again."), { code: "E-PDFED-MOVED" });
+            for (const r of rs) {
+              const n = r.fs && r.th ? -(r.adv * 1000) / (r.fs * r.th) : 0;
+              const tj = `[${fmtN(n)}] TJ`;
+              repl.push({ s: r.s, e: r.e, t: r.kind === "'" ? `T* ${tj}` : r.kind === "\"" ? `${fmtN(r.extra.aw)} Tw ${fmtN(r.extra.ac)} Tc T* ${tj}` : tj });
+            }
+            if (!ed.text) { report.push({ how: "removed", lost: 0 }); continue; }
+            const first = rs.slice().sort((x, y) => {
+              const u = [x.m[0], x.m[1]];
+              return (x.glyphs[0].o[0] * u[0] + x.glyphs[0].o[1] * u[1]) - (y.glyphs[0].o[0] * u[0] + y.glyphs[0].o[1] * u[1]);
+            })[0];
+            const enc = encodeText(ed.text, a.runs, first.font.key);
+            let fname = first.fname;
+            if (enc.how === "standard") {
+              const base = stdName(ed.fam || first.font.family, ed.bold ?? first.font.bold, ed.italic ?? first.font.italic);
+              fname = `OxiTE${++fN}`;
+              while (fontsDict.has(fname)) fname = `OxiTE${++fN}`;
+              const fr = alloc();
+              objs.push([fr, ser(new C.PdfDict({ Type: new C.PdfName("Font"), Subtype: new C.PdfName("Type1"), BaseFont: new C.PdfName(base), Encoding: new C.PdfName("WinAnsiEncoding") }), 0)]);
+              fontsDict.set(fname, fr);
+            }
+            report.push({ how: enc.how, lost: enc.lost, font: enc.how === "standard" ? stdName(ed.fam || first.font.family, ed.bold ?? first.font.bold, ed.italic ?? first.font.italic) : first.font.base });
+            const col = (ed.color || first.fill).map((x) => fmtN(Math.round(clamp(Number(x) || 0, 0, 1) * 1000) / 1000)).join(" ");
+            const fs = first.fs || 1;
+            const tcw = enc.how === "original" ? `${fmtN(first.tc / fs)} Tc ${fmtN(first.tw / fs)} Tw` : "0 Tc 0 Tw";
+            tail.push(`q BT ${fmtName(fname)} 1 Tf ${tcw} 100 Tz 0 Ts 0 Tr ${col} rg ${first.m.map(fmtN).join(" ")} Tm [${enc.body}] TJ ET Q`);
+          }
+          repl.sort((x, y) => y.s - x.s);
+          let body = a.data;
+          for (const rp of repl) {
+            const ins = latin1(" " + rp.t + " ");
+            const nb = new Uint8Array(body.length - (rp.e - rp.s) + ins.length);
+            nb.set(body.subarray(0, rp.s), 0); nb.set(ins, rp.s); nb.set(body.subarray(rp.e), rp.s + ins.length);
+            body = nb;
+          }
+          const pre = latin1("q\n"), post = latin1(`\nQ\n${tail.join("\n")}\n`);
+          const all = new Uint8Array(pre.length + body.length + post.length);
+          all.set(pre, 0); all.set(body, pre.length); all.set(post, pre.length + body.length);
+          const z = await zlib(all).catch(() => null);
+          const cref = alloc();
+          objs.push([cref, null, z ? { Filter: "FlateDecode", data: z } : { data: all }]);
+          contents = cref;
+          res.set("Font", fontsDict);
+        }
+        const nd = new C.PdfDict();
+        for (const [k, v] of pg.dict.map) if (!["Parent", "Contents", "Resources", "MediaBox", "CropBox", "Rotate"].includes(k)) nd.set(k, v);
+        nd.set("Type", new C.PdfName("Page"));
+        const useVariant = plan.variant || !pg.ref;
+        if (!useVariant) nd.set("Parent", pg.dict.get("Parent"));
+        else nd.set("Parent", pagesRef);
+        nd.set("Contents", contents || pg.dict.get("Contents") || []);
+        nd.set("Resources", res);
+        nd.set("MediaBox", geo.media);
+        nd.set("CropBox", plan.crop ? plan.crop.map((x) => Math.round(x * 100) / 100) : geo.crop);
+        if (geo.rotate) nd.set("Rotate", geo.rotate);
+        if (useVariant) {
+          const r = alloc();
+          objs.push([r, ser(nd, 0)]);
+          variants.push(r);
+          out.push(pages.length + variants.length - 1);
+        } else {
+          objs.push([pg.ref, ser(nd, 0)]);
+          out.push(plan.idx);
+        }
+      }
+      if (variants.length) {
+        if (!(pagesRef instanceof C.PdfRef)) throw Object.assign(new Error("This PDF's page tree cannot be extended."), { code: "E-PDFED-TREE" });
+        const root = R(pagesRef);
+        if (!(root instanceof C.PdfDict)) throw Object.assign(new Error("This PDF's page tree is damaged."), { code: "E-PDFED-TREE" });
+        const nr = new C.PdfDict();
+        for (const [k, v] of root.map) nr.set(k, v);
+        const kids = R(root.get("Kids"));
+        nr.set("Kids", [...(Array.isArray(kids) ? kids : []), ...variants]);
+        const cnt = R(root.get("Count"));
+        nr.set("Count", (isNum(cnt) ? cnt : pages.length) + variants.length);
+        objs.push([pagesRef, ser(nr, 0)]);
+      }
+      const res = writeUpdate(doc, bytes, objs, next, prev);
+      // read it back: the update must parse and have the pages we expect
+      const check = await C.openDoc(res);
+      if (check.pages().length !== pages.length + variants.length) throw Object.assign(new Error("The changed PDF did not read back correctly."), { code: "E-PDFED-VERIFY" });
+      return { bytes: res, idx: out, fonts: report };
+    }
+    return { pageLines, viewMap, quad, patch, pruneFields, encode: encodeText, analyze: async (bytes, idx) => { const doc = await I().openDoc(bytes); const pg = doc.pages()[idx]; const a = await analyze(doc, pg); return { runs: a.runs.length, lines: toLines(a.runs).map((l) => l.text), truncated: a.truncated }; }, stdName };
+  })();
+  EDITORS.pdfText = PT;
+
   /* ================================================================ the editor */
   const TOOLS = [
-    ["select", "select", "Select", "V"], ["text", "text", "Text", "T"], ["note", "note", "Note", "N", "a comment readers open in any PDF app"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
+    ["select", "select", "Select", "V"], ["edittext", "editText", "Edit text", "E", "change the PDF’s own words"], ["text", "text", "Text", "T"], ["note", "note", "Note", "N", "a comment readers open in any PDF app"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
     ["underline", "underline", "Underline", "Y"], ["strike", "strike", "Strike-out", "K"],
     ["rect", "rect", "Rectangle", "U"], ["ellipse", "ellipse", "Ellipse", "O"], ["line", "line", "Line", "L"], ["arrow", "arrow", "Arrow", "A"],
     ["redact", "redact", "Redact", "X", "removes what is under it when you export"], ["whiteout", "whiteout", "White-out", "W", "cosmetic: covers with white, the text stays in the file"],
@@ -274,7 +1075,7 @@
   const NOTE_SWATCHES = ["#f59f00", "#fab005", "#40c057", "#339af0", "#f06595", "#ff922b"];
   const REDACT_DPI = 220; // pages with a redaction are rebuilt as pictures at this resolution (never below 200, see rasterDpi)
   const mb1 = (n) => `${(n / 1e6).toFixed(1)}`;
-  const TEXT_FAMILY = { sans: 'Helvetica, "Helvetica Neue", Arial, "Liberation Sans", sans-serif', mono: 'Courier, "Courier New", "Liberation Mono", monospace' };
+  const TEXT_FAMILY = { sans: 'Helvetica, "Helvetica Neue", Arial, "Liberation Sans", sans-serif', serif: '"Times New Roman", Times, "Liberation Serif", serif', mono: 'Courier, "Courier New", "Liberation Mono", monospace' };
   const DEFAULT_OPTS = {
     text: { color: "#111111", size: 14, bold: false, italic: false, font: "sans", align: "left" },
     ink: { color: "#1d4ed8", width: 2.5 },
@@ -819,6 +1620,15 @@
             s("path", { d: "M6 8.5h12 M6 12.5h8", stroke: "#1f2328", "stroke-width": 1.4, "stroke-linecap": "round" }));
           g.append(s("rect", { x: -hw - 4, y: -hh - 4, width: a.w + 8, height: a.h + 8, fill: "transparent", class: "ed-pdf-hit" }), icon);
           if (!opt.inline) g.append(s("title", {}, a.text ? a.text.slice(0, 300) : "Empty note"));
+          break;
+        }
+        case "tedit": {
+          // an edit of the PDF's own text: the old line covered with its background colour, the new words drawn over it
+          // (the export removes the old glyphs from the file for real; this is only the picture of it)
+          const b = a.box || { x0: 0, y0: 0, x1: 0, y1: 0 };
+          g.style.pointerEvents = "none";
+          g.append(s("rect", { x: b.x0 - 0.8, y: b.y0 - 0.8, width: Math.max(0, b.x1 - b.x0 + 1.6), height: Math.max(0, b.y1 - b.y0 + 1.6), fill: a.bg || "#ffffff", class: "ed-pdf-tedit-cover" }));
+          if (a.text) g.append(s("text", { transform: `translate(${a.at[0]} ${a.at[1]}) rotate(${a.ang || 0})`, "font-family": TEXT_FAMILY[a.fam] || TEXT_FAMILY.sans, "font-size": a.vsize, "font-weight": a.bold ? 700 : 400, "font-style": a.italic ? "italic" : "normal", fill: a.color || "#000000", "xml:space": "preserve", class: "ed-pdf-tedit-text" }, a.text));
           break;
         }
         case "whiteout":
@@ -1584,7 +2394,8 @@
       if (!ui.paper) {
         ui.paper = buildPaper(false);
         ui.ann = s("svg", { class: "ed-pdf-ann", preserveAspectRatio: "none" });
-        ui.ann.append(s("g", { class: "ed-pdf-ann-layer" }), s("g", { class: "ed-pdf-ann-handles" }));
+        ui.tl = s("g", { class: "ed-pdf-tl" });
+        ui.ann.append(s("g", { class: "ed-pdf-ann-layer" }), ui.tl, s("g", { class: "ed-pdf-ann-handles" }));
         ui.sheet.append(ui.paper.paper, ui.ann);
         ui.ann.addEventListener("pointerdown", onAnnDown);
         onDouble(ui.ann, (e) => {
@@ -1594,7 +2405,7 @@
           else if (a && a.type === "note") { S.annSel = a.id; refreshAnnSel(); focusNoteText(); }
         });
       }
-      if (shownPage !== p.id) { annNodes.clear(); ui.ann.firstChild.textContent = ""; shownPage = p.id; }
+      if (shownPage !== p.id) { annNodes.clear(); ui.ann.firstChild.textContent = ""; shownPage = p.id; closeLineEditor(); }
       const ps = pageSize(p), k = currentScale();
       ui.sheet.style.width = `${ps.w * k}px`;
       ui.sheet.style.height = `${ps.h * k}px`;
@@ -1606,7 +2417,9 @@
       positionEditor();
       refreshQbar();
       ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y pinch-zoom";
-      ui.ann.style.cursor = S.tool === "select" ? "" : S.tool === "text" ? "text" : "crosshair";
+      ui.ann.style.cursor = S.tool === "select" ? "" : S.tool === "text" || S.tool === "edittext" ? "text" : "crosshair";
+      if (S.tool !== "edittext") closeLineEditor();
+      paintTextLayer();
       scheduleWant();
     }
     // The stage changes size when the strip or the inspector appears or the window resizes: refit.
@@ -1658,8 +2471,9 @@
       const out = [];
       for (const p of S.pages) {
         const sc = p.blank ? null : srcOf(p);
-        const base = sc ? (await sourceText(sc))[p.idx] || "" : "";
-        const marks = p.annots.filter((a) => (a.type === "text" || a.type === "note") && a.text).map((a) => a.text).join("\n");
+        let base = sc ? (await sourceText(sc))[p.idx] || "" : "";
+        for (const a of p.annots) if (a.type === "tedit" && a.orig) base = base.replace(a.orig, ""); // that line is gone from the file
+        const marks = p.annots.filter((a) => (a.type === "text" || a.type === "note" || a.type === "tedit") && a.text).map((a) => a.text).join("\n");
         out.push({ p, text: base, marks });
       }
       return out;
@@ -1675,7 +2489,7 @@
       const q = F.q.trim();
       F.stale = false;
       F.seen = S.pages;
-      if (!q) { F.hits = []; F.i = -1; paintFind(); return; }
+      if (!q) { F.hits = []; F.i = -1; paintFind(); paintTextLayer(); return; }
       F.busy = true; paintFind();
       const all = await pageTexts();
       if (seq !== F.seq) return;
@@ -1700,6 +2514,7 @@
       F.i = F.hits.length ? (curIdx >= 0 ? curIdx : 0) : -1;
       paintFind();
       markHits();
+      paintTextLayer();
     }
     function markHits() {
       const counts = new Map(F.open ? F.hits.map((x) => [x.id, x.n]) : []);
@@ -1736,6 +2551,7 @@
     function closeFind() {
       F.open = false; F.seq++;
       ui.find.hidden = true;
+      paintTextLayer();
       ui.find.classList.remove("is-folded");
       markHits();
       refreshTop();
@@ -1770,6 +2586,7 @@
     function goHit() {
       const hit = F.hits[F.i];
       if (!hit || !pageById(hit.id)) return;
+      TX.hitScroll = true;
       openPage(hit.id);
       paintFind();
       markHits();
@@ -1779,6 +2596,246 @@
       // the keyboard down; on a desktop the box keeps focus for Enter / Shift+Enter
       if (phoneFind()) { ui.find.classList.add("is-folded"); if (document.activeElement === F.input) F.input.blur(); }
       else if (F.input) F.input.focus({ preventScroll: true });
+    }
+
+    /* ================================================================ the PDF's own text: find highlights and Edit text
+     * Lines and glyph boxes come from PT (above). The layer sits over the marks: outlines of editable lines with the Edit
+     * text tool, and the matches of an open find. An edit is a "tedit" mark: the editor paints the old line over with its
+     * background and draws the new words; the export patches the source file (see applyPatches). */
+    const TX = { seq: 0, ed: null, hitScroll: false };
+    const hexOf = (rgb) => "#" + rgb.map((v) => Math.round(clamp(Number(v) || 0, 0, 1) * 255).toString(16).padStart(2, "0")).join("");
+    const rgbOfHex = (hx) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(hx || "")); if (!m) return [0, 0, 0]; const n = parseInt(m[1], 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round((v / 255) * 1000) / 1000); };
+    async function linesOf(p) {
+      const sc = p && !p.blank ? srcOf(p) : null;
+      if (!sc || sc.kind !== "pdf") return null;
+      try { return await PT.pageLines(sc.bytes, p.idx); } catch { return null; }
+    }
+    /** A line's box in page coordinates, and where its baseline starts, which way it runs and its size. */
+    function lineGeom(ln, vm) {
+      const q = PT.quad(ln.chars, 0, ln.chars.length - 1).map(vm);
+      const xs = q.map((v) => v[0]), ys = q.map((v) => v[1]);
+      const o = vm(ln.chars[0].o), o2 = vm([ln.chars[0].o[0] + ln.m[0], ln.chars[0].o[1] + ln.m[1]]);
+      return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), at: o, ang: round1((Math.atan2(o2[1] - o[1], o2[0] - o[0]) * 180) / Math.PI), size: ln.size };
+    }
+    const runKey = (runs) => runs.map((r) => r.i).sort((a, b) => a - b).join(",");
+    const editOf = (p, ln) => { const k = runKey(ln.runs); return p.annots.find((a) => a.type === "tedit" && runKey(a.runs) === k) || null; };
+    /** The colour behind a line, read from the page picture just outside the line (white when it cannot be read). */
+    function sampleBg(p, b) {
+      try {
+        const img = ui.paper && ui.paper.img;
+        if (!img || !img.naturalWidth || p.rot) return "#ffffff";
+        const ps = pageSize(p);
+        const sx = img.naturalWidth / ps.w, sy = img.naturalHeight / ps.h;
+        const cv = document.createElement("canvas");
+        const x0 = Math.max(0, Math.floor((b.x0 - 2) * sx)), y0 = Math.max(0, Math.floor((b.y0 - 3) * sy));
+        const x1 = Math.min(img.naturalWidth, Math.ceil((b.x1 + 2) * sx)), y1 = Math.min(img.naturalHeight, Math.ceil((b.y1 + 3) * sy));
+        const w = x1 - x0, hh = y1 - y0;
+        if (w < 2 || hh < 2 || w * hh > 4e6) return "#ffffff";
+        cv.width = w; cv.height = hh;
+        const c2 = cv.getContext("2d", { willReadFrequently: true });
+        c2.drawImage(img, x0, y0, w, hh, 0, 0, w, hh);
+        const d = c2.getImageData(0, 0, w, hh).data;
+        const votes = new Map();
+        const take = (x, y) => { const i = (y * w + x) * 4; const k = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4); const v = votes.get(k) || [0, 0, 0, 0]; v[0]++; v[1] += d[i]; v[2] += d[i + 1]; v[3] += d[i + 2]; votes.set(k, v); };
+        for (let x = 0; x < w; x += Math.max(1, Math.floor(w / 40))) { take(x, 0); take(x, hh - 1); }
+        for (let y = 0; y < hh; y += Math.max(1, Math.floor(hh / 10))) { take(0, y); take(w - 1, y); }
+        let best = null;
+        for (const v of votes.values()) if (!best || v[0] > best[0]) best = v;
+        return best ? hexOf([best[1] / best[0] / 255, best[2] / best[0] / 255, best[3] / best[0] / 255]) : "#ffffff";
+      } catch { return "#ffffff"; }
+    }
+    /** Repaint the text layer of the open page: editable lines (Edit text tool) and find matches. */
+    async function paintTextLayer() {
+      const seq = ++TX.seq;
+      const g = ui.tl;
+      const p = pageById(S.cur);
+      if (!g) return;
+      const showEdit = S.view === "page" && S.tool === "edittext";
+      const q = F.open ? F.q.trim() : "";
+      if (!p || S.view !== "page" || (!showEdit && !q)) { g.textContent = ""; ui.ann.classList.remove("is-edittext"); return; }
+      const pl = await linesOf(p);
+      if (seq !== TX.seq || disposed) return;
+      g.textContent = "";
+      ui.ann.classList.toggle("is-edittext", showEdit);
+      if (!pl) { if (showEdit && !TX.none) { TX.none = true; refreshInspector(true); } return; }
+      const wasNone = TX.none;
+      TX.none = !pl.lines.some((l) => l.editable);
+      if (showEdit && wasNone !== TX.none && !TX.ed) refreshInspector(true);
+      const vm = PT.viewMap(pl.geo, p.rot);
+      if (showEdit) {
+        for (let i = 0; i < pl.lines.length; i++) {
+          const ln = pl.lines[i];
+          if (!ln.editable) continue;
+          const b = lineGeom(ln, vm);
+          const done = editOf(p, ln);
+          g.append(s("rect", { x: b.x0 - 1, y: b.y0 - 1, width: b.x1 - b.x0 + 2, height: b.y1 - b.y0 + 2, rx: 1.5, class: `ed-pdf-tl-line${done ? " is-done" : ""}`, "data-line": i }));
+        }
+      }
+      if (q) {
+        const nq = fold(q).replace(/\s+/g, " ");
+        let first = null, n = 0;
+        const mark = (pts) => {
+          const poly = s("polygon", { points: pts.map((v) => `${round1(v[0])},${round1(v[1])}`).join(" "), class: "ed-pdf-find-mark" });
+          g.append(poly);
+          if (!first) first = poly;
+          n++;
+        };
+        for (const ln of pl.lines) {
+          if (editOf(p, ln)) continue; // replaced: its new words are matched below
+          let ft = "";
+          const map = [];
+          ln.chars.forEach((c, ci) => { for (const ch of fold(c.ch).replace(/\s/g, " ")) { ft += ch; map.push(ci); } });
+          for (let at = ft.indexOf(nq); at >= 0 && n < 2000; at = ft.indexOf(nq, at + Math.max(1, nq.length))) {
+            mark(PT.quad(ln.chars, map[at], map[at + nq.length - 1]).map(vm));
+          }
+        }
+        // the words of your text edits, measured in the font they are shown in
+        const cv = paintTextLayer.cv || (paintTextLayer.cv = document.createElement("canvas").getContext("2d"));
+        for (const a of p.annots) {
+          if (a.type !== "tedit" || !a.text) continue;
+          const ft = fold(a.text);
+          if (ft.length !== a.text.length) continue;
+          cv.font = `${a.italic ? "italic " : ""}${a.bold ? "700 " : ""}${a.vsize}px ${TEXT_FAMILY[a.fam] || TEXT_FAMILY.sans}`;
+          const t = ((a.ang || 0) * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
+          const P = (u, v) => [a.at[0] + u * c - v * sn, a.at[1] + u * sn + v * c];
+          for (let at = ft.indexOf(fold(q)); at >= 0 && n < 2000; at = ft.indexOf(fold(q), at + 1)) {
+            const u0 = cv.measureText(a.text.slice(0, at)).width, u1 = cv.measureText(a.text.slice(0, at + q.length)).width;
+            mark([P(u0, a.vsize * 0.24), P(u1, a.vsize * 0.24), P(u1, -a.vsize * 0.86), P(u0, -a.vsize * 0.86)]);
+          }
+        }
+        g.dataset.hits = String(n);
+        if (first && TX.hitScroll) { TX.hitScroll = false; first.classList.add("is-cur"); const r = first.getBoundingClientRect(), pr = ui.pv.getBoundingClientRect(); if (r.top < pr.top + 40 || r.bottom > pr.bottom - 40) ui.pv.scrollTop += r.top - pr.top - pr.height / 3; }
+        else if (first) first.classList.add("is-cur");
+      }
+    }
+    /** A click with the Edit text tool: open the line under the pointer (a little slack on touch). */
+    async function pickTextLine(pt) {
+      const p = pageById(S.cur);
+      const pl = await linesOf(p);
+      if (!pl || pageById(S.cur) !== p) return;
+      const vm = PT.viewMap(pl.geo, p.rot);
+      const slack = TOUCH ? 6 : 2;
+      let best = null, bd = Infinity;
+      for (const ln of pl.lines) {
+        if (!ln.editable) continue;
+        const b = lineGeom(ln, vm);
+        const dx = Math.max(b.x0 - pt[0], 0, pt[0] - b.x1), dy = Math.max(b.y0 - pt[1], 0, pt[1] - b.y1);
+        const d = Math.hypot(dx, dy);
+        if (d <= slack && d < bd) { bd = d; best = ln; }
+      }
+      if (!best) { toast(pl.lines.some((l) => l.editable) ? "Click on a line of text to change it." : "This page has no text to edit. It may be a scan (a picture of text)."); return; }
+      openLineEditor(p, pl, best);
+    }
+    function closeLineEditor() {
+      const ed = TX.ed;
+      if (!ed) return;
+      TX.ed = null;
+      ed.wrap.remove();
+    }
+    function openLineEditor(p, pl, ln) {
+      closeLineEditor();
+      const vm = PT.viewMap(pl.geo, p.rot);
+      const b = lineGeom(ln, vm);
+      const ex = editOf(p, ln);
+      const fam = ln.font.family, bold = ln.font.bold, italic = ln.font.italic;
+      const color = hexOf(ln.fill);
+      const bg = ex ? ex.bg : sampleBg(p, b);
+      const inp = h("input", { type: "text", class: "ed-pdf-tedit-in", value: ex ? ex.text : ln.text, "aria-label": "Text of this line", spellcheck: "true", autocomplete: "off", maxlength: "2000" });
+      const info = h("p", { class: "ed-pdf-tedit-info", role: "status" });
+      const restoreBtn = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", hidden: !ex, onClick: () => { const id = ex.id; closeLineEditor(); removeAnnot(id); commit("Restore text"); toast("The original text is back."); } }, "Restore original");
+      const doneBtn = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary ed-pdf-btn--sm", onClick: () => save() }, "Done");
+      const bar = h("div", { class: "ed-pdf-tedit-bar" }, info, restoreBtn, doneBtn);
+      const wrap = h("div", { class: "ed-pdf-tedit" }, inp, bar);
+      const k = currentScale();
+      const st = inp.style;
+      st.left = `${b.x0 * k - 3}px`; st.top = `${b.y0 * k - 2}px`;
+      st.minWidth = `${(b.x1 - b.x0) * k + 8}px`; st.height = `${(b.y1 - b.y0) * k + 4}px`;
+      st.fontSize = `${ln.size * k}px`; st.fontFamily = TEXT_FAMILY[fam] || TEXT_FAMILY.sans; st.fontWeight = bold ? "700" : "400"; st.fontStyle = italic ? "italic" : "normal";
+      st.color = color; st.background = bg;
+      bar.style.left = `${Math.max(0, b.x0 * k - 3)}px`;
+      const fit = () => { inp.style.width = "0px"; inp.style.width = `${Math.max((b.x1 - b.x0) * k + 8, inp.scrollWidth + 6)}px`; };
+      const describe = () => {
+        const enc = PT.encode(inp.value, pl.runs, ln.runs[0].font.key);
+        const name = enc.how === "original" ? (ln.font.base || "the original font") : PT.stdName(fam, bold, italic);
+        info.textContent = enc.how === "original" ? `Font: ${name} (the original)` : `Font: ${name}, the closest standard font${ln.font.base ? ` to ${ln.font.base}` : ""}${enc.lost ? `. ${plural(enc.lost, "character")} cannot be written with it and will show as ?` : ""}`;
+        info.classList.toggle("is-warn", enc.lost > 0);
+        return { enc, name };
+      };
+      inp.addEventListener("input", () => { fit(); describe(); });
+      inp.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); save(); }
+        else if (e.key === "Escape") { e.preventDefault(); closeLineEditor(); ui.pv.focus({ preventScroll: true }); }
+      });
+      inp.addEventListener("blur", () => setTimeout(() => { if (TX.ed && TX.ed.inp === inp && !wrap.contains(document.activeElement)) save(); }, 0));
+      function save() {
+        if (!TX.ed || TX.ed.inp !== inp) return;
+        const text = inp.value.replace(/[\r\n\t]+/g, " ");
+        const { enc, name } = describe();
+        closeLineEditor();
+        if (text === ln.text) {
+          if (ex) { removeAnnot(ex.id); commit("Restore text"); }
+          return;
+        }
+        const a = {
+          id: ex ? ex.id : newId(), type: "tedit",
+          runs: ln.runs.map((r) => ({ i: r.i, text: r.text, o: [Math.round(r.glyphs[0].o[0] * 1000) / 1000, Math.round(r.glyphs[0].o[1] * 1000) / 1000] })),
+          orig: ln.text, text, fam, bold, italic, color, bg,
+          box: { x0: round1(b.x0), y0: round1(b.y0), x1: round1(b.x1), y1: round1(b.y1) }, at: [round1(b.at[0]), round1(b.at[1])], ang: b.ang, vsize: round1(ln.size * 10) / 10,
+          how: enc.how, lost: enc.lost, font: name,
+        };
+        if (ex) updateAnnot(a); else addAnnot(a);
+        commit(text ? "Edit PDF text" : "Delete PDF text");
+        ui.pv.focus({ preventScroll: true });
+      }
+      ui.sheet.append(wrap);
+      TX.ed = { wrap, inp, p: p.id };
+      fit();
+      describe();
+      // the bar goes above the line, so the lines below stay readable; below it when there is no room above
+      const bh = bar.offsetHeight || 40;
+      bar.style.top = `${b.y0 * k - 2 - bh - 8 >= 0 ? b.y0 * k - 2 - bh - 8 : b.y1 * k + 8}px`;
+      inp.focus();
+      inp.select();
+    }
+    /** Export: give each source file its text edits (and crops) for real, as an incremental update, before the build reads it.
+     *  Pages that share a source page but differ get their own changed copy of it (a variant page). */
+    let idxOver = null;
+    const idxOf = (p) => (idxOver && idxOver.has(p.id) ? idxOver.get(p.id) : p.idx);
+    async function applyPatches(pages, map) {
+      idxOver = new Map();
+      const groups = new Map(); // src id -> Map(idx -> [{p, sig}])
+      for (const p of pages) {
+        const sc = p.blank ? null : srcOf(p);
+        if (!sc || sc.kind !== "pdf") continue;
+        const eds = p.annots.filter((a) => a.type === "tedit");
+        const sig = eds.length ? JSON.stringify(eds.map((a) => [a.runs.map((r) => r.i), a.text, a.fam, a.bold, a.italic, a.color])) : "";
+        if (!groups.has(sc.id)) groups.set(sc.id, new Map());
+        const gm = groups.get(sc.id);
+        if (!gm.has(p.idx)) gm.set(p.idx, []);
+        gm.get(p.idx).push({ p, sig, eds });
+      }
+      const reports = [];
+      for (const [srcId, gm] of groups) {
+        const plans = [], owners = [];
+        for (const [idx, list] of gm) {
+          const sigs = [...new Set(list.map((x) => x.sig).filter(Boolean))];
+          if (!sigs.length) continue;
+          const plain = list.some((x) => !x.sig);
+          sigs.forEach((sig, k) => {
+            const it = list.find((x) => x.sig === sig);
+            plans.push({ idx, variant: plain || k > 0, edits: it.eds.map((a) => ({ runs: a.runs, text: a.text, fam: a.fam, bold: a.bold, italic: a.italic, color: rgbOfHex(a.color) })) });
+            owners.push(list.filter((x) => x.sig === sig).map((x) => x.p.id));
+          });
+        }
+        if (!plans.length) continue;
+        const sc = S.sources.get(srcId);
+        const r = await PT.patch(map.get(srcId) || sc.bytes, plans);
+        map.set(srcId, r.bytes);
+        plans.forEach((_, k) => { for (const id of owners[k]) idxOver.set(id, r.idx[k]); });
+        reports.push(...r.fonts);
+      }
+      return reports;
     }
 
     /* ================================================================ form fields (AcroForm)
@@ -2064,7 +3121,11 @@
         map.set(id, new Uint8Array(engineOutputs(await run.promise)[0].data));
       }
       filledBytes = map;
-      try { return await fn(); } finally { filledBytes = null; }
+      try {
+        const rep = await applyPatches(pages, map);
+        if (o.onPatched) o.onPatched(rep);
+        return await fn();
+      } finally { filledBytes = null; idxOver = null; }
     }
     const formsIn = (pages) => [...new Set(pages.map((p) => p.src).filter(Boolean))].map((id) => S.sources.get(id)).filter((sc) => sc && sc.form);
     const selAnnot = () => { const p = pageById(S.cur); return p && S.annSel ? p.annots.find((a) => a.id === S.annSel) || null : null; };
@@ -2240,6 +3301,7 @@
         return;
       }
       e.preventDefault();
+      if (S.tool === "edittext") return pickTextLine(pt);
       if (S.tool === "text" && a && a.type === "text") { S.annSel = a.id; return startEdit(a.id); }
       startCreate(e, pt);
     }
@@ -2631,7 +3693,7 @@
       return out;
     }
     const REDACT_COPY = `Removes what is under the box for good, but only when you export. Each page with a redaction becomes a ${REDACT_DPI} dpi picture with the black box burned in, so the text, images and marks under it are gone from the file, not just hidden. The rest of that page can then no longer be selected or searched. Other pages keep their text. Until you export, undo still works.`;
-    const MARK_NAMES = { text: "Text", note: "Note", underline: "Underline", strike: "Strike-out", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature" };
+    const MARK_NAMES = { text: "Text", note: "Note", underline: "Underline", strike: "Strike-out", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature", tedit: "Text edit" };
 
     function inspOrganize() {
       const ids = selectedIds();
@@ -2690,6 +3752,17 @@
             actBtn("front", "Bring to front", () => bringToFront()),
             actBtn("trash", "Delete", () => deleteAnnot(), { danger: true, title: "Delete (Del)" }))));
         return out;
+      }
+      if (S.tool === "edittext") {
+        void TX.none;
+        const eds = p.annots.filter((a) => a.type === "tedit");
+        out.push(section("Edit text",
+          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. When you export, the old words are taken out of the file and the new ones are written in their place: in the same font when it has every letter you type, otherwise in the closest standard font.` }),
+          TX.none ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: "This page has no text that can be changed. It may be a scan (a picture of text) or the text may be inside a drawing." }) : null,
+          eds.length ? h("ul", { class: "ed-pdf-tedit-list", "aria-label": "Text changed on this page" }, ...eds.map((a) => h("li", {},
+            h("span", { class: "ed-pdf-tedit-was", text: a.orig }), h("span", { class: "ed-pdf-tedit-now", text: a.text || "(removed)" }),
+            a.lost ? h("span", { class: "ed-pdf-tedit-warn", text: `${plural(a.lost, "character")} will show as ?` }) : null,
+            h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { removeAnnot(a.id); commit("Restore text"); } }, "Restore")))) : null));
       }
       if (S.tool === "redact") out.push(section("Redact settings", h("p", { class: "ed-pdf-hint", text: "Drag over the text, picture or mark you want to remove. You can draw several boxes." }), h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: REDACT_COPY })));
       if (S.tool !== "select" && S.opts[S.tool]) {
@@ -3061,12 +4134,13 @@
     const boundsHit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
     /** Which marks go into the picture: the redactions, and every mark below one it touches (z-order stays right); the rest stay vector on top. */
     function splitRedacted(p) {
-      const n = p.annots.length, bounds = p.annots.map(markBounds), inPic = new Array(n).fill(false);
+      const list = p.annots.filter((a) => a.type !== "tedit");
+      const n = list.length, bounds = list.map(markBounds), inPic = new Array(n).fill(false);
       for (let i = n - 1; i >= 0; i--) {
-        if (isRedact(p.annots[i])) { inPic[i] = true; continue; }
+        if (isRedact(list[i])) { inPic[i] = true; continue; }
         for (let j = i + 1; j < n && !inPic[i]; j++) if (inPic[j] && boundsHit(bounds[i], bounds[j])) inPic[i] = true;
       }
-      return { burn: p.annots.filter((_, i) => inPic[i]), keep: p.annots.filter((_, i) => !inPic[i]) };
+      return { burn: list.filter((_, i) => inPic[i]), keep: list.filter((_, i) => !inPic[i]) };
     }
 
     async function dataUrlOf(asset) {
@@ -3076,7 +4150,7 @@
     }
     /** Draw marks onto a canvas that shows the page at W x H pixels. */
     async function drawMarks(c2, annots0, ps, W, H) {
-      const annots = annots0.filter((a) => a.type !== "note"); // comments are not page content
+      const annots = annots0.filter((a) => a.type !== "note" && a.type !== "tedit"); // comments are not page content; text edits are in the (patched) page itself
       if (!annots.length) return;
       for (const a of annots) if (a.type === "image") { const as = S.assets.get(a.img); if (as) await dataUrlOf(as); }
       const svg = s("svg", { xmlns: SVGNS, viewBox: `0 0 ${ps.w} ${ps.h}`, width: W, height: H });
@@ -3094,7 +4168,7 @@
     async function paintPages(list, o, each) {
       const bmps = new Map();
       const lastUse = new Map();
-      list.forEach((it, i) => { const sc = srcOf(it.p); if (sc && sc.kind === "pdf") lastUse.set(`${sc.id}:${it.p.idx}`, i); });
+      list.forEach((it, i) => { const sc = srcOf(it.p); if (sc && sc.kind === "pdf") lastUse.set(`${sc.id}:${idxOf(it.p)}`, i); });
       try {
         for (let i = 0; i < list.length; i++) {
           if (o.cancelled()) throw cancelledErr();
@@ -3109,10 +4183,10 @@
           const sc = srcOf(p);
           let bmp = null, key = null;
           if (sc && sc.kind === "pdf") {
-            key = `${sc.id}:${p.idx}`;
+            key = `${sc.id}:${idxOf(p)}`;
             if (!bmps.has(key)) {
               const want = [];
-              for (let j = i; j < list.length && want.length < 6; j++) { const q = list[j].p; if (q.src === sc.id && !bmps.has(`${sc.id}:${q.idx}`) && !want.includes(q.idx)) want.push(q.idx); }
+              for (let j = i; j < list.length && want.length < 6; j++) { const q = list[j].p, qi = idxOf(q); if (q.src === sc.id && !bmps.has(`${sc.id}:${qi}`) && !want.includes(qi)) want.push(qi); }
               want.sort((a, b) => a - b);
               const run = engine.run(["pdf.render"], { format: "png", pipeline: { steps: [{ tool: "pdf.render", opts: { dpi: Math.round(k * 72), pages: want.map((x) => x + 1).join(",") } }] } }, bytesOf(sc), "in.pdf");
               o.setCancel(run.cancel);
@@ -3161,7 +4235,7 @@
     function drawable(annots) {
       const out = [];
       for (const a of annots) {
-        if (a.type === "note") continue;
+        if (a.type === "note" || a.type === "tedit") continue;
         if (a.type === "underline" || a.type === "strike") {
           const lw = markLine(a), t = ((a.rot || 0) * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
           const off = a.type === "underline" ? a.h / 2 - lw / 2 : 0;
@@ -3179,17 +4253,20 @@
         const r = red && red.get(p.id);
         if (r) { extra[r.imgId] = r.img; return { kind: "image", img: r.imgId, w: r.w, h: r.h, rot: 0, annots: drawable(r.keep) }; }
         if (p.blank) return { kind: "blank", w: p.blank.w, h: p.blank.h, rot: p.rot, annots: drawable(p.annots) };
-        if (src.kind === "pdf") { sources[src.id] = bytesOf(src); return { kind: "pdf", src: src.id, idx: p.idx, rot: p.rot, annots: drawable(p.annots) }; }
+        if (src.kind === "pdf") { sources[src.id] = bytesOf(src); return { kind: "pdf", src: src.id, idx: idxOf(p), rot: p.rot, annots: drawable(p.annots) }; }
         return { kind: "image", img: src.asset, w: src.sizes[0].w, h: src.sizes[0].h, rot: p.rot, annots: drawable(p.annots) };
       });
       return { sources, images: pdfImages(pages, extra), pages: specPages, keepCatalog: catalogKept(pages, red) };
     }
     /** Only a whole single file, pages unchanged in number, keeps its catalog (bookmarks, the form) on export. */
+    /** The file keeps its catalog (form, bookmarks, names) when it is one PDF's own pages, each at most once, in any
+     *  order, some perhaps removed: no blank or inserted pages, no copies, no redaction. Removed pages' fields are pruned. */
     function catalogKept(pages, red) {
       const ids = new Set(pages.map((p) => (p.blank ? "" : p.src)));
       if (ids.size !== 1 || ids.has("") || (red && red.size)) return false;
       const sc = S.sources.get([...ids][0]);
-      return Boolean(sc) && sc.kind === "pdf" && pages.length === sc.n;
+      if (!sc || sc.kind !== "pdf" || pages.length > sc.n || !pages.length) return false;
+      return new Set(pages.map((p) => p.idx)).size === pages.length;
     }
     const buildOpts = (o) => ({ cancelled: () => false, setCancel: () => {}, onProgress: () => {}, onRedact: () => {}, ...o });
     async function buildVector(pages, opts) {
@@ -3202,7 +4279,12 @@
         if (opts) opts.lowDpiPages = o.lowDpiPages || 0;
         if (o.cancelled()) throw cancelledErr();
         const spec = vectorSpec(pages, red);
-        const built = await L.build({ sources: spec.sources, images: spec.images, pages: spec.pages, opts: { title: o.title, keepCatalog: spec.keepCatalog, onProgress: o.onProgress, cancelled: o.cancelled } });
+        let built = await L.build({ sources: spec.sources, images: spec.images, pages: spec.pages, opts: { title: o.title, keepCatalog: spec.keepCatalog, onProgress: o.onProgress, cancelled: o.cancelled } });
+        // pages were removed from a fillable form: its field list must not name fields that are no longer on a page
+        if (spec.keepCatalog && !o.flattenForm && formsIn(pages).length && pages.length < (formsIn(pages)[0].n || 0)) {
+          try { const pr = await PT.pruneFields(built instanceof Uint8Array ? built : new Uint8Array(built)); built = pr.bytes; if (opts) opts.prunedFields = pr.removed; }
+          catch { /* the form still works; it only lists fields whose pages are gone */ }
+        }
         return addNotes(built, pages, red, o);
       });
     }
@@ -3336,7 +4418,8 @@
       const pwIn = h("input", { type: "password", class: "ed-pdf-input", autocomplete: "new-password", "aria-label": "Password to open the file", placeholder: "Leave empty for no password", onInput: () => { o.password = pwIn.value; } });
       const note = h("p", { class: "ed-pdf-hint" });
       const redNote = h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", role: "note", hidden: true });
-      const annCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => !isRedact(a)).length, 0);
+      const annCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => !isRedact(a) && a.type !== "tedit").length, 0);
+      const teditCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "tedit").length, 0);
       const warnChars = unlockedWarn();
       const dpiFld = fld("Picture quality", dpiSeg);
       const formSeg = segField([["keep", "Keep fillable"], ["flat", "Flatten"]], "keep", (v) => { o.flattenForm = v === "flat"; syncUi(); });
@@ -3379,7 +4462,7 @@
           formNote.hidden = !forms.length;
           const filled = forms.reduce((n, sc) => n + filledCount(sc), 0), total = forms.reduce((n, sc) => n + sc.form.fields.length, 0);
           formNote.textContent = !forms.length ? "" : o.flatten ? `Form: ${filled} of ${total} fields filled. They become part of the page pictures.`
-            : !kept ? `Form: ${filled} of ${total} fields filled. Pages were added, removed or combined, so the fields are flattened: their values become part of the page and can no longer be edited.`
+            : !kept ? `Form: ${filled} of ${total} fields filled. Pages were added, copied or combined with another file, so the fields are flattened: their values become part of the page and can no longer be edited.`
             : o.flattenForm ? `Form: ${filled} of ${total} fields filled. Flattened, the values become part of the page and can no longer be edited.`
             : `Form: ${filled} of ${total} fields filled. The fields stay fillable in any PDF reader.`;
           for (const b of formSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.v === "flat") === o.flattenForm));
@@ -3388,7 +4471,7 @@
         const pages = o.range === "sel" ? selCount : allCount;
         note.textContent = o.flatten
           ? `${plural(pages, "page")} become pictures. The text can no longer be selected or searched.`
-          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}. Text stays selectable.`;
+          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}${teditCount ? ` · ${plural(teditCount, "line")} of the PDF’s text changed in place` : ""}. Text stays selectable.`;
         const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
         redNote.hidden = !redPages;
         if (redPages) redNote.textContent = o.flatten
@@ -3443,12 +4526,14 @@
             bytes = new Uint8Array(engineOutputs(await run.promise)[0].data);
             stepNo++;
           }
+          let squeeze = null;
           if (o.compress) {
             setProg(stepNo / steps, "Compressing…");
             const run = engine.run(["pdf.compress"], { pipeline: { steps: [{ tool: "pdf.compress", opts: { quality: o.quality, max_dpi: 150 } }] } }, bytes, `${name}.pdf`);
             cancelFn = run.cancel;
             const res = await run.promise;
             const smaller = new Uint8Array(engineOutputs(res)[0].data);
+            squeeze = { from: bytes.length, to: Math.min(bytes.length, smaller.length) };
             if (smaller.length < bytes.length) bytes = smaller; else toast("The file was already as small as it gets, so it was left as it was.");
             stepNo++;
           }
@@ -3466,7 +4551,11 @@
           running = false;
           download(bytes, resultName);
           dlg.body.textContent = "";
-          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${formDone}${o.numbers ? " · numbered" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }))));
+          dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${formDone}${o.numbers ? " · numbered" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }),
+            squeeze ? h("p", { class: `ed-pdf-squeeze${squeeze.to < squeeze.from ? "" : " is-same"}`, "data-from": String(squeeze.from), "data-to": String(squeeze.to) },
+              squeeze.to < squeeze.from
+                ? [h("span", { text: "Compressed: " }), h("b", { text: `${fmtBytes(squeeze.from)} → ${fmtBytes(squeeze.to)}` }), h("span", { text: ` (${Math.max(1, Math.round((1 - squeeze.to / squeeze.from) * 100))}% smaller)` })]
+                : [h("span", { text: `Already as small as it gets: ${fmtBytes(squeeze.from)}` })]) : null)));
           dlg.foot.textContent = "";
           dlg.foot.append(
             h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => dlg.close() }, "Close"),

@@ -144,3 +144,128 @@ sign 15/15 (run from the repo root), forms 37/37 (new), review 32/32 (new).
   `/AcroForm`, rewrite `/Fields` to the kept widgets and re-point `/P`.
 - `crates/oxi-core` (frozen, so for the lead): heading alignment in the IR; floats/anchors for pictures; comments.
 - `site/scripts/qa-all.mjs`: add the four new suites listed in the final message.
+
+# Round 2 (2026-12-21, port range 8400-8409)
+
+## Audit (fresh, headless Chrome, 1400 × 900 and 390 × 844, light and dark)
+
+PDF editor:
+1. Text already in a PDF could not be changed, only covered with White-out plus a new text box.
+2. Find listed results by page with snippets but showed nothing on the page itself.
+3. Removing a page from a fillable form flattened the whole form.
+4. Compress on export gave no idea how much it saved.
+5. A page copied and deleted at the same time (same page count) still kept the catalog, so one widget could be
+   placed on two pages (now refused: copies always flatten).
+
+Document editor:
+6. Lists had one look: no letters, Roman numerals, bullet shapes or levels, and no way to set the start number.
+7. Nested numbered lists showed a. and i. on the page but exported to Word as 1. again (WYSIWYG break).
+8. No table of contents.
+9. Find and replace had no patterns (regex) and no group references.
+10. No word goal.
+11. No templates: New gave only a blank page.
+12. Pictures could not be cropped.
+13. Internal links (`#…`) showed a stray "null" in the link bubble and could not be followed.
+14. Pasted or imported list styles (`type="a"`, `list-style-type`) were dropped by the sanitizer.
+
+## Changes
+
+### PDF editor (site/editors/pdf.js, pdf.css)
+
+- **Edit text (E)**: a new tool that changes the PDF's own words. The editor reads the page's content streams
+  itself (`OXI_EDITORS.pdfText`, `PT` in pdf.js): fonts (simple, Type0/CID with W/DW, Type3, Differences,
+  ToUnicode, FontDescriptor flags), the text state saved by q/Q, colours and form XObjects, with limits on
+  content size, operators, runs, glyphs, depth and fonts. Lines are outlined while the tool is on; a click opens
+  an inline editor over the line with the font it will use ("Font: X (the original)" or "the closest standard
+  font to X", with a count of characters that cannot be written). Export rewrites the page: the old show
+  operators become spacing of the same width (so nothing after them moves) and the new text is drawn at the
+  same baseline, size and colour, re-using the embedded font when every character was already drawn with it,
+  else a standard font. The change is an incremental update of the original file (page redefined in place, or a
+  variant page when a copy of the page stays unchanged), verified by reading it back. Damaged files
+  (`E-PDFED-REPAIRED`) and moved text (`E-PDFED-MOVED`) are refused with a message. Restore original, undo,
+  session and phone taps work.
+- **Find on the page**: matches are highlighted on the page (current one stronger and scrolled to), including in
+  edited lines; the marks clear when find closes.
+- **Forms survive removed pages**: one PDF's own pages, each at most once, in any order, keep the catalog. The
+  fields whose widgets were only on removed pages are pruned from `/AcroForm /Fields` and their parents' `/Kids`
+  by an incremental update (`PT.pruneFields`). Copies, blank pages, merges and redactions still flatten, and the
+  dialog says which.
+- **Compress readout**: the done screen says "Compressed: 2.4 MB → 860 KB (64% smaller)", or that the file was
+  already as small as it gets.
+
+### Document editor (site/editors/doc.js, doc.css)
+
+- **List styles** (toolbar button next to the list buttons): 1. a. A. i. I. 01. numbering, filled/hollow/square
+  bullets, Outline (1. › a. › i.) and Legal (I. › A. › 1. › a.) levels for a whole list tree, and Start at… (a
+  dialog, 1–99,999). On plain paragraphs it makes the list. Kept as `list-style-type` and `start`; the sanitizer
+  now keeps `list-style-type` and the old `type` attribute (allow-listed values only), so imports and pastes keep
+  them. Nested lists export with the look the page shows (fix for item 7).
+- **Table of contents** (toolbar): Insert builds one linked line per Heading 1–3, indented by level; a single
+  Heading 1 above all others is treated as the title and left out. Update rebuilds every contents block in place
+  (one undo step) and follows renamed and new headings. Heading ids use the GitHub/pandoc slug, so the links also
+  work in exported Markdown. The link bubble has Go to, and ⌘/Ctrl-click follows a contents line.
+- **Find and replace with patterns**: a Pattern (regex) option; Replace understands $1…$99, $<name>, $& and $$.
+  An invalid pattern says why and disables Replace.
+- **Word goal**: set in the side panel; the header shows "N of G words", a bar shows progress, a note appears once
+  when the goal is reached; kept in the session.
+- **Templates**: Letter, Résumé and Report on the empty page and in the New dialog (Blank or a template).
+- **Crop pictures**: Crop in the picture bar opens a dialog with a draggable box and corners (touch too), shapes
+  (Free, Square, 4:3, 3:2, 16:9) and arrow keys (Shift for 10 px, Alt to resize). The picture is cut to a new
+  PNG (JPEG stays JPEG); its shown size scales with the cut; Undo brings back the whole picture.
+- Fixes: internal links showed "null" in the link bubble; the outline's `jumpTo` and the new anchor jump are
+  separate functions.
+- Export notes: ODT and RTF warn that chosen numbering styles do not survive; Markdown too; DOCX and ODT warn that
+  table-of-contents jumps do not survive (lines and text do).
+
+## Tests (round 2)
+
+- New `site/scripts/dev/doc-editor-writing.mjs` (70 checks, about 6 min): templates, table of contents (insert,
+  update, Go to, ⌘-click; HTML, Markdown and DOCX parsed back), list styles (menu, levels, start; DOCX
+  numbering.xml and read back, ODT, loss notes; the nested-list fix), regex find and replace, word goal (session),
+  crop (drag, shapes, keys, undo; the PNG in the DOCX checked for its size), hostile pasted HTML, phone in dark.
+- New `site/scripts/dev/pdf-editor-textedit.mjs` (42 checks, about 2 min).
+- `pdf-editor-forms.mjs`: 37 → 40 (removing a page keeps the form and prunes its fields; a copied page flattens).
+  The old check that a removed page flattens the form was changed to the new behaviour.
+- `pdf-editor-features.mjs`: 18 → 19 (compress readout). Its compress export ticked the first checkbox, which is
+  "Add page numbers", so it never compressed; it now ticks the compress box.
+
+## Results (round 2, BASE=http://localhost:8400/)
+
+doc-editor: e2e 121/121, import 39/39, export 42/42, paste 37/37, phone 39/39, shell 26/26, format 54/54,
+tables 53/53, writing 70/70 (new).
+pdf-editor: lib 11/11, e2e 18/18, features 19/19, flow 9/9, marks 18/18, progress 18/19, redact 24/24,
+shell 34/34, sign 15/15, forms 40/40, review 32/32, textedit 42/42 (new).
+
+pdf-editor-progress fails one check, and it is not this round's code. `site/engine/manifest.json` (rebuilt
+2026-12-21 00:30 by another agent) now marks `pdf-render` as `secondary`, so `pickModule` picks `office-pdf`
+(10 MB gzipped) instead of `pdf-render` (2.5 MB) for page pictures. The check expects the `pdf-render` module.
+It is a real slowdown for every PDF opened on a cold cache.
+
+## Not done, or only partly (round 2)
+
+- PDF page crop and resize: no UI. `PT.patch` can set a CropBox, but showing a cropped page needs every geometry
+  path in the editor (page pictures, marks, form fields, the text layer) to work from the crop. The builder that
+  writes the export is in `simple-engines-pdf.js`. Not started.
+- PDF edit text: lines inside form XObjects are shown but cannot be edited. Text on turned pages is
+  edited, but its cover box takes white rather than the sampled background. The original's clipping is not
+  carried over to the new text.
+- Table of contents in DOCX and ODT: the lines and text export, but the jumps do not work because the engine writes
+  no heading bookmarks. The export dialog says so.
+- List styles: ODT keeps only its default look per level (1., a., i. and •, ◦, ▪), and RTF and Markdown keep
+  none. The dialog says so. DOCX does not keep a chosen bullet shape on nested bullet lists.
+- Regex find runs on the page's thread. A pathological pattern (catastrophic backtracking) typed by the user can
+  freeze the tab. Patterns are capped at 500 characters.
+- Not attempted: track changes, print layout with real page flow, image replace in PDFs.
+
+## Requests for files I do not own (round 2)
+
+- `crates/oxi-office` (DOCX writer): write `w:bookmarkStart`/`w:bookmarkEnd` for heading ids (`<h2 id="…">`), so
+  `w:hyperlink w:anchor` lines from a table of contents jump in Word. Do the same in the ODT writer with
+  `text:bookmark`.
+- `crates/oxi-office` (ODT writer): write the list's number format (`style:num-format` = i, I, a, A) and bullet
+  character from the IR `ListStyle`, not the per-level defaults.
+- `crates/oxi-office` (DOCX writer): keep `ListStyle.bullet` (◦ ▪) on nested bullet lists.
+- `site/engine/manifest.json` / the engine build: `pdf-render` should not be `secondary`, or the editor's page
+  pictures download `office-pdf` (10 MB) instead of 2.5 MB. This breaks pdf-editor-progress.
+- `site/scripts/qa-all.mjs`: add `site/scripts/dev/doc-editor-writing.mjs` ("doc-editor writing", about 6 min)
+  and `site/scripts/dev/pdf-editor-textedit.mjs` ("pdf-editor textedit", about 2 min).

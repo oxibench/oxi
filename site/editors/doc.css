@@ -521,3 +521,52 @@
 @media (prefers-reduced-motion: reduce) {
   .ed-doc *, .ed-doc *::before, .ed-doc *::after, .ed-doc-dlg *, .ed-doc-pop * { transition: none !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* ---- round 2: list styles */
+.ed-doc-menuhead { padding: 8px 10px 2px; color: var(--text-tertiary); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.ed-doc-listmenu { min-width: 260px; }
+.ed-doc-listgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2px; }
+.ed-doc-listgrid .ed-doc-menuitem { font-variant-numeric: tabular-nums; }
+.ed-doc-menunote { max-width: 240px; margin: 4px 10px 6px; color: var(--text-tertiary); font-size: 12px; line-height: 1.4; }
+.ed-doc-golink { font-weight: 600; }
+.ed-doc-goal { display: grid; gap: 6px; margin-top: 10px; }
+.ed-doc-goalrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.ed-doc-goalbar { height: 6px; border-radius: 3px; background: var(--border-subtle); overflow: hidden; }
+.ed-doc-goalbar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.2s; }
+.ed-doc-goal.is-met .ed-doc-goalbar > i { background: var(--success, #2e7d4f); }
+.ed-doc-goal.is-met .ed-doc-goaltxt { color: var(--success-text, var(--text-primary)); font-weight: 600; }
+.ed-doc-goalset { justify-self: start; }
+@media (pointer: coarse) { .ed-doc-goalset, .ed-doc-goaledit { min-height: 40px; } }
+.ed-doc-dlg--md { width: min(560px, calc(100vw - 32px)); }
+.ed-doc-tpls { display: grid; gap: 8px; justify-items: center; margin-top: 18px; width: min(560px, 100%); }
+.ed-doc-tpls-lbl { color: var(--text-tertiary); font-size: 12px; }
+.ed-doc-tpls-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; width: 100%; }
+.ed-doc-tpl {
+  display: grid; gap: 2px; align-content: start; min-height: 64px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md, 8px);
+  background: var(--surface-1, transparent); color: var(--text-primary); text-align: left; cursor: pointer; font: inherit;
+}
+.ed-doc-tpl b { font-size: 14px; font-weight: 600; }
+.ed-doc-tpl span { color: var(--text-secondary); font-size: 12px; line-height: 1.35; }
+.ed-doc-tpl:hover { border-color: var(--border-strong, var(--accent)); }
+.ed-doc-tpl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ed-doc-tpl[aria-checked="true"] { border-color: var(--accent); background: var(--accent-surface); }
+.ed-doc-tpls-row--dlg { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+
+/* ---- round 2: crop */
+.ed-doc-crop { display: grid; gap: 12px; justify-items: center; }
+.ed-doc-crop-stage { position: relative; touch-action: none; user-select: none; background: repeating-conic-gradient(#0000 0 25%, rgb(128 128 128 / 0.15) 0 50%) 0 0 / 16px 16px; }
+.ed-doc-crop-img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.ed-doc-crop-shade { position: absolute; inset: 0; background: rgb(0 0 0 / 0.5); pointer-events: none; }
+.ed-doc-crop-box { position: absolute; box-sizing: border-box; border: 2px solid #fff; outline: 1px solid rgb(0 0 0 / 0.6); cursor: move; touch-action: none; }
+.ed-doc-crop-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ed-doc-crop-h { position: absolute; width: 16px; height: 16px; margin: -9px; border: 2px solid #fff; border-radius: 3px; background: var(--accent); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4); }
+.ed-doc-crop-h--nw { left: 0; top: 0; cursor: nwse-resize; }
+.ed-doc-crop-h--ne { right: 0; top: 0; cursor: nesw-resize; }
+.ed-doc-crop-h--sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.ed-doc-crop-h--se { right: 0; bottom: 0; cursor: nwse-resize; }
+@media (pointer: coarse) { .ed-doc-crop-h { width: 28px; height: 28px; margin: -15px; } }
+.ed-doc-crop-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.ed-doc-crop-shapes { display: flex; flex-wrap: wrap; gap: 4px; }
+.ed-doc-crop-shapes [aria-checked="true"] { border-color: var(--accent); background: var(--accent-surface); color: var(--accent-text); }
+.ed-doc-crop-size { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ed-doc-listmenu .ed-doc-menuitem:not(:has(> svg))::before { content: ""; flex: 0 0 16px; }

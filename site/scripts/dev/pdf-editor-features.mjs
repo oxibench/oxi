@@ -80,11 +80,16 @@ check('split: 3 files in the zip (8 pages / 3)', zipBytes === 3, String(zipBytes
 // --- export with compress + password, then unlock with the engine
 await b.key('e', { modifiers: 4 });
 await b.until(`document.querySelector('.ed-pdf-dlg--export')`, 3000);
-await b.ev(`(()=>{const d=document.querySelector('.ed-pdf-dlg--export');const nm=d.querySelector('input[type=text]');nm.value='locked';nm.dispatchEvent(new Event('input'));const pw=d.querySelector('input[type=password]');pw.value='s3cret!';pw.dispatchEvent(new Event('input'));const cb=d.querySelector('input[type=checkbox]');cb.checked=true;cb.dispatchEvent(new Event('change',{bubbles:true}));cb.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+await b.ev(`(()=>{const d=document.querySelector('.ed-pdf-dlg--export');const nm=d.querySelector('input[type=text]');nm.value='locked';nm.dispatchEvent(new Event('input'));const pw=d.querySelector('input[type=password]');pw.value='s3cret!';pw.dispatchEvent(new Event('input'));const cb=d.querySelector('#ed-pdf-comp');cb.checked=true;cb.dispatchEvent(new Event('change',{bubbles:true}));cb.dispatchEvent(new Event('input',{bubbles:true}))})()`);
 await b.ev(`[...document.querySelectorAll('.ed-pdf-dlg--export button')].find(x=>/Export and download/.test(x.textContent)).click()`);
 await b.until(`window.__dl.length===3`, 60000, 'locked export');
 info = await inspect(2);
 check('password export: file is encrypted (needs a password)', info.enc === true && info.name === 'locked.pdf', JSON.stringify(info));
+{
+  const sq = JSON.parse(await b.ev(`(()=>{const e=document.querySelector('.ed-pdf-dlg--export .ed-pdf-squeeze');return JSON.stringify(e?{from:+e.dataset.from,to:+e.dataset.to,text:e.textContent}:null)})()`));
+  const pct = sq && sq.to < sq.from ? Math.max(1, Math.round((1 - sq.to / sq.from) * 100)) : 0;
+  check('compress export: the done screen shows the size before and after ("X → Y, N% smaller" or "already as small")', Boolean(sq) && sq.from > 1000 && sq.to <= sq.from && (sq.to < sq.from ? new RegExp(`^Compressed: .+ → .+ \\(${pct}% smaller\\)$`).test(sq.text) : /^Already as small as it gets/.test(sq.text)), JSON.stringify(sq));
+}
 const unlocked = JSON.parse(await b.ev(`(async()=>{
   const bytes = new Uint8Array(await window.__dl[2].blob.arrayBuffer());
   const {client} = await OXI_WASM_BRIDGE.getClient();

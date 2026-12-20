@@ -1,7 +1,8 @@
 // PDF editor: filling in AcroForm fields. A two-page form made in code opens on its first page with real inputs
 // over the fields; text, multi-line, checkbox, radio, combo and a nested field are filled by typing and clicking;
 // undo, "next empty field", session restore; export keeps the form fillable (values read back from the file),
-// flattens it on request or when pages were removed (values become page text); a hostile form opens safely.
+// flattens it on request or when pages were copied or combined (values become page text); removing a page keeps the form and drops that page's
+// fields from it; a hostile form opens safely.
 // Usage: BASE=http://localhost:8104/ node site/scripts/dev/pdf-editor-forms.mjs
 import { startEditor, rect, sleep } from './pdf-editor-harness.mjs';
 import { formPdf } from './pdf-editor-fixtures.mjs';
@@ -136,12 +137,21 @@ try {
   await b.until(`document.querySelectorAll('.ed-pdf-formlayer .ed-pdf-ff').length >= 7`, 20000, 'form after restore');
   check('after a reload the values are back', (await val('name')) === 'Ada Lovelace' && (await val('subscribe')) === true && (await val('country')) === 'de');
 
-  /* ---------------------------------------------------------------- removing a page forces a flat form */
+  /* ---------------------------------------------------------------- removing a page keeps the form; copying one flattens it */
   await b.ev(`[...document.querySelectorAll('.ed-pdf button')].find(x => /Delete page/.test(x.textContent)).click()`);
   await sleep(300);
   r = await exportWith();
-  check('with a page removed the dialog explains the fields are flattened', !r.formShown && /flattened/.test(r.note), r);
-  check('and the export (page 2 only) carries its value as page text', r.out && r.out.pages === 1 && /ada@example.org/.test(r.out.text[0]) && (!r.out.form.acroform || r.out.form.fields === 0), r.out);
+  check('with a page removed the form stays fillable (dialog offers keep or flatten)', r.formShown && /stay fillable/.test(r.note), r);
+  check('the export (page 2 only) keeps the page-2 field fillable with its value', r.out && r.out.pages === 1 && r.out.form.acroform && r.out.form.values['person.email'] === 'ada@example.org', r.out && r.out.form);
+  check('fields of the removed page are taken out of the form (only "person" is left)', r.out && r.out.form.fields === 1 && !('name' in r.out.form.values) && !('plan' in r.out.form.values), r.out && r.out.form);
+  check('the done line says the form stayed fillable', /form kept fillable/.test(r.done), r.done);
+  await b.key('z', { code: 'KeyZ', modifiers: 4 });
+  await sleep(200);
+  // reorder: both pages, swapped: still one form, all 7 values
+  await b.ev(`[...document.querySelectorAll('.ed-pdf button')].find(x => /Duplicate/.test(x.textContent) && !x.disabled).click()`);
+  await sleep(300);
+  r = await exportWith();
+  check('with a page copied the fields are flattened (one field cannot sit on two pages)', !r.formShown && /copied/.test(r.note) && r.out && (!r.out.form.acroform || r.out.form.fields === 0), { note: r.note, form: r.out && r.out.form });
   await b.key('z', { code: 'KeyZ', modifiers: 4 });
   await sleep(200);
 

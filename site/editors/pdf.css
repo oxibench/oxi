@@ -444,3 +444,31 @@ select.ed-pdf-ff { padding: 0 0.15em; }
 .ed-pdf-numopts { display: grid; gap: 6px; margin: 6px 0 0 26px; }
 .ed-pdf-numopts[hidden] { display: none; }
 .ed-pdf-notein { width: 100%; min-height: 96px; padding: 8px 10px; font: 13px/1.45 var(--font-sans); resize: vertical; }
+
+/* ---------------------------------------------------------------- the PDF's own text: find marks, Edit text */
+.ed-pdf-tl { pointer-events: none; }
+.ed-pdf-find-mark { fill: #ffb703; fill-opacity: 0.38; stroke: #e08a00; stroke-width: 0.6; mix-blend-mode: multiply; }
+.ed-pdf-find-mark.is-cur { fill: #ff8a00; fill-opacity: 0.5; stroke-width: 1; }
+.ed-pdf-tl-line { fill: transparent; stroke: var(--accent-primary); stroke-width: 0.6; stroke-dasharray: 2 1.5; opacity: 0.55; vector-effect: non-scaling-stroke; }
+.ed-pdf-tl-line.is-done { stroke-dasharray: none; opacity: 0.35; }
+@media (hover: hover) { .ed-pdf-ann.is-edittext:hover .ed-pdf-tl-line { opacity: 0.85; } }
+.ed-pdf-tedit-in {
+  position: absolute; z-index: 6; box-sizing: border-box; margin: 0; padding: 0 3px; border: 0; border-radius: 2px; line-height: 1;
+  outline: 2px solid var(--accent-primary); outline-offset: 1px; box-shadow: var(--shadow-2); white-space: pre;
+}
+.ed-pdf-tedit-bar {
+  position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: min(440px, 92vw); padding: 6px 6px 6px 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-2);
+}
+.ed-pdf-tedit-info { flex: 1 1 180px; margin: 0; color: var(--text-secondary); font: 12px/1.35 var(--font-sans); }
+.ed-pdf-tedit-info.is-warn { color: var(--warning); }
+.ed-pdf-tedit-list { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.ed-pdf-tedit-list li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: 13px; }
+.ed-pdf-tedit-list button { grid-column: 2; grid-row: 1 / span 3; }
+.ed-pdf-tedit-was { color: var(--text-tertiary); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-pdf-tedit-now { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-pdf-tedit-warn { color: var(--warning); font-size: 12px; }
+@media (pointer: coarse) { .ed-pdf-tedit-bar .ed-pdf-btn { min-height: 40px; } }
+.ed-pdf-squeeze { margin: 6px 0 0; font-size: 13px; color: var(--text-secondary); }
+.ed-pdf-squeeze b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.ed-pdf-squeeze:not(.is-same) span:last-child { color: var(--success-text, var(--text-secondary)); }
