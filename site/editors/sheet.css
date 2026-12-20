@@ -361,3 +361,86 @@ select.ed-sheet-input { padding-right: 28px; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .ed-sheet *, .ed-sheet *::before, .ed-sheet *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* ------------------------------------------------ formula suggestions and argument hints */
+.ed-sheet-ac, .ed-sheet-fnhint {
+  position: absolute; z-index: 45; max-width: min(460px, calc(100% - 8px));
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-3);
+}
+.ed-sheet-ac { display: grid; padding: 4px; min-width: 260px; max-height: 296px; overflow-y: auto; }
+.ed-sheet-ac-it { display: grid; gap: 2px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; }
+.ed-sheet-ac-it[aria-selected="true"] { background: var(--accent-surface); }
+.ed-sheet-ac-name { display: flex; gap: 2px; min-width: 0; font: 12px/1.4 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-sheet-ac-name b { color: var(--accent-text); font-weight: 600; }
+.ed-sheet-ac-args { color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; }
+.ed-sheet-ac-desc { font-size: 12px; color: var(--text-secondary); }
+.ed-sheet-fnhint { display: grid; gap: 4px; padding: 8px 10px; pointer-events: none; }
+.ed-sheet-fnhint-sig { font: 12px/1.5 var(--font-mono); color: var(--text-secondary); overflow-wrap: anywhere; }
+.ed-sheet-fnhint-sig b { color: var(--text-primary); font-weight: 600; }
+.ed-sheet-fnhint-sig .is-cur { color: var(--accent-text); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.ed-sheet-fnhint-desc { font-size: 12px; color: var(--text-secondary); }
+@media (pointer: coarse) { .ed-sheet-ac-it { padding: 10px; } }
+
+/* Sort dialog: one line per sort column */
+.ed-sheet-sortkeys { display: grid; gap: 8px; }
+.ed-sheet-sortkey { display: grid; grid-template-columns: 56px minmax(0, 1fr) minmax(0, 1fr) 32px; gap: 8px; align-items: center; }
+.ed-sheet-sortkey-lead { font-size: 12px; color: var(--text-secondary); }
+.ed-sheet-sortkey .ed-sheet-btn--icon[hidden] { display: block; visibility: hidden; }
+.ed-sheet-sortadd { justify-self: start; }
+@media (max-width: 560px) {
+  .ed-sheet-sortkey { grid-template-columns: minmax(0, 1fr) 32px; }
+  .ed-sheet-sortkey-lead { grid-column: 1 / -1; }
+  .ed-sheet-sortkey select:nth-of-type(2) { grid-column: 1; }
+}
+
+/* Conditional formatting: the rules list and the rule form */
+.ed-sheet-cflist { display: grid; gap: 6px; max-height: min(52vh, 420px); overflow: auto; }
+.ed-sheet-cfitem { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto 32px; gap: 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.ed-sheet-cfsw { display: grid; place-items: center; height: 26px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--bg-surface); font-size: 12px; color: var(--text-primary); }
+.ed-sheet-cfdesc { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
+.ed-sheet-cfdesc strong { font-weight: 600; overflow-wrap: anywhere; }
+.ed-sheet-cfdesc span { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ed-sheet-cfcustom { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.ed-sheet-cfcustom input[type="color"] { width: 32px; height: 26px; padding: 0; border: 1px solid var(--border-strong); border-radius: 4px; background: none; }
+.ed-sheet-dlg-err { margin: 0; color: var(--danger); font-size: 13px; min-height: 0; }
+.ed-sheet-dlg-err:empty { display: none; }
+
+/* data validation: the items box and the cell's list */
+.ed-sheet-dvitems { min-height: 96px; resize: vertical; font: inherit; line-height: 1.4; padding-block: 6px; }
+.ed-sheet-dvmenu:not(.is-sheet) { max-height: min(320px, 60vh); min-width: 160px; }
+
+/* notes: the card beside a cell, and the note's text box */
+.ed-sheet-notepop {
+  position: absolute; z-index: 30; max-width: min(280px, calc(100% - 16px)); max-height: 220px; overflow: hidden; padding: 8px 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-2, var(--shadow-3));
+  color: var(--text-primary); font-size: 13px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
+}
+.ed-sheet-notepop[hidden] { display: none; }
+.ed-sheet-notetext { min-height: 120px; resize: vertical; font: inherit; line-height: 1.4; padding-block: 6px; }
+
+/* charts: a layer over the cells (under the headers); each chart can be moved, resized and focused */
+.ed-sheet-charts { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; z-index: 2; }
+.ed-sheet-chart {
+  position: absolute; left: 0; top: 0; pointer-events: auto; touch-action: none; cursor: move; user-select: none; -webkit-user-select: none;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); box-shadow: var(--shadow-2, var(--shadow-3)); overflow: hidden;
+}
+.ed-sheet-chart-svg, .ed-sheet-chart-svg svg { display: block; width: 100%; height: 100%; }
+.ed-sheet-chart:focus { outline: none; }
+.ed-sheet-chart:focus-visible, .ed-sheet-chart.is-sel { border-color: var(--accent-primary); box-shadow: 0 0 0 1px var(--accent-primary), var(--shadow-2, var(--shadow-3)); }
+.ed-sheet-chart-rs { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; display: none; }
+.ed-sheet-chart-rs::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-right: 2px solid var(--accent-primary); border-bottom: 2px solid var(--accent-primary); }
+.ed-sheet-chart.is-sel .ed-sheet-chart-rs { display: block; }
+@media (pointer: coarse) { .ed-sheet-chart-rs { width: 28px; height: 28px; } .ed-sheet-chart-rs::after { width: 12px; height: 12px; right: 5px; bottom: 5px; } }
+.ed-sheet-chartform { display: grid; grid-template-columns: minmax(200px, 240px) 1fr; gap: 16px; align-items: start; }
+.ed-sheet-chartprev { min-height: 160px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-surface); }
+.ed-sheet-chartprev svg { display: block; width: 100%; height: auto; }
+@media (max-width: 760px) { .ed-sheet-chartform { grid-template-columns: 1fr; } }
+
+/* filter by condition, above the value list */
+.ed-sheet-fcond { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border-subtle); }
+.ed-sheet-fcond [hidden] { display: none; }
+.ed-sheet-fhead { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+
+/* PDF page settings in the export dialog */
+.ed-sheet-pdfgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+@media (max-width: 560px) { .ed-sheet-pdfgrid { grid-template-columns: minmax(0, 1fr); } }

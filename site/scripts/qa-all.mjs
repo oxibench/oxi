@@ -50,6 +50,8 @@ const SUITES = [
   ['sheet-editor-hostile', dev('sheet-editor-hostile.mjs'), [], {}, 15],
   ['sheet-editor-perf', dev('sheet-editor-perf.mjs'), [], {}, 15],
   ['sheet-editor-format', dev('sheet-editor-format.mjs'), [], {}, 15],
+  // Functions and dynamic arrays, fill series, freeze/hide, multi-sort, conditional formats, validation, notes, charts, filters, print.
+  ['sheet-editor-pro', dev('sheet-editor-pro.mjs'), [], {}, 12],
   ['doc-editor-shell', dev('doc-editor-shell.mjs'), [], {}, 15],
   ['doc-editor-e2e', dev('doc-editor-e2e.mjs'), [], {}, 15],
   ['doc-editor-import', dev('doc-editor-import.mjs'), [], {}, 15],
