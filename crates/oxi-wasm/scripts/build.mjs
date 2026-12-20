@@ -54,7 +54,9 @@ const MAX_FILE_BYTES = 24 * 1024 * 1024;
 // `ml` too: it carries PDF rendering, audio and image codecs for its own jobs,
 // but a PDF to PNG or MP3 to WAV job belongs in the smaller family module.
 // `pdf-office` too: plain PDF or office jobs belong in `pdf` or `office`.
-const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'pdf-office', 'ml']);
+// `office-pdf` too (10 MB, Typst): it also renders PDF pages, and as a base module it would beat the
+// 2.5 MB `pdf-render` for PDF thumbnails. Among secondary modules the smallest that covers the job wins.
+const SECONDARY = new Set(['image-avif', 'image-svg', 'image-trace', 'pdf-render', 'pdf-office', 'office-pdf', 'ml']);
 // Modules built with `-C target-feature=+simd128`.
 const SIMD = new Set(['ml']);
 const WASM_FEATURES = [
