@@ -97,6 +97,9 @@ export async function dev(T) {
   T.ok('text-encodings: hex is UTF-8 (é = c3 a9)', /4f 78 69 62 65 6e 63 68 20 c3 a9/i.test(await out(p)), await out(p));
   T.ok('text-encodings: binary of "O" is 01001111', /01001111 01111000/.test(await out(p)));
   T.ok('text-encodings: decimal of "Ox" is 79 120', /79 120 105/.test(await out(p)));
+  T.ok('text-encodings: the sample (with é) has a Morse code and no warning', /\.\.-\.\./.test(await out(p)) && !/No Morse code/.test(await status(p)), await status(p));
+  await feed(p, 'Ő 😀');
+  T.ok('text-encodings: Ő falls back to O; only the emoji has no Morse', /---/.test(await out(p)) && /No Morse code for: 😀$/.test((await status(p)).replace(/\s*E-\S+$/, '').trim()), await status(p));
   await feed(p, 'SOS');
   T.ok('text-encodings: Morse for SOS', /\.\.\. --- \.\.\./.test(await out(p)), await out(p));
   await opt(p, 'dir', 'hex'); await feed(p, '4f 78 69 62 65 6e 63 68 20 c3 a9');

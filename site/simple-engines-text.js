@@ -939,8 +939,10 @@
   function textCodes(s) {
     const bytes = new TextEncoder().encode(s);
     const arr = Array.from(bytes);
-    const unknown = [...new Set([...s.toUpperCase()].filter((c) => !/\s/.test(c) && !MORSE[c]))];
-    const morse = s.trim().toUpperCase().split(/\s+/).filter(Boolean).map((w) => [...w].map((c) => MORSE[c] || "").filter(Boolean).join(" ")).join(" / ");
+    // Accented letters with their own code (É ..-..) use it; others fall back to the plain letter (Ő → O).
+    const morseOf = (c) => MORSE[c] || MORSE[c.normalize("NFD").replace(/[\u0300-\u036f]/g, "")] || "";
+    const unknown = [...new Set([...s.toUpperCase()].filter((c) => !/\s/.test(c) && !morseOf(c)))];
+    const morse = s.trim().toUpperCase().split(/\s+/).filter(Boolean).map((w) => [...w].map(morseOf).filter(Boolean).join(" ")).join(" / ");
     return {
       bytes: arr.length,
       sections: [
@@ -1595,7 +1597,7 @@
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     return u8;
   }
-  const MORSE = { A: ".-", B: "-...", C: "-.-.", D: "-..", E: ".", F: "..-.", G: "--.", H: "....", I: "..", J: ".---", K: "-.-", L: ".-..", M: "--", N: "-.", O: "---", P: ".--.", Q: "--.-", R: ".-.", S: "...", T: "-", U: "..-", V: "...-", W: ".--", X: "-..-", Y: "-.--", Z: "--..", 0: "-----", 1: ".----", 2: "..---", 3: "...--", 4: "....-", 5: ".....", 6: "-....", 7: "--...", 8: "---..", 9: "----.", ".": ".-.-.-", ",": "--..--", "?": "..--..", "'": ".----.", "!": "-.-.--", "/": "-..-.", "(": "-.--.", ")": "-.--.-", "&": ".-...", ":": "---...", ";": "-.-.-.", "=": "-...-", "+": ".-.-.", "-": "-....-", "_": "..--.-", '"': ".-..-.", "@": ".--.-." };
+  const MORSE = { A: ".-", B: "-...", C: "-.-.", D: "-..", E: ".", F: "..-.", G: "--.", H: "....", I: "..", J: ".---", K: "-.-", L: ".-..", M: "--", N: "-.", O: "---", P: ".--.", Q: "--.-", R: ".-.", S: "...", T: "-", U: "..-", V: "...-", W: ".--", X: "-..-", Y: "-.--", Z: "--..", 0: "-----", 1: ".----", 2: "..---", 3: "...--", 4: "....-", 5: ".....", 6: "-....", 7: "--...", 8: "---..", 9: "----.", ".": ".-.-.-", ",": "--..--", "?": "..--..", "'": ".----.", "!": "-.-.--", "/": "-..-.", "(": "-.--.", ")": "-.--.-", "&": ".-...", ":": "---...", ";": "-.-.-.", "=": "-...-", "+": ".-.-.", "-": "-....-", "_": "..--.-", '"': ".-..-.", "@": ".--.-.", "À": ".--.-", "Ä": ".-.-", "Ç": "-.-..", "É": "..-..", "È": ".-..-", "Ñ": "--.--", "Ö": "---.", "Ü": "..--" };
   const MORSE_REV = Object.fromEntries(Object.entries(MORSE).map(([k, v]) => [v, k]));
 
 

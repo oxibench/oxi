@@ -53,6 +53,8 @@
   /** The module the worker will most likely pick, mirroring crates/oxi-wasm/js/src/select.ts:
    *  modules that have every named tool (or read every input format), write the target,
    *  base modules before secondary ones, smallest first, `all` last. */
+  /** Compress PDF: [JPEG quality, highest DPI] for the chosen level. */
+  const pdfLevel = (v) => ({ strong: [50, 96], recommended: [75, 150], light: [90, 300] }[v.level] || [Number(v.quality) || 75, Number(v.max_dpi) || 150]);
   function pickModule(manifest, { tools = [], inFmts = [], outFmt = null }) {
     const ok = manifest.modules.filter((m) =>
       tools.every((t) => (m.tools || []).includes(t)) &&
@@ -319,6 +321,26 @@
     return null;
   }
   const extOf = (name) => { const n = String(name || "").toLowerCase(); const i = n.lastIndexOf("."); return i < 0 ? "" : n.slice(i + 1); };
+  /** Suffix for an output that would otherwise carry its input's exact name. */
+  const OUT_SUFFIX = {
+    "pdf-compress": "-compressed", "pdf-protect": "-protected", "pdf-unlock": "-unlocked", "pdf-strip": "-clean",
+    "video-trim": "-trimmed", "video-compress": "-compressed", "video-strip": "-clean",
+    "audio-trim": "-trimmed", "audio-fade": "-faded", "audio-volume": "-volume", "audio-normalize": "-normalized",
+    "audio-silence": "-no-silence", "audio-resample": "-resampled", "audio-tags": "-tagged", "audio-strip": "-clean",
+    "audio-convert": "-converted", "video-convert": "-converted", "apple-ocr-pdf": "-searchable", "apple-lift": "-cutout",
+  };
+  /** "a.tar.gz" + "-x" → "a-x.tar.gz". */
+  function withSuffix(name, suffix) {
+    const m = /\.(tar\.(gz|zst|xz|bz2)|[^.]+)$/i.exec(name);
+    return m ? `${name.slice(0, m.index)}${suffix}${m[0]}` : `${name}${suffix}`;
+  }
+  /** Keep names in one result list distinct: "a.webp", "a-2.webp". */
+  function uniqueName(name, used) {
+    let n = name, k = 2;
+    while (used.has(n.toLowerCase())) n = withSuffix(name, `-${k++}`);
+    used.add(n.toLowerCase());
+    return n;
+  }
   /** An audio edit. "Same as input" names the input's own format when every file has the
    *  same writable one, so the encoder settings apply (the engine takes convert_opts only
    *  with an explicit format); mixed inputs keep their formats with default settings. */
@@ -347,12 +369,29 @@
   const PAGES_RE = /^\s*\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*\s*$/;
   const SPECS = {
     "pdf-compress": {
-      accept: PDF_IN, multiple: true, tools: ["pdf.compress"], label: "Compress",
+      accept: PDF_IN, multiple: true, tools: ["pdf.compress"], label: "Compress", keepSmaller: true,
       opts: [
-        { key: "quality", label: "Image quality", type: "range", min: 10, max: 100, def: 75, fmt: (x) => `${x}%` },
-        { key: "max_dpi", label: "Downsample images above", type: "select", def: "150", choices: [["300", "300 DPI (print)"], ["150", "150 DPI (screen)"], ["96", "96 DPI (smallest)"]] },
+        { key: "level", label: "Compression", type: "select", def: "recommended", choices: [["strong", "Strong (96 DPI, 50 %)"], ["recommended", "Recommended (150 DPI)"], ["light", "Light, for print (300 DPI)"], ["custom", "Custom…"]] },
+        { key: "quality", label: "Image quality", type: "range", min: 10, max: 100, def: 75, fmt: (x) => `${x}%`, show: (v) => v.level === "custom" },
+        { key: "max_dpi", label: "Downsample images above", type: "select", def: "150", choices: [["300", "300 DPI (print)"], ["150", "150 DPI (screen)"], ["96", "96 DPI (smallest)"]], show: (v) => v.level === "custom" },
       ],
-      job: (v) => ({ pipeline: { steps: [{ tool: "pdf.compress", opts: { quality: Number(v.quality), max_dpi: Number(v.max_dpi) } }] } }),
+      job: (v) => {
+        const [quality, max_dpi] = pdfLevel(v);
+        return { pipeline: { steps: [{ tool: "pdf.compress", opts: { quality, max_dpi } }] } };
+      },
+      // The browser's pdf module has no JPEG codec, so photos are re-encoded here, with the browser's own.
+      post: async (outs, v, { setBusy, cancelled }) => {
+        const C = window.OXI_PDF_CORE;
+        if (!C || typeof C.recompressImages !== "function") return null;
+        const [quality, maxDpi] = pdfLevel(v);
+        let photos = 0;
+        for (const o of outs) {
+          setBusy("Re-encoding photos…", null);
+          const r = await C.recompressImages(new Uint8Array(o.data), { quality, maxDpi, cancelled, progress: (d, t) => setBusy(`Photo ${d} of ${t}…`, d / t) });
+          if (r) { o.data = r.bytes; photos += r.changed; }
+        }
+        return { handled: /no JPEG codec/i, note: photos ? ` ${photos} photo${photos === 1 ? "" : "s"} re-encoded at ${quality} % and up to ${maxDpi} DPI.` : "" };
+      },
     },
     "pdf-protect": {
       accept: PDF_IN, multiple: true, tools: ["pdf.protect"], password: "new", label: "Protect", manual: true,
@@ -453,7 +492,7 @@
     "video-trim": {
       accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video", sampleValues: { start: "1", end: "2.5" },
       help: "Nothing is re-encoded, so the cut starts at the key frame at or before your start time (often up to a second or two early).",
-      scrub: { start: "Set start", end: "Set end" },
+      scrub: { start: "Set start", end: "Set end" }, range: { start: "start", end: "end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.trim", opts: cutOpts(v) }] } }),
     },
@@ -508,7 +547,7 @@
     },
     "video-to-gif": {
       accept: VIDEO_IN, tools: ["video.to-gif"], outFmt: "gif", preview: true, label: "Make GIF", sample: "video",
-      scrub: { start: "Set start" },
+      scrub: { start: "Set start" }, range: { start: "start", len: "duration", maxLen: 60 },
       opts: [
         TIME("start", "Start (seconds or m:ss)", "0"),
         TIME("duration", "Length in seconds", "3", { inputmode: "decimal", placeholder: "e.g. 3" }),
@@ -551,6 +590,7 @@
     "video-thumbnail": {
       accept: VIDEO_IN, tools: ["video.thumbnail"], outFmt: "png", preview: true, label: "Grab frame", sample: "video",
       scrub: { time: "Use current time" },
+      range: { at: "time" },
       opts: [TIME("time", "Time (seconds or m:ss)", "0"), IMG_OUT],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.thumbnail", opts: { time: Number(timeOpts(v, ["time"]).time || 0) } }] }, format: v.img }),
       // Stills come straight from the browser's decoder: one lossy step, as with any other video.
@@ -597,7 +637,7 @@
     },
     "audio-trim": {
       accept: AUDIO_IN, tools: ["audio.trim"], preview: true, label: "Trim", manual: true,
-      scrub: { start: "Set start", end: "Set end" },
+      scrub: { start: "Set start", end: "Set end" }, range: { start: "start", end: "end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", ""), AUDIO_OUT, ...AUDIO_QUALITY],
       job: (v, files) => audioJob(v, files, [{ tool: "audio.trim", opts: cutOpts(v) }]),
     },
@@ -649,16 +689,22 @@
     },
     "audio-tags": {
       accept: AUDIO_IN, tools: ["audio.set-tags"], label: "Save tags", manual: true,
+      // The file's current tags fill the fields; clearing a filled field removes that tag.
+      prefill: { tool: "audio.tags", keys: ["title", "artist", "album", "year", "track", "genre", "comment"] },
       opts: [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["year", "Year"], ["track", "Track number"], ["genre", "Genre"], ["comment", "Comment"]]
         .map(([key, label]) => ({ key, label, type: "text", def: "", remember: false, inputmode: key === "year" || key === "track" ? "numeric" : null }))
         .concat([{ key: "replace", label: "Remove every other tag first (cover art is kept)", type: "check", remember: false }]),
       job: (v) => {
         const opts = {};
-        for (const k of ["title", "artist", "album", "year", "track", "genre", "comment"]) if (String(v[k] || "").trim()) opts[k] = String(v[k]).trim();
+        const had = v.__prefilled || {};
+        for (const k of ["title", "artist", "album", "year", "track", "genre", "comment"]) {
+          const now = String(v[k] || "").trim();
+          if (now) { if (now !== had[k]) opts[k] = now; } else if (had[k]) opts[k] = "";
+        }
         if (opts.year && !/^\d{4}$/.test(opts.year)) throw siteErr("E-SITE-TAG", "Year: use four digits, such as 2024.");
         if (opts.track && !/^\d{1,3}(\/\d{1,3})?$/.test(opts.track)) throw siteErr("E-SITE-TAG", "Track number: a number such as 3, or 3/12.");
         if (v.replace) opts.replace = true;
-        if (!Object.keys(opts).length) throw siteErr("E-SITE-NOTHING", "Fill in at least one tag.");
+        if (!Object.keys(opts).length && !v.replace) throw siteErr("E-SITE-NOTHING", Object.keys(had).length ? "Nothing changed: edit a tag, or clear one to remove it." : "Fill in at least one tag.");
         return { pipeline: { steps: [{ tool: "audio.set-tags", opts }] } };
       },
     },
@@ -1137,6 +1183,21 @@
       ".xw-media{display:grid;gap:8px}",
       ".xw-media video,.xw-media audio{width:100%;max-height:320px;border-radius:var(--radius-md);background:var(--bg-sunken)}",
       ".xw-media audio{height:40px;background:transparent}",
+      ".xw-rng{display:grid;gap:8px}",
+      ".xw-rng__track{position:relative;height:56px;border-radius:var(--radius-md);background:var(--bg-sunken);border:1px solid var(--border-subtle);touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer;overflow:visible}",
+      ".xw-rng__pic{position:absolute;inset:0;width:100%;height:100%;border-radius:calc(var(--radius-md) - 1px);opacity:.9}",
+      ".xw-rng__shade{position:absolute;top:0;bottom:0;background:color-mix(in oklab,var(--bg-canvas) 68%,transparent)}",
+      ".xw-rng__sel{position:absolute;top:0;bottom:0;border-top:2px solid var(--accent-primary);border-bottom:2px solid var(--accent-primary);cursor:grab}",
+      ".xw-rng__track.is-drag .xw-rng__sel{cursor:grabbing}",
+      ".xw-rng__head{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--text-primary);pointer-events:none}",
+      ".xw-rng__h{position:absolute;top:-4px;bottom:-4px;width:14px;margin-left:-7px;padding:0;border:0;border-radius:var(--radius-sm);background:var(--accent-primary);cursor:ew-resize;box-shadow:0 1px 4px rgb(0 0 0/.3)}",
+      ".xw-rng__h::after{content:'';position:absolute;left:5px;right:5px;top:35%;bottom:35%;border-left:1px solid var(--on-accent);border-right:1px solid var(--on-accent);opacity:.8}",
+      ".xw-rng__h:focus-visible{outline:2px solid var(--text-primary);outline-offset:2px}",
+      ".xw-rng [hidden]{display:none!important}",
+      ".xw-rng--pt .xw-rng__h{width:6px;margin-left:-3px;border-radius:3px}.xw-rng--pt .xw-rng__h::after{display:none}.xw-rng--pt .xw-rng__head{display:none}",
+      ".xw-rng__bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}",
+      ".xw-rng__read{font:500 12.5px/18px var(--font-mono);color:var(--text-secondary)}",
+      "@media (pointer: coarse){.xw-rng__track{height:64px}.xw-rng__h{width:28px;margin-left:-14px}.xw-rng__h::after{left:12px;right:12px}.xw-rng--pt .xw-rng__h{width:12px;margin-left:-6px}}",
       ".xw-prev{display:grid;place-items:center;border-radius:var(--radius-md);background:var(--bg-sunken);padding:8px;min-width:0}",
       ".xw-prev img,.xw-prev video{display:block;max-width:100%;max-height:420px;height:auto;border-radius:var(--radius-sm,6px)}",
       ".xw-prev audio{width:100%}",
@@ -1150,6 +1211,210 @@
       "@media (pointer: coarse){.xw-tap{min-height:40px;min-width:40px}}",
     ].join("\n");
     document.head.append(s);
+  }
+
+  /* ------------------------------------------------ range strip (Trim audio, Trim video, Video to GIF)
+   * A picture of the whole file (waveform for audio, a row of frames for video) with two handles for the
+   * part to keep. Handles, typed times and the Set start / Set end buttons all stay in sync.
+   * range: { start, end } (end blank = to the end) or { start, len, maxLen } (a length field). */
+  const RANGE_MAX_DECODE = 160 * 1024 * 1024;
+  function makeRangeStrip(ctx, { player, file, isVideo, range, values, setField }) {
+    const { el } = ctx;
+    let dur = 0, a = 0, b = 0, dead = false, raf = 0, stopAt = null;
+    // One point instead of a range (Grab a frame): one handle, no shading, no "Play selection".
+    const point = Boolean(range.at);
+    const canvas = el("canvas", { class: "xw-rng__pic", "aria-hidden": "true" });
+    const shadeL = el("div", { class: "xw-rng__shade" });
+    const shadeR = el("div", { class: "xw-rng__shade" });
+    const sel = el("div", { class: "xw-rng__sel" });
+    const head = el("div", { class: "xw-rng__head" });
+    const mkHandle = (which) => el("button", { type: "button", class: `xw-rng__h xw-rng__h--${which}${point ? " xw-rng__h--pt" : ""}`, role: "slider", "aria-label": point ? "Frame to grab" : which === "a" ? "Start of the part to keep" : "End of the part to keep", "data-h": which });
+    const hA = mkHandle("a"), hB = mkHandle("b");
+    const track = el("div", { class: "xw-rng__track" }, canvas, shadeL, shadeR, sel, head, hA, hB);
+    const read = el("span", { class: "xw-rng__read", "aria-live": "polite" });
+    const playSel = el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Play selection" });
+    const node = el("div", { class: "xw-rng", hidden: true }, track, el("div", { class: "xw-rng__bar" }, read, playSel));
+    if (point) { hB.hidden = shadeL.hidden = shadeR.hidden = sel.hidden = playSel.hidden = true; node.classList.add("xw-rng--pt"); }
+
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const clock = (t) => { const d = Math.round(t * 10) / 10; const m = Math.floor(d / 60); return `${m}:${(d - m * 60).toFixed(1).padStart(4, "0")}`; };
+    const secs = (t) => (t < 60 ? `${(Math.round(t * 10) / 10).toFixed(1)} s` : clock(t));
+    const pct = (t) => `${dur ? (t / dur) * 100 : 0}%`;
+    function draw() {
+      if (!dur) return;
+      shadeL.style.left = "0"; shadeL.style.width = pct(a);
+      shadeR.style.left = pct(b); shadeR.style.right = "0";
+      sel.style.left = pct(a); sel.style.width = pct(b - a);
+      hA.style.left = pct(a); hB.style.left = pct(b);
+      for (const [h, t] of [[hA, a], [hB, b]]) {
+        h.setAttribute("aria-valuemin", "0"); h.setAttribute("aria-valuemax", String(Math.round(dur * 10) / 10));
+        h.setAttribute("aria-valuenow", String(Math.round(t * 10) / 10)); h.setAttribute("aria-valuetext", fmtTime(t));
+      }
+      const whole = a <= 0.05 && b >= dur - 0.05;
+      if (point) { read.textContent = `Frame at ${clock(a)} of ${clock(dur)} · drag, click the strip or use the arrow keys`; return; }
+      read.textContent = `${clock(a)} → ${clock(b)} · keeps ${secs(b - a)} of ${secs(dur)}${whole && range.end ? " (the whole file: drag a handle)" : ""}`;
+    }
+    /** Values typed in the fields → handles. */
+    function fromFields() {
+      if (!dur) return;
+      let s = 0, e = dur;
+      if (point) {
+        try { s = Number(parseTime(values[range.at])) || 0; } catch { s = a; }
+        a = b = clamp(s, 0, dur);
+        draw();
+        return;
+      }
+      try { s = Number(parseTime(values[range.start])) || 0; } catch { /* half-typed */ }
+      if (range.end) { try { const t = parseTime(values[range.end]); e = t === "" ? dur : Number(t); } catch { e = b || dur; } }
+      else if (range.len) { let l = NaN; try { l = Number(parseTime(values[range.len])); } catch { /* half-typed */ } e = s + (Number.isFinite(l) && l > 0 ? l : 3); }
+      a = clamp(s, 0, dur); b = clamp(e, a, dur);
+      draw();
+    }
+    /** Handles → fields. */
+    function toFields(which) {
+      if (point) { setField(range.at, a > 0.0005 ? fmtTime(a) : "0"); return; }
+      if (which !== "b") setField(range.start, a > 0.0005 ? fmtTime(a) : "0");
+      if (range.end && which !== "a") setField(range.end, b >= dur - 0.05 ? "" : fmtTime(b));
+      if (range.len) setField(range.len, fmtTime(Math.max(0.1, b - a)).replace(/^0:/, ""));
+    }
+    function move(which, t) {
+      const minGap = Math.min(0.1, dur / 20);
+      const maxLen = range.maxLen || Infinity;
+      // Tenths of a second, like the fields, so a dragged selection keeps its exact length.
+      if (t < dur - 0.05) t = Math.round(t * 10) / 10;
+      if (point) { a = b = clamp(t, 0, Math.max(0, dur - 0.04)); draw(); return; }
+      if (which === "a") a = clamp(t, Math.max(0, b - maxLen), b - minGap);
+      else if (which === "b") b = clamp(t, a + minGap, Math.min(dur, a + maxLen));
+      else { const w = b - a; a = clamp(t, 0, dur - w); b = a + w; }
+      draw();
+    }
+    const timeAt = (clientX) => { const r = track.getBoundingClientRect(); return r.width ? clamp(((clientX - r.left) / r.width) * dur, 0, dur) : 0; };
+    let drag = null;
+    track.addEventListener("pointerdown", (e) => {
+      if (!dur || e.button > 0) return;
+      const h = e.target.closest(".xw-rng__h");
+      const t = timeAt(e.clientX);
+      let which = h ? h.dataset.h : null;
+      if (!which && e.target === sel) which = "both";
+      if (!which && point) { move("a", t); toFields("a"); player.currentTime = a; moveHead(); which = "a"; }
+      if (!which) { player.currentTime = t; moveHead(); return; }
+      e.preventDefault();
+      drag = { which, off: which === "both" ? t - a : 0, id: e.pointerId };
+      track.setPointerCapture(e.pointerId);
+      track.classList.add("is-drag");
+      if (h) h.focus({ preventScroll: true });
+    });
+    track.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const t = timeAt(e.clientX);
+      move(drag.which, drag.which === "both" ? t - drag.off : t);
+      if (drag.which !== "both") { player.currentTime = drag.which === "a" ? a : b; moveHead(); }
+    });
+    const endDrag = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const w = drag.which; drag = null;
+      track.classList.remove("is-drag");
+      toFields(w === "both" ? null : w);
+    };
+    track.addEventListener("pointerup", endDrag);
+    track.addEventListener("pointercancel", endDrag);
+    for (const h of [hA, hB]) {
+      h.addEventListener("keydown", (e) => {
+        const step = e.shiftKey ? 1 : 0.1;
+        const which = h.dataset.h;
+        const cur = which === "a" ? a : b;
+        let t = null;
+        if (e.key === "ArrowLeft" || e.key === "ArrowDown") t = cur - step;
+        else if (e.key === "ArrowRight" || e.key === "ArrowUp") t = cur + step;
+        else if (e.key === "Home") t = 0;
+        else if (e.key === "End") t = dur;
+        if (t === null) return;
+        e.preventDefault();
+        move(which, t);
+        toFields(which);
+        if (point) { player.currentTime = a; moveHead(); }
+      });
+    }
+    function moveHead() {
+      if (!dur) return;
+      head.style.left = pct(clamp(player.currentTime || 0, 0, dur));
+      if (stopAt !== null && player.currentTime >= stopAt) { player.pause(); stopAt = null; playSel.textContent = "Play selection"; }
+    }
+    const loop = () => { moveHead(); if (!player.paused) raf = requestAnimationFrame(loop); };
+    player.addEventListener("play", () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); });
+    player.addEventListener("pause", () => { cancelAnimationFrame(raf); moveHead(); if (stopAt !== null) { stopAt = null; playSel.textContent = "Play selection"; } });
+    player.addEventListener("seeked", moveHead);
+    playSel.addEventListener("click", () => {
+      if (stopAt !== null) { player.pause(); return; }
+      player.currentTime = a;
+      stopAt = b - 0.02;
+      playSel.textContent = "Stop";
+      player.play().catch(() => { stopAt = null; playSel.textContent = "Play selection"; });
+    });
+
+    /* the picture: waveform (audio) or frames (video) */
+    async function paint() {
+      const W = Math.max(300, Math.round((track.clientWidth || 600) * Math.min(2, window.devicePixelRatio || 1)));
+      const H = Math.round(W * (56 / Math.max(300, track.clientWidth || 600)));
+      canvas.width = W; canvas.height = H;
+      const g = canvas.getContext("2d");
+      if (!g) return;
+      const css = getComputedStyle(node);
+      if (!isVideo) {
+        if (file.size > RANGE_MAX_DECODE || typeof OfflineAudioContext === "undefined") return;
+        let buf;
+        try {
+          const ac = new OfflineAudioContext(1, 1, 22050);
+          buf = await ac.decodeAudioData(await file.arrayBuffer());
+        } catch { return; }
+        if (dead) return;
+        const ch = [];
+        for (let c = 0; c < Math.min(2, buf.numberOfChannels); c++) ch.push(buf.getChannelData(c));
+        const n = ch[0].length, per = Math.max(1, Math.floor(n / W));
+        g.fillStyle = css.getPropertyValue("--accent-primary").trim() || "#c2410c";
+        let peakAll = 0;
+        const peaks = new Float32Array(W);
+        for (let x = 0; x < W; x++) {
+          let pk = 0;
+          const from = x * per, to = Math.min(n, from + per);
+          for (const d of ch) for (let i = from; i < to; i += 4) { const v = d[i] < 0 ? -d[i] : d[i]; if (v > pk) pk = v; }
+          peaks[x] = pk; if (pk > peakAll) peakAll = pk;
+        }
+        const k = peakAll > 0 ? (H / 2 - 2) / peakAll : 0;
+        for (let x = 0; x < W; x++) { const h = Math.max(1, peaks[x] * k); g.fillRect(x, H / 2 - h, 1, h * 2); }
+        node.dataset.pic = "wave";
+        return;
+      }
+      // Frames: a second, muted element seeks to evenly spaced times and draws each frame.
+      const v = document.createElement("video");
+      v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = player.currentSrc || player.src;
+      try {
+        await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = rej; setTimeout(rej, 8000); });
+        const ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 16 / 9;
+        const fw = Math.max(1, Math.round(H * ar));
+        const count = Math.max(2, Math.min(16, Math.ceil(W / fw)));
+        for (let i = 0; i < count && !dead; i++) {
+          const t = Math.min(dur - 0.05, ((i + 0.5) / count) * dur);
+          await new Promise((res) => { const done = () => { v.removeEventListener("seeked", done); res(); }; v.addEventListener("seeked", done); v.currentTime = Math.max(0, t); setTimeout(done, 3000); });
+          g.drawImage(v, i * (W / count), 0, W / count, H);
+        }
+        node.dataset.pic = "frames";
+      } catch { /* no picture: the handles still work */ }
+      finally { v.removeAttribute("src"); v.load(); }
+    }
+
+    function ready() {
+      const d = player.duration;
+      if (!Number.isFinite(d) || d <= 0 || dead) return;
+      dur = d;
+      node.hidden = false;
+      fromFields();
+      moveHead();
+      paint();
+    }
+    if (player.readyState >= 1) ready(); else player.addEventListener("loadedmetadata", ready, { once: true });
+    const hook = (key) => { if (point ? key === range.at : key === range.start || key === range.end || key === range.len) fromFields(); };
+    return { node, hook, destroy() { dead = true; cancelAnimationFrame(raf); } };
   }
 
   /** Build the tool page for one spec. models: MODELS ids the tool needs (E.ml). */
@@ -1207,7 +1472,7 @@
       } else {
         const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, autocomplete: "off", spellcheck: "false" });
         values[o.key] = o.def || "";
-        input.addEventListener("input", () => { values[o.key] = input.value; changed(); });
+        input.addEventListener("input", () => { values[o.key] = input.value; for (const h of fieldHooks) h(o.key); changed(); });
         input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act.run(); } });
         inputsByKey[o.key] = input;
         node = el("label", { class: "sx-field" }, el("span", { text: o.label }), input);
@@ -1215,9 +1480,11 @@
       fieldNodes.push([o, node]);
       return node;
     }
-    const setField = (key, v) => {
+    const fieldHooks = new Set();
+    const setField = (key, v, from) => {
       values[key] = v;
       if (inputsByKey[key]) inputsByKey[key].value = v;
+      for (const h of fieldHooks) if (h !== from) h(key);
     };
 
     const pwd = el("input", { type: "password", name: "password", autocomplete: spec.password === "new" ? "new-password" : "current-password" });
@@ -1281,7 +1548,40 @@
       clearView();
       drawFiles();
       changed();
+      if (spec.prefill) prefill();
     }
+    /** Read something from the first file (its tags) into the fields, in the background. */
+    let prefillSeq = 0;
+    async function prefill() {
+      const my = ++prefillSeq;
+      const f = files[0];
+      const keys = spec.prefill.keys;
+      values.__prefilled = {};
+      for (const k of keys) setField(k, "");
+      for (const n of mount.querySelectorAll(".xw-prefill")) n.remove();
+      if (!f) return;
+      const note = el("p", { class: "muted xw-prefill", text: "Reading the tags in this file…" });
+      listEl.after(note);
+      try {
+        const m = await loadManifest();
+        const pm = pickModule(m, { tools: [spec.prefill.tool] });
+        if (!pm) throw new Error("no module");
+        const { client } = await getClient();
+        const r = await client.run({ pipeline: { steps: [{ tool: spec.prefill.tool }] } }, [{ name: f.name, data: await f.arrayBuffer() }], { module: pm.name }).result;
+        if (my !== prefillSeq || kitGone()) return;
+        const res = (((r.summary && r.summary.inspect) || [])[0] || {}).result || {};
+        const got = {};
+        // A field typed into while the file was being read keeps what was typed.
+        for (const k of keys) if (typeof res[k] === "string" && res[k].trim()) { got[k] = res[k].trim(); if (!String(values[k] || "").trim()) setField(k, got[k]); }
+        values.__prefilled = got;
+        const n = Object.keys(got).length;
+        note.textContent = n ? `${n} tag${n === 1 ? "" : "s"} read from the file. Edit them, or clear a field to remove that tag.` : "This file has no tags yet.";
+        changed();
+      } catch {
+        if (my === prefillSeq) note.textContent = "The current tags could not be read; fill in the ones to set.";
+      }
+    }
+    const kitGone = () => !mount.isConnected;
     function drawFiles() {
       listEl.textContent = "";
       files.forEach((f, i) => listEl.append(el("li", {},
@@ -1291,6 +1591,7 @@
       if (files.length > 1) listEl.append(el("li", { class: "xw-files__all" }, el("span", { class: "muted", text: `${files.length} files · ${ctx.fmtBytes(files.reduce((s, f) => s + f.size, 0))}` }),
         el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Remove all", onClick: () => { files.length = 0; drawFiles(); changed(); } })));
       listEl.hidden = files.length === 0;
+      if (spec.prefill && !files.length && Object.keys(values.__prefilled || {}).length) prefill();
       drawMedia();
     }
     /** The input player for tools with time fields: play, then copy the time into a field. */
@@ -1312,10 +1613,18 @@
         onClick: () => { setField(key, fmtTime(player.currentTime)); changed(); ctx.toast(`${label.replace(/^Set |^Use /, "")}: ${fmtTime(player.currentTime)}`, "info"); },
       })));
       player.addEventListener("error", () => { media.hidden = true; }, { once: true });
-      media.append(player, btns);
+      media.append(player);
+      if (rangeStrip) { rangeStrip.destroy(); fieldHooks.delete(rangeStrip.hook); rangeStrip = null; }
+      if (spec.range) {
+        rangeStrip = makeRangeStrip(ctx, { player, file: f, isVideo, range: spec.range, values, setField: (k, v) => { setField(k, v, rangeStrip && rangeStrip.hook); changed(); } });
+        fieldHooks.add(rangeStrip.hook);
+        media.append(rangeStrip.node);
+      }
+      media.append(btns);
       media.hidden = false;
     }
-    ctx.onCleanup(() => { unload(media); if (mediaUrl) URL.revokeObjectURL(mediaUrl); });
+    let rangeStrip = null;
+    ctx.onCleanup(() => { if (rangeStrip) rangeStrip.destroy(); unload(media); if (mediaUrl) URL.revokeObjectURL(mediaUrl); });
 
     const drop = ctx.fileDrop({
       accept: spec.accept || "", multiple: Boolean(spec.multiple),
@@ -1668,6 +1977,24 @@
         const elapsed = Math.round(performance.now() - t0);
         showCancel(false);
         const outs = (res.outputs || []).filter((o) => o.data);
+        let postNote = "";
+        if (typeof spec.post === "function" && outs.length) {
+          const pr = await spec.post(outs, values, { setBusy, cancelled: () => state.cancelled });
+          checkCancel();
+          if (pr) {
+            postNote = pr.note || "";
+            if (pr.handled) for (let i = warnings.length - 1; i >= 0; i--) if (pr.handled.test(warnings[i])) warnings.splice(i, 1);
+          }
+        }
+        // Compression that does not help hands the original back, never a bigger file.
+        let keptOriginal = 0;
+        if (spec.keepSmaller) {
+          const byName = new Map(inputs.map((f) => [f.name, f]));
+          for (const o of outs) {
+            const src = o.input ? byName.get(o.input) : inputs.length === 1 && outs.length === 1 ? inputs[0] : null;
+            if (src && src.size > 0 && o.data.byteLength >= src.size) { o.data = await src.arrayBuffer(); keptOriginal++; }
+          }
+        }
         if (spec.render === "inspect") showInspect(inspect);
         else if (spec.render === "ocr-text") showOcrText(res, inputs[0]);
         else if (outs.length) showFiles(outs, inputs);
@@ -1678,6 +2005,10 @@
             ? ` ${Math.max(1, Math.round((1 - after / original.size) * 100))}% smaller than the original.`
             : " It is not smaller than the original, which is already well compressed: choose a smaller size or Smaller file.";
         }
+        if (postNote && keptOriginal < outs.length) note += postNote;
+        if (keptOriginal) note += keptOriginal === outs.length && outs.length === 1
+          ? " This PDF is already as small as this setting can make it, so you get the original back unchanged. Try Strong for a smaller file."
+          : ` ${keptOriginal} of ${outs.length} PDFs were already as small as this setting can make them; those are the originals, unchanged.`;
         finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length, note);
       } catch (e) {
         showCancel(false);
@@ -1708,11 +2039,18 @@
 
     function showFiles(outs, inputs) {
       const byName = new Map(inputs.map((f) => [f.name, f]));
+      const inNames = new Set(inputs.map((f) => f.name.toLowerCase()));
+      const suffix = OUT_SUFFIX[ctx.tool.id] || "";
+      const used = new Set();
       const list = outs.map((o) => {
         const mime = MIME[o.format] || undefined;
         const src = o.input ? byName.get(o.input) : inputs.length === 1 && outs.length === 1 ? inputs[0] : null;
         const sameKind = src && (spec.compareSize || extOf(src.name) === extOf(o.name));
-        return { name: spec.rename ? spec.rename(o.name, inputs) : o.name, bytes: new Uint8Array(o.data), mime, before: sameKind ? src.size : undefined };
+        let name = spec.rename ? spec.rename(o.name, inputs) : o.name;
+        // An edited copy never carries the exact name of the file it came from: "talk.wav" → "talk-trimmed.wav".
+        if (suffix && inNames.has(name.toLowerCase())) name = withSuffix(name, suffix);
+        name = uniqueName(name, used);
+        return { name, bytes: new Uint8Array(o.data), mime, before: sameKind ? src.size : undefined };
       });
       const stem = stemOf(inputs[0] && inputs[0].name);
       ctx.results(list, { zipName: `${stem}-${ctx.tool.id}.zip`, title: list.length > 1 ? `${list.length} files are ready` : undefined });

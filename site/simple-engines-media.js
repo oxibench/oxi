@@ -603,6 +603,24 @@
 .mx-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .mx-num { width: 104px; }
 .mx-color { display: flex; gap: 8px; align-items: center; }
+.mx-crophost { position: relative; }
+.mx-crop { position: absolute; box-sizing: border-box; border: 2px solid #fff; outline: 1px solid rgb(0 0 0 / .55); box-shadow: 0 0 0 9999px rgb(0 0 0 / .5); cursor: move; touch-action: none; }
+.mx-crop:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.mx-crop::before, .mx-crop::after { content: ""; position: absolute; pointer-events: none; border: 0 solid rgb(255 255 255 / .45); }
+.mx-crop::before { left: 33.33%; right: 33.33%; top: 0; bottom: 0; border-left-width: 1px; border-right-width: 1px; }
+.mx-crop::after { top: 33.33%; bottom: 33.33%; left: 0; right: 0; border-top-width: 1px; border-bottom-width: 1px; }
+.mx-crop__h { position: absolute; width: 16px; height: 16px; background: #fff; border: 1px solid rgb(0 0 0 / .5); border-radius: 3px; z-index: 1; }
+.mx-crop__h--nw { left: -8px; top: -8px; cursor: nwse-resize; } .mx-crop__h--se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.mx-crop__h--ne { right: -8px; top: -8px; cursor: nesw-resize; } .mx-crop__h--sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+@media (pointer: coarse) { .mx-crop__h { width: 26px; height: 26px; } .mx-crop__h--nw, .mx-crop__h--sw { left: -13px; } .mx-crop__h--ne, .mx-crop__h--se { right: -13px; } .mx-crop__h--nw, .mx-crop__h--ne { top: -13px; } .mx-crop__h--sw, .mx-crop__h--se { bottom: -13px; } }
+.mx-grid9 { display: grid; grid-template-columns: repeat(3, 36px); gap: 4px; }
+.mx-grid9 button { width: 36px; height: 30px; padding: 0; border: 1px solid var(--border-control); border-radius: var(--radius-sm); background: var(--bg-sunken); cursor: pointer; display: grid; place-items: center; }
+.mx-grid9 button::after { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--text-tertiary); }
+.mx-grid9 button[aria-pressed="true"] { border-color: var(--accent-primary); background: var(--accent-surface); }
+.mx-grid9 button[aria-pressed="true"]::after { background: var(--accent-primary); }
+.mx-grid9 button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+@media (pointer: coarse) { .mx-grid9 { grid-template-columns: repeat(3, 44px); } .mx-grid9 button { width: 44px; height: 40px; } }
+.mx-logo { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); }
 .mx-color input[type="color"] { width: 44px; height: 36px; padding: 2px; }
 .mx-pad { padding-top: 4px; }
 .sx-preview__box.mx-qrbox { background: #ffffff; }
@@ -1434,6 +1452,7 @@
       autoRun() { if (act) setTimeout(() => { if (!disposed && files.length) act.run(); }, 0); },
       get files() { return files; },
       get source() { return src; },
+      beforeImg,
     };
   }
 
@@ -1503,11 +1522,21 @@
     let maxSel, keepCb, byPx, wIn, hIn, lockCb, pctIn, anchor = ctx.prefs("anchor", "w");
     let ratioSel, zoomIn, posX, posY, sizeSel, radIn, angle, flipH, flipV, filterSel, target, pickIn, tolIn, softIn, edgeCb;
     let bgSel, padIn, barCb, wmText, wmPlace, wmOpacity, pixIn, scaleSeg, svgBg, icoBoxes, keepIcc, palCount;
+    let goalSel = null, goalKb = null, syncGoal = () => {};
+    let presetSel, fitSel, padSel, noUpCb;
+    let cropRead = null, syncCrop = () => {}, cropBox = null, freeRect = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+    let wmColor, wmKind, wmPos = "br", wmSize, wmAngle, wmLogo = null, wmLogoSrc = null, wmLogoSize = null, wmLogoSeq = 0, syncWm = () => {};
 
     if (mode === "compress") {
       maxSel = P("max", sel([["0", "Keep the size"], ["3840", "Fit in 3840 px (4K)"], ["2560", "Fit in 2560 px"], ["1920", "Fit in 1920 px (Full HD)"], ["1280", "Fit in 1280 px"], ["1024", "Fit in 1024 px"]]), "0");
       keepCb = check("keepSmaller", "Keep the original when it is already smaller", true);
-      add(fieldOf(el, "Format", fmtSel), qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
+      goalSel = P("goal", sel([["", "Off: I pick the quality"], ["50", "Under 50 KB"], ["100", "Under 100 KB"], ["200", "Under 200 KB"], ["500", "Under 500 KB"], ["1000", "Under 1 MB"], ["2000", "Under 2 MB"], ["custom", "Custom size…"]]), "");
+      goalSel.dataset.opt = "goal";
+      goalKb = P("goalKb", el("input", { type: "number", class: "mx-num", min: "5", max: "100000", step: "1", inputmode: "numeric", value: "300", "data-opt": "goalKb" }), "300");
+      const goalKbField = fieldOf(el, "Largest file size (KB)", goalKb);
+      syncGoal = () => { goalKbField.hidden = goalSel.value !== "custom"; if (goalSel.value) qField.hidden = true; };
+      goalSel.addEventListener("change", () => { syncQuality(); syncGoal(); });
+      add(fieldOf(el, "Format", fmtSel), fieldOf(el, "File size goal", goalSel), goalKbField, qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
     } else if (mode === "heic") {
       add(fieldOf(el, "Convert to", fmtSel), qField);
     } else if (mode === "convert") {
@@ -1520,23 +1549,56 @@
       wIn.placeholder = "Width"; hIn.placeholder = "Height";
       lockCb = check("lock", "Keep the aspect ratio", true);
       pctIn = P("pct", range(5, 400, 50, 5), 50);
+      presetSel = sel([["", "Custom size"], ["1080x1080", "Instagram post · 1080 × 1080"], ["1080x1350", "Instagram portrait · 1080 × 1350"], ["1080x1920", "Story, Reel, TikTok · 1080 × 1920"],
+        ["1280x720", "YouTube thumbnail · 1280 × 720"], ["1600x900", "X post · 1600 × 900"], ["1200x630", "Link preview (Open Graph) · 1200 × 630"], ["1584x396", "LinkedIn banner · 1584 × 396"],
+        ["1920x1080", "Full HD · 1920 × 1080"], ["3840x2160", "4K UHD · 3840 × 2160"], ["512x512", "App icon · 512 × 512"]]);
+      presetSel.dataset.opt = "preset";
+      fitSel = P("fit", sel([["cover", "Fill the box (crop the edges)"], ["contain", "Fit inside (add a border)"], ["stretch", "Stretch to the box"]]), "cover");
+      fitSel.dataset.opt = "fit";
+      padSel = P("pad", sel([["blur", "Blurred copy of the photo"], ["#ffffff", "White"], ["#000000", "Black"], ["none", "Transparent (PNG, WebP)"]]), "blur");
+      padSel.dataset.opt = "pad";
+      noUpCb = check("noUp", "Never make an image larger", false);
       const pxRow = el("div", { class: "sx-row" }, fieldOf(el, "Width (px)", wIn), fieldOf(el, "Height (px)", hIn));
       const pctField = fieldOf(el, "Scale", pctIn, outOf(pctIn, (v) => `${v}%`));
-      var syncResize = () => { const px = byPx.get() === "px"; pxRow.hidden = !px; lockCb.node.hidden = !px; pctField.hidden = px; }; // eslint-disable-line no-var
+      const presetField = fieldOf(el, "Size preset", presetSel);
+      const fitField = fieldOf(el, "Fit to the box", fitSel);
+      const padField = fieldOf(el, "Border", padSel);
+      var syncResize = () => { // eslint-disable-line no-var
+        const px = byPx.get() === "px";
+        pxRow.hidden = !px; lockCb.node.hidden = !px; pctField.hidden = px; presetField.hidden = !px;
+        fitField.hidden = !px || lockCb.cb.checked; padField.hidden = fitField.hidden || fitSel.value !== "contain";
+      };
       const ratioOf = () => { const s = bench && bench.source; return s ? s.w / s.h : 0; };
-      wIn.addEventListener("input", () => { anchor.set("w"); const r = ratioOf(); if (lockCb.cb.checked && r && Number(wIn.value) > 0) hIn.value = String(Math.max(1, Math.round(Number(wIn.value) / r))); });
-      hIn.addEventListener("input", () => { anchor.set("h"); const r = ratioOf(); if (lockCb.cb.checked && r && Number(hIn.value) > 0) wIn.value = String(Math.max(1, Math.round(Number(hIn.value) * r))); });
+      wIn.addEventListener("input", () => { presetSel.value = ""; anchor.set("w"); const r = ratioOf(); if (lockCb.cb.checked && r && Number(wIn.value) > 0) hIn.value = String(Math.max(1, Math.round(Number(wIn.value) / r))); });
+      hIn.addEventListener("input", () => { presetSel.value = ""; anchor.set("h"); const r = ratioOf(); if (lockCb.cb.checked && r && Number(hIn.value) > 0) wIn.value = String(Math.max(1, Math.round(Number(hIn.value) * r))); });
+      // A preset is an exact box: the ratio unlocks so the picture fills (or fits) it.
+      presetSel.addEventListener("change", () => {
+        const m = /^(\d+)x(\d+)$/.exec(presetSel.value);
+        if (!m) return;
+        wIn.value = m[1]; hIn.value = m[2];
+        if (lockCb.cb.checked) { lockCb.cb.checked = false; lockCb.cb.dispatchEvent(new Event("change", { bubbles: true })); }
+        syncResize();
+      });
+      lockCb.cb.addEventListener("change", syncResize);
+      fitSel.addEventListener("change", syncResize);
       syncResize();
-      add(groupOf(el, "Resize by", byPx.node), pxRow, lockCb.node, pctField, fieldOf(el, "Format", fmtSel), qField);
+      add(groupOf(el, "Resize by", byPx.node), presetField, pxRow, lockCb.node, fitField, padField, pctField, noUpCb.node, fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "crop") {
-      ratioSel = P("ratio", sel([["1", "1:1 Square"], ["1.3333", "4:3"], ["1.5", "3:2"], ["1.7778", "16:9"], ["0.8", "4:5 Portrait"], ["0.75", "3:4 Portrait"], ["0.5625", "9:16 Story"], ["orig", "Original ratio"]]), "1");
-      zoomIn = P("zoom", range(100, 400, 100), 100);
-      posX = P("x", range(0, 100, 50), 50);
-      posY = P("y", range(0, 100, 50), 50);
-      add(fieldOf(el, "Aspect ratio", ratioSel), fieldOf(el, "Zoom", zoomIn, outOf(zoomIn, (v) => `${v}%`)),
-        fieldOf(el, "Horizontal position", posX, outOf(posX, (v) => `${v}%`)), fieldOf(el, "Vertical position", posY, outOf(posY, (v) => `${v}%`)),
+      ratioSel = P("ratio", sel([["1", "1:1 Square"], ["free", "Free (drag any shape)"], ["1.3333", "4:3"], ["1.5", "3:2"], ["1.7778", "16:9"], ["0.8", "4:5 Portrait"], ["0.75", "3:4 Portrait"], ["0.5625", "9:16 Story"], ["2", "2:1 Banner"], ["orig", "Original ratio"]]), "1");
+      ratioSel.dataset.opt = "ratio";
+      zoomIn = P("zoom", range(100, 800, 100, 0.1), 100);
+      posX = P("x", range(0, 100, 50, 0.1), 50);
+      posY = P("y", range(0, 100, 50, 0.1), 50);
+      cropRead = el("output", { class: "mx-sub", "data-opt": "cropRead" });
+      const sliders = [fieldOf(el, "Zoom", zoomIn, outOf(zoomIn, (v) => `${Math.round(v)}%`)),
+        fieldOf(el, "Horizontal position", posX, outOf(posX, (v) => `${Math.round(v)}%`)), fieldOf(el, "Vertical position", posY, outOf(posY, (v) => `${Math.round(v)}%`))];
+      syncCrop = () => { for (const f of sliders) f.hidden = ratioSel.value === "free"; };
+      ratioSel.addEventListener("change", () => { syncCrop(); if (cropBox) cropBox.draw(); });
+      syncCrop();
+      add(fieldOf(el, "Aspect ratio", ratioSel), ...sliders,
+        el("p", { class: "mx-sub", text: "Drag the box on the picture to move it, or its corners to resize it. Arrow keys nudge it." }), cropRead,
         fieldOf(el, "Format", fmtSel), qField,
-        el("p", { class: "mx-sub" }, "Need a freehand crop? ",
+        el("p", { class: "mx-sub" }, "Straighten, rotate or edit more? ",
           el("button", { type: "button", class: "btn btn--ghost btn--sm mx-touch", text: "Open the image editor", onClick: () => ctx.openTool("image-editor", bench && bench.files.length ? [bench.files[0]] : null) })));
     } else if (mode === "circle") {
       sizeSel = P("size", sel([["0", "Original size"], ["1024", "1024 × 1024"], ["512", "512 × 512"], ["256", "256 × 256"], ["128", "128 × 128"]]), "512");
@@ -1568,10 +1630,53 @@
       barCb = check("bar", "Window title bar", true);
       add(fieldOf(el, "Backdrop", bgSel), fieldOf(el, "Padding", padIn, outOf(padIn, (v) => `${v}\u202Fpx`)), barCb.node, fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "watermark") {
-      wmText = P("text", el("input", { type: "text", value: "© Oxibench", maxlength: "120" }), "© Oxibench");
-      wmPlace = segOf(ctx, "place", [["center", "Centre"], ["tile", "Tiled"], ["corner", "Corner"]], "center", changed);
-      wmOpacity = P("opacity", range(10, 90, 45, 5), 45);
-      add(fieldOf(el, "Text", wmText), groupOf(el, "Placement", wmPlace.node), fieldOf(el, "Opacity", wmOpacity, outOf(wmOpacity, (v) => `${v}%`)), fieldOf(el, "Format", fmtSel), qField);
+      wmText = P("text", el("input", { type: "text", value: "© Oxibench", maxlength: "120", "data-opt": "wmText" }), "© Oxibench");
+      const textField = fieldOf(el, "Text", wmText);
+      wmColor = P("color", el("input", { type: "color", value: "#ffffff", "data-opt": "wmColor" }), "#ffffff");
+      const colorField = fieldOf(el, "Colour", el("span", { class: "mx-color" }, wmColor));
+      // A picture mark (a logo): read once, kept as a bitmap for the preview and every file.
+      const logoIn = el("input", { type: "file", accept: "image/png,image/webp,image/jpeg,image/svg+xml,image/gif", hidden: true, "data-opt": "wmLogo" });
+      const logoName = el("span", { text: "No picture yet" });
+      logoIn.addEventListener("change", async () => {
+        const f = logoIn.files && logoIn.files[0];
+        logoIn.value = "";
+        if (!f) return;
+        try {
+          const src = await decodeImage(f);
+          if (wmLogoSrc) wmLogoSrc.close();
+          wmLogoSrc = src; wmLogo = src.draw; wmLogoSize = [src.w, src.h]; wmLogoSeq++;
+          logoName.textContent = `${f.name} · ${src.w} × ${src.h}`;
+          changed();
+        } catch (e) { ctx.toast(e && e.message ? e.message : "That picture could not be read.", "err"); }
+      });
+      ctx.onCleanup(() => { if (wmLogoSrc) wmLogoSrc.close(); });
+      const logoField = el("div", { class: "sx-field" }, el("span", { text: "Picture" }),
+        el("div", { class: "mx-logo" }, el("button", { type: "button", class: "btn btn--ghost btn--sm mx-touch", text: "Choose picture…", onClick: () => logoIn.click() }), logoName, logoIn),
+        el("p", { class: "mx-sub", text: "A PNG or SVG logo with a transparent background works best." }));
+      wmKind = segOf(ctx, "kind", [["text", "Text"], ["logo", "Picture"]], "text", () => { syncWm(); changed(); });
+      // "corner" was the old third choice: it is the bottom-right position now.
+      if (ctx.prefs("place", "center").get() === "corner") { ctx.prefs("place", "center").set("pos"); ctx.prefs("pos", "br").set("br"); }
+      wmPlace = segOf(ctx, "place", [["center", "Centre"], ["tile", "Tiled"], ["pos", "Position"]], "center", () => { syncWm(); changed(); });
+      const posPref = ctx.prefs("pos", "br");
+      const POS = ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"];
+      const POS_NAME = { tl: "Top left", tc: "Top", tr: "Top right", ml: "Left", mc: "Middle", mr: "Right", bl: "Bottom left", bc: "Bottom", br: "Bottom right" };
+      wmPos = POS.includes(posPref.get()) ? posPref.get() : "br";
+      const posBtns = POS.map((k) => el("button", { type: "button", "aria-label": POS_NAME[k], title: POS_NAME[k], "aria-pressed": String(k === wmPos), "data-pos": k,
+        onClick: () => { wmPos = k; posPref.set(k); posBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.pos === k))); changed(); } }));
+      const posField = groupOf(el, "Position", el("div", { class: "mx-grid9" }, ...posBtns));
+      wmSize = P("size", range(0, 40, 0, 1), 0);
+      wmSize.dataset.opt = "wmSize";
+      wmAngle = P("angle", sel([["auto", "Auto (diagonal in the centre and tiled)"], ["0", "Level (0°)"], ["-30", "Rising 30°"], ["-45", "Rising 45°"], ["30", "Falling 30°"], ["45", "Falling 45°"], ["-90", "Upright (90°)"]]), "auto");
+      wmOpacity = P("opacity", range(10, 100, 45, 5), 45);
+      syncWm = () => {
+        const logo = wmKind.get() === "logo";
+        textField.hidden = logo; colorField.hidden = logo; logoField.hidden = !logo;
+        posField.hidden = wmPlace.get() !== "pos";
+      };
+      syncWm();
+      add(groupOf(el, "Mark", wmKind.node), textField, colorField, logoField, groupOf(el, "Placement", wmPlace.node), posField,
+        fieldOf(el, "Size", wmSize, outOf(wmSize, (v) => (Number(v) ? `${v}%` : "Auto"))), fieldOf(el, "Angle", wmAngle),
+        fieldOf(el, "Opacity", wmOpacity, outOf(wmOpacity, (v) => `${v}%`)), fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "pixelate") {
       pixIn = P("block", range(4, 64, 12), 12);
       add(fieldOf(el, "Block size", pixIn, outOf(pixIn, (v) => `${v}\u202Fpx`)), fieldOf(el, "Format", fmtSel), qField);
@@ -1597,8 +1702,9 @@
     } else if (mode === "base64") {
       add(el("p", { class: "mx-sub", text: "The original bytes are encoded as they are, so nothing is lost. Large images make very long strings: use a file for anything over a few hundred KB." }));
     }
-    if (fmtSel) fmtSel.addEventListener("change", syncQuality);
+    if (fmtSel) fmtSel.addEventListener("change", () => { syncQuality(); syncGoal(); });
     syncQuality();
+    syncGoal();
     optsBox.addEventListener("input", changed);
     optsBox.addEventListener("change", changed);
     ctx.options("Options", optsBox);
@@ -1635,6 +1741,139 @@
       }
       if (!(w > 0) && !(h > 0)) return [s.w, s.h];
       return [w > 0 ? w : s.w, h > 0 ? h : s.h];
+    }
+
+    /** The crop in source pixels: a ratio box (zoom and position sliders) or a free box. */
+    function cropRect(s) {
+      const W = s.w, H = s.h;
+      if (ratioSel.value === "free") {
+        const f = freeRect;
+        const sw = Math.max(1, Math.round(f.w * W)), sh = Math.max(1, Math.round(f.h * H));
+        return { sx: Math.min(W - sw, Math.round(f.x * W)), sy: Math.min(H - sh, Math.round(f.y * H)), sw, sh };
+      }
+      const target = ratioSel.value === "orig" ? W / H : Number(ratioSel.value) || 1;
+      const zoom = Math.max(1, Number(zoomIn.value) / 100 || 1);
+      let sw = W, sh = H;
+      if (W / H > target) sw = H * target; else sh = W / target;
+      sw /= zoom; sh /= zoom;
+      return { sx: (W - sw) * (Number(posX.value) / 100), sy: (H - sh) * (Number(posY.value) / 100), sw, sh };
+    }
+    /** The crop box drawn over the original: drag to move, corners to resize, arrows to nudge.
+     *  It writes back into the sliders (or the free box), so the preview and every file use it. */
+    function makeCropBox(img) {
+      const host = img.parentElement;
+      host.classList.add("mx-crophost");
+      const rect = el("div", { class: "mx-crop", tabindex: "0", role: "group", "aria-label": "Crop box. Drag to move; arrow keys nudge it, Shift for bigger steps." },
+        ...["nw", "ne", "sw", "se"].map((k) => el("span", { class: `mx-crop__h mx-crop__h--${k}`, "data-h": k })));
+      host.append(rect);
+      let drag = null;
+      const src = () => bench && bench.source;
+      const scale = () => { const s0 = src(); return s0 && img.offsetWidth ? s0.w / img.offsetWidth : 0; };
+      function draw() {
+        const s0 = src();
+        if (!s0 || !img.offsetWidth || !img.getAttribute("src")) { rect.hidden = true; return; }
+        const r = cropRect(s0), k = 1 / scale();
+        rect.hidden = false;
+        Object.assign(rect.style, { left: `${img.offsetLeft + r.sx * k}px`, top: `${img.offsetTop + r.sy * k}px`, width: `${r.sw * k}px`, height: `${r.sh * k}px` });
+        if (cropRead) cropRead.textContent = `Crop: ${Math.round(r.sw)} × ${Math.round(r.sh)} px, from ${Math.round(r.sx)}, ${Math.round(r.sy)}`;
+      }
+      const setSlider = (input, v) => { input.value = String(Math.round(v * 10) / 10); input.dispatchEvent(new Event("input", { bubbles: false })); };
+      /** Store a source-pixel box back into the controls. */
+      function store(b, s0) {
+        if (ratioSel.value === "free") {
+          freeRect = { x: b.sx / s0.w, y: b.sy / s0.h, w: b.sw / s0.w, h: b.sh / s0.h };
+        } else {
+          const base = (() => { const target = ratioSel.value === "orig" ? s0.w / s0.h : Number(ratioSel.value) || 1; return s0.w / s0.h > target ? s0.h * target : s0.w; })();
+          setSlider(zoomIn, Math.min(800, Math.max(100, (base / b.sw) * 100)));
+          const r = cropRect(s0);
+          setSlider(posX, s0.w - r.sw > 0.5 ? (Math.min(Math.max(0, b.sx), s0.w - r.sw) / (s0.w - r.sw)) * 100 : 50);
+          setSlider(posY, s0.h - r.sh > 0.5 ? (Math.min(Math.max(0, b.sy), s0.h - r.sh) / (s0.h - r.sh)) * 100 : 50);
+        }
+        draw();
+      }
+      rect.addEventListener("pointerdown", (e) => {
+        const s0 = src();
+        if (!s0 || e.button > 0) return;
+        e.preventDefault();
+        rect.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, h: e.target.dataset.h || null, x: e.clientX, y: e.clientY, r: cropRect(s0), s0, k: scale() };
+        rect.classList.add("is-drag");
+      });
+      rect.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const { r, s0, k } = drag;
+        const dx = (e.clientX - drag.x) * k, dy = (e.clientY - drag.y) * k;
+        const W = s0.w, H = s0.h, min = Math.max(8, Math.min(W, H) / 50);
+        if (!drag.h) { store({ sx: Math.min(W - r.sw, Math.max(0, r.sx + dx)), sy: Math.min(H - r.sh, Math.max(0, r.sy + dy)), sw: r.sw, sh: r.sh }, s0); return; }
+        // Resize from a corner: the opposite corner stays put.
+        const west = drag.h.includes("w"), north = drag.h.includes("n");
+        const ax = west ? r.sx + r.sw : r.sx, ay = north ? r.sy + r.sh : r.sy;
+        let px = Math.min(W, Math.max(0, (west ? r.sx : r.sx + r.sw) + dx)), py = Math.min(H, Math.max(0, (north ? r.sy : r.sy + r.sh) + dy));
+        let w = Math.max(min, Math.abs(px - ax)), h = Math.max(min, Math.abs(py - ay));
+        if (ratioSel.value !== "free") {
+          const ratio = r.sw / r.sh;
+          if (w / h > ratio) w = h * ratio; else h = w / ratio;
+          const maxW = west ? ax : W - ax, maxH = north ? ay : H - ay;
+          const f = Math.min(1, maxW / w, maxH / h); w *= f; h *= f;
+        }
+        store({ sx: west ? ax - w : ax, sy: north ? ay - h : ay, sw: w, sh: h }, s0);
+      });
+      const end = (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        drag = null; rect.classList.remove("is-drag");
+        for (const i of [zoomIn, posX, posY]) i.dispatchEvent(new Event("change", { bubbles: false })); // remembered
+        changed();
+      };
+      rect.addEventListener("pointerup", end);
+      rect.addEventListener("pointercancel", end);
+      rect.addEventListener("keydown", (e) => {
+        const s0 = src();
+        const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (!s0 || !d) return;
+        e.preventDefault();
+        const r = cropRect(s0), step = Math.max(1, Math.round(Math.min(s0.w, s0.h) * (e.shiftKey ? 0.1 : 0.01)));
+        store({ sx: Math.min(s0.w - r.sw, Math.max(0, r.sx + d[0] * step)), sy: Math.min(s0.h - r.sh, Math.max(0, r.sy + d[1] * step)), sw: r.sw, sh: r.sh }, s0);
+        changed();
+      });
+      img.addEventListener("load", () => requestAnimationFrame(draw));
+      const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => draw()) : null;
+      if (ro) ro.observe(host);
+      ctx.onCleanup(() => { if (ro) ro.disconnect(); });
+      return { draw };
+    }
+
+    /** Resize: proportional, stretched, or into an exact box (fill = crop, fit = border). */
+    async function drawResize(s) {
+      let [tw, th] = resizeTarget(s);
+      const box = byPx.get() === "px" && !lockCb.cb.checked && Number(wIn.value) > 0 && Number(hIn.value) > 0 && fitSel.value !== "stretch";
+      const noUp = noUpCb.cb.checked;
+      if (!box) {
+        if (noUp && (tw > s.w || th > s.h)) { const k = Math.min(s.w / tw, s.h / th); tw = Math.max(1, Math.round(tw * k)); th = Math.max(1, Math.round(th * k)); }
+        return drawScaled(s, tw, th);
+      }
+      let k = fitSel.value === "cover" ? Math.max(tw / s.w, th / s.h) : Math.min(tw / s.w, th / s.h);
+      if (noUp) k = Math.min(1, k);
+      const dw = Math.max(1, Math.round(s.w * k)), dh = Math.max(1, Math.round(s.h * k));
+      const pic = await drawScaled(s, dw, dh);
+      const c = makeCanvas(tw, th);
+      const g = c.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      if (dw < tw || dh < th) {
+        const pad = padSel.value;
+        if (pad === "blur") {
+          // The same photo, filling the box, blurred and a little darker, behind the sharp copy.
+          const kk = Math.max(tw / s.w, th / s.h);
+          const bw = s.w * kk, bh = s.h * kk;
+          const blurPx = Math.max(8, Math.round(Math.max(tw, th) / 40));
+          if (ctxFilterWorks) g.filter = `blur(${blurPx}px) brightness(85%)`;
+          g.drawImage(s.draw, (tw - bw) / 2 - blurPx, (th - bh) / 2 - blurPx, bw + blurPx * 2, bh + blurPx * 2);
+          g.filter = "none";
+          if (!ctxFilterWorks) { g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, 0, tw, th); }
+        } else if (pad !== "none") { g.fillStyle = pad; g.fillRect(0, 0, tw, th); }
+      }
+      g.drawImage(pic, Math.round((tw - dw) / 2), Math.round((th - dh) / 2));
+      freeCanvas(pic);
+      return c;
     }
 
     const ctxFilterWorks = (() => { try { const g = document.createElement("canvas").getContext("2d"); g.filter = "blur(1px)"; return g.filter === "blur(1px)"; } catch { return false; } })();
@@ -1726,14 +1965,9 @@
         const k = max && Math.max(W, H) > max ? max / Math.max(W, H) : 1;
         return drawScaled(s, Math.max(1, Math.round(W * k)), Math.max(1, Math.round(H * k)));
       }
-      if (mode === "resize") { const [tw, th] = resizeTarget(s); return drawScaled(s, tw, th); }
+      if (mode === "resize") return drawResize(s);
       if (mode === "crop") {
-        const target = ratioSel.value === "orig" ? W / H : Number(ratioSel.value) || 1;
-        const zoom = Math.max(1, Number(zoomIn.value) / 100 || 1);
-        let sw = W, sh = H;
-        if (W / H > target) sw = H * target; else sh = W / target;
-        sw /= zoom; sh /= zoom;
-        const sx = (W - sw) * (Number(posX.value) / 100), sy = (H - sh) * (Number(posY.value) / 100);
+        const { sx, sy, sw, sh } = cropRect(s);
         c = makeCanvas(Math.max(1, Math.round(sw)), Math.max(1, Math.round(sh))); g = c.getContext("2d");
         g.imageSmoothingQuality = "high";
         g.drawImage(s.draw, sx, sy, sw, sh, 0, 0, c.width, c.height);
@@ -1808,32 +2042,55 @@
       if (mode === "watermark") {
         c = makeCanvas(W, H); g = c.getContext("2d");
         g.drawImage(s.draw, 0, 0, W, H);
-        const text = wmText.value.trim() || "©";
+        const logo = wmKind.get() === "logo";
+        if (logo && !wmLogo) throw fail("Choose a picture for the watermark first (Options → Picture).", "E-IMAGE-OPTIONS");
         const place = wmPlace.get();
         const alpha = (Number(wmOpacity.value) || 45) / 100;
-        const size = Math.max(12, Math.round(Math.min(W, H * 1.6) / (place === "tile" ? 14 : place === "corner" ? 22 : 9)));
-        const font = (px) => `600 ${px}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-        g.font = font(size);
-        g.fillStyle = `rgba(255,255,255,${alpha})`;
-        g.strokeStyle = `rgba(0,0,0,${alpha * 0.8})`;
-        g.lineWidth = Math.max(1, size / 22);
-        g.textBaseline = "middle";
-        const stamp = (x, y, rot) => { g.save(); g.translate(x, y); g.rotate(rot); g.strokeText(text, 0, 0); g.fillText(text, 0, 0); g.restore(); };
-        if (place === "tile") {
-          g.textAlign = "center";
-          const stepX = Math.max(g.measureText(text).width * 1.6, size * 4), stepY = size * 4;
-          let row = 0;
-          for (let y = stepY / 2; y < H + stepY; y += stepY, row++) for (let x = ((row % 2) * stepX) / 2; x < W + stepX; x += stepX) stamp(x, y, -0.35);
-        } else if (place === "corner") {
-          g.textAlign = "right";
-          const m = Math.round(size * 0.9);
-          stamp(W - m, H - m, 0);
+        const sizePct = Number(wmSize.value) || 0;
+        const angSel = wmAngle.value;
+        const rot = ((angSel === "auto" ? (place === "pos" ? 0 : -20) : Number(angSel) || 0) * Math.PI) / 180;
+        const short = Math.min(W, H);
+        // The mark's own size before rotation: text height or picture width follow "Size" (Auto keeps the old look).
+        let mw, mh, drawMark;
+        if (logo) {
+          const [lw, lh] = wmLogoSize;
+          const frac = sizePct ? sizePct / 100 : place === "tile" ? 0.12 : place === "pos" ? 0.16 : 0.3;
+          mw = Math.max(4, W * frac); mh = (mw * lh) / lw;
+          if (mh > H * 0.9) { mh = H * 0.9; mw = (mh * lw) / lh; }
+          drawMark = () => { g.drawImage(wmLogo, -mw / 2, -mh / 2, mw, mh); };
         } else {
-          g.textAlign = "center";
-          const fit = Math.min(1, (W * 0.85) / Math.max(1, g.measureText(text).width));
-          if (fit < 1) g.font = font(Math.max(10, Math.floor(size * fit)));
-          stamp(W / 2, H / 2, -0.35);
+          const text = wmText.value.trim() || "©";
+          let size = sizePct ? Math.max(6, Math.round((short * sizePct) / 100)) : Math.max(12, Math.round(Math.min(W, H * 1.6) / (place === "tile" ? 14 : place === "pos" ? 22 : 9)));
+          const font = (px) => `600 ${px}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+          g.font = font(size);
+          if (place === "center" && !sizePct) { const fit = Math.min(1, (W * 0.85) / Math.max(1, g.measureText(text).width)); if (fit < 1) { size = Math.max(10, Math.floor(size * fit)); g.font = font(size); } }
+          mw = g.measureText(text).width; mh = size;
+          const hex = /^#([0-9a-f]{6})$/i.exec(wmColor.value) ? wmColor.value : "#ffffff";
+          const n = parseInt(hex.slice(1), 16), r = n >> 16, gg = (n >> 8) & 255, bb = n & 255;
+          const dark = 0.2126 * r + 0.7152 * gg + 0.0722 * bb < 110;
+          g.textAlign = "center"; g.textBaseline = "middle";
+          g.lineWidth = Math.max(1, size / 22);
+          g.fillStyle = `rgba(${r},${gg},${bb},1)`;
+          // A thin outline in the opposite tone keeps the mark readable on any part of the photo.
+          g.strokeStyle = dark ? "rgba(255,255,255,0.8)" : "rgba(0,0,0,0.8)";
+          drawMark = () => { g.strokeText(text, 0, 0); g.fillText(text, 0, 0); };
         }
+        const bw = Math.abs(mw * Math.cos(rot)) + Math.abs(mh * Math.sin(rot));
+        const bh = Math.abs(mw * Math.sin(rot)) + Math.abs(mh * Math.cos(rot));
+        g.globalAlpha = alpha;
+        const stamp = (x, y) => { g.save(); g.translate(x, y); g.rotate(rot); drawMark(); g.restore(); };
+        if (place === "tile") {
+          const stepX = Math.max(bw * 1.5, mh * 4), stepY = Math.max(bh * 1.6, mh * 3);
+          let row = 0;
+          for (let y = stepY / 2; y < H + stepY; y += stepY, row++) for (let x = ((row % 2) * stepX) / 2; x < W + stepX; x += stepX) stamp(x, y);
+        } else if (place === "pos") {
+          const m = Math.round(short * 0.04);
+          const col = wmPos[1], rowK = wmPos[0];
+          const x = col === "l" ? m + bw / 2 : col === "r" ? W - m - bw / 2 : W / 2;
+          const y = rowK === "t" ? m + bh / 2 : rowK === "b" ? H - m - bh / 2 : H / 2;
+          stamp(x, y);
+        } else stamp(W / 2, H / 2);
+        g.globalAlpha = 1;
         return c;
       }
       if (mode === "pixelate") {
@@ -1986,6 +2243,8 @@
         freeCanvas(c);
         return { blob, name, w: side, h: side, cap: `ICO · ${side} px · ${ctx.fmtBytes(blob.size)}` };
       }
+      const goal = mode === "compress" ? goalBytes() : 0;
+      if (goal) return compressToGoal(file, s, c, goal, cancelled, stem);
       if (mime === "image/jpeg" || mime === "image/bmp") { const f = flatten(c); freeCanvas(c); c = f; }
       try { blob = await encodeCanvas(c, mime, Number(qIn.value) / 100, cancelled); } finally { freeCanvas(c); }
       if (mode === "compress" && keepCb.cb.checked && s.type !== "image/heic" && blob.size >= file.size && w === s.w && h === s.h) {
@@ -1994,8 +2253,68 @@
       return { blob, name, w, h };
     }
 
+    /** The size goal in bytes, or 0 when off. */
+    function goalBytes() {
+      if (!goalSel || !goalSel.value) return 0;
+      const kb = goalSel.value === "custom" ? Number(goalKb.value) : Number(goalSel.value);
+      if (!Number.isFinite(kb) || kb < 5) throw fail("Enter a file size goal of at least 5 KB.", "E-IMAGE-OPTIONS");
+      return Math.round(kb * 1000);
+    }
+    const kbText = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)} MB` : `${Math.round(n / 1000)} KB`);
+    /** Smallest change that meets a size goal: first the highest quality that fits (binary search),
+     *  then, only if even low quality is too big, a smaller picture. PNG and BMP have no quality, so
+     *  a goal writes WebP (keeps transparency) or keeps JPEG. */
+    async function compressToGoal(file, s, c0, goal, cancelled, stem) {
+      if (keepCb.cb.checked && file.size <= goal && c0.width === s.w && c0.height === s.h && s.type !== "image/heic") {
+        freeCanvas(c0);
+        return { blob: file.slice(0, file.size, file.type), name: file.name, w: s.w, h: s.h, note: `Already under ${kbText(goal)}: kept the original.` };
+      }
+      let mime = resolveMime(s.type);
+      if (!["image/jpeg", "image/webp"].includes(mime)) mime = "image/webp";
+      const ext = FMT_EXT[mime];
+      let c = c0, scale = 1, best = null;
+      for (let round = 0; round < 10 && !best; round++) {
+        if (round) {
+          const w = Math.max(16, Math.round(c0.width * scale)), h = Math.max(16, Math.round(c0.height * scale));
+          if (c !== c0) freeCanvas(c);
+          c = makeCanvas(w, h);
+          const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(c0, 0, 0, w, h);
+        }
+        const src = mime === "image/jpeg" ? flatten(c) : c;
+        let lo = 0.05, hi = 0.95, smallest = null;
+        // Try the top first: a picture that fits at 95% needs no search.
+        const top = await encodeCanvas(src, mime, hi, cancelled);
+        if (top.size <= goal) best = { blob: top, q: hi };
+        else {
+          for (let i = 0; i < 7; i++) {
+            if (cancelled()) throw fail("Stopped.", CANCELLED);
+            const q = (lo + hi) / 2;
+            const b = await encodeCanvas(src, mime, q, cancelled);
+            if (b.size <= goal) { best = { blob: b, q }; lo = q; } else { hi = q; smallest = b; }
+          }
+          if (!best) {
+            const b = await encodeCanvas(src, mime, 0.05, cancelled);
+            if (b.size <= goal) best = { blob: b, q: 0.05 }; else smallest = b;
+          }
+        }
+        if (src !== c) freeCanvas(src);
+        if (!best) {
+          if (c.width <= 16 || c.height <= 16) break;
+          // Bytes scale roughly with the pixel count: aim a little under.
+          scale *= Math.min(0.85, Math.max(0.3, Math.sqrt(goal / Math.max(1, smallest.size)) * 0.92));
+        }
+      }
+      const w = c.width, h = c.height;
+      if (c !== c0) freeCanvas(c);
+      freeCanvas(c0);
+      if (!best) throw fail(`This picture cannot get under ${kbText(goal)}, even very small. Choose a larger goal.`, "E-IMAGE-GOAL");
+      const q = Math.round(best.q * 100);
+      const note = w === s.w && h === s.h ? `Under ${kbText(goal)} at ${q}% quality.` : `Under ${kbText(goal)}: ${q}% quality and scaled to ${w} × ${h} (low quality alone was not enough).`;
+      return { blob: best.blob, name: `${stem}-small.${ext}`, w, h, note };
+    }
+
     const key = () => [...optsBox.querySelectorAll("input, select")].map((n) => (n.type === "checkbox" ? n.checked : n.value)).join("|")
-      + [byPx, angle, target, wmPlace, scaleSeg, svgBg, palCount].map((x) => (x ? x.get() : "")).join("|") + (anchor ? anchor.get() : "");
+      + [byPx, angle, target, wmPlace, scaleSeg, svgBg, palCount, wmKind].map((x) => (x ? x.get() : "")).join("|") + (anchor ? anchor.get() : "") + `|${wmPos}|${wmLogoSeq}`;
 
     bench = imageBench(ctx, {
       multiple: !M.live,
@@ -2005,6 +2324,7 @@
       sample: M.sample || (() => makeSampleImageFile(mode === "bgremove" ? "image/png" : "image/jpeg")),
       key, render,
       onSource(s) {
+        if (cropBox) requestAnimationFrame(() => cropBox.draw());
         if (mode === "resize" && !wIn.value && !hIn.value) { wIn.value = String(s.w); hIn.value = String(s.h); }
         else if (mode === "resize" && lockCb.cb.checked) {
           if (anchor.get() === "h" && Number(hIn.value) > 0) wIn.value = String(Math.max(1, Math.round((Number(hIn.value) * s.w) / s.h)));
@@ -2012,6 +2332,10 @@
         }
       },
     });
+    if (mode === "crop") {
+      cropBox = makeCropBox(bench.beforeImg);
+      optsBox.addEventListener("input", () => cropBox.draw());
+    }
     if (ctx.files && ctx.files.length) {
       bench.take(M.live ? [ctx.files[0]] : ctx.files, true);
       if (!M.live) bench.autoRun();

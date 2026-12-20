@@ -71,6 +71,11 @@ export async function merge(T) {
   const out = outs.length ? readPdf(outs[outs.length - 1]) : null;
   T.ok('merge: produced one PDF', Boolean(out) && out.header.startsWith('%PDF-'), `blobs=${outs.length}`);
   if (out) {
+    const marks = [...out.raw.matchAll(/\/Title <([0-9A-Fa-f]*)>\s*\/Parent \d+ 0 R\s*\/Dest \[(\d+) 0 R \/Fit\]/g)].map((m) => {
+      const h = Buffer.from(m[1], 'hex');
+      return [h[0] === 0xfe && h[1] === 0xff ? h.subarray(2).swap16().toString('utf16le') : h.toString('latin1'), out.pages.findIndex((pg) => pg.id === Number(m[2])) + 1];
+    });
+    T.ok('merge: one bookmark per file, named after it, pointing at its first page', /\/Type \/Outlines/.test(out.raw) && /\/PageMode \/UseOutlines/.test(out.raw) && JSON.stringify(marks) === JSON.stringify([['c', 1], ['a', 2], ['b', 4]]), JSON.stringify(marks));
     T.ok('merge: 5 pages in the chosen order (Charlie 1, Alpha 2, Alpha 3, Bravo 1, Bravo 2)', JSON.stringify(texts(out)) === JSON.stringify(['Charlie 1', 'Alpha 2', 'Alpha 3', 'Bravo 1', 'Bravo 2']), JSON.stringify(texts(out)));
     T.ok('merge: landscape page sizes kept (612x792 ×3, 792x612 ×2)', JSON.stringify(out.pages.map((x) => `${x.w}x${x.h}`)) === JSON.stringify(['612x792', '612x792', '612x792', '792x612', '792x612']), JSON.stringify(out.pages.map((x) => `${x.w}x${x.h}`)));
     const eng = await engineProbe(p, outs[outs.length - 1]);
@@ -79,6 +84,12 @@ export async function merge(T) {
   const names = await resultNames(p);
   T.ok('merge: result list names the file from the File name option', names.length === 1 && names[0] === 'my book.pdf', JSON.stringify(names));
   T.ok('merge: result shows the page count title', /Merged 3 PDFs into 5 pages/.test(await text(p, '.sx-res__title')), await text(p, '.sx-res__title'));
+  await p.ev(`(() => { const c = document.querySelector('.sx-sec--opts input[data-opt=bookmarks]'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await clearBlobs(p);
+  await run(p);
+  const plain = (await pdfBlobs(p)).pop();
+  T.ok('merge: with bookmarks off there is no outline', plain && !/\/Outlines/.test(Buffer.from(plain).toString('latin1')) && readPdf(plain).pages.length === 5);
+  await p.ev(`(() => { const c = document.querySelector('.sx-sec--opts input[data-opt=bookmarks]'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   T.ok('merge: result has Download and Use in…', await p.ev(`/Download/.test(document.querySelector('.sx-res')?.innerText) && /Use in/.test(document.querySelector('.sx-res')?.innerText)`));
   await standardChecks(T, p, 'merge');
 
@@ -132,7 +143,14 @@ export async function split(T) {
   T.ok('split: file card shows pages and size', /six\.pdf/.test(await text(p, '.pt-card')) && /6 pages/.test(await text(p, '.pt-card')), await text(p, '.pt-card'));
   T.ok('split: a page grid with one cell per page', (await p.ev(`document.querySelectorAll('.pt-grid .pt-page').length`)) === 6);
   T.ok('split: page pictures arrive from the engine', await (async () => { for (let i = 0; i < 40; i++) { if (await p.ev(`document.querySelectorAll('.pt-grid .pt-sheet img[src]').length === 6`)) return true; await p.sleep(500); } return false; })());
-  T.ok('split: nothing selected → action disabled', (await railBtn(p)).disabled === true);
+  T.ok('split: nothing selected → the action splits every page', (await railBtn(p)).disabled === false && /Split into 6 PDFs/.test((await railBtn(p)).label) && /every page becomes its own PDF/.test(await text(p, '.sx-sec--opts')), JSON.stringify(await railBtn(p)));
+  await clearBlobs(p);
+  await run(p);
+  {
+    const names = await resultNames(p);
+    const all = (await pdfBlobs(p)).map(readPdf);
+    T.ok('split: with nothing picked, 6 one-page PDFs named -page-1 … -page-6', names.length === 6 && names[0] === 'six-page-1.pdf' && names[5] === 'six-page-6.pdf' && all.length === 6 && all.every((d, i) => JSON.stringify(texts(d)) === JSON.stringify([`Split ${i + 1}`])), JSON.stringify(names));
+  }
 
   // click-select with shift range, text in sync
   await click(p, '.pt-grid .pt-page:nth-child(2)');
@@ -140,6 +158,18 @@ export async function split(T) {
   await p.sleep(100);
   T.ok('split: click + shift-click select 2-4 and fill the box', (await p.ev(`document.querySelector('.sx-sec--opts input[type=text]').value`)) === '2-4' && /Extract 3 pages/.test((await railBtn(p)).label), await p.ev(`document.querySelector('.sx-sec--opts input[type=text]').value`));
   T.ok('split: selected cells are marked', (await p.ev(`[...document.querySelectorAll('.pt-grid .pt-page')].map((c) => c.getAttribute('aria-pressed')).join()`)) === 'false,true,true,true,false,false');
+  // "each selected page as its own PDF"
+  await p.ev(`document.querySelector('[data-opt=separate]').click()`);
+  await p.sleep(80);
+  T.ok('split: "each selected page as its own PDF" turns 2-4 into 3 files', /Split into 3 PDFs/.test((await railBtn(p)).label), (await railBtn(p)).label);
+  await clearBlobs(p);
+  await run(p);
+  {
+    const all = (await pdfBlobs(p)).map(readPdf);
+    T.ok('split: separate files hold pages 2, 3 and 4', all.length === 3 && JSON.stringify(all.map(texts)) === JSON.stringify([['Split 2'], ['Split 3'], ['Split 4']]), JSON.stringify(all.map(texts)));
+  }
+  await p.ev(`document.querySelector('[data-opt=separate]').click()`);
+  await p.sleep(80);
 
   // typed range, reversed, with a repeat-free order
   await setValue(p, '.sx-sec--opts input[type=text]', '5-3, 1');

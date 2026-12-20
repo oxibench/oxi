@@ -181,6 +181,30 @@ if (want('image-compress')) {
   ok('compress 6000×4000: output decodes at 6000 × 4000', bigOut.w === 6000 && bigOut.h === 4000, bigOut);
   ok('compress 6000×4000: no main-thread task over 400 ms', bigOut.longest < 400, bigOut);
   await T(`window.__big = null`);
+
+  // File size goal: the highest quality under the goal, then a smaller picture only when needed.
+  await T(`[...document.querySelectorAll(".mx-head button")].find((b) => /Clear all/.test(b.textContent))?.click()`);
+  await sleep(100);
+  await T(`__T.drop([await __T.photo(1600, 1000, "goal.jpg", 0.98), await __T.photoPng(1200, 900, "goal.png")])`);
+  await previewReady();
+  ok('compress goal: the quality slider hides once a size goal is chosen', await T(`__T.setVal("[data-opt=goal]", "100"); await new Promise((r) => setTimeout(r, 300)); const q = [...document.querySelectorAll(".sx-sec--opts .sx-field")].find((f) => /^Quality/.test(f.textContent)); return q && q.hidden`));
+  ok('compress goal: run under 100 KB', (await runAction()) === 'ok');
+  let g = await T(`const d = await __T.downloads(); return Promise.all(d.map(async (x) => ({ name: x.name, ...(await __T.info(x.blob)) })))`);
+  let notes = await p.ev('[...document.querySelectorAll(".sx-wb__res .sx-res__note")].map((n) => n.textContent)');
+  ok('compress goal: both files are at most 100 KB, at full size, JPEG stays JPEG and PNG becomes WebP', g.length === 2 && g.every((x) => x.size <= 100000 && x.size > 40000 && !x.decodeErr) && g[0].w === 1600 && g[1].w === 1200 && g[0].name === 'goal-small.jpg' && g[1].name === 'goal-small.webp', g.map((x) => [x.name, x.size, x.w]));
+  ok('compress goal: each result says the quality it used', notes.length === 2 && notes.every((n) => /^Under 100 KB at \d+% quality\.$/.test(n)), notes);
+  await T(`__T.setVal("[data-opt=goal]", "custom"); __T.setVal("[data-opt=goalKb]", "8")`);
+  await sleep(300);
+  ok('compress goal: run under a custom 8 KB', (await runAction()) === 'ok');
+  g = await T(`const d = await __T.downloads(); return Promise.all(d.map(async (x) => ({ name: x.name, ...(await __T.info(x.blob)) })))`);
+  notes = await p.ev('[...document.querySelectorAll(".sx-wb__res .sx-res__note")].map((n) => n.textContent)');
+  ok('compress goal: 8 KB needs a smaller picture, and the note says so', g.length === 2 && g.every((x) => x.size <= 8000 && x.w < 1600 && !x.decodeErr) && notes.every((n) => /Under 8 KB: \d+% quality and scaled to \d+ × \d+/.test(n)), { g: g.map((x) => [x.name, x.size, x.w, x.h]), notes });
+  await T(`__T.setVal("[data-opt=goalKb]", "1")`);
+  await sleep(300);
+  await runAction();
+  const gErr = await waitFor('/E-IMAGE-OPTIONS/.test(__T.status()) && __T.status()');
+  ok('compress goal: a goal under 5 KB is refused with a code', /at least 5 KB/.test(gErr || ''), gErr);
+  await T(`__T.setVal("[data-opt=goal]", "")`);
 }
 
 if (want('image-convert')) {
@@ -220,6 +244,33 @@ if (want('image-resize')) {
   await runAction();
   o = await T(`const d = await __T.downloads(); return Promise.all(d.map(async (x) => ({ name: x.name, ...(await __T.info(x.blob)) })))`);
   ok('resize: 25% applies to each file of a batch', o.length === 2 && o.some((x) => x.w === 400 && x.h === 250) && o.some((x) => x.w === 50 && x.h === 25), o.map((x) => [x.name, x.w, x.h]));
+  // Presets, fill / fit, border and "never larger".
+  await T(`[...document.querySelectorAll(".mx-head button")].find((b) => /Clear all/.test(b.textContent))?.click()`);
+  await p.ev('__T.seg("Pixels")'); await sleep(100);
+  await T(`__T.drop([await __T.quadJpg(1600, 1000)])`);
+  await previewReady();
+  await T(`__T.setVal("[data-opt=preset]", "1080x1080")`); await sleep(500);
+  const rz = await p.ev('({ w: document.querySelectorAll(".sx-sec--opts input.mx-num")[0].value, h: document.querySelectorAll(".sx-sec--opts input.mx-num")[1].value, fit: !document.querySelector("[data-opt=fit]").closest(".sx-field").hidden })');
+  ok('resize: a preset fills in 1080 × 1080, unlocks the ratio and shows Fit to the box', rz.w === '1080' && rz.h === '1080' && rz.fit, rz);
+  await runAction();
+  o = await T(`const d = await __T.downloads(); return { name: d[0].name, ...(await __T.info(d[0].blob, [[20, 20], [1060, 20], [540, 540]])) }`);
+  ok('resize: Fill crops a 1600 × 1000 photo to a full 1080 × 1080 square (red and green corners, no border)', o.w === 1080 && o.h === 1080 && o.name === 'quad-1080x1080.jpg' && o.px[0][0] > 230 && o.px[0][1] < 30 && o.px[1][1] > 230 && o.px[1][0] < 30, o);
+  await T(`__T.setVal("[data-opt=fit]", "contain"); __T.setVal("[data-opt=pad]", "#ffffff")`); await sleep(500);
+  await runAction();
+  o = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[540, 50], [20, 300], [1060, 1000]])`);
+  ok('resize: Fit inside keeps the whole photo with a white border above and below', o.w === 1080 && o.h === 1080 && o.px[0].slice(0, 3).every((v) => v > 245) && o.px[1][0] > 230 && o.px[1][1] < 30 && o.px[2].slice(0, 3).every((v) => v > 245), o);
+  await T(`__T.setVal("[data-opt=pad]", "blur")`); await sleep(500);
+  await runAction();
+  o = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[200, 40], [540, 1040]])`);
+  ok('resize: Blurred border is the photo, not a flat colour', o.px[0][0] > 120 && o.px[0][2] < 120 && !(o.px[0][0] > 245 && o.px[0][1] > 245), o);
+  await T(`[...document.querySelectorAll(".mx-head button")].find((b) => /Clear all/.test(b.textContent))?.click()`); await sleep(100);
+  await T(`__T.drop([await __T.quadPng(200, 100, "tiny.png")])`);
+  await previewReady();
+  await T(`__T.setVal("[data-opt=pad]", "none"); const c = document.querySelectorAll(".sx-sec--opts .sx-check input"); const n = [...c].find((x) => /Never make/.test(x.parentElement.textContent)); if (!n.checked) n.click();`); await sleep(500);
+  await runAction();
+  o = await T(`const d = await __T.downloads(); return { name: d[0].name, ...(await __T.info(d[0].blob, [[540, 540], [540, 300], [460, 500]])) }`);
+  ok('resize: Never larger keeps a 200 × 100 picture at its size, centred in a transparent 1080 box', o.w === 1080 && o.h === 1080 && o.px[1][3] === 0 && o.px[0][3] === 255 && o.px[2][3] === 255 && o.px[2][0] > 230 && o.px[2][1] < 30, o);
+  await T(`const n = [...document.querySelectorAll(".sx-sec--opts .sx-check input")].find((x) => /Never make/.test(x.parentElement.textContent)); if (n.checked) n.click(); __T.setVal("[data-opt=preset]", "");`);
   await layoutChecks('resize');
 }
 
@@ -230,6 +281,33 @@ if (want('image-crop')) {
   await runAction();
   const o = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[5, 5], [195, 195]])`);
   ok('crop: 1:1 centre crop of 400 × 200 is 200 × 200 (red top-left, white bottom-right)', o.w === 200 && o.h === 200 && o.px[0][0] > 240 && o.px[0][1] < 20 && o.px[1].slice(0, 3).every((v) => v > 240), o);
+  // The crop box on the picture: drag to move, a corner to resize, arrows to nudge, Free for any shape.
+  const box = () => p.ev(`(() => { const r = document.querySelector(".mx-crop"); const i = r && r.parentElement.querySelector("img"); if (!r || r.hidden) return null; const a = r.getBoundingClientRect(), b = i.getBoundingClientRect(); return { x: a.x, y: a.y, w: a.width, h: a.height, ix: b.x, iy: b.y, iw: b.width, ih: b.height }; })()`);
+  const B = await box();
+  ok('crop: a crop box sits on the original, matching the 1:1 centre crop', B && Math.abs(B.w - B.h) < 2 && Math.abs(B.w - B.iw / 2) < 2 && Math.abs((B.x - B.ix) - B.iw / 4) < 2, B);
+  const drag = (sel, dx, dy) => T(`const t = document.querySelector(${JSON.stringify(sel)}); const r = document.querySelector(".mx-crop"); r.setPointerCapture = () => {}; const b = t.getBoundingClientRect(); const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    const pe = (type, X, Y) => t.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: X, clientY: Y, pointerId: 7, button: 0, isPrimary: true }));
+    pe("pointerdown", x, y); pe("pointermove", x + ${dx}, y + ${dy}); pe("pointerup", x + ${dx}, y + ${dy}); return true;`);
+  await drag('.mx-crop', -1000, 0); await sleep(500);
+  await runAction();
+  let co = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[5, 5], [195, 195]])`);
+  ok('crop: dragging the box to the left edge crops the left half (red top, blue bottom)', co.w === 200 && co.h === 200 && co.px[0][0] > 240 && co.px[0][1] < 20 && co.px[1][2] > 240 && co.px[1][0] < 20, co);
+  const B1 = await box();
+  await drag('.mx-crop__h--se', -B1.w / 2, -B1.h / 2); await sleep(500);
+  await runAction();
+  co = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[5, 5]])`);
+  ok('crop: pulling a corner in halves the crop to 100 × 100 (top-left red)', co.w === 100 && co.h === 100 && co.px[0][0] > 240 && co.px[0][1] < 20, co);
+  await T(`const r = document.querySelector(".mx-crop"); r.focus(); for (let i = 0; i < 3; i++) r.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));`); await sleep(400);
+  const read = await p.ev('document.querySelector("[data-opt=cropRead]").textContent');
+  ok('crop: Shift+arrows move the box 10% of the short side per press', /100 × 100 px, from 60, 0/.test(read), read);
+  await T(`__T.setVal("[data-opt=ratio]", "free")`); await sleep(400);
+  const zoomHidden = await p.ev('[...document.querySelectorAll(".sx-sec--opts .sx-field")].find((f) => /^Zoom/.test(f.textContent)).hidden');
+  await drag('.mx-crop__h--se', 1000, -30); await sleep(500);
+  await runAction();
+  co = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob)`);
+  const read2 = await p.ev('document.querySelector("[data-opt=cropRead]").textContent');
+  ok('crop: Free hides the sliders and a corner drag makes any shape (wider than tall)', zoomHidden && co.w > co.h * 1.5 && co.w <= 400 && /Crop: \d+ × \d+ px/.test(read2), { zoomHidden, w: co.w, h: co.h, read2 });
+  await T(`__T.setVal("[data-opt=ratio]", "1")`);
   await layoutChecks('crop');
 }
 
@@ -320,6 +398,31 @@ if (want('image-watermark')) {
   await runAction();
   const o = await T(`const d = await __T.downloads(); const a = await __T.info(d[0].blob); const c = document.createElement("canvas"); c.width = 400; c.height = 300; const g = c.getContext("2d"); g.drawImage(await createImageBitmap(d[0].blob), 0, 0); const px = g.getImageData(0, 0, 400, 300).data; let changed = 0; for (let i = 0; i < px.length; i += 4) { const x = (i / 4) % 400, y = Math.floor(i / 1600); const exp = y < 150 ? (x < 200 ? [255, 0, 0] : [0, 255, 0]) : (x < 200 ? [0, 0, 255] : [255, 255, 255]); if (Math.abs(px[i] - exp[0]) + Math.abs(px[i + 1] - exp[1]) + Math.abs(px[i + 2] - exp[2]) > 60) changed++; } return { w: a.w, h: a.h, changed }`);
   ok('watermark: same size, text drawn across the picture', o.w === 400 && o.h === 300 && o.changed > 2000, o);
+  // Position grid, colour and size: a red mark only in the bottom-right corner (white there in the fixture).
+  const region = `async (blob, x0, y0, x1, y1) => { const c = document.createElement("canvas"); c.width = 400; c.height = 300; const g = c.getContext("2d"); g.drawImage(await createImageBitmap(blob), 0, 0); const px = g.getImageData(x0, y0, x1 - x0, y1 - y0).data; let red = 0, black = 0, n = 0; for (let i = 0; i < px.length; i += 4) { n++; if (px[i] > 200 && px[i + 1] < 90 && px[i + 2] < 90) red++; if (px[i] < 40 && px[i + 1] < 40 && px[i + 2] < 40) black++; } return { red, black, n }; }`;
+  await p.ev('__T.seg("Position")'); await sleep(150);
+  await T(`document.querySelector('.mx-grid9 [data-pos=br]').click(); __T.setVal("[data-opt=wmColor]", "#ff0000"); __T.setVal("[data-opt=wmSize]", "10"); __T.setVal("[data-opt=wmText]", "MARK");
+    const o = [...document.querySelectorAll(".sx-sec--opts .sx-field")].find((f) => /^Opacity/.test(f.textContent)).querySelector("input"); o.value = "100"; o.dispatchEvent(new Event("input", { bubbles: true })); o.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await sleep(500);
+  await runAction();
+  let wm = await T(`const d = await __T.downloads(); const R = ${region}; return { br: await R(d[0].blob, 250, 220, 400, 300), tl: await R(d[0].blob, 0, 0, 150, 100), name: d[0].name }`);
+  ok('watermark: Position → bottom right, red text of the chosen size there and nowhere else', wm.br.red > 150 && wm.tl.red > 14000 && wm.name === 'quad-watermarked.png', wm);
+  // Picture mark without a picture: a clear error.
+  await p.ev('__T.seg("Picture")'); await sleep(400);
+  const wmErr = await waitFor('/E-IMAGE-OPTIONS/.test(__T.status()) && __T.status()');
+  ok('watermark: Picture without a picture asks for one (with a code)', /Choose a picture/.test(wmErr || ''), wmErr);
+  // A black logo, top left, 25 % wide, fully opaque.
+  await T(`const lc = document.createElement("canvas"); lc.width = 100; lc.height = 50; const lg = lc.getContext("2d"); lg.fillStyle = "#000"; lg.fillRect(0, 0, 100, 50);
+    const f = await new Promise((r) => lc.toBlob((b) => r(new File([b], "logo.png", { type: "image/png" })), "image/png"));
+    const inp = document.querySelector("[data-opt=wmLogo]"); const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files; inp.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 300));
+    document.querySelector('.mx-grid9 [data-pos=tl]').click(); __T.setVal("[data-opt=wmSize]", "25"); __T.selectByText("Opacity", "100");`);
+  await T(`const o = [...document.querySelectorAll(".sx-sec--opts .sx-field")].find((f) => /^Opacity/.test(f.textContent)).querySelector("input"); o.value = "100"; o.dispatchEvent(new Event("input", { bubbles: true })); o.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await sleep(600);
+  ok('watermark: picture mark run', (await runAction()) === 'ok');
+  wm = await T(`const d = await __T.downloads(); const R = ${region}; return { tl: await R(d[0].blob, 16, 16, 110, 58), br: await R(d[0].blob, 250, 220, 400, 300), shown: document.querySelector(".mx-logo")?.textContent }`);
+  ok('watermark: the logo sits top left at 25 % width (100 × 50 px) and nothing is drawn bottom right', wm.tl.black / wm.tl.n > 0.95 && wm.br.black === 0 && /logo\.png · 100 × 50/.test(wm.shown || ''), wm);
+  await p.ev('__T.seg("Text")'); await p.ev('__T.seg("Centre")'); await sleep(200);
   await layoutChecks('watermark');
 }
 

@@ -1010,6 +1010,21 @@
         }
       }
     }
+    // A flat outline (bookmarks), one entry per { title, outIndex }: used by Merge for one bookmark per file.
+    const marks = Array.isArray(o.outline) ? o.outline.filter((m) => m && Number.isInteger(m.outIndex) && m.outIndex >= 0 && m.outIndex < kids.length).slice(0, 10000) : [];
+    if (marks.length) {
+      const rootRef = w.alloc();
+      const refs = marks.map(() => w.alloc());
+      marks.forEach((m, i) => {
+        const it = new PdfDict({ Title: strFromText(String(m.title || `Part ${i + 1}`).slice(0, 300)), Parent: rootRef, Dest: [kids[m.outIndex], N("Fit")] });
+        if (i > 0) it.set("Prev", refs[i - 1]);
+        if (i < refs.length - 1) it.set("Next", refs[i + 1]);
+        w.set(refs[i], it);
+      });
+      w.set(rootRef, new PdfDict({ Type: N("Outlines"), First: refs[0], Last: refs[refs.length - 1], Count: refs.length }));
+      cat.set("Outlines", rootRef);
+      cat.set("PageMode", N("UseOutlines"));
+    }
     w.set(catalogRef, cat);
     // Info from the first source, with our producer.
     let infoRef = null;
@@ -1243,14 +1258,16 @@
     const pagesRef = w.alloc();
     const kids = [];
     images.forEach((im, i) => {
-      const bytes = im && im.jpegBytes;
+      // JPEG bytes as they are (DCTDecode), or lossless zlib-compressed RGB (FlateDecode) for PNG-like sources.
+      const flate = im && im.flateBytes instanceof Uint8Array;
+      const bytes = im && (flate ? im.flateBytes : im.jpegBytes);
       const iw = im && im.w, ih = im && im.h;
-      if (!(bytes instanceof Uint8Array) || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw ERR.arg(`Image ${i + 1} is not JPEG data.`);
+      if (!(bytes instanceof Uint8Array) || bytes.length < 4 || (flate ? bytes[0] !== 0x78 : bytes[0] !== 0xff || bytes[1] !== 0xd8)) throw ERR.arg(`Image ${i + 1} is not ${flate ? "zlib" : "JPEG"} data.`);
       if (!Number.isInteger(iw) || !Number.isInteger(ih) || iw < 1 || ih < 1 || iw > 65535 || ih > 65535) throw ERR.arg(`Image ${i + 1} has invalid dimensions.`);
-      const comps = im.components === 1 ? 1 : 3;
+      const comps = !flate && im.components === 1 ? 1 : 3;
       const imgRef = w.add(new PdfStream(new PdfDict({
         Type: N("XObject"), Subtype: N("Image"), Width: iw, Height: ih,
-        ColorSpace: N(comps === 1 ? "DeviceGray" : "DeviceRGB"), BitsPerComponent: 8, Filter: N("DCTDecode"),
+        ColorSpace: N(comps === 1 ? "DeviceGray" : "DeviceRGB"), BitsPerComponent: 8, Filter: N(flate ? "FlateDecode" : "DCTDecode"),
       }), bytes));
       const natW = (iw * 72) / 96, natH = (ih * 72) / 96;
       let PW, PH;
@@ -1316,7 +1333,7 @@
   }
 
   /* ================================================================ edit operations */
-  async function mergePdfs(buffers) {
+  async function mergePdfs(buffers, opts) {
     try {
       if (!Array.isArray(buffers) || buffers.length < 1) throw ERR.arg("Add at least one PDF.");
       const sources = [];
@@ -1331,7 +1348,11 @@
           throw err;
         }
       }
-      return assemble(sources, {});
+      // Optional bookmarks: opts.titles[i] names file i; the entry points at its first page.
+      const titles = opts && Array.isArray(opts.titles) ? opts.titles : null;
+      let at = 0;
+      const outline = titles ? sources.map((src, i) => { const m = { title: titles[i], outIndex: at }; at += src.indexes.length; return m; }) : null;
+      return assemble(sources, { outline });
     } catch (e) { throw wrapErr(e); }
   }
 
@@ -1396,25 +1417,205 @@
     }
   }
 
+  /**
+   * Where each image XObject is drawn: object number → the highest resolution (pixels per inch) it is
+   * placed at on any page. Follows q/Q/cm and forms; ignores text and inline images. Images the scan
+   * cannot see (drawn from patterns, say) are simply absent.
+   */
+  async function imagePlacements(doc, pages) {
+    const out = new Map();
+    const budget = { left: LIMITS.maxInflateTotal };
+    const pagesInches = (page) => { const vm = visualMatrix(pageGeometry(doc, page)); return Math.max(vm.W, vm.H); };
+    async function run(data, resources, ctm0, depth, forms, pageMax) {
+      if (depth > 8) return;
+      const lx = new Lexer(data, 0);
+      const a = [];
+      let ctm = ctm0.slice();
+      const stack = [];
+      for (let guard = 0; guard < 20000000; guard++) {
+        const t = lx.next();
+        if (t.t === "eof") break;
+        if (t.t !== "kw") {
+          if (t.t === "]" || t.t === ">>" || t.t === "junk" || t.t === "{" || t.t === "}") continue;
+          let v;
+          try { v = parseValue(lx, 0, t); } catch { v = null; }
+          a.push(v);
+          if (a.length > 4096) a.splice(0, a.length - 64);
+          continue;
+        }
+        const num = (i) => (isNum(a[a.length - i]) ? a[a.length - i] : 0);
+        switch (t.v) {
+          case "BI": {
+            // Skip the inline image's data so its bytes are not read as operators.
+            let p = lx.pos;
+            for (;;) {
+              const ei = indexOfBytes(data, "EI", p);
+              if (ei < 0) { lx.pos = data.length; break; }
+              const after = data[ei + 2];
+              if (WS[data[ei - 1]] && (after === undefined || WS[after] || DELIM[after])) { lx.pos = ei + 2; break; }
+              p = ei + 2;
+            }
+            break;
+          }
+          case "q": stack.push(ctm.slice()); if (stack.length > 512) stack.shift(); break;
+          case "Q": if (stack.length) ctm = stack.pop(); break;
+          case "cm": if (a.length >= 6) ctm = mul([num(6), num(5), num(4), num(3), num(2), num(1)], ctm); break;
+          case "Do": {
+            const nm = a[a.length - 1];
+            const xo = resources instanceof PdfDict ? doc.resolve(resources.get("XObject")) : null;
+            const ref = xo instanceof PdfDict && nm instanceof PdfName ? xo.get(nm.v) : null;
+            const x = ref instanceof PdfRef ? doc.get(ref.num) : null;
+            if (!(x instanceof PdfStream)) break;
+            if (isName(x.dict.get("Subtype"), "Image")) {
+              const iw = x.dict.get("Width"), ih = x.dict.get("Height");
+              // The unit square drawn through the CTM: its two sides, in points (never larger than the page).
+              const wPt = Math.min(pageMax, Math.hypot(ctm[0], ctm[1])), hPt = Math.min(pageMax, Math.hypot(ctm[2], ctm[3]));
+              if (isNum(iw) && isNum(ih) && wPt > 0.5 && hPt > 0.5) {
+                const dpi = Math.max(iw / (wPt / 72), ih / (hPt / 72));
+                out.set(ref.num, Math.max(out.get(ref.num) || 0, dpi));
+              }
+            } else if (isName(x.dict.get("Subtype"), "Form") && !forms.has(ref.num)) {
+              let fd = null;
+              try { fd = await decodeStream(doc, x, budget); } catch { fd = null; }
+              if (fd) {
+                const mtx = doc.resolve(x.dict.get("Matrix"));
+                const fm = Array.isArray(mtx) && mtx.length === 6 && mtx.every((v) => isNum(doc.resolve(v))) ? mtx.map((v) => doc.resolve(v)) : [1, 0, 0, 1, 0, 0];
+                const fres = doc.resolve(x.dict.get("Resources"));
+                forms.add(ref.num);
+                await run(fd, fres instanceof PdfDict ? fres : resources, mul(fm, ctm), depth + 1, forms, pageMax);
+                forms.delete(ref.num);
+              }
+            }
+            break;
+          }
+          default: break;
+        }
+        a.length = 0;
+      }
+    }
+    for (const page of pages) {
+      const res = doc.resolve(page.dict.has("Resources") ? page.dict.get("Resources") : page.inh.Resources);
+      const cv = doc.resolve(page.dict.get("Contents"));
+      const parts = [];
+      for (const st of Array.isArray(cv) ? cv.map((x) => doc.resolve(x)) : [cv]) {
+        if (!(st instanceof PdfStream)) continue;
+        try { const d = await decodeStream(doc, st, budget); if (d) parts.push(d, Uint8Array.of(10)); } catch { /* unreadable part: skip */ }
+      }
+      await run(concatBytes(parts), res, [1, 0, 0, 1, 0, 0], 0, new Set(), pagesInches(page));
+    }
+    return out;
+  }
+
+  /**
+   * Re-encode the JPEG photos of a PDF with the browser's own codec: downsample to `maxDpi`, then
+   * JPEG at `quality` (10-100). A photo is only replaced when that saves at least 10 %. The placed
+   * size is bounded by the page it sits on, so a photo is never shrunk below `maxDpi` at its real size.
+   * Returns { bytes, changed, saved } or null when nothing got smaller.
+   */
+  async function recompressImages(buf, opts) {
+    const o = opts || {};
+    const quality = Math.min(1, Math.max(0.1, (Number(o.quality) || 75) / 100));
+    const maxDpi = Math.min(1200, Math.max(36, Number(o.maxDpi) || 150));
+    const cancelled = typeof o.cancelled === "function" ? o.cancelled : () => false;
+    try {
+      const doc = await openDoc(buf);
+      const pages = doc.pages();
+      const found = new Map(); // object number → { W, H } of the largest page it is on, in inches
+      const visit = (resV, W, H, depth) => {
+        const res = doc.resolve(resV);
+        if (!(res instanceof PdfDict) || depth > 4) return;
+        const xo = doc.resolve(res.get("XObject"));
+        if (!(xo instanceof PdfDict)) return;
+        for (const k of xo.keys()) {
+          const ref = xo.get(k);
+          if (!(ref instanceof PdfRef)) continue;
+          const st = doc.get(ref.num);
+          if (!(st instanceof PdfStream)) continue;
+          if (isName(st.dict.get("Subtype"), "Image")) {
+            const cur = found.get(ref.num);
+            if (!cur || W * H > cur.W * cur.H) found.set(ref.num, { W, H });
+          } else if (isName(st.dict.get("Subtype"), "Form")) visit(st.dict.get("Resources"), W, H, depth + 1);
+        }
+      };
+      for (const pg of pages) {
+        const vm = visualMatrix(pageGeometry(doc, pg));
+        visit(pg.dict.has("Resources") ? pg.dict.get("Resources") : pg.inh.Resources, Math.max(vm.W, vm.H) / 72, Math.max(vm.W, vm.H) / 72, 0);
+      }
+      let placed = new Map();
+      try { placed = await imagePlacements(doc, pages); } catch (e) { if (e instanceof PdfError && e.code === "TOO_LARGE") throw e; }
+      let changed = 0, saved = 0, done = 0;
+      for (const [num, pageIn] of found) {
+        if (cancelled()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
+        if (typeof o.progress === "function") o.progress(++done, found.size);
+        const st = doc.get(num);
+        const d = st.dict;
+        const filt = d.get("Filter");
+        const dct = isName(filt, "DCTDecode") || (Array.isArray(filt) && filt.length === 1 && isName(filt[0], "DCTDecode"));
+        const iw = d.get("Width"), ih = d.get("Height");
+        if (!dct || d.has("Decode") || d.has("ImageMask") || d.has("SMaskInData") || d.get("BitsPerComponent") !== 8) continue;
+        if (!Number.isInteger(iw) || !Number.isInteger(ih) || iw < 8 || ih < 8 || iw * ih > LIMITS.maxImagePixels) continue;
+        // Only RGB and grey: CMYK and indexed JPEGs do not survive the browser's decoder faithfully.
+        let cs = doc.resolve(d.get("ColorSpace"));
+        if (Array.isArray(cs) && isName(cs[0], "ICCBased")) { const icc = doc.resolve(cs[1]); const n = icc instanceof PdfStream ? icc.dict.get("N") : 0; cs = n === 3 ? N("DeviceRGB") : n === 1 ? N("DeviceGray") : null; }
+        if (!isName(cs, "DeviceRGB") && !isName(cs, "DeviceGray")) continue;
+        // The scanned placement when there is one; otherwise the page bounds the placed size from
+        // above, which gives the lowest resolution it can have (never shrinks too far).
+        const low = placed.get(num) || Math.max(iw / pageIn.W, ih / pageIn.H);
+        const k = low > maxDpi * 1.05 ? maxDpi / low : 1;
+        const nw = Math.max(1, Math.round(iw * k)), nh = Math.max(1, Math.round(ih * k));
+        let bmp;
+        try { bmp = await createImageBitmap(new Blob([st.data], { type: "image/jpeg" })); } catch { continue; }
+        if (bmp.width !== iw || bmp.height !== ih) { bmp.close(); continue; }
+        const cv = document.createElement("canvas");
+        cv.width = nw; cv.height = nh;
+        const g = cv.getContext("2d");
+        g.imageSmoothingQuality = "high";
+        g.drawImage(bmp, 0, 0, nw, nh);
+        bmp.close();
+        const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", quality));
+        cv.width = cv.height = 0;
+        if (!blob) continue;
+        const out = new Uint8Array(await blob.arrayBuffer());
+        if (out.length > st.data.length * 0.9) continue;
+        saved += st.data.length - out.length;
+        st.data = out;
+        d.set("Width", nw); d.set("Height", nh); d.set("BitsPerComponent", 8); d.set("Filter", N("DCTDecode"));
+        d.set("ColorSpace", N("DeviceRGB"));
+        d.delete("DecodeParms"); d.delete("Length");
+        changed++;
+      }
+      if (!changed) return null;
+      const bytes = assemble([{ doc, indexes: pages.map((_, i) => i) }], { keepCatalogOf: doc });
+      return { bytes: await bytes, changed, saved };
+    } catch (e) { if (e && e.code === "E-CANCELLED") throw e; throw wrapErr(e); }
+  }
+
   async function stampPdf(buf, opts) {
     try {
       const o = opts || {};
       const wm = typeof o.watermark === "string" ? o.watermark.trim().slice(0, 200) : "";
       const numbers = Boolean(o.pageNumbers);
-      if (!wm && !numbers) throw ERR.arg("Nothing to stamp: give watermark text or enable page numbers.");
+      // A picture mark: { w, h, data (Flate RGB), alpha (Flate grey, optional) }, sized as a fraction of the page width.
+      const img = o.image && Number.isInteger(o.image.w) && Number.isInteger(o.image.h) && o.image.w > 0 && o.image.h > 0 && o.image.w <= 8000 && o.image.h <= 8000 && o.image.data instanceof Uint8Array ? o.image : null;
+      if (o.image && !img) throw ERR.arg("The watermark picture could not be read.");
+      const imgScale = Math.min(1, Math.max(0.02, Number(o.imageScale) || 0.4));
+      if (!wm && !numbers && !img) throw ERR.arg("Nothing to stamp: give watermark text or enable page numbers.");
       const gray = Math.min(1, Math.max(0, o.gray === undefined ? 0.5 : Number(o.gray)));
+      const rgb = Array.isArray(o.color) && o.color.length === 3 && o.color.every((v) => Number.isFinite(Number(v))) ? o.color.map((v) => Math.min(1, Math.max(0, Number(v)))) : null;
+      const layout = ["diagonal", "horizontal", "tiled", "top", "bottom"].includes(o.layout) ? o.layout : "diagonal";
+      const behind = Boolean(o.behind) && !numbers;
       const opacity = Math.min(1, Math.max(0.02, o.opacity === undefined ? 0.25 : Number(o.opacity)));
       const wmSize = Number(o.fontSize) > 0 ? Math.min(400, Math.max(6, Number(o.fontSize))) : 0;
       const numSize = Math.min(48, Math.max(5, Number(o.numberFontSize) || 10));
       const fmt = typeof o.numberFormat === "string" && o.numberFormat.trim() ? o.numberFormat.slice(0, 120) : "Page {n} of {total}";
-      const pos = ["left", "center", "right"].includes(o.numberPosition) ? o.numberPosition : "center";
+      const pos = ["left", "center", "right", "outside"].includes(o.numberPosition) ? o.numberPosition : "center";
       const vpos = o.numberVertical === "top" ? "top" : "bottom";
       const start = Number.isInteger(Number(o.startAt)) ? Number(o.startAt) : 1;
       const doc = await openDoc(buf);
       const total = doc.pages().length;
       const sel = selectedSet(o.pages, total);
       const selCount = sel ? sel.size : total;
-      let fontRef = null, gsRef = null, openRef = null;
+      let fontRef = null, gsRef = null, openRef = null, imgRef = null;
       let seq = 0;
       return assemble([{ doc, indexes: doc.pages().map((_, k) => k) }], {
         keepCatalogOf: doc,
@@ -1425,6 +1626,11 @@
             fontRef = w.add(helvFont(false));
             gsRef = w.add(new PdfDict({ Type: N("ExtGState"), ca: opacity, CA: opacity }));
             openRef = w.add(contentStream("q\n"));
+            if (img) {
+              const dict = new PdfDict({ Type: N("XObject"), Subtype: N("Image"), Width: img.w, Height: img.h, ColorSpace: N("DeviceRGB"), BitsPerComponent: 8, Filter: N("FlateDecode") });
+              if (img.alpha instanceof Uint8Array) dict.set("SMask", w.add(new PdfStream(new PdfDict({ Type: N("XObject"), Subtype: N("Image"), Width: img.w, Height: img.h, ColorSpace: N("DeviceGray"), BitsPerComponent: 8, Filter: N("FlateDecode") }), img.alpha)));
+              imgRef = w.add(new PdfStream(dict, img.data));
+            }
           }
           // page-local copy of Resources so shared dictionaries are never mutated
           const srcRes = c.doc.resolve(c.doc.pages()[c.srcIndex].dict.has("Resources") ? c.doc.pages()[c.srcIndex].dict.get("Resources") : c.doc.pages()[c.srcIndex].inh.Resources);
@@ -1439,23 +1645,69 @@
           gss.set(gKey, gsRef);
           res.set("Font", fonts);
           res.set("ExtGState", gss);
+          let xKey = "";
+          if (imgRef) {
+            const xoSrc = c.doc.resolve(srcRes instanceof PdfDict ? srcRes.get("XObject") : null);
+            const xos = xoSrc instanceof PdfDict ? c.copier.value(xoSrc, 0) : new PdfDict();
+            xKey = uniqueKey(xos, "OxiWmImg");
+            xos.set(xKey, imgRef);
+            res.set("XObject", xos);
+          }
           d.set("Resources", res);
 
           const vm = visualMatrix(c.geo);
           const ops = ["Q", "q", `${vm.m.map(fmtNum).join(" ")} cm`];
-          if (wm) {
-            const e = encodeWinAnsi(wm);
-            const units = helvWidth(e.bytes) / 1000;
-            const diag = Math.hypot(vm.W, vm.H);
-            let size = wmSize || Math.min(160, Math.max(12, (diag * 0.62) / Math.max(units, 0.5)));
-            if (!wmSize && units * size > diag * 0.8) size = (diag * 0.8) / units;
-            const ang = Math.atan2(vm.H, vm.W);
+          if (img) {
+            // Same placements as text; the picture keeps its aspect ratio and never exceeds 90% of the page height.
+            let pw = Number(o.imageWidthPt) > 0 ? Math.min(Number(o.imageWidthPt), vm.W * 0.95) : vm.W * (layout === "tiled" ? Math.min(imgScale, 0.3) : layout === "top" || layout === "bottom" ? Math.min(imgScale, 0.35) : imgScale);
+            let ph = (pw * img.h) / img.w;
+            if (ph > vm.H * 0.9) { ph = vm.H * 0.9; pw = (ph * img.w) / img.h; }
+            const ang = layout === "diagonal" ? Math.atan2(vm.H, vm.W) : layout === "tiled" ? Math.PI / 6 : 0;
             const cos = Math.cos(ang), sin = Math.sin(ang);
-            const ox = (-units * size) / 2, oy = -size * 0.35;
-            const tx = vm.W / 2 + ox * cos - oy * sin, ty = vm.H / 2 + ox * sin + oy * cos;
-            ops.push("q", `/${gKey} gs`, `${fmtNum(gray)} g`, "BT", `/${fKey} ${fmtNum(size)} Tf`,
-              `${fmtNum(cos)} ${fmtNum(sin)} ${fmtNum(-sin)} ${fmtNum(cos)} ${fmtNum(tx)} ${fmtNum(ty)} Tm`,
-              `${pdfLiteral(e.bytes)} Tj`, "ET", "Q");
+            const at = (cx, cy) => {
+              const tx = cx + (-pw / 2) * cos - (-ph / 2) * sin, ty = cy + (-pw / 2) * sin + (-ph / 2) * cos;
+              return `q ${fmtNum(pw * cos)} ${fmtNum(pw * sin)} ${fmtNum(-ph * sin)} ${fmtNum(ph * cos)} ${fmtNum(tx)} ${fmtNum(ty)} cm /${xKey} Do Q`;
+            };
+            const draws = [];
+            if (layout === "tiled") {
+              const stepX = pw * 1.6, stepY = Math.max(ph * 1.6, 24);
+              let row = 0;
+              for (let y = stepY / 2; y < vm.H + stepY && draws.length < 400; y += stepY, row++) for (let x = (row % 2) * (stepX / 2); x < vm.W + stepX / 2; x += stepX) draws.push(at(x, y));
+            } else if (layout === "top" || layout === "bottom") {
+              const m = Math.max(18, ph / 2 + 12);
+              draws.push(at(vm.W / 2, layout === "top" ? vm.H - m : m));
+            } else draws.push(at(vm.W / 2, vm.H / 2));
+            ops.push("q", `/${gKey} gs`, ...draws, "Q");
+          } else if (wm) {
+            const e = encodeWinAnsi(wm);
+            const units = Math.max(helvWidth(e.bytes) / 1000, 0.5);
+            const diag = Math.hypot(vm.W, vm.H);
+            let size, ang = 0;
+            if (layout === "diagonal") {
+              size = wmSize || Math.min(160, Math.max(12, (diag * 0.62) / units));
+              if (!wmSize && units * size > diag * 0.8) size = (diag * 0.8) / units;
+              ang = Math.atan2(vm.H, vm.W);
+            } else if (layout === "horizontal") size = wmSize || Math.min(160, Math.max(10, (vm.W * 0.8) / units));
+            else if (layout === "tiled") { size = wmSize || Math.min(48, Math.max(10, (vm.W * 0.3) / units)); ang = Math.PI / 6; }
+            else size = wmSize || Math.min(28, Math.max(9, (vm.W * 0.6) / units));
+            const cos = Math.cos(ang), sin = Math.sin(ang);
+            const tw = units * size;
+            const at = (cx, cy) => {
+              const ox = -tw / 2, oy = -size * 0.35;
+              const tx = cx + ox * cos - oy * sin, ty = cy + ox * sin + oy * cos;
+              return `${fmtNum(cos)} ${fmtNum(sin)} ${fmtNum(-sin)} ${fmtNum(cos)} ${fmtNum(tx)} ${fmtNum(ty)} Tm ${pdfLiteral(e.bytes)} Tj`;
+            };
+            const shows = [];
+            if (layout === "tiled") {
+              const stepX = Math.max(tw * 1.25, size * 5), stepY = Math.max(size * 4.5, tw * 0.6);
+              let row = 0;
+              for (let y = stepY / 2; y < vm.H + stepY && shows.length < 600; y += stepY, row++) for (let x = (row % 2) * (stepX / 2); x < vm.W + stepX / 2; x += stepX) shows.push(at(x, y));
+            } else if (layout === "top" || layout === "bottom") {
+              const m = Math.max(18, size * 1.6);
+              shows.push(at(vm.W / 2, layout === "top" ? vm.H - m : m));
+            } else shows.push(at(vm.W / 2, vm.H / 2));
+            const fill = rgb ? `${rgb.map(fmtNum).join(" ")} rg` : `${fmtNum(gray)} g`;
+            ops.push("q", `/${gKey} gs`, fill, "BT", `/${fKey} ${fmtNum(size)} Tf`, ...shows, "ET", "Q");
           }
           if (numbers) {
             seq++;
@@ -1463,11 +1715,15 @@
             const e = encodeWinAnsi(label);
             const tw = (helvWidth(e.bytes) * numSize) / 1000;
             const marginX = Math.min(48, vm.W * 0.08);
-            const x = pos === "left" ? marginX : pos === "right" ? vm.W - marginX - tw : (vm.W - tw) / 2;
+            // Outside: the right edge of odd (right-hand) pages, the left edge of even ones, as in a printed book.
+            const side = pos === "outside" ? ((c.srcIndex + 1) % 2 ? "right" : "left") : pos;
+            const x = side === "left" ? marginX : side === "right" ? vm.W - marginX - tw : (vm.W - tw) / 2;
             const y = vpos === "top" ? vm.H - Math.max(24, numSize * 2.4) : Math.max(18, numSize * 2.2);
             ops.push("q", "0.2 g", "BT", `/${fKey} ${fmtNum(numSize)} Tf`, `1 0 0 1 ${fmtNum(x)} ${fmtNum(y)} Tm`, `${pdfLiteral(e.bytes)} Tj`, "ET", "Q");
           }
           ops.push("Q");
+          // Behind the content: the stamp is drawn first, in its own q … Q, and the page paints over it.
+          if (behind) { ops[0] = "q"; ops.splice(1, 1); }
           const stampRef = w.add(contentStream(ops.join("\n") + "\n"));
           const contents = [];
           const cv = d.get("Contents");
@@ -1476,7 +1732,7 @@
             if (Array.isArray(srcV)) for (const x of srcV) { const r = c.copier.value(x, 0); if (r instanceof PdfRef) contents.push(r); }
             else if (srcV instanceof PdfStream) contents.push(cv);
           } else if (Array.isArray(cv)) for (const x of cv) if (x instanceof PdfRef) contents.push(x);
-          d.set("Contents", [openRef, ...contents, stampRef]);
+          d.set("Contents", behind ? [stampRef, ...contents] : [openRef, ...contents, stampRef]);
         },
       });
     } catch (e) { throw wrapErr(e); }
@@ -2140,7 +2396,7 @@
 
   const CORE = {
     PdfError, LIMITS,
-    buildPdfFromJpegs, mergePdfs, splitPdf, splitPdfPages, rotatePdf, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
+    buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
     inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun, zipStore,
     _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
@@ -2201,6 +2457,13 @@
 .pt-preview img{display:block;max-width:100%;max-height:520px;background:#fff;box-shadow:0 2px 10px rgb(0 0 0/.25);transition:opacity var(--dur-base) var(--ease-standard)}
 .pt-preview.is-stale img{opacity:.45}
 .pt-preview p{margin:0;font-size:13px;color:var(--text-tertiary);text-align:center}
+.pt-wm-colrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pt-wm-color{width:44px;height:36px;padding:2px;border:1px solid var(--border-control);border-radius:var(--radius-sm);background:var(--bg-surface);cursor:pointer}
+.pt-wm-swatches{display:flex;gap:6px}
+.pt-wm-swatch{width:28px;height:28px;border-radius:50%;border:2px solid var(--bg-surface);box-shadow:0 0 0 1px var(--border-control);cursor:pointer;padding:0}
+.pt-wm-swatch[aria-pressed=true]{box-shadow:0 0 0 2px var(--accent-primary)}
+.pt-wm-swatch:focus-visible{outline:2px solid var(--accent-primary);outline-offset:2px}
+@media (pointer:coarse){.pt-wm-swatch{width:36px;height:36px}}
 .pt-row--img{grid-template-columns:auto auto minmax(0,1fr) auto}
 .pt-acts{display:flex;gap:2px}
 .pt-live{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -2743,7 +3006,7 @@
         for (const f of list) {
           buffers.push(f.rangeList ? await splitPdf(f.bytes, f.rangeList) : f.bytes);
         }
-        const out = await mergePdfs(buffers);
+        const out = await mergePdfs(buffers, marksCb.checked ? { titles: list.map((f) => kit.baseName(f.name || (f.file && f.file.name) || "")) } : undefined);
         const info = await inspectPdf(out);
         const name = kit.cleanFileName(nameIn.value || "merged", "pdf");
         const box = ctx.results([{ name, bytes: out, note: `${kit.plural(info.pages, "page")} from ${kit.plural(list.length, "file")}` }], { title: `Merged ${kit.plural(list.length, "PDF")} into ${kit.plural(info.pages, "page")}` });
@@ -2795,7 +3058,11 @@
         sample: () => [new File([kit.sampleBytes(3)], "sample-report.pdf", { type: "application/pdf" }), new File([kit.sampleBytes(2)], "sample-appendix.pdf", { type: "application/pdf" })],
       }),
       ul, tools, hint, note, live);
-    ctx.options("Output", kit.field("File name", nameIn));
+    const marksP = ctx.prefs("bookmarks", true);
+    const marksCb = el("input", { type: "checkbox", checked: Boolean(marksP.get()), "data-opt": "bookmarks" });
+    marksCb.addEventListener("change", () => marksP.set(marksCb.checked));
+    ctx.options("Output", kit.field("File name", nameIn),
+      el("label", { class: "sx-check", style: { marginTop: "8px" } }, marksCb, el("span", { text: "Add a bookmark for each file (shown in the reader's sidebar)" })));
     ctx.output("Result");
     if (ctx.files && ctx.files.length) add(ctx.files);
     refresh();
@@ -2881,7 +3148,11 @@
 
     const everyRow = el("div", {}, kit.field("Pages per file", everyIn), everyMsg);
     const groupsRow = el("div", {}, kit.field("One range per file, separated by commas", groupsIn), groupsMsg);
-    const extractRow = el("div", {}, kit.field("Pages to keep", sel.rangeIn), sel.msg);
+    const sepP = ctx.prefs("separate", false);
+    const sepCb = el("input", { type: "checkbox", checked: Boolean(sepP.get()), "data-opt": "separate" });
+    sepCb.addEventListener("change", () => { sepP.set(sepCb.checked); refresh(); });
+    const extractRow = el("div", {}, kit.field("Pages to keep", sel.rangeIn), sel.msg,
+      el("label", { class: "sx-check" }, sepCb, "Save each selected page as its own PDF"));
     const modeSeg = kit.segmented([["extract", "Extract"], ["every", "Every N"], ["ranges", "Ranges"]], mode, (v) => { mode = v; modeP.set(v); buildGrid(); refresh(); }, "How to split");
     const help = el("p", { class: "pt-hint" });
 
@@ -2891,7 +3162,12 @@
       const total = entry.info.pages;
       if (mode === "extract") {
         if (sel.error) return { files: null, error: true, msg: "" };
-        if (!sel.list.length) return { files: null, msg: "" };
+        // Nothing picked yet: the most common wish is "every page on its own", so that is what the button does.
+        if (!sel.list.length) {
+          if (total > MAX_SPLIT_FILES) return { files: null, msg: "" };
+          return { files: Array.from({ length: total }, (_, i) => ({ pages: [i + 1] })), everyPage: true };
+        }
+        if (sepCb.checked && sel.list.length > 1) return { files: sel.list.slice(0, MAX_SPLIT_FILES).map((n) => ({ pages: [n] })) };
         return { files: [{ pages: sel.list }] };
       }
       if (mode === "every") {
@@ -2946,8 +3222,13 @@
       if (grid) grid.update();
       const n = last.files ? last.files.length : 0;
       act.setDisabled(!last.files);
+      if (mode === "extract" && entry && entry.info.ok && !sel.list.length && !sel.error) {
+        sel.msg.textContent = `Nothing picked: every page becomes its own PDF (${kit.plural(entry.info.pages, "file")}). Click pages to extract only those.`;
+        sel.msg.classList.remove("is-warn");
+      }
       act.setLabel(!last.files ? (mode === "extract" ? "Extract pages" : "Split PDF")
-        : mode === "extract" ? `Extract ${kit.plural(last.files[0].pages.length, "page")}` : `Split into ${kit.plural(n, "PDF")}`);
+        : last.everyPage ? `Split into ${kit.plural(n, "PDF")}`
+          : mode === "extract" && n === 1 ? `Extract ${kit.plural(last.files[0].pages.length, "page")}` : `Split into ${kit.plural(n, "PDF")}`);
     }
     everyIn.addEventListener("input", () => { everyP.set(Number(everyIn.value) || 1); refresh(); });
     groupsIn.addEventListener("input", refresh);
@@ -3064,7 +3345,57 @@
     const sel = selectionState(kit, ctx, { emptyMeansAll: true, onChange: () => { refresh(); schedulePreview(); } });
     /* Text outside WinAnsi (Cyrillic, Greek, CJK, Arabic, ...) goes through the engine's pdf.watermark or
      * pdf.page-numbers, which embed a subset Unicode font; Latin text keeps the in-page writer (stampPdf). */
-    const needsEngine = (o) => encodeWinAnsi(isWm ? o.watermark : o.numberFormat).replaced > 0;
+    const needsEngine = (o) => !o.image && encodeWinAnsi(isWm ? o.watermark : o.numberFormat).replaced > 0;
+    const hexRgb = (h) => { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(h)); return m ? [1, 2, 3].map((i) => Math.round((parseInt(m[i], 16) / 255) * 1000) / 1000) : [0.45, 0.45, 0.45]; };
+    const rgbHex = (c) => `#${c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("")}`;
+    /** Any picture (or a canvas) as a watermark: RGB and alpha planes, each Flate-compressed for an image XObject. */
+    async function pictureMark(src, maxSide = 1600) {
+      let bmp;
+      if (src instanceof HTMLCanvasElement) bmp = src;
+      else {
+        if (src.size > 40 * 1048576) throw Object.assign(new Error("Pictures over 40 MB are too large for a watermark."), { code: "E-PDF-LIMIT" });
+        bmp = await createImageBitmap(src);
+      }
+      const srcW = bmp.width, srcH = bmp.height;
+      if (!srcW || !srcH) throw Object.assign(new Error("The picture is empty."), { code: "E-PDF-IMAGE" });
+      const k = Math.min(1, maxSide / Math.max(srcW, srcH));
+      const w = Math.max(1, Math.round(srcW * k)), h = Math.max(1, Math.round(srcH * k));
+      const cv = document.createElement("canvas");
+      cv.width = w; cv.height = h;
+      const g = cv.getContext("2d");
+      g.drawImage(bmp, 0, 0, w, h);
+      if (bmp.close) bmp.close();
+      const px = g.getImageData(0, 0, w, h).data;
+      const rgb = new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h);
+      let clear = false;
+      for (let i = 0, j = 0, a = 0; i < px.length; i += 4, j += 3, a++) {
+        rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2];
+        alpha[a] = px[i + 3];
+        if (px[i + 3] < 255) clear = true;
+      }
+      cv.width = cv.height = 0;
+      const deflate = async (u8) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+      return { w, h, srcW, srcH, data: await deflate(rgb), alpha: clear ? await deflate(alpha) : null };
+    }
+    /** Text the standard font cannot set, drawn as a picture (only for the tiled layout, which the engine has no form of). */
+    async function textPicture(o) {
+      const text = o.watermark.trim().slice(0, 200);
+      const cv = document.createElement("canvas");
+      const g = cv.getContext("2d");
+      const px = 160;
+      const font = `bold ${px}px system-ui, "Noto Sans", sans-serif`;
+      g.font = font;
+      const tw = Math.max(1, Math.ceil(g.measureText(text).width));
+      cv.width = Math.min(8000, tw + 24); cv.height = Math.round(px * 1.35);
+      g.font = font;
+      g.textBaseline = "middle";
+      g.fillStyle = rgbHex(o.color || [0.45, 0.45, 0.45]);
+      g.fillText(text, 12, cv.height / 2);
+      const m = await pictureMark(cv, 8000);
+      // The picture's width in points: the chosen size, or about 30% of a Letter page (like the Latin tiles).
+      const sizePt = Number(o.fontSize) > 0 ? Number(o.fontSize) : Math.min(48, Math.max(10, (612 * 0.3 * px) / tw));
+      return { ...o, watermark: undefined, image: m, imageWidthPt: (cv.width / px) * sizePt };
+    }
     const grayHex = (g) => { const v = Math.round(Math.min(1, Math.max(0, g)) * 255).toString(16).padStart(2, "0"); return `#${v}${v}${v}`; };
     async function engineStamp(bytes, o) {
       const doc = await openDoc(bytes);
@@ -3074,14 +3405,23 @@
       let step;
       if (isWm) {
         const text = o.watermark.trim().slice(0, 200);
-        // Same sizing as stampPdf: about 62% of the page diagonal, wide characters counted as one em.
+        // Same sizing as stampPdf, wide characters counted as one em.
         let units = 0;
         for (const ch of text) units += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u.test(ch) ? 1 : 0.6;
         units = Math.max(units, 0.5);
         const diag = Math.hypot(vm.W, vm.H);
-        let size = Number(o.fontSize) > 0 ? Math.min(400, Math.max(6, Number(o.fontSize))) : Math.min(160, Math.max(12, (diag * 0.62) / units));
-        if (!(Number(o.fontSize) > 0) && units * size > diag * 0.8) size = (diag * 0.8) / units;
-        const opts = { text, size: Math.round(size * 10) / 10, opacity: Math.min(1, Math.max(0.02, o.opacity === undefined ? 0.25 : Number(o.opacity))), angle: Math.round((Math.atan2(vm.H, vm.W) * 1800) / Math.PI) / 10, color: grayHex(o.gray === undefined ? 0.5 : Number(o.gray)) };
+        const fixed = Number(o.fontSize) > 0 ? Math.min(400, Math.max(6, Number(o.fontSize))) : 0;
+        const layout = o.layout || "diagonal";
+        let size, angle = 0, position = "center";
+        if (layout === "diagonal") {
+          size = fixed || Math.min(160, Math.max(12, (diag * 0.62) / units));
+          if (!fixed && units * size > diag * 0.8) size = (diag * 0.8) / units;
+          angle = Math.round((Math.atan2(vm.H, vm.W) * 1800) / Math.PI) / 10;
+        } else if (layout === "horizontal") size = fixed || Math.min(160, Math.max(10, (vm.W * 0.8) / units));
+        else { size = fixed || Math.min(28, Math.max(9, (vm.W * 0.6) / units)); position = layout === "top" ? "top" : "bottom"; }
+        const color = Array.isArray(o.color) ? rgbHex(o.color) : grayHex(o.gray === undefined ? 0.5 : Number(o.gray));
+        const opts = { text, size: Math.round(size * 10) / 10, opacity: Math.min(1, Math.max(0.02, o.opacity === undefined ? 0.25 : Number(o.opacity))), angle, color, position };
+        if (o.behind) opts.behind = true;
         if (o.pages) opts.pages = o.pages.replace(/\s+/g, "");
         step = { tool: "pdf.watermark", opts };
       } else {
@@ -3107,7 +3447,7 @@
     }
     /** Stamp with the in-page writer, or the engine when the text needs a Unicode font. */
     async function stampAny(bytes, o) {
-      if (needsEngine(o)) return engineStamp(bytes, o);
+      if (needsEngine(o)) return isWm && o.layout === "tiled" ? { bytes: await stampPdf(bytes, await textPicture(o)), warnings: [] } : engineStamp(bytes, o);
       return { bytes: await stampPdf(bytes, o), warnings: [] };
     }
     const pv = el("div", { class: "pt-preview", "aria-live": "polite" }, el("p", { text: "A preview of the first stamped page appears here." }));
@@ -3121,36 +3461,98 @@
     const rangeLabel = el("label", { class: "sx-field sx-field--grow" }, el("span", { text: "Pages" }), sel.rangeIn);
 
     if (isWm) {
-      const textP = P("text", "CONFIDENTIAL"), opP = P("opacity", 20), grP = P("tone", 45), szP = P("size", 0);
+      const textP = P("text", "CONFIDENTIAL"), opP = P("opacity", 20), szP = P("size", 0), kindP = P("kind", "text"), layP = P("layout", "diagonal"), behindP = P("behind", false), scaleP = P("imgScale", 40);
+      // The colour replaces the old grey "tone" slider; an old tone carries over as its grey.
+      const colorP = P("color", grayHex(Number(P("tone", 45).get()) / 100));
+      let kind = kindP.get() === "picture" ? "picture" : "text";
+      let mark = null, markSeq = 0;
       const textIn = el("input", { type: "text", maxlength: "120", "aria-label": "Watermark text", autocomplete: "off" });
       const opIn = el("input", { type: "range", min: "5", max: "100", "aria-label": "Opacity" });
-      const grIn = el("input", { type: "range", min: "0", max: "90", "aria-label": "Tone" });
       const szIn = el("input", { type: "range", min: "0", max: "160", step: "4", "aria-label": "Size" });
-      const opOut = el("output"), grOut = el("output"), szOut = el("output");
+      const scIn = el("input", { type: "range", min: "5", max: "100", step: "5", "aria-label": "Picture width" });
+      const colIn = el("input", { type: "color", "aria-label": "Colour", class: "pt-wm-color" });
+      const laySel = el("select", { "aria-label": "Layout" },
+        el("option", { value: "diagonal", text: "Diagonal across the page" }), el("option", { value: "horizontal", text: "Straight across the middle" }),
+        el("option", { value: "tiled", text: "Tiled over the whole page" }), el("option", { value: "top", text: "Header (top centre)" }), el("option", { value: "bottom", text: "Footer (bottom centre)" }));
+      const behindCb = el("input", { type: "checkbox", "data-opt": "behind" });
+      const fileIn = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml", "aria-label": "Watermark picture" });
+      const fileInfo = el("p", { class: "pt-hint", text: "PNG with a transparent background works best." });
+      const opOut = el("output"), szOut = el("output"), scOut = el("output");
       const warn = el("p", { class: "pt-hint", hidden: true });
-      const tone = (g) => (g < 20 ? "Black" : g < 40 ? "Dark" : g < 60 ? "Medium" : "Light");
       bind(textP, textIn, () => textIn.value, (v) => { textIn.value = v; });
       bind(opP, opIn, () => Number(opIn.value), (v) => { opIn.value = v; opOut.textContent = `${v}%`; });
-      bind(grP, grIn, () => Number(grIn.value), (v) => { grIn.value = v; grOut.textContent = tone(Number(v)); });
       bind(szP, szIn, () => Number(szIn.value), (v) => { szIn.value = v; szOut.textContent = Number(v) ? `${v} pt` : "Auto"; });
+      bind(scaleP, scIn, () => Number(scIn.value), (v) => { scIn.value = v; scOut.textContent = `${v}% of the page width`; });
+      bind(colorP, colIn, () => colIn.value, (v) => { colIn.value = /^#[0-9a-f]{6}$/i.test(String(v)) ? v : "#737373"; });
+      bind(layP, laySel, () => laySel.value, (v) => { laySel.value = ["diagonal", "horizontal", "tiled", "top", "bottom"].includes(v) ? v : "diagonal"; }, "change");
+      bind(behindP, behindCb, () => behindCb.checked, (v) => { behindCb.checked = Boolean(v); }, "change");
       opIn.addEventListener("input", () => { opOut.textContent = `${opIn.value}%`; });
-      grIn.addEventListener("input", () => { grOut.textContent = tone(Number(grIn.value)); });
       szIn.addEventListener("input", () => { szOut.textContent = Number(szIn.value) ? `${szIn.value} pt` : "Auto"; });
+      scIn.addEventListener("input", () => { scOut.textContent = `${scIn.value}% of the page width`; });
+      const swatches = el("div", { class: "pt-wm-swatches", role: "group", "aria-label": "Colour presets" },
+        ...[["#737373", "Grey"], ["#d32f2f", "Red"], ["#1e5bb8", "Blue"], ["#000000", "Black"]].map(([hex, name]) => {
+          const b = el("button", { type: "button", class: "pt-wm-swatch", title: name, "aria-label": name, style: { background: hex } });
+          b.dataset.hex = hex;
+          b.addEventListener("click", () => { colIn.value = hex; colorP.set(hex); syncSwatch(); schedulePreview(); });
+          return b;
+        }));
+      const syncSwatch = () => { for (const b of swatches.children) b.setAttribute("aria-pressed", String(b.dataset.hex === colIn.value.toLowerCase())); };
+      colIn.addEventListener("input", syncSwatch);
+      syncSwatch();
       const syncWarn = () => {
-        const r = encodeWinAnsi(textIn.value).replaced;
+        const r = kind === "text" && encodeWinAnsi(textIn.value).replaced;
         warn.hidden = !r;
-        warn.textContent = r ? "This text is set in an embedded Unicode font by the in-browser engine." : "";
+        warn.textContent = !r ? "" : laySel.value === "tiled" ? "Tiled text outside Latin-1 is drawn as a picture, so it cannot be selected or searched." : "This text is set in an embedded Unicode font by the in-browser engine.";
       };
       textIn.addEventListener("input", syncWarn);
-      syncWarn();
-      controls.push(kit.field("Watermark text", textIn), warn,
+      laySel.addEventListener("change", syncWarn);
+      const textField = kit.field("Watermark text", textIn);
+      const colorField = el("div", { class: "sx-field" }, el("span", { text: "Colour" }), el("div", { class: "pt-wm-colrow" }, colIn, swatches));
+      const sizeField = el("label", { class: "sx-field" }, el("span", {}, "Size ", szOut), szIn);
+      const pictureField = el("div", { class: "sx-field" }, el("span", { text: "Picture" }), fileIn, fileInfo);
+      const scaleField = el("label", { class: "sx-field" }, el("span", {}, "Width ", scOut), scIn);
+      const syncKind = () => {
+        const pic = kind === "picture";
+        textField.hidden = colorField.hidden = sizeField.hidden = pic;
+        pictureField.hidden = scaleField.hidden = !pic;
+        syncWarn();
+      };
+      fileIn.addEventListener("change", async () => {
+        const f = fileIn.files && fileIn.files[0];
+        const my = ++markSeq;
+        mark = null;
+        if (!f) { fileInfo.textContent = "PNG with a transparent background works best."; refresh(); return; }
+        fileInfo.textContent = `Reading ${f.name}…`;
+        try {
+          const m = await pictureMark(f);
+          if (my !== markSeq) return;
+          mark = m;
+          fileInfo.textContent = `${f.name} · ${m.srcW} × ${m.srcH}${m.alpha ? " · transparent background kept" : ""}`;
+        } catch (e) {
+          if (my !== markSeq) return;
+          fileInfo.textContent = `That picture could not be read (${kit.describeError(e).message}).`;
+        }
+        refresh();
+        schedulePreview();
+      });
+      syncKind();
+      controls.push(
+        kit.field("Mark", kit.segmented([["text", "Text"], ["picture", "Picture"]], kind, (v) => { kind = v; kindP.set(v); syncKind(); refresh(); schedulePreview(); }, "Mark")),
+        textField, warn, pictureField,
+        kit.field("Layout", laySel),
+        colorField,
         el("label", { class: "sx-field" }, el("span", {}, "Opacity ", opOut), opIn),
-        el("label", { class: "sx-field" }, el("span", {}, "Tone ", grOut), grIn),
-        el("label", { class: "sx-field" }, el("span", {}, "Size ", szOut), szIn),
+        sizeField, scaleField,
+        el("label", { class: "sx-check" }, behindCb, el("span", { text: "Put it behind the page content (hidden under full-page pictures, such as scans)" })),
         rangeLabel, sel.msg);
       getOpts = () => {
+        const base = { opacity: Number(opIn.value) / 100, layout: laySel.value, behind: behindCb.checked, pages: sel.all ? undefined : sel.rangeIn.value.trim() };
+        if (kind === "picture") {
+          if (!mark) throw Object.assign(new Error("Choose a picture for the watermark first."), { code: "BAD_INPUT" });
+          return { ...base, image: mark, imageScale: Number(scIn.value) / 100, markSeq };
+        }
         if (!textIn.value.trim()) throw Object.assign(new Error("Type the watermark text first."), { code: "BAD_INPUT" });
-        return { watermark: textIn.value, opacity: Number(opIn.value) / 100, gray: Number(grIn.value) / 100, fontSize: Number(szIn.value) || undefined, pages: sel.all ? undefined : sel.rangeIn.value.trim() };
+        return { ...base, watermark: textIn.value, color: hexRgb(colIn.value), fontSize: Number(szIn.value) || undefined };
       };
     } else {
       const fmtP = P("format", "Page {n} of {total}"), customP = P("custom", "Page {n} of {total}"), sizeP = P("size", "10"), startP = P("start", 1), posP = P("pos", "center"), edgeP = P("edge", "bottom");
@@ -3166,18 +3568,26 @@
       bind(customP, customIn, () => customIn.value, (v) => { customIn.value = v; });
       bind(sizeP, sizeSel, () => sizeSel.value, (v) => { sizeSel.value = String(v); }, "change");
       bind(startP, startIn, () => Number(startIn.value) || 0, (v) => { startIn.value = String(v); });
+      const outsideHint = el("p", { class: "pt-hint", hidden: true, text: "Outside: right on odd pages, left on even pages, for printing double-sided." });
+      const syncOutside = () => { outsideHint.hidden = pos !== "outside"; };
+      syncOutside();
       const syncCustom = () => { customWrap.hidden = fmtSel.value !== "custom"; };
       fmtSel.addEventListener("change", syncCustom);
       syncCustom();
       controls.push(kit.field("Format", fmtSel), customWrap,
         el("div", { class: "sx-row" }, kit.field("Size", sizeSel), kit.field("Start at", startIn)),
-        kit.field("Position", kit.segmented([["left", "Left"], ["center", "Center"], ["right", "Right"]], pos, (v) => { pos = v; posP.set(v); schedulePreview(); }, "Position")),
+        kit.field("Position", kit.segmented([["left", "Left"], ["center", "Center"], ["right", "Right"], ["outside", "Outside"]], pos, (v) => { pos = v; posP.set(v); syncOutside(); refresh(); schedulePreview(); }, "Position")),
+        outsideHint,
         kit.field("Edge", kit.segmented([["bottom", "Footer"], ["top", "Header"]], edge, (v) => { edge = v; edgeP.set(v); schedulePreview(); }, "Edge")),
         rangeLabel, sel.msg);
-      getOpts = () => ({
-        pageNumbers: true, numberFormat: fmtSel.value === "custom" ? customIn.value : fmtSel.value, numberPosition: pos, numberVertical: edge,
-        numberFontSize: Number(sizeSel.value), startAt: Math.max(0, Math.floor(Number(startIn.value) || 0)), pages: sel.all ? undefined : sel.rangeIn.value.trim(),
-      });
+      getOpts = () => {
+        const o = {
+          pageNumbers: true, numberFormat: fmtSel.value === "custom" ? customIn.value : fmtSel.value, numberPosition: pos, numberVertical: edge,
+          numberFontSize: Number(sizeSel.value), startAt: Math.max(0, Math.floor(Number(startIn.value) || 0)), pages: sel.all ? undefined : sel.rangeIn.value.trim(),
+        };
+        if (pos === "outside" && needsEngine(o)) throw Object.assign(new Error("Outside (mirrored) numbers work with Latin letters only. Choose Left, Center or Right for this format."), { code: "BAD_INPUT" });
+        return o;
+      };
     }
 
     /* live preview: stamp the whole file in memory, draw one page with the engine */
@@ -3307,7 +3717,10 @@
     const { el } = kit;
     const list = [];
     const P = (k, d) => ctx.prefs(k, d);
-    const sizeP = P("page", "a4"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90);
+    const sizeP = P("page", "a4"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90), losslessP = P("lossless", true), eachP = P("each", false);
+    let each = Boolean(eachP.get());
+    const losslessCb = el("input", { type: "checkbox", checked: Boolean(losslessP.get()), "data-opt": "lossless" });
+    losslessCb.addEventListener("change", () => losslessP.set(losslessCb.checked));
     let pageSize = ["a4", "letter", "fit"].includes(sizeP.get()) ? sizeP.get() : "a4";
     let orient = ["auto", "portrait", "landscape"].includes(orientP.get()) ? orientP.get() : "auto";
     const ul = el("ul", { class: "pt-list", "aria-label": "Images, one per page, in order" });
@@ -3326,6 +3739,7 @@
     const qOut = el("output", { text: `${qIn.value}%` });
     qIn.addEventListener("input", () => { qOut.textContent = `${qIn.value}%`; qualP.set(Number(qIn.value)); });
     const nameIn = el("input", { type: "text", maxlength: "120", placeholder: "Automatic", autocomplete: "off", spellcheck: "false", "aria-label": "Output file name" });
+    const nameWrap = el("div", { style: { marginTop: "12px" } }, kit.field("File name", nameIn));
 
     const isImage = (f) => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || "");
     function row(f, i) {
@@ -3348,7 +3762,8 @@
     function refresh() {
       tools.hidden = list.length < 2;
       act.setDisabled(!list.length);
-      act.setLabel(list.length ? `Create ${list.length}-page PDF` : "Create PDF");
+      act.setLabel(!list.length ? "Create PDF" : each && list.length > 1 ? `Create ${list.length} PDFs` : `Create ${list.length}-page PDF`);
+      nameWrap.hidden = each && list.length > 1;
       hint.textContent = !list.length ? "Add one or more images. Each becomes a page, in this order."
         : list.length === 1 ? "One image makes a one-page PDF. Add more for more pages."
           : `${list.length} pages. Drag the handle on the left to reorder; the arrow button turns an image.`;
@@ -3365,10 +3780,12 @@
       }
       draw();
     }
-    async function toJpeg(f, quality) {
+    async function toJpeg(f, quality, lossless) {
       const file = f.file;
       const bytes = new Uint8Array(await file.arrayBuffer());
       const ji = jpegInfo(bytes);
+      // PNG, GIF and BMP are usually screenshots, drawings or scans of text: keep their pixels exact.
+      const sharp = lossless && !ji && (/^image\/(png|gif|bmp)$/.test(file.type) || /\.(png|gif|bmp)$/i.test(file.name || ""));
       if (!f.rot && ji && (ji.components === 1 || ji.components === 3) && ji.orientation === 1 && ji.w * ji.h <= LIMITS.maxImagePixels) {
         return { jpegBytes: bytes, w: ji.w, h: ji.h, components: ji.components };
       }
@@ -3390,6 +3807,14 @@
       g.rotate((f.rot * Math.PI) / 180);
       g.drawImage(bmp, -iw / 2, -ih / 2, iw, ih);
       bmp.close();
+      if (sharp && cw * ch <= 25e6) {
+        const px = g.getImageData(0, 0, cw, ch).data;
+        canvas.width = canvas.height = 0;
+        const rgb = new Uint8Array(cw * ch * 3);
+        for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+        const z = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+        return { flateBytes: z, w: cw, h: ch, components: 3 };
+      }
       const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
       canvas.width = canvas.height = 0;
       if (!blob) throw ERR.arg(`${file.name} could not be encoded.`);
@@ -3406,11 +3831,23 @@
             if (cancelled || kit.isDisposed()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
             ctx.status("busy", `Reading image ${i + 1} of ${list.length}…`, { progress: i / list.length });
             act.setProgress(i / list.length);
-            imgs.push(await toJpeg(list[i], Number(qIn.value) / 100));
+            imgs.push(await toJpeg(list[i], Number(qIn.value) / 100, losslessCb.checked));
           }
           ctx.status("busy", "Building the PDF…");
           await tick();
-          const out = buildPdfFromJpegs(imgs, { pageSize, orientation: orient, margin: Number(marginSel.value) });
+          const layout = { pageSize, orientation: orient, margin: Number(marginSel.value) };
+          if (each && list.length > 1) {
+            const used = new Set();
+            const files = imgs.map((im, i) => {
+              let name = `${kit.baseName(list[i].file.name)}.pdf`;
+              for (let k = 2; used.has(name.toLowerCase()); k++) name = `${kit.baseName(list[i].file.name)}-${k}.pdf`;
+              used.add(name.toLowerCase());
+              return { name, bytes: buildPdfFromJpegs([im], layout), before: list[i].file.size, note: "1 page" };
+            });
+            ctx.results(files, { title: `Made ${files.length} PDFs, one per image` });
+            return;
+          }
+          const out = buildPdfFromJpegs(imgs, layout);
           const typed = nameIn.value.trim();
           const name = typed ? kit.cleanFileName(typed, "pdf") : list.length === 1 ? `${kit.baseName(list[0].file.name)}.pdf` : "images.pdf";
           const before = list.reduce((s, f) => s + f.file.size, 0);
@@ -3426,8 +3863,10 @@
       kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"], ["fit", "Fit image"]], pageSize, (v) => { pageSize = v; sizeP.set(v); }, "Page size")),
       el("div", { style: { marginTop: "12px" } }, kit.field("Orientation", kit.segmented([["auto", "Auto"], ["portrait", "Portrait"], ["landscape", "Landscape"]], orient, (v) => { orient = v; orientP.set(v); }, "Orientation"))),
       el("div", { style: { marginTop: "12px" } }, kit.field("Margin", marginSel)),
-      el("label", { class: "sx-field", style: { marginTop: "12px" } }, el("span", {}, "Quality for PNG, WebP and turned images ", qOut), qIn),
-      el("div", { style: { marginTop: "12px" } }, kit.field("File name", nameIn)));
+      el("div", { style: { marginTop: "12px" } }, kit.field("Save as", kit.segmented([[false, "One PDF"], [true, "A PDF per image"]], each, (v) => { each = v; eachP.set(v); refresh(); }, "Save as"))),
+      el("label", { class: "sx-check", style: { marginTop: "8px" } }, losslessCb, el("span", { text: "Keep PNG, GIF and BMP pixel-exact (best for screenshots and text; larger file)" })),
+      el("label", { class: "sx-field", style: { marginTop: "12px" } }, el("span", {}, "JPEG quality for photos that are re-encoded ", qOut), qIn),
+      nameWrap);
     ctx.output("Result");
     if (ctx.files && ctx.files.length) add(ctx.files);
     refresh();

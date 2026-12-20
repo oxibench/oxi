@@ -44,10 +44,45 @@ const ok = (name, cond, extra = '') => { console.log(`${cond ? 'PASS' : 'FAIL'} 
 const C = (id, body, label) => ({ id, label: label || id, body });
 const CASES = [
   C('pdf-compress', `
-    const s = await T.sample(); T.setOpts({ quality: '40', max_dpi: '96' });
+    const hidden = (k) => T.root().querySelector('[name="' + k + '"]').closest('[hidden]') !== null;
+    T.setOpts({ level: 'strong' }); const quiet = hidden('quality') && hidden('max_dpi');
+    T.setOpts({ level: 'custom' }); const shown = !hidden('quality') && !hidden('max_dpi');
+    // A Letter page holding a 1600 × 1200 noisy photo (about 200 DPI), so the levels have pictures to work on.
+    const c = document.createElement('canvas'); c.width = 1600; c.height = 1200; const g = c.getContext('2d');
+    const id = g.createImageData(1600, 1200); for (let i = 0; i < id.data.length; i += 4) { const v = (i / 4) % 1600; id.data[i] = v % 256; id.data[i + 1] = (Math.random() * 255) | 0; id.data[i + 2] = ((i / 6400) | 0) % 256; id.data[i + 3] = 255; }
+    g.putImageData(id, 0, 0);
+    const jpg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
+    const photo = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: jpg, w: 1600, h: 1200, components: 3 }], { pageSize: 'letter', margin: 36 });
+    T.setFiles([new File([photo], 'photo.pdf', { type: 'application/pdf' })]);
+    T.setOpts({ level: 'strong' });
+    const r1 = await T.run(); const sb = (await T.result()).blob; const strong = sb.size;
+    const sw = Number((/\\/Width (\\d+)/.exec(new TextDecoder('latin1').decode(await T.bytes(sb))) || [])[1]);
+    const said = /1 photo re-encoded at 50 % and up to 96 DPI/.test(r1.text) && !/codec/i.test(r1.text);
+    T.setOpts({ level: 'light' });
+    const r2 = await T.run(); const light = (await T.result()).blob.size;
+    return { ok: quiet && shown && r1.kind === 'ok' && r2.kind === 'ok' && strong < light && light < photo.length && sw === 960 && said, info: 'custom fields hidden ' + quiet + ', shown ' + shown + '; input ' + photo.length + ' B, strong ' + strong + ' B (' + sw + ' px wide: 96 DPI over 10 in on a landscape Letter page) < light ' + light + ' B; ' + r1.text };`, 'pdf-compress (levels: photos downsampled to the placed DPI; Strong smaller than Light)'),
+  C('pdf-compress', `
+    const junk = new Uint8Array(400000); junk[0] = 0xff; junk[1] = 0xd8; for (let i = 2; i < junk.length; i++) junk[i] = (i * 7919) & 255;
+    const bad = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: junk, w: 2000, h: 1500, components: 3 }], { pageSize: 'a4', margin: 0 });
+    T.setFiles([new File([bad], 'broken-photo.pdf', { type: 'application/pdf' })]); T.setOpts({ level: 'strong' });
+    const r = await T.run();
+    const kept = T.results().length === 1 && (await T.result()).blob.size >= 400000;
+    return { ok: r.kind === 'ok' && kept && !/photo re-encoded/.test(r.text), info: r.kind + ': ' + r.text };`, 'pdf-compress (a damaged photo is left alone, no crash)'),
+  C('pdf-compress', `
+    const body = ['%PDF-1.4', '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj', '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj', '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>endobj'];
+    let pdf = '', offs = [];
+    for (const line of body) { if (/^\\d+ 0 obj/.test(line)) offs.push(pdf.length); pdf += line + '\\n'; }
+    const x = pdf.length;
+    pdf += 'xref\\n0 4\\n0000000000 65535 f \\n' + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \\n').join('') + 'trailer<</Size 4/Root 1 0 R>>\\nstartxref\\n' + x + '\\n%%EOF\\n';
+    T.setFiles([new File([pdf], 'tiny.pdf', { type: 'application/pdf' })]); T.setOpts({ level: 'light' });
+    const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob);
+    const same = u.length === pdf.length && new TextDecoder().decode(u) === pdf;
+    return { ok: r.kind === 'ok' && same && o.name === 'tiny-compressed.pdf' && /original back unchanged/.test(r.text), info: pdf.length + ' B in, ' + u.length + ' B out; ' + r.text };`, 'pdf-compress (no gain: the original comes back, said plainly)'),
+  C('pdf-compress', `
+    const s = await T.sample(); T.setOpts({ level: 'custom', quality: '40', max_dpi: '96' });
     const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob);
     T.keep.pdf = new File([u], 'report.pdf', { type: 'application/pdf' });
-    return { ok: r.kind === 'ok' && o.name === s[0] && T.ascii(u, 0, 5) === '%PDF-' && /\\d of \\d+ MB|Engine|Working/.test(r.seen.join('|')), info: o.name + ' ' + u.length + ' B; ' + r.seen.slice(0, 3).join(' | ') };`),
+    return { ok: r.kind === 'ok' && o.name === s[0].replace(/\\.pdf$/, '-compressed.pdf') && T.ascii(u, 0, 5) === '%PDF-' && /\\d of \\d+ MB|Engine|Working/.test(r.seen.join('|')), info: o.name + ' ' + u.length + ' B; ' + r.seen.slice(0, 3).join(' | ') };`),
   C('pdf-protect', `
     await T.sample(); T.setOpts({ no_print: true });
     const pw = T.root().querySelectorAll('input[type=password]'); pw[0].value = 'sésame'; pw[1].value = 'sésame';
@@ -153,7 +188,7 @@ const CASES = [
     await T.sample(); T.setOpts({ start: '0.5', end: '0:02' });
     const player = await T.waitFor(() => T.root().querySelector('.xw-media video'), 5000);
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
-    return { ok: r.kind === 'ok' && o.name === 'sample-video.mp4' && Math.abs(Number(info.duration) - 1.5) < 0.6 && !!player, info: o.name + ' duration ' + info.duration };`),
+    return { ok: r.kind === 'ok' && o.name === 'sample-video-trimmed.mp4' && Math.abs(Number(info.duration) - 1.5) < 0.6 && !!player, info: o.name + ' duration ' + info.duration };`),
   C('video-trim', `
     await T.sample(); T.setOpts({ start: '0', end: '' }); // the sample fills 1 – 2.5 s; clear it
     const r = await T.run();
@@ -182,7 +217,7 @@ const CASES = [
   C('video-compress', `
     await T.sample(); T.setOpts({ size: '480', quality: 'small', sound: 'keep' });
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
-    return { ok: r.kind === 'ok' && o.name === 'sample-video.mp4' && /h264|avc/i.test(info.video_codec) && /smaller than the original|not smaller/.test(r.text), info: o.name + ' ' + info.video_codec + '/' + info.audio_codec + ' ' + o.blob.size + ' B · ' + r.text.slice(0, 80) };`),
+    return { ok: r.kind === 'ok' && o.name === 'sample-video-compressed.mp4' && /h264|avc/i.test(info.video_codec) && /smaller than the original|not smaller/.test(r.text), info: o.name + ' ' + info.video_codec + '/' + info.audio_codec + ' ' + o.blob.size + ' B · ' + r.text.slice(0, 80) };`),
   C('video-compress', `
     await T.sample(); T.setOpts({ size: '0', quality: 'balanced', sound: 'mute' });
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
@@ -190,7 +225,7 @@ const CASES = [
   C('video-strip', `
     await T.sample();
     const r = await T.run(); const o = await T.result(); const info = await T.videoInfo(o.blob);
-    return { ok: r.kind === 'ok' && o.name === 'sample-video.mp4' && Math.abs(Number(info.duration) - 3) < 0.3, info: o.name + ' ' + info.duration + ' s' };`),
+    return { ok: r.kind === 'ok' && o.name === 'sample-video-clean.mp4' && Math.abs(Number(info.duration) - 3) < 0.3, info: o.name + ' ' + info.duration + ' s' };`),
   C('video-to-gif', `
     await T.sample(); T.setOpts({ start: '1', duration: '1' });
     const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob); const im = await T.image(o.blob);
@@ -221,6 +256,60 @@ const CASES = [
     await T.sample(); T.setOpts({ start: '0.5', end: '1.5', out: 'wav' });
     const r = await T.run(); const o = await T.result(); const a = await T.audio(o.blob);
     return { ok: r.kind === 'ok' && Math.abs(a.secs - 1) < 0.01 && !!T.root().querySelector('.xw-media audio'), info: o.name + ' ' + a.secs.toFixed(3) + ' s' };`),
+  C('audio-trim', `
+    await T.sample();
+    const strip = await T.waitFor(() => T.root().querySelector('.xw-rng:not([hidden])[data-pic=wave]'), 15000);
+    const hA = strip.querySelector('.xw-rng__h--a'), hB = strip.querySelector('.xw-rng__h--b');
+    const key = (h, k, shift) => h.dispatchEvent(new KeyboardEvent('keydown', { key: k, shiftKey: !!shift, bubbles: true }));
+    const whole = /whole file/.test(strip.textContent);
+    key(hB, 'ArrowLeft', true); key(hA, 'ArrowRight'); key(hA, 'ArrowRight'); key(hA, 'ArrowRight');
+    const f = (n) => T.root().querySelector('[name="' + n + '"]').value;
+    const keys = f('start') === '0.3' && f('end') === '1' && hB.getAttribute('aria-valuenow') === '1';
+    T.setOpts({ start: '0.25' }); await T.sleep(30);
+    const typed = hA.getAttribute('aria-valuenow') === '0.3' && /0:00\.3 → 0:01\.0 · keeps 0\.8 s of 2\.0 s/.test(strip.textContent);
+    // drag the selected part to the right: both ends move, the length stays
+    const tr = strip.querySelector('.xw-rng__track'); tr.setPointerCapture = () => {};
+    const R = tr.getBoundingClientRect(); const sel = strip.querySelector('.xw-rng__sel'); const S = sel.getBoundingClientRect();
+    const pe = (type, x) => sel.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: R.y + 20, pointerId: 3, button: 0, isPrimary: true }));
+    pe('pointerdown', S.x + S.width / 2); pe('pointermove', S.x + S.width / 2 + R.width / 4); pe('pointerup', S.x + S.width / 2 + R.width / 4);
+    const dragged = Math.abs(Number(f('start')) - 0.75) < 0.11 && Math.abs(Number(f('end')) - 1.5) < 0.11;
+    T.setOpts({ out: 'wav' });
+    const r = await T.run(); const o = await T.result(); const a = await T.audio(o.blob);
+    return { ok: whole && keys && typed && dragged && r.kind === 'ok' && o.name === 'sample-tone-trimmed.wav' && Math.abs(a.secs - (Number(f('end')) - Number(f('start')))) < 0.02,
+      info: [whole, keys, typed, dragged, f('start'), f('end'), o.name, a.secs.toFixed(3)].join(' ') };`, 'audio-trim (waveform handles: keys, typing, drag, result)'),
+  C('video-trim', `
+    await T.sample();
+    const strip = await T.waitFor(() => T.root().querySelector('.xw-rng:not([hidden])[data-pic=frames]'), 20000);
+    const hA = strip.querySelector('.xw-rng__h--a');
+    const pic = strip.querySelector('canvas'); const px = pic.getContext('2d').getImageData(Math.round(pic.width / 2), Math.round(pic.height / 2), 1, 1).data;
+    const startsAt = hA.getAttribute('aria-valuenow') === '1';
+    hA.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    const f = T.root().querySelector('[name="start"]').value;
+    return { ok: startsAt && px[3] === 255 && f === '0', info: 'sample range starts at ' + hA.getAttribute('aria-valuenow') + ', frame pixel ' + [...px].join(',') + ', start after Home ' + f };`, 'video-trim (frame strip and handles)'),
+  C('video-to-gif', `
+    await T.sample();
+    const strip = await T.waitFor(() => T.root().querySelector('.xw-rng:not([hidden])'), 20000);
+    const hA = strip.querySelector('.xw-rng__h--a'), hB = strip.querySelector('.xw-rng__h--b');
+    hB.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }));
+    hA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+    const f = (n) => T.root().querySelector('[name="' + n + '"]').value;
+    return { ok: f('start') === '1' && f('duration') === '1', info: 'start ' + f('start') + ', length ' + f('duration') };`, 'video-to-gif (handles set start and length)'),
+  C('video-thumbnail', `
+    await T.sample();
+    const strip = await T.waitFor(() => T.root().querySelector('.xw-rng--pt:not([hidden])[data-pic=frames]'), 20000);
+    const h = strip.querySelector('.xw-rng__h--a'), f = () => T.root().querySelector('[name="time"]').value;
+    const one = !strip.querySelector('.xw-rng__h--b:not([hidden])') && !strip.querySelector('.xw-rng__shade:not([hidden])') && /^Frame at /.test(strip.querySelector('.xw-rng__read').textContent);
+    const tr = strip.querySelector('.xw-rng__track'); tr.setPointerCapture = () => {};
+    const R = tr.getBoundingClientRect();
+    const pe = (type, x) => tr.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: R.y + 20, pointerId: 4, button: 0, isPrimary: true }));
+    pe('pointerdown', R.x + R.width / 2); pe('pointerup', R.x + R.width / 2);
+    const clicked = Math.abs(Number(f()) - 1.5) < 0.11;
+    h.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+    const keyed = Math.abs(Number(f()) - 2.5) < 0.11;
+    T.setOpts({ time: '0.5', img: 'png' });
+    const typed = h.getAttribute('aria-valuenow') === '0.5';
+    const r = await T.run(); const o = await T.result(); const im = await T.image(o.blob);
+    return { ok: one && clicked && keyed && typed && r.kind === 'ok' && /\\.png$/.test(o.name) && im.w === 320, info: [one, clicked, keyed, typed, f(), o.name].join(' ') };`, 'video-thumbnail (frame strip picks the frame: click, keys, typing)'),
   C('audio-trim', `
     await T.sample(); T.setOpts({ start: 'abc' });
     const r = await T.run();
@@ -263,6 +352,18 @@ const CASES = [
     T.setFiles([T.keep.mp3]); T.setOpts({ year: '26' });
     const r = await T.run();
     return { ok: r.kind === 'err' && /E-SITE-TAG/.test(r.text), info: r.text };`, 'audio-tags (bad year)'),
+  C('audio-tags', `
+    T.setFiles([T.keep.tagged]);
+    const f = (k) => T.root().querySelector('[name="' + k + '"]').value;
+    const read = await T.waitFor(() => /tags? read from the file/.test(T.root().querySelector('.xw-prefill')?.textContent || ''), 30000);
+    const shown = f('title') === 'Oxibench tune ♪' && f('artist') === 'Test' && f('year') === '2026';
+    const same = await T.run();
+    const unchanged = same.kind === 'err' && /Nothing changed/.test(same.text);
+    T.setOpts({ artist: '', album: 'A1' });
+    const r = await T.run(); const o = await T.result();
+    const r2 = await T.engine({ pipeline: { steps: [{ tool: 'audio.tags' }] } }, [new File([await T.bytes(o.blob)], 'x.mp3', { type: 'audio/mpeg' })], 'audio');
+    const t = (r2.inspect[0] && r2.inspect[0].result) || {};
+    return { ok: !!read && shown && unchanged && r.kind === 'ok' && t.title === 'Oxibench tune ♪' && !t.artist && t.album === 'A1' && t.year === '2026', info: [!!read, shown, unchanged, JSON.stringify(t).slice(0, 140)].join(' ') };`, 'audio-tags (reads the current tags; clearing a field removes it)'),
   C('audio-strip', `
     T.setFiles([T.keep.tagged]);
     const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob);
@@ -331,7 +432,7 @@ const EDGE = [
   ['opened with a file starts at once', null, `
     window.OXI_SHELL.openTool('pdf-strip', [T.keep.pdf]);
     await T.waitFor(() => T.root() && window.OXI_SHELL.current().tool?.id === 'pdf-strip' && T.results().length, 30000);
-    return { ok: T.results()[0] === 'report.pdf' && T.status().kind === 'ok', info: T.results().join(', ') + ' · ' + T.status().text };`],
+    return { ok: T.results()[0] === 'report-clean.pdf' && T.status().kind === 'ok', info: T.results().join(', ') + ' · ' + T.status().text };`],
   ['opened with a file that needs input waits', null, `
     window.OXI_SHELL.openTool('pdf-protect', [T.keep.pdf]);
     await T.waitFor(() => T.root() && window.OXI_SHELL.current().tool?.id === 'pdf-protect' && T.root().querySelector('.xw-files li'), 20000);
@@ -423,7 +524,7 @@ try {
   }
 
   // Layout: rail at 1440, stacked with the bottom bar at 390, no overflow, both themes.
-  const layout = await p.ev(`(async () => { const T = window.__t; await T.open('audio-convert'); return {
+  const layout = await p.ev(`(async () => { const T = window.__t; await T.open('audio-convert'); await T.waitFor(() => document.querySelector('.sx-wb.is-rail'), 4000).catch(() => null); return {
     rail: !!document.querySelector('.sx-wb.is-rail'), optsInRail: !!document.querySelector('.sx-wb__rail .sx-sec--opts [name=to]'),
     actInRail: !!document.querySelector('.sx-wb__rail .sx-act--rail'), noteInRail: !!document.querySelector('.sx-wb__rail .xw-note') }; })()`);
   ok('1440: options, engine note and action in the rail', layout.rail && layout.optsInRail && layout.actInRail && layout.noteInRail, JSON.stringify(layout));

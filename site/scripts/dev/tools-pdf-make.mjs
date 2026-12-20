@@ -1,4 +1,5 @@
 // PDF tool tests, part 2: watermark, page numbers, PDF to text, images to PDF, text to PDF.
+import zlib from 'node:zlib';
 import { mkPdf, readPdf, openTool, dropFiles, pdfBlobs, clearBlobs, click, text, setValue, run, status, resultNames, legacyPanels, railBtn, engineProbe, b64 } from './tools-pdf-lib.mjs';
 
 const texts = (pdf) => pdf.pages.map((p) => p.text.trim());
@@ -64,6 +65,57 @@ export async function watermark(T) {
   await dropFiles(p, [{ name: 'locked.pdf', data: mkPdf([{ text: 's' }], { encrypt: true }) }]);
   await p.sleep(800);
   T.ok('watermark: encrypted PDF is explained, with an Unlock shortcut', /password/i.test(await text(p, '.sx-sec--in')) && /Unlock/.test(await text(p, '.sx-sec--in')) && (await railBtn(p)).disabled === true);
+  // colour, layouts, behind, picture mark
+  await p.ev('localStorage.removeItem("oxi-prefs")');
+  await openTool(p, T.base, 'pdf-watermark');
+  await dropFiles(p, [{ name: 'w.pdf', data: doc('Wm', 2) }]);
+  await p.sleep(1000);
+  const layout = (v) => p.ev(`(() => { const s = document.querySelector('${opts} select[aria-label=Layout]'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const one = async () => { await clearBlobs(p); await run(p); const b = (await pdfBlobs(p)).pop(); return b && readPdf(b); };
+  await p.ev(`document.querySelector('${opts} .pt-wm-swatch[aria-label=Red]').click()`);
+  T.ok('watermark: the chosen colour preset is marked as selected', await p.ev(`document.querySelector('${opts} .pt-wm-swatch[aria-label=Red]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('${opts} .pt-wm-swatch[aria-pressed=true]').length === 1`));
+  let w = await one();
+  T.ok('watermark: the Red preset fills the text in red (rg, not grey g)', w && /0\.82\d* 0\.18\d* 0\.18\d* rg/.test(w.pages[0].content) && !/ g\nBT/.test(w.pages[0].content), w ? w.pages[0].content.slice(-300) : await status(p));
+  await layout('tiled');
+  w = await one();
+  const tiles = w ? w.pages[0].runs.filter((r) => r.text === 'CONFIDENTIAL') : [];
+  T.ok('watermark: Tiled repeats the text over the page (rows and columns)', tiles.length >= 8 && new Set(tiles.map((r) => Math.round(r.y / 40))).size >= 4 && new Set(tiles.map((r) => Math.round(r.x / 40))).size >= 3, `${tiles.length} tiles`);
+  await layout('top');
+  w = await one();
+  const head = w && w.pages[0].runs.find((r) => r.text === 'CONFIDENTIAL');
+  T.ok('watermark: Header puts straight text near the top, centred', head && head.y > 700 && head.x > 150 && head.x < 306 && /1 0 -?0 1 [\d.]+ [\d.]+ Tm/.test(w.pages[0].content), JSON.stringify(head));
+  await layout('horizontal');
+  await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=behind]'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  w = await one();
+  const cw = w ? w.pages[0].content : '';
+  T.ok('watermark: Behind draws the mark before the page text', cw.indexOf('(CONFIDENTIAL)') >= 0 && cw.indexOf('(CONFIDENTIAL)') < cw.indexOf('(Wm 1)'), cw.slice(0, 200));
+  const be = w && await engineProbe(p, (await pdfBlobs(p)).pop());
+  T.ok('watermark: the engine reads the behind-the-content result', be && be.ok && /Wm1/.test(be.text.replace(/\s+/g, '')) && /CONFIDENTIAL/.test(be.text), be && (be.error || be.text.slice(0, 120)));
+  // tiled text outside Latin-1 becomes a picture
+  await layout('tiled');
+  await setValue(p, `${opts} input[type=text]:not([aria-label=Pages])`, 'Секретно');
+  T.ok('watermark: tiled non-Latin text says it is drawn as a picture', /drawn as a picture/.test(await text(p, opts)), await text(p, opts));
+  w = await one();
+  T.ok('watermark (tiled Cyrillic): a picture with transparency, repeated on the page', w && w.images.length >= 2 && /\/SMask/.test(w.raw) && (w.pages[0].content.match(/ Do Q/g) || []).length >= 6, w ? `${w.images.length} images` : await status(p));
+  // picture mark
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg button')].find((b) => b.textContent === 'Picture').click()`);
+  T.ok('watermark: Picture mark without a picture disables the action', (await railBtn(p)).disabled === true && !(await p.ev(`document.querySelector('${opts} input[aria-label="Watermark text"]').closest('.sx-field').hidden === false`)));
+  await p.ev(`(async () => {
+    const c = document.createElement('canvas'); c.width = 200; c.height = 100;
+    const g = c.getContext('2d'); g.fillStyle = '#1e5bb8'; g.beginPath(); g.arc(100, 50, 45, 0, 7); g.fill();
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer(); dt.items.add(new File([blob], 'logo.png', { type: 'image/png' }));
+    const i = document.querySelector('${opts} input[type=file][aria-label="Watermark picture"]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  T.ok('watermark: the picture is read and described', await waitFor(async () => /logo\.png · 200 × 100 · transparent/.test(await text(p, opts)), 30, 300), await text(p, opts));
+  await layout('diagonal');
+  w = await one();
+  const pic = w && w.images.find((x) => x.w === 200);
+  T.ok('watermark (picture): one 200 × 100 image with a soft mask, drawn once per page with a rotation', pic && /\/SMask/.test(w.raw) && w.pages.every((pg) => (pg.content.match(/ Do Q/g) || []).length === 1) && /q [\d.]+ [1-9][\d.]* -[1-9][\d.]* [\d.]+ [\d.]+ [\d.]+ cm \/OxiWmImg\d* Do Q/.test(w.pages[0].content), w ? JSON.stringify(w.images) + w.pages[0].content.slice(-200) : await status(p));
+  T.ok('watermark (picture): original text intact, the engine opens it', w && /Wm 1/.test(w.pages[0].text) && (await engineProbe(p, (await pdfBlobs(p)).pop())).ok);
+  T.ok('watermark (picture): live preview renders', await waitFor(() => p.ev(`!!document.querySelector('.pt-preview img') && !document.querySelector('.pt-preview.is-stale')`), 60), await text(p, '.pt-preview'));
+  await openTool(p, T.base, 'pdf-watermark');
+  T.ok('watermark: remembers layout, colour and the Picture mark between visits', await p.ev(`document.querySelector('${opts} select[aria-label=Layout]').value === 'diagonal' && document.querySelector('${opts} input[type=color]').value === '#d32f2f' && document.querySelector('${opts} .sx-seg button[aria-pressed=true], ${opts} .sx-seg [aria-checked=true]')?.textContent === 'Picture'`));
   await standard(T, p, 'watermark');
 }
 
@@ -119,6 +171,21 @@ export async function numbers(T) {
   const eng = await engineProbe(p, (await pdfBlobs(p)).pop());
   const flat = eng.text.replace(/\s+/g, '');
   T.ok('numbers: the Rust engine reads the rotated page (text present, either orientation)', eng.ok && /Landscape|epacsdnaL/.test(flat) && /Page1of1|1fo1egaP/.test(flat), eng.error || JSON.stringify(eng.text.slice(0, 120)));
+  // mirrored: outside edge on odd and even pages
+  await p.ev('localStorage.removeItem("oxi-prefs")');
+  await openTool(p, T.base, 'pdf-page-numbers');
+  await dropFiles(p, [{ name: 'book.pdf', data: doc('Book', 4) }]);
+  await p.sleep(1000);
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg button')].find((b) => b.textContent === 'Outside').click()`);
+  T.ok('numbers: Outside explains itself', /odd pages, left on even/.test(await text(p, opts)));
+  await clearBlobs(p);
+  await run(p);
+  r = readPdf((await pdfBlobs(p)).pop());
+  const xs = r ? r.pages.map((pg) => (pg.runs.find((x) => /^Page \d/.test(x.text)) || {}).x) : [];
+  T.ok('numbers: Outside puts odd pages on the right, even pages on the left', xs.length === 4 && xs[0] > 450 && xs[1] < 100 && xs[2] > 450 && xs[3] < 100, JSON.stringify(xs));
+  await p.ev(`(() => { const s = document.querySelector('${opts} select'); s.value = 'custom'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await setValue(p, `${opts} input[aria-label^="Custom format"]`, 'Стр. {n}');
+  T.ok('numbers: Outside with non-Latin text is refused with a reason', (await railBtn(p)).disabled === true && await waitFor(async () => /Latin letters only/.test(await text(p, '.pt-preview')), 20, 300), await text(p, '.pt-preview'));
   await openTool(p, T.base, 'pdf-page-numbers');
   await dropFiles(p, [{ name: 'bad.pdf', data: Buffer.from('%PDF-1.7\nrubbish') }]);
   await p.sleep(800);
@@ -195,6 +262,18 @@ export async function images(T) {
   T.ok('images: 3 A4 pages (portrait for 120x120 and 100x200, landscape for 200x100)', r && r.pages.length === 3 && JSON.stringify(r.pages.map((x) => `${Math.round(x.w)}x${Math.round(x.h)}`)) === JSON.stringify(['595x842', '842x595', '595x842']), r ? JSON.stringify(r.pages.map((x) => `${Math.round(x.w)}x${Math.round(x.h)}`)) : await status(p));
   T.ok('images: three embedded images with the right pixel sizes', r && JSON.stringify(r.images.map((x) => `${x.w}x${x.h}`)) === JSON.stringify(['120x120', '200x100', '100x200']), r ? JSON.stringify(r.images) : '');
   T.ok('images: the JPEG is embedded untouched (byte-identical)', o && o.includes(jpg));
+  // The PNG goes in lossless: inflate its image stream and compare the pixels exactly.
+  const pngPixels = (() => {
+    const raw = o ? Buffer.from(o).toString('latin1') : '';
+    const m = /\/Width 200\s+\/Height 100\s[^>]*\/Filter\s*\/FlateDecode[^>]*>>\s*stream\r?\n/.exec(raw);
+    if (!m) return null;
+    const start = m.index + m[0].length;
+    const px = zlib.inflateSync(Buffer.from(raw.slice(start, raw.indexOf('endstream', start)), 'latin1'));
+    let red = 0, white = 0, other = 0;
+    for (let i = 0; i < px.length; i += 3) { const k = `${px[i]},${px[i + 1]},${px[i + 2]}`; if (k === '221,51,51') red++; else if (k === '255,255,255') white++; else other++; }
+    return { n: px.length / 3, red, white, other };
+  })();
+  T.ok('images: the PNG is embedded pixel-exact (FlateDecode, no JPEG blur)', pngPixels && pngPixels.n === 20000 && pngPixels.white === 100 && pngPixels.red === 19900 && pngPixels.other === 0, JSON.stringify(pngPixels));
   const eng = o && await engineProbe(p, o, 'pdf.validate');
   T.ok('images: the Rust engine can open and validate it', eng && eng.ok !== undefined && !/CORRUPT|Corrupt/.test(eng.error), eng && eng.error);
   T.ok('images: result shows its size and a 3-page title', /3-page PDF/.test(await text(p, '.sx-res__title')) && /\d\s?(B|KB|MB)$/.test(await text(p, '.sx-res__size')), await text(p, '.sx-res__title'));
@@ -210,6 +289,20 @@ export async function images(T) {
   o = (await pdfBlobs(p)).pop(); r = readPdf(o);
   T.ok('images: "Fit image" pages match the pictures (px × 0.75), the turned JPEG is now 200x100', JSON.stringify(r.pages.map((x) => `${Math.round(x.w)}x${Math.round(x.h)}`)) === JSON.stringify(['90x90', '150x75', '150x75']) && r.images.some((x) => x.w === 200 && x.h === 100), JSON.stringify(r.pages.map((x) => `${x.w}x${x.h}`)) + JSON.stringify(r.images));
   T.ok('images: the File name option is used', (await resultNames(p))[0] === 'photos.pdf', JSON.stringify(await resultNames(p)));
+  // a PDF per image
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg')][2].querySelectorAll('button')[1].click()`);
+  T.ok('images: "A PDF per image" relabels the action and hides the file name', /Create 3 PDFs/.test((await railBtn(p)).label) && await p.ev(`document.querySelector('${opts} input[placeholder=Automatic]').closest('[hidden]') !== null`), (await railBtn(p)).label);
+  await clearBlobs(p);
+  await run(p);
+  const each = await pdfBlobs(p);
+  T.ok('images: one 1-page PDF per image, named after each image', JSON.stringify(await resultNames(p)) === JSON.stringify(['c.pdf', 'a.pdf', 'b.pdf']) && each.length >= 3 && each.slice(-3).every((b) => readPdf(b).pages.length === 1), JSON.stringify(await resultNames(p)));
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg')][2].querySelectorAll('button')[0].click()`);
+  await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=lossless]'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await clearBlobs(p);
+  await run(p);
+  r = readPdf((await pdfBlobs(p)).pop());
+  T.ok('images: with pixel-exact off, the PNG is re-encoded as JPEG', r && r.images.length === 3 && r.images.every((x) => x.filter === 'DCTDecode'), r ? JSON.stringify(r.images) : await status(p));
+  await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=lossless]'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   // hostile: a PNG header followed by junk
   await openTool(p, T.base, 'images-to-pdf');
   await dropFiles(p, [{ name: 'broken.png', data: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('garbage garbage')]), type: 'image/png' }]);
