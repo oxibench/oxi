@@ -68,6 +68,8 @@ const SUITES = [
   ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
   ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],
   ['video-editor-pro', dev('video-editor-pro.mjs'), [], {}, 8],
+  // Project files, shortcuts, export presets and size limits, fades, Ken Burns, loudness, beats, 4K preview copies, keyframes.
+  ['video-editor-everyday', dev('video-editor-everyday.mjs'), [], {}, 6],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   // Every offered pair with its content and metadata checked, 320 sampled X → Y → Z chains, damaged and mislabelled
   // inputs, and a few conversions clicked through the screen (dev/convert-matrix.mjs; about 2 minutes).

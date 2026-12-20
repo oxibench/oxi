@@ -98,6 +98,7 @@
       const m = app.media(c.media);
       return m ? m.name : "Missing media";
     }
+    const coarse = matchMedia("(pointer: coarse)");
     function clipEl(c, tr, mainIdx) {
       const d = V.clipDur(c);
       const m = c.media ? app.media(c.media) : null;
@@ -120,6 +121,7 @@
       if (c.key && c.key.on) badges.push("key");
       if (c.look && c.look !== "none" && V.LOOKS[c.look]) badges.push(V.LOOKS[c.look].name.toLowerCase());
       if (c.role === "voice") badges.push("voice");
+      if (c.motion && V.MOTIONS && V.MOTIONS[c.motion]) badges.push(V.MOTIONS[c.motion].name.toLowerCase());
       if (c.type === "video" && c.detached) badges.push("audio detached");
       if (c.type === "video" && m && m.hasAudio === false) badges.push("no audio");
       const label = h("span", { class: "ed-video-clip-label" },
@@ -134,8 +136,17 @@
         if (ov > 0) label.style.left = `${Math.round(xOf(ov)) + 4}px`;
       }
       ce.append(label);
-      for (const kt of V.kfTimes(c)) if (kt <= d + 1e-6) ce.append(h("span", { class: "ed-video-clip-kf", style: { left: `${xOf(kt)}px` }, "aria-hidden": "true", title: `Keyframe at ${app.fmtTime(c.start + kt, app.project.settings.fps)}` }));
+      for (const kt of V.kfTimes(c)) if (kt <= d + 1e-6) ce.append(h("span", { class: "ed-video-clip-kf", dataset: { kt: String(kt) }, style: { left: `${xOf(kt)}px` }, "aria-hidden": "true", title: `Keyframe at ${app.fmtTime(c.start + kt, app.project.settings.fps)}: drag to move, click to go there, ⌥-click to delete` }));
       ce.append(h("span", { class: "ed-video-clip-h ed-video-clip-h--l", dataset: { edge: "l" }, "aria-hidden": "true" }), h("span", { class: "ed-video-clip-h ed-video-clip-h--r", dataset: { edge: "r" }, "aria-hidden": "true" }));
+      // Fade handles (top corners): drag inwards to fade in or out. Pictures fade their picture, sound its sound, video both.
+      // Only on clips wide enough that the handles leave the middle free for moving the clip.
+      if ((c.type !== "text" || !c.caption) && xOf(d) >= (coarse.matches ? 120 : 48)) {
+        const [fi, fo] = fadesOf(c);
+        const lab = c.type === "audio" ? "sound" : c.type === "video" && !c.detached && m && m.hasAudio ? "picture and sound" : "picture";
+        ce.append(
+          h("span", { class: `ed-video-clip-fade ed-video-clip-fade--in${fi > 0 ? " has" : ""}`, dataset: { fade: "in" }, style: { left: `${Math.min(xOf(fi), Math.max(0, xOf(d) - 12))}px` }, title: `Fade in (${lab}): ${fi > 0 ? `${fi.toFixed(1)} s` : "drag right"}`, "aria-hidden": "true" }),
+          h("span", { class: `ed-video-clip-fade ed-video-clip-fade--out${fo > 0 ? " has" : ""}`, dataset: { fade: "out" }, style: { right: `${Math.min(xOf(fo), Math.max(0, xOf(d) - 12))}px` }, title: `Fade out (${lab}): ${fo > 0 ? `${fo.toFixed(1)} s` : "drag left"}`, "aria-hidden": "true" }));
+      }
       if (c.track === "main" && (mainIdx.get(c.id) || 0) > 0) {
         const td = c.trans ? Math.max(0, V.clipEnd(V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1]) - c.start) : 0;
         const tb = h("button", { type: "button", class: `ed-video-trans${c.trans ? " has" : ""}`, dataset: { trans: c.id }, title: c.trans ? `Transition: ${c.trans.type} (${c.trans.dur} s)` : "Add a transition", "aria-label": c.trans ? `Transition ${c.trans.type}` : "Add a transition" }, icon("trans", 12));
@@ -144,6 +155,101 @@
         if (td > 0) ce.append(h("span", { class: "ed-video-clip-overlap", style: { width: `${xOf(td)}px` }, "aria-hidden": "true" }));
       }
       return ce;
+    }
+    /** The fade lengths a clip's handles show: sound for audio clips, the picture for the rest. */
+    function fadesOf(c) {
+      if (c.type === "audio") return [c.afadeIn || 0, c.afadeOut || 0];
+      return [c.vfadeIn || 0, c.vfadeOut || 0];
+    }
+    /**
+     * Keyframe diamonds: drag moves every keyframe at that time (all properties) along the clip, snapping to frames
+     * and to the playhead; a click goes there; ⌥-click deletes them.
+     */
+    function startKfDrag(e, id, kt) {
+      const c = app.clip(id);
+      if (!c || !Number.isFinite(kt)) return;
+      e.preventDefault();
+      if (!app.sel.has(id)) app.select([id]);
+      if (app.playing) app.player.pause();
+      const same = (x, t) => Math.abs(x.t - t) < 1 / 240;
+      if (e.altKey) {
+        app.edit((p) => { const q = p.clips.find((x) => x.id === id); if (!q || !q.kf) return; for (const prop of Object.keys(q.kf)) { q.kf[prop] = q.kf[prop].filter((x) => !same(x, kt)); if (!q.kf[prop].length) delete q.kf[prop]; } });
+        app.toast("Keyframe deleted.");
+        return;
+      }
+      const x0 = e.clientX, fps = app.project.settings.fps || 30;
+      let cur = kt, started = false;
+      const tip = h("div", { class: "ed-video-tl-tip", role: "status" });
+      const move = (ev) => {
+        if (!started && Math.abs(ev.clientX - x0) < 4) return;
+        const clip = app.clip(id);
+        if (!clip || !clip.kf) return;
+        if (!started) { started = true; app.begin(); content.append(tip); }
+        const d = V.clipDur(clip);
+        let nt = Math.max(0, Math.min(d, kt + (tOf(ev.clientX) - tOf(x0))));
+        nt = Math.round(nt * fps) / fps;
+        const ph = app.t - clip.start;
+        if (Math.abs(xOf(ph) - xOf(nt)) < 6 && ph >= 0 && ph <= d) nt = ph;
+        for (const prop of Object.keys(clip.kf)) {
+          for (const k of clip.kf[prop]) if (same(k, cur)) k.t = nt;
+          clip.kf[prop].sort((a, b) => a.t - b.t);
+        }
+        cur = nt;
+        tip.textContent = `Keyframe ${app.fmtTime(clip.start + nt, fps)}`;
+        const lane = clipEls.get(id) && clipEls.get(id).parentElement;
+        const top = lane ? lane.getBoundingClientRect().top - content.getBoundingClientRect().top - 24 : 0;
+        tip.style.transform = `translate(${headW + xOf(clip.start + nt)}px, ${Math.max(0, top)}px)`;
+        app.seek(clip.start + nt);
+        app.dirty = true; app.emit("change", { live: true });
+      };
+      const up = (ev, cancelled) => {
+        if (!started) { if (!cancelled) app.seek(c.start + kt); return; }
+        tip.remove();
+        // A keyframe dropped on another of the same property replaces it.
+        const clip = app.clip(id);
+        if (clip && clip.kf) for (const prop of Object.keys(clip.kf)) {
+          const mine = clip.kf[prop].find((k) => same(k, cur));
+          if (mine) clip.kf[prop] = clip.kf[prop].filter((k) => k === mine || Math.abs(k.t - cur) >= 1 / 120);
+        }
+        app.commit();
+      };
+      capture(e, move, up);
+    }
+    function startFade(e, id, which) {
+      const c = app.clip(id);
+      if (!c) return;
+      e.preventDefault();
+      if (!app.sel.has(id)) app.select([id]);
+      if (app.playing) app.player.pause();
+      const m = c.media ? app.media(c.media) : null;
+      const sound = c.type === "audio" || (c.type === "video" && !c.detached && m && m.hasAudio);
+      const picture = c.type !== "audio";
+      const f0 = fadesOf(c)[which === "in" ? 0 : 1];
+      const t0 = tOf(e.clientX);
+      app.begin();
+      let raf = 0;
+      const tip = h("div", { class: "ed-video-tl-tip", role: "status" });
+      content.append(tip);
+      const move = (ev) => {
+        const clip = app.clip(id);
+        if (!clip) return;
+        const d = V.clipDur(clip);
+        const dt = tOf(ev.clientX) - t0;
+        // Snap to tenths of a second; a fade can take at most the whole clip (and 10 s).
+        const v = Math.round(Math.max(0, Math.min(d, 10, f0 + (which === "in" ? dt : -dt))) * 10) / 10;
+        const k = which === "in" ? "In" : "Out";
+        if (picture) clip[`vfade${k}`] = v;
+        if (sound) clip[`afade${k}`] = v;
+        const x = which === "in" ? xOf(clip.start + v) : xOf(V.clipEnd(clip) - v);
+        tip.textContent = `Fade ${which} ${v.toFixed(1)} s`;
+        const lane = clipEls.get(id) && clipEls.get(id).parentElement;
+        const top = lane ? lane.getBoundingClientRect().top - content.getBoundingClientRect().top - 24 : 0;
+        tip.style.transform = `translate(${headW + x}px, ${Math.max(0, top)}px)`;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => { app.dirty = true; app.emit("change", { live: true }); });
+      };
+      const up = () => { cancelAnimationFrame(raf); tip.remove(); app.commit(); };
+      capture(e, move, up);
     }
     function updateButtons() {
       const sel = app.selected();
@@ -263,6 +369,7 @@
         const x = xOf(mk.t) - scroller.scrollLeft;
         if (x < -10 || x > w + 10) continue;
         g.fillStyle = "#f59e0b";
+        if (mk.beat) { g.globalAlpha = 0.85; g.fillRect(Math.round(x) - 1, 0, 2, 9); g.globalAlpha = 1; continue; }
         g.beginPath(); g.moveTo(x - 5, 0); g.lineTo(x + 5, 0); g.lineTo(x + 5, 8); g.lineTo(x, 13); g.lineTo(x - 5, 8); g.closePath(); g.fill();
       }
     }
@@ -353,12 +460,58 @@
       }
       const handle = target.closest(".ed-video-clip-h");
       const ce = target.closest(".ed-video-clip");
+      const kfH = target.closest(".ed-video-clip-kf");
+      if (kfH && ce) { startKfDrag(e, ce.dataset.clip, Number(kfH.dataset.kt)); return; }
+      const fadeH = target.closest(".ed-video-clip-fade");
+      if (fadeH && ce) { startFade(e, ce.dataset.clip, fadeH.dataset.fade); return; }
       if (handle && ce) { startTrim(e, ce.dataset.clip, handle.dataset.edge); return; }
       if (ce) { armLongPress(e, ce.dataset.clip); startMove(e, ce.dataset.clip); return; }
       if (e.pointerType === "touch") { startTouchPan(e); return; }
-      if (!e.shiftKey && !e.metaKey && !e.ctrlKey) app.select([]);
-      startScrub(e, null);
+      startLaneDrag(e);
     });
+
+    /**
+     * Mouse on empty track space: a click moves the playhead there and clears the selection; a drag draws a box
+     * that selects every clip it touches (⇧ or ⌘ adds to the selection), as in Premiere and CapCut.
+     */
+    function startLaneDrag(e) {
+      e.preventDefault();
+      const add = e.shiftKey || e.metaKey || e.ctrlKey;
+      const before = add ? [...app.sel] : [];
+      if (!add) app.select([]);
+      const was = app.playing;
+      if (was) app.player.pause();
+      app.seek(Math.min(tOf(e.clientX), app.duration()));
+      const x0 = e.clientX, y0 = e.clientY;
+      let box = null, raf = 0, last = null;
+      const update = () => {
+        raf = 0;
+        if (!last || !box) return;
+        const cr = content.getBoundingClientRect();
+        const l = Math.min(x0, last.clientX), r = Math.max(x0, last.clientX), t = Math.min(y0, last.clientY), b = Math.max(y0, last.clientY);
+        Object.assign(box.style, { left: `${l - cr.left}px`, top: `${t - cr.top}px`, width: `${r - l}px`, height: `${b - t}px` });
+        const hit = [];
+        for (const [id, el] of clipEls) {
+          if (!el.isConnected) continue;
+          const q = el.getBoundingClientRect();
+          if (q.right >= l && q.left <= r && q.bottom >= t && q.top <= b) hit.push(id);
+        }
+        const ids = [...new Set([...before, ...hit])];
+        if (ids.length !== app.sel.size || ids.some((id) => !app.sel.has(id))) app.select(ids);
+      };
+      capture(e, (ev) => {
+        if (!box && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+        if (!box) { box = h("div", { class: "ed-video-marquee", "aria-hidden": "true" }); content.append(box); }
+        last = ev;
+        if (!raf) raf = requestAnimationFrame(update);
+      }, () => {
+        if (raf) { cancelAnimationFrame(raf); update(); }
+        if (box) {
+          box.remove();
+        }
+        if (was && !box) app.player.play(1);
+      });
+    }
 
     /* ---------------- touch: pinch zoom, two-finger pan, one-finger pan, long-press menu */
     const touches = new Map(); // pointerId -> {x, y} of the fingers on the timeline
@@ -416,6 +569,8 @@
       const items = [
         ["Split here", () => { app.seek(t); app.splitAt(); }],
         ["Duplicate", () => app.duplicateSelected()],
+        ["Copy", () => app.copySelected(false)],
+        ...(app.clipboard ? [["Paste here", () => { app.seek(t); app.paste(t); }], ["Paste attributes", () => app.pasteAttributes()]] : []),
         ...(app.clip(clipId) && app.clip(clipId).type === "video" && !V.isFreeze(app.clip(clipId)) ? [["Freeze frame here", () => { app.seek(t); app.freezeFrame(2); }], [app.clip(clipId).reverse ? "Play forwards" : "Reverse", () => app.edit((p) => { const x = p.clips.find((q) => q.id === clipId); if (x) x.reverse = !x.reverse; })]] : []),
         ["Add marker here", () => { app.seek(t); app.addMarker(); }],
         ["Delete", () => app.deleteSelected()],

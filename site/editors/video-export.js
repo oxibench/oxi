@@ -28,14 +28,14 @@
     return null;
   }
   /** Encoder configs for a container, or null when this browser cannot encode it. */
-  async function pickCodecs(format, W, H, fps, vbps, abps) {
+  async function pickCodecs(format, W, H, fps, vbps, abps, bitrateMode) {
     if (typeof VideoEncoder === "undefined") return null;
     const lvl = avcLevel(W, H, fps);
     const vlist = format === "mp4"
       ? [`avc1.6400${hex(lvl)}`, `avc1.4d00${hex(lvl)}`, `avc1.4200${hex(lvl)}`, "vp09.00.40.08", "av01.0.08M.08"]
       : ["vp09.00.40.08", "av01.0.08M.08", "vp8"];
     const video = await firstSupported(vlist, (codec) => VideoEncoder.isConfigSupported({
-      codec, width: W, height: H, bitrate: vbps, framerate: fps, latencyMode: "quality",
+      codec, width: W, height: H, bitrate: vbps, framerate: fps, latencyMode: "quality", ...(bitrateMode ? { bitrateMode } : {}),
       ...(codec.startsWith("avc1") ? { avc: { format: "avc" } } : {}),
     }));
     if (!video) return null;
@@ -210,7 +210,8 @@
   /* ------------------------------------------------------------ WebCodecs export */
   async function exportWebCodecs(env, opts) {
     const { format, W, H, fps, vbps, abps, a, b, onProgress } = opts;
-    const picked = await pickCodecs(format, W, H, fps, vbps, abps);
+    // A size limit asks for a constant bitrate, so busy footage cannot overshoot it (variable when unsupported).
+    const picked = (opts.constant && await pickCodecs(format, W, H, fps, vbps, abps, "constant")) || await pickCodecs(format, W, H, fps, vbps, abps);
     if (!picked) { const e = new Error("This browser cannot encode video with WebCodecs."); e.code = "E-VIDEO-NO-ENCODER"; throw e; }
     const vcfg = picked.video, acfg = picked.audio;
     const Mux = format === "mp4" ? NS.Mp4Muxer : NS.WebmMuxer;

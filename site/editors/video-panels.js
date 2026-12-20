@@ -13,9 +13,14 @@
     { name: "Caption", t: { content: "wait for it…", size: 70, weight: 800, outline: true, outlineColor: "#000000", outlineWidth: 6, shadow: false, y: 0.22, animIn: "pop" } },
     { name: "Quote", t: { content: "“Make it simple,\nbut significant.”", font: "serif", italic: true, size: 72, weight: 500, animIn: "fade", animOut: "fade" } },
     { name: "Big bold", t: { content: "BIG NEWS", font: "condensed", size: 170, weight: 800, color: "#ffe14d", outline: true, outlineColor: "#111111", outlineWidth: 5, animIn: "pop", animOut: "slide" } },
+    { name: "Word pop", t: { content: "one word at a time", size: 92, weight: 800, outline: true, outlineColor: "#000000", outlineWidth: 7, shadow: false, y: 0.22, animIn: "words", animOut: "fade" } },
+    { name: "Karaoke", t: { content: "the word you hear lights up", size: 80, weight: 800, outline: true, outlineColor: "#000000", outlineWidth: 6, shadow: false, y: 0.26, animIn: "karaoke", animOut: "none", highlight: "#ffd60a" } },
+    { name: "Neon", t: { content: "Night drive", font: "rounded", size: 120, weight: 700, color: "#7df9ff", outline: true, outlineColor: "#ff2bd6", outlineWidth: 3, shadow: true, animIn: "zoom", animOut: "fade" } },
+    { name: "Typewriter", t: { content: "Chapter one", font: "mono", size: 84, weight: 600, animIn: "type", animOut: "fade", animDur: 1.2 } },
   ];
   const TRANSITIONS = [["crossfade", "Crossfade"], ["black", "Fade through black"], ["white", "Fade through white"], ["slide", "Slide"], ["wipe", "Wipe"], ["zoom", "Zoom"]];
   const TEXT_ANIMS = [["none", "None"], ["fade", "Fade"], ["slide", "Slide up"], ["pop", "Pop"], ["zoom", "Zoom"], ["type", "Typewriter"]];
+  const TEXT_ANIMS_IN = [...TEXT_ANIMS, ["words", "Word by word"], ["karaoke", "Highlight words"]];
   const FONT_NAMES = [["sans", "Sans"], ["serif", "Serif"], ["mono", "Mono"], ["rounded", "Rounded"], ["condensed", "Condensed"], ["hand", "Handwritten"]];
 
   NS.Panels = function Panels(app) {
@@ -145,7 +150,8 @@
         const meta = r.status === "error" ? r.error
           : r.status === "converting" ? "Converting the container…"
           : r.status === "loading" ? "Reading…"
-          : [m.kind === "image" ? `${m.width}×${m.height}` : fmtTime(m.duration), m.kind === "video" ? `${m.width}×${m.height}` : null, m.kind === "video" && m.hasAudio === false ? "no audio" : null, fmtBytes(m.size || 0)].filter(Boolean).join(" · ");
+          : [m.kind === "image" ? `${m.width}×${m.height}` : fmtTime(m.duration), m.kind === "video" ? `${m.width}×${m.height}` : null, m.kind === "video" && m.hasAudio === false ? "no audio" : null, fmtBytes(m.size || 0),
+            r.proxyState === "making" ? `making a preview copy ${Math.round((r.proxyP || 0) * 100)} %` : r.proxyState === "queued" ? "preview copy next" : r.proxyState === "ready" ? "fast preview copy" : null].filter(Boolean).join(" · ");
         const ready = r.status === "ready";
         const li = h("li", { class: `ed-video-bin-item${r.status === "error" ? " is-err" : ""}`, draggable: ready ? "true" : null, title: m.name },
           h("div", { class: "ed-video-bin-thumbwrap" }, th, h("span", { class: "ed-video-bin-kind" }, icon(m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : "video", 12))),
@@ -170,10 +176,16 @@
       );
       const grid = h("div", { class: "ed-video-presets" });
       for (const pr of PRESETS) {
-        const t = { ...V.TEXT_DEFAULTS, ...pr.t };
-        grid.append(h("button", { type: "button", class: "ed-video-preset", onClick: () => { app.addText(pr.t); if (isPhone()) openSheet("right"); } },
-          h("span", { class: "ed-video-preset-sample", style: { fontFamily: V.FONTS[t.font], fontWeight: String(t.weight), fontStyle: t.italic ? "italic" : "normal", color: t.color, background: t.bg ? t.bgColor : "transparent", WebkitTextStroke: t.outline ? `1px ${t.outlineColor}` : "" }, text: pr.name === "Big bold" ? "BIG" : "Aa" }),
-          h("span", { text: pr.name })));
+        const cv = h("canvas", { class: "ed-video-preset-cv", width: 192, height: 108, "aria-hidden": "true" });
+        const btn = h("button", { type: "button", class: "ed-video-preset", "aria-label": `Add text: ${pr.name}`, onClick: () => { app.addText(pr.t); if (isPhone()) openSheet("right"); } }, cv, h("span", { text: pr.name }));
+        drawPresetPreview(cv, pr, null);
+        let raf = 0, t0 = 0;
+        const loop = (now) => { if (!cv.isConnected) return; if (!t0) t0 = now; drawPresetPreview(cv, pr, ((now - t0) / 1000) % 3.2); raf = requestAnimationFrame(loop); };
+        const startA = () => { if (!raf && !matchMedia("(prefers-reduced-motion: reduce)").matches) { t0 = 0; raf = requestAnimationFrame(loop); } };
+        const stopA = () => { cancelAnimationFrame(raf); raf = 0; drawPresetPreview(cv, pr, null); };
+        btn.addEventListener("pointerenter", startA); btn.addEventListener("pointerleave", stopA);
+        btn.addEventListener("focus", startA); btn.addEventListener("blur", stopA);
+        grid.append(btn);
       }
       leftBody.append(grid);
       // Captions: SRT / WebVTT in and out, burned into the picture or not.
@@ -185,9 +197,28 @@
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.pickFiles(".srt,.vtt") }, icon("upload", 15), h("span", { text: "Import SRT or VTT" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => { app.addCaption(); if (isPhone()) openSheet("right"); } }, icon("plus", 15), h("span", { text: "Add caption" }))),
         check("Burn captions into the exported video", () => burn, (p, v) => { p.captions = { ...(p.captions || {}), burn: v }; }),
+        cues.length ? select("Caption animation", [["none", "Plain"], ["fade", "Fade"], ["pop", "Pop"], ["words", "Word by word"], ["karaoke", "Highlight words"]],
+          () => { const c0 = app.project.clips.find((c) => c.type === "text" && c.caption); return (c0 && c0.text.animIn) || "none"; },
+          (p, v) => { for (const c of p.clips) if (c.type === "text" && c.caption) { c.text.animIn = v; c.text.animOut = v === "fade" ? "fade" : "none"; c.text.animDur = 0.2; } }) : null,
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !cues.length || null, onClick: () => app.exportCaptions("srt") }, icon("download", 15), h("span", { text: "SRT" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !cues.length || null, onClick: () => app.exportCaptions("vtt") }, icon("download", 15), h("span", { text: "VTT" }))));
+    }
+
+    /** A text preset drawn by the same renderer as the video: at rest (local null) or at `local` seconds of a 3 s clip. */
+    function drawPresetPreview(cv, pr, local) {
+      const g = cv.getContext("2d");
+      const W = 1920, H = 1080;
+      g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+      const grad = g.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, "#2a3550"); grad.addColorStop(1, "#11151f");
+      g.fillStyle = grad; g.fillRect(0, 0, W, H);
+      const text = { ...V.TEXT_DEFAULTS, ...pr.t };
+      const atRest = local === null;
+      if (atRest) { text.animOut = "none"; if (!["words", "karaoke"].includes(text.animIn)) text.animIn = "none"; }
+      const clip = { ...V.CLIP_DEFAULTS, type: "text", in: 0, out: 3, start: 0, text };
+      // At rest a word preset shows every word, with the second one lit for karaoke.
+      V.drawText(g, clip, W, H, atRest ? (text.animIn === "karaoke" ? 0.9 : 2.8) : Math.min(local, 3), 1);
     }
 
     /* ---------------- transitions */
@@ -207,12 +238,14 @@
       const grid = h("div", { class: "ed-video-transgrid" });
       for (const [type, name] of [["none", "None"], ...TRANSITIONS]) {
         const cur = target && (target.trans ? target.trans.type : "none");
-        grid.append(h("button", { type: "button", class: "ed-video-transbtn", disabled: !target || null, "aria-pressed": String(cur === type), onClick: () => {
+        let tb;
+        grid.append(tb = h("button", { type: "button", class: "ed-video-transbtn", disabled: !target || null, "aria-pressed": String(cur === type), onClick: () => {
           const tg = cutTarget();
           if (!tg) return;
           app.edit((p) => { const c = p.clips.find((x) => x.id === tg.id); c.trans = type === "none" ? null : { type, dur: transDur }; });
           renderLeft();
         } }, transIcon(type), h("span", { text: name })));
+        animateTrans(tb, type);
       }
       leftBody.append(grid);
       const durIn = h("input", { type: "range", min: "0.1", max: "2", step: "0.1", value: String(transDur) });
@@ -227,9 +260,48 @@
         app.toast(`${TRANSITIONS.find((x) => x[0] === type)[1]} on every cut.`);
       } }, h("span", { text: "Apply to every cut" })));
     }
+    /** A transition preview drawn by the compositor itself, between two sample pictures; animated while hovered. */
+    let transSrc = null;
+    function transSources() {
+      if (transSrc) return transSrc;
+      const mk = (a, b, shape) => {
+        const c = document.createElement("canvas"); c.width = 320; c.height = 180;
+        const g = c.getContext("2d");
+        const gr = g.createLinearGradient(0, 0, 320, 180); gr.addColorStop(0, a); gr.addColorStop(1, b);
+        g.fillStyle = gr; g.fillRect(0, 0, 320, 180);
+        g.fillStyle = "rgba(255,255,255,0.85)";
+        g.beginPath(); if (shape) g.arc(110, 95, 42, 0, Math.PI * 2); else { g.moveTo(200, 50); g.lineTo(260, 140); g.lineTo(140, 140); g.closePath(); } g.fill();
+        return { img: c, w: 320, h: 180 };
+      };
+      transSrc = { a: mk("#2563eb", "#1e3a8a", true), b: mk("#f97316", "#b45309", false) };
+      return transSrc;
+    }
+    function drawTransPreview(cv, type, k) {
+      const g = cv.getContext("2d");
+      const W = 1920, H = 1080;
+      g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+      const src = transSources();
+      const A = { ...V.CLIP_DEFAULTS, id: "a", type: "image", track: "main", in: 0, out: 2, start: 0, fit: "fill" };
+      const B = { ...V.CLIP_DEFAULTS, id: "b", type: "image", track: "main", in: 0, out: 2, start: 2, fit: "fill", trans: type === "none" ? null : { type, dur: 1 } };
+      const p = { settings: { aspect: "16:9", res: 1080, fps: 30, bg: "#000000" }, tracks: [{ id: "main", kind: "main" }], clips: [A, B], markers: [] };
+      V.layout(p);
+      const t = type === "none" ? (k === null ? 0.5 : 1.5 + k) : B.start + (k === null ? 0.45 : k) * Math.max(1e-3, V.clipEnd(A) - B.start);
+      V.renderFrame(g, p, t, W, H, (c) => (c.id === "a" ? src.a : src.b));
+    }
     function transIcon(type) {
-      const c = h("span", { class: `ed-video-transic ed-video-transic--${type}`, "aria-hidden": "true" }, h("i"), h("i"));
-      return c;
+      const cv = h("canvas", { class: "ed-video-transcv", width: 112, height: 63, "aria-hidden": "true", dataset: { trans: type } });
+      drawTransPreview(cv, type, null);
+      return cv;
+    }
+    /** Hovering or focusing a transition button plays its preview. */
+    function animateTrans(btn, type) {
+      const cv = btn.querySelector("canvas");
+      let raf = 0, t0 = 0;
+      const loop = (now) => { if (!cv.isConnected) return; if (!t0) t0 = now; const u = ((now - t0) / 1600) % 1.25; drawTransPreview(cv, type, Math.min(1, u)); raf = requestAnimationFrame(loop); };
+      const on = () => { if (!raf && !matchMedia("(prefers-reduced-motion: reduce)").matches) { t0 = 0; raf = requestAnimationFrame(loop); } };
+      const off = () => { cancelAnimationFrame(raf); raf = 0; drawTransPreview(cv, type, null); };
+      btn.addEventListener("pointerenter", on); btn.addEventListener("pointerleave", off);
+      btn.addEventListener("focus", on); btn.addEventListener("blur", off);
     }
     function clipLabel(c) {
       if (c.type === "text") return (c.text.content || "Text").split("\n")[0];
@@ -238,6 +310,36 @@
     }
 
     /* ---------------- audio */
+    /** Beat markers from this clip's sound: every beat, every second beat or every bar. */
+    let beatEvery = 1;
+    function beatRow(c) {
+      if (c.reverse || c.ramp || V.isFreeze(c)) return null;
+      const sel = h("select", { "aria-label": "Which beats to mark" },
+        ...[[1, "Every beat"], [2, "Every 2 beats"], [4, "Every bar (4 beats)"]].map(([v, t]) => h("option", { value: String(v), text: t, selected: v === beatEvery || null })));
+      sel.addEventListener("change", () => { beatEvery = Number(sel.value) || 1; });
+      return h("div", { class: "ed-video-loud" },
+        h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Find the beat of this clip's sound and put markers on it: cuts and moved clips snap to them", onClick: () => { app.markBeats(c.id, beatEvery); } }, icon("marker", 15), h("span", { text: "Mark the beats" })),
+        sel);
+    }
+    /** Loudness readout and a Normalize button for one clip. */
+    function loudInfo(c) {
+      const L = app.loudnessOf(c);
+      if (L === null) return null;
+      const at = Number.isFinite(L) ? L + 20 * Math.log10(Math.max(1e-4, c.volume || 0)) : -Infinity;
+      const txt = Number.isFinite(L) ? `Loudness ${at.toFixed(1)} LUFS at this volume${Math.abs(at + 16) > 1.5 ? " (−16 is the usual level)" : ""}.` : "This clip is silent.";
+      return h("div", { class: "ed-video-loud" }, h("span", { class: "ed-video-hint", text: txt }), Number.isFinite(L) ? loudBtn([c.id], "Normalize") : null);
+    }
+    function loudBtn(ids, label) {
+      return h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Set the volume so the sound plays at −16 LUFS, the level phones and YouTube play at", onClick: () => loudMsg(app.evenLoudness(ids)) }, icon("vol", 15), h("span", { text: label }));
+    }
+    function loudMsg(r) {
+      const parts = [];
+      if (r.changed) parts.push(`${r.changed} clip${r.changed === 1 ? "" : "s"} set to an even loudness.`);
+      if (r.capped.length) parts.push(`${r.capped.length === 1 ? "One clip is" : `${r.capped.length} clips are`} too quiet to reach it even at 200 %.`);
+      if (r.silent.length) parts.push(`${r.silent.length} silent clip${r.silent.length === 1 ? " was" : "s were"} left alone.`);
+      if (r.notReady) parts.push("Some sound is still being read: try again in a moment.");
+      app.toast(parts.join(" ") || "No clips with sound to adjust.");
+    }
     function renderAudioTab() {
       leftBody.append(
         h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-wide", onClick: async () => {
@@ -248,6 +350,19 @@
           h("i", { class: "ed-video-rec-dot", "aria-hidden": "true" }), h("span", { text: app.recording ? "Stop recording" : "Record voice-over" })),
         h("p", { class: "ed-video-hint ed-video-rec-hint", text: app.recording ? "Recording… the video plays along. Stop to add it at the point you started."
           : app.micBlocked() || "Records from your microphone at the playhead while the video plays. Wear headphones to avoid an echo." }),
+        h("h3", { class: "ed-video-subhead", text: "Loudness" }),
+        h("p", { class: "ed-video-hint", text: "Sets every clip's volume so voices and clip sound play equally loud (−16 LUFS) and music sits lower under them. One undo step." }),
+        h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => loudMsg(app.evenLoudness()) }, icon("vol", 15), h("span", { text: "Even out loudness of every clip" })),
+        h("h3", { class: "ed-video-subhead", text: "Beats" }),
+        ...(() => {
+          const nb = app.project.markers.filter((m) => m.beat).length;
+          if (!nb) return [h("p", { class: "ed-video-hint", text: "Select a music clip and choose “Mark the beats” in the inspector. Then cut on the markers, or let “Cut to the beat” fit the main-track clips to them." })];
+          return [h("p", { class: "ed-video-hint", text: `${nb} beat marker${nb === 1 ? "" : "s"} on the timeline.` }),
+            h("div", { class: "ed-video-btnrow" },
+              h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Make each main-track clip end on a beat marker", onClick: () => app.cutToBeats() }, icon("split", 15), h("span", { text: "Cut to the beat" })),
+              h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => { app.clearBeats(); renderLeft(); } }, icon("trash", 15), h("span", { text: "Remove beat markers" })))];
+        })(),
+        h("h3", { class: "ed-video-subhead", text: "Mixing" }),
         check("Lower the music under voice and clip sound (ducking)", () => app.project.duck.on, (p, v) => { p.duck.on = v; }),
         slider("Music level while ducked", { min: 0, max: 1, step: 0.05, get: () => app.project.duck.level, set: (p, v) => { p.duck.level = v; }, fmt: pct }),
       );
@@ -271,20 +386,29 @@
         select("Resolution", V.RESOLUTIONS.map((r) => [r, `${r === 2160 ? "4K" : r === 1440 ? "1440p" : `${r}p`} (${V.dims({ ...s, res: r }).W}×${V.dims({ ...s, res: r }).H})`]), () => s.res, (p, v) => { p.settings.res = Number(v); }),
         seg("Frame rate", [[24, "24"], [25, "25"], [30, "30"], [60, "60"]], () => s.fps, (p, v) => { p.settings.fps = v; }),
         color("Background", () => s.bg, (p, v) => { p.settings.bg = v; }),
+        (() => {
+          const input = h("input", { type: "checkbox" });
+          input.checked = app.proxiesOn();
+          input.addEventListener("change", () => app.setProxies(input.checked));
+          return h("label", { class: "sx-check ed-video-check", title: "Clips bigger than 1080p get a 720p copy for the preview, which scrubs about ten times faster. The export always uses the original." }, input, h("span", { text: "Fast preview copies of 4K clips" }));
+        })(),
         h("span", { class: "ed-video-label", text: "Main-track clips in this frame" }),
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Show the whole picture, with bars where the shape differs", onClick: () => { app.edit((p) => { for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image")) c.fit = "fit"; }); app.toast("Every main-track clip fits the frame."); } }, h("span", { text: "Fit all" })),
-          h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Fill the frame, cropping the edges", onClick: () => { app.edit((p) => { for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image")) c.fit = "fill"; }); app.toast("Every main-track clip fills the frame."); } }, h("span", { text: "Fill all" }))),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Fill the frame, cropping the edges", onClick: () => { app.edit((p) => { for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image")) c.fit = "fill"; }); app.toast("Every main-track clip fills the frame."); } }, h("span", { text: "Fill all" })),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Fit every main-track clip and fill the bars with a blurred copy of it", onClick: () => { app.edit((p) => { for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image")) { c.fit = "fit"; c.bgBlur = true; } }); app.toast("Every main-track clip fits, with a blurred background in the bars."); } }, h("span", { text: "Blur bars" }))),
       );
-      const mk = app.project.markers;
+      const beatN = app.project.markers.filter((m) => m.beat).length;
+      const mk = app.project.markers.filter((m) => !m.beat);
       const ml = h("ul", { class: "ed-video-markers" });
-      if (!mk.length) ml.append(h("li", { class: "ed-video-hint", text: TOUCH ? "No markers. Tap the bookmark button above the timeline to add one at the playhead." : "No markers. Press M to add one at the playhead." }));
+      if (!mk.length && !beatN) ml.append(h("li", { class: "ed-video-hint", text: TOUCH ? "No markers. Tap the bookmark button above the timeline to add one at the playhead." : "No markers. Press M to add one at the playhead." }));
       for (const m of mk) {
         const label = h("input", { type: "text", value: m.label, "aria-label": "Marker name" });
         label.addEventListener("change", () => app.edit((p) => { const x = p.markers.find((y) => y.id === m.id); if (x) x.label = label.value; }));
         ml.append(h("li", {}, h("button", { type: "button", class: "btn btn--ghost btn--sm", text: fmtTime(m.t, s.fps), onClick: () => app.seek(m.t) }), label,
           iconBtn("trash", "Delete marker", () => { app.edit((p) => { p.markers = p.markers.filter((x) => x.id !== m.id); }); renderLeft(); }, { size: 15 })));
       }
+      if (beatN) ml.append(h("li", {}, h("span", { class: "ed-video-hint", text: `${beatN} beat marker${beatN === 1 ? "" : "s"}` }), h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => { app.clearBeats(); renderLeft(); } }, h("span", { text: "Remove" }))));
       leftBody.append(h("h3", { class: "ed-video-subhead", text: "Markers" }), ml);
       const lp = app.project.loop;
       leftBody.append(h("h3", { class: "ed-video-subhead", text: "Loop range" }),
@@ -293,9 +417,14 @@
           h("button", { type: "button", class: "btn btn--ghost btn--sm", text: TOUCH ? "Set start" : "Set start (I)", onClick: () => { app.setLoop("in"); renderLeft(); } }),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", text: TOUCH ? "Set end" : "Set end (O)", onClick: () => { app.setLoop("out"); renderLeft(); } }),
           lp ? h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { app.setLoop("clear"); renderLeft(); } }) : null),
-        h("h3", { class: "ed-video-subhead", text: "Project" }),
-        h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.newProject() }, icon("file", 15), h("span", { text: "New project" })),
-        h("p", { class: "ed-video-hint", text: "Your project and its files are saved in this browser as you work." }));
+        h("h3", { class: "ed-video-subhead", text: "Project file" }),
+        h("p", { class: "ed-video-hint", text: "Your project and its files are saved in this browser as you work. Save a project file to keep a copy, move to another device or share the edit." }),
+        h("div", { class: "ed-video-btnrow" },
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !app.project.clips.length || null, onClick: () => app.saveProjectFile(true) }, icon("download", 15), h("span", { text: "Save with media" })),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !app.project.clips.length || null, title: "A small file; import the same media to link it again", onClick: () => app.saveProjectFile(false) }, h("span", { text: "Without media" }))),
+        h("div", { class: "ed-video-btnrow" },
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.pickProject() }, icon("upload", 15), h("span", { text: "Open project file" })),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.newProject() }, icon("file", 15), h("span", { text: "New project" }))));
     }
 
     /* ---------------- inspector */
@@ -338,7 +467,8 @@
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.duplicateSelected() }, icon("copy", 15), h("span", { text: "Duplicate" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.deleteSelected() }, icon("trash", 15), h("span", { text: "Delete" }))));
         const all = sel.filter((c) => c.type === "video" || c.type === "audio");
-        if (all.length) rightBody.append(slider("Volume (all)", { min: 0, max: 2, step: 0.05, get: () => all[0].volume, set: (p, v) => { for (const c of p.clips) if (app.sel.has(c.id) && (c.type === "video" || c.type === "audio")) c.volume = v; }, fmt: pct }));
+        if (all.length) rightBody.append(slider("Volume (all)", { min: 0, max: 2, step: 0.05, get: () => all[0].volume, set: (p, v) => { for (const c of p.clips) if (app.sel.has(c.id) && (c.type === "video" || c.type === "audio")) c.volume = v; }, fmt: pct }),
+          loudBtn(all.map((c) => c.id), "Even out loudness"));
         return;
       }
       const id = sel[0].id;
@@ -392,6 +522,13 @@
         const custom = c.fit === "custom";
         rightBody.append(section("Position and size", true,
           seg("Fit", [["fit", "Fit"], ["fill", "Fill"], ["custom", "Custom"]], () => c.fit, (p, v) => { const x = C(p); x.fit = v; if (v === "custom" && !x.scale) x.scale = 1; }, { rebuild: true }),
+          c.track === "main" && c.fit !== "fill" ? check("Blurred background behind it", () => c.bgBlur, (p, v) => { C(p).bgBlur = v; }) : null,
+          select("Motion", [["", "None"], ...Object.entries(V.MOTIONS).map(([k, mo]) => [k, mo.name])], () => c.motion || "", (p, v) => { C(p).motion = v || null; }),
+          c.type === "image" ? h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", title: "Zoom in and out on every picture in turn, like a slideshow", onClick: () => {
+            let i = 0;
+            app.edit((p) => { for (const x of V.mainClips(p).concat(p.clips.filter((q) => q.track !== "main"))) if (x.type === "image") x.motion = i++ % 2 ? "zoomout" : "zoomin"; });
+            app.toast(`Gentle zooms on ${i} picture${i === 1 ? "" : "s"}.`);
+          } }, h("span", { text: "Zoom every picture (slideshow)" })) : null,
           custom || V.kfList(c, "scale") ? anim("Scale", "scale", { min: 0.05, max: 4, step: 0.01, fmt: pct }) : null,
           anim("Horizontal position", "x", { min: -1, max: 1, step: 0.005, fmt: pct }),
           anim("Vertical position", "y", { min: -1, max: 1, step: 0.005, fmt: pct }),
@@ -453,6 +590,8 @@
           c.type === "video" && c.detached ? h("p", { class: "ed-video-hint", text: "This clip's audio is on an audio track. Delete that clip and turn off “detached” to bring it back." }) : null,
           check("Mute this clip", () => c.muted, (p, v) => { C(p).muted = v; }),
           anim("Volume", "volume", { min: 0, max: 2, step: 0.01, fmt: pct }),
+          loudInfo(c),
+          beatRow(c),
           check("Voice: music ducks under this clip", () => c.role === "voice", (p, v) => { C(p).role = v ? "voice" : null; }),
           slider("Fade in", { min: 0, max: Math.min(10, d), step: 0.1, get: () => C(app.project).afadeIn, set: (p, v) => { C(p).afadeIn = v; }, fmt: secs }),
           slider("Fade out", { min: 0, max: Math.min(10, d), step: 0.1, get: () => C(app.project).afadeOut, set: (p, v) => { C(p).afadeOut = v; }, fmt: secs }),
@@ -563,7 +702,9 @@
           slider("Horizontal", { min: -0.6, max: 0.6, step: 0.005, get: () => V.animVal(C(app.project), "x", app.t - C(app.project).start), set: (p, v) => app.setAnim(C(p), "x", v), fmt: pct }),
           slider("Vertical", { min: -0.6, max: 0.6, step: 0.005, get: () => V.animVal(C(app.project), "y", app.t - C(app.project).start), set: (p, v) => app.setAnim(C(p), "y", v), fmt: pct })),
         section("Animation", true,
-          select("In", TEXT_ANIMS, () => t.animIn, (p, v) => { T(p).animIn = v; }),
+          select("In", TEXT_ANIMS_IN, () => t.animIn, (p, v) => { T(p).animIn = v; }),
+          t.animIn === "words" || t.animIn === "karaoke" ? h("p", { class: "ed-video-hint", text: t.animIn === "words" ? "Words appear one at a time over the length of the clip." : "Each word lights up in turn over the length of the clip." }) : null,
+          t.animIn === "karaoke" ? color("Highlight colour", () => t.highlight || "#ffd60a", (p, v) => { T(p).highlight = v; }) : null,
           select("Out", TEXT_ANIMS, () => t.animOut, (p, v) => { T(p).animOut = v; }),
           slider("Animation length", { min: 0.1, max: 1.5, step: 0.05, get: () => T(app.project).animDur, set: (p, v) => { T(p).animDur = v; }, fmt: secs })),
       ];
@@ -597,9 +738,12 @@
     /* ---------------- shortcuts overlay */
     const SHORTCUTS = [
       ["Space", "Play / pause"], ["J  K  L", "Reverse, pause, forward. Press J or L again for 2× and 4×; sound follows the speed like tape (higher when faster)"], ["K + J  or  K + L", "Hold K and tap J or L: one frame back / forward"], ["← →", "Previous / next frame"], ["⇧ ← →", "Back / forward one second"],
-      ["↑ ↓", "Previous / next edit point"], ["Home  End", "Start / end"], ["S", "Split at playhead"], ["Delete", "Delete selected clips"], ["⇧ Delete", "Ripple delete (close the gap)"],
+      ["↑ ↓", "Previous / next edit point"], ["Home  End", "Start / end"], ["S  or  ⌘ B", "Split at playhead"], ["Q  W", "Trim the clip's start / end to the playhead"], ["Delete", "Delete selected clips"], ["⇧ Delete", "Ripple delete (close the gap)"],
+      ["⌘ C  ⌘ X  ⌘ V", "Copy, cut, paste clips (paste goes to the playhead)"], ["⌥ ⌘ V", "Paste attributes: colour, key, framing, fades, volume, text style"],
+      ["⌥ ← →", "Nudge selected clips one frame (⇧ for 10). A main-track clip swaps with its neighbour"],
       ["⌘ D", "Duplicate"], ["⌘ A", "Select all"], ["⌘ Z", "Undo"], ["⇧ ⌘ Z  or  Ctrl Y", "Redo"], ["T", "Add text at playhead"], ["M", "Add marker"], ["I  O", "Loop range start / end"],
-      ["F", "Full-screen preview"], ["+  −  or  ⌘ scroll", "Zoom the timeline"], ["⌘ E", "Export"], ["Esc", "Deselect / close"], ["?", "This list"],
+      ["Drag on empty tracks", "Box-select clips (⇧ adds)"], ["Drag a clip's top corner dot", "Fade in / out"], ["Drag a ◆ keyframe", "Move it (click: go there, ⌥ click: delete)"],
+      ["F", "Full-screen preview"], ["+  −  or  ⌘ scroll", "Zoom the timeline"], ["\\  or  ⇧ Z", "Fit the whole timeline"], ["⌘ S", "Save now (in this browser)"], ["⌘ E", "Export"], ["Esc", "Deselect / close"], ["?", "This list"],
     ];
     const GESTURES = [
       ["Tap a clip", "Select it and open its settings"],
@@ -608,6 +752,8 @@
       ["Pinch", "Zoom the timeline"],
       ["Tap the ruler", "Move the playhead"],
       ["Long-press a clip", "Split, duplicate, mark or delete"],
+      ["Drag the dot at a selected clip's top corner", "Fade in / out"],
+      ["Drag a ◆ keyframe on a selected clip", "Move it; tap to go there"],
     ];
     const helpTitle = TOUCH ? "Touch gestures" : "Keyboard shortcuts";
     const kbdDlg = h("dialog", { class: "ed-video-dialog ed-video-kbd", "aria-label": helpTitle });
@@ -623,7 +769,32 @@
     const dlg = h("dialog", { class: "ed-video-dialog ed-video-export", "aria-label": "Export" });
     app.root.append(dlg);
     app.exporting = () => ex.busy;
-    const ex = { format: "mp4", res: null, quality: "standard", range: "all", mp3rate: 192, gifW: 480, gifFps: 12, fps: null, aspect: "project", frame: "fit", busy: false, abort: null, caps: {} };
+    const ex = { format: "mp4", res: null, quality: "standard", range: "all", mp3rate: 192, gifW: 480, gifFps: 12, fps: null, aspect: "project", frame: "fit", busy: false, abort: null, caps: {}, preset: null, limitMB: 0, customMB: 50 };
+    app.exportState = ex; // for the dev test scripts
+    /** "Made for" presets: one click sets the format, shape, size and quality; max (seconds) warns about platform limits. */
+    const EX_PRESETS = [
+      { id: "youtube", name: "YouTube", aspect: "16:9", res: 1080, quality: "high" },
+      { id: "vertical", name: "Shorts, Reels, TikTok", aspect: "9:16", res: 1080, quality: "high", max: 180, maxNote: "YouTube Shorts and Instagram Reels take up to 3 minutes. Export a shorter range, or use the YouTube preset." },
+      { id: "feed", name: "Instagram feed", aspect: "4:5", res: 1080, quality: "high" },
+      { id: "square", name: "Square", aspect: "1:1", res: 1080, quality: "standard" },
+      { id: "x", name: "X (Twitter)", aspect: "16:9", res: 720, quality: "standard", max: 140, maxNote: "X takes videos up to 2 min 20 s on a free account." },
+      { id: "small", name: "Small file", aspect: null, res: 720, quality: "low", limitMB: 25, sub: "under 25 MB, for email" },
+    ];
+    const LIMITS_MB = [[0, "No limit"], [10, "10 MB (Discord)"], [25, "25 MB (email)"], [100, "100 MB"], [-1, "Custom…"]];
+    /** Video bits per second for an export: the quality's bits per pixel, or what fits the size limit. */
+    const mbLabel = (bytes) => `${Math.round((bytes / 1048576) * 10) / 10} MB`;
+    function bitrateFor(W, H, fps, dur) {
+      const [bpp, abps] = QUAL[ex.quality];
+      let vbps = Math.round(Math.max(3e5, Math.min(8e7, W * H * fps * bpp)));
+      const mb = ex.limitMB === -1 ? ex.customMB : ex.limitMB;
+      let capped = false;
+      if (mb > 0 && dur > 0) {
+        // 94 % of the limit for the picture and sound together leaves room for the container.
+        const fit = Math.floor(((mb * 1048576 * 8 * 0.94) / dur) - abps);
+        if (fit < vbps) { vbps = Math.max(5e4, fit); capped = true; }
+      }
+      return { vbps, abps, capped, limitBytes: mb > 0 ? mb * 1048576 : 0, tooLow: capped && vbps < W * H * fps * 0.012 };
+    }
     /** Export settings: the project's, with the export dialog's aspect and frame rate. */
     const exSettings = () => {
       const s = app.project.settings;
@@ -633,7 +804,7 @@
     function exportProject() {
       const p = JSON.parse(JSON.stringify(app.project));
       const es = exSettings();
-      if (es.aspect !== p.settings.aspect) for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image") && c.fit !== "custom") c.fit = ex.frame;
+      if (es.aspect !== p.settings.aspect) for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image") && c.fit !== "custom") { c.fit = ex.frame === "fill" ? "fill" : "fit"; if (ex.frame === "blur") c.bgBlur = true; }
       p.settings = es;
       return p;
     }
@@ -693,15 +864,30 @@
         for (const [v, text, dis] of opts) wrap.append(h("button", { type: "button", text, disabled: dis || null, "aria-pressed": String(ex[key] === v), onClick: () => { ex[key] = v; if (onPick) onPick(v); renderExport(); } }));
         return h("div", { class: "ed-video-field" }, h("div", { class: "ed-video-field-top" }, h("span", { class: "ed-video-label", text: label })), wrap);
       };
+      {
+        // Made for: one click sets shape, size and quality.
+        const row = h("div", { class: "ed-video-expresets", role: "group", "aria-label": "Made for" });
+        for (const pr of EX_PRESETS) {
+          const asp = pr.aspect || app.project.settings.aspect;
+          const d0 = V.dims({ ...app.project.settings, aspect: asp }, pr.res);
+          row.append(h("button", { type: "button", class: "ed-video-expreset", "aria-pressed": String(ex.preset === pr.id), dataset: { preset: pr.id }, onClick: () => {
+            ex.preset = pr.id; ex.format = "mp4"; ex.res = pr.res; ex.quality = pr.quality; ex.limitMB = pr.limitMB || 0;
+            ex.aspect = pr.aspect && pr.aspect !== app.project.settings.aspect ? pr.aspect : "project";
+            if (ex.aspect !== "project" && V.ASPECTS[ex.aspect][0] < V.ASPECTS[ex.aspect][1] !== V.ASPECTS[app.project.settings.aspect][0] < V.ASPECTS[app.project.settings.aspect][1]) ex.frame = "blur";
+            renderExport();
+          } }, h("b", { text: pr.name }), h("span", { text: pr.sub || `${asp} · ${d0.W}×${d0.H}` })));
+        }
+        body.append(h("div", { class: "ed-video-field" }, h("div", { class: "ed-video-field-top" }, h("span", { class: "ed-video-label", text: "Made for" })), row));
+      }
       body.append(segEx("Format", [["mp4", "MP4"], ["webm", "WebM"], ["gif", "GIF"], ["png", "PNG frame"], ...(caps.mp3 ? [["mp3", "MP3 (sound only)"]] : []), ["srt", "Captions SRT", !cues.length], ["vtt", "Captions VTT", !cues.length]], "format"));
       if (ex.format !== "mp3" && ex.format !== "srt" && ex.format !== "vtt") {
         const asp = h("select", { class: "ed-video-select" });
         asp.append(h("option", { value: "project", text: `As the project (${app.project.settings.aspect})` }));
         for (const [k, label] of [["16:9", "16:9 landscape"], ["9:16", "9:16 vertical"], ["1:1", "1:1 square"], ["4:5", "4:5 portrait"]]) if (k !== app.project.settings.aspect) asp.append(h("option", { value: k, text: label }));
         asp.value = ex.aspect;
-        asp.addEventListener("change", () => { ex.aspect = asp.value; renderExport(); });
+        asp.addEventListener("change", () => { ex.aspect = asp.value; ex.preset = null; renderExport(); });
         body.append(field("Aspect ratio", asp));
-        if (ex.aspect !== "project") body.append(segEx("Frame the video", [["fit", "Fit (bars)"], ["fill", "Fill (crop)"]], "frame"));
+        if (ex.aspect !== "project") body.append(segEx("Frame the video", [["blur", "Blurred bars"], ["fit", "Fit (bars)"], ["fill", "Fill (crop)"]], "frame"));
       }
       if (!caps.mp3) body.append(h("p", { class: "ed-video-hint ed-video-mp3note", text: "MP3 (sound only) is not offered: the engine has no MP3 encoder yet." }));
       if (ex.format === "mp4" || ex.format === "webm") {
@@ -712,11 +898,21 @@
           resSel.append(h("option", { value: String(r), text: `${r === 2160 ? "4K" : `${r}p`} · ${dd.W}×${dd.H}${no4k ? " (this browser cannot encode 4K)" : ""}`, disabled: no4k || null }));
         }
         resSel.value = String(res);
-        resSel.addEventListener("change", () => { ex.res = Number(resSel.value); renderExport(); });
+        resSel.addEventListener("change", () => { ex.res = Number(resSel.value); ex.preset = null; renderExport(); });
         body.append(field("Resolution", resSel));
         if (!ex.fps) ex.fps = app.project.settings.fps;
         body.append(segEx("Frame rate", [[24, "24"], [25, "25"], [30, "30"], [60, "60"]], "fps"));
-        body.append(segEx("Quality", Object.entries(QUAL).map(([k, v]) => [k, v[2]]), "quality"));
+        body.append(segEx("Quality", Object.entries(QUAL).map(([k, v]) => [k, v[2]]), "quality", () => { ex.preset = null; }));
+        const lim = h("select", { class: "ed-video-select" });
+        for (const [v, label] of LIMITS_MB) lim.append(h("option", { value: String(v), text: label }));
+        lim.value = String(LIMITS_MB.some(([v]) => v === ex.limitMB) ? ex.limitMB : -1);
+        lim.addEventListener("change", () => { ex.limitMB = Number(lim.value); renderExport(); });
+        body.append(field("File size limit", lim));
+        if (ex.limitMB === -1) {
+          const mb = h("input", { type: "number", min: "1", max: "4000", step: "1", value: String(ex.customMB), class: "ed-video-num" });
+          mb.addEventListener("change", () => { ex.customMB = Math.max(1, Math.min(4000, Number(mb.value) || 50)); renderExport(); });
+          body.append(field("Limit in MB", mb));
+        }
       } else if (ex.format === "mp3") {
         body.append(segEx("MP3 bitrate", [128, 192, 256, 320].map((k) => [k, `${k} kbps`]), "mp3rate"));
       } else if (ex.format === "gif") {
@@ -731,7 +927,7 @@
         body.append(segEx("Range", [["all", "Whole video"], ["loop", lp ? `Loop range ${fmtTime(lp.a)}–${fmtTime(lp.b)}` : "Loop range (not set)", !lp]], "range"));
       }
       // Summary
-      let summary = "", note = "", disabled = false;
+      let summary = "", note = "", warn = "", disabled = false;
       if (ex.format === "srt" || ex.format === "vtt") {
         summary = `${cues.length} caption${cues.length === 1 ? "" : "s"} as ${ex.format === "vtt" ? "WebVTT" : "SubRip (SRT)"} · about ${fmtBytes(new Blob([ex.format === "vtt" ? V.toVtt(cues) : V.toSrt(cues)]).size)}`;
         note = app.project.captions && app.project.captions.burn === false ? "Captions are not burned into video exports (Text panel)." : "Video exports also show these captions in the picture. Turn that off in the Text panel.";
@@ -748,9 +944,8 @@
         if (dur > 20) note = "GIFs this long get very large. Set a loop range (I and O) to export a short part.";
       } else {
         const fps = s.fps;
-        const [bpp, abps] = QUAL[ex.quality];
-        const vbps = Math.round(Math.max(3e5, Math.min(8e7, W * H * fps * bpp)));
-        const bytes = ((vbps + abps) * dur) / 8;
+        const br = bitrateFor(W, H, fps, dur);
+        const bytes = ((br.vbps + br.abps) * dur) / 8;
         if (pick) {
           summary = `${W}×${H} · ${fps} fps · ${codecName(pick.video.codec)}${pick.audio ? ` + ${codecName(pick.audio.codec)}` : ""} · ${fmtDur(dur)} · about ${fmtBytes(Math.round(bytes))}`;
           note = "Renders faster than real time on this device.";
@@ -763,13 +958,19 @@
           disabled = true;
         }
         if (dur <= 0) disabled = true;
+        if (br.limitBytes && !disabled) {
+          note = `${br.capped ? `Quality is lowered to stay under ${mbLabel(br.limitBytes)}.` : `Fits ${mbLabel(br.limitBytes)} at this quality.`} ${note}`;
+          if (br.tooLow) warn = `That is very little for ${fmtDur(dur)} at ${H}p: the picture will be blocky. Choose a lower resolution or a shorter range.`;
+        }
+        const pr = EX_PRESETS.find((x) => x.id === ex.preset);
+        if (pr && pr.max && dur > pr.max + 0.01) warn = `This video is ${fmtTime(dur)} long. ${pr.maxNote}`;
       }
-      body.append(h("div", { class: "ed-video-summary" }, h("b", { text: summary }), note ? h("span", { text: note }) : null));
+      const sumEl = h("div", { class: "ed-video-summary", "aria-live": "polite" }, h("b", { text: summary }), note ? h("span", { text: note }) : null, warn ? h("span", { class: "ed-video-warn", role: "note", text: warn }) : null);
       const status = h("div", { class: "ed-video-exstatus", role: "status", "aria-live": "polite" });
       const meter = h("div", { class: "ed-video-meter", hidden: true, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Export progress" }, h("i"));
       const goBtn = h("button", { type: "button", class: "btn btn--primary", disabled: disabled || null, onClick: () => runExport({ W, H, a, b, realtime, mrType, status, meter, goBtn, cancelBtn }) }, icon("download", 16), h("span", { text: "Export" }));
       const cancelBtn = h("button", { type: "button", class: "btn btn--ghost", text: "Cancel", onClick: () => { if (ex.busy && ex.abort) ex.abort.abort(); else dlg.close(); } });
-      dlg.append(h("div", { class: "ed-video-dlg-foot" }, meter, status, h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, cancelBtn, goBtn)));
+      dlg.append(h("div", { class: "ed-video-dlg-foot" }, sumEl, meter, status, h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, cancelBtn, goBtn)));
     }
     /** 16-bit PCM WAV of a rendered AudioBuffer (the engine's MP3 encoder reads WAV). */
     function wavOf(buf) {
@@ -849,21 +1050,43 @@
           } });
           name = `${stemName()}.gif`;
         } else if (!realtime) {
-          const [bpp, abps] = QUAL[ex.quality];
-          const vbps = Math.round(Math.max(3e5, Math.min(8e7, W * H * s.fps * bpp)));
-          const r = await V.exportWebCodecs(env(ex.abort.signal), { format: fmt, W, H, fps: s.fps, vbps, abps, a, b, onProgress: (pr) => {
-            if (pr.phase === "audio") { status.textContent = "Mixing the sound…"; return; }
-            const el = pr.elapsed || (performance.now() - started) / 1000;
-            const left = pr.done > 5 ? (el / pr.done) * (pr.total - pr.done) : null;
-            setP(pr.done / pr.total);
-            status.textContent = `Rendering frame ${pr.done} of ${pr.total}${left !== null ? ` · ${Math.ceil(left)} s left` : ""}`;
-          } });
+          const { abps, limitBytes } = bitrateFor(W, H, s.fps, dur);
+          let { vbps } = bitrateFor(W, H, s.fps, dur);
+          let r = null, again = "", w = W, hh = H, passes = 0;
+          // With a size limit, an encoder that overshoots gets another pass at a bitrate scaled down by how much it
+          // went over. Encoders have a quality floor, though: when lowering the bitrate stops helping, the next
+          // smaller resolution is used, so the file ends up under the limit.
+          for (;;) {
+            const p0 = passes;
+            r = await V.exportWebCodecs(env(ex.abort.signal), { format: fmt, W: w, H: hh, fps: s.fps, vbps, abps, a, b, constant: Boolean(limitBytes), onProgress: (pr) => {
+              if (pr.phase === "audio") { status.textContent = "Mixing the sound…"; return; }
+              const el = pr.elapsed || (performance.now() - started) / 1000;
+              const left = pr.done > 5 ? (el / pr.done) * (pr.total - pr.done) : null;
+              setP(pr.done / pr.total);
+              status.textContent = `${again}Rendering frame ${pr.done} of ${pr.total}${left !== null && !p0 ? ` · ${Math.ceil(left)} s left` : ""}`;
+            } });
+            if (!limitBytes || r.blob.size <= limitBytes || passes >= 4) break;
+            passes++;
+            const audioBytes = (abps * dur) / 8;
+            const want = limitBytes * 0.95 - audioBytes, got = Math.max(1, r.blob.size - audioBytes);
+            const short = Math.min(w, hh), lower = [...V.RESOLUTIONS].reverse().find((x) => x < short - 1);
+            // Far over (the encoder ignored the bitrate), or this is already a second try: go down a resolution.
+            if ((got > want * 1.15 || passes >= 2) && lower) {
+              w = Math.max(2, Math.round((w * lower) / short / 2) * 2); hh = Math.max(2, Math.round((hh * lower) / short / 2) * 2);
+              vbps = Math.max(5e4, Math.floor(((want * 8) / dur) * 0.97));
+              again = `${fmtBytes(r.blob.size)} is over the limit: trying ${lower}p. `;
+            } else {
+              vbps = Math.max(5e4, Math.floor(vbps * Math.max(0.2, want / got)));
+              again = `${fmtBytes(r.blob.size)} is over the limit: encoding again at a lower quality. `;
+            }
+          }
+          if (w !== W) extra = `${w}×${hh} to fit the size limit`;
+          if (limitBytes && r.blob.size > limitBytes) app.toast(`The file is ${fmtBytes(r.blob.size)}, over the ${fmtBytes(limitBytes)} limit: this browser’s encoder would not go lower. Try a lower resolution.`, "warn");
           blob = r.blob;
-          extra = `${codecName(r.codecs.video)}${r.codecs.audio ? ` + ${codecName(r.codecs.audio)}` : ""}`;
+          extra = `${codecName(r.codecs.video)}${r.codecs.audio ? ` + ${codecName(r.codecs.audio)}` : ""}${extra ? ` · ${extra}` : ""}`;
           name = `${stemName()}.${fmt}`;
         } else {
-          const [bpp, abps] = QUAL[ex.quality];
-          const vbps = Math.round(Math.max(3e5, Math.min(8e7, W * H * s.fps * bpp)));
+          const { vbps, abps } = bitrateFor(W, H, s.fps, dur);
           blob = await exportRealtime({ W, H, a, b, fps: s.fps, vbps, abps, mime: mrType, proj: exportProject(), signal: ex.abort.signal, onProgress: (x) => { setP(x); status.textContent = `Recording in real time · ${Math.ceil((1 - x) * dur)} s left`; } });
           name = `${stemName()}.${/mp4/.test(mrType) ? "mp4" : "webm"}`;
           extra = "real-time recording";
@@ -946,7 +1169,9 @@
     app.openExport = async () => {
       if (app.duration() <= 0) { app.toast("Add a clip to the timeline first."); return; }
       if (app.playing) app.player.pause();
-      ex.res = null; ex.fps = null;
+      // A chosen preset keeps its resolution; otherwise the project's is the starting point.
+      const pr = ex.preset && EX_PRESETS.find((x) => x.id === ex.preset);
+      ex.res = pr ? pr.res : null; ex.fps = null;
       if (!app.project.loop && ex.range === "loop") ex.range = "all";
       if ((ex.format === "srt" || ex.format === "vtt") && !V.captionCues(app.project).length) ex.format = "mp4";
       dlg.textContent = "";

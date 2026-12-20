@@ -46,6 +46,8 @@
     // key: chroma key { on, color, sim, smooth, spill }. temp/tint: -1..1. look: LOOKS key.
     // role "voice": this sound ducks the music. caption: a subtitle cue (text clips).
     reverse: false, ramp: null, kf: null, key: null, temp: 0, tint: 0, look: "none", role: null,
+    // bgBlur: a main-track clip that fits inside the frame fills the bars with a blurred copy of itself.
+    bgBlur: false, motion: null,
   };
   const TEXT_DEFAULTS = {
     content: "Your title", font: "sans", size: 96, weight: 700, italic: false, color: "#ffffff",
@@ -275,6 +277,15 @@
     return a;
   }
 
+  /** Motion presets for pictures and clips: scale from s0 to s1 and offset (frame fractions) from x0,y0 to x1,y1. */
+  const MOTIONS = {
+    zoomin: { name: "Zoom in", s0: 1, s1: 1.18, x0: 0, x1: 0, y0: 0, y1: 0 },
+    zoomout: { name: "Zoom out", s0: 1.18, s1: 1, x0: 0, x1: 0, y0: 0, y1: 0 },
+    panleft: { name: "Pan left", s0: 1.16, s1: 1.16, x0: 0.06, x1: -0.06, y0: 0, y1: 0 },
+    panright: { name: "Pan right", s0: 1.16, s1: 1.16, x0: -0.06, x1: 0.06, y0: 0, y1: 0 },
+    panup: { name: "Pan up", s0: 1.16, s1: 1.16, x0: 0, x1: 0, y0: 0.06, y1: -0.06 },
+    pandown: { name: "Pan down", s0: 1.16, s1: 1.16, x0: 0, x1: 0, y0: -0.06, y1: 0.06 },
+  };
   /** Draw a picture clip. `src` = { img, w, h }; `local` = seconds into the clip (keyframes). Returns the drawn quad (for hit testing). */
   function drawVisual(g, c, src, W, H, alpha, xf, local = 0) {
     const crop = c.crop || CLIP_DEFAULTS.crop;
@@ -288,8 +299,16 @@
     const kS = kfList(c, "scale") ? Math.max(0.01, kfVal(c, "scale", local, 1)) : null;
     if (c.fit === "fill") s = Math.max(W / bw, H / bh) * (kS ?? 1);
     else s = Math.min(W / bw, H / bh) * (kS ?? (c.fit === "custom" ? c.scale || 1 : 1));
+    // Motion preset (Ken Burns): a slow zoom or pan over the clip's whole length, so it follows trims.
+    let mx = 0, my = 0;
+    const mo = c.motion && MOTIONS[c.motion];
+    if (mo) {
+      const d = clipDur(c) || 1, u = clamp(local / d, 0, 1), e = u * u * (3 - 2 * u);
+      s *= mo.s0 + (mo.s1 - mo.s0) * e;
+      mx = (mo.x0 + (mo.x1 - mo.x0) * e) * W; my = (mo.y0 + (mo.y1 - mo.y0) * e) * H;
+    }
     const dw = sw * s, dh = sh * s;
-    const cx = W / 2 + animVal(c, "x", local) * W + (xf ? xf.dx : 0), cy = H / 2 + animVal(c, "y", local) * H + (xf ? xf.dy : 0);
+    const cx = W / 2 + animVal(c, "x", local) * W + mx + (xf ? xf.dx : 0), cy = H / 2 + animVal(c, "y", local) * H + my + (xf ? xf.dy : 0);
     g.save();
     g.globalAlpha = clamp(alpha * animVal(c, "opacity", local), 0, 1);
     g.translate(cx, cy);
@@ -302,6 +321,40 @@
     g.restore();
     const k = xf && xf.scale ? xf.scale : 1;
     return quad(cx, cy, (dw * k) / 2, (dh * k) / 2, rot);
+  }
+  /** Blurred background fill (CapCut's "canvas blur"): the clip itself, cropped to fill the frame, softened and a
+   *  little darker, under a clip that fits inside it. Drawn at 1/16 size with a small blur and scaled up, which is
+   *  cheap enough for every preview frame and looks the same in the export. */
+  let blurCv = null;
+  function drawBlurBg(g, c, src, W, H, alpha) {
+    const sw = Math.max(8, Math.round(W / 16)), sh = Math.max(8, Math.round(H / 16));
+    if (!blurCv) blurCv = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(sw, sh) : document.createElement("canvas");
+    if (blurCv.width !== sw || blurCv.height !== sh) { blurCv.width = sw; blurCv.height = sh; }
+    const bg = blurCv.getContext("2d");
+    const crop = c.crop || CLIP_DEFAULTS.crop;
+    const cx0 = clamp(crop.l, 0, 0.95) * src.w, cy0 = clamp(crop.t, 0, 0.95) * src.h;
+    const cw = Math.max(1, src.w * (1 - clamp(crop.l, 0, 0.95) - clamp(crop.r, 0, 0.95))), ch = Math.max(1, src.h * (1 - clamp(crop.t, 0, 0.95) - clamp(crop.b, 0, 0.95)));
+    const quarter = Math.abs(Math.round((c.rotate || 0) / 90)) % 2 === 1;
+    const bw = quarter ? ch : cw, bh = quarter ? cw : ch;
+    const s = Math.max(sw / bw, sh / bh) * 1.08;
+    bg.setTransform(1, 0, 0, 1, 0, 0);
+    bg.clearRect(0, 0, sw, sh);
+    bg.filter = "blur(1.2px)";
+    bg.translate(sw / 2, sh / 2);
+    bg.rotate((Math.round((c.rotate || 0) / 90) * Math.PI) / 2);
+    bg.scale(c.flipH ? -1 : 1, c.flipV ? -1 : 1);
+    bg.imageSmoothingQuality = "high";
+    bg.drawImage(src.img, cx0, cy0, cw, ch, (-cw * s) / 2, (-ch * s) / 2, cw * s, ch * s);
+    bg.filter = "none";
+    g.save();
+    g.globalAlpha = clamp(alpha, 0, 1);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = "high";
+    const m = W / 40; // the soft edges of the small picture stay outside the frame
+    g.drawImage(blurCv, -m, -m, W + 2 * m, H + 2 * m);
+    g.fillStyle = "rgba(0,0,0,0.22)";
+    g.fillRect(0, 0, W, H);
+    g.restore();
   }
   function quad(cx, cy, hw, hh, rot) {
     const cos = Math.cos(rot), sin = Math.sin(rot);
@@ -381,7 +434,52 @@
       g.fill();
     }
     if (t.shadow) { g.shadowColor = "rgba(0,0,0,0.55)"; g.shadowBlur = px * 0.12; g.shadowOffsetY = px * 0.05; }
-    lines.forEach((l, i) => {
+    const wordMode = t.animIn === "words" || t.animIn === "karaoke";
+    if (wordMode) {
+      // Word by word: words appear in turn over the clip (by length), each with a small pop. Karaoke: every word
+      // shows, and the one being said is in the highlight colour, a little larger.
+      const outD = t.animOut !== "none" ? ad : 0;
+      const span = Math.max(0.05, (d - outD) * (t.animIn === "words" ? 0.85 : 1));
+      const p = clamp(local / span, 0, 1);
+      const toks = lines.map((l) => l.split(/(\s+)/).filter((x) => x !== ""));
+      const words = toks.flat().filter((x) => x.trim());
+      const total = words.reduce((k, w) => k + w.length + 1, 0) || 1;
+      let acc = 0, wi = 0;
+      const starts = words.map((w) => { const a = acc / total; acc += w.length + 1; return a; });
+      const ends = words.map((w, i) => (i + 1 < words.length ? starts[i + 1] : 1));
+      const hl = /^#[0-9a-f]{6}$/i.test(t.highlight || "") ? t.highlight : "#ffd60a";
+      g.textAlign = "left";
+      toks.forEach((line, i) => {
+        const y = -bh / 2 + lh * (i + 0.5);
+        const lw = widths[i];
+        let x = t.align === "left" ? -bw / 2 : t.align === "right" ? bw / 2 - lw : -lw / 2;
+        for (const tok of line) {
+          const ww = g.measureText(tok).width;
+          if (!tok.trim()) { x += ww; continue; }
+          const a0 = starts[wi], a1 = ends[wi];
+          wi++;
+          let k = 1, wa = 1, col = t.color;
+          if (t.animIn === "words") {
+            const q = clamp((p - a0) / Math.max(0.02, Math.min(0.12, a1 - a0)), 0, 1);
+            if (q <= 0) { x += ww; continue; }
+            k = q >= 1 ? 1 : Math.max(0.01, easeOutBack(q)); wa = clamp(q * 2.5, 0, 1);
+          } else if (p >= a0 && p < a1 + (wi === words.length ? 1 : 0)) { col = hl; k = 1.08; }
+          g.save();
+          g.translate(x + ww / 2, y);
+          if (k !== 1) g.scale(k, k);
+          g.globalAlpha = clamp(alpha * wa, 0, 1);
+          if (t.outline && t.outlineWidth > 0) {
+            g.lineJoin = "round"; g.lineWidth = t.outlineWidth * unit * 2; g.strokeStyle = t.outlineColor;
+            g.strokeText(tok, -ww / 2, 0);
+            g.shadowColor = "transparent";
+          }
+          g.fillStyle = col;
+          g.fillText(tok, -ww / 2, 0);
+          g.restore();
+          x += ww;
+        }
+      });
+    } else lines.forEach((l, i) => {
       const y = -bh / 2 + lh * (i + 0.5);
       let x = left;
       if (lines.full && t.align !== "left") {
@@ -432,6 +530,7 @@
       }
       let s = srcFor(c);
       if (s && a > 0 && needsFx(c) && NS.applyFx) s = NS.applyFx(c, s) || s;
+      if (s && a > 0 && c.bgBlur && c.track === "main" && c.fit !== "fill") drawBlurBg(g, c, s, W, H, a);
       if (s && a > 0) hits.push({ clip: c, quad: drawVisual(g, c, s, W, H, a, xf, local), main: true });
     };
     if (!(mainTrack && mainTrack.hidden)) {
@@ -623,6 +722,138 @@
     return out;
   }
 
+  /**
+   * Integrated loudness of buffer[a..b] seconds in LUFS (ITU-R BS.1770-4: K-weighting, 400 ms blocks with 75 %
+   * overlap, absolute gate at -70 LUFS, relative gate 10 LU below). -Infinity for silence.
+   */
+  function loudness(buffer, a = 0, b = Infinity) {
+    const sr = buffer.sampleRate;
+    const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(buffer.length, Math.ceil(Math.min(b, buffer.length / sr) * sr));
+    const n = i1 - i0;
+    if (!(n > 0)) return -Infinity;
+    // K-weighting: a high shelf and a high pass, derived for this sample rate (as libebur128 does).
+    let K = Math.tan((Math.PI * 1681.974450955533) / sr);
+    const Vh = 10 ** (3.999843853973347 / 20), Vb = Vh ** 0.4996667741545416, Q1 = 0.7071752369554196;
+    let a0 = 1 + K / Q1 + K * K;
+    const b10 = (Vh + (Vb * K) / Q1 + K * K) / a0, b11 = (2 * (K * K - Vh)) / a0, b12 = (Vh - (Vb * K) / Q1 + K * K) / a0;
+    const a11 = (2 * (K * K - 1)) / a0, a12 = (1 - K / Q1 + K * K) / a0;
+    K = Math.tan((Math.PI * 38.13547087602444) / sr);
+    const Q2 = 0.5003270373238773;
+    a0 = 1 + K / Q2 + K * K;
+    const a21 = (2 * (K * K - 1)) / a0, a22 = (1 - K / Q2 + K * K) / a0;
+    // Sum of squares per 100 ms step; a 400 ms block is four steps.
+    const step = Math.max(1, Math.round(sr * 0.1));
+    const nSteps = Math.ceil(n / step);
+    const sums = new Float64Array(nSteps);
+    const ch = Math.min(2, buffer.numberOfChannels);
+    for (let k = 0; k < ch; k++) {
+      const d = buffer.getChannelData(k);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+      for (let i = 0; i < n; i++) {
+        const x = d[i0 + i];
+        const y = b10 * x + b11 * x1 + b12 * x2 - a11 * y1 - a12 * y2;
+        const z = y - 2 * y1 + y2 - a21 * z1 - a22 * z2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y; z2 = z1; z1 = z;
+        sums[(i / step) | 0] += z * z;
+      }
+    }
+    const blocks = [];
+    if (nSteps < 4) { blocks.push(sums.reduce((q, v) => q + v, 0) / n); }
+    else for (let j = 0; j + 4 <= nSteps; j++) {
+      const len = Math.min(n, (j + 4) * step) - j * step;
+      blocks.push((sums[j] + sums[j + 1] + sums[j + 2] + sums[j + 3]) / Math.max(1, len));
+    }
+    const L = (z) => -0.691 + 10 * Math.log10(z);
+    const abs = blocks.filter((z) => z > 0 && L(z) > -70);
+    if (!abs.length) return -Infinity;
+    const rel = L(abs.reduce((q, v) => q + v, 0) / abs.length) - 10;
+    const gated = abs.filter((z) => L(z) > rel);
+    return L(gated.reduce((q, v) => q + v, 0) / Math.max(1, gated.length));
+  }
+
+  /**
+   * Beats of buffer[a..b] seconds: an onset curve (rises in loudness, with the low band weighted for kick drums),
+   * the tempo from its autocorrelation (60-180 BPM, leaning towards 120), then the beat grid placed where the onsets
+   * line up, each beat nudged onto its nearby onset peak. Returns { bpm, beats: [seconds from a], strength 0-1 }.
+   */
+  function beats(buffer, a = 0, b = Infinity) {
+    const sr = buffer.sampleRate;
+    const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(buffer.length, Math.ceil(Math.min(b, buffer.length / sr) * sr));
+    const n = i1 - i0;
+    const hop = Math.max(1, Math.round(sr / 100)); // 10 ms frames
+    const frames = Math.floor(n / hop);
+    if (frames < 300) return { bpm: 0, beats: [], strength: 0 };
+    const ch = Math.min(2, buffer.numberOfChannels);
+    const data = [];
+    for (let k = 0; k < ch; k++) data.push(buffer.getChannelData(k));
+    const lowE = new Float32Array(frames), allE = new Float32Array(frames);
+    const al = 1 - Math.exp((-2 * Math.PI * 150) / sr);
+    let lp = 0;
+    for (let f = 0; f < frames; f++) {
+      let el = 0, ea = 0;
+      const base = i0 + f * hop;
+      for (let i = 0; i < hop; i++) {
+        let x = 0;
+        for (let k = 0; k < ch; k++) x += data[k][base + i];
+        x /= ch;
+        lp += al * (x - lp);
+        el += lp * lp; ea += x * x;
+      }
+      lowE[f] = Math.log1p(1000 * el / hop); allE[f] = Math.log1p(1000 * ea / hop);
+    }
+    const onset = new Float32Array(frames);
+    for (let f = 1; f < frames; f++) onset[f] = Math.max(0, lowE[f] - lowE[f - 1]) * 1.5 + Math.max(0, allE[f] - allE[f - 1]);
+    // Remove the slow trend so loud passages do not dominate.
+    const win = 50; let acc = 0;
+    const local = new Float32Array(frames);
+    for (let f = 0; f < frames; f++) { acc += onset[f]; if (f >= win) acc -= onset[f - win]; local[f] = acc / Math.min(f + 1, win); }
+    for (let f = 0; f < frames; f++) onset[f] = Math.max(0, onset[f] - local[f]);
+    // Real hits jump in level; a held note only ripples. Too little jump anywhere: there is no beat to find.
+    const top = Float32Array.from(onset).sort().subarray(Math.floor(frames * 0.98));
+    const topMean = top.reduce((q, v) => q + v, 0) / Math.max(1, top.length);
+    if (!(topMean > 0.12)) return { bpm: 0, beats: [], strength: 0 };
+    // Tempo: autocorrelation over lags of 60-180 BPM with a broad preference for 120.
+    const minLag = Math.round(6000 / 180), maxLag = Math.round(6000 / 60);
+    let best = 0, bestLag = 50, sumAll = 0;
+    const score = new Float32Array(maxLag + 2);
+    for (let lag = minLag; lag <= maxLag + 1; lag++) {
+      let s0 = 0;
+      for (let f = lag; f < frames; f++) s0 += onset[f] * onset[f - lag];
+      score[lag] = s0 / (frames - lag);
+    }
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      const bpm = 6000 / lag;
+      const prior = Math.exp(-0.5 * (Math.log2(bpm / 120) / 0.9) ** 2);
+      const v = (score[lag] + 0.5 * (score[lag * 2] || 0)) * prior;
+      sumAll += score[lag];
+      if (v > best) { best = v; bestLag = lag; }
+    }
+    // Sub-frame period from a parabola through the peak.
+    const y0 = score[bestLag - 1] || 0, y1 = score[bestLag], y2 = score[bestLag + 1] || 0;
+    const dd = y0 - 2 * y1 + y2;
+    const period = bestLag + (dd < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / dd)) : 0);
+    // Phase: the offset whose grid collects the most onset.
+    let bestPh = 0, bestSum = -1;
+    for (let ph = 0; ph < period; ph++) {
+      let s0 = 0;
+      for (let t = ph; t < frames; t += period) { const f = Math.round(t); s0 += Math.max(onset[f] || 0, onset[f - 1] || 0, onset[f + 1] || 0); }
+      if (s0 > bestSum) { bestSum = s0; bestPh = ph; }
+    }
+    const out = [];
+    const reach = Math.max(1, Math.round(period * 0.08));
+    for (let t = bestPh; t < frames; t += period) {
+      const c = Math.round(t);
+      let bf = c, bv = onset[c] || 0;
+      for (let f = c - reach; f <= c + reach; f++) if (f >= 0 && f < frames && onset[f] > bv * 1.3) { bv = onset[f]; bf = f; }
+      out.push(Math.round(bf * hop) / sr);
+    }
+    const mean = sumAll / Math.max(1, maxLag - minLag + 1);
+    const strength = Math.max(0, Math.min(1, mean > 1e-9 ? (score[bestLag] / mean - 1) / 3 : 0));
+    // No clear pulse (silence, speech, a held note): no beats rather than a made-up grid.
+    if (strength < 0.12) return { bpm: 0, beats: [], strength };
+    return { bpm: Math.round((6000 / period) * 10) / 10, beats: out, strength };
+  }
+
   /** A reversed copy of buffer[a..b] seconds (reverse clips). */
   function reverseBuffer(buffer, a, b) {
     const sr = buffer.sampleRate;
@@ -677,9 +908,9 @@
   function toVtt(cues) { return `WEBVTT\n\n${cues.map((q) => `${stamp(q.a, ".")} --> ${stamp(q.b, ".")}\n${q.text}\n`).join("\n")}`; }
 
   Object.assign(NS, {
-    ASPECTS, RESOLUTIONS, FONTS, CLIP_DEFAULTS, TEXT_DEFAULTS, RAMPS, EASES, KF_PROPS, LOOKS, CAPTION_STYLE,
+    ASPECTS, RESOLUTIONS, FONTS, MOTIONS, TEXT_ANIM_KEYS: ["none", "fade", "slide", "pop", "zoom", "type", "words", "karaoke"], CLIP_DEFAULTS, TEXT_DEFAULTS, RAMPS, EASES, KF_PROPS, LOOKS, CAPTION_STYLE,
     dims, uid, newProject, clipDur, clipEnd, mainClips, layout, duration, isVisual, trackOf, mediaOf,
-    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, clamp,
+    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, loudness, beats, clamp,
     srcTime, srcOffset, speedAt, rateOf, isFreeze, rampOf, kfList, kfVal, baseVal, animVal, kfTimes, setKf, delKf, splitKf,
     needsFx, gradeOf, reverseBuffer, parseCaptions, captionCues, toSrt, toVtt,
   });
