@@ -119,7 +119,7 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
 
 - Video editor: timeline, transitions, text, music, WebCodecs MP4/WebM export (~0.3 s per second of 1080p), GIF/PNG, autosave. Verified with ffprobe (exact 15.000 s, H.264/AAC and VP9/Opus) and frame pixel checks. Gaps: needs `ctx.close` from the shell for its back button; reverse play is silent; audio-speed preview pitch briefly wrong.
 
-- Audio editor (71956021): multitrack timeline, effects, WAV/FLAC/Opus export verified by ffprobe and loudness; 36 + 45 checks pass. Gaps: no MP3 encoder, speed changes pitch, touch gestures untested on a real phone.
+- Audio editor (71956021): multitrack timeline, effects, WAV/FLAC/Opus export verified by ffprobe and loudness; 36 + 45 checks pass. Gaps: ~~no MP3 encoder~~ (MP3 export exists now: `audio.encode.mp3`), speed changes pitch, touch gestures untested on a real phone.
 
 - Video to GIF on real phone videos (reported from a phone: `E-LIMIT-PIXELS`, 653 M pixels). `video.to-gif` decoded every frame of the stretch at full size, and the keyframe-snapped trim before it turned "3 s" into ~10 s. Now it cuts exactly (`start`, `duration`), samples a GIF clock (`fps`, default 15), decodes one keyframe group at a time, shrinks each frame at once (`width`, default 480, never enlarged), rounds delays on frame boundaries so 10 s stays 10 s, and checks the limit on the small output with a plain `E-VIDEO-GIF-TOO-BIG` hint. The HEVC browser path encodes at GIF size and rate. Simple mode has Frame rate and Width choices; `E-LIMIT-*` errors say what to change on the page instead of naming a CLI flag. Tests: 8 new Rust cases (one hostile), test-engine 10 s of 1080p30 → 480×270, 150 frames, 10 s, and 1080p HEVC → 480 px.
 - Same cause, other tools: Extract frames decoded the whole span at full size (any 1080p clip over ~4 s failed), and Grab frame kept every frame from the keyframe (a screen recording with a 10 s keyframe interval failed). The decoders now take a keep filter: frames not asked for are decoded as references but never converted or stored, and the limit counts kept frames. Extract frames decodes per keyframe group and returns frames in the order asked, with `E-VIDEO-FRAMES-TOO-MANY` and a hint when the frames themselves are too many. The browser H.264 copy caps its keyframe interval by frame size (4K: 24 frames).
@@ -219,8 +219,15 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
   - Known gaps:
     - `site/_headers` now sends `Permissions-Policy: microphone=(self)`, so recording works on the deployed site (the browser still asks first). Camera and location stay blocked.
     - Headless Chrome on macOS never answers `getUserMedia({audio})`, even with the fake-device flags. The test records a WebAudio oscillator stream instead. The editor's recorder, import and placement code is the same either way.
-    - Reversed clips play back in the preview by seeking, so they are choppy. The export is smooth.
-    - Sound under speed ramps and reverse plays tape-style, so the pitch changes. Steady speeds keep the pitch.
+    - ~~Reversed clips play back in the preview by seeking, so they are choppy.~~ Fixed 2026-12-20 (7146df1e, 57edbfba): decoded ahead with WebCodecs, ~30 frames/s; without WebCodecs the preview holds its last frame between seeks.
+    - ~~Sound under speed ramps and reverse plays tape-style.~~ Fixed 2026-12-20 (7146df1e): Keep pitch applies to ramps and reverse too.
+
+- 2026-12-20 (dd052c07, f5a2b19f, 7146df1e, 57edbfba, de061bef; live as build 21215bdc9919):
+  - Spreadsheet gradient and pattern fills: read from XLSX (linear at any angle, path, up to 8 stops; hatch and dot patterns as their tone), drawn on the canvas, written back as `<gradientFill>`, copied and pasted as CSS gradients, kept in sessions; a fill colour replaces a gradient and undo restores it. Printed (PDF) fills use the stops' average and the pattern's ink coverage. `sheet-editor-format` 278/278; three new `oxi-sheet` tests.
+  - Video: smooth reversed preview, Keep pitch on ramps and reverse (see the video entry), rotated phone clips checked in reverse, and the no-WebCodecs fallback no longer shows black frames. `video-editor-pro` 91/91, `video-editor-fixes` 59/59.
+  - Image: background removal on busy backgrounds with refine strokes and a box (see the image entry). `image-editor-pro` 154/154.
+  - Full qa-all 40/40 in 51m58s. Verified live: image background section 30/30, video reverse and pitch 18/18, sheet-editor-format 278/278, convert-matrix all pass.
+  - Note: `qa-all.mjs` ignores `BASE`; to test the live site run the suite scripts directly with `BASE=<url>`.
 
 ## Known gaps and next priorities
 
