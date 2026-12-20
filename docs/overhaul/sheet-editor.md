@@ -58,3 +58,68 @@ New suite: `site/scripts/dev/sheet-editor-pro.mjs` (sections via `ONLY=functions
 - The PDF has no gridlines-off option and no "columns to repeat at left": the engine's HTML reader always draws a light grid.
 - In the PDF footer the page-number digits keep the engine's default type size (fields do not take the paragraph's size), so the footer uses the normal size.
 
+
+## Round 2 (2026-12-21)
+
+All of it is in `site/editors/sheet.js` and `sheet.css`. New suite: `site/scripts/dev/sheet-editor-round2.mjs` (sections `names threed cleanup paste find import pivot odscf pivotui outline perf hostile`). It unzips every XLSX and ODS export in Node (not with the editor's reader) and checks the XML. Then it opens the file again in the editor. When `soffice` is installed, LibreOffice opens the exports too.
+
+1. **Named ranges.** You can name ranges from the cell box (type a name over the selection; typing an existing name goes to its cells) or from Data → Named ranges… (add, edit, delete, go to). The list is sorted. Bad names are refused with a reason: a cell-like name, spaces, a duplicate. Formulas use names on any sheet, and an unknown name shows #NAME?. Names follow inserted and deleted rows and columns and sheet renames. Undo, sessions and copied sheets keep them. When a file is added that has the same name, the workbook keeps its own.
+   - XLSX: `<definedNames>`.
+   - ODS: `table:named-range`, or `table:named-expression` when a name is not a reference.
+   - Both are read back.
+2. **3-D references.** `=SUM(Jan:Mar!B2)` and ranges across sheets work, and so do references to other sheets in every function. XLSX writes `Jan:Mar!B2`; ODS writes `[$Jan.B2:$Mar.B2]`. Both are read back.
+3. **Data cleanup** (Data menu):
+   - Remove duplicates: choose the columns, whether there is a header row, and whether to match case.
+   - Trim whitespace: also collapses repeated spaces and removes non-breaking spaces.
+   - Split text to columns: comma, semicolon, tab, space or a custom separator, with an option to treat repeated separators as one, and a preview.
+   - Each is one undo step.
+4. **Paste special** (cell menu; ⇧⌘V for values): values only, formats only, formulas only, transposed. A transposed formula keeps its references pointing the way Excel does (`=A1+B1` across a row becomes `=A1+A2` down a column).
+5. **Find and replace across sheets** ("All sheets"). Options: regular expressions (`$1` in the replacement puts a group back), whole cell, match case, and look in formulas. The match counter names the sheet of the current match. Replace all is one undo step.
+6. **Text import wizard** (Data → Import text file (CSV, TSV)…):
+   - Options: encoding (detect, UTF-8, UTF-16 LE/BE, Windows-1252, ISO-8859-2, Windows-1251, Shift_JIS, GBK, Big5…), separator (auto, comma, semicolon, tab, pipe, space, custom), and decimal comma (`1.234,5` and day-first dates `31.12.2024`).
+   - Also: lines to skip, header row, whether to detect types or keep everything as text, and a live preview.
+   - Destination is a new sheet or the selected cell, with one undo step.
+7. **Pivot tables** (Data → Pivot table…):
+   - The editor uses drag and drop (or Add menus on touch) to place fields in Rows, Columns, Values and Filters. Values offer sum, count, average, min and max. A filter has a value picker. There is a live preview, and the pivot can go on a new sheet or at a cell.
+   - Pivots refresh when you return to their sheet, follow inserted and deleted rows and columns, and survive undo, copied sheets and sessions. The cell menu has Edit, Refresh and Delete.
+   - XLSX: a real `pivotTable` plus `pivotCacheDefinition` and records. LibreOffice opens it as a DataPilot with row and column fields, data functions, the page field and its hidden items (checked with `soffice`). Excel-made pivots are read back into the editor's model. A file whose cells don't match its pivot is read as values with a warning.
+   - ODS: `table:data-pilot-tables`, with hidden filter members written and read.
+   - 100,000 source rows compute in about 60 ms.
+8. **Grouped rows and columns (outline).** Data → Group/Ungroup rows or columns, up to 7 levels. +/− buttons in the gutter and the column header fold groups, and there are Expand all and Collapse all commands. Ungrouping a folded group shows its rows again.
+   - XLSX: `outlineLevel`, `collapsed` and `outlineLevelRow/Col`.
+   - ODS: nested `table:table-row-group` and `table:table-column-group` (`table:display="false"` when folded).
+   - Both are read back. Deeper nesting in a file is clamped to 7 levels; very deep nesting is refused by the engine with a clear message.
+9. **Conditional formatting in ODS** (a round-1 gap):
+   - Every rule kind is written as LibreOffice's `calcext:conditional-formats`: comparisons, between, text, blank, duplicate/unique, top/bottom N or %, above/below average, custom formula, colour scales and data bars. Looks are named cell styles in `styles.xml`.
+   - Reading accepts LibreOffice's encoded style names and its built-in Good/Bad/Neutral/Accent/Note/Warning/Error styles. Unknown conditions are skipped.
+   - Checked with LibreOffice in both directions: our ODS converted to XLSX keeps all 12 rules, and an ODS that LibreOffice writes opens with the same 12 rules and the same cell looks.
+10. **Fixes found on the way:**
+    - Pivot headers and totals no longer use fills that looked wrong in dark mode.
+    - The touch toast says "Press and hold".
+    - On phones the pivot zones are one column, which fixes an overflowing Values chip.
+    - A workbook nested too deep for the engine now says so instead of suggesting a zip bomb.
+    - The export notes now list names, pivots, grouping and ODS conditional formatting.
+
+Performance with 100,000 rows (round2 `perf`):
+
+| Task | Time |
+| --- | --- |
+| Pivot by two fields | 57 ms |
+| Create a pivot with a column field | 135 ms |
+| XLSX export with the pivot cache | 1.5 s |
+| Remove 50,000 duplicates | 65 ms |
+| Regex find over 400,000 cells | 25 ms |
+| Group and fold 50,000 rows | 19 ms |
+| Worst frame | 1.8 ms |
+
+### Round 2: left / known gaps
+
+- ODS charts are not written. Charts are still kept only in XLSX.
+- Charts whose data is on another sheet are still not read from XLSX.
+- PDF:
+  - Data bars are not printed.
+  - There is no gridlines-off option and no columns to repeat at the left. The engine's HTML-to-PDF reader always draws a light grid and has no repeat-columns setting, so this is an engine request.
+  - Charts are not printed when printing a selection.
+- Not started: saved filter views, sparklines and Excel tables (`ListObject`).
+- Pivot tables have no date grouping, calculated fields, "show values as" or sorting by value. An Excel pivot that uses these is read as plain values with a warning.
+- Conditional formats: inside one LibreOffice conditional format, only the first matching condition applies, while the editor merges the looks of all matching rules, as Excel does. A file whose rules overlap can look slightly different in LibreOffice.

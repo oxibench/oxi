@@ -9,8 +9,11 @@ export const BASE = process.env.BASE || `http://localhost:${process.env.PORT || 
 const IGNORE = [/willReadFrequently/i, /favicon/i, /DevTools/i, /\[log verbose\]/i, /\[debug\]/i, /\[log info\]/i];
 /** Launch, open the sheet editor through the shell, and wait for it to be ready. */
 const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`no answer from the browser after ${ms / 1000} s: ${what}`)), ms))]);
+let signalsHooked = false;
 export async function openSheet({ width = 1440, height = 900, mobile = false, dark = false, fresh = true, b: reuse = null } = {}) {
   const b = reuse || (await launch({ width, height, mobile, dark }));
+  // Ctrl+C, a kill or a closed terminal: exit through process.exit, whose handler kills Chrome and removes its profile
+  if (!signalsHooked) { signalsHooked = true; for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => process.exit(130)); }
   if (!reuse) {
     b.errors = [];
     b.logs.push = ((orig) => function (...a) { for (const x of a) if (!IGNORE.some((re) => re.test(String(x)))) b.errors.push(String(x).slice(0, 400)); return orig.apply(this, a); })(b.logs.push);

@@ -444,3 +444,72 @@ select.ed-sheet-input { padding-right: 28px; cursor: pointer; }
 /* PDF page settings in the export dialog */
 .ed-sheet-pdfgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 @media (max-width: 560px) { .ed-sheet-pdfgrid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ------------------------------------------------ round 2: data tools */
+/* named ranges: the list (name and what it refers to, Go to, Edit, Delete) and the add form */
+.ed-sheet-nameitem { grid-template-columns: minmax(0, 1fr) auto auto 32px; }
+.ed-sheet-nameitem .ed-sheet-cfdesc span { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.ed-sheet-namegrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px 12px; }
+@media (max-width: 560px) { .ed-sheet-namegrid { grid-template-columns: minmax(0, 1fr); } }
+.ed-sheet-grow { flex: 1 1 160px; min-width: 0; }
+.ed-sheet-find-reprow[hidden] { display: none; }
+
+/* remove duplicates: the columns to compare */
+.ed-sheet-dedupecols { max-height: min(240px, 34dvh); }
+
+/* split text to columns: a preview of the first rows */
+.ed-sheet-splitprev { display: grid; gap: 1px; max-height: 180px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--border-subtle); font-size: 12px; }
+.ed-sheet-splitrow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(72px, 1fr); gap: 1px; }
+.ed-sheet-splitrow span { padding: 4px 8px; background: var(--bg-canvas); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+/* pivot table editor: fields on the left, the four boxes on the right, a live preview under them */
+.ed-sheet-dlg--pivot { width: min(880px, calc(100vw - 32px)); }
+.ed-sheet-pv { display: grid; gap: 12px; }
+.ed-sheet-pvgrid { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.ed-sheet-pvzones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ed-sheet-pvzone { display: grid; gap: 6px; align-content: start; min-height: 96px; padding: 8px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: var(--bg-canvas); }
+.ed-sheet-pvzone h3, .ed-sheet-pvh { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.ed-sheet-pvzone.is-over { border-color: var(--accent-primary); background: var(--accent-surface); }
+.ed-sheet-pvzone.has-items .ed-sheet-pvzone-hint { display: none; }
+.ed-sheet-pvzone-hint { margin: 0; font-size: 12px; color: var(--text-tertiary); line-height: 1.4; }
+.ed-sheet-pvzone--fields { border-style: solid; background: var(--bg-surface); }
+.ed-sheet-pvfields, .ed-sheet-pvzone-list { display: grid; gap: 4px; align-content: start; }
+.ed-sheet-pvfields { max-height: min(300px, 38dvh); overflow-y: auto; }
+.ed-sheet-pvchip {
+  display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 4px 2px 6px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
+  background: var(--bg-elevated); font-size: 13px; cursor: grab; touch-action: manipulation;
+}
+.ed-sheet-pvchip.is-drag { opacity: 0.5; }
+.ed-sheet-pvchip.is-used .ed-sheet-pvname { color: var(--text-secondary); }
+.ed-sheet-pvchip.is-used .ed-sheet-pvname::after { content: " ✓"; color: var(--accent-primary); }
+.ed-sheet-pvgrip { color: var(--text-tertiary); font-size: 11px; letter-spacing: -2px; }
+.ed-sheet-pvname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-sheet-pvfn { width: auto; height: 28px; padding: 0 24px 0 8px; font-size: 12px; flex: none; }
+.ed-sheet-pvrm { width: 28px; height: 28px; flex: none; }
+.ed-sheet-pvprevwrap { display: grid; gap: 6px; }
+.ed-sheet-pvprev { overflow: auto; max-height: 240px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-canvas); }
+.ed-sheet-pvprev:empty { display: none; }
+.ed-sheet-pvtable { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; min-width: 100%; }
+.ed-sheet-pvtable th, .ed-sheet-pvtable td { padding: 4px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; white-space: nowrap; color: var(--text-primary); }
+.ed-sheet-pvtable th { font-weight: 600; background: var(--bg-surface); }
+.ed-sheet-pvtable .is-num { text-align: right; }
+.ed-sheet-pvtable tr.is-total td { font-weight: 600; border-top: 2px solid var(--border-strong); }
+.ed-sheet-pvtable tr.is-more td { color: var(--text-tertiary); font-style: italic; }
+.ed-sheet-pvplace { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.ed-sheet-pvplace legend { padding: 0 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.ed-sheet-pvat { width: 96px; height: 32px; }
+@media (max-width: 760px) {
+  .ed-sheet-pvgrid { grid-template-columns: minmax(0, 1fr); }
+  .ed-sheet-pvfields { max-height: 160px; }
+  .ed-sheet-pvzones { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ed-sheet-pvzone { min-height: 72px; }
+  .ed-sheet-pvfn { font-size: 16px; }
+}
+@media (pointer: coarse) { .ed-sheet-pvchip { min-height: 40px; } .ed-sheet-pvrm, .ed-sheet-pvfn { height: 36px; } .ed-sheet-pvrm { width: 36px; } }
+
+/* import a text file: the options, the delimiter of one's own, the preview */
+.ed-sheet-impcustom { width: 56px; flex: none; text-align: center; }
+.ed-sheet-impcustom[hidden] { display: none; }
+.ed-sheet-importdlg .ed-sheet-field .ed-sheet-row { flex-wrap: nowrap; }
+.ed-sheet-impprev { max-height: 220px; }
+.ed-sheet-pvtable tr.is-head th { border-bottom: 2px solid var(--border-strong); }

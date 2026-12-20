@@ -436,6 +436,9 @@
   /* ================================================================ formulas: tokens */
   const RX_SHEETQ = /^'((?:[^']|'')+)'!/;
   const RX_SHEETU = /^([A-Za-z_À-￿][\w.À-￿]*)!/;
+  // 3-D references: Jan:Mar!B2, 'Q1 2024:Q4 2024'!B2:C9 (sheet names cannot hold a colon, so a colon inside the quotes splits them)
+  const RX_SHEET3Q = /^'((?:[^':]|'')+):((?:[^':]|'')+)'!/;
+  const RX_SHEET3U = /^([A-Za-z_À-￿][\w.À-￿]*):([A-Za-z_À-￿][\w.À-￿]*)!/;
   const RX_CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})/;
   const RX_COLS = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})/;
   const RX_ERRLIT = /^#(?:REF!|DIV\/0!|NAME\?|VALUE!|N\/A|NUM!|NULL!|CIRC!|ERROR!|SPILL!|CALC!)/i;
@@ -472,8 +475,10 @@
       }
       if ((m = RX_ERRLIT.exec(rest))) { out.push({ t: "err", s: m[0], v: errOf(m[0]) }); i += m[0].length; continue; }
       // sheet-qualified or plain reference
-      let sheet = null, pre = 0;
-      if ((m = RX_SHEETQ.exec(rest))) { sheet = m[1].replace(/''/g, "'"); pre = m[0].length; }
+      let sheet = null, pre = 0, sheet2 = null;
+      if ((m = RX_SHEET3Q.exec(rest))) { sheet = m[1].replace(/''/g, "'"); sheet2 = m[2].replace(/''/g, "'"); pre = m[0].length; }
+      else if ((m = RX_SHEET3U.exec(rest)) && !RX_CELL.test(m[1] + "!") ) { sheet = m[1]; sheet2 = m[2]; pre = m[0].length; }
+      else if ((m = RX_SHEETQ.exec(rest))) { sheet = m[1].replace(/''/g, "'"); pre = m[0].length; }
       else if ((m = RX_SHEETU.exec(rest))) { sheet = m[1]; pre = m[0].length; }
       const j = i + pre;
       if (sheet !== null && s.slice(j, j + 6).toUpperCase() === "#REF!") { out.push({ t: "err", s: s.slice(i, j + 5), v: ERR.REF }); i = j + 5; continue; }
@@ -481,7 +486,7 @@
       if (cm && refEnd(s, j + cm[0].length) && !(sheet === null && /^\d/.test(s[j + cm[0].length] || ""))) {
         const c0 = colIndex(cm[2]), c1 = colIndex(cm[4]);
         if (c0 < MAXC && c1 < MAXC) {
-          out.push({ t: "ref", s: s.slice(i, j + cm[0].length), sheet, cols: true, a: { r: 0, c: Math.min(c0, c1), ar: true, ac: !!cm[1] }, b: { r: MAXR - 1, c: Math.max(c0, c1), ar: true, ac: !!cm[3] } });
+          out.push({ t: "ref", s: s.slice(i, j + cm[0].length), sheet, sheet2, cols: true, a: { r: 0, c: Math.min(c0, c1), ar: true, ac: !!cm[1] }, b: { r: MAXR - 1, c: Math.max(c0, c1), ar: true, ac: !!cm[3] } });
           i = j + cm[0].length; continue;
         }
       }
@@ -495,7 +500,7 @@
           if (cb && refEnd(s, k + cb.len)) end = k + cb.len; else cb = null;
         }
         if (refEnd(s, end)) {
-          out.push({ t: "ref", s: s.slice(i, end), sheet, a: { r: ca.r, c: ca.c, ar: ca.ar, ac: ca.ac }, b: cb ? { r: cb.r, c: cb.c, ar: cb.ar, ac: cb.ac } : null });
+          out.push({ t: "ref", s: s.slice(i, end), sheet, sheet2, a: { r: ca.r, c: ca.c, ar: ca.ar, ac: ca.ac }, b: cb ? { r: cb.r, c: cb.c, ar: cb.ar, ac: cb.ac } : null });
           i = end; continue;
         }
       }
@@ -521,8 +526,15 @@
     }
     return out;
   }
+  /** The sheet part of a reference: Sheet1!, 'My sheet'!, Jan:Mar! or 'Q1 2024:Q4 2024'! */
+  const sheetPre = (a, b) => {
+    if (a === null || a === undefined) return "";
+    if (b === null || b === undefined) return `${quoteSheet(a)}!`;
+    const qa = quoteSheet(a), qb = quoteSheet(b);
+    return qa === a && qb === b ? `${a}:${b}!` : `'${a.replace(/'/g, "''")}:${b.replace(/'/g, "''")}'!`;
+  };
   function refText(t) {
-    const pre = t.sheet === null ? "" : `${quoteSheet(t.sheet)}!`;
+    const pre = sheetPre(t.sheet, t.sheet2);
     if (t.cols) return `${pre}${t.a.ac ? "$" : ""}${colName(t.a.c)}:${t.b.ac ? "$" : ""}${colName(t.b.c)}`;
     const one = (p) => `${p.ac ? "$" : ""}${colName(p.c)}${p.ar ? "$" : ""}${p.r + 1}`;
     return pre + one(t.a) + (t.b ? ":" + one(t.b) : "");
@@ -568,7 +580,11 @@
         case "str": return { k: "s", v: t.v };
         case "bool": return { k: "b", v: t.v };
         case "err": return { k: "e", v: t.v };
-        case "ref": return t.b || t.cols ? { k: "rng", sh: t.sheet, r0: Math.min(t.a.r, t.b.r), c0: Math.min(t.a.c, t.b.c), r1: Math.max(t.a.r, t.b.r), c1: Math.max(t.a.c, t.b.c) } : { k: "ref", sh: t.sheet, r: t.a.r, c: t.a.c };
+        case "ref": {
+          const b = t.b || t.a;
+          if (t.sheet2 !== null && t.sheet2 !== undefined) return { k: "ref3", sh: t.sheet, sh2: t.sheet2, r0: Math.min(t.a.r, b.r), c0: Math.min(t.a.c, b.c), r1: Math.max(t.a.r, b.r), c1: Math.max(t.a.c, b.c) };
+          return t.b || t.cols ? { k: "rng", sh: t.sheet, r0: Math.min(t.a.r, t.b.r), c0: Math.min(t.a.c, t.b.c), r1: Math.max(t.a.r, t.b.r), c1: Math.max(t.a.c, t.b.c) } : { k: "ref", sh: t.sheet, r: t.a.r, c: t.a.c };
+        }
         case "name": return { k: "name", v: t.v };
         case "lp": { const e = expr(); if (!peek() || peek().t !== "rp") fail("A bracket is not closed."); i++; return e; }
         case "fn": {
@@ -613,6 +629,7 @@
     if (!ast) return out;
     if (ast.k === "ref") out.push({ sh: ast.sh, r0: ast.r, c0: ast.c, r1: ast.r, c1: ast.c });
     else if (ast.k === "rng") out.push({ sh: ast.sh, r0: ast.r0, c0: ast.c0, r1: ast.r1, c1: ast.c1 });
+    else if (ast.k === "ref3") out.push({ sh: ast.sh, sh2: ast.sh2, r0: ast.r0, c0: ast.c0, r1: ast.r1, c1: ast.c1 });
     if (ast.a) collectRefs(ast.a, out);
     if (ast.b) collectRefs(ast.b, out);
     if (ast.args) for (const x of ast.args) collectRefs(x, out);
@@ -1605,9 +1622,18 @@
     XOR: ["logical1, [logical2], …", "TRUE when an odd number of arguments are TRUE."], YEAR: ["date", "The year."],
   };
 
+  /** Functions that take 3-D references (Jan:Mar!B2), as in Excel: each sheet's range becomes one more argument. */
+  const FN3D = new Set(["SUM", "AVERAGE", "AVERAGEA", "COUNT", "COUNTA", "COUNTBLANK", "MAX", "MAXA", "MIN", "MINA", "PRODUCT", "STDEV", "STDEV.S", "STDEV.P", "STDEVA", "STDEVP", "VAR", "VAR.S", "VAR.P", "VARA", "VARP", "MEDIAN", "SUMSQ", "LARGE", "SMALL", "MODE", "MODE.SNGL"]);
+  /** The sheets a 3-D reference spans, in workbook order (either end may come first); null when a sheet is missing. */
+  function sheetsBetween(book, a, b) {
+    const i = book.sheets.indexOf(book.sheetByName(a)), j = book.sheets.indexOf(book.sheetByName(b));
+    if (i < 0 || j < 0) return null;
+    return book.sheets.slice(Math.min(i, j), Math.max(i, j) + 1);
+  }
   /** Evaluate a parsed formula. X: { book, sheet (the formula's own), now }. */
   function evaluate(ast, X) {
     const sheetOf = (name) => (name === null ? X.sheet : X.book.sheetByName(name));
+    let nameDepth = 0;
     const ev = (n) => {
       switch (n.k) {
         case "n": case "s": case "b": case "e": return n.v;
@@ -1624,13 +1650,40 @@
           if (!sh) return ERR.REF;
           return { rng: true, sheet: sh, r0: n.r0, c0: n.c0, r1: n.r1, c1: n.c1 };
         }
-        case "name": return ERR.NAME;
+        case "name": {
+          const N = X.book.names && X.book.names.get(n.v);
+          if (!N || !N.ast) return ERR.NAME;
+          if (nameDepth > 16) return ERR.CIRC;
+          nameDepth++;
+          try {
+            // a name for one cell reads like a one-cell range, so SUM(Total) skips text as SUM(B9) does
+            const a = N.ast.k === "ref" ? { k: "rng", sh: N.ast.sh, r0: N.ast.r, c0: N.ast.c, r1: N.ast.r, c1: N.ast.c } : N.ast;
+            return ev(a);
+          } finally { nameDepth--; }
+        }
+        case "ref3": return ERR.VALUE; // only inside SUM, AVERAGE, COUNT and the like
         case "neg": case "pct": {
           const A = ev(n.a);
           const one = (x) => { const v = toNum(x); return isErr(v) ? v : n.k === "neg" ? -v : v / 100; };
           return isMulti(A) ? zipN([A], one) : one(scalar(A));
         }
-        case "fn": { const f = FN[n.name]; return f ? f(n.args, ev, X) : ERR.NAME; }
+        case "fn": {
+          const f = FN[n.name];
+          if (!f) return ERR.NAME;
+          let args = n.args;
+          if (args.some((a) => a.k === "ref3")) {
+            if (!FN3D.has(n.name)) return ERR.VALUE;
+            const out = [];
+            for (const a of args) {
+              if (a.k !== "ref3") { out.push(a); continue; }
+              const list = sheetsBetween(X.book, a.sh, a.sh2);
+              if (!list) return ERR.REF;
+              for (const sh of list) out.push({ k: "rng", sh: sh.name, r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 });
+            }
+            args = out;
+          }
+          return f(args, ev, X);
+        }
         case "bin": {
           const A = ev(n.a);
           if (isErr(A)) return A;
@@ -1845,6 +1898,47 @@
     return out;
   }
   const sameMerges = (a, b) => a.length === b.length && a.every((g, i) => g.r0 === b[i].r0 && g.c0 === b[i].c0 && g.r1 === b[i].r1 && g.c1 === b[i].c1);
+  /* Grouped rows and columns (an outline): sh.outR and sh.outC map a row or column to its level, 1 to 7. Every run of consecutive
+     rows at level k or deeper is a group at level k; its summary row is the one under it (its summary column the one to its right),
+     where the button that folds it sits. Folding hides its rows. The maps are replaced, never changed in place (their groups are cached). */
+  const OUTLINE_MAX = 7;
+  const OG_CACHE = new WeakMap();
+  const NO_GROUPS = Object.freeze({ list: [], byEnd: new Map(), max: 0 });
+  function outGroups(m) {
+    if (!m || !m.size) return NO_GROUPS;
+    let g = OG_CACHE.get(m);
+    if (g) return g;
+    const list = [], open = [];
+    let prev = -2, max = 0;
+    const closeTo = (lv) => { while (open.length > lv) { const k = open.length; list.push({ lv: k, a: open[k - 1], b: prev }); open.length--; } };
+    for (const i of [...m.keys()].sort((x, y) => x - y)) {
+      const lv = m.get(i);
+      if (i !== prev + 1) closeTo(0);
+      closeTo(lv);
+      while (open.length < lv) open.push(i);
+      if (lv > max) max = lv;
+      prev = i;
+    }
+    closeTo(0);
+    list.sort((x, y) => x.a - y.a || x.lv - y.lv);
+    const byEnd = new Map();
+    for (const q of list) { const e = byEnd.get(q.b); if (e) e.push(q); else byEnd.set(q.b, [q]); }
+    g = { list, byEnd, max };
+    OG_CACHE.set(m, g);
+    return g;
+  }
+  /** A group is folded when every row (or column) of it is hidden. */
+  function groupFolded(hid, q) {
+    if (!hid.size || q.b - q.a + 1 > hid.size) return false;
+    for (let i = q.a; i <= q.b; i++) if (!hid.has(i)) return false;
+    return true;
+  }
+  /** An outline map from [index, level] pairs (a file or a session), checked. */
+  function outlineFrom(list, max) {
+    const m = new Map();
+    if (Array.isArray(list)) for (const e of list) { if (m.size >= ROWCOL.rows) break; if (Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 0 && e[0] < max && Number.isInteger(e[1]) && e[1] >= 1) m.set(e[0], Math.min(OUTLINE_MAX, e[1])); }
+    return m;
+  }
   /** Move the keys of a Map<row, value> for a row insert (n > 0 at `at`) or delete (n < 0). */
   function shiftRowMap(m, at, n) {
     if (!m.size) return m;
@@ -1879,10 +1973,13 @@
       this.view = null;     // Int32Array of shown rows while a filter (or hiding) leaves some out
       this.hiddenR = new Set(); // rows hidden by hand
       this.hiddenC = new Set(); // columns hidden by hand
+      this.outR = new Map();    // grouped rows: row -> outline level 1..7 (see outGroups)
+      this.outC = new Map();    // grouped columns
       this.cf = [];             // conditional formats, first rule first
       this.dv = [];             // validation rules (dropdown lists and checks)
       this.notes = new Map();   // cell notes: key -> plain text
       this.charts = [];         // charts over the grid
+      this.pivots = [];         // pivot tables shown on this sheet (see pivotClean)
       this.merges = [];     // [{ r0, c0, r1, c1 }], never overlapping; the top-left cell holds the value
       this.rowBase = new Map(); // row heights a file set (px); only rows taller than the default
       this.rowH = new Map();    // row heights in use (px): rowBase, or taller where wrapped or large text needs it
@@ -1956,7 +2053,7 @@
     try { F.ast = parseFormula(src); F.refs = collectRefs(F.ast, []); }
     catch (e) { F.ast = null; F.perr = e && e.message ? e.message : "The formula has a mistake."; }
     if (F.ast) {
-      const walk = (n) => { if (!n || F.unknown) return; if (n.k === "fn" && !FN[n.name]) { F.unknown = n.name; return; } if (n.k === "name") { F.unknown = n.v; return; } walk(n.a); walk(n.b); if (n.args) n.args.forEach(walk); };
+      const walk = (n) => { if (!n || F.unknown) return; if (n.k === "fn" && !FN[n.name]) { F.unknown = n.name; return; } if (n.k === "name") { (F.names || (F.names = new Set())).add(n.v); return; } walk(n.a); walk(n.b); if (n.args) n.args.forEach(walk); };
       walk(F.ast);
     }
     return F;
@@ -2275,6 +2372,7 @@
      sits in and the offset into it, w and h its size in px. */
   const CHART_TYPES = ["col", "bar", "line", "area", "pie", "scatter"];
   const CHART_MAX = 50;
+  const NAMES_MAX = 2000; // named ranges a workbook keeps
   // the series colours, in a fixed order (validated for colour-blind separation): light and dark steps of the same hues
   const SERIES_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   const SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
@@ -2840,6 +2938,35 @@
     if (sh.dv && sh.dv.length) sh.dv = move(sh.dv);
     shiftCharts(sh, axis, at, n);
   }
+  /** Pivot tables follow inserted and deleted rows and columns of sheet sh: their data (when it is on sh, with its fields) and the cell
+   *  they sit on (when they are on sh). One whose data is deleted goes; its cells keep their values. */
+  function shiftPivots(book, sh, axis, at, n) {
+    const mv = (v) => (n > 0 ? (v >= at ? v + n : v) : v >= at - n ? v + n : v >= at ? null : v);
+    for (const host of book.sheets) {
+      if (!host.pivots || !host.pivots.length) continue;
+      if (host !== sh && !host.pivots.some((P) => P.src.sheetId === sh.id)) continue;
+      host.pivots = host.pivots.map((P) => {
+        let Q = P;
+        if (P.src.sheetId === sh.id) {
+          const g = shiftRanges([P.src], axis, at, n)[0];
+          if (!g || g.r1 <= g.r0) return null;
+          Q = { ...Q, src: { ...P.src, r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 } };
+          if (axis === "c") {
+            const ok = (c) => c !== null;
+            Q.rows = P.rows.map(mv).filter(ok); Q.cols = P.cols.map(mv).filter(ok);
+            Q.vals = P.vals.map((v) => ({ ...v, c: mv(v.c) })).filter((v) => ok(v.c));
+            Q.filters = P.filters.map((f) => ({ ...f, c: mv(f.c) })).filter((f) => ok(f.c));
+          }
+        }
+        if (host === sh) {
+          const k = axis === "r" ? "r" : "c";
+          const v = mv(P.at[k]);
+          Q = { ...Q, at: { ...P.at, [k]: clamp(v === null ? at : v, 0, (axis === "r" ? MAXR : MAXC) - 1) } };
+        }
+        return Q;
+      }).filter(Boolean);
+    }
+  }
   /** Row or column numbers after n are inserted at `at` (n > 0) or -n are deleted from it (those go). */
   function shiftSet(set, at, n) {
     const out = new Set();
@@ -2859,7 +2986,47 @@
     b.spillers.add(F);
   }
   class Book {
-    constructor() { this.sheets = []; this.dep = null; this.now = 0; this.spillers = new Set(); this.pend = []; }
+    constructor() { this.sheets = []; this.dep = null; this.now = 0; this.spillers = new Set(); this.pend = []; this.names = new Map(); this.refVer = 0; }
+    /* ---- named ranges: names Map<UPPER NAME, { name, ref, ast, refs }>; ref is what the name refers to, a formula without "=" (Sales!$C$2:$C$25) */
+    /** Define, change (when `old` names the one to replace) or remove (ref null) a name. Does not recalculate. */
+    setName(name, ref, old) {
+      if (old) this.names.delete(String(old).toUpperCase());
+      if (ref === null || ref === undefined) { this.names.delete(String(name).toUpperCase()); return null; }
+      const N = { name: String(name), ref: String(ref).replace(/^=/, "") };
+      try { N.ast = parseFormula(N.ref); N.refs = collectRefs(N.ast, []); } catch { N.ast = null; N.refs = []; }
+      this.names.set(N.name.toUpperCase(), N);
+      return N;
+    }
+    /** Every name as [name, ref] pairs (for undo, sessions and files). */
+    /** Every name as [name, ref] pairs, in name order (as Excel lists them; files come out the same every time). */
+    nameList() { return [...this.names.values()].sort((a, b) => (a.name.toUpperCase() < b.name.toUpperCase() ? -1 : a.name.toUpperCase() > b.name.toUpperCase() ? 1 : 0)).map((N) => [N.name, N.ref]); }
+    setNames(list) { this.names = new Map(); for (const [n, r] of list) this.setName(n, r); this.reindex(); }
+    /** The cells a formula reads: its own references, each sheet of its 3-D references, and what its names refer to. */
+    _refs(F) {
+      if (!F.names && !F.refs.some((R) => R.sh2)) return F.refs;
+      if (F._xr && F._xrv === this.refVer) return F._xr;
+      const out = [];
+      const add = (R, depth) => {
+        if (R.sh2) { const list = sheetsBetween(this, R.sh, R.sh2); if (list) for (const sh of list) out.push({ sh: sh.name, r0: R.r0, c0: R.c0, r1: R.r1, c1: R.c1 }); }
+        else out.push(R);
+      };
+      for (const R of F.refs) add(R);
+      if (F.names) {
+        const seen = new Set();
+        const walk = (nm, depth) => {
+          if (seen.has(nm) || depth > 16) return;
+          seen.add(nm);
+          const N = this.names.get(nm);
+          if (!N || !N.ast) return;
+          for (const R of N.refs) add(R);
+          const inner = (n) => { if (!n) return; if (n.k === "name") walk(n.v, depth + 1); inner(n.a); inner(n.b); if (n.args) n.args.forEach(inner); };
+          inner(N.ast);
+        };
+        for (const nm of F.names) walk(nm, 0);
+      }
+      F._xr = out; F._xrv = this.refVer;
+      return out;
+    }
     /** The formula whose spilled array covers (sh, r, c), its own cell not counted; null when none. */
     spillOwner(sh, r, c) {
       if (!this.spillers.size) return null;
@@ -2892,7 +3059,7 @@
       const old = F.spill;
       if (F.r + rows > MAXR || F.c + cols > MAXC) { this._unspill(F); return ERR.SPILL; }
       // a formula that reads the cells its own array would fill
-      for (const R2 of F.refs) if ((R2.sh === null || this.sheetByName(R2.sh) === sh) && R2.r0 <= F.r + rows - 1 && R2.r1 >= F.r && R2.c0 <= F.c + cols - 1 && R2.c1 >= F.c) { this._unspill(F); return ERR.CIRC; }
+      for (const R2 of this._refs(F)) if ((R2.sh === null || this.sheetByName(R2.sh) === sh) && R2.r0 <= F.r + rows - 1 && R2.r1 >= F.r && R2.c0 <= F.c + cols - 1 && R2.c1 >= F.c) { this._unspill(F); return ERR.CIRC; }
       let blocked = false;
       for (let r = F.r; r < F.r + rows && !blocked; r++) {
         const row = sh.rows[r];
@@ -2926,13 +3093,14 @@
 
     /* ---- dependency index: for each sheet, exact cells and ranges that formulas read */
     reindex() {
+      this.refVer++;
       this.dep = new Map();
       for (const s of this.sheets) for (const F of s.fx.values()) this._index(F, true);
     }
     _bucket(sid) { let b = this.dep.get(sid); if (!b) { b = { cells: new Map(), ranges: [] }; this.dep.set(sid, b); } return b; }
     _index(F, add) {
       if (!this.dep) return;
-      for (const R of F.refs) {
+      for (const R of this._refs(F)) {
         const sh = R.sh === null ? F.sh : this.sheetByName(R.sh);
         if (!sh) continue;
         const b = this._bucket(sh.id);
@@ -3002,7 +3170,7 @@
       for (const F of list) { indeg.set(F, 0); }
       for (const F of list) {
         const pre = new Set();
-        for (const R of F.refs) {
+        for (const R of this._refs(F)) {
           const sh = R.sh === null ? F.sh : this.sheetByName(R.sh);
           if (!sh || !sh.fx.size) continue;
           const area = (R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1);
@@ -3024,7 +3192,7 @@
         const F = ready.pop();
         X.sheet = F.sh; X.r = F.r; X.c = F.c;
         let v;
-        if (F.keep && (F.unknown || F.perr)) v = F.sh.get(F.r, F.c); // a function we do not calculate: keep the value saved in the file
+        if (F.keep && (F.unknown || F.perr || (F.names && [...F.names].some((nm) => !this.names.has(nm))))) v = F.sh.get(F.r, F.c); // a function or name we do not have: keep the value saved in the file
         else if (!F.ast) v = ERR.PARSE;
         else { try { v = evaluate(F.ast, X); } catch { v = ERR.VALUE; } }
         if (v && v.rng) v = this._spill(F, v);
@@ -3049,6 +3217,7 @@
       for (const s of this.sheets) {
         for (const F of s.fx.values()) {
           const after = mapRefs(F.src, (t) => {
+            if (t.sheet2 !== null && t.sheet2 !== undefined) return undefined; // a 3-D reference keeps its cells when one sheet changes, as in Excel
             const sh = t.sheet === null ? s : this.sheetByName(t.sheet);
             if (sh !== target) return undefined;
             return fn(t);
@@ -3056,10 +3225,26 @@
           if (after !== F.src) changed.push({ F, before: F.src, after });
         }
       }
-      return changed;
+      return changed.concat(this._nameRw((t) => {
+        if (t.sheet2 !== null && t.sheet2 !== undefined) return undefined;
+        if (t.sheet === null || this.sheetByName(t.sheet) !== target) return undefined;
+        return fn(t);
+      }));
+    }
+    /** Rewrite what names refer to; entries { N: name, before, after } for undo, like formulas'. */
+    _nameRw(fn) {
+      const out = [];
+      for (const N of this.names.values()) {
+        const before = "=" + N.ref, after = mapRefs(before, fn);
+        if (after !== before) out.push({ N: N.name, before, after });
+      }
+      return out;
     }
     _applyRewrites(changed) {
-      for (const x of changed) { const F = x.F; const n = makeF(F.sh, F.r, F.c, x.after); F.src = n.src; F.ast = n.ast; F.refs = n.refs; F.perr = n.perr; F.unknown = n.unknown; }
+      for (const x of changed) {
+        if (x.N) { this.setName(x.N, x.after.slice(1)); continue; }
+        const F = x.F; const n = makeF(F.sh, F.r, F.c, x.after); F.src = n.src; F.ast = n.ast; F.refs = n.refs; F.perr = n.perr; F.unknown = n.unknown; F.names = n.names; F._xr = null;
+      }
     }
     _rekey(sh, map, fn) {
       const out = new Map();
@@ -3083,7 +3268,9 @@
       this._spillsFollow(sh, "r", at, n);
       if (at < sh.freeze) sh.freeze = Math.min(1000, sh.freeze + n);
       if (sh.hiddenR.size) sh.hiddenR = shiftSet(sh.hiddenR, at, n);
+      if (sh.outR.size) sh.outR = shiftRowMap(sh.outR, at, n);
       shiftRules(sh, "r", at, n);
+      shiftPivots(this, sh, "r", at, n);
       const shift = (p, isB) => ({ ...p, r: p.r >= at ? p.r + n : p.r });
       const rw = this._rewriteAll(sh, (t) => {
         if (t.cols) return undefined;
@@ -3108,7 +3295,9 @@
       this._spillsFollow(sh, "r", at, -n);
       if (at < sh.freeze) sh.freeze -= Math.min(n, sh.freeze - at);
       if (sh.hiddenR.size) sh.hiddenR = shiftSet(sh.hiddenR, at, -n);
+      if (sh.outR.size) sh.outR = shiftRowMap(sh.outR, at, -n);
       shiftRules(sh, "r", at, -n);
+      shiftPivots(this, sh, "r", at, -n);
       const end = at + n - 1;
       const rw = this._rewriteAll(sh, (t) => {
         if (t.cols) return undefined;
@@ -3140,7 +3329,9 @@
       this._spillsFollow(sh, "c", at, n);
       if (at < sh.freezeC) sh.freezeC = Math.min(200, sh.freezeC + n);
       if (sh.hiddenC.size) sh.hiddenC = shiftSet(sh.hiddenC, at, n);
+      if (sh.outC.size) sh.outC = shiftRowMap(sh.outC, at, n);
       shiftRules(sh, "c", at, n);
+      shiftPivots(this, sh, "c", at, n);
       const shift = (p) => ({ ...p, c: p.c >= at ? p.c + n : p.c });
       const rw = this._rewriteAll(sh, (t) => {
         const a = shift(t.a), b = t.b ? shift(t.b) : null;
@@ -3168,7 +3359,9 @@
       this._spillsFollow(sh, "c", at, -n);
       if (at < sh.freezeC) sh.freezeC -= Math.min(n, sh.freezeC - at);
       if (sh.hiddenC.size) sh.hiddenC = shiftSet(sh.hiddenC, at, -n);
+      if (sh.outC.size) sh.outC = shiftRowMap(sh.outC, at, -n);
       shiftRules(sh, "c", at, -n);
+      shiftPivots(this, sh, "c", at, -n);
       const end = at + n - 1;
       const rw = this._rewriteAll(sh, (t) => {
         if (!t.b) { if (t.a.c >= at && t.a.c <= end) return "#REF!"; return { ...t, a: { ...t.a, c: t.a.c > end ? t.a.c - n : t.a.c } }; }
@@ -3234,10 +3427,13 @@
     renameSheet(sh, name) {
       const old = sh.name;
       const rw = [];
+      const same = (x) => x !== null && x !== undefined && x.toLowerCase() === old.toLowerCase();
+      const fn = (t) => (same(t.sheet) || same(t.sheet2) ? { ...t, sheet: same(t.sheet) ? name : t.sheet, sheet2: same(t.sheet2) ? name : t.sheet2 } : undefined);
       for (const s of this.sheets) for (const F of s.fx.values()) {
-        const after = mapRefs(F.src, (t) => (t.sheet !== null && t.sheet.toLowerCase() === old.toLowerCase() ? { ...t, sheet: name } : undefined));
+        const after = mapRefs(F.src, fn);
         if (after !== F.src) rw.push({ F, before: F.src, after });
       }
+      rw.push(...this._nameRw(fn));
       sh.name = name;
       this._applyRewrites(rw);
       this.reindex();
@@ -3246,10 +3442,23 @@
     removeSheet(sh) {
       const i = this.sheets.indexOf(sh);
       const rw = [];
+      const same = (x) => x !== null && x !== undefined && x.toLowerCase() === sh.name.toLowerCase();
+      const fn = (t) => {
+        if (t.sheet2 === null || t.sheet2 === undefined) return same(t.sheet) ? "#REF!" : undefined;
+        if (!same(t.sheet) && !same(t.sheet2)) return undefined;
+        // a 3-D reference whose end sheet goes: the span ends at the next sheet inside it, as in Excel
+        const ia = this.sheets.indexOf(this.sheetByName(t.sheet)), ib = this.sheets.indexOf(this.sheetByName(t.sheet2));
+        if (ia < 0 || ib < 0 || ia === ib) return "#REF!";
+        const lo = Math.min(ia, ib), hi = Math.max(ia, ib);
+        const nlo = lo === i ? lo + 1 : lo, nhi = hi === i ? hi - 1 : hi;
+        if (nlo > nhi) return "#REF!";
+        return nlo === nhi ? { ...t, sheet: this.sheets[nlo].name, sheet2: null } : { ...t, sheet: this.sheets[nlo].name, sheet2: this.sheets[nhi].name };
+      };
       for (const s of this.sheets) if (s !== sh) for (const F of s.fx.values()) {
-        const after = mapRefs(F.src, (t) => (t.sheet !== null && t.sheet.toLowerCase() === sh.name.toLowerCase() ? "#REF!" : undefined));
+        const after = mapRefs(F.src, fn);
         if (after !== F.src) rw.push({ F, before: F.src, after });
       }
+      rw.push(...this._nameRw(fn));
       this.sheets.splice(i, 1);
       for (const F of [...this.spillers]) if (F.sh === sh) this.spillers.delete(F);
       this._applyRewrites(rw);
@@ -3257,9 +3466,344 @@
       return { index: i, rw };
     }
     restoreSrc(list, which) {
-      for (const x of list) { const F = x.F; const n = makeF(F.sh, F.r, F.c, which === "before" ? x.before : x.after); F.src = n.src; F.ast = n.ast; F.refs = n.refs; F.perr = n.perr; F.unknown = n.unknown; }
+      for (const x of list) {
+        if (x.N) { this.setName(x.N, (which === "before" ? x.before : x.after).slice(1)); continue; }
+        const F = x.F; const n = makeF(F.sh, F.r, F.c, which === "before" ? x.before : x.after); F.src = n.src; F.ast = n.ast; F.refs = n.refs; F.perr = n.perr; F.unknown = n.unknown; F.names = n.names; F._xr = null;
+      }
       this.reindex();
     }
+  }
+
+  /* ------------------------------------------------ pivot tables */
+  /* A pivot table lives on the sheet that shows it: { id, name, src: { sheetId, r0, c0, r1, c1 } (row r0 holds the field names),
+     rows: [column], cols: [column], vals: [{ c, fn }], filters: [{ c, hide: [shown text] }], at: { r, c }, area: { rows, cols } }.
+     Its cells are ordinary values (so formulas, charts and every file format see them); refreshing writes them again. In XLSX and ODS
+     it is also written as a real pivot table (pivot cache + definition, or a DataPilot) that Excel and LibreOffice can refresh. */
+  const PIVOT_FNS = [["sum", "Sum"], ["count", "Count"], ["average", "Average"], ["min", "Min"], ["max", "Max"]];
+  const PIVOT_LIMIT = { rows: 100000, cols: 1000, fields: 8, pivots: 20 };
+  const pivotFnLabel = (fn) => (PIVOT_FNS.find(([k]) => k === fn) || PIVOT_FNS[0])[1];
+  let pivotSeq = 0;
+  function pivotClean(o) {
+    if (!o || typeof o !== "object" || !o.src || typeof o.src !== "object") return null;
+    const int = (x, lo, hi) => (Number.isInteger(x) && x >= lo && x <= hi ? x : null);
+    const s = o.src;
+    const r0 = int(s.r0, 0, MAXR - 1), c0 = int(s.c0, 0, MAXC - 1), r1 = int(s.r1, 0, MAXR - 1), c1 = int(s.c1, 0, MAXC - 1);
+    if (r0 === null || c0 === null || r1 === null || c1 === null || r1 < r0 || c1 < c0 || c1 - c0 >= 1000 || typeof s.sheetId !== "string") return null;
+    const inSrc = (c) => Number.isInteger(c) && c >= c0 && c <= c1;
+    const cols = (a) => (Array.isArray(a) ? [...new Set(a.filter(inSrc))].slice(0, PIVOT_LIMIT.fields) : []);
+    const rows = cols(o.rows), cl = cols(o.cols).filter((c) => !rows.includes(c));
+    const vals = (Array.isArray(o.vals) ? o.vals : []).filter((v) => v && inSrc(v.c)).map((v) => ({ c: v.c, fn: PIVOT_FNS.some(([k]) => k === v.fn) ? v.fn : "sum" })).slice(0, PIVOT_LIMIT.fields);
+    const filters = (Array.isArray(o.filters) ? o.filters : []).filter((f) => f && inSrc(f.c)).map((f) => ({ c: f.c, hide: (Array.isArray(f.hide) ? f.hide : []).filter((t) => typeof t === "string").slice(0, 10000) })).slice(0, PIVOT_LIMIT.fields);
+    const at = o.at && typeof o.at === "object" ? o.at : {};
+    const area = o.area && typeof o.area === "object" ? o.area : {};
+    return {
+      id: typeof o.id === "string" && /^[\w-]{1,40}$/.test(o.id) ? o.id : `pv${Date.now().toString(36)}${(++pivotSeq).toString(36)}`,
+      name: typeof o.name === "string" && /^[^\u0000-\u001f]{1,60}$/.test(o.name) ? o.name : "PivotTable1",
+      src: { sheetId: s.sheetId, r0, c0, r1, c1 }, rows, cols: cl, vals, filters,
+      at: { r: int(at.r, 0, MAXR - 1) || 0, c: int(at.c, 0, MAXC - 1) || 0 },
+      area: { rows: int(area.rows, 0, PIVOT_LIMIT.rows + 10) || 0, cols: int(area.cols, 0, PIVOT_LIMIT.cols + 20) || 0 },
+    };
+  }
+  /** The field names of a source block: its first row's text (a blank one is named after its column). */
+  function pivotFieldNames(sh, src) {
+    const out = [];
+    for (let c = src.c0; c <= src.c1; c++) {
+      const v = sh.get(src.r0, c), st = sh.styleAt(src.r0, c);
+      const t = v === null ? "" : fmtValue(v, st && st.fmt).trim();
+      out.push(t || `Column ${colName(c)}`);
+    }
+    // names must differ (Excel and LibreOffice match fields by name)
+    const seen = new Map();
+    return out.map((t) => { const k = t.toLowerCase(); const n = (seen.get(k) || 0) + 1; seen.set(k, n); return n > 1 ? `${t} ${n}` : t; });
+  }
+  /** Lay a pivot table out: { grid: rows of values, fmts: rows of number formats, head (header rows), total (index of the grand
+   *  total row or -1), labels, keys } or { err }. */
+  function computePivot(book, P) {
+    const sh = book.sheetById(P.src.sheetId);
+    if (!sh) return { err: "The sheet the pivot table reads was deleted." };
+    const { r0, c0, r1, c1 } = P.src;
+    const names = pivotFieldNames(sh, P.src);
+    const nm = (c) => names[c - c0] || colName(c);
+    const fmtOf = (r, c) => { const st = sh.styleAt(r, c); return st && st.fmt ? st.fmt : ""; };
+    const txt = (v, f) => (v === null || v === undefined || v === "" ? "" : isErr(v) ? v.code : fmtValue(v, f));
+    const hidden = P.filters.map((f) => ({ c: f.c, set: new Set(f.hide) }));
+    const R = P.rows, Cc = P.cols, V = P.vals;
+    const rowMap = new Map(), colMap = new Map();
+    const cells = new Map(); // rowKey \u0002 colKey -> accumulators per value field
+    const acc = () => V.map(() => ({ s: 0, n: 0, cnt: 0, mn: Infinity, mx: -Infinity }));
+    const add = (a, v) => { for (let i = 0; i < V.length; i++) { const x = v[i]; if (x === null || x === undefined || x === "") continue; a[i].cnt++; if (typeof x === "number" && Number.isFinite(x)) { a[i].s += x; a[i].n++; if (x < a[i].mn) a[i].mn = x; if (x > a[i].mx) a[i].mx = x; } } };
+    const lastR = Math.min(r1, sh.rows.length - 1);
+    let records = 0;
+    const vfmt = V.map(() => "");
+    const keyOf = (r, list, map) => {
+      if (!list.length) { if (!map.has("")) map.set("", { parts: [], vals: [] }); return ""; }
+      const parts = [], vals = [];
+      for (const c of list) { const v = sh.get(r, c); const f = fmtOf(r, c); parts.push(txt(v, f)); vals.push([v === "" ? null : isErr(v) ? v.code : v, f]); }
+      const k = parts.join("\u0001");
+      if (!map.has(k)) { if (map.size >= (list === Cc ? PIVOT_LIMIT.cols : PIVOT_LIMIT.rows)) return null; map.set(k, { parts, vals }); }
+      return k;
+    };
+    for (let r = r0 + 1; r <= lastR; r++) {
+      const row = sh.rows[r];
+      if (!row) continue;
+      let any = false;
+      for (let c = c0; c <= Math.min(c1, row.length - 1); c++) if (row[c] !== undefined && row[c] !== null && row[c] !== "") { any = true; break; }
+      if (!any) continue;
+      let skip = false;
+      for (const f of hidden) if (f.set.has(txt(sh.get(r, f.c), fmtOf(r, f.c)))) { skip = true; break; }
+      if (skip) continue;
+      records++;
+      const rk = keyOf(r, R, rowMap), ck = keyOf(r, Cc, colMap);
+      if (rk === null || ck === null) return { err: `The pivot table would have more than ${(rk === null ? PIVOT_LIMIT.rows : PIVOT_LIMIT.cols).toLocaleString("en-US")} ${rk === null ? "rows" : "columns"}. Use fewer or other fields.` };
+      const vv = V.map((x) => sh.get(r, x.c));
+      V.forEach((x, i) => { if (!vfmt[i]) { const f = fmtOf(r, x.c); if (f && typeof vv[i] === "number") vfmt[i] = f; } });
+      for (const k of [`${rk}\u0002${ck}`, `${rk}\u0002\u0003`, `\u0003\u0002${ck}`, "\u0003\u0002\u0003"]) { let a = cells.get(k); if (!a) cells.set(k, (a = acc())); add(a, vv); }
+    }
+    // order: numbers and dates by value, text alphabetically, blanks last; field by field
+    const cmpKey = (a, b) => {
+      for (let i = 0; i < a.vals.length; i++) {
+        const x = a.vals[i][0], y = b.vals[i][0];
+        const bx = x === null || x === undefined, by = y === null || y === undefined;
+        if (bx || by) { if (bx !== by) return bx ? 1 : -1; continue; }
+        if (typeof x === "number" && typeof y === "number") { if (x !== y) return x - y; continue; }
+        if (typeof x === "number") return -1;
+        if (typeof y === "number") return 1;
+        const d = String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" });
+        if (d) return d;
+      }
+      return 0;
+    };
+    const rowKeys = [...rowMap].sort((a, b) => cmpKey(a[1], b[1]));
+    const colKeys = [...colMap].sort((a, b) => cmpKey(a[1], b[1]));
+    const labels = V.map((x) => `${pivotFnLabel(x.fn)} of ${nm(x.c)}`);
+    const out = (a, i) => {
+      if (!a) return null;
+      const x = a[i], fn = V[i].fn;
+      if (fn === "count") return x.cnt;
+      if (fn === "sum") return x.n ? numResult(x.s) : x.cnt ? 0 : null;
+      if (fn === "average") return x.n ? x.s / x.n : x.cnt ? ERR.DIV0 : null;
+      if (fn === "min") return x.n ? x.mn : x.cnt ? 0 : null;
+      return x.n ? x.mx : x.cnt ? 0 : null;
+    };
+    const ofmt = (i) => (V[i].fn === "count" ? "" : V[i].fn === "average" && !vfmt[i] ? "num" : vfmt[i]);
+    const k = R.length;
+    const lead = Math.max(1, k);
+    const grid = [], fmts = [];
+    const blankRow = (n) => new Array(n).fill(null);
+    const width = lead + (V.length ? (Cc.length ? colKeys.length * V.length + V.length : V.length) : (Cc.length ? colKeys.length : 0));
+    if (width > PIVOT_LIMIT.cols + 20) return { err: `The pivot table would be ${width.toLocaleString("en-US")} columns wide. Use fewer column fields.` };
+    let head = 1;
+    if (Cc.length) {
+      head = 2;
+      const top = blankRow(width), tf = blankRow(width).fill("");
+      top[0] = V.length === 1 ? labels[0] : V.length ? "Values" : "";
+      top[lead] = Cc.map(nm).join(" / ");
+      grid.push(top); fmts.push(tf);
+    }
+    {
+      const hr = blankRow(width), hf = blankRow(width).fill("");
+      if (k) R.forEach((c, i) => { hr[i] = nm(c); }); else hr[0] = "";
+      let j = lead;
+      if (Cc.length) {
+        for (const [, ck] of colKeys) for (let i = 0; i < Math.max(1, V.length); i++) hr[j++] = (ck.parts.join(" · ") || "(blank)") + (V.length > 1 ? ` · ${labels[i]}` : "");
+        for (let i = 0; i < V.length; i++) hr[j++] = V.length > 1 ? `Total ${labels[i]}` : "Grand total";
+      } else for (let i = 0; i < V.length; i++) hr[j++] = labels[i];
+      grid.push(hr); fmts.push(hf);
+    }
+    const bodyRow = (rk, rinfo) => {
+      const line = blankRow(width), lf = blankRow(width).fill("");
+      if (rinfo) rinfo.vals.forEach(([v, f], i) => { line[i] = v === null ? "(blank)" : v; lf[i] = f; });
+      let j = lead;
+      if (Cc.length) {
+        for (const [ck] of colKeys) for (let i = 0; i < Math.max(1, V.length); i++) { if (V.length) { line[j] = out(cells.get(`${rk}\u0002${ck}`), i); lf[j] = ofmt(i); } j++; }
+        for (let i = 0; i < V.length; i++) { line[j] = out(cells.get(`${rk}\u0002\u0003`), i); lf[j] = ofmt(i); j++; }
+      } else for (let i = 0; i < V.length; i++) { line[j] = out(cells.get(`${rk}\u0002\u0003`), i); lf[j] = ofmt(i); j++; }
+      return [line, lf];
+    };
+    if (k) for (const [rk, info] of rowKeys) { const [a, b] = bodyRow(rk, info); grid.push(a); fmts.push(b); }
+    // grand total
+    const [tl, tf] = bodyRow("\u0003", null);
+    tl[0] = "Grand total";
+    grid.push(tl); fmts.push(tf);
+    return { grid, fmts, head, total: grid.length - 1, labels, names, rowKeys, colKeys, records, lead, width };
+  }
+  /** The parts of one pivot table in an XLSX package: cache definition, cache records and the table definition. */
+  function pivotXlsx(book, sh, P, L, cacheId) {
+    const src = book.sheetById(P.src.sheetId);
+    if (!src || !L || L.err) return null;
+    const { r0, c0, r1, c1 } = P.src;
+    const lastR = Math.min(r1, Math.max(r0, src.rows.length - 1));
+    const names = L.names;
+    const axis = new Set([...P.rows, ...P.cols, ...P.filters.map((f) => f.c)]);
+    const fields = [];
+    const records = [];
+    for (let r = r0 + 1; r <= lastR; r++) {
+      const row = src.rows[r];
+      if (!row) continue;
+      let any = false;
+      for (let c = c0; c <= Math.min(c1, row.length - 1); c++) if (row[c] !== undefined && row[c] !== null && row[c] !== "") { any = true; break; }
+      if (any) records.push(r);
+    }
+    for (let c = c0; c <= c1; c++) {
+      const f = { c, name: names[c - c0], axis: axis.has(c), items: [], index: new Map(), num: 0, str: 0, blank: 0, min: Infinity, max: -Infinity };
+      for (const r of records) {
+        const v = src.get(r, c);
+        if (v === null || v === "") f.blank++;
+        else if (typeof v === "number") { f.num++; if (v < f.min) f.min = v; if (v > f.max) f.max = v; }
+        else f.str++;
+        if (f.axis) { const k = v === null || v === "" ? "\u0000" : typeof v === "number" ? `n${v}` : `s${isErr(v) ? v.code : String(v)}`; if (!f.index.has(k)) { f.index.set(k, f.items.length); f.items.push(v === "" ? null : v); } }
+      }
+      fields.push(f);
+    }
+    const sharedAttrs = (f) => {
+      const a = [];
+      if (f.num && !f.str) a.push('containsSemiMixedTypes="0"', 'containsString="0"', 'containsNumber="1"', `minValue="${numText(f.min)}"`, `maxValue="${numText(f.max)}"`);
+      else if (f.num) a.push('containsMixedTypes="1"', 'containsNumber="1"');
+      if (f.blank) a.push('containsBlank="1"');
+      return a.length ? " " + a.join(" ") : "";
+    };
+    const itemXml = (v) => (v === null ? "<m/>" : typeof v === "number" ? `<n v="${numText(v)}"/>` : typeof v === "boolean" ? `<b v="${v ? 1 : 0}"/>` : isErr(v) ? `<e v="${xmlEsc(v.code)}"/>` : `<s v="${xmlEsc(String(v))}"/>`);
+    const cacheFields = fields.map((f) => `<cacheField name="${xmlEsc(f.name)}" numFmtId="0"><sharedItems${sharedAttrs(f)}${f.axis ? ` count="${f.items.length}">${f.items.map(itemXml).join("")}</sharedItems>` : "/>"}</cacheField>`).join("");
+    const def = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1" refreshOnLoad="1" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3"'
+      + ` recordCount="${records.length}"><cacheSource type="worksheet"><worksheetSource ref="${a1(r0, c0)}:${a1(Math.max(lastR, r0 + 1), c1)}" sheet="${xmlEsc(src.name)}"/></cacheSource><cacheFields count="${fields.length}">${cacheFields}</cacheFields></pivotCacheDefinition>`;
+    const recs = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<pivotCacheRecords xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" count="' + records.length + '">'];
+    for (const r of records) {
+      let line = "<r>";
+      for (const f of fields) {
+        const v = src.get(r, f.c);
+        if (f.axis) { const k = v === null || v === "" ? "\u0000" : typeof v === "number" ? `n${v}` : `s${isErr(v) ? v.code : String(v)}`; line += `<x v="${f.index.get(k)}"/>`; }
+        else line += itemXml(v === "" ? null : v);
+      }
+      recs.push(line + "</r>");
+    }
+    recs.push("</pivotCacheRecords>");
+    // the table: tabular layout without subtotals, as this editor draws it
+    const idx = (c) => c - c0;
+    const pf = fields.map((f) => {
+      const ax = P.rows.includes(f.c) ? "axisRow" : P.cols.includes(f.c) ? "axisCol" : P.filters.some((x) => x.c === f.c) ? "axisPage" : "";
+      const isData = P.vals.some((v) => v.c === f.c);
+      const filt = P.filters.find((x) => x.c === f.c);
+      const hide = filt ? new Set(filt.hide) : null;
+      const items = ax ? `<items count="${f.items.length}">${f.items.map((v, i) => `<item x="${i}"${hide && hide.has(v === null ? "" : typeof v === "number" ? fmtValue(v, "") : isErr(v) ? v.code : String(v)) ? ' h="1"' : ""}/>`).join("")}</items>` : "";
+      return `<pivotField${ax ? ` axis="${ax}"` : ""}${isData ? ' dataField="1"' : ""} compact="0" outline="0" showAll="0" defaultSubtotal="0"${hide && hide.size ? ' multipleItemSelectionAllowed="1"' : ""}>${items}</pivotField>`;
+    }).join("");
+    // rowItems / colItems from the laid-out keys (Excel rebuilds them on refresh; they are written so the file is complete)
+    const itemIndex = (c, v) => { const f = fields[idx(c)]; const k = v === null || v === "(blank)" ? "\u0000" : typeof v === "number" ? `n${v}` : `s${String(v)}`; return f.index.has(k) ? f.index.get(k) : 0; };
+    let rowItems = "";
+    if (P.rows.length) {
+      let prev = null;
+      const its = L.rowKeys.map(([, info]) => {
+        const ix = info.vals.map(([v], i) => itemIndex(P.rows[i], v));
+        let same = 0;
+        if (prev) while (same < ix.length - 1 && prev[same] === ix[same]) same++;
+        prev = ix;
+        return `<i${same ? ` r="${same}"` : ""}>${ix.slice(same).map((x) => (x ? `<x v="${x}"/>` : "<x/>")).join("")}</i>`;
+      });
+      rowItems = `<rowFields count="${P.rows.length}">${P.rows.map((c) => `<field x="${idx(c)}"/>`).join("")}</rowFields><rowItems count="${its.length + 1}">${its.join("")}<i t="grand"><x/></i></rowItems>`;
+    } else rowItems = '<rowItems count="1"><i/></rowItems>';
+    const multiV = P.vals.length > 1;
+    const colFieldList = [...P.cols.map(idx), ...(multiV ? [-2] : [])];
+    let colItems;
+    if (P.cols.length) {
+      const its = [];
+      for (const [, info] of L.colKeys) {
+        const ix = info.vals.map(([v], i) => itemIndex(P.cols[i], v));
+        if (multiV) P.vals.forEach((_, d) => its.push(`<i${d ? ` r="${ix.length}" i="${d}"` : ""}>${d ? `<x v="${d}"/>` : ix.map((x) => (x ? `<x v="${x}"/>` : "<x/>")).join("") + "<x/>"}</i>`));
+        else its.push(`<i>${ix.map((x) => (x ? `<x v="${x}"/>` : "<x/>")).join("")}</i>`);
+      }
+      if (multiV) P.vals.forEach((_, d) => its.push(`<i t="grand"${d ? ` i="${d}"` : ""}><x${d ? ` v="${d}"` : ""}/></i>`)); else its.push('<i t="grand"><x/></i>');
+      colItems = `<colItems count="${its.length}">${its.join("")}</colItems>`;
+    } else colItems = multiV ? `<colItems count="${P.vals.length}">${P.vals.map((_, d) => `<i${d ? ` i="${d}"` : ""}><x${d ? ` v="${d}"` : ""}/></i>`).join("")}</colItems>` : '<colItems count="1"><i/></colItems>';
+    const colFields = colFieldList.length ? `<colFields count="${colFieldList.length}">${colFieldList.map((x) => `<field x="${x}"/>`).join("")}</colFields>` : "";
+    const pageFields = P.filters.length ? `<pageFields count="${P.filters.length}">${P.filters.map((f) => `<pageField fld="${idx(f.c)}" hier="-1"/>`).join("")}</pageFields>` : "";
+    const dataFields = P.vals.length ? `<dataFields count="${P.vals.length}">${P.vals.map((v, i) => `<dataField name="${xmlEsc(L.labels[i])}" fld="${idx(v.c)}"${v.fn === "sum" ? "" : ` subtotal="${v.fn}"`} baseField="0" baseItem="0"/>`).join("")}</dataFields>` : "";
+    const ref = `${a1(P.at.r, P.at.c)}:${a1(P.at.r + L.grid.length - 1, P.at.c + L.width - 1)}`;
+    const firstHeaderRow = 1, firstDataRow = L.head, firstDataCol = Math.max(1, P.rows.length);
+    const table = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+      + ` name="${xmlEsc(P.name)}" cacheId="${cacheId}" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Values" grandTotalCaption="Grand total" updatedVersion="6" minRefreshableVersion="3" useAutoFormatting="1" itemPrintTitles="1" createdVersion="6" indent="0" compact="0" compactData="0" outline="0" outlineData="0" gridDropZones="1" multipleFieldFilters="0">`
+      + `<location ref="${ref}" firstHeaderRow="${firstHeaderRow}" firstDataRow="${firstDataRow}" firstDataCol="${firstDataCol}"${P.filters.length ? ` rowPageCount="${P.filters.length}" colPageCount="1"` : ""}/>`
+      + `<pivotFields count="${fields.length}">${pf}</pivotFields>${rowItems}${colFields}${colItems}${pageFields}${dataFields}`
+      + '<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0" showLastColumn="1"/></pivotTableDefinition>';
+    return { def, recs: recs.join(""), table };
+  }
+  /** One pivot table as an ODF DataPilot (LibreOffice's pivot table). */
+  function pivotOds(book, sh, P, L) {
+    const src = book.sheetById(P.src.sheetId);
+    if (!src || !L || L.err) return "";
+    const q = (x) => (/^[A-Za-z_][\w]*$/.test(x) ? x : `'${x.replace(/'/g, "''")}'`);
+    const { r0, c0, r1, c1 } = P.src;
+    const lastR = Math.min(r1, Math.max(r0 + 1, src.rows.length - 1));
+    const target = `${q(sh.name)}.${a1(P.at.r, P.at.c)}:${q(sh.name)}.${a1(P.at.r + L.grid.length - 1, P.at.c + L.width - 1)}`;
+    const source = `${q(src.name)}.${a1(r0, c0)}:${q(src.name)}.${a1(lastR, c1)}`;
+    const level = '<table:data-pilot-level table:show-empty="false"><table:data-pilot-subtotals/></table:data-pilot-level>';
+    const f = [];
+    const nm = (c) => L.names[c - c0];
+    // a filter's hidden values are members not displayed
+    for (const x of P.filters) {
+      const mem = x.hide.slice(0, 10000).map((t) => `<table:data-pilot-member table:name="${xmlEsc(t)}" table:display="false" table:show-details="true"/>`).join("");
+      f.push(`<table:data-pilot-field table:source-field-name="${xmlEsc(nm(x.c))}" table:orientation="page"><table:data-pilot-level table:show-empty="false"><table:data-pilot-subtotals/>${mem ? `<table:data-pilot-members>${mem}</table:data-pilot-members>` : ""}</table:data-pilot-level></table:data-pilot-field>`);
+    }
+    for (const c of P.rows) f.push(`<table:data-pilot-field table:source-field-name="${xmlEsc(nm(c))}" table:orientation="row">${level}</table:data-pilot-field>`);
+    for (const c of P.cols) f.push(`<table:data-pilot-field table:source-field-name="${xmlEsc(nm(c))}" table:orientation="column">${level}</table:data-pilot-field>`);
+    for (const v of P.vals) f.push(`<table:data-pilot-field table:source-field-name="${xmlEsc(nm(v.c))}" table:orientation="data" table:function="${v.fn}"/>`);
+    if (P.vals.length > 1) f.push('<table:data-pilot-field table:source-field-name="" table:is-data-layout-field="true" table:orientation="column"/>');
+    return `<table:data-pilot-table table:name="${xmlEsc(P.name)}" table:target-range-address="${xmlEsc(target)}" table:grand-total="both" table:show-filter-button="false" table:drill-down-on-double-click="false"><table:source-cell-range table:cell-range-address="${xmlEsc(source)}"/>${f.join("")}</table:data-pilot-table>`;
+  }
+  /** Pivot tables read back from an XLSX package: the parts of one sheet's pivotTable relations, as plain definitions keyed by source
+   *  sheet name (resolved to sheet ids once every sheet is known). */
+  function readPivotXlsx(tableXml, cacheXml) {
+    if (!tableXml || !cacheXml) return null;
+    const src = /<worksheetSource\b([^>]*)\/?>/.exec(cacheXml);
+    if (!src) return null;
+    const sa = attrs(src[1]);
+    const m = /^\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)$/i.exec(sa.ref || "");
+    if (!m || !sa.sheet) return null;
+    const r0 = +m[2] - 1, c0 = colIndex(m[1].toUpperCase()), r1 = +m[4] - 1, c1 = colIndex(m[3].toUpperCase());
+    if (!(r0 >= 0 && r1 >= r0 && c0 >= 0 && c1 >= c0 && c1 - c0 < 1000 && r1 < MAXR)) return null;
+    const ta = attrs((/<pivotTableDefinition\b([^>]*)>/.exec(tableXml) || [])[1] || "");
+    const loc = attrs((/<location\b([^>]*)\/?>/.exec(tableXml) || [])[1] || "");
+    const lm = /^([A-Z]{1,3})(\d+)/i.exec(loc.ref || "");
+    if (!lm) return null;
+    const list = (tag) => { const x = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(tableXml); return x ? [...x[1].matchAll(/<field\b[^>]*\bx="(-?\d+)"/g)].map((y) => +y[1]).filter((y) => y >= 0 && y <= c1 - c0).map((y) => c0 + y) : []; };
+    const vals = [];
+    const df = /<dataFields\b[^>]*>([\s\S]*?)<\/dataFields>/.exec(tableXml);
+    if (df) for (const x of df[1].matchAll(/<dataField\b([^>]*)\/?>/g)) { const a = attrs(x[1]); const fld = +a.fld; if (fld >= 0 && fld <= c1 - c0) vals.push({ c: c0 + fld, fn: a.subtotal || "sum" }); }
+    const filters = [];
+    const pg = /<pageFields\b[^>]*>([\s\S]*?)<\/pageFields>/.exec(tableXml);
+    if (pg) for (const x of pg[1].matchAll(/<pageField\b([^>]*)\/?>/g)) { const fld = +attrs(x[1]).fld; if (fld >= 0 && fld <= c1 - c0) filters.push({ c: c0 + fld, hide: [] }); }
+    // hidden items of filter fields: <item x="i" h="1"/> against the cache's shared items
+    if (filters.length) {
+      const pfs = [...tableXml.matchAll(/<pivotField\b[^>]*?(?:\/>|>([\s\S]*?)<\/pivotField>)/g)];
+      const cfs = [...cacheXml.matchAll(/<cacheField\b[^>]*?(?:\/>|>([\s\S]*?)<\/cacheField>)/g)];
+      for (const f of filters) {
+        const fi = f.c - c0, body = pfs[fi] && pfs[fi][1], cbody = cfs[fi] && cfs[fi][1];
+        if (!body || !cbody) continue;
+        const shared = [...cbody.matchAll(/<(s|n|m|b|e|d)\b(?:[^>]*\bv="([^"]*)")?[^>]*\/>/g)].map((y) => (y[1] === "m" ? "" : y[1] === "n" ? fmtValue(+y[2], "") : xmlUnesc(y[2] || "")));
+        for (const it of body.matchAll(/<item\b([^>]*)\/>/g)) { const a = attrs(it[1]); if (a.h === "1" && a.x !== undefined && shared[+a.x] !== undefined) f.hide.push(shared[+a.x]); }
+      }
+    }
+    const firstHeaderRow = +loc.firstHeaderRow || 0;
+    // the table this editor writes starts at the location's top-left cell; a compact Excel layout one row higher has a header row more
+    return { name: ta.name || "PivotTable1", srcSheet: xmlUnesc(sa.sheet), src: { r0, c0, r1, c1 }, rows: list("rowFields"), cols: list("colFields"), vals, filters, at: { r: +lm[2] - 1 - (firstHeaderRow > 1 ? firstHeaderRow - 1 : 0), c: colIndex(lm[1].toUpperCase()) } };
+  }
+  /** Pivot tables (DataPilots) of an ODS content.xml document. */
+  function readPivotOds(doc, T) {
+    const out = [];
+    for (const dp of doc.getElementsByTagNameNS(T, "data-pilot-table")) {
+      if (out.length >= PIVOT_LIMIT.pivots * 10) break;
+      const srcEl = dp.getElementsByTagNameNS(T, "source-cell-range")[0];
+      if (!srcEl) continue;
+      const cell = (x) => { const y = /^\$?(?:'((?:[^']|'')*)'|([^.']*))\.\$?([A-Z]{1,3})\$?(\d+)$/i.exec(x || ""); return y ? { sheet: y[1] !== undefined ? y[1].replace(/''/g, "'") : y[2], c: colIndex(y[3].toUpperCase()), r: +y[4] - 1 } : null; };
+      const [sa, sb] = (srcEl.getAttributeNS(T, "cell-range-address") || "").split(":");
+      const [ta] = (dp.getAttributeNS(T, "target-range-address") || "").split(":");
+      const A = cell(sa), B = cell(sb), Tg = cell(ta);
+      if (!A || !B || !Tg || B.r < A.r || B.c < A.c || B.c - A.c >= 1000) continue;
+      const fields = [...dp.children].filter((x) => x.localName === "data-pilot-field");
+      out.push({ name: dp.getAttributeNS(T, "name") || "PivotTable1", srcSheet: A.sheet, src: { r0: A.r, c0: A.c, r1: B.r, c1: B.c }, tgtSheet: Tg.sheet, at: { r: Tg.r, c: Tg.c },
+        fields: fields.slice(0, 200).map((x) => ({ name: x.getAttributeNS(T, "source-field-name") || "", or: x.getAttributeNS(T, "orientation") || "", fn: (x.getAttributeNS(T, "function") || "sum").toLowerCase().replace(/^.*:/, ""), layout: x.getAttributeNS(T, "is-data-layout-field") === "true",
+          hide: [...x.getElementsByTagNameNS(T, "data-pilot-member")].slice(0, 10000).filter((m) => m.getAttributeNS(T, "display") === "false").map((m) => m.getAttributeNS(T, "name") || "") })) });
+    }
+    return out;
   }
 
   /* ================================================================ files: text decoding and CSV / TSV */
@@ -3283,8 +3827,24 @@
     }
     return best;
   }
-  /** Parse delimited text into a Sheet. Yields to the page every few ms; progress(fraction). Never evaluates formulas. */
-  async function parseDelimited(text, delim, name, progress, budget) {
+  /** A number written with a decimal comma (1.234,5 or 12,5 or 1.234) as one with a decimal point; anything else unchanged. */
+  /** Where numbers use a decimal comma, dates are written day first (15.01.2024 or 15/01/2024): those as ISO dates. */
+  const decComma = (t) => {
+    if (/^\s*[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?\s*%?\s*$/.test(t) && /[.,]/.test(t)) return t.replace(/\./g, "").replace(",", ".");
+    const d = /^\s*(\d{1,2})[./](\d{1,2})[./](\d{4})(\s+\d{1,2}:\d{2}(?::\d{2})?)?\s*$/.exec(t);
+    if (d && +d[1] >= 1 && +d[1] <= 31 && +d[2] >= 1 && +d[2] <= 12) return `${d[3]}-${d[2].padStart(2, "0")}-${d[1].padStart(2, "0")}${d[4] || ""}`;
+    return t;
+  };
+  /** Text after its first n lines (a preamble before the table). */
+  function skipLines(text, n) {
+    let i = 0;
+    for (let k = 0; k < n; k++) { const j = text.indexOf("\n", i); if (j < 0) return ""; i = j + 1; }
+    return i ? text.slice(i) : text;
+  }
+  /** Parse delimited text into a Sheet. Yields to the page every few ms; progress(fraction). Never evaluates formulas.
+   *  o: { text: keep every cell as typed text, dec: "," when numbers use a decimal comma }. */
+  async function parseDelimited(text, delim, name, progress, budget, o) {
+    const asText = !!(o && o.text), dec = o && o.dec === ",";
     const sh = new Sheet(name);
     const n = text.length, D = delim.charCodeAt(0);
     const warn = new Set();
@@ -3312,8 +3872,9 @@
           val = text.slice(pos, e); pos = e;
         }
         if (val.length > LIMIT.cellChars) { val = val.slice(0, LIMIT.cellChars); warn.add("long"); }
-        if (val !== "") {
-          const p = parseInput(val, true);
+        if (val !== "" && asText) row[c] = val;
+        else if (val !== "") {
+          const p = parseInput(dec ? decComma(val) : val, true);
           if (p.v !== null) {
             row[c] = p.v;
             if (p.fmt) sh.st.set(key(r, c), style({ fmt: p.fmt }));
@@ -3655,7 +4216,7 @@
       if (!rel || !/\/worksheet$/.test(rel.type)) continue;
       const xml = await text(rel.target);
       if (!xml) continue;
-      const out = { name: a.name || `Sheet${sheets.length + 1}`, rows: [], fx: [], st: [], colW: [], freeze: 0, freezeC: 0, hiddenR: [], hiddenC: [], cf: [], dv: [], notes: [], charts: [], merges: [], rowH: [], dropped: 0, rowSt: new Map(), colSt: new Map() };
+      const out = { name: a.name || `Sheet${sheets.length + 1}`, rows: [], fx: [], st: [], colW: [], freeze: 0, freezeC: 0, hiddenR: [], hiddenC: [], outR: [], outC: [], cf: [], dv: [], notes: [], charts: [], merges: [], rowH: [], dropped: 0, rowSt: new Map(), colSt: new Map() };
       if (xml.includes("<conditionalFormatting")) out.cf = readCfXlsx(xml, dxfs);
       if (xml.includes("ataValidation")) out.dv = readDvXlsx(xml);
       if (xml.includes("<autoFilter")) out.af = readAutoFilter(xml);
@@ -3675,6 +4236,7 @@
         if (!(lo <= MAXC)) continue;
         if (ca.style) { const xs = xfs[+ca.style]; if (xs) for (let c = lo; c <= hiAll && colWork < ROWCOL.work; c++, colWork++) colSt.set(c - 1, xs); }
         if ((ca.hidden === "1" || ca.hidden === "true") && hiAll - lo < 2000) for (let c = lo; c <= hiAll; c++) out.hiddenC.push(c - 1);
+        if (+ca.outlineLevel >= 1 && hiAll - lo < 2000) for (let c = lo; c <= hiAll; c++) out.outC.push([c - 1, Math.min(OUTLINE_MAX, Math.trunc(+ca.outlineLevel))]);
         if (!ca.width) continue;
         const hi = Math.min(hiAll, lo + 200);
         for (let c = lo; c <= hi; c++) out.colW[c - 1] = clamp(Math.round(+ca.width * 7 + 5), 24, 800);
@@ -3688,6 +4250,7 @@
           rowStyle = (ra.customFormat === "1" || ra.customFormat === "true") && ra.s ? xfs[+ra.s] || null : null;
           if (rowStyle && row >= 0 && row < MAXR && rowSt.size < ROWCOL.rows) rowSt.set(row, rowStyle);
           if ((ra.hidden === "1" || ra.hidden === "true") && row >= 0 && row < MAXR && out.hiddenR.length < ROWCOL.rows) out.hiddenR.push(row);
+          if (+ra.outlineLevel >= 1 && row >= 0 && row < MAXR && out.outR.length < ROWCOL.rows) out.outR.push([row, Math.min(OUTLINE_MAX, Math.trunc(+ra.outlineLevel))]);
           const ht = +ra.ht;
           if (ht > 0 && row >= 0 && row < MAXR && (ra.customHeight === "1" || ra.customHeight === "true" || ht * 4 / 3 > 26) && out.rowH.length < 100000) out.rowH.push([row, Math.min(409 * 4 / 3, Math.round(ht * 4 / 3))]);
           continue;
@@ -3745,9 +4308,52 @@
       out.dropped += cm.dropped;
       out.chartsSkipped = 0;
       out.charts = await readXlsxCharts(srels, text, relsOf, out.name, out.colW, new Map(out.rowH), () => { out.chartsSkipped++; });
+      out.pivots = [];
+      for (const pr of srels.values()) {
+        if (!/\/pivotTable$/.test(pr.type) || out.pivots.length >= PIVOT_LIMIT.pivots) continue;
+        try {
+          const tx = await text(pr.target);
+          const prels = await relsOf(pr.target);
+          let cx = null;
+          for (const q of prels.values()) if (/\/pivotCacheDefinition$/.test(q.type)) cx = await text(q.target);
+          const P = readPivotXlsx(tx, cx);
+          if (P) out.pivots.push(P);
+        } catch (e) { if (e && /DTD/.test(e.message)) throw e; }
+      }
       sheets.push(out);
     }
+    sheets.names = readDefinedNames(wb, sheets.map((x) => x.name));
     return sheets;
+  }
+  /** A name a workbook may define: a letter or _ first, then letters, digits, _ and dots; not a cell (A1, R1C1) and not R, C, TRUE or FALSE. */
+  const NAME_RX = /^[A-Za-z_À-￿][\w.À-￿]{0,254}$/;
+  /** A formula with its references to renamed sheets (map: old name in lower case -> new name) rewritten. */
+  function renameRefs(src, map) {
+    const nm = (x) => (x === null || x === undefined ? x : map.get(x.toLowerCase()) || x);
+    return mapRefs(String(src), (t) => (t.sheet !== null && (map.has(t.sheet.toLowerCase()) || (t.sheet2 && map.has(t.sheet2.toLowerCase()))) ? { ...t, sheet: nm(t.sheet), sheet2: nm(t.sheet2) } : undefined));
+  }
+  function validName(n) {
+    const t = String(n || "");
+    return NAME_RX.test(t) && !/^[A-Za-z]{1,3}\d{1,7}$/.test(t) && !/^[Rr]\d*[Cc]\d*$/.test(t) && !/^(TRUE|FALSE|R|C)$/i.test(t);
+  }
+  /** Workbook-wide names from workbook.xml: [[name, ref]]. Print areas and titles (_xlnm.), names for one sheet, hidden names, names
+   *  for external workbooks and anything that does not parse are left out. */
+  function readDefinedNames(wb, sheetNames) {
+    const out = [];
+    const m0 = /<definedNames>([\s\S]*?)<\/definedNames>/.exec(wb);
+    if (!m0) return out;
+    for (const m of m0[1].matchAll(/<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g)) {
+      if (out.length >= NAMES_MAX) break;
+      const a = attrs(m[1]);
+      const name = a.name || "";
+      if (!validName(name) || a.localSheetId !== undefined || a.hidden === "1" || a.hidden === "true") continue;
+      const ref = xmlUnesc(m[2]).trim().replace(/^=/, "").replace(/_xlfn\.(?:_xlws\.)?/gi, "");
+      if (!ref || ref.length > 2000 || /\[\d+\]/.test(ref)) continue;
+      try { parseFormula(ref); } catch { continue; }
+      if (out.some(([n]) => n.toUpperCase() === name.toUpperCase())) continue;
+      out.push([name, ref]);
+    }
+    return out;
   }
 
   /* ================================================================ files: writing XLSX and ODS */
@@ -3763,9 +4369,11 @@
       if (t.t === "sep") out += kind === "ods" ? ";" : ",";
       else if (t.t === "fn") out += kind === "xlsx" && XLFN.has(t.v) ? `${XLFN.get(t.v)}${t.v}` : t.v;
       else if (t.t === "ref" && kind === "ods") {
-        const sh = t.sheet === null ? "" : (/^[A-Za-z_][\w]*$/.test(t.sheet) ? t.sheet : `'${t.sheet.replace(/'/g, "''")}'`);
+        const q = (x) => (/^[A-Za-z_][\w]*$/.test(x) ? x : `'${x.replace(/'/g, "''")}'`);
+        const sh = t.sheet === null ? "" : q(t.sheet);
         const one = (p, cols) => (cols ? `${p.ac ? "$" : ""}${colName(p.c)}` : `${p.ac ? "$" : ""}${colName(p.c)}${p.ar ? "$" : ""}${p.r + 1}`);
-        out += t.b ? `[${sh}.${one(t.a, t.cols)}:.${one(t.b, t.cols)}]` : `[${sh}.${one(t.a)}]`;
+        if (t.sheet2 !== null && t.sheet2 !== undefined) out += `[$${sh}.${one(t.a, t.cols)}:$${q(t.sheet2)}.${one(t.b || t.a, t.cols)}]`; // 3-D: [$Jan.B2:$Mar.B2]
+        else out += t.b ? `[${sh}.${one(t.a, t.cols)}:.${one(t.b, t.cols)}]` : `[${sh}.${one(t.a)}]`;
       } else if (t.t === "err" && kind === "ods" && t.v === ERR.REF) out += "[.#REF!]";
       else out += t.s;
     }
@@ -3776,15 +4384,17 @@
     const s = String(f).replace(/^(?:of|oooc|msoxl):/i, "");
     if (!s.startsWith("=")) return null;
     const ref = (body) => {
-      let sheet = null;
+      let sheet = null, sheet2 = null;
       const cells = [];
       for (const part of body.split(":")) {
         const m = /^\$?(?:'((?:[^']|'')*)'|([^.']*))\.(.+)$/.exec(part);
         if (!m || /#REF!/i.test(m[3])) return "#REF!";
         const sh = m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2];
         if (sh && sheet === null) sheet = sh;
+        else if (sh && sh.toLowerCase() !== sheet.toLowerCase()) sheet2 = sh; // [$Jan.B2:$Mar.B2] is a 3-D reference
         cells.push(m[3]);
       }
+      if (sheet2) { const same = cells.length === 2 && cells[0].replace(/\$/g, "") === cells[1].replace(/\$/g, ""); return sheetPre(sheet, sheet2) + (same ? cells[0] : cells.join(":")); }
       return (sheet ? `${quoteSheet(sheet)}!` : "") + cells.join(":");
     };
     let out = "", i = 0;
@@ -3945,6 +4555,14 @@
       return Math.min(n, 1000);
     };
     const views = await odsViewSettings(z);
+    // conditional formats name cell styles: LibreOffice keeps them in styles.xml
+    const cfLooks = new Map();
+    if (text.includes("conditional-format")) {
+      let sr = null;
+      try { sr = await z.read("styles.xml"); } catch { sr = null; }
+      if (sr && sr.length < 16 * 1048576) { const sd = new DOMParser().parseFromString(new TextDecoder().decode(sr), "application/xml"); if (!sd.getElementsByTagName("parsererror").length) odsCfLooks(sd, cfLooks); }
+      odsCfLooks(doc, cfLooks);
+    }
     // validation rules by name; cells name theirs
     const dvDefs = new Map();
     for (const el of doc.getElementsByTagNameNS(T, "content-validation")) {
@@ -3957,7 +4575,9 @@
     for (const tbl of doc.getElementsByTagNameNS(T, "table")) {
       const dvLists = new Map(), dvOpen = new Map(); // name -> its rectangles; name -> the rectangles that can still grow down, by columns
       const dvSkip = new Set();
-      const fx = [], sts = [], colW = [], rawMerges = [], rowH = [], hiddenR = [], hiddenC = [], notes = [];
+      const fx = [], sts = [], colW = [], rawMerges = [], rowH = [], hiddenR = [], hiddenC = [], notes = [], outR = [], outC = [];
+      // grouped rows and columns: how many row (or column) groups hold an element, up to the table
+      const depth = (el, tag) => { let n = 0; for (let p = el.parentElement; p && p !== tbl && n < 64; p = p.parentElement) if (p.localName === tag) n++; return Math.min(OUTLINE_MAX, n); };
       // default cell styles on rows and columns (table:default-cell-style-name) stay row and column looks: nothing is made for the cells they cover
       const rowSt = new Map(), colSt = new Map();
       let colWork = 0, rowWork = 0;
@@ -3968,6 +4588,7 @@
         const n = clamp(parseInt(col.getAttributeNS(T, "number-columns-repeated"), 10) || 1, 1, MAXC);
         const w = colWidth.get(col.getAttributeNS(T, "style-name")), def = cellSt.get(col.getAttributeNS(T, "default-cell-style-name") || "");
         if (col.getAttributeNS(T, "visibility") === "collapse") for (let k = 0; k < n && c0 + k < MAXC && hiddenC.length < 2000; k++) hiddenC.push(c0 + k);
+        { const lv = depth(col, "table-column-group"); if (lv) for (let k = 0; k < n && c0 + k < MAXC && outC.length < 2000; k++) outC.push([c0 + k, lv]); }
         for (let k = 0; k < Math.min(n, 2000 - c0); k++) if (w) colW[c0 + k] = w;
         if (def) for (let k = 0; k < n && c0 + k < MAXC && colWork < ROWCOL.work; k++, colWork++) colSt.set(c0 + k, def);
         c0 += n;
@@ -3981,6 +4602,7 @@
         if (hpx > 26) for (let k = 0; k < Math.min(rr, 2000) && rowHTotal < 100000; k++, rowHTotal++) rowH.push([r + k, hpx]);
         const rowDef = cellSt.get(row.getAttributeNS(T, "default-cell-style-name") || "") || null;
         if (row.getAttributeNS(T, "visibility") === "collapse") for (let k = 0; k < rr && r + k < MAXR && hiddenR.length < ROWCOL.rows; k++) hiddenR.push(r + k);
+        { const lv = depth(row, "table-row-group"); if (lv) for (let k = 0; k < rr && r + k < MAXR && outR.length < ROWCOL.rows; k++) outR.push([r + k, lv]); }
         if (rowDef) for (let k = 0; k < rr && r + k < MAXR && rowSt.size < ROWCOL.rows && rowWork < ROWCOL.work; k++, rowWork++) rowSt.set(r + k, rowDef);
         let c = 0;
         const runs = []; // [name, c0, c1] of validated cells in this row
@@ -4046,9 +4668,191 @@
       const dvOut = [];
       for (const [vn, list] of dvLists) { const rule = dvClean({ ...dvDefs.get(vn), ranges: list }); if (rule && dvOut.length < DV_MAX) dvOut.push(rule); }
       const cm = cleanMerges(rawMerges);
-      out.push({ dv: dvOut, dvSkipped: dvSkip.size, origin: [Number.isFinite(orR) ? orR : 0, Number.isFinite(orC) ? orC : 0], name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, ...odsFreeze(views.get(tbl.getAttributeNS(T, "name") || ""), odsHeaderRows(tbl)), hiddenR, hiddenC, notes, merges: cm.list, rowH, dropped: cm.dropped, rowSt, colSt });
+      out.push({ cf: cfLooks.size || text.includes("conditional-format") ? readCfOds(tbl, cfLooks) : [], dv: dvOut, dvSkipped: dvSkip.size, origin: [Number.isFinite(orR) ? orR : 0, Number.isFinite(orC) ? orC : 0], name: tbl.getAttributeNS(T, "name") || "", fx, st: sts, colW, ...odsFreeze(views.get(tbl.getAttributeNS(T, "name") || ""), odsHeaderRows(tbl)), hiddenR, hiddenC, outR, outC, notes, merges: cm.list, rowH, dropped: cm.dropped, rowSt, colSt });
+    }
+    out.pivots = readPivotOds(doc, T);
+    // named ranges and named expressions of the whole document (a table's own named expressions are left out)
+    out.names = [];
+    for (const ne of doc.getElementsByTagNameNS(T, "named-expressions")) {
+      if (ne.parentNode && ne.parentNode.localName === "table") continue;
+      for (const el of ne.children) {
+        if (out.names.length >= NAMES_MAX) break;
+        const name = el.getAttributeNS(T, "name") || "";
+        if (!validName(name) || out.names.some(([n]) => n.toUpperCase() === name.toUpperCase())) continue;
+        let ref = null;
+        if (el.localName === "named-range") { const a = el.getAttributeNS(T, "cell-range-address") || ""; if (a && a.length < 400 && !/[[\]]/.test(a)) ref = odsFormulaText(`=[${a}]`); }
+        else if (el.localName === "named-expression") { const x = el.getAttributeNS(T, "expression") || ""; if (x.length < 2000) ref = odsFormulaText(/^[a-z]+:=/i.test(x) ? x : `=${x}`); }
+        if (!ref || ref === "=#REF!") continue;
+        ref = ref.replace(/^=/, "");
+        try { parseFormula(ref); } catch { continue; }
+        out.names.push([name, ref]);
+      }
     }
     return out;
+  }
+  /* ---- conditional formats in ODS: LibreOffice's calcext:conditional-formats inside each table, looks as named cell styles in styles.xml */
+  const CALCEXT = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
+  const odsQ = (x) => (/^[A-Za-z_][\w]*$/.test(x) ? x : `'${String(x).replace(/'/g, "''")}'`);
+  /** The calcext:conditional-formats of one sheet; styleOf(fmt) names the cell style of a look. "" when the sheet has no rules. */
+  function odsCfXml(sh, styleOf) {
+    if (!sh.cf.length) return "";
+    const q = odsQ(sh.name);
+    const cell = (r, c) => `${q}.${colName(c)}${r + 1}`;
+    const lit = (v) => (typeof v === "number" ? numText(v) : `"${String(v).replace(/"/g, '""')}"`);
+    const fx = (src) => formulaFor(src, "ods").replace(/^of:=/, "");
+    const parts = [];
+    for (const rule of sh.cf.slice(0, CF_MAX)) {
+      const g0 = rule.ranges[0];
+      const target = rule.ranges.map((g) => (g.r0 === g.r1 && g.c0 === g.c1 ? cell(g.r0, g.c0) : `${cell(g.r0, g.c0)}:${cell(g.r1, g.c1)}`)).join(" ");
+      const tl = a1(g0.r0, g0.c0), base = cell(g0.r0, g0.c0);
+      const t = rule.t;
+      let inner;
+      if (t === "scale") {
+        const pts = rule.colors.length === 3 ? [["minimum", 0], ["percentile", 50], ["maximum", 0]] : [["minimum", 0], ["maximum", 0]];
+        inner = `<calcext:color-scale>${pts.map(([ty, v], i) => `<calcext:color-scale-entry calcext:value="${v}" calcext:type="${ty}" calcext:color="${rule.colors[i]}"/>`).join("")}</calcext:color-scale>`;
+      } else if (t === "bar") {
+        inner = `<calcext:data-bar calcext:max-length="100" calcext:negative-color="#ff0000" calcext:positive-color="${rule.color}" calcext:axis-color="#000000"><calcext:formatting-entry calcext:value="0" calcext:type="auto-minimum"/><calcext:formatting-entry calcext:value="0" calcext:type="auto-maximum"/></calcext:data-bar>`;
+      } else {
+        const sym = { gt: ">", ge: ">=", lt: "<", le: "<=", eq: "=", ne: "!=" }[t];
+        let v;
+        if (sym) v = `${sym}${lit(rule.a)}`;
+        else if (t === "between" || t === "notBetween") v = `${t === "between" ? "between" : "not-between"}(${lit(rule.a)},${lit(rule.b)})`;
+        else if (CF_TEXT.includes(t)) v = `${{ contains: "contains-text", notContains: "not-contains-text", begins: "begins-with", ends: "ends-with" }[t]}(${lit(rule.text)})`;
+        else if (t === "blank" || t === "notBlank") v = `formula-is(${fx(`=LEN(TRIM(${tl}))${t === "blank" ? "=" : ">"}0`)})`;
+        else if (t === "dup") v = "duplicate";
+        else if (t === "unique") v = "unique";
+        else if (t === "top" || t === "bottom") v = `${t}-${rule.pct ? "percent" : "elements"}(${rule.n})`;
+        else if (t === "above" || t === "below") v = `${t}-average`;
+        else if (t === "formula") v = `formula-is(${fx(rule.f)})`;
+        else continue;
+        inner = `<calcext:condition calcext:apply-style-name="${styleOf(rule.fmt)}" calcext:value="${xmlEsc(v)}" calcext:base-cell-address="${xmlEsc(base)}"/>`;
+      }
+      parts.push(`<calcext:conditional-format calcext:target-range-address="${xmlEsc(target)}">${inner}</calcext:conditional-format>`);
+    }
+    return parts.length ? `<calcext:conditional-formats>${parts.join("")}</calcext:conditional-formats>` : "";
+  }
+  /** A named cell style for a rule's look, as styles.xml holds it. */
+  function odsCfStyle(name, f) {
+    const cp = f.bg ? `<style:table-cell-properties fo:background-color="${f.bg}"/>` : "";
+    const tp = `${f.b ? ' fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"' : ""}${f.i ? ' fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"' : ""}${f.u ? ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : ""}${f.sk ? ' style:text-line-through-style="solid" style:text-line-through-type="single"' : ""}${f.fg ? ` fo:color="${f.fg}"` : ""}`;
+    return `<style:style style:name="${name}" style:family="table-cell" style:parent-style-name="Default">${cp}${tp ? `<style:text-properties${tp}/>` : ""}</style:style>`;
+  }
+  // LibreOffice's own condition styles, used when a file names one without defining it
+  const ODS_CF_BUILTIN = { good: { bg: "#c6efce", fg: "#006100" }, bad: { bg: "#ffc7ce", fg: "#9c0006" }, neutral: { bg: "#ffeb9c", fg: "#9c5700" }, accent: { b: true }, note: { bg: "#ffffcc" }, warning: { fg: "#cc0000" }, error: { bg: "#cc0000", fg: "#ffffff", b: true } };
+  /** The looks of the table-cell styles in a styles document (name → { bg, fg, b, i, u, sk }). */
+  function odsCfLooks(doc, into) {
+    const ST = "urn:oasis:names:tc:opendocument:xmlns:style:1.0", FO = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+    for (const el of doc.getElementsByTagNameNS(ST, "style")) {
+      if (into.size >= 5000) break;
+      if (el.getAttributeNS(ST, "family") !== "table-cell") continue;
+      const tp = el.getElementsByTagNameNS(ST, "text-properties")[0], cp = el.getElementsByTagNameNS(ST, "table-cell-properties")[0];
+      const fw = tp ? tp.getAttributeNS(FO, "font-weight") : "";
+      const line = (a) => { const v = tp ? tp.getAttributeNS(ST, a) : ""; return !!v && v !== "none"; };
+      const look = { bg: cp ? hexOk(normHex(cp.getAttributeNS(FO, "background-color"))) : null, fg: tp ? hexOk(normHex(tp.getAttributeNS(FO, "color"))) : null, b: fw === "bold" || +fw >= 600, i: !!tp && tp.getAttributeNS(FO, "font-style") === "italic", u: line("text-underline-style"), sk: line("text-line-through-style") };
+      const nm = el.getAttributeNS(ST, "name"), dn = el.getAttributeNS(ST, "display-name");
+      into.set(nm, look);
+      if (dn && !into.has(dn)) into.set(dn, look);
+      const dec = odsNameDecode(nm);
+      if (dec !== nm && !into.has(dec)) into.set(dec, look);
+    }
+    return into;
+  }
+  /** A style name as LibreOffice writes it in XML ("Good_20_Result", "My_5f_Style") back to the name ("Good Result", "My_Style"). */
+  const odsNameDecode = (s) => String(s || "").replace(/_([0-9a-f]{2,4})_/gi, (m, x) => { const n = parseInt(x, 16); return n >= 32 && n < 0xd800 ? String.fromCharCode(n) : m; });
+  /** Split "a,b" at top-level commas (not inside quotes or brackets). */
+  function odsArgs(s) {
+    const out = [];
+    let depth = 0, cur = "", inQ = false;
+    for (let i = 0; i < s.length && out.length < 8; i++) {
+      const ch = s[i];
+      if (ch === '"') inQ = !inQ;
+      if (!inQ && (ch === "(" || ch === "[")) depth++;
+      if (!inQ && (ch === ")" || ch === "]")) depth--;
+      if (!inQ && depth === 0 && (ch === "," || ch === ";")) { out.push(cur); cur = ""; continue; }
+      cur += ch;
+    }
+    out.push(cur);
+    return out.map((x) => x.trim());
+  }
+  /** "Sheet1.A1:Sheet1.B5 Sheet1.D2" → ranges on that sheet, or null. */
+  function odsCfRanges(addr) {
+    const items = String(addr || "").slice(0, 4000).match(/(?:'(?:[^']|'')*'|[^\s'])+/g) || []; // spaces split ranges, except inside a quoted sheet name
+    if (!items.length || items.length > 64) return null;
+    const strip = (p) => { const m = /^\$?(?:'(?:[^']|'')*'|[^.']*)\.(.+)$/.exec(p); return (m ? m[1] : p).replace(/\$/g, ""); };
+    return parseRangesText(items.map((it) => it.split(":").map(strip).join(":")).join(" "));
+  }
+  /** The calcext:conditional-formats of one table as rules; looks maps style names to looks. Unknown conditions are skipped. */
+  function readCfOds(tbl, looks) {
+    const out = [];
+    for (const cfs of tbl.children) {
+      if (cfs.localName !== "conditional-formats" || cfs.namespaceURI !== CALCEXT) continue;
+      for (const cf of cfs.children) {
+        if (out.length >= CF_MAX) break;
+        if (cf.localName !== "conditional-format") continue;
+        const ranges = odsCfRanges(cf.getAttributeNS(CALCEXT, "target-range-address"));
+        if (!ranges) continue;
+        const tl = a1(ranges[0].r0, ranges[0].c0);
+        for (const el of cf.children) {
+          if (out.length >= CF_MAX) break;
+          let rule = null;
+          if (el.localName === "color-scale") {
+            const colors = [...el.children].filter((e) => e.localName === "color-scale-entry").slice(0, 3).map((e) => hexOk(normHex(e.getAttributeNS(CALCEXT, "color"))));
+            rule = { t: "scale", colors };
+          } else if (el.localName === "data-bar") rule = { t: "bar", color: hexOk(normHex(el.getAttributeNS(CALCEXT, "positive-color"))) };
+          else if (el.localName === "condition") {
+            const v = String(el.getAttributeNS(CALCEXT, "value") || "").slice(0, 4000).trim();
+            const sname = el.getAttributeNS(CALCEXT, "apply-style-name") || "";
+            const fmt = looks.get(sname) || looks.get(odsNameDecode(sname)) || ODS_CF_BUILTIN[odsNameDecode(sname).toLowerCase()] || null;
+            const fn = /^([a-z-]+)\(([\s\S]*)\)$/.exec(v);
+            const cmp = /^(>=|<=|!=|<>|>|<|=)([\s\S]+)$/.exec(v);
+            const odsF = (x) => { const s = odsFormulaText(`of:=${x}`); return s && s !== "=" ? s : null; };
+            if (cmp) {
+              const t = { ">": "gt", ">=": "ge", "<": "lt", "<=": "le", "=": "eq", "!=": "ne", "<>": "ne" }[cmp[1]];
+              const a = xlLiteral(cmp[2]);
+              if (a !== null) rule = { t, a };
+              else { const f = odsF(cmp[2]); if (f) rule = { t: "formula", f: `=${tl}${cmp[1] === "!=" ? "<>" : cmp[1]}(${f.slice(1)})` }; }
+            } else if (v === "duplicate" || v === "unique") rule = { t: v === "duplicate" ? "dup" : "unique" };
+            else if (v === "above-average" || v === "below-average" || v === "above-equal-average" || v === "below-equal-average") rule = { t: v.startsWith("above") ? "above" : "below" };
+            else if (v === "is-error" || v === "is-no-error") rule = { t: "formula", f: `=${v === "is-error" ? "" : "NOT("}ISERROR(${tl})${v === "is-error" ? "" : ")"}` };
+            else if (fn) {
+              const args = odsArgs(fn[2]);
+              const k = fn[1];
+              if (k === "between" || k === "not-between") { const a = xlLiteral(args[0] || ""), b = xlLiteral(args[1] || ""); if (a !== null && b !== null) rule = { t: k === "between" ? "between" : "notBetween", a, b }; }
+              else if (k === "contains-text" || k === "not-contains-text" || k === "begins-with" || k === "ends-with") { const s = xlLiteral(args[0] || ""); if (s !== null) rule = { t: { "contains-text": "contains", "not-contains-text": "notContains", "begins-with": "begins", "ends-with": "ends" }[k], text: String(s) }; }
+              else if (/^(top|bottom)-(elements|percent)$/.test(k)) rule = { t: k.startsWith("top") ? "top" : "bottom", n: Math.trunc(+args[0]) || 10, pct: k.endsWith("percent") };
+              else if (k === "formula-is") { const f = odsF(fn[2]); if (f) rule = f === `=LEN(TRIM(${tl}))=0` ? { t: "blank" } : f === `=LEN(TRIM(${tl}))>0` ? { t: "notBlank" } : { t: "formula", f }; }
+            }
+            if (rule && fmt) rule.fmt = fmt;
+          }
+          if (!rule) continue;
+          rule.ranges = ranges;
+          const ok = cfClean(rule);
+          if (ok) out.push(ok);
+        }
+      }
+    }
+    return out;
+  }
+  function odsPivotsXml(book) {
+    const parts = [];
+    for (const sh of book.sheets) for (const P of (sh.pivots || []).slice(0, PIVOT_LIMIT.pivots)) { const L = computePivot(book, P); if (L && !L.err) parts.push(pivotOds(book, sh, P, L)); }
+    return parts.filter(Boolean).length ? `<table:data-pilot-tables>${parts.join("")}</table:data-pilot-tables>` : "";
+  }
+  /** Names as ODF named ranges (a reference) or named expressions (anything else). */
+  function odsNamesXml(book) {
+    if (!book.names || !book.names.size) return "";
+    const q = (x) => (/^[A-Za-z_][\w]*$/.test(x) ? x : `'${x.replace(/'/g, "''")}'`);
+    const items = [];
+    const base = book.sheets.length ? `$${q(book.sheets[0].name)}.$A$1` : "$Sheet1.$A$1";
+    for (const N of book.names.values()) {
+      const a = N.ast;
+      if (a && (a.k === "ref" || a.k === "rng") && a.sh) {
+        const one = (r, c) => `$${colName(c)}$${r + 1}`;
+        const addr = a.k === "ref" ? `$${q(a.sh)}.${one(a.r, a.c)}` : `$${q(a.sh)}.${one(a.r0, a.c0)}:.${one(Math.min(a.r1, MAXR - 1), a.c1)}`;
+        items.push(`<table:named-range table:name="${xmlEsc(N.name)}" table:base-cell-address="${xmlEsc(base)}" table:cell-range-address="${xmlEsc(addr)}"/>`);
+      } else items.push(`<table:named-expression table:name="${xmlEsc(N.name)}" table:base-cell-address="${xmlEsc(base)}" table:expression="${xmlEsc(formulaFor("=" + N.ref, "ods"))}"/>`);
+    }
+    return `<table:named-expressions>${items.join("")}</table:named-expressions>`;
   }
   /** XLSX built-in number format ids for the formats that have one; any other format gets a custom id from 164, in order of use. */
   const XL_BUILTIN = new Map([["fix:0", 1], ["fix", 2], ["num:0", 3], ["num", 4], ["pct:0", 9], ["pct", 10], ["sci", 11], ["frac", 12], ["frac:2", 13], ["date:dmons", 15], ["text", 49]]);
@@ -4063,6 +4867,7 @@
     const dxfList = []; // conditional formats' looks, shared by every sheet
     const noteSheets = []; // sheets (numbered from 1) that have notes
     const drawParts = [], chartParts = []; // drawing and chart parts, numbered from 1
+    const pivotParts = []; // pivot tables, each with its own cache, numbered from 1
     const dxfOf = (f) => { const x = dxfXml(f); let k = dxfList.indexOf(x); if (k < 0) { k = dxfList.length; dxfList.push(x); } return k; };
     for (let si = 0; si < book.sheets.length; si++) {
       const sh = book.sheets[si];
@@ -4070,17 +4875,21 @@
       const parts = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'];
       parts.push(`<dimension ref="${u.rows && u.cols ? `A1:${a1(u.rows - 1, u.cols - 1)}` : "A1"}"/>`);
       parts.push(`<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ""}>${xlsxPane(sh)}</sheetView></sheetViews>`);
-      parts.push('<sheetFormatPr defaultRowHeight="15"/>');
+      // grouped rows and columns: outlineLevel on each, collapsed="1" on the summary row or column of a folded group
+      const ogR = outGroups(sh.outR), ogC = outGroups(sh.outC);
+      const foldR = new Set(ogR.list.filter((q) => groupFolded(sh.hiddenR, q)).map((q) => q.b + 1).filter((r) => r < MAXR));
+      const foldC = new Set(ogC.list.filter((q) => groupFolded(sh.hiddenC, q)).map((q) => q.b + 1).filter((c) => c < MAXC));
+      parts.push(`<sheetFormatPr defaultRowHeight="15"${ogR.max ? ` outlineLevelRow="${ogR.max}"` : ""}${ogC.max ? ` outlineLevelCol="${ogC.max}"` : ""}/>`);
       // columns: a width and/or a whole-column look; neighbours that agree share one <col min max>
-      const colIdx = new Set([...sh.colSt.keys(), ...sh.hiddenC]);
+      const colIdx = new Set([...sh.colSt.keys(), ...sh.hiddenC, ...sh.outC.keys(), ...foldC]);
       for (let c = 0; c < Math.min(sh.colW.length, MAXC); c++) if (sh.colW[c]) colIdx.add(c);
       const colList = [];
       for (const c of [...colIdx].sort((x, y) => x - y)) {
-        const w = sh.colW[c] || 0, sx = sh.colSt.has(c) ? xf(sh.colSt.get(c)) : 0, hd = sh.hiddenC.has(c) ? 1 : 0;
+        const w = sh.colW[c] || 0, sx = sh.colSt.has(c) ? xf(sh.colSt.get(c)) : 0, hd = sh.hiddenC.has(c) ? 1 : 0, ol = sh.outC.get(c) || 0, cl = foldC.has(c) ? 1 : 0;
         const last = colList[colList.length - 1];
-        if (last && last.max === c && last.w === w && last.sx === sx && last.hd === hd) last.max = c + 1; else colList.push({ min: c + 1, max: c + 1, w, sx, hd });
+        if (last && last.max === c && last.w === w && last.sx === sx && last.hd === hd && last.ol === ol && last.cl === cl) last.max = c + 1; else colList.push({ min: c + 1, max: c + 1, w, sx, hd, ol, cl });
       }
-      if (colList.length) parts.push(`<cols>${colList.map((x) => `<col min="${x.min}" max="${x.max}" width="${Math.max(1, ((x.w || 100) - 5) / 7).toFixed(2)}"${x.w ? ' customWidth="1"' : ""}${x.sx ? ` style="${x.sx}"` : ""}${x.hd ? ' hidden="1"' : ""}/>`).join("")}</cols>`);
+      if (colList.length) parts.push(`<cols>${colList.map((x) => `<col min="${x.min}" max="${x.max}" width="${Math.max(1, ((x.w || 100) - 5) / 7).toFixed(2)}"${x.w ? ' customWidth="1"' : ""}${x.sx ? ` style="${x.sx}"` : ""}${x.hd ? ' hidden="1"' : ""}${x.ol ? ` outlineLevel="${x.ol}"` : ""}${x.cl ? ' collapsed="1"' : ""}/>`).join("")}</cols>`);
       parts.push("<sheetData>");
       // rows a filter hides are saved hidden, as Excel does (it does not filter again on opening)
       let fHid = null;
@@ -4115,12 +4924,13 @@
         const ht = sh.rowH.get(r);
         const rs = sh.rowSt.size ? xf(sh.rowSt.get(r) || null) : 0;
         const hd = (sh.hiddenR.size && sh.hiddenR.has(r)) || (fHid && fHid.has(r));
-        if (cellsXml.length || ht || rs || hd) parts.push(`<row r="${r + 1}"${rs ? ` s="${rs}" customFormat="1"` : ""}${ht ? ` ht="${(ht * 0.75).toFixed(2)}" customHeight="1"` : ""}${hd ? ' hidden="1"' : ""}>${cellsXml.join("")}</row>`);
+        const ol = sh.outR.size ? sh.outR.get(r) || 0 : 0, cl = foldR.size && foldR.has(r);
+        if (cellsXml.length || ht || rs || hd || ol || cl) parts.push(`<row r="${r + 1}"${rs ? ` s="${rs}" customFormat="1"` : ""}${ht ? ` ht="${(ht * 0.75).toFixed(2)}" customHeight="1"` : ""}${hd ? ' hidden="1"' : ""}${ol ? ` outlineLevel="${ol}"` : ""}${cl ? ' collapsed="1"' : ""}>${cellsXml.join("")}</row>`);
         if ((r & 8191) === 8191) { if (progress) progress((si + r / Math.max(1, u.rows)) / book.sheets.length * 0.7); await tick(0); }
       }
       // whole-row looks below the last used row: a row with no cells, so nothing is made for them
       // and hidden rows past it
-      if (sh.rowSt.size || sh.hiddenR.size) for (const r of [...new Set([...sh.rowSt.keys(), ...sh.hiddenR])].filter((x) => x >= u.rows && x < MAXR).sort((x, y) => x - y)) { const rs = sh.rowSt.has(r) ? xf(sh.rowSt.get(r)) : 0, hd = sh.hiddenR.has(r); if (rs || hd) parts.push(`<row r="${r + 1}"${rs ? ` s="${rs}" customFormat="1"` : ""}${hd ? ' hidden="1"' : ""}/>`); }
+      if (sh.rowSt.size || sh.hiddenR.size || sh.outR.size) for (const r of [...new Set([...sh.rowSt.keys(), ...sh.hiddenR, ...sh.outR.keys(), ...foldR])].filter((x) => x >= u.rows && x < MAXR).sort((x, y) => x - y)) { const rs = sh.rowSt.has(r) ? xf(sh.rowSt.get(r)) : 0, hd = sh.hiddenR.has(r), ol = sh.outR.get(r) || 0, cl = foldR.has(r); if (rs || hd || ol || cl) parts.push(`<row r="${r + 1}"${rs ? ` s="${rs}" customFormat="1"` : ""}${hd ? ' hidden="1"' : ""}${ol ? ` outlineLevel="${ol}"` : ""}${cl ? ' collapsed="1"' : ""}/>`); }
       parts.push("</sheetData>");
       if (sh.filter && u.cols) parts.push(xlFilterXml(sh, u));
       if (sh.merges.length) parts.push(`<mergeCells count="${sh.merges.length}">${sh.merges.map((g) => `<mergeCell ref="${a1(g.r0, g.c0)}:${a1(g.r1, g.c1)}"/>`).join("")}</mergeCells>`);
@@ -4139,6 +4949,18 @@
       if (sh.notes.size) {
         parts.push('<legacyDrawing r:id="rId1"/>'); files.push(...xlsxNoteParts(sh, si + 1)); noteSheets.push(si + 1);
         srels.push(`<Relationship Id="rId1" Type="${REL}/vmlDrawing" Target="../drawings/vmlDrawing${si + 1}.vml"/>`, `<Relationship Id="rId2" Type="${REL}/comments" Target="../comments${si + 1}.xml"/>`);
+      }
+      for (const P of (sh.pivots || []).slice(0, PIVOT_LIMIT.pivots)) {
+        const L = computePivot(book, P);
+        const k = pivotParts.length + 1;
+        const x = L && !L.err ? pivotXlsx(book, sh, P, L, k) : null;
+        if (!x) continue;
+        pivotParts.push(k);
+        files.push({ name: `xl/pivotCache/pivotCacheDefinition${k}.xml`, data: x.def }, { name: `xl/pivotCache/pivotCacheRecords${k}.xml`, data: x.recs },
+          { name: `xl/pivotCache/_rels/pivotCacheDefinition${k}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/pivotCacheRecords" Target="pivotCacheRecords${k}.xml"/></Relationships>` },
+          { name: `xl/pivotTables/pivotTable${k}.xml`, data: x.table },
+          { name: `xl/pivotTables/_rels/pivotTable${k}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition${k}.xml"/></Relationships>` });
+        srels.push(`<Relationship Id="rId${20 + k}" Type="${REL}/pivotTable" Target="../pivotTables/pivotTable${k}.xml"/>`);
       }
       if (srels.length) files.push({ name: `xl/worksheets/_rels/sheet${si + 1}.xml.rels`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${srels.join("")}</Relationships>` });
       parts.push("</worksheet>");
@@ -4213,13 +5035,18 @@
       + Array.from({ length: n }, (_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")
       + noteSheets.map((k) => `<Override PartName="/xl/comments${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`).join("")
       + drawParts.map((k) => `<Override PartName="/xl/drawings/drawing${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`).join("")
-      + chartParts.map((k) => `<Override PartName="/xl/charts/chart${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join("") + "</Types>";
+      + chartParts.map((k) => `<Override PartName="/xl/charts/chart${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join("")
+      + pivotParts.map((k) => `<Override PartName="/xl/pivotTables/pivotTable${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/><Override PartName="/xl/pivotCache/pivotCacheDefinition${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/><Override PartName="/xl/pivotCache/pivotCacheRecords${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/>`).join("") + "</Types>";
     const rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
     const wbXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>'
-      + names.map((nm, i) => `<sheet name="${xmlEsc(nm)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("") + '</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>';
+      + names.map((nm, i) => `<sheet name="${xmlEsc(nm)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("") + '</sheets>'
+      + (book.names && book.names.size ? `<definedNames>${[...book.names.values()].map((N) => `<definedName name="${xmlEsc(N.name)}">${xmlEsc(formulaFor("=" + N.ref, "xlsx"))}</definedName>`).join("")}</definedNames>` : "")
+      + '<calcPr calcId="191029" fullCalcOnLoad="1"/>'
+      + (pivotParts.length ? `<pivotCaches>${pivotParts.map((k) => `<pivotCache cacheId="${k}" r:id="rId${n + 2 + k}"/>`).join("")}</pivotCaches>` : "") + "</workbook>";
     const wbRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
       + names.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")
-      + `<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId${n + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>`;
+      + `<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId${n + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>`
+      + pivotParts.map((k) => `<Relationship Id="rId${n + 2 + k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition${k}.xml"/>`).join("") + "</Relationships>";
     const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${sstList.length}" uniqueCount="${sstList.length}">`
       + sstList.map((s) => `<si><t xml:space="preserve">${xmlEsc(s).replace(/_x([0-9A-Fa-f]{4})_/g, "_x005F_x$1_")}</t></si>`).join("") + "</sst>";
     if (progress) progress(0.8);
@@ -4276,7 +5103,9 @@
       return n.name;
     };
     const colStyles = new Map(), rowStyles = new Map();
-        const body = [];
+    const cfStyles = new Map(); // a conditional format's look -> [style name, look]
+    const cfStyleOf = (f) => { const k = JSON.stringify(f); let e = cfStyles.get(k); if (!e) { e = [`OxiCondition${cfStyles.size + 1}`, f]; cfStyles.set(k, e); } return e[0]; };
+    const body = [];
     const odsVals = []; // <table:content-validation>s of every sheet
     for (let si = 0; si < book.sheets.length; si++) {
       const sh = book.sheets[si];
@@ -4287,15 +5116,33 @@
       let dvR = 0, dvC = 0;
       for (const rule of sh.dv) for (const g of rule.ranges) { dvR = Math.max(dvR, g.r1 + 1); dvC = Math.max(dvC, g.c1 + 1); }
       const dvAtCell = (r, c) => { for (let k = 0; k < sh.dv.length; k++) for (const g of sh.dv[k].ranges) if (r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) return dvNames[k]; return null; };
-      const rowsEnd = Math.max(u.rows, Math.min(dvR, u.rows + 1000));
+      let outEnd = 0;
+      for (const r of sh.outR.keys()) if (r + 1 > outEnd) outEnd = r + 1;
+      const rowsEnd = Math.max(u.rows, Math.min(dvR, u.rows + 1000), Math.min(outEnd, MAXR));
       const ncols = Math.max(1, u.cols, Math.min(dvC, u.cols + 50));
       // columns: a width and a whole-column look each; neighbours that agree are one repeated <table:table-column>. Columns past the data are only written where they have a look.
       let lastCol = ncols - 1;
       for (const c of sh.colSt.keys()) if (c > lastCol) lastCol = c;
       for (const c of sh.hiddenC) if (c > lastCol && c < MAXC) lastCol = c;
+      for (const c of sh.outC.keys()) if (c > lastCol && c < MAXC) lastCol = c;
       let run = null;
       const flushCol = () => { if (run) body.push(`<table:table-column table:style-name="${run.cs}"${run.def ? ` table:default-cell-style-name="${run.def}"` : ""}${run.n > 1 ? ` table:number-columns-repeated="${run.n}"` : ""}${run.vis}/>`); run = null; };
+      // grouped columns and rows: nested table:table-column-group / table:table-row-group, table:display="false" when folded
+      const ogC = outGroups(sh.outC), ogR = outGroups(sh.outR);
+      const opensAt = (og) => { const m = new Map(); for (const q of og.list) { const e = m.get(q.a); if (e) e.push(q); else m.set(q.a, [q]); } return m; };
+      const openC = opensAt(ogC), openR = opensAt(ogR);
+      let depthC = 0;
       for (let c = 0; c <= lastCol; c++) {
+        if (ogC.max) {
+          const lv = sh.outC.get(c) || 0;
+          if (lv !== depthC || openC.has(c)) {
+            flushCol();
+            const starts = (openC.get(c) || []).length;
+            const keep = lv - starts; // the groups that go on past this column
+            while (depthC > keep) { body.push("</table:table-column-group>"); depthC--; }
+            for (const q of (openC.get(c) || []).sort((x, y) => x.lv - y.lv)) { body.push(`<table:table-column-group${groupFolded(sh.hiddenC, q) ? ' table:display="false"' : ""}>`); depthC++; }
+          }
+        }
         const w = sh.colW[c] || 100;
         let cs = colStyles.get(w);
         if (!cs) { cs = `co${colStyles.size + 1}`; colStyles.set(w, cs); }
@@ -4305,13 +5152,26 @@
         if (run && run.cs === cs && run.def === def && run.vis === vis) run.n++; else { flushCol(); run = { cs, def, vis, n: 1 }; }
       }
       flushCol();
+      while (depthC > 0) { body.push("</table:table-column-group>"); depthC--; }
       const hdr = Math.min(+sh.freeze || 0, u.rows);
       if (hdr) body.push("<table:table-header-rows>");
       let blank = 0;
       const mm = sh.merges.length ? sh.mmap() : null;
       let ext = null; // past the data: equal rows of validated cells are written once, repeated
       const flushExt = () => { if (ext) { body.push(ext.n > 1 ? ext.x.replace("<table:table-row", `<table:table-row table:number-rows-repeated="${ext.n}"`) : ext.x); ext = null; } };
+      let depthR = 0;
+      const flushBlank = () => { if (blank) { body.push(`<table:table-row table:number-rows-repeated="${blank}"><table:table-cell table:number-columns-repeated="${ncols}"/></table:table-row>`); blank = 0; } };
       for (let r = 0; r < rowsEnd; r++) {
+        // row groups open and close between rows (never inside the header rows)
+        if (ogR.max && r >= hdr) {
+          const lv = sh.outR.get(r) || 0;
+          if (lv !== depthR || openR.has(r)) {
+            flushBlank(); flushExt();
+            const starts = (openR.get(r) || []).length;
+            while (depthR > lv - starts) { body.push("</table:table-row-group>"); depthR--; }
+            for (const q of (openR.get(r) || []).sort((x, y) => x.lv - y.lv)) { body.push(`<table:table-row-group${groupFolded(sh.hiddenR, q) ? ' table:display="false"' : ""}>`); depthR++; }
+          }
+        }
         const row = sh.rows[r] || [];
         let any = false;
         const cells = [];
@@ -4367,6 +5227,7 @@
         if ((r & 8191) === 8191) { if (progress) progress((si + r / Math.max(1, u.rows)) / book.sheets.length * 0.7); await tick(0); }
       }
       flushExt();
+      if (depthR) { flushBlank(); while (depthR > 0) { body.push("</table:table-row-group>"); depthR--; } }
       // whole-row looks below the last used row: rows with no cells, so nothing is made for them
       const tail = sh.rowSt.size || sh.hiddenR.size ? [...new Set([...sh.rowSt.keys(), ...sh.hiddenR])].filter((x) => x >= rowsEnd && x < MAXR).sort((x, y) => x - y) : [];
       if (!rowsEnd && !tail.length) body.push(`<table:table-row><table:table-cell table:number-columns-repeated="${ncols}"/></table:table-row>`);
@@ -4383,6 +5244,7 @@
           i = j + 1;
         }
       }
+      body.push(odsCfXml(sh, cfStyleOf));
       body.push("</table:table>");
     }
     const dataStyles = [...new Set([...cellStyles.values()].map(({ st }) => st.fmt).filter(Boolean))].map(odsDataStyle).join("");
@@ -4396,9 +5258,9 @@
         const textProps = `${st.b ? ' fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"' : ""}${st.i ? ' fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"' : ""}${st.u ? ' style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : ""}${st.sk ? ' style:text-line-through-style="solid" style:text-line-through-type="single"' : ""}${st.fg ? ` fo:color="${st.fg}"` : ""}${st.sz ? ` fo:font-size="${st.sz}pt" style:font-size-asian="${st.sz}pt" style:font-size-complex="${st.sz}pt"` : ""}`;
         return `<style:style style:name="${name}" style:family="table-cell" style:parent-style-name="Default"${st.fmt ? ` style:data-style-name="${odsDataName(st.fmt)}"` : ""}>${cellProps ? `<style:table-cell-properties${cellProps}/>` : ""}${st.al ? `<style:paragraph-properties fo:text-align="${st.al === "c" ? "center" : st.al === "r" ? "end" : "start"}"/>` : ""}${textProps ? `<style:text-properties${textProps}/>` : ""}</style:style>`;
       }).join("");
-    const NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"';
-    const content = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-content ${NS} office:version="1.2"><office:automatic-styles>${dataStyles}${autoStyles}</office:automatic-styles><office:body><office:spreadsheet>${odsVals.length ? `<table:content-validations>${odsVals.join("")}</table:content-validations>` : ""}${body.join("")}</office:spreadsheet></office:body></office:document-content>`;
-    const styles = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-styles ${NS} office:version="1.2"><office:styles><style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
+    const NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"';
+    const content = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-content ${NS} office:version="1.2"><office:automatic-styles>${dataStyles}${autoStyles}</office:automatic-styles><office:body><office:spreadsheet>${odsVals.length ? `<table:content-validations>${odsVals.join("")}</table:content-validations>` : ""}${body.join("")}${odsNamesXml(book)}${odsPivotsXml(book)}</office:spreadsheet></office:body></office:document-content>`;
+    const styles = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-styles ${NS} office:version="1.2"><office:styles><style:style style:name="Default" style:family="table-cell"/>${[...cfStyles.values()].map(([n, f]) => odsCfStyle(n, f)).join("")}</office:styles></office:document-styles>`;
     const meta = `<?xml version="1.0" encoding="UTF-8"?>\n<office:document-meta ${NS} office:version="1.2"><office:meta><meta:generator>Oxibench spreadsheet editor</meta:generator></office:meta></office:document-meta>`;
     const manifest = '<?xml version="1.0" encoding="UTF-8"?>\n<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>';
     // frozen rows and columns live in the view settings, as LibreOffice writes them
@@ -4572,7 +5434,7 @@
     return parts.join("");
   }
 
-  window.OXI_SHEET_CORE = { FN_SIG, fmtCode, fmtFromCode, fmtFromXlsx, tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES };
+  window.OXI_SHEET_CORE = { FN_SIG, fmtCode, fmtFromCode, fmtFromXlsx, tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES, computePivot, pivotClean, pivotFieldNames, readPivotXlsx, readPivotOds, outGroups, validName, renameRefs, readDefinedNames, PIVOT_LIMIT, OUTLINE_MAX };
 
   /* ================================================================ DOM helpers */
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -4652,6 +5514,8 @@
     valM: "M4 12h16 M12 3v6 M9 6l3 3 3-3 M12 21v-6 M9 18l3-3 3 3",
     valB: "M4 20h16 M12 4v11 M8 11l4 4 4-4",
     type: "M5 7V5h14v2 M12 5v14 M9 19h6",
+    data: "M4 5h16v14H4z M4 10h16 M10 10v9",
+    pivot: "M4 4h16v16H4z M4 9h16 M9 4v16 M13 13h4v4",
     palette: "M12 3a9 9 0 100 18c1.2 0 2-.8 2-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 004-4c0-4.4-4-8-9-8z M7.5 11.5h.01 M10 7.5h.01 M14.5 7.5h.01",
   };
   function ico(name, size) {
@@ -4780,6 +5644,8 @@
     };
     const RH = TOUCH ? 30 : 24, HH = TOUCH ? 28 : 24, DW = TOUCH ? 96 : 100;
     let RW = 46;
+    let OLR = 0; // the row header's outline gutter (grouped rows), at its left
+    const OLSTEP = TOUCH ? 16 : 12;
 
     /* ------------------------------------------------ layout */
     const ui = {};
@@ -4832,7 +5698,9 @@
       ui.bAl.l, ui.bAl.c, ui.bAl.r, ui.bFormat, h("span", { class: "ed-sheet-sep" }), ui.fmtSel, ui.bDecLess, ui.bDecMore, h("span", { class: "ed-sheet-sep" }),
       tb("sortAsc", "Sort A to Z by this column", () => cmd.sortQuick(true)), tb("sortDesc", "Sort Z to A by this column", () => cmd.sortQuick(false)),
       h("button", { type: "button", class: "ed-sheet-btn", title: "Sort with options", onClick: () => openSortDialog() }, h("span", { text: "Sort…" })),
-      ui.bFilter, h("span", { class: "ed-sheet-sep" }),
+      ui.bFilter,
+      h("button", { type: "button", class: "ed-sheet-btn ed-sheet-databtn", "aria-haspopup": "menu", title: "Data: remove duplicates, trim, split, pivot tables, named ranges, groups", dataset: { cmd: "data" }, onClick: (e) => openMenu(dataItems(), { anchor: e.currentTarget }) }, ico("data", 16), h("span", { text: "Data" }), ico("chevD", 14)),
+      h("span", { class: "ed-sheet-sep" }),
       h("button", { type: "button", class: "ed-sheet-btn", "aria-haspopup": "menu", title: "Insert rows or columns", onClick: (e) => openMenu(insertItems(), { anchor: e.currentTarget }) }, ico("rowAdd", 16), h("span", { text: "Insert" }), ico("chevD", 14)),
       h("button", { type: "button", class: "ed-sheet-btn", "aria-haspopup": "menu", title: "Delete rows or columns", onClick: (e) => openMenu(deleteItems(), { anchor: e.currentTarget }) }, ico("trash", 16), h("span", { text: "Delete" }), ico("chevD", 14)),
       tb("fillDown", `Fill down (${MOD}D)`, () => cmd.fill("down"), "fill"), ui.bFreeze, h("span", { class: "ed-sheet-sep" }),
@@ -4852,6 +5720,7 @@
       mb("trash", "Delete", (e) => openMenu(deleteItems(), { anchor: e.currentTarget }), "delete"),
       mb("sortAsc", "Sort", (e) => openMenu(sortItems(), { anchor: e.currentTarget }), "sort"),
       mb("filter", "Filter", () => cmd.toggleFilter(), "filter"),
+      mb("data", "Data", (e) => openMenu(dataItems(), { anchor: e.currentTarget }), "data"),
       mb("fillDown", "Fill", () => cmd.fill("down"), "fill"),
       mb("search", "Find", () => openFind(false), "find"),
       mb("freeze", "Freeze", (e) => openMenu(freezeItems(), { anchor: e.currentTarget }), "freeze"));
@@ -5064,7 +5933,8 @@
       }
       gridRows = rows;
       const digits = String(rows).length;
-      RW = Math.max(TOUCH ? 40 : 46, 14 + digits * 8);
+      OLR = sh.outR.size ? 6 + outGroups(sh.outR).max * OLSTEP : 0;
+      RW = Math.max(TOUCH ? 40 : 46, 14 + digits * 8) + OLR;
       const W = RW + cx[gridCols], H = HH + rowTop(dispCount());
       ui.spacer.style.width = `${W}px`;
       ui.spacer.style.height = `${H}px`;
@@ -5140,6 +6010,12 @@
       res.c = c;
       if (y < HH) {
         res.kind = "colhead";
+        // the fold button of a column group: at the top left of its summary column
+        if (S.cur && S.cur.outC.size && c > 0 && y < 14) {
+          const ends = outGroups(S.cur.outC).byEnd.get(c - 1);
+          const lx = gx - cx[c];
+          if (ends && lx >= 0 && lx < 4 + ends.length * 12) { const q = ends.slice().sort((x2, y2) => x2.lv - y2.lv)[clamp(Math.floor((lx - 2) / 12), 0, ends.length - 1)]; res.outline = { axis: "c", g: q }; return res; }
+        }
         if (c > 0 && colHidden(c - 1) && Math.abs(gx - cx[c]) <= (TOUCH ? 10 : 6)) { let a = c - 1; while (a > 0 && colHidden(a - 1)) a--; res.unhide = { axis: "c", a, b: c - 1 }; return res; }
         if (!TOUCH) {
           if (Math.abs(gx - cx[c + 1]) <= 4) res.edge = c;
@@ -5155,6 +6031,11 @@
       if (x < RW) {
         res.kind = "rowhead";
         const sh = S.cur, top = rowY(i, v.st);
+        // the fold button of a row group: in the gutter, on its summary row
+        if (sh && OLR && x < OLR && res.r > 0) {
+          const ends = outGroups(sh.outR).byEnd.get(res.r - 1);
+          if (ends) { const k = clamp(Math.floor((x - 3) / OLSTEP) + 1, 1, OUTLINE_MAX); res.outline = { axis: "r", g: ends.find((q) => q.lv === k) || ends.reduce((a, b) => (Math.abs(b.lv - k) < Math.abs(a.lv - k) ? b : a)) }; return res; }
+        }
         if (sh && sh.hiddenR.size && res.r > 0 && sh.hiddenR.has(res.r - 1) && y - top <= (TOUCH ? 10 : 6)) { let a = res.r - 1; while (a > 0 && sh.hiddenR.has(a - 1)) a--; res.unhide = { axis: "r", a, b: res.r - 1 }; }
         return res;
       }
@@ -5998,8 +6879,9 @@
           const xa = colX(Math.max(c0, sel.c0), v.sl), xb = colR(Math.min(c1, sel.c1), v.sl);
           if (xb > xa && sel.c1 >= c0 && sel.c0 <= c1) { g.fillStyle = C.accentSurf; g.fillRect(xa, y, xb - xa, rh); }
         }
-        if (S.find && S.find.hits && S.find.hitSet && S.find.sheet === sh) {
-          for (let c = c0; c <= c1; c++) if (S.find.hitSet.has(key(r, c))) { g.fillStyle = C.warnSurf; g.fillRect(colX(c, v.sl), y, colW(c), rh); }
+        if (S.find && S.find.hits && S.find.hits.length) {
+          const hs = S.find.keysFor(sh);
+          if (hs.size) for (let c = c0; c <= c1; c++) if (hs.has(key(r, c))) { g.fillStyle = C.warnSurf; g.fillRect(colX(c, v.sl), y, colW(c), rh); }
         }
         if (!row && !(fl && r === 0)) continue;
         for (let c = c0; c <= c1; c++) {
@@ -6128,6 +7010,14 @@
         g.beginPath(); g.moveTo(x + 3, y - 4); g.lineTo(x + 3, y + 4); g.lineTo(x + 7, y); g.closePath(); g.fill();
       }
     }
+    /** A group's fold button: − when open, + when folded. */
+    function foldBox(x, y, open) {
+      const sz = 9;
+      g.fillStyle = C.cell; g.fillRect(x, y, sz, sz);
+      g.strokeStyle = C.text2; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, sz - 1, sz - 1);
+      g.fillStyle = C.text; g.fillRect(x + 2, y + 4, sz - 4, 1);
+      if (!open) g.fillRect(x + 4, y + 2, 1, sz - 4);
+    }
     function drawHeaders(v, c0, c1, iA, iB, sel, f) {
       const W = cw, H = ch;
       const fh = ZH;
@@ -6145,6 +7035,14 @@
         g.fillText(t, x + (w - measure(t)) / 2, HH / 2 + 0.5);
         g.fillStyle = C.grid; g.fillRect(x + w - 1, 0, 1, HH);
         if (c > 0 && colHidden(c - 1)) hiddenMark(x, HH / 2, false);
+        if (S.cur.outC.size) {
+          // grouped columns: a line per level along the top; the fold buttons on the summary column
+          const lv = S.cur.outC.get(c) || 0;
+          g.fillStyle = C.text3;
+          for (let k = 1; k <= lv; k++) g.fillRect(x, 1 + (k - 1) * 2, w, 1);
+          const ends = c > 0 ? outGroups(S.cur.outC).byEnd.get(c - 1) : null;
+          if (ends) ends.slice().sort((a, b) => a.lv - b.lv).forEach((q, j) => foldBox(x + 2 + j * 12, 2, !groupFolded(S.cur.hiddenC, q)));
+        }
       };
       g.save(); g.beginPath(); g.rect(RW + ZW, 0, W, HH); g.clip();
       for (let c = c0; c <= c1; c++) colHead(c);
@@ -6164,7 +7062,15 @@
         const t = String(r + 1);
         g.fillText(t, RW - 8 - measure(t), y + Math.min(rh, RH) / 2 + 0.5);
         g.fillStyle = C.grid; g.fillRect(0, y + rh - 1, RW, 1);
-        if (r > 0 && S.cur.hiddenR.size && S.cur.hiddenR.has(r - 1)) hiddenMark(RW / 2, y, true);
+        if (r > 0 && S.cur.hiddenR.size && S.cur.hiddenR.has(r - 1)) hiddenMark(OLR + (RW - OLR) / 2, y, true);
+        if (OLR) {
+          // grouped rows: a line per level in the gutter, a tick where a group ends, the fold buttons on the summary row
+          const lv = S.cur.outR.get(r) || 0;
+          g.fillStyle = C.text3;
+          for (let k = 1; k <= lv; k++) { const lx = 3 + (k - 1) * OLSTEP + 4; g.fillRect(lx, y, 1, rh); if ((S.cur.outR.get(r + 1) || 0) < k) g.fillRect(lx, y + rh - 2, 5, 1); }
+          const ends = r > 0 ? outGroups(S.cur.outR).byEnd.get(r - 1) : null;
+          if (ends) for (const q of ends) foldBox(3 + (q.lv - 1) * OLSTEP, y + Math.min(rh, RH) / 2 - 4.5, !groupFolded(S.cur.hiddenR, q));
+        }
       };
       for (let i = iA; i <= iB; i++) rowNum(i);
       g.restore();
@@ -6202,7 +7108,7 @@
       const sh = S.cur;
       if (!sh) return;
       const sel = selRange();
-      if (document.activeElement !== ui.nameBox) ui.nameBox.value = isSingleSel(sel) ? a1(S.ar, S.ac) : rangeName(sel);
+      if (document.activeElement !== ui.nameBox) ui.nameBox.value = nameOfSel(sh, sel) || (isSingleSel(sel) ? a1(S.ar, S.ac) : rangeName(sel));
       if (!S.editing) {
         const F = sh.fx.get(key(S.ar, S.ac));
         const st = sh.styleAt(S.ar, S.ac);
@@ -7318,7 +8224,7 @@
       const before = [S.ar, S.ac, S.er, S.ec];
       const sh = S.cur;
       // merged ranges and file-set row heights move with rows and columns; undo puts them back as they were
-      const meta = { merges: sh.merges, rowBase: new Map(sh.rowBase), rowSt: new Map(sh.rowSt), colSt: new Map(sh.colSt), fz: [sh.freeze, sh.freezeC], hid: [sh.hiddenR, sh.hiddenC], rules: [sh.cf, sh.dv], notes: sh.notes, charts: sh.charts };
+      const meta = { merges: sh.merges, rowBase: new Map(sh.rowBase), rowSt: new Map(sh.rowSt), colSt: new Map(sh.colSt), fz: [sh.freeze, sh.freezeC], hid: [sh.hiddenR, sh.hiddenC], rules: [sh.cf, sh.dv], notes: sh.notes, charts: sh.charts, pv: book.sheets.map((x) => [x, x.pivots]), out: [sh.outR, sh.outC] };
       let state = doIt();
       refitAll(sh);
       book.recalc(null);
@@ -7326,7 +8232,7 @@
       S.refilter = true;
       pushHist({
         label, size: 1000, sheetId: sh.id, sel: before, selAfter: sel,
-        undo: () => { undoIt(state); sh.setMerges(meta.merges); sh.rowBase = new Map(meta.rowBase); sh.rowSt = new Map(meta.rowSt); sh.colSt = new Map(meta.colSt); [sh.freeze, sh.freezeC] = meta.fz; [sh.hiddenR, sh.hiddenC] = meta.hid; [sh.cf, sh.dv] = meta.rules; sh.notes = meta.notes; sh.charts = meta.charts; sh._used = null; S._wDirty = true; refitAll(sh); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
+        undo: () => { undoIt(state); sh.setMerges(meta.merges); sh.rowBase = new Map(meta.rowBase); sh.rowSt = new Map(meta.rowSt); sh.colSt = new Map(meta.colSt); [sh.freeze, sh.freezeC] = meta.fz; [sh.hiddenR, sh.hiddenC] = meta.hid; [sh.cf, sh.dv] = meta.rules; sh.notes = meta.notes; sh.charts = meta.charts; for (const [x, l] of meta.pv) x.pivots = l; [sh.outR, sh.outC] = meta.out; sh._used = null; S._wDirty = true; refitAll(sh); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
         redo: () => { state = doIt(); refitAll(sh); book.recalc(null); markDirty(sh, "all"); S.refilter = true; },
       });
       if (S.clip) S.clip.live = false;
@@ -7500,6 +8406,83 @@
       put(next);
       pushHist({ label, size: 1, sheetId: sh.id, sel: [S.ar, S.ac, S.er, S.ec], undo: () => put(before), redo: () => put(next) });
       afterChange();
+    }
+    /* ------------------------------------------------ grouped rows and columns (outline) */
+    /** Change a sheet's outline (and, with it, which rows or columns are hidden) as one undo step. */
+    function setOutline(sh, axis, next, label, hidNext) {
+      const before = axis === "r" ? sh.outR : sh.outC;
+      const hidBefore = axis === "r" ? sh.hiddenR : sh.hiddenC;
+      const hidAfter = hidNext || hidBefore;
+      const put = (m, hid) => {
+        if (axis === "r") { sh.outR = m; sh.hiddenR = hid; applyFilter(sh); } else { sh.outC = m; sh.hiddenC = hid; }
+        S._wDirty = true; markDirty(sh, "meta"); sheetDims(); if (sh === S.cur) { redraw(); refreshCellUi(); }
+      };
+      put(next, hidAfter);
+      pushHist({ label, size: 1, sheetId: sh.id, sel: [S.ar, S.ac, S.er, S.ec], undo: () => put(before, hidBefore), redo: () => put(next, hidAfter) });
+      afterChange();
+    }
+    /** Group (d = 1) or ungroup (d = -1) the selected rows or columns: one level deeper or shallower, as in Excel (Alt+Shift+→ and ←). */
+    function groupSel(axis, d) {
+      const sh = S.cur;
+      if (!sh) return;
+      if (S.editing) commitEdit(0, 0);
+      const s = selRange();
+      const max = axis === "r" ? MAXR : MAXC;
+      const lo = axis === "r" ? s.r0 : s.c0;
+      let hi = axis === "r" ? s.r1 : s.c1;
+      // the whole sheet along this axis: its used part
+      if (hi >= max - 1) { const u = sh.used(); hi = Math.max(lo, (axis === "r" ? u.rows : u.cols) - 1); }
+      const cap = axis === "r" ? ROWCOL.rows : 2000;
+      if (hi - lo + 1 > cap) { toast(`That is more than ${cap.toLocaleString("en-US")} ${axis === "r" ? "rows" : "columns"} to group. Select fewer.`, "warn"); return; }
+      const cur = axis === "r" ? sh.outR : sh.outC, hid = axis === "r" ? sh.hiddenR : sh.hiddenC;
+      const next = new Map(cur);
+      let changed = 0;
+      for (let i = lo; i <= hi; i++) { const v = next.get(i) || 0, w = clamp(v + d, 0, OUTLINE_MAX); if (w !== v) { changed++; if (w) next.set(i, w); else next.delete(i); } }
+      const what = axis === "r" ? (hi > lo ? "rows" : "row") : (hi > lo ? "columns" : "column");
+      if (!changed) { toast(d > 0 ? `Groups go ${OUTLINE_MAX} levels deep at most.` : `There is no group in the selected ${what}.`, "info"); return; }
+      // ungrouping a folded group shows its rows again (nothing else could)
+      let hidNext = null;
+      if (d < 0 && hid.size) {
+        const show = new Set();
+        for (const q of outGroups(cur).list) if (q.b >= lo && q.a <= hi && groupFolded(hid, q)) for (let i = Math.max(lo, q.a); i <= Math.min(hi, q.b); i++) if ((next.get(i) || 0) < q.lv) show.add(i);
+        if (show.size) hidNext = new Set([...hid].filter((i) => !show.has(i)));
+      }
+      setOutline(sh, axis, next, `${d > 0 ? "Group" : "Ungroup"} ${what}`, hidNext);
+      ui.live.textContent = `${d > 0 ? "Grouped" : "Ungrouped"} ${axis === "r" ? `rows ${lo + 1} to ${hi + 1}` : `columns ${colName(lo)} to ${colName(hi)}`}.`;
+    }
+    /** Fold a group (hide its rows or columns) or open it (show them, with the groups inside it). */
+    function toggleGroup(axis, q) {
+      const sh = S.cur;
+      if (!sh || !q) return;
+      if (S.editing) commitEdit(0, 0);
+      const hid = axis === "r" ? sh.hiddenR : sh.hiddenC;
+      const folded = groupFolded(hid, q);
+      const cap = axis === "r" ? ROWCOL.rows : 2000;
+      if (!folded && hid.size + (q.b - q.a + 1) > cap) { toast(`A sheet hides at most ${cap.toLocaleString("en-US")} ${axis === "r" ? "rows" : "columns"}.`, "warn"); return; }
+      const set = new Set(hid);
+      for (let i = q.a; i <= q.b; i++) { if (folded) set.delete(i); else set.add(i); }
+      setOutline(sh, axis, axis === "r" ? sh.outR : sh.outC, folded ? "Expand group" : "Collapse group", set);
+      if (!folded) {
+        // the active cell moves off what was folded, to the summary row or column
+        if (axis === "r" && S.ar >= q.a && S.ar <= q.b) setSel(Math.min(MAXR - 1, q.b + 1), S.ac);
+        if (axis === "c" && S.ac >= q.a && S.ac <= q.b) setSel(S.ar, Math.min(MAXC - 1, q.b + 1));
+      }
+      ui.live.textContent = `${folded ? "Expanded" : "Collapsed"} the group of ${axis === "r" ? `rows ${q.a + 1} to ${q.b + 1}` : `columns ${colName(q.a)} to ${colName(q.b)}`}.`;
+    }
+    /** Fold or open every group on the sheet (rows and columns), one undo step each axis. */
+    function foldAll(fold) {
+      const sh = S.cur;
+      if (!sh) return;
+      for (const axis of ["r", "c"]) {
+        const og = outGroups(axis === "r" ? sh.outR : sh.outC);
+        if (!og.list.length) continue;
+        const hid = axis === "r" ? sh.hiddenR : sh.hiddenC;
+        const set = new Set(hid);
+        for (const q of og.list) if (q.lv === 1) for (let i = q.a; i <= q.b; i++) { if (fold) set.add(i); else set.delete(i); }
+        if (set.size > (axis === "r" ? ROWCOL.rows : 2000)) { toast("That would hide more rows than a sheet can.", "warn"); continue; }
+        setOutline(sh, axis, axis === "r" ? sh.outR : sh.outC, fold ? "Collapse all groups" : "Expand all groups", set);
+      }
+      if (fold) { if (sh.hiddenR.has(S.ar) || sh.hiddenC.has(S.ac)) { let r = S.ar, c = S.ac; while (r < MAXR - 1 && sh.hiddenR.has(r)) r++; while (c < MAXC - 1 && sh.hiddenC.has(c)) c++; setSel(r, c); } }
     }
     function setFilter(sh, next, label) {
       const copy = (f) => (f ? { cols: new Map([...f.cols].map(([c, s]) => [c, new Set(s)])), conds: new Map([...(f.conds || [])].map(([c, x]) => [c, { ...x }])) } : null);
@@ -7974,7 +8957,10 @@
         cp.colSt = new Map(sh.colSt);
         cp.colW = sh.colW.slice();
         cp.freeze = sh.freeze; cp.freezeC = sh.freezeC; cp.hiddenR = new Set(sh.hiddenR); cp.hiddenC = new Set(sh.hiddenC); cp.cf = sh.cf.map(cfClean).filter(Boolean); cp.dv = sh.dv.map(dvClean).filter(Boolean); cp.notes = new Map(sh.notes); cp.charts = sh.charts.map((ch) => ({ ...ch, id: chartId(), src: { ...ch.src }, at: { ...ch.at } }));
+        // its pivot tables come along (reading the same data); a pivot of its own data reads the copy's
+        cp.pivots = sh.pivots.map((P) => { const Q = pivotClean({ ...P, id: undefined, src: { ...P.src, sheetId: P.src.sheetId === sh.id ? cp.id : P.src.sheetId } }); if (Q && P.auto === false) Q.auto = false; return Q; }).filter(Boolean);
         cp.merges = sh.merges.map((m) => ({ ...m }));
+        cp.outR = new Map(sh.outR); cp.outC = new Map(sh.outC);
         cp.rowBase = new Map(sh.rowBase);
         cp.rowH = new Map(sh.rowH);
         cp.hasFit = sh.hasFit;
@@ -8145,6 +9131,7 @@
         { label: "Cut", kbd: `${MOD}X`, run: () => cmd.copy(true) },
         { label: "Copy", kbd: `${MOD}C`, run: () => cmd.copy(false) },
         { label: "Paste", kbd: `${MOD}V`, run: () => cmd.pasteFromClipboard() },
+        { label: "Paste special…", run: () => openMenu(pasteSpecialItems(), lastMenuAt || { x: 120, y: 120 }) },
         { sep: true },
       ];
       if (kind !== "colhead") items.push(...insertItems().slice(0, 2));
@@ -8165,16 +9152,18 @@
         if (has) items.push({ label: "Delete note", run: () => setNote(S.cur, S.ar, S.ac, null) });
       }
       if (kind === "cell" && dvListAt()) items.push({ label: "Choose from the list", kbd: "Alt+↓", run: () => openDvList() });
+      if (kind === "cell") { const P = pivotAt(S.cur, S.ar, S.ac); if (P) items.push({ sep: true }, ...pivotItemsMenu(S.cur, P)); }
       if (kind === "colhead") { items.push({ sep: true }, { label: "Column width…", run: () => openWidthDialog() }, { label: "Fit to contents", run: () => { const s = selRange(); cmd.autofit(s.c0, Math.min(s.c1, s.c0 + 200)); } }); }
       if (kind === "colhead" || kind === "rowhead") items.push({ sep: true }, ...hideItems(kind === "rowhead" ? "r" : "c"));
       return items;
     }
 
     /* ------------------------------------------------ menus and dialogs */
-    let menuEl = null;
+    let menuEl = null, lastMenuAt = null;
     function closeMenu() { if (menuEl) { const m = menuEl; menuEl = null; m.remove(); if (m._restore) m._restore(); } }
     function openMenu(items, at) {
       closeMenu();
+      lastMenuAt = at.anchor && !at.anchor.isConnected ? lastMenuAt : { ...at, held: false };
       const phone = matchMedia("(max-width: 760px)").matches;
       const prevFocus = document.activeElement;
       const m = h("div", { class: `ed-sheet-menu${phone ? " is-sheet" : ""}`, role: "menu" });
@@ -8677,6 +9666,7 @@
       const input = h("input", { type: "search", class: "ed-sheet-input ed-sheet-find-in", placeholder: "Find", "aria-label": "Find", spellcheck: "false" });
       const rep = h("input", { type: "text", class: "ed-sheet-input ed-sheet-find-in", placeholder: "Replace with", "aria-label": "Replace with", spellcheck: "false" });
       const optCase = h("input", { type: "checkbox" }), optWhole = h("input", { type: "checkbox" }), optF = h("input", { type: "checkbox" });
+      const optAll = h("input", { type: "checkbox", dataset: { opt: "all" } }), optRx = h("input", { type: "checkbox", dataset: { opt: "regex" } });
       const count = h("span", { class: "ed-sheet-find-count", "aria-live": "polite" });
       const repRow = h("div", { class: "ed-sheet-find-row ed-sheet-find-reprow" }, rep,
         h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", onClick: () => replaceOne() }, "Replace"),
@@ -8687,10 +9677,13 @@
           h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--sm ed-sheet-find-toggle", "aria-expanded": "false", onClick: () => F.showReplace(!F.replaceOpen) }, "Replace"),
           iconBtn("close", "Close (Esc)", () => closeFind())),
         repRow,
-        h("div", { class: "ed-sheet-find-row ed-sheet-find-opts" }, h("label", { class: "ed-sheet-check" }, optCase, "Match case"), h("label", { class: "ed-sheet-check" }, optWhole, "Whole cell"), h("label", { class: "ed-sheet-check" }, optF, "Look in formulas")));
+        h("div", { class: "ed-sheet-find-row ed-sheet-find-opts" }, h("label", { class: "ed-sheet-check" }, optCase, "Match case"), h("label", { class: "ed-sheet-check" }, optWhole, "Whole cell"), h("label", { class: "ed-sheet-check" }, optF, "Look in formulas"),
+          h("label", { class: "ed-sheet-check", title: "Search every sheet of the workbook" }, optAll, "All sheets"), h("label", { class: "ed-sheet-check", title: "Regular expression: \\d+ digits, ^ start, $ end, (…) groups; $1 in Replace with puts a group back" }, optRx, "Regular expression")));
       const F = S.find = {
-        panel, input, rep, hits: [], hitSet: new Set(), idx: -1, sheet: S.cur, replaceOpen: false,
+        panel, input, rep, hits: [], hitSet: new Set(), idx: -1, sheet: S.cur, replaceOpen: false, _for: null,
         showReplace(on) { F.replaceOpen = on; repRow.hidden = !on; panel.querySelector(".ed-sheet-find-toggle").setAttribute("aria-expanded", String(on)); if (on) rep.focus(); },
+        /** The matching cells of one sheet (drawn highlighted). */
+        keysFor(sh) { if (F._for !== sh) { F._for = sh; F.hitSet = new Set(F.hits.filter((x) => x.sh === sh).map((x) => x.k)); } return F.hitSet; },
       };
       F.showReplace(!!replace);
       ui.findHost.append(panel);
@@ -8698,14 +9691,15 @@
       let t = 0;
       const again = () => { clearTimeout(t); t = setTimeout(() => refreshFind(false), 120); };
       input.addEventListener("input", again);
-      for (const o of [optCase, optWhole, optF]) o.addEventListener("change", () => refreshFind(false));
+      for (const o of [optCase, optWhole, optF, optAll, optRx]) o.addEventListener("change", () => refreshFind(false));
       const keys = (e) => {
         if (e.key === "Enter") { e.preventDefault(); if (e.target === rep) replaceOne(); else step(e.shiftKey ? -1 : 1); }
         else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); }
       };
       input.addEventListener("keydown", keys);
       rep.addEventListener("keydown", keys);
-      F.opts = () => ({ q: input.value, mc: optCase.checked, whole: optWhole.checked, inF: optF.checked });
+      F.opts = () => ({ q: input.value, mc: optCase.checked, whole: optWhole.checked, inF: optF.checked, all: optAll.checked, rx: optRx.checked });
+      F.setOpts = (o) => { for (const [k, el] of [["mc", optCase], ["whole", optWhole], ["inF", optF], ["all", optAll], ["rx", optRx]]) if (k in o) el.checked = !!o[k]; if ("q" in o) input.value = o.q; if ("rep" in o) rep.value = o.rep; refreshFind(false); };
       F.count = count;
       sheetDims();
       input.focus();
@@ -8717,20 +9711,23 @@
         return t2;
       }
       F.matchText = matchText;
+      const order = (x) => book.sheets.indexOf(x.sh) * MAXR * KM + x.k;
       function step(d) {
         if (!F.hits.length) return;
-        // from the active cell, the next hit in reading order
-        const cur = key(S.ar, S.ac);
+        // from the active cell, the next hit in reading order (sheet by sheet when searching them all)
+        const cur = order({ sh: S.cur, k: key(S.ar, S.ac) });
         let i;
-        if (d > 0) { i = F.hits.findIndex((k) => k > cur); if (i < 0) i = 0; }
-        else { i = -1; for (let j = F.hits.length - 1; j >= 0; j--) if (F.hits[j] < cur) { i = j; break; } if (i < 0) i = F.hits.length - 1; }
+        if (d > 0) { i = F.hits.findIndex((x) => order(x) > cur); if (i < 0) i = 0; }
+        else { i = -1; for (let j = F.hits.length - 1; j >= 0; j--) if (order(F.hits[j]) < cur) { i = j; break; } if (i < 0) i = F.hits.length - 1; }
         F.idx = i;
-        const k = F.hits[i];
-        setSel(keyR(k), keyC(k));
-        count.textContent = `${i + 1} of ${F.hits.length.toLocaleString("en-US")}`;
+        const x = F.hits[i];
+        if (x.sh !== S.cur) switchSheet(x.sh, true);
+        setSel(keyR(x.k), keyC(x.k));
+        count.textContent = `${i + 1} of ${F.hits.length.toLocaleString("en-US")}${F.multi ? ` · ${x.sh.name}` : ""}`;
       }
       F.step = step;
       function replaced(text, o) {
+        if (o.rx) { const rx = findRx(o, "g"); return rx ? text.replace(rx, o.rep) : text; }
         if (o.whole) return o.rep;
         const rx = new RegExp(o.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), o.mc ? "g" : "gi");
         return text.replace(rx, () => o.rep);
@@ -8739,6 +9736,7 @@
         const r = keyR(k), c = keyC(k);
         const Fx = sh.fx.get(k);
         if (Fx && !o.inF) return null; // a formula's result cannot be replaced; replace in the formula itself
+        if (!Fx && book.spillOwner(sh, r, c)) return null;
         const text = Fx ? Fx.src : rawText(sh.get(r, c), sh.styleAt(r, c));
         const nt = replaced(text, o);
         if (nt === text) return null;
@@ -8748,21 +9746,39 @@
         const o = { ...F.opts(), rep: rep.value };
         if (!o.q) return;
         const sh = S.cur, k = key(S.ar, S.ac);
-        if (F.hitSet.has(k)) { const it = replItem(sh, k, o); if (it) editCells(sh, [it], "Replace"); else toast("This match is a formula's result. Tick Look in formulas to change the formula.", "info"); }
-        refreshFind(false);
+        if (F.keysFor(sh).has(k)) { const it = replItem(sh, k, o); if (it) editCells(sh, [it], "Replace"); else toast("This match is a formula's result. Tick Look in formulas to change the formula.", "info"); }
+        refreshFind(true);
         step(1);
       }
       function replaceAll() {
         const o = { ...F.opts(), rep: rep.value };
-        if (!o.q || !F.hits.length) return;
-        const sh = S.cur;
-        const items = F.hits.map((k) => replItem(sh, k, o)).filter(Boolean);
-        const skipped = F.hits.length - items.length;
-        editCells(sh, items, "Replace all");
-        toast(`Replaced in ${plural(items.length, "cell")}.${skipped ? ` ${plural(skipped, "formula result")} left as they are.` : ""}`, items.length ? "ok" : "info");
+        if (!o.q || !F.hits.length) return 0;
+        const groups = new Map();
+        let n = 0;
+        for (const x of F.hits) { const it = replItem(x.sh, x.k, o); if (!it) continue; if (!groups.has(x.sh)) groups.set(x.sh, []); groups.get(x.sh).push(it); n++; }
+        const skipped = F.hits.length - n;
+        editSheets([...groups].map(([sh, items]) => ({ sh, items })), "Replace all");
+        toast(`Replaced in ${plural(n, "cell")}${groups.size > 1 ? ` on ${plural(groups.size, "sheet")}` : ""}.${skipped ? ` ${plural(skipped, "formula result")} left as they are.` : ""}`, n ? "ok" : "info");
         refreshFind(false);
+        return n;
       }
+      F.replaceAll = replaceAll;
       refreshFind(false);
+    }
+    /** A search as a RegExp (regular-expression mode), or null when the pattern does not compile. */
+    function findRx(o, flags) {
+      try { return new RegExp(o.whole ? `^(?:${o.q})$` : o.q, (o.mc ? "" : "i") + (flags || "") + "u"); } catch { try { return new RegExp(o.whole ? `^(?:${o.q})$` : o.q, (o.mc ? "" : "i") + (flags || "")); } catch { return null; } }
+    }
+    /** Cell edits on several sheets as one undo step. groups: [{ sh, items }] as editCells takes them. */
+    function editSheets(groups, label) {
+      groups = groups.filter((g) => g.items.length);
+      if (!groups.length) return;
+      if (groups.length === 1) { editCells(groups[0].sh, groups[0].items, label); return; }
+      for (const g of groups) for (const it of g.items) { const b = snap(g.sh, it.r, it.c); it.b = {}; if ("v" in it.a || "f" in it.a) { it.b.v = b.v; it.b.f = b.f; } if ("s" in it.a) it.b.s = b.s; }
+      for (const g of groups) applyCells(g.sh, g.items, "a");
+      const size = groups.reduce((n, g) => n + g.items.length, 0);
+      pushHist({ label, size, sel: [S.ar, S.ac, S.er, S.ec], undo: () => { for (const g of groups) applyCells(g.sh, g.items, "b"); }, redo: () => { for (const g of groups) applyCells(g.sh, g.items, "a"); } });
+      afterChange();
     }
     function refreshFind(keepIdx) {
       const F = S.find;
@@ -8770,27 +9786,38 @@
       const o = F.opts();
       F.sheet = S.cur;
       F.hits = [];
-      F.hitSet = new Set();
+      F._for = null;
+      F.multi = false;
+      let bad = false;
       if (o.q) {
-        const sh = S.cur;
-        const u = sh.used();
-        const q = o.mc ? o.q : o.q.toLowerCase();
-        for (let r = 0; r < u.rows; r++) {
-          if (!isShown(r)) continue;
-          const row = sh.rows[r];
-          const maxc = Math.max(row ? row.length : 0, 0);
-          for (let c = 0; c < maxc; c++) {
-            let t = F.matchText(sh, r, c, o);
-            if (t === null) continue;
-            if (!o.mc) t = t.toLowerCase();
-            if (o.whole ? t === q : t.includes(q)) { const k = key(r, c); F.hits.push(k); F.hitSet.add(k); }
+        let test;
+        if (o.rx) { const rx = findRx(o); if (!rx) bad = true; else test = (t) => { rx.lastIndex = 0; return rx.test(t); }; }
+        else { const q = o.mc ? o.q : o.q.toLowerCase(); test = (t) => { const x = o.mc ? t : t.toLowerCase(); return o.whole ? x === q : x.includes(q); }; }
+        const sheets = o.all ? book.sheets : [S.cur];
+        F.multi = o.all && book.sheets.length > 1;
+        if (!bad) for (const sh of sheets) {
+          const shown = sh === S.cur ? isShown : () => true;
+          const u = sh.used();
+          const keys = new Set();
+          for (let r = 0; r < u.rows; r++) {
+            if (!shown(r)) continue;
+            const row = sh.rows[r];
+            const maxc = row ? row.length : 0;
+            for (let c = 0; c < maxc; c++) {
+              const t = F.matchText(sh, r, c, o);
+              if (t === null) continue;
+              if (test(t)) { const k = key(r, c); F.hits.push({ sh, k }); keys.add(k); }
+              if (F.hits.length >= 200000) break;
+            }
             if (F.hits.length >= 200000) break;
           }
+          if (o.inF) for (const [k, Fx] of sh.fx) { if (keys.has(k) || !shown(keyR(k))) continue; if (test(Fx.src)) F.hits.push({ sh, k }); }
           if (F.hits.length >= 200000) break;
         }
-        if (o.inF) { for (const [k, Fx] of sh.fx) { if (F.hitSet.has(k) || !isShown(keyR(k))) continue; const t = o.mc ? Fx.src : Fx.src.toLowerCase(); if (o.whole ? t === q : t.includes(q)) { F.hits.push(k); F.hitSet.add(k); } } F.hits.sort((a, b) => a - b); }
+        const si = (sh) => book.sheets.indexOf(sh);
+        F.hits.sort((a, b) => si(a.sh) - si(b.sh) || a.k - b.k);
       }
-      F.count.textContent = o.q ? (F.hits.length ? `${F.hits.length.toLocaleString("en-US")} found` : "No matches") : "";
+      F.count.textContent = bad ? "Not a valid pattern" : o.q ? (F.hits.length ? `${F.hits.length.toLocaleString("en-US")} found${F.multi ? ` on ${plural(new Set(F.hits.map((x) => x.sh)).size, "sheet")}` : ""}` : "No matches") : "";
       if (!keepIdx && F.hits.length && o.q) F.step(1);
       redraw();
     }
@@ -8803,6 +9830,898 @@
       focusGrid();
     }
 
+    /* ------------------------------------------------ named ranges */
+    /** The cells a name stands for ({ sh, r0, c0, r1, c1 }), or null when it is not a plain reference (a constant, a formula). */
+    function nameRange(N) {
+      const a = N && N.ast;
+      if (!a || (a.k !== "ref" && a.k !== "rng")) return null;
+      const sh = a.sh === null ? S.cur : book.sheetByName(a.sh);
+      if (!sh) return null;
+      return a.k === "ref" ? { sh, r0: a.r, c0: a.c, r1: a.r, c1: a.c } : { sh, r0: a.r0, c0: a.c0, r1: Math.min(a.r1, MAXR - 1), c1: Math.min(a.c1, MAXC - 1) };
+    }
+    /** An absolute reference to a range of a sheet, as a name refers to it: Sales!$C$2:$C$25. */
+    const absRef = (sh, s) => `${quoteSheet(sh.name)}!$${colName(s.c0)}$${s.r0 + 1}${s.r0 === s.r1 && s.c0 === s.c1 ? "" : `:$${colName(s.c1)}$${s.r1 + 1}`}`;
+    /** Replace every name (one undo step); formulas that use names calculate again. */
+    function setNamesUndo(after, label) {
+      const before = book.nameList();
+      const put = (list) => { book.setNames(list); book.recalc(null); markDirty(null, "allsheets"); afterChange(); };
+      put(after);
+      pushHist({ label, size: 1, undo: () => put(before), redo: () => put(after) });
+    }
+    /** Why a name cannot be used, or "" when it can. `except` is the name being edited. */
+    function nameProblem(name, except) {
+      if (!name) return "Type a name.";
+      if (!validName(name)) return /^\d/.test(name) ? "A name starts with a letter or an underscore." : /\s/.test(name) ? "A name has no spaces; use an underscore, like Sales_2024." : /^[A-Za-z]{1,3}\d+$|^[Rr]\d*[Cc]\d*$/.test(name) ? `${name} is a cell reference, so it cannot be a name.` : "A name holds letters, digits, underscores and dots, starting with a letter or an underscore.";
+      const hit = book.names.get(name.toUpperCase());
+      if (hit && (!except || except.toUpperCase() !== name.toUpperCase())) return `${hit.name} is already a name in this workbook.`;
+      if (book.names.size >= NAMES_MAX && !hit) return `A workbook holds at most ${NAMES_MAX.toLocaleString("en-US")} names.`;
+      return "";
+    }
+    /** What a name may refer to, typed by hand: a range (B2:B9, Sales!B2:B9, $B$2) or a formula. Plain ranges are made absolute
+     *  and given this sheet. Returns { ref } or { err }. */
+    function nameRefFrom(text) {
+      let t = String(text || "").trim().replace(/^=/, "");
+      if (!t) return { err: "Type the cells the name stands for, like B2:B25, or a value." };
+      let toks;
+      try { parseFormula(t); toks = tokenize(t); } catch (e) { return { err: e && e.message ? e.message : "That is not a reference or a formula." }; }
+      const refs = toks.filter((x) => x.t === "ref");
+      if (refs.length === 1 && toks.filter((x) => x.t !== "ws").length === 1 && !refs[0].sheet2) {
+        const r = refs[0];
+        if (r.sheet !== null && !book.sheetByName(r.sheet)) return { err: `There is no sheet called ${r.sheet}.` };
+        const abs = { ...r, sheet: r.sheet === null ? S.cur.name : r.sheet, a: { ...r.a, ar: !r.cols, ac: true }, b: r.b ? { ...r.b, ar: !r.cols, ac: true } : null };
+        t = refText(abs);
+      }
+      return { ref: t };
+    }
+    function openNamesDialog(focusName) {
+      if (!S.cur) return;
+      if (S.editing) commitEdit(0, 0);
+      const list = h("div", { class: "ed-sheet-cflist", role: "list", "aria-label": "Names in this workbook" });
+      const err = h("p", { class: "ed-sheet-dlg-err", role: "alert" });
+      const nameIn = h("input", { type: "text", class: "ed-sheet-input", spellcheck: "false", autocomplete: "off", "aria-label": "Name", placeholder: "Sales_2024" });
+      const refIn = h("input", { type: "text", class: "ed-sheet-input", spellcheck: "false", autocomplete: "off", "aria-label": "Refers to" });
+      let editing = null; // the name being changed, or null for a new one
+      const addBtn = h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--primary ed-sheet-btn--sm", onClick: () => save() }, "Add name");
+      const cancelEdit2 = h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", hidden: true, onClick: () => reset() }, "Cancel");
+      const reset = () => { editing = null; nameIn.value = ""; refIn.value = absRef(S.cur, selRange()); addBtn.textContent = "Add name"; cancelEdit2.hidden = true; err.textContent = ""; };
+      const render = () => {
+        list.textContent = "";
+        const all = [...book.names.values()].sort((a, b) => a.name.localeCompare(b.name));
+        if (!all.length) { list.append(h("p", { class: "ed-sheet-dlg-text", text: "No names yet. Name a range (Sales for C2:C25) and formulas can use it: =SUM(Sales). Typing a name into the cell box at the top left also names the selected cells." })); return; }
+        for (const N of all) {
+          const rg = nameRange(N);
+          list.append(h("div", { class: "ed-sheet-cfitem ed-sheet-nameitem", role: "listitem", dataset: { name: N.name } },
+            h("div", { class: "ed-sheet-cfdesc" }, h("strong", { text: N.name }), h("span", { text: "=" + N.ref })),
+            rg ? h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", "aria-label": `Go to ${N.name}`, onClick: () => { ctl.close(); goToName(N); } }, "Go to") : h("span"),
+            h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", "aria-label": `Edit ${N.name}`, onClick: () => { editing = N.name; nameIn.value = N.name; refIn.value = N.ref; addBtn.textContent = "Save"; cancelEdit2.hidden = false; err.textContent = ""; nameIn.focus(); } }, "Edit"),
+            h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--icon", title: `Delete ${N.name}`, "aria-label": `Delete ${N.name}`, onClick: () => { setNamesUndo(book.nameList().filter(([n]) => n !== N.name), "Delete name"); if (editing === N.name) reset(); render(); } }, ico("trash", 16))));
+        }
+      };
+      const save = () => {
+        const name = nameIn.value.trim();
+        const why = nameProblem(name, editing);
+        if (why) { err.textContent = why; nameIn.focus(); return; }
+        const r = nameRefFrom(refIn.value);
+        if (r.err) { err.textContent = r.err; refIn.focus(); return; }
+        const next = book.nameList().filter(([n]) => n !== editing);
+        next.push([name, r.ref]);
+        setNamesUndo(next, editing ? "Change name" : "Add name");
+        reset(); render();
+        nameIn.focus();
+      };
+      for (const inp of [nameIn, refIn]) inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+      reset();
+      render();
+      const ctl = dialog({
+        title: "Named ranges", cls: "ed-sheet-dlg--wide ed-sheet-namesdlg",
+        body: h("div", { class: "ed-sheet-form" }, list,
+          h("div", { class: "ed-sheet-namegrid" }, h("label", { class: "ed-sheet-field" }, h("span", { text: "Name" }), nameIn), h("label", { class: "ed-sheet-field" }, h("span", { text: "Refers to" }), refIn)),
+          h("div", { class: "ed-sheet-row" }, addBtn, cancelEdit2), err),
+        actions: [{ label: "Done", kind: "primary", onClick: (c) => c.close() }],
+      });
+      if (focusName) { const N = book.names.get(String(focusName).toUpperCase()); if (N) { editing = N.name; nameIn.value = N.name; refIn.value = N.ref; addBtn.textContent = "Save"; cancelEdit2.hidden = false; } }
+      nameIn.focus();
+    }
+    function goToName(N) {
+      const rg = nameRange(N);
+      if (!rg) { toast(`${N.name} is a value (=${N.ref}), not cells.`, "info"); return false; }
+      if (rg.sh !== S.cur) switchSheet(rg.sh, true);
+      setSel(rg.r0, rg.c0, rg.r1, rg.c1);
+      focusGrid();
+      return true;
+    }
+    /** The name of exactly these cells, if one has them (shown in the cell box, as Excel does). */
+    function nameOfSel(sh, s) {
+      if (!book.names.size) return "";
+      for (const N of book.names.values()) { const rg = nameRange(N); if (rg && rg.sh === sh && rg.r0 === s.r0 && rg.c0 === s.c0 && rg.r1 === s.r1 && rg.c1 === s.c1) return N.name; }
+      return "";
+    }
+
+    /* ------------------------------------------------ the Data menu: cleanup, names, pivot tables, groups */
+    function dataItems() {
+      const sh = S.cur;
+      const items = [
+        { label: "Sort range…", run: () => openSortDialog() },
+        { label: sh && sh.filter ? "Remove filter" : "Create a filter", kbd: `${MOD === "⌘" ? "⇧⌘" : "Ctrl+Shift+"}L`, run: () => cmd.toggleFilter() },
+        { sep: true },
+        { label: "Remove duplicates…", run: () => openDedupeDialog() },
+        { label: "Trim whitespace", run: () => trimCells() },
+        { label: "Split text to columns…", run: () => openSplitDialog() },
+        { sep: true },
+        { label: "Import text file (CSV, TSV)…", run: () => importPick.click() },
+        { label: "Pivot table…", run: () => openPivotDialog(null) },
+        { label: "Named ranges…", run: () => openNamesDialog() },
+        { label: "Data validation…", run: () => openDvDialog() },
+        { sep: true },
+        { label: "Group rows", kbd: `${MOD === "⌘" ? "⌥⇧" : "Alt+Shift+"}→`, run: () => groupSel("r", 1) },
+        { label: "Ungroup rows", kbd: `${MOD === "⌘" ? "⌥⇧" : "Alt+Shift+"}←`, run: () => groupSel("r", -1) },
+        { label: "Group columns", run: () => groupSel("c", 1) },
+        { label: "Ungroup columns", run: () => groupSel("c", -1) },
+      ];
+      if (sh && (sh.outR.size || sh.outC.size)) items.push({ label: "Expand all groups", run: () => foldAll(false) }, { label: "Collapse all groups", run: () => foldAll(true) });
+      return items;
+    }
+    /** The block a data command works on: the selection, or the data around the active cell when one cell is selected. */
+    function dataBlock() {
+      const s = selRange();
+      if (s.r0 !== s.r1 || s.c0 !== s.c1) {
+        const u = S.cur.used();
+        return { r0: s.r0, c0: s.c0, r1: Math.min(s.r1, Math.max(s.r0, u.rows - 1)), c1: Math.min(s.c1, Math.max(s.c0, u.cols - 1)) };
+      }
+      return bigRegion(S.ar, S.ac);
+    }
+    /** currentRegion, but a block that reaches its 20,000-row search limit goes on down to the last filled row. */
+    function bigRegion(r, c) {
+      const g = currentRegion(r, c);
+      if (g.r1 - g.r0 >= 20000) {
+        const sh = S.cur, u = sh.used();
+        let last = g.r1;
+        for (let rr = u.rows - 1; rr > g.r1; rr--) { let any = false; for (let cc = g.c0; cc <= g.c1; cc++) { const v = sh.get(rr, cc); if (v !== null && v !== "") { any = true; break; } } if (any) { last = rr; break; } }
+        g.r1 = last;
+      }
+      return g;
+    }
+    /** Whether the first row of a block looks like a header: text over numbers or dates, or a frozen or filtered header row. */
+    function headerLike(sh, s) {
+      if (s.r1 <= s.r0) return false;
+      if ((sh.freeze && sh.freeze === s.r0 + 1) || (sh.filter && s.r0 === 0)) return true;
+      let t0 = 0, n1 = 0, cols = 0;
+      for (let c = s.c0; c <= Math.min(s.c1, s.c0 + 200); c++) { cols++; const a = sh.get(s.r0, c), b = sh.get(s.r0 + 1, c); if (typeof a === "string" && a) t0++; if (b !== null && typeof b !== "string") n1++; }
+      return t0 >= Math.ceil(cols / 2) && n1 > 0;
+    }
+    /** Rewrite a block of cells from rows of the same block (src[i] is the old row that row r0+i gets, or -1 for an empty row); values,
+     *  formulas (moved like a copy) and looks go along. One undo step. */
+    function rewriteRows(sh, s, src, label) {
+      const items = [];
+      for (let i = 0; i <= s.r1 - s.r0; i++) {
+        const r = s.r0 + i, from = src[i];
+        if (from === r) continue;
+        for (let c = s.c0; c <= s.c1; c++) {
+          if (from < 0) { if (sh.get(r, c) !== null || sh.fx.has(key(r, c)) || sh.st.has(key(r, c))) items.push({ r, c, a: { v: null, f: null, s: null } }); continue; }
+          const F = sh.fx.get(key(from, c));
+          const st = sh.st.get(key(from, c)) || null;
+          if (F) items.push({ r, c, a: { f: shiftFormula(F.src, r - from, 0), v: null, s: st } });
+          else items.push({ r, c, a: { v: book.spillOwner(sh, from, c) ? null : sh.get(from, c), f: null, s: st } });
+        }
+      }
+      if (items.length) editCells(sh, items, label);
+      return items.length;
+    }
+    const cellKeyText = (v, mc) => { if (v === null || v === undefined) return ""; if (isErr(v)) return v.code; const t = typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : String(v).toUpperCase(); return mc ? t : t.toLowerCase(); };
+    function openDedupeDialog() {
+      const sh = S.cur;
+      if (!sh) return;
+      if (S.editing) commitEdit(0, 0);
+      const s = dataBlock();
+      if (s.r1 <= s.r0 && !(sh.get(s.r0, s.c0) !== null)) { toast("Select the data to check first.", "info"); return; }
+      const hdr = h("input", { type: "checkbox" });
+      hdr.checked = headerLike(sh, s);
+      const mc = h("input", { type: "checkbox" });
+      const cols = h("div", { class: "ed-sheet-flist ed-sheet-dedupecols", role: "group", "aria-label": "Columns to compare" });
+      const boxes = [];
+      const renderCols = () => {
+        cols.textContent = "";
+        boxes.length = 0;
+        for (let c = s.c0; c <= Math.min(s.c1, s.c0 + 199); c++) {
+          const b = h("input", { type: "checkbox", checked: true });
+          b.checked = true;
+          boxes.push([c, b]);
+          const head = hdr.checked ? fmtValue(sh.get(s.r0, c), sh.styleAt(s.r0, c) && sh.styleAt(s.r0, c).fmt) : "";
+          cols.append(h("label", { class: "ed-sheet-check ed-sheet-fitem" }, b, h("span", { class: "ed-sheet-fval", text: head ? `${head} (${colName(c)})` : `Column ${colName(c)}` })));
+        }
+      };
+      hdr.addEventListener("change", renderCols);
+      renderCols();
+      dialog({
+        title: "Remove duplicates", cls: "ed-sheet-dlg--sm",
+        body: h("div", { class: "ed-sheet-form" },
+          h("p", { class: "ed-sheet-dlg-text", text: `Rows ${s.r0 + 1}–${s.r1 + 1}, columns ${colName(s.c0)}–${colName(s.c1)}. A row whose ticked columns repeat an earlier row is removed; the rows below move up.` }),
+          h("label", { class: "ed-sheet-check" }, hdr, "The first row is a header"),
+          h("span", { class: "ed-sheet-field", text: "Columns to compare" }), cols,
+          h("label", { class: "ed-sheet-check" }, mc, "Match case (and surrounding spaces count)")),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Remove duplicates", kind: "primary", onClick: (c) => {
+          const use = boxes.filter(([, b]) => b.checked).map(([cc]) => cc);
+          if (!use.length) { toast("Tick at least one column to compare.", "warn"); return; }
+          c.close();
+          removeDuplicates(s, use, hdr.checked, mc.checked);
+        } }],
+      });
+    }
+    /** Remove rows of block s whose values in columns `use` repeat an earlier row's. Returns how many went. */
+    function removeDuplicates(s, use, header, matchCase) {
+      const sh = S.cur;
+      const seen = new Set(), keep = [];
+      let gone = 0;
+      const r0 = header ? s.r0 + 1 : s.r0;
+      for (let r = r0; r <= s.r1; r++) {
+        let k = "";
+        for (const c of use) {
+          const v = sh.get(r, c);
+          k += (matchCase ? (v === null ? "" : isErr(v) ? v.code : typeof v === "string" ? v : String(v)) : cellKeyText(v, false)) + "\u0001";
+        }
+        if (seen.has(k)) { gone++; continue; }
+        seen.add(k); keep.push(r);
+      }
+      if (!gone) { toast("No duplicate rows found.", "info"); return 0; }
+      const src = [];
+      for (let r = s.r0; r < r0; r++) src.push(r);
+      for (const r of keep) src.push(r);
+      while (src.length < s.r1 - s.r0 + 1) src.push(-1);
+      rewriteRows(sh, s, src, "Remove duplicates");
+      setSel(s.r0, s.c0, s.r0 + (r0 - s.r0) + keep.length - 1, s.c1, { scroll: false });
+      toast(`Removed ${plural(gone, "duplicate row")}. ${plural(keep.length, "unique row")} left.`, "ok");
+      ui.live.textContent = `Removed ${plural(gone, "duplicate row")}.`;
+      return gone;
+    }
+    /** Trim spaces at the ends of text cells and squeeze runs of spaces inside (non-breaking and zero-width spaces too). */
+    function trimCells() {
+      const sh = S.cur;
+      if (!sh) return 0;
+      if (S.editing) commitEdit(0, 0);
+      const s0 = selRange();
+      const u = sh.used();
+      const s = s0.r0 === s0.r1 && s0.c0 === s0.c1 ? dataBlock() : { r0: s0.r0, c0: s0.c0, r1: Math.min(s0.r1, u.rows - 1), c1: Math.min(s0.c1, u.cols - 1) };
+      const items = [];
+      for (let r = s.r0; r <= s.r1; r++) {
+        const row = sh.rows[r];
+        if (!row) continue;
+        for (let c = s.c0; c <= Math.min(s.c1, row.length - 1); c++) {
+          const v = row[c];
+          if (typeof v !== "string" || sh.fx.has(key(r, c)) || book.spillOwner(sh, r, c)) continue;
+          const t = v.replace(/[​-‍﻿]/g, "").replace(/[ \t  -   　]+/g, " ").replace(/ *\n */g, "\n").trim();
+          if (t === v) continue;
+          // what is left reads like typing it (a number stays a number), but never as a formula
+          let a = inputToCell(sh, r, c, t);
+          if (a.f) a = { v: t, f: null };
+          items.push({ r, c, a });
+        }
+      }
+      if (!items.length) { toast("No extra spaces found.", "info"); return 0; }
+      editCells(sh, items, "Trim whitespace");
+      toast(`Trimmed ${plural(items.length, "cell")}.`, "ok");
+      ui.live.textContent = `Trimmed ${plural(items.length, "cell")}.`;
+      return items.length;
+    }
+    const SPLIT_SEPS = [["auto", "Detect automatically"], [",", "Comma"], [";", "Semicolon"], [".", "Period"], [" ", "Space"], ["\t", "Tab"], ["custom", "Custom"]];
+    /** Split one cell's text by a separator (quotes keep a separator inside them, like CSV). */
+    function splitText(t, sep, merge) {
+      if (!sep) return [t];
+      const out = [];
+      let cur = "", q = false;
+      for (let i = 0; i < t.length; i++) {
+        const ch = t[i];
+        if (ch === '"' && sep !== '"') { if (q && t[i + 1] === '"') { cur += '"'; i++; } else if (q || cur === "") q = !q; else cur += ch; continue; }
+        if (!q && t.startsWith(sep, i)) { out.push(cur); cur = ""; i += sep.length - 1; continue; }
+        cur += ch;
+      }
+      out.push(cur);
+      return merge ? out.filter((x, i) => x !== "" || i === 0) : out;
+    }
+    function detectSep(texts) {
+      let best = ",", score = -1;
+      for (const sep of [",", ";", "\t", "|", " ", "/", "-"]) {
+        let n = 0, hits = 0;
+        for (const t of texts.slice(0, 200)) { const k = t.split(sep).length - 1; if (k) { hits++; n += k; } }
+        const sc = hits * 1000 + n;
+        if (hits && sc > score) { score = sc; best = sep; }
+      }
+      return best;
+    }
+    function openSplitDialog() {
+      const sh = S.cur;
+      if (!sh) return;
+      if (S.editing) commitEdit(0, 0);
+      const s0 = selRange();
+      if (s0.c0 !== s0.c1) { toast("Select cells in one column to split.", "info"); return; }
+      const u = sh.used();
+      let s = { ...s0, r1: Math.min(s0.r1, Math.max(s0.r0, u.rows - 1)) };
+      if (s0.r0 === s0.r1) { const g = bigRegion(s0.r0, s0.c0); s = { r0: g.r0, r1: g.r1, c0: s0.c0, c1: s0.c0 }; }
+      const texts = [];
+      for (let r = s.r0; r <= s.r1; r++) { const v = sh.get(r, s.c0); if (typeof v === "string" && !sh.fx.has(key(r, s.c0))) texts.push(v); }
+      if (!texts.length) { toast("There is no text to split in this column.", "info"); return; }
+      const sel = h("select", { class: "ed-sheet-input", "aria-label": "Separator" }, SPLIT_SEPS.map(([v, l]) => h("option", { value: v, text: l })));
+      const custom = h("input", { type: "text", class: "ed-sheet-input", maxlength: "8", "aria-label": "Custom separator", placeholder: "e.g. |", hidden: true });
+      const merge = h("input", { type: "checkbox" });
+      const prev = h("div", { class: "ed-sheet-splitprev", role: "table", "aria-label": "Preview" });
+      const info = h("p", { class: "ed-sheet-dlg-text", "aria-live": "polite" });
+      const sepNow = () => (sel.value === "auto" ? detectSep(texts) : sel.value === "custom" ? custom.value : sel.value);
+      const draw2 = () => {
+        custom.hidden = sel.value !== "custom";
+        const sep = sepNow();
+        prev.textContent = "";
+        let maxN = 1;
+        for (const t of texts) maxN = Math.max(maxN, splitText(t, sep, merge.checked).length);
+        for (const t of texts.slice(0, 6)) {
+          const parts = splitText(t, sep, merge.checked);
+          prev.append(h("div", { class: "ed-sheet-splitrow", role: "row" }, ...parts.slice(0, 8).map((p) => h("span", { role: "cell", text: p || " " }))));
+        }
+        const name = sel.value === "auto" ? `Detected: ${({ ",": "comma", ";": "semicolon", "\t": "tab", "|": "bar", " ": "space", "/": "slash", "-": "hyphen" })[sep] || sep}. ` : "";
+        info.textContent = `${name}${plural(texts.length, "cell")} into up to ${plural(Math.min(maxN, MAXC - s.c0), "column")} (${colName(s.c0)}–${colName(Math.min(MAXC - 1, s.c0 + maxN - 1))}).`;
+      };
+      for (const x of [sel, custom, merge]) x.addEventListener(x === custom ? "input" : "change", draw2);
+      draw2();
+      dialog({
+        title: "Split text to columns", cls: "ed-sheet-dlg--wide",
+        body: h("div", { class: "ed-sheet-form" },
+          h("div", { class: "ed-sheet-row" }, h("label", { class: "ed-sheet-field ed-sheet-grow" }, h("span", { text: "Separator" }), sel), custom),
+          h("label", { class: "ed-sheet-check" }, merge, "Treat repeated separators as one"), prev, info),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Split", kind: "primary", onClick: (c) => { const sep = sepNow(); if (!sep) { toast("Type a separator.", "warn"); return; } c.close(); splitColumn(s, sep, merge.checked); } }],
+      });
+    }
+    /** Split the text cells of column s.c0 (rows s.r0..s.r1) into that column and the ones to its right. */
+    function splitColumn(s, sep, mergeSeps) {
+      const sh = S.cur;
+      const items = [];
+      let over = 0, maxN = 1;
+      for (let r = s.r0; r <= s.r1; r++) {
+        const v = sh.get(r, s.c0);
+        if (typeof v !== "string" || sh.fx.has(key(r, s.c0))) continue;
+        const parts = splitText(v, sep, mergeSeps);
+        if (parts.length < 2) continue;
+        maxN = Math.max(maxN, parts.length);
+        parts.forEach((p, j) => {
+          const c = s.c0 + j;
+          if (c >= MAXC) return;
+          if (j > 0 && (sh.get(r, c) !== null || sh.fx.has(key(r, c)))) over++;
+          let a = inputToCell(sh, r, c, p.trim() === p ? p : p.trim());
+          if (a.f) a = { v: p, f: null }; // text that starts with "=" stays text
+          items.push({ r, c, a });
+        });
+      }
+      if (!items.length) { toast("No cell holds that separator.", "info"); return 0; }
+      const go = () => { editCells(sh, items, "Split text to columns"); setSel(s.r0, s.c0, s.r1, Math.min(MAXC - 1, s.c0 + maxN - 1), { scroll: false }); toast(`Split into ${plural(maxN, "column")}.`, "ok"); };
+      if (over) {
+        dialog({ title: "Replace the cells to the right?", cls: "ed-sheet-dlg--sm", body: h("p", { class: "ed-sheet-dlg-text", text: `${plural(over, "cell")} to the right already hold something and will be replaced. Undo brings them back.` }),
+          actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Replace", kind: "primary", onClick: (c) => { c.close(); go(); } }], focusBtn: "Replace" });
+      } else go();
+      return items.length;
+    }
+
+    /* ------------------------------------------------ paste special */
+    /** Paste what this tab copied, in part: "values" (results, no formulas or looks), "formats" (looks only), "formulas" (formulas and values,
+     *  no looks) or "transpose" (rows become columns). Text copied elsewhere pastes as values (transposed when asked). */
+    async function pasteSpecial(mode) {
+      const sh = S.cur;
+      if (!sh) return;
+      if (S.editing) commitEdit(0, 0);
+      let clip = S.clip && book.sheetById(S.clip.sheetId) ? S.clip : null;
+      let text = "";
+      if (!clip || clip.ext) {
+        try { if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText(); } catch { text = ""; }
+        if (clip && normEol(text) !== normEol(clip.tsv) && text) clip = null;
+      } else {
+        try { if (navigator.clipboard && navigator.clipboard.readText) { const t = await navigator.clipboard.readText(); if (t && normEol(t) !== normEol(clip.tsv)) { clip = null; text = t; } } } catch { /* the tab's own copy */ }
+      }
+      return pasteSpecialFrom(mode, clip, text);
+    }
+    /** A formula pasted transposed, as Excel does: a reference relative in both ways keeps its offset with rows and columns
+     *  swapped (=A1+B1 beside its cells becomes =E5+E6 above its cells); absolute parts stay; a mixed one moves like a paste. */
+    function transposeFormula(src, r0, c0, r, c) {
+      return mapRefs(src, (t) => {
+        const mv = (p) => {
+          if (t.cols || (p.ar && p.ac)) return t.cols ? { ...p, c: p.ac ? p.c : p.c + (c - c0) } : p;
+          if (!p.ar && !p.ac) return { ...p, r: r + (p.c - c0), c: c + (p.r - r0) };
+          return { ...p, r: p.ar ? p.r : p.r + (r - r0), c: p.ac ? p.c : p.c + (c - c0) };
+        };
+        const a = mv(t.a), b = t.b ? mv(t.b) : null;
+        for (const p of [a, b]) if (p && (p.r < 0 || p.r >= MAXR || p.c < 0 || p.c >= MAXC)) return "#REF!";
+        if (b && !t.cols) return { ...t, a: { ...a, r: Math.min(a.r, b.r), c: Math.min(a.c, b.c) }, b: { ...b, r: Math.max(a.r, b.r), c: Math.max(a.c, b.c) } };
+        return { ...t, a, b };
+      });
+    }
+    function pasteSpecialFrom(mode, clip, text) {
+      const sh = S.cur;
+      const s = selRange();
+      const items = [];
+      let nr, nc;
+      if (clip) {
+        const src = book.sheetById(clip.sheetId);
+        nr = clip.rows.length; nc = clip.nc;
+        if (mode === "transpose" && nr * nc > 1e6) { toast("That is too much to transpose at once.", "warn"); return 0; }
+        for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
+          const x = clip.cells[i][j];
+          const r = mode === "transpose" ? s.r0 + j : s.r0 + i, c = mode === "transpose" ? s.c0 + i : s.c0 + j;
+          if (r >= MAXR || c >= MAXC) continue;
+          const srcR = clip.rows[i], srcC = clip.c0 + j;
+          const shown = src ? src.get(srcR, srcC) : x.v;
+          if (mode === "values") {
+            // the result as it stands, with the number format so a date stays a date; no formula, no other look
+            const st = x.s && x.s.fmt ? style({ ...(sh.styleAt(r, c) || {}), fmt: x.s.fmt }) : sh.st.get(key(r, c)) || null;
+            items.push({ r, c, a: { v: isErr(shown) ? shown : shown === undefined ? null : shown, f: null, s: st } });
+          } else if (mode === "formats") items.push({ r, c, a: { s: x.s || null } });
+          else if (mode === "formulas") items.push({ r, c, a: x.f ? { f: shiftFormula(x.f, r - srcR, c - srcC), v: null } : { v: x.v, f: null } });
+          else items.push({ r, c, a: x.f ? { f: transposeFormula(x.f, srcR, srcC, r, c), v: null, s: x.s } : { v: x.v, f: null, s: x.s } });
+        }
+      } else {
+        const m = text ? parseTsv(text) : null;
+        if (!m || !m.length) { toast(TOUCH ? "Nothing to paste yet. Copy cells first." : `Copy cells first, then paste special.`, "info"); return 0; }
+        if (mode === "formats") { toast("Formats can be pasted only from cells copied in this editor.", "info"); return 0; }
+        nr = m.length; nc = Math.max(...m.map((r) => r.length));
+        for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
+          const r = mode === "transpose" ? s.r0 + j : s.r0 + i, c = mode === "transpose" ? s.c0 + i : s.c0 + j;
+          if (r >= MAXR || c >= MAXC) continue;
+          const t = m[i][j] === undefined ? "" : m[i][j];
+          let a = inputToCell(sh, r, c, t);
+          if (a.f && mode === "values") a = { v: t, f: null };
+          items.push({ r, c, a });
+        }
+      }
+      if (!items.length) return 0;
+      const label = { values: "Paste values", formats: "Paste formats", formulas: "Paste formulas", transpose: "Paste transposed" }[mode] || "Paste";
+      editCells(sh, items, label);
+      const rr = mode === "transpose" ? nc : nr, cc = mode === "transpose" ? nr : nc;
+      setSel(s.r0, s.c0, Math.min(MAXR - 1, s.r0 + rr - 1), Math.min(MAXC - 1, s.c0 + cc - 1), { scroll: false });
+      if (clip && clip.cut && mode !== "formats") { S.clip.live = false; }
+      ui.live.textContent = `${label}.`;
+      return items.length;
+    }
+    const pasteSpecialItems = () => [
+      { label: "Paste values only", kbd: `${MOD === "⌘" ? "⇧⌘" : "Ctrl+Shift+"}V`, run: () => pasteSpecial("values") },
+      { label: "Paste formats only", run: () => pasteSpecial("formats") },
+      { label: "Paste formulas only", run: () => pasteSpecial("formulas") },
+      { label: "Paste transposed", run: () => pasteSpecial("transpose") },
+    ];
+
+    /* ------------------------------------------------ import a text file with options (CSV, TSV, other delimiters, encodings) */
+    const IMPORT_ENC = [["auto", "Detect (UTF-8, else Windows Western)"], ["utf-8", "UTF-8"], ["windows-1252", "Western European (Windows-1252)"], ["iso-8859-2", "Central European (ISO-8859-2)"], ["windows-1251", "Cyrillic (Windows-1251)"], ["utf-16le", "UTF-16 LE"], ["utf-16be", "UTF-16 BE"], ["shift_jis", "Japanese (Shift_JIS)"], ["gbk", "Chinese, simplified (GBK)"], ["big5", "Chinese, traditional (Big5)"], ["euc-kr", "Korean (EUC-KR)"]];
+    const IMPORT_DELIM = [["auto", "Detect"], [",", "Comma ,"], [";", "Semicolon ;"], ["\t", "Tab"], ["|", "Vertical bar |"], [" ", "Space"], ["custom", "Other…"]];
+    const delimName = (d) => (IMPORT_DELIM.find(([k]) => k === d) || [d, `“${d}”`])[1];
+    function decodeAs(bytes, enc) {
+      if (enc === "auto") return decodeText(bytes);
+      let u8 = bytes;
+      if (enc === "utf-8" && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) u8 = u8.subarray(3);
+      if (enc === "utf-16le" && u8[0] === 0xff && u8[1] === 0xfe) u8 = u8.subarray(2);
+      if (enc === "utf-16be" && u8[0] === 0xfe && u8[1] === 0xff) u8 = u8.subarray(2);
+      try { return new TextDecoder(enc).decode(u8); } catch { return decodeText(bytes); }
+    }
+    const importPick = h("input", { type: "file", accept: ".csv,.tsv,.tab,.txt,.dat,.prn,text/csv,text/plain,text/tab-separated-values", hidden: true });
+    listen(importPick, "change", () => { const f = importPick.files[0]; importPick.value = ""; if (f) openImportDialog(f); });
+    ui.stage.append(importPick);
+    /** The import dialog: how the text is read (encoding, delimiter, decimal comma, lines to skip, header, types) with a live
+     *  preview, and where it goes (a new sheet, or the selected cell). One undo step. */
+    async function openImportDialog(file) {
+      if (S.editing) commitEdit(0, 0);
+      if (file.size > LIMIT.csvBytes) { toast(`${file.name} is ${fmtBytes(file.size)}. This editor opens text files up to ${fmtBytes(LIMIT.csvBytes)}.`, "warn"); return; }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sel = (list, label) => h("select", { class: "ed-sheet-input", "aria-label": label }, list.map(([k, l]) => h("option", { value: k, text: l })));
+      const encSel = sel(IMPORT_ENC, "Character set");
+      const delimSel = sel(IMPORT_DELIM, "Delimiter");
+      const customIn = h("input", { type: "text", class: "ed-sheet-input ed-sheet-impcustom", maxlength: "1", "aria-label": "Other delimiter (one character)", hidden: true });
+      const decSel = sel([[".", "1,234.5 (decimal point)"], [",", "1.234,5 (decimal comma)"]], "Numbers");
+      const skipIn = h("input", { type: "number", class: "ed-sheet-input", min: "0", max: "1000", value: "0", "aria-label": "Lines to skip at the top" });
+      const headChk = h("input", { type: "checkbox" });
+      const typesChk = h("input", { type: "checkbox", checked: true });
+      typesChk.checked = true;
+      const placeSel = sel([["new", "A new sheet"], ["here", "This sheet, from the selected cell"]], "Put it on");
+      if (!S.cur) placeSel.disabled = true;
+      const prev = h("div", { class: "ed-sheet-pvprev ed-sheet-impprev", role: "region", "aria-label": "Preview" });
+      const info = h("p", { class: "ed-sheet-dlg-text", "aria-live": "polite" });
+      let text = "";
+      const decode = () => { text = decodeAs(bytes, encSel.value); };
+      const opts = () => {
+        const skip = clamp(Math.trunc(+skipIn.value) || 0, 0, 1000);
+        const body = skipLines(text, skip);
+        const d = delimSel.value === "auto" ? sniffDelimiter(body) : delimSel.value === "custom" ? customIn.value || "," : delimSel.value;
+        return { skip, delim: d, dec: decSel.value, text: !typesChk.checked, header: headChk.checked, place: placeSel.value };
+      };
+      let seq = 0;
+      async function render() {
+        const my = ++seq;
+        customIn.hidden = delimSel.value !== "custom";
+        const o = opts();
+        let head = skipLines(text, o.skip).slice(0, 65536);
+        const cut = head.lastIndexOf("\n");
+        if (cut > 0 && head.length === 65536) head = head.slice(0, cut);
+        let res;
+        try { res = await parseDelimited(head, o.delim, "preview", null, null, o); } catch (e) { if (my === seq) { prev.textContent = ""; info.textContent = e.message || String(e); } return; }
+        if (my !== seq) return;
+        const sh = res.sheet, u = sh.used();
+        prev.textContent = "";
+        const tbl = h("table", { class: "ed-sheet-pvtable" });
+        for (let r = 0; r < Math.min(u.rows, 8); r++) {
+          const tr = h("tr", { class: r === 0 && o.header ? "is-head" : "" });
+          for (let c = 0; c < Math.min(u.cols, 8); c++) { const v = sh.get(r, c); const st = sh.styleAt(r, c); tr.append(h(r === 0 && o.header ? "th" : "td", { class: typeof v === "number" ? "is-num" : "", text: v === null ? "" : fmtValue(v, st && st.fmt) })); }
+          tbl.append(tr);
+        }
+        prev.append(tbl);
+        const lines = (text.match(/\n/g) || []).length + 1;
+        info.textContent = `${delimSel.value === "auto" ? `Delimiter: ${delimName(o.delim)} (detected). ` : ""}${plural(u.cols, "column")}; about ${plural(Math.max(0, lines - o.skip), "line")}.`;
+      }
+      decode();
+      for (const el of [encSel]) el.addEventListener("change", () => { decode(); render(); });
+      for (const el of [delimSel, decSel, placeSel]) el.addEventListener("change", render);
+      for (const el of [customIn, skipIn]) el.addEventListener("input", render);
+      for (const el of [headChk, typesChk]) el.addEventListener("change", render);
+      // a semicolon file is usually written with decimal commas
+      if (sniffDelimiter(text) === ";") decSel.value = ",";
+      const field = (label, el) => h("label", { class: "ed-sheet-field" }, h("span", { text: label }), el);
+      dialog({
+        title: `Import ${file.name}`, cls: "ed-sheet-dlg--wide ed-sheet-importdlg",
+        body: h("div", { class: "ed-sheet-form" },
+          h("div", { class: "ed-sheet-pdfgrid" }, field("Character set", encSel), h("div", { class: "ed-sheet-field" }, h("span", { text: "Delimiter" }), h("div", { class: "ed-sheet-row" }, delimSel, customIn)), field("Numbers", decSel), field("Lines to skip at the top", skipIn), field("Put it on", placeSel)),
+          h("label", { class: "ed-sheet-check" }, headChk, "The first row holds the column names (bold, and kept in view)"),
+          h("label", { class: "ed-sheet-check" }, typesChk, "Read numbers and dates (off: keep every cell as text, like codes with leading zeros)"),
+          h("h3", { class: "ed-sheet-pvh", text: "Preview" }), info, prev),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { id: "ok", label: "Import", kind: "primary", onClick: async (c) => { const o = opts(); c.close(); await importText(file.name, text, o); } }],
+        focusFirst: false, focusBtn: "Import",
+      });
+      await render();
+    }
+    /** Read text as a table with the import options and put it where they say. */
+    async function importText(name, text, o) {
+      const L = showLoading(`Importing ${name}…`);
+      let res;
+      try { res = await parseDelimited(skipLines(text, o.skip), o.delim, book.uniqueName(stemOf(name)), (f) => { if (L.cancelled) throw new Cancelled(); L.progress(f); }, { used: totalCells() }, o); }
+      catch (e) { L.done(); if (!(e instanceof Cancelled)) toast(e.message || String(e), "err"); return false; }
+      L.done();
+      const sh = res.sheet;
+      for (const w of res.warnings) toast(CSV_WARN[w], "warn");
+      if (o.header) { const row = sh.rows[0] || []; for (let c = 0; c < row.length; c++) if (row[c] !== undefined && row[c] !== null) sh.st.set(key(0, c), style({ ...(sh.st.get(key(0, c)) || {}), b: 1 })); }
+      if (o.place === "here" && S.cur) {
+        const u = sh.used();
+        if (u.rows * u.cols > 2e6) { toast("That is more than 2 million cells to place at once. Import it to a new sheet.", "warn"); return false; }
+        const items = [];
+        for (let r = 0; r < u.rows && S.ar + r < MAXR; r++) for (let c = 0; c < u.cols && S.ac + c < MAXC; c++) { const v = sh.get(r, c); items.push({ r: S.ar + r, c: S.ac + c, a: { v, f: null, s: sh.st.get(key(r, c)) || null } }); }
+        editCells(S.cur, items, "Import text");
+        setSel(S.ar, S.ac, Math.min(MAXR - 1, S.ar + u.rows - 1), Math.min(MAXC - 1, S.ac + u.cols - 1), { scroll: false });
+        afterChange();
+        return true;
+      }
+      if (book.sheets.length >= LIMIT.sheets) { toast(`A workbook here holds at most ${LIMIT.sheets} sheets.`, "warn"); return false; }
+      if (o.header) sh.freeze = 1;
+      const fresh = !book.sheets.length;
+      const prevSh = S.cur;
+      const put = () => { book.sheets.push(sh); book.reindex(); book.recalc(null); noteFit(sh); if (sh.hasFit) refitAll(sh); markDirty(sh, "all"); markDirty(null, "meta"); switchSheet(sh); };
+      put();
+      if (fresh) { S.name = stemOf(name); hist.list = []; hist.i = -1; hist.cells = 0; }
+      else pushHist({ label: "Import text file", size: 1, sheetId: sh.id, undo: () => { book.sheets.splice(book.sheets.indexOf(sh), 1); book.reindex(); book.recalc(null); markDirty(null, "allsheets"); switchSheet(prevSh); }, redo: put });
+      setSel(0, 0);
+      afterChange();
+      toast(`Imported ${plural(sh.used().rows, "row")} into ${sh.name}.`, "ok");
+      return true;
+    }
+
+    /* ------------------------------------------------ pivot tables */
+    /** The pivot table whose cells hold (r, c) on a sheet, if any. */
+    function pivotAt(sh, r, c) {
+      for (const P of sh.pivots || []) if (r >= P.at.r && c >= P.at.c && r < P.at.r + Math.max(1, P.area.rows) && c < P.at.c + Math.max(1, P.area.cols)) return P;
+      return null;
+    }
+    // bold and rules only, no fills: the table reads the same in a light or dark theme, printed, and in other programs
+    const pivotLook = { head: style({ b: 1, bd: "b" }), headFirst: style({ b: 1 }), total: style({ b: 1, bd: "t2" }) };
+    /** The cell edits that write pivot P's layout L where it sits (clearing what it covered before and no longer does). */
+    function pivotItems(sh, P, L, oldArea) {
+      const items = [];
+      const rows = L.grid.length, cols = L.width;
+      const seen = new Set();
+      for (let i = 0; i < rows; i++) {
+        const r = P.at.r + i;
+        if (r >= MAXR) break;
+        for (let j = 0; j < cols; j++) {
+          const c = P.at.c + j;
+          if (c >= MAXC) break;
+          const v = L.grid[i][j];
+          const f = L.fmts[i][j] || "";
+          let look = i < L.head ? (i === L.head - 1 ? pivotLook.head : pivotLook.headFirst) : i === L.total ? pivotLook.total : null;
+          if (f) look = style({ ...(look || {}), fmt: f });
+          items.push({ r, c, a: { v: v === undefined || v === "" ? null : v, f: null, s: look } });
+          seen.add(key(r, c));
+        }
+      }
+      if (oldArea) for (let i = 0; i < oldArea.rows; i++) for (let j = 0; j < oldArea.cols; j++) {
+        const r = P.at.r + i, c = P.at.c + j;
+        if (r < MAXR && c < MAXC && !seen.has(key(r, c))) items.push({ r, c, a: { v: null, f: null, s: null } });
+      }
+      return items;
+    }
+    /** Write pivot P on sheet sh again from its source (one undo step). Returns false with a message when it cannot. */
+    function refreshPivot(sh, P, label, quiet) {
+      const L = computePivot(book, P);
+      if (L.err) { if (!quiet) toast(L.err, "warn"); return false; }
+      const before = { ...P.area };
+      const items = pivotItems(sh, P, L, P.area);
+      const after = { rows: L.grid.length, cols: L.width };
+      // unchanged: nothing to do (a quiet refresh when the sheet opens)
+      if (quiet && before.rows === after.rows && before.cols === after.cols && items.every((it) => { const v = sh.get(it.r, it.c); const s0 = sh.st.get(key(it.r, it.c)) || null; return (v === it.a.v || (isErr(v) && isErr(it.a.v) && v.code === it.a.v.code)) && s0 === it.a.s && !sh.fx.has(key(it.r, it.c)); })) return true;
+      P.area = after;
+      if (quiet) {
+        // a refresh nobody asked for (the sheet was opened) is not an undo step: the next opening writes it again anyway
+        const its = items.filter((it) => { const v = sh.get(it.r, it.c); return !(v === it.a.v || (isErr(v) && isErr(it.a.v) && v.code === it.a.v.code)) || (sh.st.get(key(it.r, it.c)) || null) !== it.a.s || sh.fx.has(key(it.r, it.c)); });
+        applyCells(sh, its, "a");
+        markDirty(sh, "meta");
+        return true;
+      }
+      editCells(sh, items, label || "Refresh pivot table");
+      const e = hist.list[hist.i];
+      if (e && e.label === (label || "Refresh pivot table")) {
+        const u = e.undo, re = e.redo;
+        e.undo = () => { u(); P.area = before; markDirty(sh, "meta"); };
+        e.redo = () => { re(); P.area = after; markDirty(sh, "meta"); };
+      }
+      markDirty(sh, "meta");
+      return true;
+    }
+    /** Pivots read their source: refresh the ones on a sheet when it is shown (only if their numbers changed). */
+    function refreshPivotsOn(sh) {
+      for (const P of sh.pivots || []) if (P.auto !== false) refreshPivot(sh, P, "Refresh pivot table", true);
+    }
+    /** A pivot table read from a file: its size, and whether its cells are what this editor would write there. When they are not (another
+     *  program laid it out, or its data changed since), it is not rewritten on its own when its sheet opens: Refresh does that, as an undo step. */
+    function adoptPivots(sh) {
+      for (const P of sh.pivots || []) {
+        const L = computePivot(book, P);
+        if (L.err) { P.auto = false; continue; }
+        P.area = { rows: L.grid.length, cols: L.width };
+        const items = pivotItems(sh, P, L, null);
+        P.auto = items.every((it) => { const v = sh.get(it.r, it.c), w = it.a.v; return v === w || (typeof v === "number" && typeof w === "number" && Math.abs(v - w) <= 1e-9 * Math.max(1, Math.abs(w))) || (isErr(v) && isErr(w) && v.code === w.code); });
+      }
+    }
+    function setPivots(sh, list, label, extra) {
+      const before = sh.pivots;
+      sh.pivots = list;
+      markDirty(sh, "meta");
+      pushHist({ label, size: 1, sheetId: sh.id, undo: () => { sh.pivots = before; markDirty(sh, "meta"); if (extra) extra.undo(); afterChange(); }, redo: () => { sh.pivots = list; markDirty(sh, "meta"); if (extra) extra.redo(); afterChange(); } });
+    }
+    function deletePivot(sh, P) {
+      const items = [];
+      for (let i = 0; i < P.area.rows; i++) for (let j = 0; j < P.area.cols; j++) { const r = P.at.r + i, c = P.at.c + j; if (r < MAXR && c < MAXC) items.push({ r, c, a: { v: null, f: null, s: null } }); }
+      const before = sh.pivots, after = sh.pivots.filter((x) => x !== P);
+      editCells(sh, items, "Delete pivot table");
+      sh.pivots = after;
+      const e = hist.list[hist.i];
+      if (e && e.label === "Delete pivot table") { const u = e.undo, re = e.redo; e.undo = () => { u(); sh.pivots = before; markDirty(sh, "meta"); }; e.redo = () => { re(); sh.pivots = after; markDirty(sh, "meta"); }; }
+      markDirty(sh, "meta");
+      afterChange();
+    }
+    const pivotItemsMenu = (sh, P) => [
+      { label: "Edit pivot table…", run: () => openPivotDialog(P) },
+      { label: "Refresh pivot table", run: () => { if (refreshPivot(sh, P, "Refresh pivot table")) toast("Pivot table refreshed.", "ok"); } },
+      { label: "Delete pivot table", run: () => deletePivot(sh, P) },
+    ];
+    /** Parse "Sales!A1:H25" or "A1:H25" (this sheet) as a pivot source; { sh, r0, c0, r1, c1 } or { err }. */
+    function parseSrcRange(text) {
+      const m = /^\s*(?:(?:'((?:[^']|'')+)'|([^!]+))!)?\$?([A-Za-z]{1,3})\$?(\d{1,7}):\$?([A-Za-z]{1,3})\$?(\d{1,7})\s*$/.exec(text || "");
+      if (!m) return { err: "Type the data's range with its header row, like A1:H500 or Sales!A1:H500." };
+      const name = m[1] ? m[1].replace(/''/g, "'") : m[2];
+      const sh = name ? book.sheetByName(name.trim()) : S.cur;
+      if (!sh) return { err: `There is no sheet called ${name}.` };
+      const r0 = +m[4] - 1, r1 = +m[6] - 1, c0 = colIndex(m[3].toUpperCase()), c1 = colIndex(m[5].toUpperCase());
+      const a = { sh, r0: Math.min(r0, r1), r1: Math.min(MAXR - 1, Math.max(r0, r1)), c0: Math.min(c0, c1), c1: Math.min(MAXC - 1, Math.max(c0, c1)) };
+      if (a.r1 === a.r0) return { err: "The range needs a header row and at least one row of data." };
+      if (a.c1 - a.c0 >= 1000) return { err: "A pivot table reads at most 1,000 columns." };
+      return a;
+    }
+    /** The pivot table editor: drag fields (or use each field's Add menu) into Rows, Columns, Values and Filters; the table
+     *  previews live. P: the pivot to edit, or null for a new one from the selection (or the data around the active cell). */
+    function openPivotDialog(P0) {
+      if (!S.cur) return;
+      if (S.editing) commitEdit(0, 0);
+      if (!P0) { const hereP = pivotAt(S.cur, S.ar, S.ac); if (hereP) P0 = hereP; }
+      const hostSh = P0 ? book.sheets.find((x) => (x.pivots || []).includes(P0)) : null;
+      let srcSh = P0 ? book.sheetById(P0.src.sheetId) : S.cur;
+      let blk = P0 ? { ...P0.src } : dataBlock();
+      if (!P0 && blk.r1 <= blk.r0) { toast("Select the data first: a header row and the rows under it.", "info"); return; }
+      const st = P0 ? { rows: P0.rows.slice(), cols: P0.cols.slice(), vals: P0.vals.map((v) => ({ ...v })), filters: P0.filters.map((f) => ({ c: f.c, hide: f.hide.slice() })) } : { rows: [], cols: [], vals: [], filters: [] };
+      const srcIn = h("input", { type: "text", class: "ed-sheet-input", spellcheck: "false", "aria-label": "Data range (with its header row)", value: `${quoteSheet(srcSh.name)}!${a1(blk.r0, blk.c0)}:${a1(blk.r1, blk.c1)}` });
+      const err = h("p", { class: "ed-sheet-dlg-err", role: "alert" });
+      const fieldsEl = h("div", { class: "ed-sheet-pvfields", role: "list", "aria-label": "Fields" });
+      const zone = (id, label, hint) => {
+        const list = h("div", { class: "ed-sheet-pvzone-list", role: "list", "aria-label": label });
+        const el = h("section", { class: "ed-sheet-pvzone", dataset: { zone: id } }, h("h3", { text: label }), list, h("p", { class: "ed-sheet-pvzone-hint", text: hint }));
+        el.addEventListener("dragover", (e) => { if (drag) { e.preventDefault(); el.classList.add("is-over"); } });
+        el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("is-over"); });
+        el.addEventListener("drop", (e) => { e.preventDefault(); el.classList.remove("is-over"); if (!drag) return; const before = [...list.children].find((ch) => { const b = ch.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; }); moveField(drag.c, drag.from, id, before ? +before.dataset.i : null); drag = null; });
+        return { el, list };
+      };
+      const Z = { rows: zone("rows", "Rows", "Drop a field here: one row per value."), cols: zone("cols", "Columns", "One column per value."), vals: zone("vals", "Values", "Numbers to add up, count or average."), filters: zone("filters", "Filters", "Leave some values out.") };
+      const prev = h("div", { class: "ed-sheet-pvprev", role: "region", "aria-label": "Preview" });
+      const info = h("p", { class: "ed-sheet-dlg-text", "aria-live": "polite" });
+      const placeNew = h("input", { type: "radio", name: "ed-sheet-pvplace", checked: true });
+      const placeHere = h("input", { type: "radio", name: "ed-sheet-pvplace" });
+      placeNew.checked = true;
+      const atIn = h("input", { type: "text", class: "ed-sheet-input ed-sheet-pvat", spellcheck: "false", "aria-label": "Top-left cell for the pivot table", value: "" });
+      let names = [];
+      let drag = null;
+      const readFields = () => { names = pivotFieldNames(srcSh, blk); };
+      const zoneOf = (c) => (st.rows.includes(c) ? "rows" : st.cols.includes(c) ? "cols" : st.filters.some((f) => f.c === c) ? "filters" : null);
+      function moveField(c, from, to, beforeIdx) {
+        // a field is in Rows, Columns or Filters at most once (Values may take the same field again, with another sum)
+        if (from === "vals" && to !== "vals") st.vals = st.vals.filter((v, i) => !(v.c === c && i === drag?.i));
+        if (to !== "vals") { st.rows = st.rows.filter((x) => x !== c); st.cols = st.cols.filter((x) => x !== c); st.filters = st.filters.filter((f) => f.c !== c); }
+        if (to === "rows" || to === "cols") { const list = st[to]; const at = beforeIdx === null || beforeIdx === undefined ? list.length : clamp(beforeIdx, 0, list.length); list.splice(at, 0, c); if (list.length > PIVOT_LIMIT.fields) list.length = PIVOT_LIMIT.fields; }
+        else if (to === "filters") st.filters.push({ c, hide: [] });
+        else if (to === "vals") {
+          if (from === "vals" && drag && drag.i !== undefined) { const [v] = st.vals.splice(drag.i, 1); st.vals.splice(beforeIdx === null || beforeIdx === undefined ? st.vals.length : clamp(beforeIdx, 0, st.vals.length), 0, v); }
+          else if (st.vals.length < PIVOT_LIMIT.fields) st.vals.push({ c, fn: numericCol(c) ? "sum" : "count" });
+        }
+        render();
+      }
+      const numericCol = (c) => { let n = 0, t = 0; for (let r = blk.r0 + 1; r <= Math.min(blk.r1, blk.r0 + 200); r++) { const v = srcSh.get(r, c); if (typeof v === "number") n++; else if (v !== null && v !== "") t++; } return n > 0 && n >= t; };
+      const addMenu = (c, btn) => openMenu([
+        { label: "Add to Rows", run: () => moveField(c, null, "rows") }, { label: "Add to Columns", run: () => moveField(c, null, "cols") },
+        { label: "Add to Values", run: () => moveField(c, null, "vals") }, { label: "Add to Filters", run: () => moveField(c, null, "filters") },
+      ], { anchor: btn });
+      const chip = (c, zoneId, i) => {
+        const nameText = names[c - blk.c0] || colName(c);
+        const el = h("div", { class: "ed-sheet-pvchip", role: "listitem", draggable: "true", dataset: { c: String(c), i: String(i === undefined ? -1 : i) } });
+        el.addEventListener("dragstart", (e) => { drag = { c, from: zoneId, i }; e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", nameText); } catch { /* ignore */ } el.classList.add("is-drag"); });
+        el.addEventListener("dragend", () => { el.classList.remove("is-drag"); drag = null; for (const z of Object.values(Z)) z.el.classList.remove("is-over"); });
+        el.append(h("span", { class: "ed-sheet-pvgrip", "aria-hidden": "true", text: "⋮⋮" }), h("span", { class: "ed-sheet-pvname", text: nameText }));
+        if (!zoneId) {
+          el.append(h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", "aria-haspopup": "menu", "aria-label": `Add ${nameText} to…`, onClick: (e) => addMenu(c, e.currentTarget) }, "Add", ico("chevD", 12)));
+          const z = zoneOf(c) || (st.vals.some((v) => v.c === c) ? "vals" : null);
+          if (z) el.classList.add("is-used");
+        } else {
+          if (zoneId === "vals") {
+            const sel = h("select", { class: "ed-sheet-input ed-sheet-pvfn", "aria-label": `Summarise ${nameText} by` }, PIVOT_FNS.map(([k, l]) => h("option", { value: k, text: l })));
+            sel.value = st.vals[i].fn;
+            sel.addEventListener("change", () => { st.vals[i].fn = sel.value; render(); });
+            el.append(sel);
+          }
+          if (zoneId === "filters") {
+            const f = st.filters.find((x) => x.c === c);
+            el.append(h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-btn--sm", "aria-label": `Choose the values of ${nameText} to show`, onClick: (e) => filterPick(c, f, e.currentTarget) }, f.hide.length ? `${f.hide.length} hidden` : "All shown"));
+          }
+          el.append(h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--icon ed-sheet-pvrm", title: `Remove ${nameText}`, "aria-label": `Remove ${nameText} from ${zoneId === "vals" ? "Values" : zoneId === "rows" ? "Rows" : zoneId === "cols" ? "Columns" : "Filters"}`, onClick: () => {
+            if (zoneId === "vals") st.vals.splice(i, 1); else if (zoneId === "filters") st.filters = st.filters.filter((x) => x.c !== c); else st[zoneId] = st[zoneId].filter((x) => x !== c);
+            render();
+          } }, ico("close", 14)));
+        }
+        return el;
+      };
+      const filterPick = (c, f, btn) => {
+        const vals = new Map();
+        for (let r = blk.r0 + 1; r <= Math.min(blk.r1, srcSh.rows.length - 1); r++) { const v = srcSh.get(r, c); const s2 = srcSh.styleAt(r, c); const t = v === null || v === "" ? "" : isErr(v) ? v.code : fmtValue(v, s2 && s2.fmt); vals.set(t, (vals.get(t) || 0) + 1); if (vals.size > 500) break; }
+        const hide = new Set(f.hide);
+        const boxes = [...vals.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((t) => { const b = h("input", { type: "checkbox" }); b.checked = !hide.has(t); return [t, b]; });
+        dialog({ title: `Show these values of ${names[c - blk.c0]}`, cls: "ed-sheet-dlg--sm",
+          body: h("div", { class: "ed-sheet-flist" }, ...boxes.map(([t, b]) => h("label", { class: "ed-sheet-check ed-sheet-fitem" }, b, h("span", { class: "ed-sheet-fval", text: t || "(blank)" })))),
+          actions: [{ label: "Done", kind: "primary", onClick: (cc) => { f.hide = boxes.filter(([, b]) => !b.checked).map(([t]) => t); cc.close(); render(); } }] });
+      };
+      const draft = () => pivotClean({ id: P0 ? P0.id : undefined, name: P0 ? P0.name : undefined, src: { sheetId: srcSh.id, r0: blk.r0, c0: blk.c0, r1: blk.r1, c1: blk.c1 }, rows: st.rows, cols: st.cols, vals: st.vals, filters: st.filters, at: P0 ? P0.at : { r: 0, c: 0 } });
+      let lastL = null;
+      function render() {
+        fieldsEl.textContent = "";
+        for (let c = blk.c0; c <= Math.min(blk.c1, blk.c0 + 199); c++) fieldsEl.append(chip(c, null));
+        for (const id of ["rows", "cols", "filters"]) { Z[id].list.textContent = ""; const list = id === "filters" ? st.filters.map((f) => f.c) : st[id]; list.forEach((c, i) => Z[id].list.append(chip(c, id, i))); Z[id].el.classList.toggle("has-items", list.length > 0); }
+        Z.vals.list.textContent = "";
+        st.vals.forEach((v, i) => Z.vals.list.append(chip(v.c, "vals", i)));
+        Z.vals.el.classList.toggle("has-items", st.vals.length > 0);
+        // live preview
+        prev.textContent = "";
+        const P = draft();
+        if (!P || (!P.rows.length && !P.cols.length && !P.vals.length)) { info.textContent = "Drag a field into Rows and one into Values to start (or use a field's Add menu)."; lastL = null; ctl && (ctl.btns.ok.disabled = true); return; }
+        const L = computePivot(book, P);
+        lastL = L;
+        if (L.err) { info.textContent = L.err; if (ctl) ctl.btns.ok.disabled = true; return; }
+        if (ctl) ctl.btns.ok.disabled = false;
+        info.textContent = `${plural(L.grid.length, "row")} × ${plural(L.width, "column")} from ${plural(L.records, "row")} of data.`;
+        const tbl = h("table", { class: "ed-sheet-pvtable" });
+        L.grid.slice(0, 9).forEach((row, i) => {
+          const tr = h("tr", { class: i < L.head ? "is-head" : i === L.total ? "is-total" : "" });
+          row.slice(0, 7).forEach((v, j) => tr.append(h(i < L.head ? "th" : "td", { class: typeof v === "number" ? "is-num" : "", text: v === null || v === undefined ? "" : isErr(v) ? v.code : fmtValue(v, L.fmts[i][j]) })));
+          tbl.append(tr);
+        });
+        if (L.grid.length > 9) { const tr = h("tr", { class: "is-more" }); tr.append(h("td", { colspan: String(Math.min(7, L.width)), text: `… ${plural(L.grid.length - 9, "more row")}` })); tbl.append(tr); }
+        prev.append(tbl);
+      }
+      srcIn.addEventListener("change", () => {
+        const a = parseSrcRange(srcIn.value);
+        if (a.err) { err.textContent = a.err; return; }
+        err.textContent = "";
+        const changedSheet = a.sh !== srcSh;
+        srcSh = a.sh; blk = { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 };
+        const inside = (c) => c >= blk.c0 && c <= blk.c1;
+        if (changedSheet) { st.rows = []; st.cols = []; st.vals = []; st.filters = []; }
+        else { st.rows = st.rows.filter(inside); st.cols = st.cols.filter(inside); st.vals = st.vals.filter((v) => inside(v.c)); st.filters = st.filters.filter((f) => inside(f.c)); }
+        readFields(); render();
+      });
+      readFields();
+      const placeRow = P0 ? null : h("fieldset", { class: "ed-sheet-pvplace" }, h("legend", { text: "Put it on" }),
+        h("label", { class: "ed-sheet-check" }, placeNew, "A new sheet"),
+        h("div", { class: "ed-sheet-row" }, h("label", { class: "ed-sheet-check" }, placeHere, "This sheet, at"), atIn));
+      if (!P0) { const u = S.cur.used(); atIn.value = a1(0, Math.min(MAXC - 1, Math.max(blk.c1 + 2, u.cols + 1))); atIn.addEventListener("focus", () => { placeHere.checked = true; }); }
+      let ctl = null;
+      ctl = dialog({
+        title: P0 ? "Edit pivot table" : "Pivot table", cls: "ed-sheet-dlg--pivot",
+        body: h("div", { class: "ed-sheet-pv" },
+          h("label", { class: "ed-sheet-field" }, h("span", { text: "Data (with its header row)" }), srcIn), err,
+          h("div", { class: "ed-sheet-pvgrid" },
+            h("section", { class: "ed-sheet-pvzone ed-sheet-pvzone--fields" }, h("h3", { text: "Fields" }), fieldsEl, h("p", { class: "ed-sheet-pvzone-hint", text: TOUCH ? "Tap Add to place a field." : "Drag a field into a box, or use Add." })),
+            h("div", { class: "ed-sheet-pvzones" }, Z.filters.el, Z.cols.el, Z.rows.el, Z.vals.el)),
+          h("div", { class: "ed-sheet-pvprevwrap" }, h("h3", { class: "ed-sheet-pvh", text: "Preview" }), info, prev), placeRow),
+        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { id: "ok", label: P0 ? "Update" : "Create", kind: "primary", onClick: (c) => {
+          const P = draft();
+          if (!P || !lastL || lastL.err) return;
+          if (P0) {
+            const sh = hostSh;
+            const before = { ...P0, src: { ...P0.src }, rows: P0.rows.slice(), cols: P0.cols.slice(), vals: P0.vals.map((v) => ({ ...v })), filters: P0.filters.map((f) => ({ ...f, hide: f.hide.slice() })), area: { ...P0.area } };
+            Object.assign(P0, { src: P.src, rows: P.rows, cols: P.cols, vals: P.vals, filters: P.filters });
+            c.close();
+            if (!refreshPivot(sh, P0, "Edit pivot table")) { Object.assign(P0, before); return; }
+            const e = hist.list[hist.i];
+            const afterP = { src: { ...P0.src }, rows: P0.rows.slice(), cols: P0.cols.slice(), vals: P0.vals.map((v) => ({ ...v })), filters: P0.filters.map((f) => ({ ...f, hide: f.hide.slice() })) };
+            if (e && e.label === "Edit pivot table") { const u = e.undo, re = e.redo; e.undo = () => { u(); Object.assign(P0, { src: before.src, rows: before.rows, cols: before.cols, vals: before.vals, filters: before.filters }); }; e.redo = () => { Object.assign(P0, afterP); re(); }; }
+            afterChange();
+            return;
+          }
+          let target = null;
+          if (placeHere.checked) {
+            const m = /^\s*\$?([A-Za-z]{1,3})\$?(\d{1,7})\s*$/.exec(atIn.value);
+            if (!m) { err.textContent = "Type the top-left cell for the pivot table, like J1."; atIn.focus(); return; }
+            target = { sh: S.cur, r: +m[2] - 1, c: colIndex(m[1].toUpperCase()) };
+            const R2 = { r0: target.r, c0: target.c, r1: target.r + lastL.grid.length - 1, c1: target.c + lastL.width - 1 };
+            if (target.sh === srcSh && R2.r0 <= blk.r1 && R2.r1 >= blk.r0 && R2.c0 <= blk.c1 && R2.c1 >= blk.c0) { err.textContent = "The pivot table would cover its own data. Choose a cell beside it or a new sheet."; atIn.focus(); return; }
+            let filled = 0;
+            for (let r = R2.r0; r <= Math.min(R2.r1, R2.r0 + 5000); r++) for (let cc = R2.c0; cc <= R2.c1; cc++) if (target.sh.get(r, cc) !== null || target.sh.fx.has(key(r, cc))) filled++;
+            if (filled && !c.confirmed) { err.textContent = `${plural(filled, "cell")} there already hold something and would be replaced. Press Create again to replace them.`; c.confirmed = true; return; }
+          }
+          c.close();
+          createPivot(P, target);
+        } }],
+        focusFirst: false, focusBtn: "Cancel",
+      });
+      render();
+    }
+    /** Put a new pivot table on a new sheet (target null) or at a cell; one undo step. */
+    function createPivot(P, target) {
+      if (S.editing) commitEdit(0, 0);
+      let sh;
+      const prevSheet = S.cur;
+      const used = new Set(book.sheets.flatMap((x) => (x.pivots || []).map((q) => q.name)));
+      let n = 1; while (used.has(`PivotTable${n}`)) n++;
+      P.name = `PivotTable${n}`;
+      if (target) { sh = target.sh; P.at = { r: target.r, c: target.c }; }
+      else {
+        sh = new Sheet(book.uniqueName(`Pivot table ${n}`));
+        P.at = { r: 0, c: 0 };
+        book.sheets.splice(book.sheets.indexOf(S.cur) + 1, 0, sh);
+        book.reindex();
+        switchSheet(sh, true);
+      }
+      if ((sh.pivots || []).length >= PIVOT_LIMIT.pivots) { toast(`A sheet holds at most ${PIVOT_LIMIT.pivots} pivot tables.`, "warn"); return null; }
+      P.area = { rows: 0, cols: 0 };
+      sh.pivots = [...(sh.pivots || []), P];
+      if (!refreshPivot(sh, P, "Insert pivot table")) { sh.pivots = sh.pivots.filter((x) => x !== P); return null; }
+      // the new sheet and the pivot list go with the cells in the same undo step
+      const e = hist.list[hist.i];
+      const list = sh.pivots;
+      if (e && e.label === "Insert pivot table") {
+        const u = e.undo, re = e.redo;
+        e.undo = () => { u(); sh.pivots = list.filter((x) => x !== P); if (!target) { book.sheets.splice(book.sheets.indexOf(sh), 1); book.reindex(); book.recalc(null); markDirty(null, "allsheets"); switchSheet(prevSheet, true); } };
+        e.redo = () => { if (!target) { book.sheets.splice(book.sheets.indexOf(prevSheet) + 1, 0, sh); book.reindex(); switchSheet(sh, true); } sh.pivots = list; re(); };
+        e.sheetId = target ? sh.id : prevSheet.id;
+      }
+      // column widths that fit the labels
+      if (!target) { const L = computePivot(book, P); if (!L.err) for (let j = 0; j < Math.min(L.width, 50); j++) { let w = 0; for (const row of L.grid.slice(0, 200)) { const v = row[j]; const t = v === null || v === undefined ? "" : isErr(v) ? v.code : typeof v === "number" ? fmtValue(v, "num") : String(v); w = Math.max(w, measure(t)); } sh.colW[j] = clamp(Math.ceil(w + 24), 60, 360); } }
+      markDirty(sh, "all"); markDirty(null, "meta");
+      S._wDirty = true;
+      setSel(P.at.r, P.at.c);
+      afterChange();
+      renderTabs();
+      toast(`Pivot table added${target ? "" : ` on ${sh.name}`}. ${TOUCH ? "Press and hold" : "Right-click"} it to edit or refresh; it refreshes itself when its sheet opens.`, "ok");
+      return P;
+    }
     /* ------------------------------------------------ sheet tabs */
     function renderTabs() {
       ui.tabs.textContent = "";
@@ -8889,6 +10808,7 @@
       }
       if (S.cur) S.views.set(S.cur.id, { ar: S.ar, ac: S.ac, er: S.er, ec: S.ec, top: ui.scroll.scrollTop, left: ui.scroll.scrollLeft });
       S.cur = sh;
+      if (sh.pivots && sh.pivots.length) refreshPivotsOn(sh);
       if ((sh.filter || sh.hiddenR.size) && !sh.view) applyFilter(sh);
       const v = S.views.get(sh.id) || { ar: 0, ac: 0, er: 0, ec: 0, top: 0, left: 0 };
       S.ar = v.ar; S.ac = v.ac; S.er = v.er; S.ec = v.ec;
@@ -8966,6 +10886,8 @@
     // The engine speaks to the command line too; keep its sentence, drop advice about flags, builds and cargo.
     const friendlyEngine = (e) => {
       const code = (e && e.code) || "";
+      if (code === "E-LIMIT-DEPTH") return "It is nested far deeper than a real workbook (groups or elements inside each other hundreds of times), so it was not opened.";
+      if (/^E-LIMIT-(PAGES|PIXELS|ENTRIES)/.test(code)) return "It holds more than this editor opens at once, so it was not opened.";
       if (/^E-LIMIT/.test(code)) return "It unpacks to far more data than its size suggests (it looks like a zip bomb), so it was not opened.";
       if (code === "E-NO-ROUTE") return "It is not a workbook this editor can read.";
       let msg = String(e && e.message ? e.message : e).replace(/`/g, "").replace(/;\s*(raise|install|use|pass|try)\b.*$/i, "").trim();
@@ -9052,12 +10974,20 @@
       }
       if (det.status === "rejected" && det.reason instanceof LimitError) throw det.reason;
       let sheets = [];
+      const renames = new Map(); // the file's sheet name -> the name it gets here (when this workbook already has one so named)
+      const byFile = new Map(); // the file's sheet name (lower case) -> its sheet here
+      let fileNames = [];
+      let odsPv = null;
       if (det.status === "fulfilled" && det.value.length) {
+        fileNames = det.value.names || [];
         for (const d of det.value) {
           const sh = new Sheet(book.uniqueName(d.name));
+          if (sh.name !== d.name) renames.set(d.name.toLowerCase(), sh.name);
+          byFile.set(String(d.name).toLowerCase(), sh);
+          sh._pv = d.pivots || [];
           sh.rows = d.rows;
           sh.colW = d.colW;
-          sh.freeze = +d.freeze || 0; sh.freezeC = +d.freezeC || 0; sh.hiddenR = new Set(d.hiddenR || []); sh.hiddenC = new Set(d.hiddenC || []); sh.cf = (d.cf || []).map(cfClean).filter(Boolean).slice(0, CF_MAX); sh.dv = (d.dv || []).map(dvClean).filter(Boolean).slice(0, DV_MAX); sh.notes = notesFrom(d.notes); sh.charts = (d.charts || []).map(chartClean).filter(Boolean).slice(0, CHART_MAX);
+          sh.freeze = +d.freeze || 0; sh.freezeC = +d.freezeC || 0; sh.hiddenR = new Set(d.hiddenR || []); sh.hiddenC = new Set(d.hiddenC || []); sh.cf = (d.cf || []).map(cfClean).filter(Boolean).slice(0, CF_MAX); sh.dv = (d.dv || []).map(dvClean).filter(Boolean).slice(0, DV_MAX); sh.notes = notesFrom(d.notes); sh.charts = (d.charts || []).map(chartClean).filter(Boolean).slice(0, CHART_MAX); sh.outR = outlineFrom(d.outR, MAXR); sh.outC = outlineFrom(d.outC, MAXC);
           if (d.chartsSkipped) warnings.push(`${sh.name}: ${d.chartsSkipped} chart${d.chartsSkipped === 1 ? " was" : "s were"} left out (a kind this editor does not draw, or data on another sheet).`);
           for (const [r, c, s] of d.st) sh.st.set(key(r, c), s);
           if (d.rowSt) sh.rowSt = d.rowSt;
@@ -9078,10 +11008,14 @@
         }
         if (kind === "ods") {
           if (odsF.ok && odsF.v) {
+            fileNames = odsF.v.names || [];
+            eng.value.forEach((d, j) => { if (d.name && sheets[j] && sheets[j].name !== d.name) renames.set(String(d.name).toLowerCase(), sheets[j].name); if (d.name && sheets[j]) byFile.set(String(d.name).toLowerCase(), sheets[j]); });
+            odsPv = odsF.v.pivots || null;
             // by sheet name, or by position when the engine returned one unnamed sheet
             odsF.v.forEach((d, i) => {
               const sh = sheets.find((x, j) => eng.value[j] && eng.value[j].name === d.name) || (eng.value.length === 1 && i === 0 ? sheets[0] : null);
               if (!sh) return;
+              if (d.name) byFile.set(String(d.name).toLowerCase(), sh);
               // the engine drops the empty rows above the data (and may drop empty columns): line its first value up with the file's
               let er = Infinity, ec = Infinity;
               sh.rows.forEach((row, r) => { if (row) row.forEach((v, c) => { if (v !== undefined && v !== null) { if (r < er) er = r; if (c < ec) ec = c; } }); });
@@ -9097,7 +11031,7 @@
               if (d.rowSt) sh.rowSt = d.rowSt;
               if (d.colSt) sh.colSt = d.colSt;
               if (d.colW.length) sh.colW = d.colW;
-              sh.freeze = +d.freeze || 0; sh.freezeC = +d.freezeC || 0; sh.hiddenR = new Set(d.hiddenR || []); sh.hiddenC = new Set(d.hiddenC || []); sh.cf = (d.cf || []).map(cfClean).filter(Boolean).slice(0, CF_MAX); sh.dv = (d.dv || []).map(dvClean).filter(Boolean).slice(0, DV_MAX); sh.notes = notesFrom(d.notes); sh.charts = (d.charts || []).map(chartClean).filter(Boolean).slice(0, CHART_MAX);
+              sh.freeze = +d.freeze || 0; sh.freezeC = +d.freezeC || 0; sh.hiddenR = new Set(d.hiddenR || []); sh.hiddenC = new Set(d.hiddenC || []); sh.cf = (d.cf || []).map(cfClean).filter(Boolean).slice(0, CF_MAX); sh.dv = (d.dv || []).map(dvClean).filter(Boolean).slice(0, DV_MAX); sh.notes = notesFrom(d.notes); sh.charts = (d.charts || []).map(chartClean).filter(Boolean).slice(0, CHART_MAX); sh.outR = outlineFrom(d.outR, MAXR); sh.outC = outlineFrom(d.outC, MAXC);
           if (d.chartsSkipped) warnings.push(`${sh.name}: ${d.chartsSkipped} chart${d.chartsSkipped === 1 ? " was" : "s were"} left out (a kind this editor does not draw, or data on another sheet).`);
               if (d.merges && d.merges.length) sh.setMerges(d.merges);
               if (d.rowH && d.rowH.length) sh.rowBase = new Map(d.rowH);
@@ -9109,7 +11043,40 @@
         } else warnings.push("Formulas and formatting in this file could not be read, so its values were kept.");
       } else throw Object.assign(new Error(`${file.name} could not be read. ${friendlyEngine(eng.reason)}`), { code: "E-SHEET-READ" });
       if (!sheets.length) sheets = [new Sheet(book.uniqueName(stem))];
-      return { sheets, warnings, stem };
+      // formulas and names that point at a sheet renamed on the way in follow it
+      if (renames.size) {
+        for (const sh of sheets) if (sh._fx) sh._fx = sh._fx.map((e) => { const x = e.slice(); x[2] = renameRefs(x[2], renames); return x; });
+        fileNames = fileNames.map(([n, r]) => [n, renameRefs("=" + r, renames).slice(1)]);
+      }
+      // pivot tables: their data's sheet by the file's name for it
+      const fileSheet = (n) => byFile.get(String(n || "").toLowerCase()) || null;
+      let pvSkipped = 0;
+      const keepPv = (host, o) => {
+        const P = pivotClean(o);
+        if (P && (P.rows.length || P.cols.length || P.vals.length) && host.pivots.length < PIVOT_LIMIT.pivots) host.pivots.push(P); else pvSkipped++;
+      };
+      for (const sh of sheets) {
+        for (const p of sh._pv || []) { const src = fileSheet(p.srcSheet); if (src) keepPv(sh, { ...p, src: { ...p.src, sheetId: src.id } }); else pvSkipped++; }
+        delete sh._pv;
+      }
+      if (odsPv) for (const p of odsPv) {
+        const host = fileSheet(p.tgtSheet), src = fileSheet(p.srcSheet);
+        if (!host || !src) { pvSkipped++; continue; }
+        const names = pivotFieldNames(src, p.src).map((t) => t.toLowerCase());
+        const col = (n) => { const i = names.indexOf(String(n).toLowerCase()); return i < 0 ? null : p.src.c0 + i; };
+        const o = { name: p.name, src: { ...p.src, sheetId: src.id }, at: p.at, rows: [], cols: [], vals: [], filters: [] };
+        for (const f of p.fields) {
+          if (f.layout) continue;
+          const c = col(f.name);
+          if (c === null) continue;
+          if (f.or === "row") o.rows.push(c); else if (f.or === "column") o.cols.push(c);
+          else if (f.or === "data") o.vals.push({ c, fn: f.fn === "countnums" ? "count" : f.fn });
+          else if (f.or === "page") o.filters.push({ c, hide: f.hide });
+        }
+        keepPv(host, o);
+      }
+      if (pvSkipped) warnings.push(`${pvSkipped} pivot table${pvSkipped === 1 ? " was" : "s were"} read as plain values (its data is in another file, or it uses something this editor does not have).`);
+      return { sheets, warnings, stem, names: fileNames };
     }
     function jsonToSheets(data, stem) {
       const toSheet = (name, arr) => {
@@ -9147,6 +11114,7 @@
       const fresh = !book.sheets.length;
       const added = [];
       const notes = [];
+      const addedNames = [];
       ui.emptyErr.hidden = true;
       for (const file of files) {
         const L = showLoading(`Opening ${file.name}…`);
@@ -9158,6 +11126,7 @@
             added.push(sh);
           }
           notes.push(...res.warnings);
+          for (const nr of res.names || []) addedNames.push(nr);
         } catch (e) {
           L.done();
           if (e instanceof Cancelled || (e && e.code === "E-CANCELLED")) { toast("Stopped opening the file.", "info"); continue; }
@@ -9169,6 +11138,12 @@
         L.done();
       }
       if (!added.length) return;
+      // names from the files join the workbook's; one this workbook already has keeps its meaning here
+      const namesBefore = book.nameList();
+      const clash = [];
+      for (const [n, r] of addedNames) { if (book.names.has(n.toUpperCase())) { if (book.names.get(n.toUpperCase()).ref !== r) clash.push(n); continue; } if (book.names.size < NAMES_MAX) book.setName(n, r); }
+      if (clash.length) notes.push(`The name${clash.length === 1 ? "" : "s"} ${clash.slice(0, 4).join(", ")}${clash.length > 4 ? " and more" : ""} already mean${clash.length === 1 ? "s" : ""} something in this workbook, so the file's meaning was not used.`);
+      const namesAfter = book.nameList();
       const install = () => {
         for (const sh of added) {
           book.sheets.push(sh);
@@ -9182,6 +11157,7 @@
       };
       install();
       for (const sh of added) delete sh._fx;
+      for (const sh of added) if (sh.pivots.length) adoptPivots(sh);
       const unknown = new Set();
       for (const sh of added) for (const F of sh.fx.values()) if (F.unknown) unknown.add(F.unknown);
       if (unknown.size) notes.push(`Some formulas use ${[...unknown].slice(0, 4).join(", ")}${unknown.size > 4 ? " and more" : ""}, which this editor does not calculate; they keep the values saved in the file.`);
@@ -9193,8 +11169,8 @@
       } else {
         const prev = S.cur;
         pushHist({ label: added.length === 1 ? "Add sheet from file" : "Add sheets from files", size: 1, sheetId: added[0].id,
-          undo: () => { for (const sh of added) book.sheets.splice(book.sheets.indexOf(sh), 1); book.reindex(); book.recalc(null); markDirty(null, "allsheets"); switchSheet(prev); },
-          redo: () => { for (const sh of added) book.sheets.push(sh); book.reindex(); book.recalc(null); for (const sh of added) markDirty(sh, "all"); switchSheet(added[0]); } });
+          undo: () => { for (const sh of added) book.sheets.splice(book.sheets.indexOf(sh), 1); book.setNames(namesBefore); book.reindex(); book.recalc(null); markDirty(null, "allsheets"); switchSheet(prev); },
+          redo: () => { for (const sh of added) book.sheets.push(sh); book.setNames(namesAfter); book.reindex(); book.recalc(null); for (const sh of added) markDirty(sh, "all"); switchSheet(added[0]); } });
         switchSheet(added[0]);
         toast(`Added ${plural(added.length, "sheet")}: ${added.map((s) => s.name).join(", ")}.`, "ok");
       }
@@ -9248,8 +11224,8 @@
 
     /* ------------------------------------------------ export */
     const EXPORTS = [
-      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen and hidden rows and columns, conditional formatting, validation, notes and charts." },
-      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen and hidden rows and columns, notes, and validation with dropdown lists. Conditional formatting and charts are kept only in the Excel workbook. LibreOffice and Google Sheets open it." },
+      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen, hidden and grouped rows and columns, named ranges, pivot tables, conditional formatting, validation, notes and charts." },
+      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen, hidden and grouped rows and columns, named ranges, pivot tables, conditional formatting, notes, and validation with dropdown lists. Charts are kept only in the Excel workbook. LibreOffice and Google Sheets open it." },
       { id: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", note: "This sheet only, as values: CSV has no formulas, formatting or other sheets." },
       { id: "tsv", label: "TSV", ext: "tsv", mime: "text/tab-separated-values;charset=utf-8", note: "This sheet only, as values, separated by tabs." },
       { id: "json", label: "JSON", ext: "json", mime: "application/json", note: "Values only. One sheet becomes an array; several, an object keyed by sheet name." },
@@ -9471,8 +11447,8 @@
       // whole-row and whole-column looks: [index, [look fields]] pairs
       const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk, s.gd]]);
       const meta = {
-        v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec],
-        sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: +s.freeze || 0, fc: +s.freezeC || 0, hr: [...s.hiddenR].slice(0, ROWCOL.rows), hc: [...s.hiddenC].slice(0, 2000), cf: s.cf.map(cfClean).filter(Boolean), dv: s.dv.map(dvClean).filter(Boolean), notes: [...s.notes].slice(0, NOTE_MAX), charts: s.charts.map(chartClean).filter(Boolean), colW: s.colW.slice(0, 2000),
+        v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec], names: book.nameList().slice(0, NAMES_MAX),
+        sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: +s.freeze || 0, fc: +s.freezeC || 0, hr: [...s.hiddenR].slice(0, ROWCOL.rows), hc: [...s.hiddenC].slice(0, 2000), or: [...s.outR].slice(0, ROWCOL.rows), oc: [...s.outC].slice(0, 2000), cf: s.cf.map(cfClean).filter(Boolean), dv: s.dv.map(dvClean).filter(Boolean), notes: [...s.notes].slice(0, NOTE_MAX), charts: s.charts.map(chartClean).filter(Boolean), pv: s.pivots.map((P) => { const Q = pivotClean(P); if (Q && P.auto === false) Q.auto = 0; return Q; }).filter(Boolean), colW: s.colW.slice(0, 2000),
           merges: s.merges.map((g) => [g.r0, g.c0, g.r1, g.c1]), rowLooks: looksOut(s.rowSt), colLooks: looksOut(s.colSt), rowBase: [...s.rowBase].slice(0, 20000), filter: s.filter ? [...s.filter.cols].map(([c, set]) => [c, [...set]]) : null, fconds: s.filter && s.filter.conds ? [...s.filter.conds] : null, chunks: Math.ceil(s.rows.length / CHUNK) })),
       };
       const live = new Set(book.sheets.map((s) => s.id));
@@ -9516,10 +11492,12 @@
         sh.freeze = m.freeze === true ? 1 : clamp(Math.trunc(+m.freeze) || 0, 0, 1000); sh.freezeC = clamp(Math.trunc(+m.fc) || 0, 0, 200);
         const ints = (a, max) => (Array.isArray(a) ? a.filter((x) => Number.isInteger(x) && x >= 0 && x < max) : []);
         sh.hiddenR = new Set(ints(m.hr, MAXR)); sh.hiddenC = new Set(ints(m.hc, MAXC));
+        sh.outR = outlineFrom(m.or, MAXR); sh.outC = outlineFrom(m.oc, MAXC);
         sh.cf = (Array.isArray(m.cf) ? m.cf : []).map(cfClean).filter(Boolean).slice(0, CF_MAX);
         sh.dv = (Array.isArray(m.dv) ? m.dv : []).map(dvClean).filter(Boolean).slice(0, DV_MAX);
         sh.notes = notesFrom(m.notes, true);
         sh.charts = (Array.isArray(m.charts) ? m.charts : []).map(chartClean).filter(Boolean).slice(0, CHART_MAX);
+        sh.pivots = (Array.isArray(m.pv) ? m.pv : []).slice(0, PIVOT_LIMIT.pivots).map((x) => { const P = pivotClean(x); if (P && x.auto === 0) P.auto = false; return P; }).filter(Boolean);
         sh.colW = Array.isArray(m.colW) ? m.colW : [];
         for (let k = 0; k < (m.chunks || 0); k++) {
           const part = await idb.get(`rows:${m.id}:${k}`);
@@ -9541,6 +11519,7 @@
         sh._fx = (await idb.get(`fx:${m.id}`)) || [];
         if (m.filter) sh.filter = { cols: new Map(m.filter.map(([c, arr]) => [c, new Set(arr)])), conds: new Map((Array.isArray(m.fconds) ? m.fconds : []).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < MAXC).map(([c, x]) => [c, fcondClean(x)]).filter((x) => x[1]).slice(0, 200)) };
       }
+      if (Array.isArray(meta.names)) for (const e of meta.names.slice(0, NAMES_MAX)) if (Array.isArray(e) && validName(e[0]) && typeof e[1] === "string" && e[1].length < 4000) b.setName(e[0], e[1]);
       for (const sh of b.sheets) { for (const [r, c, src, keep, sp] of sh._fx) { const F = b.setFormula(sh, r, c, src); if (keep) F.keep = true; ownSpill(b, F, sp); } delete sh._fx; }
       b.reindex();
       b.recalc(null);
@@ -9624,6 +11603,7 @@
       } else {
         if (S.editing) commitEdit(0, 0);
         if (hh.kind === "corner") { cmd.selectAll(); return; }
+        if (hh.outline) { toggleGroup(hh.outline.axis, hh.outline.g); return; }
         if (hh.kind === "colhead") {
           if (hh.unhide) { cmd.unhideAt(hh.unhide); return; }
           if (hh.edge >= 0) { drag = { mode: "resize", c: hh.edge, x0: e.clientX, w0: colW(hh.edge), before: S.cur.colW[hh.edge] }; }
@@ -9651,7 +11631,7 @@
       const hh = hit(e.clientX, e.clientY);
       const nh = hh.kind === "cell" && S.cur.notes.size && S.cur.notes.has(key(hh.r, hh.c)) ? { r: hh.r, c: hh.c } : null;
       if (nh ? !S.noteHover || S.noteHover.r !== nh.r || S.noteHover.c !== nh.c : S.noteHover) { S.noteHover = nh; placeNotePop(); }
-      ui.scroll.style.cursor = hh.unhide ? "pointer" : hh.kind === "colhead" && hh.edge >= 0 ? "col-resize" : onFillHandle(hh.x, hh.y) ? "crosshair" : onFilterBtn(hh) || onDvBtn(hh) ? "pointer" : hh.kind === "cell" ? "cell" : "default";
+      ui.scroll.style.cursor = hh.unhide || hh.outline ? "pointer" : hh.kind === "colhead" && hh.edge >= 0 ? "col-resize" : onFillHandle(hh.x, hh.y) ? "crosshair" : onFilterBtn(hh) || onDvBtn(hh) ? "pointer" : hh.kind === "cell" ? "cell" : "default";
     });
     const endDrag = (e) => {
       if (!drag || (e && e.pointerType === "touch")) return;
@@ -9736,6 +11716,7 @@
       if (S.editing && hh.kind === "cell" && canPoint()) { e.preventDefault(); pointAt(hh.r, hh.c, hh.r, hh.c); lastTap = null; return; }
       if (S.editing) commitEdit(0, 0);
       if (hh.kind === "corner") { cmd.selectAll(); lastTap = null; return; }
+      if (hh.outline) { toggleGroup(hh.outline.axis, hh.outline.g); lastTap = null; return; }
       if (hh.unhide) { cmd.unhideAt(hh.unhide); lastTap = null; return; }
       if (hh.kind === "colhead") { setSel(0, hh.c, MAXR - 1, hh.c, { scroll: false }); lastTap = null; return; }
       if (hh.kind === "rowhead") { setSel(hh.r, 0, hh.r, MAXC - 1, { scroll: false }); lastTap = null; return; }
@@ -9783,6 +11764,9 @@
       const shift = e.shiftKey;
       const done = () => { e.preventDefault(); e.stopPropagation(); };
       if (k === "ArrowDown" && e.altKey && !mod && !shift) { if (dvListAt()) openDvList(); else if (S.cur.filter && S.ar === 0 && S.ac < Math.max(1, S.cur.used().cols)) openFilterPanel(S.ac); return done(); }
+      // Alt+Shift+→ / ← group and ungroup the selected rows (columns when whole columns are selected), as in Excel and Sheets
+      if ((k === "ArrowRight" || k === "ArrowLeft") && e.altKey && shift && !mod) { const s = selRange(); groupSel(s.r0 === 0 && s.r1 >= MAXR - 1 && !(s.c0 === 0 && s.c1 >= MAXC - 1) ? "c" : "r", k === "ArrowRight" ? 1 : -1); return done(); }
+      if (mod && shift && !e.altKey && k.toLowerCase() === "v") { pasteSpecial("values"); return done(); }
       if (k.startsWith("Arrow")) {
         const dr = k === "ArrowDown" ? 1 : k === "ArrowUp" ? -1 : 0, dc = k === "ArrowRight" ? 1 : k === "ArrowLeft" ? -1 : 0;
         if (mod) jump(dr, dc, shift); else moveBy(dr, dc, shift);
@@ -9954,6 +11938,19 @@
       if (e.key !== "Enter") return;
       e.preventDefault();
       const txt = ui.nameBox.value.trim();
+      // a name: go to its cells; a new name: name the selected cells (as in Excel)
+      if (validName(txt) && !/^[A-Za-z]{1,3}\d{1,7}$/.test(txt)) {
+        const N = book.names.get(txt.toUpperCase());
+        if (N) { if (!goToName(N)) refreshCellUi(); return; }
+        const why = nameProblem(txt, null);
+        if (why) { toast(why, "warn"); return; }
+        const s = selRange();
+        setNamesUndo([...book.nameList(), [txt, absRef(S.cur, s)]], "Add name");
+        toast(`Named ${isSingleSel(s) ? a1(s.r0, s.c0) : rangeName(s)} ${txt}. Formulas can use it: =SUM(${txt}).`, "ok");
+        refreshCellUi();
+        focusGrid();
+        return;
+      }
       const m = /^(?:(?:'((?:[^']|'')+)'|([^!]+))!)?\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-z]{1,3})\$?(\d{1,7}))?$/.exec(txt);
       if (!m) { toast(`${txt || "That"} is not a cell reference. Type something like B7 or A1:C20.`, "warn"); refreshCellUi(); return; }
       const sname = m[1] ? m[1].replace(/''/g, "'") : m[2];
@@ -10113,7 +12110,22 @@
       /** A cell's box in canvas pixels (CSS px), and the colour of the canvas at an offset from its top-left. For tests. */
       cellBox(ref) { const { sh, r, c } = parseRef(ref); if (sh !== S.cur) switchSheet(sh, true); return cellRect(r, c); },
       pixel(x, y) { const k = ui.canvas.width / (parseFloat(ui.canvas.style.width) || ui.canvas.width); const d = g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data; return [d[0], d[1], d[2]]; },
-      geom: () => ({ RW, HH, RH }),
+      geom: () => ({ RW, HH, RH, OLR, OLSTEP }),
+      /** Round 2: names, data cleanup, paste special, pivots, outline. */
+      names: () => book.nameList(),
+      setName: (name, ref) => { const err = nameProblem(name); if (err) return err; const x = nameRefFrom(ref); if (x.err) return x.err; setNamesUndo([...book.nameList(), [name, x.ref]], "Name a range"); return null; },
+      openNamesDialog, openDedupeDialog, openSplitDialog, openPivotDialog, trimCells, openImportDialog, importText, dataItems: () => dataItems().filter((x) => !x.sep).map((x) => x.label),
+      removeDuplicates: (cols, header, matchCase) => { const s = dataBlock(); return removeDuplicates(s, cols, header, matchCase); },
+      splitColumn: (sep, merge) => splitColumn(selRange(), sep, merge),
+      pasteSpecialFrom,
+      pivots: (name) => { const sh = name ? book.sheetByName(name) : S.cur; return sh ? JSON.parse(JSON.stringify(sh.pivots)) : null; },
+      createPivot: (o, at) => { const src = parseSrcRange(o.src); if (src.err) throw new Error(src.err); const P = pivotClean({ ...o, src: { sheetId: src.sh.id, r0: src.r0, c0: src.c0, r1: src.r1, c1: src.c1 } }); if (!P) return null; let target = null; if (at) { const q = parseRef(at); target = { sh: q.sh, r: q.r, c: q.c }; } const out = createPivot(P, target); return out ? out.name : null; },
+      refreshPivots: () => { let n = 0; for (const P of S.cur.pivots) if (refreshPivot(S.cur, P, "Refresh pivot table")) n++; afterChange(); return n; },
+      deletePivot: (i) => { const P = S.cur.pivots[i || 0]; if (P) deletePivot(S.cur, P); return !!P; },
+      group: (axis, d) => groupSel(axis, d === undefined ? 1 : d),
+      outline: () => ({ r: [...S.cur.outR], c: [...S.cur.outC], hr: [...S.cur.hiddenR].sort((a, b) => a - b), hc: [...S.cur.hiddenC].sort((a, b) => a - b) }),
+      toggleGroupAt: (axis, end, lv) => { const q = outGroups(axis === "r" ? S.cur.outR : S.cur.outC).byEnd.get(end); if (q) toggleGroup(axis, q.find((x) => x.lv === lv) || q[q.length - 1]); return !!q; },
+      foldAll,
       lastDraw: () => S.lastDraw,
       redrawNow: () => { rafId && cancelAnimationFrame(rafId); rafId = 0; draw(); return S.lastDraw; },
     };
