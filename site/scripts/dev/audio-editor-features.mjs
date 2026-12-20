@@ -234,11 +234,12 @@ try {
   check(fps.avg < 20 && fps.p95 < 30, 'playhead runs smoothly while playing a long file', `avg=${fps.avg.toFixed(1)} ms p95=${fps.p95.toFixed(1)} ms max=${fps.max.toFixed(1)} ms; played to ${moved.toFixed(2)} s`);
   // zoom with ctrl+wheel: measure how long 40 wheel events take to settle
   const rl = await b.rect('.ed-audio-lanecv', 0);
+  const pps0 = (await E('E.view')).pps;
   const tz = Date.now();
   for (let i = 0; i < 40; i++) await b.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: rl.x + 400, y: rl.y + 50, deltaX: 0, deltaY: i < 20 ? -40 : 40, modifiers: 2 });
   await sleep(100);
   const zv = await E('E.view');
-  check(Date.now() - tz < 4000 && zv.pps > 1, `ctrl+wheel zoom on a long file stays responsive (${Date.now() - tz} ms for 40 events)`, `pps=${zv.pps.toFixed(2)}`);
+  check(Date.now() - tz < 4000 && zv.pps >= 0.08 && zv.pps < pps0 * 2, `ctrl+wheel zoom on a long file stays responsive (${Date.now() - tz} ms for 40 events, in and back out)`, `pps ${pps0.toFixed(2)} → ${zv.pps.toFixed(2)}`);
   await b.key('f');
   await sleep(400);
   r = await exportAs('flac', { cancelAfterMs: 600 });

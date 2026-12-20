@@ -1,5 +1,6 @@
 // Offline checks of the audio editor's DSP library (site/editors/audio.js → DSP): noise reduction, de-click,
-// de-ess, gate, limiter, true peak, loudness, silence finding, EQ biquads. Every check measures a number.
+// de-ess, gate, limiter, true peak, loudness, silence finding, EQ biquads; round 2: tempo detection, adaptive
+// noise reduction, the reverb impulse response. Every check measures a number.
 //   node site/scripts/dev/audio-editor-fx.mjs
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -207,6 +208,67 @@ const toneAmp = (x, f, a, b) => { let s = 0, c = 0; for (let i = a; i < b; i++) 
   const c = 40, rowOf = (f) => Math.floor((Math.log(f / 40) / Math.log(sr / 2 / 40)) * 96);
   let best = 0; for (let r = 0; r < 96; r++) if (sp.data[c * 96 + r] > sp.data[c * 96 + best]) best = r;
   check(sp.cols === Math.ceil(S(1) / 512) && Math.abs(best - rowOf(440)) <= 1 && sp.data[c * 96 + rowOf(5000)] < 40, 'spectrogram image: 440 Hz lands in its band, 5 kHz is dark', `cols ${sp.cols}, brightest band ${best} (440 Hz = ${rowOf(440)})`);
+}
+
+/* ---------------- round 2: tempo detection */
+{
+  function clicks(bpm, off, secs, kind) {
+    const x = new Float32Array(secs * sr), per = 60 / bpm;
+    for (let b = off; b < secs; b += per) { const s = Math.round(b * sr); for (let i = 0; i < 2400 && s + i < x.length; i++) { const t = i / sr; x[s + i] += kind === 'kick' ? 0.8 * Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-t * 30)) * t) * Math.exp(-t * 9) : 0.6 * gauss() * Math.exp(-t * 60); } }
+    for (let i = 0; i < x.length; i++) x[i] += 0.1 * Math.sin(2 * Math.PI * 220 * i / sr) + 0.01 * gauss();
+    return x;
+  }
+  const rows = [];
+  let ok = true;
+  for (const [bpm, off, kind] of [[75, 0.5, 'click'], [90, 0.1, 'click'], [100, 0.25, 'click'], [120, 0, 'kick'], [128, 0.2, 'kick'], [140, 0.33, 'kick']]) {
+    const r = DSP.tempo([clicks(bpm, off, 20, kind)], sr);
+    const per = 60 / bpm; let d = Math.abs(r.offset - (off % per)); d = Math.min(d, per - d);
+    rows.push(`${bpm}→${r.bpm} (${(d * 1000).toFixed(0)} ms)`);
+    if (Math.abs(r.bpm - bpm) > 0.5 || d > 0.012) ok = false;
+  }
+  check(ok, 'tempo: 75–140 BPM clicks and kicks within 0.5 BPM, first beat within 12 ms', rows.join(', '));
+  const flat = new Float32Array(S(10)).map(() => 0.05 * gauss());
+  const rf = DSP.tempo([flat], sr);
+  const rt = DSP.tempo([new Float32Array(S(10)).map((v, i) => 0.3 * Math.sin(2 * Math.PI * 440 * i / sr))], sr);
+  check(rf.bpm === 0 && rt.bpm === 0, 'tempo: steady noise and a held tone report no beat instead of a made-up tempo', `${JSON.stringify(rf)} ${JSON.stringify(rt)}`);
+  const kn = clicks(110, 0.1, 20, 'kick'); for (let i = 0; i < kn.length; i++) kn[i] += 0.15 * gauss();
+  const rk = DSP.tempo([kn], sr);
+  check(Math.abs(rk.bpm - 110) <= 0.5 && rk.confidence > 0.1 && rk.confidence < 0.5, 'tempo: kicks under loud noise still give 110 BPM, with a lower confidence than clean clicks', JSON.stringify(rk));
+  const tiny = DSP.tempo([new Float32Array(100)], sr);
+  check(tiny && tiny.bpm === 0, 'tempo: a clip far too short gives 0 BPM, no throw', JSON.stringify(tiny));
+}
+
+/* ---------------- round 2: noise reduction that follows changing noise */
+{
+  const len = S(10), x = new Float32Array(len);
+  for (let i = 0; i < len; i++) { const t = i / sr; x[i] = Math.pow(10, (-50 + 2.4 * t) / 20) * gauss() + ((t % 1) < 0.5 ? 0.3 * Math.sin(2 * Math.PI * 440 * t) : 0); }
+  const [yf] = DSP.denoise([x], sr, { amount: 20, sens: 6 });
+  const [ya] = DSP.denoise([x], sr, { amount: 20, sens: 6, adaptive: true });
+  const g = (y) => dB(rmsOf(y, S(8.6), S(8.9))), tn = (y) => dB(toneAmp(y, 440, S(8.1), S(8.4)));
+  check(g(ya) < g(yf) - 5 && Math.abs(tn(ya) - tn(x)) < 0.6, 'adaptive noise reduction: rising noise at 8.6 s drops 5 dB more than with a fixed profile, the tone keeps its level', `fixed ${g(yf).toFixed(1)}, adaptive ${g(ya).toFixed(1)} dBFS; tone ${tn(x).toFixed(2)} → ${tn(ya).toFixed(2)} dB`);
+  const z = new Float32Array(S(8)).map((v, i) => { const t = i / sr; return 0.01 * gauss() + (t > 1 && t < 7 ? 0.2 * Math.sin(2 * Math.PI * 440 * t) : 0); });
+  const [za] = DSP.denoise([z], sr, { amount: 20, sens: 6, adaptive: true });
+  const loss = dB(toneAmp(za, 440, S(6), S(6.5))) - dB(toneAmp(z, 440, S(6), S(6.5)));
+  check(Math.abs(loss) < 0.6 && dB(rmsOf(za, S(7.4), S(7.9))) < dB(rmsOf(z, S(7.4), S(7.9))) - 10, 'adaptive noise reduction on a held tone over steady hiss: the tone keeps its level after 5 s, the hiss still goes', `${loss.toFixed(2)} dB`);
+}
+
+/* ---------------- round 2: reverb impulse response */
+{
+  for (const decay of [0.8, 2.6]) {
+    const ir = DSP.reverbIR(sr, { decay, damp: 0.5, pre: 20 });
+    const L = ir[0], Rr = ir[1];
+    const e = (a, b) => dB(rmsOf(L, S(a), S(b)));
+    const slope = (e(0.1, 0.2) - e(0.1 + decay / 3, 0.2 + decay / 3)) / (decay / 3);
+    let pre = 0; for (let i = 0; i < S(0.019); i++) pre = Math.max(pre, Math.abs(L[i]));
+    let dot = 0, nl = 0, nr = 0; for (let i = 0; i < L.length; i++) { dot += L[i] * Rr[i]; nl += L[i] * L[i]; nr += Rr[i] * Rr[i]; }
+    const corr = dot / Math.sqrt(nl * nr);
+    check(ir.length === 2 && Math.abs(L.length / sr - (decay + 0.02)) < 0.05 && Math.abs(slope - 60 / decay) < 60 / decay * 0.3 && pre === 0 && Math.abs(corr) < 0.3,
+      `reverb IR (${decay} s): silent for the pre-delay, falls 60 dB over the decay, left and right decorrelated`, `length ${(L.length / sr).toFixed(2)} s, ${slope.toFixed(1)} dB/s (want ${(60 / decay).toFixed(1)}), corr ${corr.toFixed(2)}`);
+  }
+  const a = DSP.reverbIR(sr, { decay: 1, damp: 0.3, pre: 0 }), b2 = DSP.reverbIR(sr, { decay: 1, damp: 0.3, pre: 0 });
+  check(a[0].every((v, i) => v === b2[0][i]), 'reverb IR is the same every time (seeded): exports are repeatable');
+  const bad = DSP.reverbIR(sr, { decay: NaN, damp: -3, pre: 1e9 });
+  check(bad[0].length > 0 && bad[0].every(Number.isFinite), 'reverb IR with nonsense settings is clamped, finite', `${(bad[0].length / sr).toFixed(2)} s`);
 }
 
 console.log(`\n${R.passes} passed, ${R.fails} failed`);

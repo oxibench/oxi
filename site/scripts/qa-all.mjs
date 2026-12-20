@@ -72,6 +72,9 @@ const SUITES = [
   // Noise reduction, EQ, dynamics, loudness, regions, ringtones, recording and pitch, measured with ffmpeg; the DSP in node.
   ['audio-editor-pro', dev('audio-editor-pro.mjs'), [], {}, 10],
   ['audio-editor-fx', dev('audio-editor-fx.mjs'), [], {}, 2],
+  // Volume lines, ducking, crossfades, echo/reverb, karaoke, effect chain, tempo grid, history, ripple delete; a 60-minute file.
+  ['audio-editor-r2', dev('audio-editor-r2.mjs'), [], {}, 5],
+  ['audio-editor-long', dev('audio-editor-long.mjs'), [], {}, 5],
   ['video-editor-e2e', dev('video-editor-e2e.mjs'), [], {}, 5],
   ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
   ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],

@@ -81,3 +81,92 @@ Run one at a time on port 8350, headless and muted:
 - Noise reduction is spectral gating, not a learned model: steady hiss and hum go, but changing noise (traffic, chatter) does not.
 - M4A/M4R export needs a WebCodecs AAC encoder. Where there is none (Firefox), the format is hidden and the ringtone preset falls back to MP3.
 - Recording uses `ScriptProcessorNode` (deprecated but universal), not an AudioWorklet.
+
+## Round 2 (2026-12-21)
+
+Goal: beat Audacity and the online editors on everyday jobs. Fresh audit in headless Chrome (1440, 768 and 390×844, light and
+dark): no overflow and no console errors. Gaps found: no volume automation, no echo or reverb, no karaoke or stereo width, no
+crossfades, history only as undo, no tempo or beat grid, no ripple delete, `ScriptProcessor` recording, a fixed 1.5 px/s
+minimum zoom (an hour-long file could not be seen whole), shortcut-sheet columns that did not line up between sections, and
+no Record button on the empty screen.
+
+### Built
+
+- **Volume line (automation) per clip.** Points are stored in source time, so they stay on the sound when the clip is moved,
+  trimmed, split, sped up or reversed. Between points the level is even in dB (exponential ramps, in the preview and the export).
+  You can draw it with the volume tool (E or the tool strip): click to add, drag to move (⇧ for fine steps), double-click or ⌥-click
+  to remove; on touch, tap, drag, or double-tap to remove. You can also type it ("Level at the playhead"). "Clear the line"
+  removes it. The waveform is drawn at the line's level.
+- **Auto-duck** (track panel, "Duck other tracks"). It renders the track on its own, finds where it is louder than a
+  threshold, joins pauses shorter than about 0.65 s, and writes points on every other track's volume line (−N dB, 150 ms down,
+  400 ms back up). The points can be edited like hand-drawn ones.
+- **Automatic crossfades.** Where two clips on a track partly overlap, each one fades out as the other fades in, at equal
+  power. The fades are drawn on the clips. "Crossfade overlapping clips" in the project panel turns this off.
+- **Echo** (delay with feedback through a tone filter; presets Slapback, Echo, Long echo, Dub delay) and **reverb** (a seeded
+  stereo impulse response: early reflections plus decorrelated noise that loses 60 dB over the decay and gets darker as it
+  fades; presets Small room, Warm voice, Plate, Concert hall, Cathedral). The project grows to let the tails ring out. Auto
+  export stays stereo when reverb is on.
+- **Stereo width 0–200 %** (a mid/side matrix) and **Remove vocals (karaoke)**: L−R on both sides, with an optional mono
+  lowpass at 150 Hz that keeps the bass and kick.
+- **Effect chain per clip.** Every effect has an on/off switch and can be moved earlier or later within its group. Clean-up
+  (de-click, noise reduction, de-ess, gate) runs offline, first. The live group (stereo, EQ, echo, reverb) runs after it.
+  "Bypass all effects" (B, or the clip menu) compares with the original; fades and the volume line stay.
+- **Adaptive noise reduction** ("Noise profile: Follow changing noise"). It tracks the noise by minimum statistics
+  (8 sub-windows over about 1.5 s, bias 2.2) with a tonal cap, so a held note is not learned as noise. On noise that rises 24
+  dB in 10 s, the late gap goes from −29 to −37…−44 dBFS, where the fixed profile leaves −29. A held tone loses 0.35 dB.
+- **Tempo.** Onset detection by spectral flux at 200 frames/s, then autocorrelation with a 4-harmonic comb and a prior around
+  120 BPM. The phase is refined to the steepest energy rise. Confidence is the mean-removed autocorrelation at the beat:
+  noise and held tones give no tempo instead of a made-up one. Clicks and kicks at 75–140 BPM are measured within 0.5 BPM
+  and 3 ms. The project panel adds Detect tempo (from the mix), a BPM field, ×2 and ÷2, the first-beat time, Show the beat
+  grid (bar numbers on the ruler, beat lines on the lanes) and Snap to beats. In the clip panel, "Detect tempo" and "Change
+  to N BPM" set speed = N / detected tempo with the pitch kept.
+- **History.** Every step is named, including drags ("Move clip", "Trim clip", "Fade", "Volume line", "Move marker").
+  ⇧H or the tool-strip button lists them: Start, the steps, then the undone steps greyed. Clicking any of them goes there.
+- **Ripple delete.** ⇧⌫, the clip menu or the inspector: "Delete and close gap" pulls later clips on each track left by the
+  deleted span; overlapping deleted clips are merged first. The clip menu also has "Select this and everything after" and
+  bypass.
+- **Recording through an AudioWorklet.** The page's CSP blocks blob modules, so audio.js is its own worklet module (it
+  registers the processor when loaded in the worklet scope). On stop it waits for the last chunk. `ScriptProcessor` is the
+  fallback when there is no AudioWorklet.
+- **Empty screen:** a Record button; the empty overlay hides while recording; a "Press ? for keyboard shortcuts" hint
+  (desktop).
+- **Shortcut sheet:** columns line up across sections; it now lists E, B, ⇧⌫ and ⇧H, plus touch gestures for the volume line.
+- **Long files:** the minimum zoom is now 0.08 px/s, so F fits a 3½-hour recording. A 60-minute MP3 opens in about 4.5 s.
+  While scrolling, redraws take 0.2–0.7 ms (95th percentile) at whole-file and sample-level zoom, and no frame takes over
+  50 ms.
+
+### Fixes found while testing
+
+- A second right-click within 0.9 s of a menu did nothing. That guard is now only for long-press, which opens the menu itself.
+- Tempo detection named a tempo for steady noise; it now reports no beat when confidence is below 0.08.
+- A beat right at 0 s came back as "first beat at one period" (bar numbers shifted by one beat); it is now 0.
+- The empty-screen overlay stayed over the timeline while recording from it.
+- Tracks made with Add track had no duck settings, so selecting one threw an error.
+
+### Suites (port 8380, headless, muted, one at a time)
+
+| Suite | Result | Time | Notes |
+|-------|--------|------|-------|
+| `audio-editor-smoke.mjs` | 3/3 | 4 s | |
+| `audio-editor-dsp.mjs` | all pass | 1 s | |
+| `audio-editor-fx.mjs` | 41/41 | 6 s | +10: tempo (6 tempos, noise, tone, noisy kicks, too short), adaptive NR, reverb IR |
+| `audio-editor-e2e.mjs` | 36/36 | 14 s | |
+| `audio-editor-features.mjs` | 45/45 | 40 s | the long-file zoom check no longer assumes a 1 px/s floor |
+| `audio-editor-fixes.mjs` | 37/37 | 19 s | |
+| `audio-editor-touch.mjs` | 15/15 | 12 s | |
+| `audio-editor-pro.mjs` | 48/48 | 59 s | its recording check now runs through the worklet |
+| `audio-editor-r2.mjs` | 66/66 | 55 s | new: every round-2 feature measured on exports with ffmpeg, desktop and 390×844 touch |
+| `audio-editor-long.mjs` | 9/9 | 40 s | new: a 60-minute MP3 made with ffmpeg (29 MB); open time, redraw times, frame gaps, export at 59:00 |
+
+### Left over
+
+- The volume line is per clip, not per track. Auto-duck writes points onto the clips that exist when you press it; clips added
+  later are not ducked.
+- Effects reorder only within their group. Clean-up always runs before the live effects, so the EQ cannot come before noise
+  reduction.
+- Adaptive noise reduction follows noise that changes over seconds. Fast, irregular noise (chatter, clatter) still needs a
+  learned model.
+- Tempo detection reads the first 150 s and can land on half the tempo for fast music (174 BPM reads as 87); ×2 fixes it.
+  It assumes a steady tempo.
+- Reverb uses its own generated rooms; there is no import of an impulse-response file.
+- There is no box (rubber-band) clip selection. Modifier-click and "Select this and everything after" cover multi-select.
