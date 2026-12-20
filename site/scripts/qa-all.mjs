@@ -40,10 +40,14 @@ const SUITES = [
   ['image-editor-shell', dev('image-editor-shell.mjs'), [], {}, 10],
   // Selections, layer masks, adjustment layers, retouching, gradient and bucket, distort, background removal, hostile files, phone.
   ['image-editor-pro', dev('image-editor-pro.mjs'), [], {}, 8],
+  // Layer effects, text styles and wrapping, own fonts, shapes, crop sizes, guides, export presets, shortcuts.
+  ['image-editor-design', dev('image-editor-design.mjs'), [], {}, 8],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
   // Fillable forms (fill, flatten, hostile forms), find, notes, underline and strike-out, page numbers on export.
   ['pdf-editor-forms', dev('pdf-editor-forms.mjs'), [], {}, 5],
   ['pdf-editor-review', dev('pdf-editor-review.mjs'), [], {}, 5],
+  // Editing a PDF's own text in place (fonts, positions, hostile files).
+  ['pdf-editor-textedit', dev('pdf-editor-textedit.mjs'), [], {}, 6],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
   ['sheet-editor-touch', dev('sheet-editor-touch.mjs'), [], {}, 10],
@@ -61,9 +65,13 @@ const SUITES = [
   // Colours, fonts, spacing, footnotes, header/footer fields, page setup; table merge/split, widths, cell fills, DOCX round trip.
   ['doc-editor-format', dev('doc-editor-format.mjs'), [], {}, 5],
   ['doc-editor-tables', dev('doc-editor-tables.mjs'), [], {}, 5],
+  // List styles, table of contents, regex find and replace, word goal, templates, picture crop.
+  ['doc-editor-writing', dev('doc-editor-writing.mjs'), [], {}, 12],
   // X → Y → Z from files the new editors write themselves (their own XLSX/ODS/DOCX), content checked per step.
   ['editor-chains', dev('editor-chains.mjs'), [], {}, 10],
   // The shared editor header and toolbars (editors/frame.js, DESIGN.md §4.1) in all six editors, desktop and phone.
+  // Home, lists with filters and arrow keys, pinned tools, synonym search, theme following the system.
+  ['shell-ux', dev('shell-ux.mjs'), [], {}, 5],
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
   // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],
@@ -89,6 +97,8 @@ const SUITES = [
   // --full (the weekly run) takes every chain (about 4,000; 6 minutes).
   ['convert-matrix', dev('convert-matrix.mjs'), argv.includes('--full') ? ['--chains', 'all'] : [], { PORT: '8136', BASE: '' }, argv.includes('--full') ? 30 : 10],
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
+  // XLS, DOC, PSD, TGA and Netpbm through the engine (DOC/PPT fixtures need LibreOffice, else listed as skipped).
+  ['convert-matrix-extra', dev('convert-matrix-extra.mjs'), [], { PORT: '8137', BASE: '' }, 5],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.
   ['heic-check', dev('heic-check.mjs'), [], { BASE: '' }, 5],
   ['qa-sweep', path.join(here, 'qa-sweep.mjs'), [], {}, 120],
