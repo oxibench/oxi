@@ -852,19 +852,36 @@
           v.src = r.url;
           v.addEventListener("seeked", () => {
             if (v._pending !== undefined && v._pending !== null) { const p = v._pending; v._pending = null; v.currentTime = p; }
+            else snapshot(e2);
             app.dirty = true;
           });
           v.addEventListener("loadeddata", () => { app.dirty = true; });
-          e = { v, url: r.url, used: performance.now() };
+          e = { v, url: r.url, used: performance.now(), snap: null, snapping: false };
+          const e2 = e;
           els.set(c.id, e);
         }
         e.used = performance.now();
         return e.v;
       }
+      /** A copy of the element's frame after each seek. While the next seek is in flight the element has no
+       *  picture, so the preview shows this instead of going black (scrubbing, backwards play without WebCodecs). */
+      function snapshot(e) {
+        const v = e.v;
+        if (e.snapping || v.readyState < 2 || !v.videoWidth || typeof createImageBitmap !== "function") return;
+        const s = Math.min(1, FEED_SIDE / Math.max(v.videoWidth, v.videoHeight));
+        e.snapping = true;
+        const t = v.currentTime;
+        createImageBitmap(v, s < 1 ? { resizeWidth: Math.max(1, Math.round(v.videoWidth * s)), resizeHeight: Math.max(1, Math.round(v.videoHeight * s)), resizeQuality: "medium" } : {})
+          .then((img) => { if (e.gone) { img.close(); return; } if (e.snap) e.snap.img.close(); e.snap = { img, t }; })
+          .catch(() => {})
+          .finally(() => { e.snapping = false; });
+      }
       function dropEl(id) {
         dropFeed(id);
         const e = els.get(id);
         if (!e) return;
+        e.gone = true;
+        if (e.snap) { e.snap.img.close(); e.snap = null; }
         try { e.v.pause(); e.v.removeAttribute("src"); e.v.load(); } catch { /* gone */ }
         els.delete(id);
       }
@@ -893,7 +910,11 @@
             this.keys = src.samples.filter((s) => s.key).map((s) => s.pts).sort((a, b) => a - b);
             if (pts.length > 1) this.fd = Math.max(1 / 240, Math.min(0.5, (pts[pts.length - 1] - pts[0]) / (pts.length - 1)));
             this.rot = (this.r.demux && this.r.demux.video && this.r.demux.video.rotation) || 0;
-          } else this.rot = 0;
+          } else {
+            // Without WebCodecs a second <video> seeking frame by frame cannot keep up and competes with the
+            // preview element: the element seeks instead and the preview holds its last frame between seeks.
+            this.rot = 0; this.failed = true; this.dead = true; src.close(); this.src = null;
+          }
         }
         /** Index of the first frame time >= x. */
         idx(x) { const T = this.times; let a = 0, b = T.length; while (a < b) { const m = (a + b) >> 1; if (T[m] < x) a = m + 1; else b = m; } return a; }
@@ -1282,7 +1303,7 @@
           if (it) return { img: it.img, w: it.img.width, h: it.img.height };
           if (!e || e.v.readyState < 2 || !e.v.videoWidth) { const n = feed.near(desired); return n ? { img: n.img, w: n.img.width, h: n.img.height } : null; }
         }
-        if (!e || e.v.readyState < 2 || !e.v.videoWidth) return null;
+        if (!e || e.v.readyState < 2 || !e.v.videoWidth || e.v.seeking) return e && e.snap ? { img: e.snap.img, w: e.snap.img.width, h: e.snap.img.height } : null;
         return { img: e.v, w: e.v.videoWidth, h: e.v.videoHeight };
       }
       function destroy() { for (const id of [...feeds.keys()]) dropFeed(id); stopAudio(); stopShuttleAudio(); for (const j of stretchJobs.values()) j.job && j.job.cancel(); for (const id of [...els.keys()]) dropEl(id); }

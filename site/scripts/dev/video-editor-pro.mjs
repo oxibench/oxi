@@ -38,6 +38,8 @@ const F = {
   // 440 Hz for the first 2 s, then 660 Hz: shows where in the source the stretched sound is.
   twotone: ffm(['-f', 'lavfi', '-i', "aevalsrc=0.5*sin(2*PI*if(lt(t\\,2)\\,440\\,660)*t):s=48000:d=4"], 'twotone.wav'),
   long: ffm(['-f', 'lavfi', '-i', 'testsrc2=duration=20:size=640x360:rate=30', ...sine(440, 20), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest'], 'long.mp4'),
+  // A phone-style portrait clip: stored 320×180 with a 90° display rotation, a red box near one corner.
+  rot: (() => { const flat = ffm(['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:d=3:r=30', '-vf', 'drawbox=x=20:y=20:w=60:h=40:color=red:t=fill', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'rot-flat.mp4'); return ffm(['-display_rotation', '90', '-i', flat, '-c', 'copy'], 'rot90.mp4'); })(),
   prores: ffm(['-f', 'lavfi', '-i', 'testsrc2=duration=1:size=160x120:rate=25', '-c:v', 'prores', '-pix_fmt', 'yuv422p10le'], 'prores.mov'),
   wide: ffm(['-f', 'lavfi', '-i', 'color=c=red:s=17000x64', '-frames:v', '1'], 'wide.png'),
 };
@@ -445,6 +447,58 @@ try {
     const still = await b.ev(`(() => { const cv = document.querySelector('.ed-video-canvas'); const d = cv.getContext('2d').getImageData(Math.round(cv.width * 0.4), Math.round(cv.height * 0.4), Math.round(cv.width * 0.2), Math.round(cv.height * 0.2)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; return s / (d.length / 4); })()`);
     const want3 = ((3 * 55 - 16) * 255) / 219; // video range: luma 16..235 shows as 0..255
     check(near(still, want3, 10), 'reverse preview: paused at 1 s it shows the source frame at 3 s', `level ${still.toFixed(1)} (want about ${want3.toFixed(0)})`);
+  }
+
+  /* ================= 5b1. reverse preview when WebCodecs cannot decode the file (the seeking fallback) */
+  if (run('reverse-fallback')) {
+    await fresh();
+    await E(`(() => { window.__origSupported = V.DecoderSource.supported; V.DecoderSource.supported = async () => false; return 1; })()`);
+    await importWait(F.rampHd);
+    const c = await addToTrack('ramphd.mp4', 'main');
+    await selectClip(c);
+    await setField('Reverse', true); await sleep(300);
+    const smp = await EA(`await (async () => {
+      app.seek(0.4); await new Promise((r) => setTimeout(r, 600));
+      const cv = document.querySelector('.ed-video-canvas'), sm = document.createElement('canvas'); sm.width = 32; sm.height = 18; const g = sm.getContext('2d', { willReadFrequently: true });
+      const out = []; let t0 = 0;
+      app.player.play(1);
+      await new Promise((res) => { const f = (now) => { if (!t0) t0 = now; g.drawImage(cv, 0, 0, 32, 18); const d = g.getImageData(8, 4, 16, 10).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; out.push([now - t0, s / (d.length / 4)]); if (now - t0 < 2200) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      const fd = app.player.feeds.get(${JSON.stringify(c)});
+      app.player.pause();
+      return { out, kind: fd && fd.src && fd.src.kind, failed: fd && fd.failed, items: fd && fd.items.map((x) => +x.ts.toFixed(2)), cw: cv.width };
+    })()`);
+    await E(`(() => { V.DecoderSource.supported = window.__origSupported; return 1; })()`);
+    const win = smp.out.filter(([t]) => t >= 300 && t <= 2200);
+    let changes = 0, ups = 0, black = 0;
+    for (let i = 1; i < win.length; i++) { const d = win[i][1] - win[i - 1][1]; if (Math.abs(d) > 0.35) { changes++; if (d > 2) ups++; } if (win[i][1] < 3 && win[0][1] > 40) black++; }
+    const fps = changes / ((win[win.length - 1][0] - win[0][0]) / 1000);
+    check(smp.failed && smp.items.length === 0 && fps >= 10 && ups === 0 && black === 0, 'reverse preview without WebCodecs: the preview element seeks, holds its last frame between seeks, and plays in order without black frames', JSON.stringify({ kind: smp.kind, fps: +fps.toFixed(1), ups, black, first: win[0] && +win[0][1].toFixed(0), last: win.length && +win[win.length - 1][1].toFixed(0), items: smp.items, cw: smp.cw, series: smp.out.filter((_, i) => i % 6 === 0).map(([t, v]) => Math.round(t) + ':' + Math.round(v)).join(' ') }));
+  }
+
+  /* ================= 5b2. reverse preview of a rotated (portrait phone) clip */
+  if (run('reverse-rotated')) {
+    await fresh();
+    await importWait(F.rot);
+    const c = await addToTrack('rot90.mp4', 'main');
+    // Where the red box is on the preview canvas, as fractions of the canvas (centre of the red pixels).
+    const red = `(() => { const cv = document.querySelector('.ed-video-canvas'), sm = document.createElement('canvas'); sm.width = 96; sm.height = 96; const g = sm.getContext('2d', { willReadFrequently: true }); g.drawImage(cv, 0, 0, 96, 96); const d = g.getImageData(0, 0, 96, 96).data; let sx = 0, sy = 0, n = 0; for (let y = 0; y < 96; y++) for (let x = 0; x < 96; x++) { const i = (y * 96 + x) * 4; if (d[i] > 160 && d[i + 2] < 90) { sx += x; sy += y; n++; } } return n ? [sx / n / 96, sy / n / 96, n] : null; })()`;
+    await seek(1.5); await sleep(800);
+    const fwd = await b.ev(red);
+    await selectClip(c);
+    await setField('Reverse', true); await sleep(300);
+    const rev = await EA(`await (async () => {
+      app.seek(0.3); await new Promise((r) => setTimeout(r, 600));
+      app.player.play(1);
+      const seen = [];
+      await new Promise((res) => { const t0 = performance.now(); const f = () => { if (performance.now() - t0 > 400) seen.push(${red}); if (performance.now() - t0 < 1400) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      const fd = app.player.feeds.get(${JSON.stringify(c)});
+      seen.feed = fd ? { kind: fd.src && fd.src.kind, rot: fd.rot, items: fd.items.length, failed: fd.failed } : null;
+      app.player.pause();
+      return { seen, feed: seen.feed };
+    })()`).then((x) => Object.assign(x.seen, { feed: x.feed }));
+    check(rev.feed && rev.feed.kind === 'decoder' && rev.feed.rot && rev.feed.items > 0 && !rev.feed.failed, 'reverse preview of a rotated clip runs on the frame decoder (not the seeking fallback)', JSON.stringify(rev.feed));
+    const ok = fwd && rev.length > 10 && rev.every((p) => p && Math.abs(p[0] - fwd[0]) < 0.06 && Math.abs(p[1] - fwd[1]) < 0.06);
+    check(ok, 'reverse preview of a rotated phone clip: the picture keeps the same orientation as forward play', JSON.stringify({ fwd, rev: rev.slice(0, 3), bad: rev.filter((p) => !p || Math.abs(p[0] - fwd[0]) >= 0.06 || Math.abs(p[1] - fwd[1]) >= 0.06).length, n: rev.length }));
   }
 
   /* ================= 5c. keep pitch on speed ramps and in reverse */

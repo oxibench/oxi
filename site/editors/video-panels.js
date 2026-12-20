@@ -39,7 +39,8 @@
     function slider(label, { min, max, step, get, set, fmt }) {
       const out = h("output", { class: "ed-video-out" });
       const input = h("input", { type: "range", min: String(min), max: String(max), step: String(step || "any") });
-      const sync = () => { const v = get(); if (v === undefined || v === null) return; input.value = String(v); out.textContent = fmt ? fmt(v) : String(v); };
+      // The clip may be gone (deleted, or a new project) while this panel still listens to the playhead.
+      const sync = () => { let v; try { v = get(); } catch { return; } if (v === undefined || v === null) return; input.value = String(v); out.textContent = fmt ? fmt(v) : String(v); };
       sync();
       input.addEventListener("input", () => { const v = Number(input.value); out.textContent = fmt ? fmt(v) : String(v); app.live((p) => set(p, v), { fromInspector: true }); });
       input.addEventListener("change", () => app.commit({ fromInspector: true }));
