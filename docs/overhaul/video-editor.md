@@ -102,3 +102,107 @@ All on port 8340, headless Chrome with `--mute-audio`:
 - The level meter shows the peak of the mix, not short-term loudness.
 - Beat detection is tuned for music with a pulse (kick or clicks). Rubato or beatless music gets “No clear beat”. “Cut to the beat” does not move transitions to the beat.
 - A size limit on footage too busy for the encoder steps down resolution as far as 480p. Below that it warns that the file is over the limit.
+
+# Round 2 (2026-12-21)
+
+Goal: beat CapCut web and Clipchamp on everyday jobs. Port range 8390-8399. New suite: `site/scripts/dev/video-editor-studio.mjs`.
+
+## Audit (headless Chrome, 1440×900 and 390×844, light and dark)
+
+Round 1 already has keyframe easing presets, speed-ramp presets, freeze frame, reverse, chroma key with a spill slider and PiP corner buttons. The UI renders cleanly in both themes and at phone width. What is missing or weak, by user value:
+
+1. **Timeline slows down with many clips.** 220 clips: every drag frame rebuilds every clip element and repaints every filmstrip; a full render costs 16.5 ms and dragging an overlay produced 38 long tasks of up to 122 ms (CPU profile: `drawArtNow` 1080 ms, forced layout in `laneW`/`clientHeight` 473 ms over one 40-step drag).
+2. **No colour grading beyond presets**: no curves and no way to load a LUT (.cube), which is how creators share a look.
+3. **No split-screen layouts** (side by side, top and bottom, three or four up). PiP is only corner presets.
+4. **Chroma key spill removal greys the edge** (it mixes towards luma), and the key colour cannot be picked from the picture.
+5. **"Cut to the beat" ignores transitions**: a crossfade centres a quarter of a second off the beat.
+6. **No title templates** for intros and outros (several layers that animate together); only single text presets.
+7. **Keyframe easing is five fixed curves**: no overshoot, bounce or custom curve, and no picture of the curve.
+8. **The level meter shows peak only**, not short-term loudness (what platforms measure).
+9. **Preview copies of 4K clips are made again on every visit.**
+10. **One export at a time**: making a 16:9, a 9:16 and a small copy means three trips through the dialog.
+11. **No stabilisation** for shaky phone footage.
+
+
+## Round 2: done
+
+### 1. Timeline with hundreds of clips (`video-timeline.js`, `video.css`)
+- Clip elements are kept between renders, keyed by a signature of everything they show except their place; a clip whose look did not change only gets `left` / `width` updated (compared with what was written last, not read back). Track rows are kept too.
+- Filmstrips and waveforms are repainted only when their slice or content changed (a key per canvas), and every height is read before anything is written, so painting forces no layout per clip.
+- The lane width and the ruler's theme colours are read once per render, before DOM writes; the playhead and snap line take their height from CSS. `contain: strict` on clips.
+- Measured (suite `perf`, main-thread task time per drag step, 240 clips): trim 54 → 17–20 ms (11 clips: 9–10 ms), fitted drag 70 ms with 38 long tasks → 15 ms with none; a render with nothing changed 16.5 → 0.4 ms. Selecting a clip keeps 238 of 240 elements.
+
+### 2. Curves and LUTs (`video-grade.js` new, `video-fx.js`, `video-panels.js`, `video.js`, `video-project.js`)
+- Inspector “Curves and LUT”: a tone-curve editor (All / Red / Green / Blue; click to add, drag, drag past a neighbour or double-click to remove; ← → ↑ ↓ and Delete on the keyboard), six curve presets, Reset.
+- **Load .cube LUT** (button, or drop / import a `.cube` anywhere): goes on the selected clips, or every main-track clip when none is selected; LUT chips to switch; intensity slider; Remove LUT. The same table imported twice is kept once; at most 32 per project.
+- The parser takes LUT_3D_SIZE 2–65 (above 33 resampled to 33³), LUT_1D_SIZE (turned into a 3D table), DOMAIN_MIN/MAX, LUT_3D_INPUT_RANGE, TITLE and comments; it refuses wrong row counts, non-finite numbers, binary data, bad sizes and domains with a plain sentence (E-VIDEO-LUT). Files over 16 MB are refused before reading.
+- One shader pass: key → temperature/tint/look → curves (256×1 table) → LUT (slices in a 2D texture, trilinear, highp) mixed by intensity. The CPU fallback does the same maths (GPU and CPU agree within 1 level).
+- Project files keep LUTs (base64 of the 8-bit table, length checked against the size) and curves; damaged ones are dropped.
+- Suite `grade` 38/38: exported greys follow the curve; a red curve moves only red; a swap LUT turns exported red into blue and orange into azure; 50 % mixes half way; a 33³ LUT matches ffmpeg `lut3d` on a test pattern within 1.2 levels on average; 12 hostile .cube files and a 17 MB one are refused.
+
+### 3. Split-screen layouts (`video-core.js`, `video.js`, `video-panels.js`, `video-project.js`)
+- Inspector “Position and size” (one clip) or “Split screen” (several clips selected): Side by side, Top and bottom, Three (one large left), One big plus two, Grid of four. Gap None / Thin / Wide, Rounded corners, “Full frame again”.
+- A clip gets a cell (`box`, frame fractions). It covers the cell edge to edge (cropped, never letterboxed) and is cut to it, rounded if asked; position keyframes and motion pan inside the cell. Clicking a cell in the preview selects that clip.
+- Main clip first, then overlays by track. When the chosen clips sit one after another on the main track, the later ones move onto overlay tracks at the first one's start, so they play together; the main track closes up. One clip alone is told how many cells are empty.
+- Project files keep cells, clamped inside the frame. Undo restores the whole layout.
+- Suite `layout` 17/17: the export shows red left / blue right, then red above / blue below, then four colours in their quarters; a square clip fills its 16:9 cell; the gap and rounded corners show the background.
+- Test fixture note: the colour fixtures are BT.709-tagged. Untagged SD H.264 is read as BT.709 by Chrome and BT.601 by ffmpeg, which turned pure green into 212.
+
+### 4. Chroma key: pick from the picture, real spill suppression (`video.js`, `video-fx.js`, `video-panels.js`, `video.css`)
+- **Pick from the picture**: the preview shows a crosshair; a click takes the clip's own colour there (the clip drawn alone, before its key and grading, 5×5 average), so a real-world screen (#2fb74a, not #00ff00) keys cleanly. Esc cancels. A click outside the clip changes nothing and says so. One undo step.
+- **Spill suppression** no longer greys the edge. The key's main channel (green for a green screen, blue for a blue one) may not rise above the larger of the other two. What is taken away comes back as brightness on all three channels. Skin and yellow keep their colour; a green cast turns neutral at the same brightness. GPU and CPU paths agree exactly.
+- Suite `key` 17/17, on the exported frames: the picked green becomes the background; skin stays within 5 levels; yellow stays; a spilled patch (132,172,101) exports as (158,159,126) at the same luma; with spill 0 it stays green. Blue screen: (100,110,180) becomes (105,115,115).
+
+### 5. Cut to the beat with transitions (`video.js`, `video-core.js` exports `transDur`)
+- The beat now marks the middle of a transition, where the two pictures are half and half. The outgoing clip runs on for half the transition. The incoming clip must still hold its own transition, and footage limits count the overhang. Clips without transitions behave as before.
+- Suite `beats` 7/7: three clips with 0.6 s crossfades and beats every 1.5 s. In the export the 50 % frames fall at 2.992 s and 5.988 s (beats at 3 and 6), and the file ends at 9.000 s.
+
+### 6. Intro and outro templates (`video-core.js` `TITLE_TEMPLATES`, `video.js` `addTitleTemplate`, `video-panels.js`)
+- Text panel, “Intros and outros”: Big intro, Welcome, Chapter (intros, at the playhead), Thanks for watching, Credits (outros, ending where the main track ends). Each has 2 or 3 text layers that come in one after another, with their own animation, colours and pills. Each button shows an animated preview on hover or focus.
+- The layers are ordinary text clips on free overlay tracks, all selected after insertion so they move together. One undo removes the template.
+- Suite `titles` 10/10. The outro's layers start at 4.0 / 4.6 / 5.1 s and end at 8.0 s, and the video gets no longer. In the export at 4.5 s only the title shows; at 5.8 s the red SUBSCRIBE pill and the handle show too. Nothing shows before 4 s.
+
+### 7. Keyframe easing: overshoot, elastic, bounce, custom curves, with a graph (`video-core.js`, `video-panels.js`, `video-project.js`, `video.css`)
+- New easings: Smooth (sine), Overshoot, Elastic, Bounce. **Custom curve** is a CSS-style cubic Bézier kept on the keyframe (`b: [x1, y1, x2, y2]`, values −1..2 for overshoot). It starts from the shape the keyframe had.
+- Under the keyframe rows, a graph shows the easing of the row last used (time across, value up, with room for overshoot). A custom curve has two handles to drag and four number fields. One undo step per drag.
+- Splitting a clip keeps a custom curve on both halves. Project files clamp the handles; a custom curve without handles, or an unknown easing, turns linear.
+- Suite `ease` 15/15: the exported dot's centroid follows Overshoot, Bounce and cubic-bezier(0.7, 0, 0.2, 1.3) within 5 px at 9 times, checked against reference functions written independently in the test. Overshoot passes its end point and comes back.
+
+### 8. Short-term loudness meter (`video.js`, `video-core.js` `kWeights`, `video.css`)
+- Next to the level meter: loudness over the last 3 seconds (BS.1770 short-term), e.g. “−14 LUFS”. It turns red above −9 and stays, dimmed, when paused.
+- Exact K-weighting in Web Audio (two IIR filters with the libebur128 coefficients for the context's sample rate, shared with the offline meter). Then each channel's energy is summed over exactly the samples played since the last frame, using the audio clock, so no sample counts twice.
+- Suite `meter` 7/7, against ffmpeg `ebur128` on the same file: −30.00 vs −30 and −14.98 vs −15. Between the two parts the 3-second window reads a mix.
+
+### 9. Preview copies kept between visits (`video.js`, `video-panels.js`)
+- The 720p copies of 4K clips are also written to the browser's private file storage (OPFS), keyed by media id and size. On the next visit they are read back, not encoded again. Total up to 2 GB; past that the least recently used copies are deleted first.
+- Project panel: “N saved copies, X MB of 2 GB kept in this browser for next time” and **Clear saved copies**. Copies in use keep working until the editor closes. “New project” deletes them too, since they are copies of the old project's media.
+- Suite `cache` 11/11: the copy is in OPFS at its exact size; closing and reopening the editor brings it back in 4 ms with zero encodes; with the cap set to one copy, the second 4K clip's copy replaces the first; Clear deletes and says how many; New project clears.
+
+### 10. Export queue (`video-panels.js`, `video.css`)
+- In the export dialog, **Add to queue** keeps the current settings as one file (“MP4 · 480×854 · 9:16”, “GIF · 320×180”) and up to 12 can be lined up. Each can be removed, or the queue cleared. **Export all N** then makes them one after another through the same export code, showing each file's state, name and size.
+- Files are named apart: videos by preset or shape and size (`Trip-edit-9x16-480p.mp4`, `Trip-edit-youtube.mp4`), other formats by extension, numbered if repeated. Cancel stops the file being made and skips the rest; the list says “cancelled” and “not exported”.
+- Suite `queue` 12/12: three files from one click. ffprobe reads 854×480 and 480×854 MP4s of 8 s and a 320×180 GIF; the vertical file shows the red clip in its middle. Cancelling mid-queue saves nothing more.
+
+### 11. Stabilise (`video-transcode.js` `motionPath`, `video-core.js`, `video.js`, `video-panels.js`, `video-project.js`)
+- Inspector “Stabilise” on video clips: **Steady shaky footage** and a Smoothness slider (Light / Medium / Strong), with a status line (“Measuring the shake… 40 %”, then “Steady. It zooms in 10 % to hide the moving edges.”).
+- Measuring: every frame is decoded once (WebCodecs, up to 30 fps and 30 minutes) to a 256-px grey copy. The shift from the previous frame is found coarse to fine (half size, then full size ±2, then a sub-pixel parabola) over the middle of the picture. The result is kept per video in this browser, so the same video is never measured twice.
+- Steadying: the path is smoothed with a Gaussian (0.2–2 s) that runs on along a fitted line past each end, so a pan stays a pan. The picture shows a slightly smaller window (zoom at most 25 %) that moves against the shake. The window is taken from the source before scaling, so it works the same in the preview, the proxy and the export.
+- Limits: shake only (translation), no rotation or rolling-shutter correction. A clip whose frames this browser cannot decode says so.
+- Suite `stab` 9/9 on a fixture with known shake and a slow pan: the measured movement matches the shake within 0.19 % of the frame per frame. The exported frame-to-frame jitter drops from 3.95 to 0.12 px. The pan survives (−0.026 to −0.031 per 2 s against −0.029 expected). Switching it off restores the original movement exactly.
+
+### Round 2 audit fixes (1440×900 and 390×844, light and dark)
+- Keyframe rows overflowed the inspector: the easing list was squeezed to 13 px on desktop and pushed the row 8 px wide on a phone. The easing now sits on its own line under the row and only appears once the property has a keyframe (without one it did nothing).
+- The Chapter template was off-centre and the small label was hard to read. It is now “CHAPTER 01” centred over a serif title.
+- Turning on Stabilise for a clip that was not measured yet (e.g. a project file opened in another browser) now starts the measuring from the inspector instead of waiting for the next import.
+- No horizontal scroll in the inspector, transport or export dialog at either size; no console errors.
+
+### Round 2 verification
+New suite `site/scripts/dev/video-editor-studio.mjs` (default port 8390; `--only perf,grade,key,beats,titles,ease,meter,cache,queue,stab,layout`): 155/155 in 110 s. Every feature is checked on the exported file with ffmpeg/ffprobe (frame colours, positions, durations, loudness), not on the page.
+
+Existing suites after the last change: everyday 161/161, pro 91/91, fixes 59/59, touch 18/18, e2e 15/15, verify ALL CHECKS PASSED, ui 13/13, editors-shell-check video-editor 18/18.
+
+### Round 2: left / known limits
+- Stabilise corrects shake (translation) only: no rotation, zoom or rolling-shutter correction.
+- The export queue lives in the open dialog; it is not saved with the project.
+- The live loudness meter needs Web Audio `IIRFilterNode` (all current browsers have it); without it the LUFS readout stays blank and the level meter still works.
+- Auto-captions are not built: there is no fully on-device speech model small enough to ship.

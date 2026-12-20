@@ -13,7 +13,7 @@
 
 (function () {
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
-  const HELPERS = ["timestretch", "video-core", "video-fx", "video-media", "video-mux", "video-export", "video-sample", "video-project", "video-timeline", "video-panels"];
+  const HELPERS = ["timestretch", "video-core", "video-grade", "video-fx", "video-media", "video-mux", "video-export", "video-sample", "video-project", "video-timeline", "video-panels"];
   let helpersP = null;
   function loadHelpers() {
     if (!helpersP) {
@@ -277,6 +277,7 @@
       if (t.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/.test(n)) return "audio";
       if (/\.(srt|vtt)$/.test(n) || t === "text/vtt" || t === "application/x-subrip") return "subs";
       if (/\.oxivideo(\.json)?$/.test(n)) return "project";
+      if (/\.cube$/.test(n)) return "lut";
       return null;
     };
     // Hostile-input limits: beyond these a file gets a plain message instead of exhausting the tab.
@@ -362,6 +363,66 @@
       app.dirty = true; app.emit("media");
     };
     const needsProxy = (m) => m.kind === "video" && (m.width || 0) * (m.height || 0) > 1920 * 1088 * 1.05;
+    // Copies are also kept in the browser's private file storage (OPFS), so the next visit does not make them
+    // again. Up to PROXY_CAP in all; the least recently used go first. The Project panel can clear them.
+    const PROXY_DIR = "oxi-video-proxies", PROXY_CAP = 2 * 1024 ** 3;
+    const proxyKey = (m, blob) => `v1-${String(m.id).replace(/[^a-z0-9_-]/gi, "")}-${blob.size}.mp4`;
+    async function proxyDir() {
+      try { return await (await navigator.storage.getDirectory()).getDirectoryHandle(PROXY_DIR, { create: true }); } catch { return null; }
+    }
+    async function proxyUsed(upd) {
+      let used = {};
+      try { used = (await DB.get("kv", "proxyUsed")) || {}; } catch { /* storage blocked */ }
+      if (upd) { upd(used); try { await DB.put("kv", "proxyUsed", used); } catch { /* storage blocked */ } }
+      return used;
+    }
+    async function savedProxy(key) {
+      const dir = await proxyDir();
+      if (!dir) return null;
+      try { const f = await (await dir.getFileHandle(key)).getFile(); if (!f.size) return null; await proxyUsed((u) => { u[key] = Date.now(); }); return f; } catch { return null; }
+    }
+    /** Keep a copy; then drop the least recently used ones until the total fits the cap. */
+    async function keepProxy(key, blob) {
+      const dir = await proxyDir();
+      if (!dir) return false;
+      try {
+        const w = await (await dir.getFileHandle(key, { create: true })).createWritable();
+        await w.write(blob); await w.close();
+      } catch { try { await dir.removeEntry(key); } catch { /* not there */ } return false; }
+      const used = await proxyUsed((u) => { u[key] = Date.now(); });
+      const list = await app.proxyStore.list();
+      let total = list.reduce((a, x) => a + x.size, 0);
+      list.sort((a, b) => (used[a.name] || a.modified) - (used[b.name] || b.modified));
+      const gone = new Set();
+      for (const x of list) {
+        if (total <= app.proxyStore.cap) break;
+        if (x.name === key) continue;
+        try { await dir.removeEntry(x.name); total -= x.size; gone.add(x.name); } catch { /* in use */ }
+      }
+      await proxyUsed((u) => { for (const k of Object.keys(u)) if (gone.has(k) || !list.some((x) => x.name === k)) delete u[k]; });
+      app.emit("proxystore");
+      return true;
+    }
+    app.proxyStore = {
+      cap: PROXY_CAP,
+      async list() {
+        const dir = await proxyDir();
+        const out = [];
+        if (!dir) return out;
+        try { for await (const [name, hd] of dir.entries()) { if (hd.kind !== "file") continue; try { const f = await hd.getFile(); out.push({ name, size: f.size, modified: f.lastModified }); } catch { /* gone */ } } } catch { /* not allowed */ }
+        return out;
+      },
+      async usage() { const l = await this.list(); return { count: l.length, bytes: l.reduce((a, x) => a + x.size, 0) }; },
+      /** Delete every kept copy (the ones in use this session stay until the page closes). */
+      async clear() {
+        const dir = await proxyDir();
+        let n = 0;
+        if (dir) for (const x of await this.list()) { try { await dir.removeEntry(x.name); n++; } catch { /* in use */ } }
+        try { await DB.del("kv", "proxyUsed"); } catch { /* storage blocked */ }
+        app.emit("proxystore");
+        return n;
+      },
+    };
     let proxyQ = Promise.resolve();
     function loadTranscode() {
       if (V.toH264) return Promise.resolve();
@@ -379,6 +440,17 @@
       const live = () => !closed && app.rt.get(m.id) === r && app.proxiesOn();
       proxyQ = proxyQ.then(async () => {
         if (!live()) { r.proxyState = null; return; }
+        const key = proxyKey(m, r.blob);
+        const kept = await savedProxy(key);
+        if (kept && live()) {
+          r.proxyUrl = URL.createObjectURL(kept);
+          r.proxyFile = kept; r.proxyKept = true;
+          const u = r.proxyUrl;
+          cleanups.push(() => URL.revokeObjectURL(u));
+          r.proxyState = "ready";
+          app.dirty = true; app.emit("media");
+          return;
+        }
         r.proxyState = "making"; app.emit("media");
         let last = 0;
         try {
@@ -395,11 +467,48 @@
           cleanups.push(() => URL.revokeObjectURL(u));
           r.proxyState = "ready";
           app.dirty = true;
+          r.proxyKept = await keepProxy(key, f);
         } catch { r.proxyState = live() ? "failed" : null; }
         app.emit("media");
       });
     }
     app.queueProxy = queueProxy;
+
+    /* ---------------- stabilise: measure the camera shake once per video, kept in this browser */
+    let stabQ = Promise.resolve();
+    app.analyseStab = (mid) => {
+      const r = app.rt.get(mid), m = app.media(mid);
+      if (!r || !m || m.kind !== "video" || r.status !== "ready" || V.stabTracks.has(mid) || r.stabState === "making" || r.stabState === "queued") return stabQ;
+      r.stabState = "queued"; r.stabP = 0;
+      const live = () => !closed && app.rt.get(mid) === r;
+      const key = `stab:${mid}:${r.blob.size}`;
+      stabQ = stabQ.then(async () => {
+        if (!live()) return;
+        let kept = null;
+        try { kept = await DB.get("kv", key); } catch { /* storage blocked */ }
+        if (kept && Array.isArray(kept.x) && kept.x.length === (kept.y || []).length && kept.fps > 0) {
+          V.stabTracks.set(mid, kept); r.stabState = "ready"; app.dirty = true; app.emit("media"); return;
+        }
+        r.stabState = "making"; app.emit("media");
+        let last = 0, tr = null;
+        try {
+          await loadTranscode();
+          tr = await V.motionPath(r.blob, { fps: 30, cancelled: () => !live(), onProgress: (i, n) => {
+            r.stabP = n ? i / n : 0;
+            const now = performance.now();
+            if (now - last > 300) { last = now; app.emit("media"); }
+          } });
+        } catch { tr = null; }
+        if (!live()) return;
+        if (!tr) { r.stabState = "failed"; toast(`${m.name}: this browser cannot read the frames to stabilise it.`, "warn"); app.emit("media"); return; }
+        V.stabTracks.set(mid, tr);
+        r.stabState = "ready";
+        DB.put("kv", key, tr).catch(() => {});
+        app.dirty = true;
+        app.emit("media");
+      });
+      return stabQ;
+    };
 
     async function prepareMedia(m, blob) {
       const r = { blob, url: URL.createObjectURL(blob), status: "loading", thumbs: [], peaks: null, audio: null, bitmap: null, info: m };
@@ -478,6 +587,7 @@
           app.emit("media");
           makeThumbs(m, r, v);
           queueProxy(m);
+          if (app.project.clips.some((c) => c.media === m.id && c.stab && c.stab.on)) app.analyseStab(m.id);
           if (r.blob.size > LIMITS.decodeBytes) toast(`${m.name} is ${fmtBytes(r.blob.size)}: its sound is too large to load in the browser, so the clip is silent here.`, "warn");
           decodeAudio(r.blob).then((buf) => {
             r.audio = buf; r.audioDone = true; setMeta(m, { hasAudio: Boolean(buf) });
@@ -528,6 +638,7 @@
         const kind = KIND(f);
         if (kind === "subs") { await app.importCaptions(f); continue; }
         if (kind === "project") { await app.openProjectFile(f); continue; }
+        if (kind === "lut") { await app.importLut(f); continue; }
         if (!kind) { toast(`${f.name}: not a video, image, audio or caption file.`, "warn"); continue; }
         // A file the project is missing (a project saved without media, or storage cleared): link it again.
         const lost = app.project.media.find((m) => app.rt.get(m.id)?.missing && m.name === f.name && (!m.size || m.size === f.size || m.converted));
@@ -630,6 +741,30 @@
       app.select([c.id]);
       return c;
     };
+    /**
+     * Add an intro / outro template: one text clip per layer, each on a free overlay track, all selected so they
+     * move together. Intros start at `at` (default the playhead); outros end where the main track ends.
+     */
+    app.addTitleTemplate = (key, at) => {
+      const T = V.TITLE_TEMPLATES[key];
+      if (!T) return [];
+      const ids = [];
+      app.edit((p) => {
+        const mains = V.mainClips(p);
+        const end = mains.length ? V.clipEnd(mains[mains.length - 1]) : V.duration(p);
+        const base = at ?? (T.kind === "outro" ? Math.max(0, end - T.len) : app.t);
+        for (const L of T.layers) {
+          const start = Math.round((base + L.at) * 1000) / 1000;
+          const c = newClip({ type: "text", in: 0, out: L.dur, start, text: { ...V.TEXT_DEFAULTS, ...L.t } });
+          c.track = freeTrack(p, "overlay", start, start + L.dur, null);
+          p.clips.push(c);
+          ids.push(c.id);
+        }
+      });
+      app.select(ids);
+      toast(`${T.name}: ${ids.length} text layers added. Select one to change its words.`);
+      return ids;
+    };
     app.removeMedia = (id) => {
       removedMedia.add(id);
       app.edit((p) => {
@@ -659,6 +794,41 @@
       toast(`Added ${cues.length} caption${cues.length === 1 ? "" : "s"} from ${file.name}.`);
       return cues.length;
     };
+    /* ---------------- LUTs (.cube) */
+    /**
+     * Read a .cube file into project.luts (the same table twice is kept once) and put it on the selected picture
+     * clips, or on every main-track clip when none is selected. Returns the LUT id, or null with a message.
+     */
+    app.importLut = async (file, { apply = true } = {}) => {
+      if (file.size > 16 * 1024 * 1024) { toast(`${file.name} is ${fmtBytes(file.size)}: too large for a LUT (up to 16 MB).`, "err"); return null; }
+      let L;
+      try { L = V.parseCube(await file.text(), String(file.name || "LUT").replace(/\.cube$/i, "")); }
+      catch (e) { toast(`${file.name}: ${e.message}`, "err"); return null; }
+      const data = V.lutToString(L.data);
+      let id = null;
+      app.edit((p) => {
+        p.luts = p.luts || [];
+        const same = p.luts.find((x) => x.size === L.size && x.data === data);
+        if (same) id = same.id;
+        else {
+          if (p.luts.length >= 32) return;
+          id = V.uid("lut");
+          p.luts.push({ id, name: L.name, size: L.size, data });
+        }
+        if (!apply) return;
+        const vis = (c) => c.type === "video" || c.type === "image";
+        const targets = p.clips.filter((c) => vis(c) && app.sel.has(c.id));
+        for (const c of targets.length ? targets : p.clips.filter((c) => vis(c) && c.track === "main")) c.lut = { id, mix: 1 };
+      });
+      if (!id) { toast("This project already has 32 LUTs. Remove one first.", "warn"); return null; }
+      toast(`LUT “${L.name}” (${L.size}³) added.`);
+      return id;
+    };
+    /** LUTs no clip uses any more are dropped (one undo step). */
+    app.removeLut = (id) => app.edit((p) => {
+      p.luts = (p.luts || []).filter((x) => x.id !== id);
+      for (const c of p.clips) if (c.lut && c.lut.id === id) c.lut = null;
+    });
     app.addCaption = (content = "Caption") => {
       let c = null;
       app.edit((p) => {
@@ -861,8 +1031,8 @@
       return ids;
     };
     /** Paste attributes (⌥⌘V): the copied clip's look, colour, key, framing, opacity, fades, volume and text style. */
-    const ATTRS_VISUAL = ["look", "temp", "tint", "brightness", "contrast", "saturation", "key", "opacity", "vfadeIn", "vfadeOut", "bgBlur"];
-    const ATTRS_FRAME = ["fit", "x", "y", "scale", "rotate", "flipH", "flipV", "crop"];
+    const ATTRS_VISUAL = ["look", "temp", "tint", "brightness", "contrast", "saturation", "key", "opacity", "vfadeIn", "vfadeOut", "bgBlur", "curves", "lut"];
+    const ATTRS_FRAME = ["fit", "x", "y", "scale", "rotate", "flipH", "flipV", "crop", "box"];
     const ATTRS_AUDIO = ["volume", "afadeIn", "afadeOut", "role", "keepPitch"];
     app.pasteAttributes = () => {
       const cb = app.clipboard;
@@ -961,8 +1131,10 @@
     };
     app.clearBeats = () => app.edit((p) => { p.markers = p.markers.filter((m) => !m.beat); });
     /**
-     * Cut to the beat: each main-track clip ends on a beat marker (the first one at least half a second after it
-     * starts). Pictures take any length; videos end on the last beat their footage reaches.
+     * Cut to the beat: each cut between main-track clips lands on a beat marker (the first one at least half a
+     * second into the clip). With a transition the beat is its middle, where the two pictures mix half and half,
+     * so the clip runs on for half the transition. Pictures take any length; videos end on the last beat their
+     * footage reaches.
      */
     app.cutToBeats = () => {
       const beats = app.project.markers.filter((m) => m.beat).map((m) => m.t);
@@ -972,15 +1144,22 @@
         const mains = V.mainClips(p);
         for (let i = 0; i < mains.length; i++) {
           V.layout(p);
-          const c = mains[i];
+          const c = mains[i], nx = mains[i + 1] || null;
           if (c.ramp || c.reverse) continue;
           const sp = c.speed || 1;
           const m = c.media ? p.media.find((x) => x.id === c.media) : null;
-          const room = c.type === "image" || V.isFreeze(c) ? Infinity : m && m.duration ? (m.duration - c.in) / sp : V.clipDur(c);
-          const ok = beats.filter((t) => t >= c.start + 0.5 - 1e-6 && t <= c.start + room + 1e-6);
+          const still = c.type === "image" || V.isFreeze(c);
+          const room = still ? Infinity : m && m.duration ? (m.duration - c.in) / sp : V.clipDur(c);
+          // The transition in must still fit after the cut (it takes at most half of each clip).
+          const tdIn = i ? V.transDur(mains[i - 1], c) : 0;
+          const T = nx && nx.trans ? Math.max(0, Math.min(nx.trans.dur || 0, V.clipDur(nx) / 2)) : 0;
+          // Half the transition out runs past the beat; it is at most a third of the time from start to beat.
+          const half = (beat) => Math.min(T, (2 * (beat - c.start)) / 3) / 2;
+          const ok = beats.filter((t) => t >= c.start + Math.max(0.5, 2 * tdIn) - 1e-6 && t + half(t) <= c.start + room + 1e-6);
           if (!ok.length) continue;
-          const want = c.type === "image" || V.isFreeze(c) ? ok[0] : (ok.find((t) => t >= V.clipEnd(c) - 1e-6) ?? ok[ok.length - 1]);
-          const d = want - c.start;
+          const cutNow = V.clipEnd(c) - half(V.clipEnd(c));
+          const want = still ? ok[0] : (ok.find((t) => t >= cutNow - 1e-6) ?? ok[ok.length - 1]);
+          const d = want + half(want) - c.start;
           c.out = c.in + (V.isFreeze(c) ? d : d * sp);
           n++;
         }
@@ -1095,6 +1274,60 @@
       });
       app.select(ids);
     };
+    /* ---------------- split screen */
+    /**
+     * Lay clips out in a split-screen layout (V.LAYOUTS). One clip selected: it and the pictures that play at the
+     * same time on other tracks. Clips that do not play alongside the first are moved onto overlay tracks at its
+     * start, so they share the screen. Cells go in track order: main track first, then overlays from the bottom up.
+     * Returns { placed, empty, extra }.
+     */
+    app.lastLayout = null;
+    app.applyLayout = (key, { ids = null, gap = 0, r = 0 } = {}) => {
+      const vis = (c) => c.type === "video" || c.type === "image";
+      let pick = (ids ? app.project.clips.filter((c) => ids.includes(c.id)) : app.selected()).filter(vis);
+      if (!pick.length) { toast("Select the clips to put side by side."); return null; }
+      if (!V.LAYOUTS[key]) return null;
+      const p0 = app.project;
+      const rank = (c) => {
+        const ti = p0.tracks.findIndex((t) => t.id === c.track), mi = p0.tracks.findIndex((t) => t.id === "main");
+        return c.track === "main" ? -1 : Math.abs(ti - mi);
+      };
+      if (pick.length === 1) {
+        const a = pick[0];
+        const with_ = p0.clips.filter((c) => c !== a && vis(c) && c.start < V.clipEnd(a) - 1e-6 && V.clipEnd(c) > a.start + 1e-6 && c.track !== a.track);
+        pick = [a, ...with_];
+      }
+      pick.sort((x, y) => rank(x) - rank(y) || x.start - y.start);
+      const n = V.LAYOUTS[key].cells.length;
+      const use = pick.slice(0, n);
+      const idsUsed = use.map((c) => c.id);
+      const { W, H } = V.dims(p0.settings);
+      const cells = V.layoutCells(key, W, H, gap, r);
+      app.edit((p) => {
+        const clips = idsUsed.map((id) => p.clips.find((c) => c.id === id));
+        const first = clips[0];
+        const on = (c) => c.start < V.clipEnd(first) - 1e-6 && V.clipEnd(c) > first.start + 1e-6;
+        // Clips not on screen with the first one move onto overlay tracks at its start (after the main track closes up).
+        const movers = clips.slice(1).filter((c) => !on(c));
+        for (const c of movers) { if (c.track === "main") c.trans = null; c.track = "__moving"; }
+        V.layout(p);
+        for (const c of movers) { c.start = first.start; c.track = freeTrack(p, "overlay", c.start, c.start + V.clipDur(c), null, [c]); }
+        clips.forEach((c, i) => {
+          c.box = { ...cells[i] };
+          c.x = 0; c.y = 0;
+          if (c.fit === "custom" && (c.scale || 1) < 1) c.scale = 1;
+          if (c.kf) { delete c.kf.x; delete c.kf.y; }
+        });
+      });
+      app.lastLayout = { key, ids: idsUsed, gap, r };
+      app.select(idsUsed);
+      const empty = Math.max(0, n - use.length), extra = Math.max(0, pick.length - n);
+      toast(`${V.LAYOUTS[key].name}: ${use.length} clip${use.length === 1 ? "" : "s"} placed.${empty ? ` ${empty} cell${empty === 1 ? " is" : "s are"} empty: put ${empty === 1 ? "a clip" : "clips"} on an overlay track above to fill ${empty === 1 ? "it" : "them"}.` : ""}${extra ? ` ${extra} more selected clip${extra === 1 ? " was" : "s were"} left as ${extra === 1 ? "it was" : "they were"}.` : ""}`);
+      return { placed: use.length, empty, extra };
+    };
+    /** Back to the whole frame. */
+    app.clearLayout = (ids = [...app.sel]) => app.edit((p) => { for (const c of p.clips) if (ids.includes(c.id)) c.box = null; });
+
     app.detachAudio = (c) => {
       const m = app.media(c.media);
       if (!m || !m.hasAudio || c.type !== "video") return;
@@ -1700,8 +1933,48 @@
     const timeEl = h("span", { class: "ed-video-time", "aria-live": "off" });
     // Level meter while playing: the mix's peak (bar), a peak hold, and red when it gets near clipping.
     const levelEl = h("div", { class: "ed-video-level", title: "Sound level while playing (red: too loud, it may distort)", "aria-hidden": "true" }, h("i"), h("b"));
+    // Short-term loudness (BS.1770, the last 3 seconds), what platforms normalise to.
+    const lufsEl = h("span", { class: "ed-video-lufs", title: "Loudness of the last 3 seconds (LUFS). Streaming platforms play at about −14.", text: "" });
+    const st = { tap: null, win: [], last: 0, bufs: null, was: false, shown: -Infinity };
+    function loudTap() {
+      if (st.tap || st.failed || !ac || !app.master) return st.tap;
+      try {
+        const kw = V.kWeights(ac.sampleRate);
+        const f1 = ac.createIIRFilter(kw.shelf.b, kw.shelf.a), f2 = ac.createIIRFilter(kw.pass.b, kw.pass.a);
+        const sp = ac.createChannelSplitter(2);
+        const an = [ac.createAnalyser(), ac.createAnalyser()];
+        for (const a of an) a.fftSize = 8192;
+        app.master.connect(f1); f1.connect(f2); f2.connect(sp); sp.connect(an[0], 0); sp.connect(an[1], 1);
+        st.tap = an;
+        st.bufs = an.map((a) => new Float32Array(a.fftSize));
+      } catch { st.tap = null; st.failed = true; }
+      return st.tap;
+    }
+    /** Read what played since the last frame into the 3-second window; returns LUFS or -Infinity. */
+    function shortTerm() {
+      const an = loudTap();
+      if (!an) return -Infinity;
+      const now = ac.currentTime, sr = ac.sampleRate;
+      if (!st.was) { st.win = []; st.last = now; st.was = true; return -Infinity; }
+      const n = Math.min(st.bufs[0].length, Math.round((now - st.last) * sr));
+      if (n <= 0) return st.shown;
+      st.last = now;
+      let e = 0;
+      for (let k = 0; k < 2; k++) {
+        const d = st.bufs[k];
+        an[k].getFloatTimeDomainData(d);
+        for (let i = d.length - n; i < d.length; i++) e += d[i] * d[i];
+      }
+      st.win.push([now, e, n]);
+      while (st.win.length && st.win[0][0] < now - 3) st.win.shift();
+      let E = 0, N = 0;
+      for (const [, ee, nn] of st.win) { E += ee; N += nn; }
+      return N && E > 0 ? -0.691 + 10 * Math.log10(E / N) : -Infinity;
+    }
+    app.shortTermLoudness = () => st.shown;
     const level = { v: 0, hold: 0, holdT: 0, clipT: 0, buf: null };
     function updateLevel(now) {
+      if (!app.playing && st.was) { st.was = false; lufsEl.classList.add("is-idle"); }
       let peak = 0;
       if (app.playing && ac && app.master) {
         if (!app.analyser) { app.analyser = ac.createAnalyser(); app.analyser.fftSize = 2048; }
@@ -1719,6 +1992,15 @@
       levelEl.lastChild.style.left = `${(level.hold * 100).toFixed(1)}%`;
       levelEl.classList.toggle("is-hot", now - level.clipT < 1500);
       levelEl.dataset.db = db.toFixed(1);
+      if (app.playing && ac) {
+        const L = shortTerm();
+        st.shown = L;
+        const txt = L > -70 ? `${L.toFixed(0).replace("-", "−")} LUFS` : "";
+        if (lufsEl.textContent !== txt) lufsEl.textContent = txt;
+        lufsEl.dataset.lufs = isFinite(L) ? L.toFixed(2) : "";
+        lufsEl.classList.toggle("is-loud", L > -9);
+        lufsEl.classList.remove("is-idle");
+      }
     }
     const playBtn = iconBtn("play", "Play", () => app.togglePlay(), { kbd: "Space", class: "ed-video-play", size: 20 });
     const loopBtn = iconBtn("loop", "Loop range", () => app.setLoop("toggle"), { kbd: "I / O to set" });
@@ -1730,7 +2012,7 @@
         playBtn,
         iconBtn("next", "Next frame", () => app.seek(app.t + 1 / app.project.settings.fps), { kbd: "→" }),
         iconBtn("end", "Go to end", () => app.seek(app.duration()), { kbd: "End", class: "ed-video-hide-phone" })),
-      h("div", { class: "ed-video-tmid" }, timeEl, levelEl),
+      h("div", { class: "ed-video-tmid" }, timeEl, h("div", { class: "ed-video-meterrow" }, levelEl, lufsEl)),
       h("div", { class: "ed-video-tgroup" }, loopBtn, guideBtn, iconBtn("full", "Full-screen preview", () => toggleFull(), { kbd: "F" })),
     );
     center.append(stage, transport);
@@ -1818,6 +2100,56 @@
       }
       return inside;
     };
+    /* ---------------- colour picker (chroma key): click the preview to take the colour under the pointer */
+    let picking = null;
+    /** The clip's own colour at (px, py) in project pixels: drawn alone, before its key and grading, 5×5 average. */
+    app.sampleClipColour = (id, px, py) => {
+      const c = app.clip(id);
+      if (!c || c.type === "text") return null;
+      const { W, H } = V.dims(app.project.settings);
+      const k = Math.min(1, 960 / Math.max(W, H));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(W * k)); cv.height = Math.max(1, Math.round(H * k));
+      const g2 = cv.getContext("2d", { willReadFrequently: true });
+      g2.setTransform(k, 0, 0, k, 0, 0);
+      const raw = { ...c, track: "main", key: null, temp: 0, tint: 0, look: "none", curves: null, lut: null, brightness: 1, contrast: 1, saturation: 1, opacity: 1, vfadeIn: 0, vfadeOut: 0, bgBlur: false, trans: null };
+      if (raw.kf && raw.kf.opacity) { raw.kf = { ...raw.kf }; delete raw.kf.opacity; }
+      const p = { ...app.project, settings: { ...app.project.settings, bg: "#000000" }, clips: [raw], tracks: app.project.tracks.map((t) => (t.id === "main" ? { ...t, hidden: false } : t)) };
+      let hit = null;
+      try { hit = V.renderFrame(g2, p, app.t, W, H, (cc) => player.frameSource(cc)).find((x) => x.clip.id === id); } catch { return null; }
+      if (!hit || !pointIn(hit.quad, px, py)) return null;
+      const x0 = Math.max(0, Math.min(cv.width - 5, Math.round(px * k) - 2)), y0 = Math.max(0, Math.min(cv.height - 5, Math.round(py * k) - 2));
+      let d;
+      try { d = g2.getImageData(x0, y0, Math.min(5, cv.width), Math.min(5, cv.height)).data; } catch { return null; } // a cross-origin source
+      let r = 0, gg = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++; }
+      const hx = (v) => Math.round(v / n).toString(16).padStart(2, "0");
+      return n ? `#${hx(r)}${hx(gg)}${hx(b)}` : null;
+    };
+    const stopPick = () => { picking = null; frame.classList.remove("is-picking"); app.emit("picking", null); };
+    app.keyPicking = () => picking;
+    /** Wait for a click on the preview and make the colour there the clip's key colour (Esc cancels). */
+    app.startKeyPick = (id) => {
+      if (!app.clip(id)) return;
+      if (app.playing) player.pause();
+      picking = id;
+      frame.classList.add("is-picking");
+      app.emit("picking", id);
+      toast("Click the colour to remove in the preview. Esc cancels.");
+    };
+    app.stopKeyPick = stopPick;
+    frame.addEventListener("pointerdown", (e) => {
+      if (!picking) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const id = picking;
+      stopPick();
+      const rect = frame.getBoundingClientRect();
+      const hex = app.sampleClipColour(id, (e.clientX - rect.left) / viewScale, (e.clientY - rect.top) / viewScale);
+      if (!hex) { toast("That point is outside the clip. Click on the clip's picture.", "error"); return; }
+      app.edit((p) => { const x = p.clips.find((cc) => cc.id === id); if (x) x.key = { color: hex, sim: 0.4, smooth: 0.08, spill: 0.5, ...(x.key || {}), on: true, color: hex }; });
+      toast(`Key colour ${hex}`);
+    }, true);
+
     // Drag overlays (and custom-placed clips) on the preview; the corner handle scales.
     frame.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -1954,6 +2286,7 @@
         if (!(app.exporting && app.exporting())) openDlg.close();
         return;
       }
+      if (picking && e.key === "Escape") { e.preventDefault(); stopPick(); toast("Colour pick cancelled"); return; }
       if (isTyping(e)) { if (e.key === "Escape") { e.target.blur(); e.preventDefault(); } return; }
       if ((e.key === " " || e.key === "Enter") && e.target && e.target.closest && e.target.closest("button, summary, a, [role=button]:not(.ed-video-clip)")) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -2045,6 +2378,7 @@
       past.length = 0; future.length = 0;
       app.sel.clear(); app.t = 0;
       try { await DB.clear("blobs"); await DB.clear("kv"); } catch { /* storage blocked */ }
+      await app.proxyStore.clear(); // the preview copies are copies of the project's media
       changed({ structural: true });
       app.emit("media"); app.emit("select");
     };

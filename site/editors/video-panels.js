@@ -188,6 +188,23 @@
         grid.append(btn);
       }
       leftBody.append(grid);
+      // Intros and outros: several layers that come in one after another.
+      leftBody.append(h("h3", { class: "ed-video-subhead", text: "Intros and outros" }),
+        h("p", { class: "ed-video-hint", text: "Intros start at the playhead; outros end with the video." }));
+      const tgrid = h("div", { class: "ed-video-presets" });
+      for (const [key, T] of Object.entries(V.TITLE_TEMPLATES)) {
+        const cv = h("canvas", { class: "ed-video-preset-cv", width: 192, height: 108, "aria-hidden": "true" });
+        const btn = h("button", { type: "button", class: "ed-video-preset", dataset: { template: key }, "aria-label": `Add ${T.kind}: ${T.name}`, onClick: () => { app.addTitleTemplate(key); if (isPhone()) closeSheets(); } }, cv, h("span", { text: `${T.name} · ${T.kind === "intro" ? "intro" : "outro"}` }));
+        drawTemplatePreview(cv, T, null);
+        let raf = 0, t0 = 0;
+        const loop = (now) => { if (!cv.isConnected) return; if (!t0) t0 = now; drawTemplatePreview(cv, T, ((now - t0) / 1000) % (T.len + 0.6)); raf = requestAnimationFrame(loop); };
+        const startA = () => { if (!raf && !matchMedia("(prefers-reduced-motion: reduce)").matches) { t0 = 0; raf = requestAnimationFrame(loop); } };
+        const stopA = () => { cancelAnimationFrame(raf); raf = 0; drawTemplatePreview(cv, T, null); };
+        btn.addEventListener("pointerenter", startA); btn.addEventListener("pointerleave", stopA);
+        btn.addEventListener("focus", startA); btn.addEventListener("blur", stopA);
+        tgrid.append(btn);
+      }
+      leftBody.append(tgrid);
       // Captions: SRT / WebVTT in and out, burned into the picture or not.
       const cues = V.captionCues(app.project);
       const burn = !(app.project.captions && app.project.captions.burn === false);
@@ -219,6 +236,23 @@
       const clip = { ...V.CLIP_DEFAULTS, type: "text", in: 0, out: 3, start: 0, text };
       // At rest a word preset shows every word, with the second one lit for karaoke.
       V.drawText(g, clip, W, H, atRest ? (text.animIn === "karaoke" ? 0.9 : 2.8) : Math.min(local, 3), 1);
+    }
+
+    /** A template's layers at `local` seconds (null: every layer at rest). */
+    function drawTemplatePreview(cv, T, local) {
+      const g = cv.getContext("2d");
+      const W = 1920, H = 1080;
+      g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+      const grad = g.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, "#2a3550"); grad.addColorStop(1, "#11151f");
+      g.fillStyle = grad; g.fillRect(0, 0, W, H);
+      for (const L of T.layers) {
+        const text = { ...V.TEXT_DEFAULTS, ...L.t };
+        if (local === null) { text.animIn = "none"; text.animOut = "none"; }
+        const t = local === null ? L.dur / 2 : local - L.at;
+        if (t < 0 || t > L.dur) continue;
+        V.drawText(g, { ...V.CLIP_DEFAULTS, type: "text", in: 0, out: L.dur, start: 0, text }, W, H, t, 1);
+      }
     }
 
     /* ---------------- transitions */
@@ -392,6 +426,23 @@
           input.addEventListener("change", () => app.setProxies(input.checked));
           return h("label", { class: "sx-check ed-video-check", title: "Clips bigger than 1080p get a 720p copy for the preview, which scrubs about ten times faster. The export always uses the original." }, input, h("span", { text: "Fast preview copies of 4K clips" }));
         })(),
+        (() => {
+          // Kept copies: how much room they take, and a button to delete them.
+          const info = h("span", { class: "ed-video-hint ed-video-proxyinfo", text: "" });
+          const btn = h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-proxyclear", hidden: true, onClick: async () => {
+            btn.disabled = true;
+            const n = await app.proxyStore.clear();
+            app.toast(n ? `Deleted ${n} saved preview cop${n === 1 ? "y" : "ies"}. Copies in use stay until you close the editor.` : "No saved preview copies.");
+          } }, icon("trash", 15), h("span", { text: "Clear saved copies" }));
+          const fill = async () => {
+            const u = await app.proxyStore.usage();
+            if (!info.isConnected && !btn.isConnected) return;
+            info.textContent = u.count ? `${u.count} saved cop${u.count === 1 ? "y" : "ies"}, ${fmtBytes(u.bytes)} of ${fmtBytes(app.proxyStore.cap)} kept in this browser for next time.` : "Copies are kept in this browser for next time.";
+            btn.hidden = !u.count; btn.disabled = false;
+          };
+          fill();
+          return h("div", { class: "ed-video-proxybox" }, info, btn);
+        })(),
         h("span", { class: "ed-video-label", text: "Main-track clips in this frame" }),
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Show the whole picture, with bars where the shape differs", onClick: () => { app.edit((p) => { for (const c of p.clips) if (c.track === "main" && (c.type === "video" || c.type === "image")) c.fit = "fit"; }); app.toast("Every main-track clip fits the frame."); } }, h("span", { text: "Fit all" })),
@@ -466,6 +517,7 @@
         rightBody.append(h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.duplicateSelected() }, icon("copy", 15), h("span", { text: "Duplicate" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.deleteSelected() }, icon("trash", 15), h("span", { text: "Delete" }))));
+        if (sel.filter((c) => c.type === "video" || c.type === "image").length >= 2) rightBody.append(section("Split screen", true, ...splitControls(sel.map((c) => c.id), null)));
         const all = sel.filter((c) => c.type === "video" || c.type === "audio");
         if (all.length) rightBody.append(slider("Volume (all)", { min: 0, max: 2, step: 0.05, get: () => all[0].volume, set: (p, v) => { for (const c of p.clips) if (app.sel.has(c.id) && (c.type === "video" || c.type === "audio")) c.volume = v; }, fmt: pct }),
           loudBtn(all.map((c) => c.id), "Even out loudness"));
@@ -542,6 +594,7 @@
                 if (x.kf) { delete x.kf.x; delete x.kf.y; delete x.kf.scale; }
                 x.x = sx * (0.5 - sc / 2 - 0.04); x.y = sy * (0.5 - sc / 2 - 0.04);
               }) }))),
+          ...splitControls([c.id], c),
           slider("Rotation", { min: -180, max: 180, step: 1, get: () => C(app.project).rotate, set: (p, v) => { C(p).rotate = v; }, fmt: (v) => `${v}°` }),
           h("div", { class: "ed-video-btnrow" },
             iconBtn("rotl", "Rotate left 90°", () => app.edit((p) => { const x = C(p); x.rotate = ((((x.rotate || 0) - 90 + 180) % 360) + 360) % 360 - 180; })),
@@ -562,12 +615,31 @@
           slider("Contrast", { min: 0, max: 2, step: 0.01, get: () => C(app.project).contrast, set: (p, v) => { C(p).contrast = v; }, fmt: pct }),
           slider("Saturation", { min: 0, max: 2, step: 0.01, get: () => C(app.project).saturation, set: (p, v) => { C(p).saturation = v; }, fmt: pct }),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset colour", onClick: () => app.edit((p) => { Object.assign(C(p), { look: "none", temp: 0, tint: 0, brightness: 1, contrast: 1, saturation: 1 }); }) })));
+        rightBody.append(section("Curves and LUT", Boolean(V.hasCurves(c.curves) || (c.lut && c.lut.id)), ...gradeControls(C, c)));
+        if (c.type === "video") {
+          const sb = c.stab || {};
+          const rt = app.rtOf(c.media) || {};
+          const P = sb.on && V.stabTracks.has(c.media) ? V.stabPlan(V.stabTracks.get(c.media), sb.strength ?? 0.5) : null;
+          // On, but not measured yet (undo, a pasted setting, a project file): measure now.
+          if (sb.on && !V.stabTracks.has(c.media) && !rt.stabState && rt.status === "ready") setTimeout(() => app.analyseStab(c.media), 0);
+          const state = !sb.on ? "" : rt.stabState === "making" ? `Measuring the shake… ${Math.round((rt.stabP || 0) * 100)} %` : rt.stabState === "queued" ? "Measuring the shake next…"
+            : rt.stabState === "failed" ? "This browser cannot read this video's frames, so it cannot be steadied." : P ? `Steady. It zooms in ${Math.round((P.z - 1) * 100)} % to hide the moving edges.` : "";
+          rightBody.append(section("Stabilise", Boolean(sb.on),
+            check("Steady shaky footage", () => Boolean(sb.on), (p, v) => { const x = C(p); x.stab = { strength: 0.5, ...(x.stab || {}), on: v }; if (v) setTimeout(() => app.analyseStab(c.media), 0); }, { rebuild: true }),
+            sb.on ? slider("Smoothness", { min: 0, max: 1, step: 0.05, get: () => (C(app.project).stab ? C(app.project).stab.strength : 0.5), set: (p, v) => { if (C(p).stab) C(p).stab.strength = v; }, fmt: (v) => (v < 0.34 ? "Light" : v < 0.67 ? "Medium" : "Strong") }) : null,
+            state ? h("p", { class: "ed-video-hint ed-video-stabstate", role: "status", text: state }) : null,
+            sb.on ? h("p", { class: "ed-video-hint", text: "Removes shake, not rotation. Stronger smoothing zooms in more." }) : null));
+        }
         const key = c.key || {};
         rightBody.append(section("Chroma key (green screen)", Boolean(key.on),
           check("Remove a colour", () => key.on, (p, v) => { const x = C(p); x.key = { color: "#00ff00", sim: 0.4, smooth: 0.08, spill: 0.5, ...(x.key || {}), on: v }; }, { rebuild: true }),
           key.on ? h("div", { class: "sx-seg ed-video-seg", role: "group", "aria-label": "Key colour" },
             ...[["#00ff00", "Green"], ["#0000ff", "Blue"]].map(([col, name]) => h("button", { type: "button", "aria-pressed": String((key.color || "").toLowerCase() === col), text: name, onClick: () => app.edit((p) => { C(p).key.color = col; }) }))) : null,
           key.on ? color("Key colour", () => C(app.project).key.color, (p, v) => { C(p).key.color = v; }) : null,
+          key.on ? h("div", { class: "ed-video-btnrow" }, h("button", {
+            type: "button", class: "btn btn--ghost btn--sm ed-video-pickbtn", "data-clip": c.id, "aria-pressed": String(app.keyPicking && app.keyPicking() === c.id),
+            text: app.keyPicking && app.keyPicking() === c.id ? "Click the preview…" : "Pick from the picture",
+            title: "Then click the background colour in the preview", onClick: () => (app.keyPicking() === c.id ? app.stopKeyPick() : app.startKeyPick(c.id)) })) : null,
           key.on ? slider("Strength", { min: 0.02, max: 1.2, step: 0.01, get: () => C(app.project).key.sim, set: (p, v) => { C(p).key.sim = v; }, fmt: pct }) : null,
           key.on ? slider("Edge softness", { min: 0, max: 0.5, step: 0.01, get: () => C(app.project).key.smooth, set: (p, v) => { C(p).key.smooth = v; }, fmt: pct }) : null,
           key.on ? slider("Spill removal", { min: 0, max: 1, step: 0.01, get: () => C(app.project).key.spill, set: (p, v) => { C(p).key.spill = v; }, fmt: pct }) : null,
@@ -627,8 +699,165 @@
       focusTransition = false;
     }
 
+    /* ---------------- split screen */
+    let layGap = 0, layRound = false;
+    /** Layout buttons (each draws its cells), gap and rounding, and Full frame. ids: the clips it acts on. */
+    function splitControls(ids, c) {
+      const apply = (key) => app.applyLayout(key, { ids, gap: layGap, r: layRound ? 0.05 : 0 });
+      const reapply = () => { const L = app.lastLayout; if (L && L.ids.some((id) => ids.includes(id))) app.applyLayout(L.key, { ids: L.ids, gap: layGap, r: layRound ? 0.05 : 0 }); };
+      const inBox = c ? Boolean(c.box) : app.project.clips.some((x) => ids.includes(x.id) && x.box);
+      return [
+        h("span", { class: "ed-video-label", text: "Split screen" }),
+        h("div", { class: "ed-video-layouts", role: "group", "aria-label": "Split-screen layouts" },
+          ...Object.entries(V.LAYOUTS).map(([k, L]) => h("button", { type: "button", class: "ed-video-laybtn", dataset: { layout: k }, title: L.name, "aria-label": `Split screen: ${L.name}`, onClick: () => apply(k) },
+            h("span", { class: "ed-video-lay", "aria-hidden": "true" }, ...L.cells.map(([x, y, w, hh], i) => h("i", { style: { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${hh * 100}%` }, text: String(i + 1) })))))),
+        h("div", { class: "ed-video-btnrow" },
+          h("div", { class: "sx-seg ed-video-seg", role: "group", "aria-label": "Gap between cells" },
+            ...[[0, "No gap"], [0.012, "Thin gap"], [0.03, "Wide gap"]].map(([v, t]) => h("button", { type: "button", "aria-pressed": String(layGap === v), text: t, onClick: (e) => { layGap = v; for (const x of e.currentTarget.parentNode.children) x.setAttribute("aria-pressed", String(x === e.currentTarget)); reapply(); } })))),
+        h("label", { class: "sx-check ed-video-check" }, (() => { const i = h("input", { type: "checkbox" }); i.checked = layRound; i.addEventListener("change", () => { layRound = i.checked; reapply(); }); return i; })(), h("span", { text: "Rounded corners" })),
+        h("p", { class: "ed-video-hint", text: c ? "The clip and the pictures playing with it on other tracks share the screen, main track first." : "The selected clips share the screen, main track first. Clips that play at another time move up to play alongside the first." }),
+        inBox ? h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.clearLayout(ids) }, h("span", { text: "Full frame again" })) : null,
+      ];
+    }
+
+    /* ---------------- curves and LUTs */
+    let curveCh = "m";
+    const CH_NAMES = [["m", "All"], ["r", "Red"], ["g", "Green"], ["b", "Blue"]];
+    const CH_COL = { m: "#e5e7eb", r: "#ef4444", g: "#22c55e", b: "#3b82f6" };
+    function gradeControls(C, c) {
+      const luts = app.project.luts || [];
+      const cur = c.lut && c.lut.id ? c.lut.id : "";
+      const lutRow = h("div", { class: "ed-video-chiprow ed-video-luts", role: "group", "aria-label": "LUT" },
+        h("button", { type: "button", class: "ed-video-chip", "aria-pressed": String(!cur), text: "No LUT", onClick: () => app.edit((p) => { C(p).lut = null; }) }),
+        ...luts.map((L) => h("button", { type: "button", class: "ed-video-chip", "aria-pressed": String(cur === L.id), title: `${L.name} (${L.size}³)`, text: L.name, onClick: () => app.edit((p) => { C(p).lut = { id: L.id, mix: (C(p).lut && C(p).lut.mix) ?? 1 }; }) })));
+      const lutInput = h("input", { type: "file", accept: ".cube", hidden: true, class: "ed-video-lutfile" });
+      lutInput.addEventListener("change", async () => {
+        const f = lutInput.files && lutInput.files[0];
+        lutInput.value = "";
+        if (!f) return;
+        if (!app.sel.has(c.id)) app.select([c.id]);
+        await app.importLut(f);
+      });
+      return [
+        h("span", { class: "ed-video-label", text: "Curves" }),
+        h("div", { class: "sx-seg ed-video-seg ed-video-curvech", role: "group", "aria-label": "Curve channel" },
+          ...CH_NAMES.map(([k, name]) => h("button", { type: "button", "aria-pressed": String(curveCh === k), text: name, onClick: (e) => { curveCh = k; for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); ed.redraw(); } }))),
+        (ed = curveEditor(C, c)).el,
+        h("div", { class: "ed-video-chiprow", role: "group", "aria-label": "Curve presets" },
+          ...Object.entries(V.CURVE_PRESETS).map(([k, pr]) => h("button", { type: "button", class: "ed-video-chip", dataset: { curve: k }, text: pr.name, onClick: () => app.edit((p) => { C(p).curves = JSON.parse(JSON.stringify(pr.cv)); }) })),
+          h("button", { type: "button", class: "ed-video-chip", text: "Reset curves", disabled: !V.hasCurves(c.curves) || null, onClick: () => app.edit((p) => { C(p).curves = null; }) })),
+        h("span", { class: "ed-video-label", text: "LUT (colour look-up table)" }),
+        lutRow,
+        h("div", { class: "ed-video-btnrow" },
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Load a .cube file (from Premiere, Resolve, Final Cut or a LUT pack)", onClick: () => lutInput.click() }, icon("upload", 15), h("span", { text: "Load .cube LUT" })),
+          cur ? h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Remove this LUT from the project (every clip that uses it)", onClick: () => app.removeLut(cur) }, icon("trash", 15), h("span", { text: "Remove LUT" })) : null,
+          lutInput),
+        cur ? slider("LUT intensity", { min: 0, max: 1, step: 0.01, get: () => (C(app.project).lut ? C(app.project).lut.mix ?? 1 : 1), set: (p, v) => { if (C(p).lut) C(p).lut.mix = v; }, fmt: pct }) : null,
+      ];
+    }
+    let ed = null;
+    /**
+     * A tone curve: click to add a point, drag to move it, drag it past its neighbour or double-click to remove it.
+     * The end points move up and down only. Keys: ← → pick a point, ↑ ↓ move it (⇧ for more), Delete removes it.
+     */
+    function curveEditor(C, c) {
+      const cv = h("canvas", { class: "ed-video-curve", tabindex: "0", role: "img", "aria-label": "Tone curve: click to add a point, drag points to shape it. Arrow keys move the chosen point." });
+      let active = -1;
+      const pts = () => { const x = C(app.project).curves; return V.cleanPoints(x && x[curveCh] ? x[curveCh] : [[0, 0], [1, 1]]); };
+      const setPts = (p, list) => {
+        const x = C(p);
+        const cl = V.cleanPoints(list);
+        const cvs = { ...(x.curves || {}) };
+        if (cl.every(([a, b]) => Math.abs(a - b) < 1e-4)) delete cvs[curveCh]; else cvs[curveCh] = cl;
+        x.curves = Object.keys(cvs).length ? cvs : null;
+      };
+      function redraw() {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const W = cv.clientWidth || 260, H = cv.clientHeight || 180;
+        if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+        if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+        const g = cv.getContext("2d");
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, W, H);
+        g.strokeStyle = "rgba(127,127,127,0.25)"; g.lineWidth = 1;
+        for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo((W * i) / 4, 0); g.lineTo((W * i) / 4, H); g.moveTo(0, (H * i) / 4); g.lineTo(W, (H * i) / 4); g.stroke(); }
+        g.beginPath(); g.moveTo(0, H); g.lineTo(W, 0); g.stroke();
+        const x = C(app.project).curves || {};
+        for (const k of ["r", "g", "b", "m"]) {
+          if (k !== curveCh && !x[k]) continue;
+          const t = V.curveTable(x[k] || [[0, 0], [1, 1]]);
+          g.strokeStyle = CH_COL[k]; g.globalAlpha = k === curveCh ? 1 : 0.35; g.lineWidth = k === curveCh ? 2 : 1;
+          g.beginPath();
+          for (let i = 0; i < 256; i++) { const px = (i / 255) * W, py = (1 - t[i]) * H; if (i) g.lineTo(px, py); else g.moveTo(px, py); }
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+        pts().forEach(([px, py], i) => {
+          g.beginPath(); g.arc(px * W, (1 - py) * H, i === active ? 6 : 4.5, 0, Math.PI * 2);
+          g.fillStyle = i === active ? CH_COL[curveCh] : "#111"; g.fill();
+          g.strokeStyle = CH_COL[curveCh]; g.lineWidth = 2; g.stroke();
+        });
+      }
+      const at = (e) => { const r = cv.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height))]; };
+      cv.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        cv.focus({ preventScroll: true });
+        const [x, y] = at(e);
+        const r = cv.getBoundingClientRect();
+        let list = pts();
+        let i = list.findIndex(([px, py]) => Math.hypot((px - x) * r.width, (py - y) * r.height) < 12);
+        app.begin();
+        if (i < 0) { list.push([x, y]); list.sort((a, b) => a[0] - b[0]); i = list.findIndex((q) => q[0] === x && q[1] === y); app.live((p) => setPts(p, list), { fromInspector: true }); }
+        active = i;
+        const last = list.length - 1, isEnd = i === 0 || i === last;
+        try { cv.setPointerCapture(e.pointerId); } catch { /* fine */ }
+        let gone = false;
+        const mv = (ev) => {
+          const [nx, ny] = at(ev);
+          const L2 = list.map((q) => q.slice());
+          const lo = i > 0 ? L2[i - 1][0] : 0, hi = i < L2.length - 1 ? L2[i + 1][0] : 1;
+          // Dragged well past a neighbour: the point goes (not the ends).
+          gone = !isEnd && (nx < lo - 0.04 || nx > hi + 0.04);
+          if (gone) L2.splice(i, 1);
+          else L2[i] = [isEnd ? L2[i][0] : Math.max(lo + 0.01, Math.min(hi - 0.01, nx)), ny];
+          app.live((p) => setPts(p, L2), { fromInspector: true });
+          redraw();
+        };
+        const up = () => { cv.removeEventListener("pointermove", mv); cv.removeEventListener("pointerup", up); cv.removeEventListener("pointercancel", up); if (gone) active = -1; app.commit({ fromInspector: true }); redraw(); };
+        cv.addEventListener("pointermove", mv); cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+        redraw();
+      });
+      cv.addEventListener("dblclick", (e) => {
+        const [x, y] = at(e);
+        const r = cv.getBoundingClientRect();
+        const list = pts();
+        const i = list.findIndex(([px, py]) => Math.hypot((px - x) * r.width, (py - y) * r.height) < 12);
+        if (i > 0 && i < list.length - 1) { list.splice(i, 1); active = -1; app.edit((p) => setPts(p, list), { fromInspector: true }); redraw(); }
+      });
+      cv.addEventListener("keydown", (e) => {
+        const list = pts();
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); active = Math.max(0, Math.min(list.length - 1, (active < 0 ? 0 : active) + (e.key === "ArrowRight" ? 1 : -1))); redraw(); return; }
+        if (active < 0 || active >= list.length) return;
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault(); e.stopPropagation();
+          list[active] = [list[active][0], Math.max(0, Math.min(1, list[active][1] + (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 0.05 : 0.01)))];
+          app.edit((p) => setPts(p, list), { fromInspector: true });
+          redraw();
+        } else if ((e.key === "Delete" || e.key === "Backspace") && active > 0 && active < list.length - 1) {
+          e.preventDefault(); e.stopPropagation();
+          list.splice(active, 1); active = -1;
+          app.edit((p) => setPts(p, list), { fromInspector: true });
+          redraw();
+        }
+      });
+      requestAnimationFrame(redraw);
+      return { el: cv, redraw };
+    }
+
     const KF_LABEL = { x: "Horizontal", y: "Vertical", scale: "Scale", opacity: "Opacity", volume: "Volume" };
-    const EASE_NAMES = [["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["inout", "Ease in and out"], ["hold", "Hold"]];
+    const EASE_NAMES = [["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["inout", "Ease in and out"], ["smooth", "Smooth"], ["back", "Overshoot"], ["elastic", "Elastic"], ["bounce", "Bounce"], ["hold", "Hold"], ["bez", "Custom curve"]];
+    let easeProp = null; // the keyframe row whose easing the graph shows (the last one used)
     const kfFmt = (v) => `${Math.round(v * 100)}%`;
     /** Keyframes: one row per property with add/remove at the playhead, previous/next and the easing that leaves the keyframe. */
     function keyframeSection(C, c, props, d) {
@@ -646,7 +875,15 @@
         const easing = h("select", { class: "ed-video-select ed-video-kf-ease", "aria-label": `${KF_LABEL[prop]} easing`, disabled: !seg || null, title: "Easing from this keyframe to the next" });
         for (const [v, t] of EASE_NAMES) easing.append(h("option", { value: v, text: t }));
         easing.value = seg ? seg.e || "linear" : "linear";
-        easing.addEventListener("change", () => app.edit((p) => { const x = (V.kfList(C(p), prop) || []).find((q) => Math.abs(q.t - seg.t) < 1e-6); if (x) x.e = easing.value; }));
+        easing.addEventListener("change", () => { easeProp = prop; app.edit((p) => {
+          const x = (V.kfList(C(p), prop) || []).find((q) => Math.abs(q.t - seg.t) < 1e-6);
+          if (!x) return;
+          // A custom curve starts from the shape that was there.
+          if (easing.value === "bez") x.b = (x.e === "bez" && x.b) || (V.EASE_BEZ[x.e] || [0.25, 0.1, 0.25, 1]).slice();
+          else delete x.b;
+          x.e = easing.value;
+        }); });
+        easing.addEventListener("focus", () => { if (easeProp !== prop && seg) { easeProp = prop; refreshGraph(); } });
         const toggle = h("button", { type: "button", class: `ed-video-kf-btn${at ? " is-on" : ""}`, "aria-pressed": String(Boolean(at)), disabled: !inside || null,
           "aria-label": at ? `Remove ${KF_LABEL[prop]} keyframe` : `Add ${KF_LABEL[prop]} keyframe`, title: at ? "Remove the keyframe at the playhead" : "Add a keyframe at the playhead",
           onClick: () => app.edit((p) => {
@@ -664,12 +901,103 @@
           iconBtn("prev", `Previous ${KF_LABEL[prop]} keyframe`, () => app.seek(c.start + prev.t), { size: 15, class: "ed-video-ib--xs", attrs: { disabled: !prev || null } }),
           toggle,
           iconBtn("next", `Next ${KF_LABEL[prop]} keyframe`, () => app.seek(c.start + next.t), { size: 15, class: "ed-video-ib--xs", attrs: { disabled: !next || null } }),
-          easing,
-          k.length ? iconBtn("trash", `Clear ${KF_LABEL[prop]} keyframes`, () => app.edit((p) => { const x = C(p); const v = V.animVal(x, prop, Math.max(0, local)); if (x.kf) delete x.kf[prop]; app.setAnim(x, prop, v); }), { size: 14, class: "ed-video-ib--xs" }) : h("span", { class: "ed-video-kf-pad" }));
+          k.length ? iconBtn("trash", `Clear ${KF_LABEL[prop]} keyframes`, () => app.edit((p) => { const x = C(p); const v = V.animVal(x, prop, Math.max(0, local)); if (x.kf) delete x.kf[prop]; app.setAnim(x, prop, v); }), { size: 14, class: "ed-video-ib--xs" }) : h("span", { class: "ed-video-kf-pad" }),
+          // The easing only matters once there is a keyframe; it gets its own line so the row fits a narrow panel.
+          k.length ? easing : null);
       });
+      // The easing graph of one row: the last one used, else the first with a keyframe before the playhead.
+      const segOf = (prop) => { const k = V.kfList(c, prop) || []; return [...k].reverse().find((x) => x.t <= local + tol) || null; };
+      const graphBox = h("div", { class: "ed-video-easebox" });
+      function refreshGraph() {
+        const gp = [easeProp, ...props].find((pr) => pr && props.includes(pr) && segOf(pr) && (V.kfList(c, pr) || []).length > 1);
+        graphBox.replaceChildren(...(gp ? easeGraph(C, c, gp, segOf(gp)) : []));
+      }
+      refreshGraph();
       return section("Keyframes", any,
         h("p", { class: "ed-video-hint", text: inside ? "Add a keyframe, move the playhead, then change the value: the clip animates between keyframes." : "Move the playhead over this clip to add keyframes." }),
-        ...rows);
+        ...rows, graphBox);
+    }
+    /**
+     * The shape of one easing (time across, value up, with room above and below for overshoot). A custom curve
+     * has two handles to drag and four number fields.
+     */
+    function easeGraph(C, c, prop, seg) {
+      const name = (EASE_NAMES.find(([v]) => v === (seg.e || "linear")) || EASE_NAMES[0])[1];
+      const cv = h("canvas", { class: "ed-video-easegraph", role: "img", dataset: { prop }, "aria-label": `${KF_LABEL[prop]} easing: ${name}` });
+      const isBez = seg.e === "bez" && Array.isArray(seg.b);
+      let bz = isBez ? seg.b.slice() : null;
+      const fnNow = () => (bz ? V.bezier(...bz) : V.easeOf(seg));
+      const span = () => { let lo = -0.25, hi = 1.25; const f = fnNow(); for (let i = 0; i <= 64; i++) { const y = f(i / 64); lo = Math.min(lo, y - 0.05); hi = Math.max(hi, y + 0.05); } if (bz) { lo = Math.min(lo, bz[1] - 0.05, bz[3] - 0.05); hi = Math.max(hi, bz[1] + 0.05, bz[3] + 0.05); } return [lo, hi]; };
+      let rng = span();
+      const pad = 8;
+      const geo = () => { const W = cv.clientWidth || 240, H = cv.clientHeight || 110; return { W, H, X: (u) => pad + u * (W - 2 * pad), Y: (v) => pad + (1 - (v - rng[0]) / (rng[1] - rng[0])) * (H - 2 * pad) }; };
+      function redraw() {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const { W, H, X, Y } = geo();
+        if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+        if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+        const g = cv.getContext("2d");
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, W, H);
+        g.strokeStyle = "rgba(127,127,127,0.35)"; g.lineWidth = 1; g.setLineDash([3, 3]);
+        g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(1), Y(0)); g.moveTo(X(0), Y(1)); g.lineTo(X(1), Y(1)); g.stroke();
+        g.setLineDash([]);
+        const f = fnNow();
+        const acc = getComputedStyle(cv).color || "#0a84ff";
+        if (bz) {
+          g.strokeStyle = "rgba(127,127,127,0.8)";
+          g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(bz[0]), Y(bz[1])); g.moveTo(X(1), Y(1)); g.lineTo(X(bz[2]), Y(bz[3])); g.stroke();
+        }
+        g.strokeStyle = acc; g.lineWidth = 2;
+        g.beginPath();
+        for (let i = 0; i <= 96; i++) { const u = i / 96, px = X(u), py = Y(f(u)); if (i) g.lineTo(px, py); else g.moveTo(px, py); }
+        g.stroke();
+        if (bz) for (const [hx, hy] of [[bz[0], bz[1]], [bz[2], bz[3]]]) { g.beginPath(); g.arc(X(hx), Y(hy), 5, 0, Math.PI * 2); g.fillStyle = acc; g.fill(); }
+      }
+      const out = [h("div", { class: "ed-video-easehead", text: `${KF_LABEL[prop]} easing: ${name}` }), cv];
+      const setBz = (p, b) => { const x = (V.kfList(C(p), prop) || []).find((q) => Math.abs(q.t - seg.t) < 1e-6); if (x) { x.e = "bez"; x.b = b.slice(); } };
+      if (bz) {
+        cv.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          const { X, Y } = geo();
+          const r = cv.getBoundingClientRect();
+          const mx = e.clientX - r.left, my = e.clientY - r.top;
+          const d1 = Math.hypot(mx - X(bz[0]), my - Y(bz[1])), d2 = Math.hypot(mx - X(bz[2]), my - Y(bz[3]));
+          if (Math.min(d1, d2) > 16) return;
+          e.preventDefault();
+          const which = d1 <= d2 ? 0 : 2;
+          const r0 = rng.slice(); // the scale stays put while dragging
+          try { cv.setPointerCapture(e.pointerId); } catch { /* fine */ }
+          app.begin();
+          const mv = (ev) => {
+            const { W, H } = geo();
+            const u = (ev.clientX - r.left - pad) / (W - 2 * pad), v = r0[0] + (1 - (ev.clientY - r.top - pad) / (H - 2 * pad)) * (r0[1] - r0[0]);
+            bz[which] = Math.round(Math.max(0, Math.min(1, u)) * 100) / 100;
+            bz[which + 1] = Math.round(Math.max(-1, Math.min(2, v)) * 100) / 100;
+            app.live((p) => setBz(p, bz), { fromInspector: true });
+            for (let i = 0; i < 4; i++) nums[i].value = String(bz[i]);
+            redraw();
+          };
+          const up = () => { cv.removeEventListener("pointermove", mv); cv.removeEventListener("pointerup", up); cv.removeEventListener("pointercancel", up); app.commit({ fromInspector: true }); rng = span(); redraw(); };
+          cv.addEventListener("pointermove", mv); cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+        });
+        const labels = ["Handle 1 time", "Handle 1 value", "Handle 2 time", "Handle 2 value"];
+        const nums = labels.map((lab, i) => {
+          const inp = h("input", { type: "number", class: "ed-video-num", step: "0.01", min: i % 2 ? "-1" : "0", max: i % 2 ? "2" : "1", value: String(bz[i]), "aria-label": `${KF_LABEL[prop]} ${lab}` });
+          inp.addEventListener("change", () => {
+            const v = Number(inp.value);
+            if (!isFinite(v)) { inp.value = String(bz[i]); return; }
+            bz[i] = Math.max(i % 2 ? -1 : 0, Math.min(i % 2 ? 2 : 1, v));
+            inp.value = String(bz[i]);
+            app.edit((p) => setBz(p, bz), { fromInspector: true });
+            rng = span(); redraw();
+          });
+          return inp;
+        });
+        out.push(h("div", { class: "ed-video-bez" }, ...nums), h("p", { class: "ed-video-hint", text: TOUCH ? "Drag the two dots to shape the curve." : "Drag the two dots, or type the handles (like CSS cubic-bezier)." }));
+      }
+      requestAnimationFrame(redraw);
+      return out;
     }
 
     function textControls(C, c) {
@@ -968,10 +1296,72 @@
       const sumEl = h("div", { class: "ed-video-summary", "aria-live": "polite" }, h("b", { text: summary }), note ? h("span", { text: note }) : null, warn ? h("span", { class: "ed-video-warn", role: "note", text: warn }) : null);
       const status = h("div", { class: "ed-video-exstatus", role: "status", "aria-live": "polite" });
       const meter = h("div", { class: "ed-video-meter", hidden: true, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Export progress" }, h("i"));
-      const goBtn = h("button", { type: "button", class: "btn btn--primary", disabled: disabled || null, onClick: () => runExport({ W, H, a, b, realtime, mrType, status, meter, goBtn, cancelBtn }) }, icon("download", 16), h("span", { text: "Export" }));
-      const cancelBtn = h("button", { type: "button", class: "btn btn--ghost", text: "Cancel", onClick: () => { if (ex.busy && ex.abort) ex.abort.abort(); else dlg.close(); } });
-      dlg.append(h("div", { class: "ed-video-dlg-foot" }, sumEl, meter, status, h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, cancelBtn, goBtn)));
+      const go = () => (disabled ? Promise.resolve(null) : runExport({ W, H, a, b, realtime, mrType, status, meter, goBtn, cancelBtn }));
+      exportGo = go;
+      const goBtn = h("button", { type: "button", class: "btn btn--primary", disabled: disabled || queue.running || null, onClick: () => go() }, icon("download", 16), h("span", { text: "Export" }));
+      const cancelBtn = h("button", { type: "button", class: "btn btn--ghost", text: ex.busy ? "Cancel export" : "Cancel", onClick: () => { if (ex.busy && ex.abort) { if (queue.running) queue.stop = true; ex.abort.abort(); } else dlg.close(); } });
+      // Queue: these settings as one more file, then every file in one go.
+      const pr0 = EX_PRESETS.find((x) => x.id === ex.preset);
+      const fmtName = { mp4: "MP4", webm: "WebM", gif: "GIF", png: "PNG frame", mp3: "MP3", srt: "SRT", vtt: "VTT" }[ex.format] || ex.format;
+      const dimsText = ex.format === "gif" ? `${ex.gifW}×${Math.round((ex.gifW * H) / W / 2) * 2}` : ["mp3", "srt", "vtt"].includes(ex.format) ? "" : `${W}×${H}`;
+      const addBtn = h("button", { type: "button", class: "btn btn--ghost ed-video-queueadd", disabled: disabled || queue.running || queue.jobs.length >= 12 || null, title: "Keep these settings in the queue and choose more; then export them all in one go", onClick: () => {
+        const opts = {};
+        for (const k of JOB_KEYS) opts[k] = ex[k];
+        // Videos are told apart by preset or shape and size; other formats by their extension (numbered if repeated).
+        let tag = ex.format === "png" ? "frame" : !["mp4", "webm"].includes(ex.format) ? "" : pr0 ? pr0.id : `${s.aspect.replace(":", "x")}-${Math.min(W, H)}p`;
+        const base = tag;
+        for (let i = 2; queue.jobs.some((j) => j.tag === tag && j.opts.format === ex.format); i++) tag = base ? `${base}-${i}` : String(i);
+        queue.jobs.push({ opts, tag, label: [pr0 ? pr0.name : null, fmtName, dimsText, ex.aspect !== "project" ? s.aspect : null].filter(Boolean).join(" · "), state: "waiting", result: null });
+        renderExport();
+      } }, icon("plus", 16), h("span", { text: "Add to queue" }));
+      let qEl = null;
+      if (queue.jobs.length) {
+        const STATE = { waiting: "", running: "exporting…", done: "", failed: "failed", cancelled: "cancelled", skipped: "not exported" };
+        qEl = h("div", { class: "ed-video-queue", role: "group", "aria-label": "Export queue" },
+          h("div", { class: "ed-video-queue-head" }, h("b", { text: `Queue · ${queue.jobs.length} file${queue.jobs.length === 1 ? "" : "s"}` }),
+            queue.running ? null : h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { queue.jobs = []; renderExport(); } })),
+          h("ol", {}, ...queue.jobs.map((j, i) => h("li", { class: `is-${j.state}`, dataset: { state: j.state } },
+            h("span", { class: "ed-video-queue-name", text: j.label }),
+            h("span", { class: "ed-video-queue-state", text: j.result ? `${j.result.name} · ${fmtBytes(j.result.size)}` : STATE[j.state] }),
+            queue.running ? null : iconBtn("close", `Remove ${j.label} from the queue`, () => { queue.jobs.splice(i, 1); renderExport(); }, { size: 14, class: "ed-video-ib--xs" })))),
+        );
+      }
+      const allBtn = queue.jobs.length ? h("button", { type: "button", class: "btn btn--primary ed-video-queuego", disabled: queue.running || ex.busy || null, onClick: () => app.exportQueue.run() }, icon("download", 16), h("span", { text: `Export all ${queue.jobs.length}` })) : null;
+      dlg.append(h("div", { class: "ed-video-dlg-foot" }, sumEl, meter, status, qEl,
+        h("div", { class: "ed-video-btnrow ed-video-dlg-btns" }, cancelBtn, addBtn, goBtn, allBtn)));
+      if (allBtn) goBtn.className = "btn btn--ghost";
     }
+    /* ---------------- export queue */
+    const JOB_KEYS = ["format", "res", "quality", "range", "mp3rate", "gifW", "gifFps", "fps", "aspect", "frame", "preset", "limitMB", "customMB"];
+    const queue = { jobs: [], running: false, stop: false };
+    app.exportQueue = {
+      get jobs() { return queue.jobs; },
+      /** Add the dialog's current settings (or these) as a job. */
+      add(job) { if (job) Object.assign(ex, job); renderExport(); const b = dlg.querySelector(".ed-video-queueadd"); if (b && !b.disabled) b.click(); return queue.jobs.length; },
+      clear() { if (!queue.running) { queue.jobs = []; renderExport(); } },
+      /** Export every job in turn; resolves to the files (null for one that failed or was cancelled). */
+      async run() {
+        if (queue.running || ex.busy || !queue.jobs.length) return [];
+        queue.running = true; queue.stop = false;
+        for (const j of queue.jobs) { j.state = "waiting"; j.result = null; }
+        const out = [];
+        for (const j of queue.jobs) {
+          if (queue.stop) { j.state = "skipped"; out.push(null); continue; }
+          j.state = "running";
+          Object.assign(ex, j.opts, { nameTag: j.tag || null });
+          renderExport();
+          const blob = exportGo ? await exportGo() : null;
+          j.state = blob ? "done" : queue.stop ? "cancelled" : "failed";
+          j.result = blob ? { name: app.lastExport.name, size: blob.size, blob } : null;
+          out.push(blob);
+        }
+        queue.running = false; ex.nameTag = null;
+        renderExport();
+        const ok = out.filter(Boolean).length;
+        app.toast(ok === out.length ? `All ${ok} exports are done.` : `${ok} of ${out.length} exports done.`);
+        return out;
+      },
+    };
     /** 16-bit PCM WAV of a rendered AudioBuffer (the engine's MP3 encoder reads WAV). */
     function wavOf(buf) {
       const ch = Math.min(2, buf.numberOfChannels), n = buf.length;
@@ -999,8 +1389,17 @@
         signal,
       };
     }
+    let exportGo = null;
+    /** Export with these dialog settings ({ format, res, quality, aspect, frame, … }); resolves to the file, or null. */
+    app.exportWith = async (job = {}) => {
+      if (ex.busy) return null;
+      if (!dlg.open) await app.openExport();
+      Object.assign(ex, job);
+      renderExport();
+      return exportGo ? exportGo() : null;
+    };
     async function runExport({ W, H, a, b, realtime, mrType, status, meter, goBtn, cancelBtn }) {
-      if (ex.busy) return;
+      if (ex.busy) return null;
       ex.busy = true;
       ex.abort = new AbortController();
       if (app.playing) app.player.pause();
@@ -1091,6 +1490,8 @@
           name = `${stemName()}.${/mp4/.test(mrType) ? "mp4" : "webm"}`;
           extra = "real-time recording";
         }
+        // A queued job adds its preset or shape to the name, so the files do not overwrite each other.
+        if (ex.nameTag) name = name.replace(/(\.[a-z0-9]+)$/i, `-${String(ex.nameTag).replace(/[^\w-]+/g, "")}$1`);
         const secsTaken = (performance.now() - started) / 1000;
         setP(1);
         app.lastExport = { blob, name, seconds: secsTaken, duration: dur, format: fmt };
@@ -1100,6 +1501,7 @@
         goBtn.disabled = false;
         goBtn.replaceChildren(icon("download", 16), h("span", { text: "Download again" }));
         goBtn.onclick = (e) => { e.stopImmediatePropagation(); app.ctx.download(blob, name, blob.type); };
+        return blob;
       } catch (e) {
         meter.hidden = true;
         const cancelled = (e && (e.code === "E-CANCELLED" || e.name === "AbortError")) || Boolean(ex.abort && ex.abort.signal.aborted);
@@ -1110,6 +1512,7 @@
           status.append(h("span", { class: "ed-video-err", text: `Export failed: ${(e && e.message) || e}. Try a lower resolution, or WebM.` }), h("code", { class: "ed-video-code", text: (e && e.code) || "E-VIDEO-EXPORT" }));
         }
         goBtn.disabled = false;
+        return null;
       } finally {
         ex.busy = false; ex.abort = null;
         cancelBtn.textContent = "Close";
@@ -1193,6 +1596,10 @@
     let mediaRaf = 0;
     app.on("media", () => { cancelAnimationFrame(mediaRaf); mediaRaf = requestAnimationFrame(() => { if (tab === "media") renderLeft(); if (app.sel.size === 1) renderInspector(); }); });
     app.on("time", () => { if (!app.playing) onTime(); });
+    app.on("proxystore", () => { if (tab === "project") renderLeft(); });
+    app.on("picking", (id) => {
+      for (const b of app.root.querySelectorAll(".ed-video-pickbtn")) { const on = id != null && b.dataset.clip === id; b.setAttribute("aria-pressed", String(on)); b.textContent = on ? "Click the preview…" : "Pick from the picture"; }
+    });
     app.on("recording", () => { app.root.classList.toggle("is-recording", Boolean(app.recording)); if (tab === "audio") renderLeft(); });
     app.on("focus", (what) => { if (what === "transition") { focusTransition = true; renderInspector(); if (isPhone()) openSheet("right"); } });
     renderLeft();

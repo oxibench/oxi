@@ -149,6 +149,13 @@
       duck: { on: bool(o.duck && o.duck.on), level: num(o.duck && o.duck.level, 0.3, 0, 1) },
     };
     if (o.captions && typeof o.captions === "object") p.captions = { burn: bool(o.captions.burn, true) };
+    // LUTs: at most 32, each a base64 table whose length matches its size exactly (video-grade.js).
+    const lutIds = new Set();
+    for (const L of (Array.isArray(o.luts) ? o.luts : []).slice(0, 32)) {
+      if (!L || !id(L.id) || lutIds.has(L.id) || !Number.isInteger(L.size) || !NS.lutFromString || !NS.lutFromString(L.data, L.size)) continue;
+      (p.luts = p.luts || []).push({ id: L.id, name: str(L.name, "LUT", 80), size: L.size, data: L.data });
+      lutIds.add(L.id);
+    }
     for (const m of o.media || []) {
       if (!m || !id(m.id)) continue;
       p.media.push({ id: m.id, name: str(m.name, "media", 255), kind: oneOf(m.kind, ["video", "image", "audio"], "video"), size: num(m.size, 0, 0, 1e13), mime: str(m.mime, "", 100),
@@ -170,7 +177,14 @@
       const out = {};
       for (const prop of NS.KF_PROPS) {
         if (!Array.isArray(k[prop])) continue;
-        const list = k[prop].slice(0, 500).filter((x) => x && typeof x === "object").map((x) => ({ t: num(x.t, 0, 0, 86400), v: num(x.v, 0, -100, 100), e: oneOf(x.e, Object.keys(NS.EASES), "linear") }));
+        const list = k[prop].slice(0, 500).filter((x) => x && typeof x === "object").map((x) => {
+          const q = { t: num(x.t, 0, 0, 86400), v: num(x.v, 0, -100, 100), e: oneOf(x.e, Object.keys(NS.EASES), "linear") };
+          if (q.e === "bez") {
+            if (Array.isArray(x.b) && x.b.length === 4) q.b = [num(x.b[0], 0.25, 0, 1), num(x.b[1], 0.1, -1, 2), num(x.b[2], 0.25, 0, 1), num(x.b[3], 1, -1, 2)];
+            else q.e = "linear";
+          }
+          return q;
+        });
         if (list.length) out[prop] = list.sort((a, b) => a.t - b.t);
       }
       return Object.keys(out).length ? out : null;
@@ -195,6 +209,14 @@
         temp: num(c.temp, 0, -1, 1), tint: num(c.tint, 0, -1, 1), look: c.look && NS.LOOKS[c.look] ? c.look : "none", role: c.role === "voice" ? "voice" : null,
       };
       if (c.bgBlur === true) x.bgBlur = true;
+      if (c.stab && typeof c.stab === "object" && type === "video") x.stab = { on: bool(c.stab.on), strength: num(c.stab.strength, 0.5, 0, 1) };
+      if (c.box && typeof c.box === "object") {
+        const bx = { x: num(c.box.x, 0, 0, 1), y: num(c.box.y, 0, 0, 1), w: num(c.box.w, 1, 0.02, 1), h: num(c.box.h, 1, 0.02, 1), r: num(c.box.r, 0, 0, 0.5) };
+        bx.w = Math.min(bx.w, 1 - bx.x); bx.h = Math.min(bx.h, 1 - bx.y);
+        if (bx.w >= 0.02 && bx.h >= 0.02) x.box = bx;
+      }
+      if (NS.cleanCurves) { const cv = NS.cleanCurves(c.curves); if (cv) x.curves = cv; }
+      if (c.lut && typeof c.lut === "object" && lutIds.has(c.lut.id)) x.lut = { id: c.lut.id, mix: num(c.lut.mix, 1, 0, 1) };
       if (typeof c.motion === "string" && NS.MOTIONS && NS.MOTIONS[c.motion]) x.motion = c.motion;
       if (c.freeze !== undefined && c.freeze !== null) x.freeze = num(c.freeze, 0, 0, 86400);
       if (c.caption) x.caption = true;

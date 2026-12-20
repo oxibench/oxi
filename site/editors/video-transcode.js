@@ -335,5 +335,97 @@
     return { times, width: geo.W, height: geo.H };
   }
 
-  Object.assign(NS, { browserDecodes, toH264, toApng, framesAt, frameTimes });
+  /* ---- camera shake: the picture's movement from frame to frame (for Stabilise) */
+  /** Grey copy of a frame at w×h, as floats. */
+  function greyOf(g, w, h) {
+    const d = g.getImageData(0, 0, w, h).data, out = new Float32Array(w * h);
+    for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    return out;
+  }
+  /** Half-size copy (2×2 average). */
+  function half(a, w, h) {
+    const w2 = w >> 1, h2 = h >> 1, out = new Float32Array(w2 * h2);
+    for (let y = 0; y < h2; y++) for (let x = 0; x < w2; x++) { const i = 2 * y * w + 2 * x; out[y * w2 + x] = (a[i] + a[i + 1] + a[i + w] + a[i + w + 1]) / 4; }
+    return out;
+  }
+  /** Mean absolute difference of b shifted by (dx, dy) against a, over the middle of the picture. */
+  function sad(a, b, w, h, dx, dy, m, step) {
+    let s = 0, n = 0;
+    for (let y = m; y < h - m; y += step) {
+      const yb = y + dy, ra = y * w, rb = yb * w;
+      for (let x = m; x < w - m; x += step) { const v = a[ra + x] - b[rb + x + dx]; s += v < 0 ? -v : v; n++; }
+    }
+    return n ? s / n : Infinity;
+  }
+  /** The (dx, dy) that best lines b up with a, searching ±r around (cx, cy); with a sub-pixel fit. */
+  function bestShift(a, b, w, h, cx, cy, r, m, step) {
+    let best = Infinity, bx = cx, by = cy;
+    const cost = new Map();
+    for (let dy = cy - r; dy <= cy + r; dy++) for (let dx = cx - r; dx <= cx + r; dx++) {
+      if (Math.abs(dx) >= m || Math.abs(dy) >= m) continue;
+      const v = sad(a, b, w, h, dx, dy, m, step);
+      cost.set(`${dx},${dy}`, v);
+      if (v < best) { best = v; bx = dx; by = dy; }
+    }
+    const at = (x, y) => cost.get(`${x},${y}`) ?? sad(a, b, w, h, x, y, m, step);
+    const sub = (l, c, r2) => { const den = l - 2 * c + r2; return den > 1e-9 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r2)) / den)) : 0; };
+    const fx = Math.abs(bx) + 1 < m ? sub(at(bx - 1, by), best, at(bx + 1, by)) : 0;
+    const fy = Math.abs(by) + 1 < m ? sub(at(bx, by - 1), best, at(bx, by + 1)) : 0;
+    return [bx, by, bx + fx, by + fy];
+  }
+  /**
+   * Where the picture sits in each frame, relative to the first, sampled `fps` times a second:
+   * { fps, x: number[], y: number[] } in fractions of the frame width and height (x grows when the scene moves
+   * right). Global shift only (no rotation), found by block matching on a small grey copy, coarse to fine.
+   * null when this browser cannot decode the video.
+   */
+  async function motionPath(file, opts = {}) {
+    const { onProgress = () => {}, cancelled = () => false } = opts;
+    const p = await probe(file);
+    if (!p) return null;
+    const { d, info } = p;
+    const geo = geometry(info);
+    if (!(geo.W > 0 && geo.H > 0)) return null;
+    const rate = geo.length > 0 ? geo.count / geo.length : 30;
+    const fps = Math.max(2, Math.min(30, Number(opts.fps) || 30, Math.round(rate)));
+    // One sample per frame time i / fps that the clip covers (up to 30 minutes).
+    const n = Math.max(1, Math.min(Math.round(geo.length * fps), 30 * 60 * fps));
+    const w = 256, hh = Math.max(32, Math.round((w * geo.H) / geo.W / 4) * 4);
+    const canvas = canvasOf(w, hh);
+    const g = canvas.getContext("2d", { willReadFrequently: true });
+    const src = new NS.DecoderSource(file, { ...info, bytes: d.bytes });
+    const x = [0], y = [0];
+    let prev = null, prev2 = null, cx = 0, cy = 0;
+    try {
+      for (let i = 0; i < n; i++) {
+        if (cancelled()) throw cancelledError();
+        // Half a frame in, so rounding never lands on the frame before.
+        const frame = await src.frameAt(geo.t0 + Math.min((i + 0.5) / fps, Math.max(0, geo.length - 1e-3)));
+        if (!frame) break;
+        g.clearRect(0, 0, w, hh);
+        geo.draw(g, frame, w, hh);
+        const cur = greyOf(g, w, hh), cur2 = half(cur, w, hh);
+        if (prev) {
+          // Coarse: half size, within a fifth of the short side of where the last movement points.
+          const m2 = Math.round((Math.min(w, hh) / 2) * 0.2);
+          const c0 = bestShift(prev2, cur2, w >> 1, hh >> 1, Math.round(cx / 2), Math.round(cy / 2), m2 - 1, m2, 2);
+          // Fine: full size, ±2 around twice the coarse answer.
+          const m1 = Math.round(Math.min(w, hh) * 0.2) + 4;
+          const c1 = bestShift(prev, cur, w, hh, c0[0] * 2, c0[1] * 2, 2, m1, 1);
+          cx = c1[2]; cy = c1[3];
+          // What was at x in the last frame is at x + shift in this one: the scene moved by +shift.
+          x.push(x[x.length - 1] + c1[2] / w);
+          y.push(y[y.length - 1] + c1[3] / hh);
+        }
+        prev = cur; prev2 = cur2;
+        onProgress(i + 1, n);
+      }
+    } finally {
+      src.close();
+    }
+    const r5 = (v) => Math.round(v * 1e5) / 1e5;
+    return { fps, x: x.map(r5), y: y.map(r5) };
+  }
+
+  Object.assign(NS, { browserDecodes, toH264, toApng, framesAt, frameTimes, motionPath });
 })();

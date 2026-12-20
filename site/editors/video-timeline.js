@@ -43,49 +43,78 @@
     const MINPPS = 4, MAXPPS = 600;
     const ppsToRange = (p) => Math.round((Math.log(p / MINPPS) / Math.log(MAXPPS / MINPPS)) * 1000);
     const rangeToPps = (v) => MINPPS * (MAXPPS / MINPPS) ** (v / 1000);
-    const laneW = () => Math.max(0, scroller.clientWidth - headW);
+    // The lane width is read once per render (before any DOM writes), so drawing never forces a layout.
+    let laneWc = null, rulerH = 0, rulerCss = null;
+    /** Theme colours for the ruler, read while the styles are clean (at the start of a render). */
+    function readCss() {
+      const css = getComputedStyle(app.root);
+      rulerCss = { tx: css.getPropertyValue("--text-tertiary").trim() || "#888", acc: css.getPropertyValue("--accent-primary").trim() || "#3b82f6", mono: css.getPropertyValue("--font-mono") || "monospace" };
+      headW = parseFloat(css.getPropertyValue("--ed-video-head-w")) || 112;
+    }
+    const laneW = () => (laneWc !== null ? laneWc : (laneWc = Math.max(0, scroller.clientWidth - headW)));
     const xOf = (t) => t * app.pps;
     const tOf = (clientX) => {
       const r = scroller.getBoundingClientRect();
       return Math.max(0, (clientX - r.left - headW + scroller.scrollLeft) / app.pps);
     };
     let clipEls = new Map();
+    let rowEls = new Map(); // track id -> { row, lane, sig }
     let fitted = false;
 
-    /* ---------------- render */
+    /* ---------------- render
+     * Elements are kept between renders: a clip whose look has not changed keeps its element (and its filmstrip
+     * canvas) and only gets its position updated, so a drag among hundreds of clips rebuilds one or two of them. */
     function contentWidth() {
       const d = app.duration();
       return headW + Math.max(laneW() * 1.2, (d + Math.max(10, d * 0.25)) * app.pps);
     }
     function render() {
-      headW = parseFloat(getComputedStyle(app.root).getPropertyValue("--ed-video-head-w")) || 112;
+      readCss();
+      laneWc = null;
+      laneW();
+      rulerH = ruler.clientHeight || 26;
       const p = app.project;
       const W = contentWidth();
-      content.style.width = `${W}px`;
-      rows.textContent = "";
-      clipEls = new Map();
-      const mainIdx = new Map(V.mainClips(p).map((c, i) => [c.id, i]));
+      if (content._w !== W) { content._w = W; content.style.width = `${W}px`; }
+      const main = V.mainClips(p);
+      const mainIdx = new Map(main.map((c, i) => [c.id, i]));
+      const nextRows = new Map(), nextEls = new Map(), order = [];
       for (const tr of p.tracks) {
-        const lane = h("div", { class: "ed-video-tl-lane", dataset: { track: tr.id }, style: { width: `${W - headW}px` } });
         const clips = p.clips.filter((c) => c.track === tr.id);
-        const isEmpty = !clips.length;
-        const head = h("div", { class: "ed-video-tl-head" },
-          h("span", { class: "ed-video-tl-tname", text: tr.name, title: tr.name }),
-          h("span", { class: "ed-video-tl-tbtns" },
-            tr.kind !== "audio" ? iconBtn(tr.hidden ? "eyeoff" : "eye", tr.hidden ? `Show ${tr.name}` : `Hide ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.hidden = !t.hidden; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.hidden) } }) : null,
-            iconBtn(tr.muted ? "mute" : "vol", tr.muted ? `Unmute ${tr.name}` : `Mute ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.muted = !t.muted; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.muted) } }),
-            tr.kind !== "main" && isEmpty && p.tracks.filter((x) => x.kind === tr.kind).length > 1
-              ? iconBtn("close", `Remove ${tr.name}`, () => app.edit((pp) => { pp.tracks = pp.tracks.filter((x) => x.id !== tr.id); }), { size: 14, class: "ed-video-ib--xs" })
-              : null),
-        );
-        const row = h("div", { class: `ed-video-tl-row ed-video-tl-row--${tr.kind}${tr.hidden ? " is-hidden" : ""}${tr.muted ? " is-muted" : ""}`, dataset: { track: tr.id } }, head, lane);
-        for (const c of clips) {
-          const ce = clipEl(c, tr, mainIdx);
-          lane.append(ce);
-          clipEls.set(c.id, ce);
+        const removable = tr.kind !== "main" && !clips.length && p.tracks.filter((x) => x.kind === tr.kind).length > 1;
+        const rsig = `${tr.name}|${tr.kind}|${tr.hidden}|${tr.muted}|${removable}`;
+        let R = rowEls.get(tr.id);
+        if (!R || R.sig !== rsig) {
+          const lane = R ? R.lane : h("div", { class: "ed-video-tl-lane", dataset: { track: tr.id } });
+          const head = h("div", { class: "ed-video-tl-head" },
+            h("span", { class: "ed-video-tl-tname", text: tr.name, title: tr.name }),
+            h("span", { class: "ed-video-tl-tbtns" },
+              tr.kind !== "audio" ? iconBtn(tr.hidden ? "eyeoff" : "eye", tr.hidden ? `Show ${tr.name}` : `Hide ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.hidden = !t.hidden; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.hidden) } }) : null,
+              iconBtn(tr.muted ? "mute" : "vol", tr.muted ? `Unmute ${tr.name}` : `Mute ${tr.name}`, () => app.edit((pp) => { const t = pp.tracks.find((x) => x.id === tr.id); t.muted = !t.muted; }), { size: 15, class: "ed-video-ib--xs", attrs: { "aria-pressed": String(tr.muted) } }),
+              removable ? iconBtn("close", `Remove ${tr.name}`, () => app.edit((pp) => { pp.tracks = pp.tracks.filter((x) => x.id !== tr.id); }), { size: 14, class: "ed-video-ib--xs" }) : null),
+          );
+          const row = h("div", { class: `ed-video-tl-row ed-video-tl-row--${tr.kind}${tr.hidden ? " is-hidden" : ""}${tr.muted ? " is-muted" : ""}`, dataset: { track: tr.id } }, head, lane);
+          R = { row, lane, sig: rsig };
         }
-        rows.append(row);
+        const lw = `${W - headW}px`;
+        if (R.lane._w !== lw) { R.lane._w = lw; R.lane.style.width = lw; }
+        const want = new Set();
+        for (const c of clips) {
+          const sig = clipSig(c, mainIdx, main);
+          let ce = clipEls.get(c.id);
+          if (!ce || ce._sig !== sig) { ce = clipEl(c, tr, mainIdx, main); ce._sig = sig; }
+          place(ce, c, mainIdx);
+          if (ce.parentNode !== R.lane) R.lane.append(ce);
+          want.add(ce);
+          nextEls.set(c.id, ce);
+        }
+        for (const ch of [...R.lane.children]) if (!want.has(ch)) ch.remove();
+        nextRows.set(tr.id, R);
+        order.push(R.row);
       }
+      if (order.length !== rows.children.length || order.some((r, i) => rows.children[i] !== r)) rows.replaceChildren(...order);
+      rowEls = nextRows;
+      clipEls = nextEls;
       if (!fitted && app.duration() > 0 && laneW() > 0) { fitted = true; fit(); return; }
       zoomRange.value = String(ppsToRange(app.pps));
       updateButtons();
@@ -99,7 +128,49 @@
       return m ? m.name : "Missing media";
     }
     const coarse = matchMedia("(pointer: coarse)");
-    function clipEl(c, tr, mainIdx) {
+    function badgesOf(c, m) {
+      const badges = [];
+      if (c.speed !== 1 && !V.isFreeze(c)) badges.push(`${Math.round(c.speed * 100) / 100}×`);
+      if (c.ramp && V.RAMPS[c.ramp]) badges.push(`ramp: ${V.RAMPS[c.ramp].name.toLowerCase()}`);
+      if (c.reverse) badges.push("reversed");
+      if (V.isFreeze(c)) badges.push("freeze");
+      if (c.key && c.key.on) badges.push("key");
+      if (c.look && c.look !== "none" && V.LOOKS[c.look]) badges.push(V.LOOKS[c.look].name.toLowerCase());
+      if (V.hasCurves && V.hasCurves(c.curves)) badges.push("curves");
+      if (c.lut && c.lut.id) { const L = (app.project.luts || []).find((x) => x.id === c.lut.id); badges.push(L && L.name ? `LUT ${String(L.name).slice(0, 18)}` : "LUT"); }
+      if (c.box) badges.push("split screen");
+      if (c.stab && c.stab.on) badges.push("steady");
+      if (c.role === "voice") badges.push("voice");
+      if (c.motion && V.MOTIONS && V.MOTIONS[c.motion]) badges.push(V.MOTIONS[c.motion].name.toLowerCase());
+      if (c.type === "video" && c.detached) badges.push("audio detached");
+      if (c.type === "video" && m && m.hasAudio === false) badges.push("no audio");
+      return badges;
+    }
+    /** Overlap with the previous main-track clip (its transition), in seconds. */
+    function overlapOf(c, mainIdx, main) {
+      const i = mainIdx.get(c.id) || 0;
+      if (c.track !== "main" || i < 1) return 0;
+      return Math.max(0, V.clipEnd(main[i - 1]) - c.start);
+    }
+    /** Everything a clip element shows except its place on the timeline: same signature, same element. */
+    function clipSig(c, mainIdx, main) {
+      const m = c.media ? app.media(c.media) : null;
+      const r = c.media ? app.rtOf(c.media) : null;
+      return JSON.stringify([c.type, c.media, m && m.name, m && m.hasAudio, r && r.status, app.sel.has(c.id), c.muted, V.clipDur(c), clipName(c),
+        badgesOf(c, m), c.caption, c.trans, overlapOf(c, mainIdx, main), (mainIdx.get(c.id) || 0) > 0, c.afadeIn, c.afadeOut, c.vfadeIn, c.vfadeOut, c.detached,
+        c.kf ? [c.start, V.kfTimes(c)] : 0, app.pps, coarse.matches]);
+    }
+    /** Position, stacking and the spoken label (which says where the clip starts). */
+    function place(ce, c, mainIdx) {
+      const left = `${xOf(c.start)}px`, width = `${Math.max(2, xOf(V.clipDur(c)))}px`, z = String(10 + (mainIdx.get(c.id) || 0));
+      // Compare with what was written last (the style object reads back re-serialised numbers).
+      if (ce._l !== left) { ce._l = left; ce.style.left = left; }
+      if (ce._w !== width) { ce._w = width; ce.style.width = width; }
+      if (ce._z !== z) { ce._z = z; ce.style.zIndex = z; }
+      const al = `${c.type} clip ${clipName(c)}, ${app.fmtDur(V.clipDur(c))} at ${app.fmtTime(c.start)}`;
+      if (ce._al !== al) { ce._al = al; ce.setAttribute("aria-label", al); }
+    }
+    function clipEl(c, tr, mainIdx, main) {
       const d = V.clipDur(c);
       const m = c.media ? app.media(c.media) : null;
       const r = c.media ? app.rtOf(c.media) : null;
@@ -108,33 +179,18 @@
         class: `ed-video-clip ed-video-clip--${c.type}${sel ? " is-sel" : ""}${r && r.status === "error" ? " is-err" : ""}${c.muted ? " is-muted" : ""}`,
         dataset: { clip: c.id },
         role: "button", tabindex: "0",
-        "aria-label": `${c.type} clip ${clipName(c)}, ${app.fmtDur(d)} at ${app.fmtTime(c.start)}`,
         "aria-pressed": String(sel),
-        style: { left: `${xOf(c.start)}px`, width: `${Math.max(2, xOf(d))}px`, zIndex: String(10 + (mainIdx.get(c.id) || 0)) },
       });
       ce.append(h("canvas", { class: "ed-video-clip-art", "aria-hidden": "true" }));
-      const badges = [];
-      if (c.speed !== 1 && !V.isFreeze(c)) badges.push(`${Math.round(c.speed * 100) / 100}×`);
-      if (c.ramp && V.RAMPS[c.ramp]) badges.push(`ramp: ${V.RAMPS[c.ramp].name.toLowerCase()}`);
-      if (c.reverse) badges.push("reversed");
-      if (V.isFreeze(c)) badges.push("freeze");
-      if (c.key && c.key.on) badges.push("key");
-      if (c.look && c.look !== "none" && V.LOOKS[c.look]) badges.push(V.LOOKS[c.look].name.toLowerCase());
-      if (c.role === "voice") badges.push("voice");
-      if (c.motion && V.MOTIONS && V.MOTIONS[c.motion]) badges.push(V.MOTIONS[c.motion].name.toLowerCase());
-      if (c.type === "video" && c.detached) badges.push("audio detached");
-      if (c.type === "video" && m && m.hasAudio === false) badges.push("no audio");
+      const badges = badgesOf(c, m);
       const label = h("span", { class: "ed-video-clip-label" },
         c.type === "text" ? icon("text", 12) : c.type === "audio" ? icon("audio", 12) : c.type === "image" ? icon("image", 12) : icon("video", 12),
         h("span", { class: "ed-video-clip-name", text: clipName(c) }),
         h("span", { class: "ed-video-clip-dur", text: app.fmtDur(d) }),
         ...badges.map((b) => h("span", { class: "ed-video-clip-badge", text: b })));
       // The incoming clip of a transition starts under the previous one: keep its name visible.
-      if (c.track === "main" && c.trans && (mainIdx.get(c.id) || 0) > 0) {
-        const prev = V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1];
-        const ov = Math.max(0, V.clipEnd(prev) - c.start);
-        if (ov > 0) label.style.left = `${Math.round(xOf(ov)) + 4}px`;
-      }
+      const ov = c.trans ? overlapOf(c, mainIdx, main) : 0;
+      if (ov > 0) label.style.left = `${Math.round(xOf(ov)) + 4}px`;
       ce.append(label);
       for (const kt of V.kfTimes(c)) if (kt <= d + 1e-6) ce.append(h("span", { class: "ed-video-clip-kf", dataset: { kt: String(kt) }, style: { left: `${xOf(kt)}px` }, "aria-hidden": "true", title: `Keyframe at ${app.fmtTime(c.start + kt, app.project.settings.fps)}: drag to move, click to go there, ⌥-click to delete` }));
       ce.append(h("span", { class: "ed-video-clip-h ed-video-clip-h--l", dataset: { edge: "l" }, "aria-hidden": "true" }), h("span", { class: "ed-video-clip-h ed-video-clip-h--r", dataset: { edge: "r" }, "aria-hidden": "true" }));
@@ -148,7 +204,7 @@
           h("span", { class: `ed-video-clip-fade ed-video-clip-fade--out${fo > 0 ? " has" : ""}`, dataset: { fade: "out" }, style: { right: `${Math.min(xOf(fo), Math.max(0, xOf(d) - 12))}px` }, title: `Fade out (${lab}): ${fo > 0 ? `${fo.toFixed(1)} s` : "drag left"}`, "aria-hidden": "true" }));
       }
       if (c.track === "main" && (mainIdx.get(c.id) || 0) > 0) {
-        const td = c.trans ? Math.max(0, V.clipEnd(V.mainClips(app.project)[(mainIdx.get(c.id) || 1) - 1]) - c.start) : 0;
+        const td = c.trans ? overlapOf(c, mainIdx, main) : 0;
         const tb = h("button", { type: "button", class: `ed-video-trans${c.trans ? " has" : ""}`, dataset: { trans: c.id }, title: c.trans ? `Transition: ${c.trans.type} (${c.trans.dur} s)` : "Add a transition", "aria-label": c.trans ? `Transition ${c.trans.type}` : "Add a transition" }, icon("trans", 12));
         tb.style.left = `${xOf(td / 2)}px`;
         ce.append(tb);
@@ -268,15 +324,31 @@
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const vis0 = scroller.scrollLeft, vis1 = vis0 + laneW();
       const waveCol = "rgba(255,255,255,0.82)";
+      // Read every height first, then draw: reads between writes would force a layout per clip.
+      const jobs = [];
+      const hByLane = new Map();
+      const byId = new Map(app.project.clips.map((c) => [c.id, c]));
       for (const [id, ce] of clipEls) {
-        const c = app.clip(id);
+        const c = byId.get(id);
         const cv = ce.firstChild;
         if (!c || !cv) continue;
+        const lane = ce.parentNode;
+        if (!hByLane.has(lane)) hByLane.set(lane, ce.clientHeight || 40);
+        jobs.push([c, ce, cv, hByLane.get(lane)]);
+      }
+      for (const [c, , cv, hh] of jobs) {
         const cl = xOf(c.start), cr = xOf(V.clipEnd(c));
         const a = Math.max(cl, vis0 - 50), b = Math.min(cr, vis1 + 50);
-        if (b <= a || c.type === "text") { cv.hidden = true; continue; }
-        cv.hidden = false;
-        const w = Math.ceil(b - a), hh = ce.clientHeight || 40;
+        if (b <= a || c.type === "text") { if (!cv.hidden) cv.hidden = true; cv._k = null; continue; }
+        if (cv.hidden) cv.hidden = false;
+        const w = Math.ceil(b - a);
+        const r = app.rtOf(c.media);
+        const m = app.media(c.media);
+        // Skip clips whose slice and content have not changed since they were last drawn.
+        const key = [Math.round(a - cl), w, hh, dpr, app.pps, c.in, c.out, c.speed, c.ramp, c.reverse, c.freeze, c.volume, c.muted, c.detached,
+          c.afadeIn, c.afadeOut, c.vfadeIn, c.vfadeOut, r ? r.thumbs ? r.thumbs.length : 0 : -1, Boolean(r && r.peaks), m && m.hasAudio].join("|");
+        if (cv._k === key) continue;
+        cv._k = key;
         cv.style.left = `${a - cl}px`; cv.style.width = `${w}px`;
         const bw = Math.max(1, Math.round(w * dpr)), bh = Math.max(1, Math.round(hh * dpr));
         if (cv.width !== bw) cv.width = bw;
@@ -284,9 +356,7 @@
         const g = cv.getContext("2d");
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, w, hh);
-        const r = app.rtOf(c.media);
         if (!r) continue;
-        const m = app.media(c.media);
         const d0 = V.clipDur(c);
         const showWave = !V.isFreeze(c) && (c.type === "audio" || (c.type === "video" && !c.detached && m && m.hasAudio && r.peaks));
         const filmH = c.type === "audio" ? 0 : showWave ? Math.round(hh * 0.66) : hh;
@@ -328,16 +398,15 @@
     /* ---------------- ruler */
     function drawRuler() {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const w = laneW(), hh = ruler.clientHeight || 26;
+      const w = laneW(), hh = rulerH || (rulerH = ruler.clientHeight || 26);
       ruler.style.width = `${w}px`;
       if (ruler.width !== Math.round(w * dpr)) ruler.width = Math.round(w * dpr);
       if (ruler.height !== Math.round(hh * dpr)) ruler.height = Math.round(hh * dpr);
       const g = ruler.getContext("2d");
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, w, hh);
-      const css = getComputedStyle(app.root);
-      const tx = css.getPropertyValue("--text-tertiary").trim() || "#888";
-      const acc = css.getPropertyValue("--accent-primary").trim() || "#3b82f6";
+      if (!rulerCss) readCss();
+      const { tx, acc, mono } = rulerCss;
       const s0 = scroller.scrollLeft / app.pps, s1 = (scroller.scrollLeft + w) / app.pps;
       const fps = app.project.settings.fps || 30;
       const steps = [1 / fps, 2 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
@@ -350,7 +419,7 @@
         g.globalAlpha = 1;
       }
       g.strokeStyle = tx; g.fillStyle = tx; g.lineWidth = 1;
-      g.font = `500 10.5px ${css.getPropertyValue("--font-mono") || "monospace"}`;
+      g.font = `500 10.5px ${mono}`;
       g.textBaseline = "top";
       g.beginPath();
       const per = Math.round(major / minor);
@@ -378,7 +447,6 @@
     function updatePlayhead(playing) {
       const x = headW + xOf(app.t);
       playhead.style.transform = `translateX(${x}px)`;
-      playhead.style.height = `${content.scrollHeight}px`;
       if (playing) {
         const vx = xOf(app.t) - scroller.scrollLeft, w = laneW();
         if (vx > w * 0.88 || vx < 0) scroller.scrollLeft = Math.max(0, xOf(app.t) - w * 0.12);
@@ -431,7 +499,6 @@
       if (t === null || t === undefined) { snapLine.hidden = true; return; }
       snapLine.hidden = false;
       snapLine.style.transform = `translateX(${headW + xOf(t)}px)`;
-      snapLine.style.height = `${content.scrollHeight}px`;
     }
     function rowAt(clientY) {
       for (const row of rows.children) {
@@ -860,7 +927,10 @@
     });
     try { const saved = localStorage.getItem("oxi-video-tl-h"); if (saved) app.root.style.setProperty("--ed-video-tl-h", saved); } catch { /* blocked */ }
 
-    function resize() { render(); }
+    function resize() { laneWc = null; render(); }
+    // The lane can change width without the window changing (panels open and close).
+    const lro = new ResizeObserver(() => { const w = laneWc; laneWc = null; if (laneW() !== w) { drawRuler(); drawArt(); } });
+    lro.observe(scroller);
     app.on("change", (o) => { if (o && o.preview) return; if (o && o.live) { renderSoon(); return; } render(); });
     let rs = 0;
     function renderSoon() { cancelAnimationFrame(rs); rs = requestAnimationFrame(render); }

@@ -48,11 +48,46 @@
     reverse: false, ramp: null, kf: null, key: null, temp: 0, tint: 0, look: "none", role: null,
     // bgBlur: a main-track clip that fits inside the frame fills the bars with a blurred copy of itself.
     bgBlur: false, motion: null,
+    // box: split-screen cell { x, y, w, h, r } in frame fractions (LAYOUTS), or null for the whole frame.
+    box: null,
+    // curves: { m|r|g|b: [[x, y], …] } (video-grade.js). lut: { id (project.luts), mix 0..1 }.
+    curves: null, lut: null,
+    // stab: stabilise { on, strength 0..1 } (the motion is measured per media, stabTracks).
+    stab: null,
   };
   const TEXT_DEFAULTS = {
     content: "Your title", font: "sans", size: 96, weight: 700, italic: false, color: "#ffffff",
     bg: false, bgColor: "#000000", bgOpacity: 0.6, outline: false, outlineColor: "#000000", outlineWidth: 4,
     shadow: true, align: "center", x: 0, y: 0, animIn: "fade", animOut: "fade", animDur: 0.4,
+  };
+  /**
+   * Intro and outro title templates: several text layers that come in one after another (at = seconds after the
+   * template starts). Intros go in at the playhead; outros end where the video ends.
+   */
+  const TITLE_TEMPLATES = {
+    bigintro: { name: "Big intro", kind: "intro", len: 4, layers: [
+      { at: 0, dur: 4, t: { content: "YOUR TITLE", font: "condensed", size: 170, weight: 800, y: -0.05, animIn: "zoom", animOut: "fade", animDur: 0.5 } },
+      { at: 0.45, dur: 3.55, t: { content: "A short line about the video", size: 50, weight: 600, color: "#ffd60a", y: 0.13, animIn: "slide", animOut: "fade" } },
+    ] },
+    welcome: { name: "Welcome", kind: "intro", len: 3.5, layers: [
+      { at: 0, dur: 3.5, t: { content: "WELCOME TO", size: 44, weight: 700, color: "#e5e7eb", y: -0.14, animIn: "fade", animOut: "fade" } },
+      { at: 0.3, dur: 3.2, t: { content: "My Channel", font: "rounded", size: 140, weight: 800, y: 0.0, animIn: "pop", animOut: "fade" } },
+      { at: 0.8, dur: 2.7, t: { content: "new videos every week", size: 42, weight: 700, color: "#111111", bg: true, bgColor: "#ffd60a", bgOpacity: 1, shadow: false, y: 0.16, animIn: "slide", animOut: "fade" } },
+    ] },
+    chapter: { name: "Chapter", kind: "intro", len: 3, layers: [
+      { at: 0, dur: 3, t: { content: "CHAPTER 01", font: "condensed", size: 64, weight: 800, color: "#ffd60a", y: -0.09, animIn: "slide", animOut: "fade" } },
+      { at: 0.35, dur: 2.65, t: { content: "The beginning", font: "serif", size: 110, weight: 700, y: 0.03, animIn: "type", animOut: "fade", animDur: 0.8 } },
+    ] },
+    thanks: { name: "Thanks for watching", kind: "outro", len: 4, layers: [
+      { at: 0, dur: 4, t: { content: "Thanks for watching", size: 110, weight: 800, y: -0.12, animIn: "pop", animOut: "fade" } },
+      { at: 0.6, dur: 3.4, t: { content: "SUBSCRIBE", size: 56, weight: 800, bg: true, bgColor: "#e11d2e", bgOpacity: 1, shadow: false, y: 0.05, animIn: "pop", animOut: "fade" } },
+      { at: 1.1, dur: 2.9, t: { content: "@yourname", size: 46, weight: 600, color: "#d1d5db", y: 0.2, animIn: "fade", animOut: "fade" } },
+    ] },
+    credits: { name: "Credits", kind: "outro", len: 5, layers: [
+      { at: 0, dur: 5, t: { content: "Made by", size: 40, weight: 500, color: "#cbd5e1", y: -0.18, animIn: "fade", animOut: "fade" } },
+      { at: 0.25, dur: 4.75, t: { content: "Your Name", font: "serif", size: 96, weight: 700, y: -0.07, animIn: "fade", animOut: "fade" } },
+      { at: 0.9, dur: 4.1, t: { content: "Music: Artist – Track\nFilmed on a phone", size: 38, weight: 500, color: "#cbd5e1", y: 0.13, animIn: "slide", animOut: "fade" } },
+    ] },
   };
   const FONTS = {
     sans: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
@@ -132,7 +167,44 @@
     out: (x) => 1 - (1 - x) ** 3,
     inout: (x) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2),
     hold: () => 0,
+    smooth: (x) => (1 - Math.cos(Math.PI * x)) / 2,
+    // Overshoot: passes the target and settles back.
+    back: (x) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2; },
+    elastic: (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 2 ** (-10 * x) * Math.sin((x * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1),
+    bounce: (x) => {
+      const n = 7.5625, d = 2.75;
+      if (x < 1 / d) return n * x * x;
+      if (x < 2 / d) { x -= 1.5 / d; return n * x * x + 0.75; }
+      if (x < 2.5 / d) { x -= 2.25 / d; return n * x * x + 0.9375; }
+      x -= 2.625 / d; return n * x * x + 0.984375;
+    },
+    // Custom: a CSS-style cubic Bézier kept on the keyframe (b: [x1, y1, x2, y2]); see easeOf.
+    bez: (x) => x,
   };
+  /** cubic-bezier(x1, y1, x2, y2) as a function of x in [0, 1] (Newton steps, then bisection). */
+  function bezier(x1, y1, x2, y2) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    const X = (t) => ((ax * t + bx) * t + cx) * t, Y = (t) => ((ay * t + by) * t + cy) * t, dX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+    return (x) => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let t = x;
+      for (let i = 0; i < 8; i++) {
+        const e = X(t) - x;
+        if (Math.abs(e) < 1e-7) return Y(t);
+        const d = dX(t);
+        if (Math.abs(d) < 1e-6) break;
+        t -= e / d;
+      }
+      let lo = 0, hi = 1; t = x;
+      for (let i = 0; i < 50; i++) { const v = X(t); if (Math.abs(v - x) < 1e-7) break; if (v < x) lo = t; else hi = t; t = (lo + hi) / 2; }
+      return Y(t);
+    };
+  }
+  /** The easing that leaves keyframe `k`. */
+  const easeOf = (k) => (k && k.e === "bez" && Array.isArray(k.b) && k.b.length === 4 ? bezier(...k.b) : EASES[k && k.e] || EASES.linear);
+  /** Bézier handles that look like each preset (a starting point for a custom curve). */
+  const EASE_BEZ = { linear: [0, 0, 1, 1], in: [0.55, 0, 1, 0.45], out: [0, 0.55, 0.45, 1], inout: [0.65, 0, 0.35, 1], smooth: [0.37, 0, 0.63, 1], back: [0.34, 1.56, 0.64, 1] };
   const kfList = (c, prop) => (c && c.kf && Array.isArray(c.kf[prop]) && c.kf[prop].length ? c.kf[prop] : null);
   /** Value of a keyframed property at clip time `local`, or `base` when it has no keyframes. */
   function kfVal(c, prop, local, base) {
@@ -144,7 +216,7 @@
     for (let i = 0; i < k.length - 1; i++) {
       const a = k[i], b = k[i + 1];
       if (local >= a.t && local < b.t) {
-        const f = EASES[a.e] || EASES.linear;
+        const f = easeOf(a);
         return a.v + (b.v - a.v) * f((local - a.t) / Math.max(1e-6, b.t - a.t));
       }
     }
@@ -195,7 +267,8 @@
       const left = k.filter((x) => x.t < cut - 1e-6);
       const right = k.filter((x) => x.t > cut + 1e-6).map((x) => ({ ...x, t: x.t - cut }));
       a.kf[prop] = [...left, { t: cut, v, e: "linear" }];
-      kb[prop] = [{ t: 0, v, e: (left.length ? left[left.length - 1].e : k[0].e) || "linear" }, ...right];
+      const from = left.length ? left[left.length - 1] : k[0];
+      kb[prop] = [{ t: 0, v, e: from.e || "linear", ...(from.b ? { b: from.b.slice() } : {}) }, ...right];
     }
     b.kf = kb;
   }
@@ -250,7 +323,8 @@
     noir: { name: "Noir", m: [0.4, 0.75, 0.15, 0.4, 0.75, 0.15, 0.4, 0.75, 0.15], o: [-0.12, -0.12, -0.12] },
     sepia: { name: "Sepia", m: [0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131], o: [0, 0, 0] },
   };
-  const needsFx = (c) => Boolean((c.key && c.key.on) || (c.temp || 0) !== 0 || (c.tint || 0) !== 0 || (c.look && c.look !== "none" && LOOKS[c.look]));
+  const needsFx = (c) => Boolean((c.key && c.key.on) || (c.temp || 0) !== 0 || (c.tint || 0) !== 0 || (c.look && c.look !== "none" && LOOKS[c.look])
+    || (c.curves && NS.hasCurves && NS.hasCurves(c.curves)) || (c.lut && c.lut.id && (c.lut.mix ?? 1) > 0));
   /** The full colour transform of a clip: matrix (row-major 3×3), offset, lift. Temperature and tint come first. */
   function gradeOf(c) {
     const look = LOOKS[c.look] || LOOKS.none;
@@ -277,6 +351,64 @@
     return a;
   }
 
+  /* ------------------------------------------------------------ stabilise */
+  // Media id → { fps, x, y }: where the picture sits over time (video-transcode.js motionPath). Kept by the app.
+  const stabTracks = new Map();
+  const stabCache = new WeakMap();
+  /** Least-squares line through a[i0..i1): [value at 0, slope]. */
+  function lineFit(a, i0, i1) {
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
+    for (let i = i0; i < i1; i++) { sx += i; sy += a[i]; sxx += i * i; sxy += i * a[i]; n++; }
+    const den = n * sxx - sx * sx;
+    const k = den > 1e-12 ? (n * sxy - sx * sy) / den : 0;
+    return [(sy - k * sx) / Math.max(1, n), k];
+  }
+  /**
+   * Gaussian smoothing. Past the ends the path goes on along a straight line fitted to the nearest 2 sigma, so a
+   * steady pan stays a pan and the shake at the very first or last frame does not bend the path.
+   */
+  function gaussSmooth(a, sigma) {
+    const n = a.length, r = Math.max(1, Math.ceil(sigma * 3)), wts = [];
+    for (let k = -r; k <= r; k++) wts.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+    const m = Math.max(2, Math.min(n, Math.ceil(sigma * 2)));
+    const [h0, k0] = lineFit(a, 0, m), [h1, k1] = lineFit(a, n - m, n);
+    const at = (j) => (j < 0 ? h0 + k0 * j : j >= n ? h1 + k1 * j : a[j]);
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = 0, ws = 0;
+      for (let k = -r; k <= r; k++) { const w = wts[k + r]; s += at(i + k) * w; ws += w; }
+      out[i] = s / ws;
+    }
+    return out;
+  }
+  /** For a track and a smoothness 0..1: the shift that puts the picture on its smoothed path, and the zoom it needs. */
+  function stabPlan(tr, strength) {
+    let byS = stabCache.get(tr);
+    if (!byS) stabCache.set(tr, (byS = new Map()));
+    const key = Math.round(clamp(Number(strength) || 0, 0, 1) * 20);
+    if (byS.has(key)) return byS.get(key);
+    const n = tr.x.length, sigma = (0.2 + (key / 20) * 1.8) * tr.fps; // 0.2 s to 2 s
+    const sx = gaussSmooth(tr.x, sigma), sy = gaussSmooth(tr.y, sigma);
+    const cx = new Float64Array(n), cy = new Float64Array(n);
+    let mx = 0, my = 0;
+    for (let i = 0; i < n; i++) { cx[i] = sx[i] - tr.x[i]; cy[i] = sy[i] - tr.y[i]; mx = Math.max(mx, Math.abs(cx[i])); my = Math.max(my, Math.abs(cy[i])); }
+    // Zoom in just enough that the moved window stays inside the picture; at most 25 %.
+    const z = Math.min(1.25, 1 / Math.max(0.6, 1 - 2 * Math.max(mx, my)));
+    const lim = (1 - 1 / z) / 2;
+    for (let i = 0; i < n; i++) { cx[i] = clamp(cx[i], -lim, lim); cy[i] = clamp(cy[i], -lim, lim); }
+    const plan = { cx, cy, z, fps: tr.fps, n };
+    byS.set(key, plan);
+    return plan;
+  }
+  /** The stabilising shift (fractions of the picture) and zoom at source time ts, or null. */
+  function stabAt(c, ts) {
+    const tr = c.media ? stabTracks.get(c.media) : null;
+    if (!tr || !tr.x || tr.x.length < 2) return null;
+    const P = stabPlan(tr, c.stab.strength ?? 0.5);
+    const u = clamp(ts * P.fps, 0, P.n - 1), i = Math.floor(u), f = u - i, j = Math.min(P.n - 1, i + 1);
+    return { x: P.cx[i] + (P.cx[j] - P.cx[i]) * f, y: P.cy[i] + (P.cy[j] - P.cy[i]) * f, z: P.z };
+  }
+
   /** Motion presets for pictures and clips: scale from s0 to s1 and offset (frame fractions) from x0,y0 to x1,y1. */
   const MOTIONS = {
     zoomin: { name: "Zoom in", s0: 1, s1: 1.18, x0: 0, x1: 0, y0: 0, y1: 0 },
@@ -289,15 +421,29 @@
   /** Draw a picture clip. `src` = { img, w, h }; `local` = seconds into the clip (keyframes). Returns the drawn quad (for hit testing). */
   function drawVisual(g, c, src, W, H, alpha, xf, local = 0) {
     const crop = c.crop || CLIP_DEFAULTS.crop;
-    const sx = clamp(crop.l, 0, 0.95) * src.w, sy = clamp(crop.t, 0, 0.95) * src.h;
-    const sw = Math.max(1, src.w * (1 - clamp(crop.l, 0, 0.95) - clamp(crop.r, 0, 0.95)));
-    const sh = Math.max(1, src.h * (1 - clamp(crop.t, 0, 0.95) - clamp(crop.b, 0, 0.95)));
+    let sx = clamp(crop.l, 0, 0.95) * src.w, sy = clamp(crop.t, 0, 0.95) * src.h;
+    let sw = Math.max(1, src.w * (1 - clamp(crop.l, 0, 0.95) - clamp(crop.r, 0, 0.95)));
+    let sh = Math.max(1, src.h * (1 - clamp(crop.t, 0, 0.95) - clamp(crop.b, 0, 0.95)));
+    // Stabilise: a slightly smaller window of the picture that moves against the shake (same place on screen).
+    const st = c.stab && c.stab.on && c.type === "video" ? stabAt(c, srcTime(c, local)) : null;
+    if (st) {
+      const nw = sw / st.z, nh = sh / st.z;
+      sx = clamp(sx + (sw - nw) / 2 - st.x * src.w, sx, sx + sw - nw);
+      sy = clamp(sy + (sh - nh) / 2 - st.y * src.h, sy, sy + sh - nh);
+      sw = nw; sh = nh;
+    }
     const rot = ((c.rotate || 0) * Math.PI) / 180;
     const quarter = Math.abs(Math.round((c.rotate || 0) / 90)) % 2 === 1;
     const bw = quarter ? sh : sw, bh = quarter ? sw : sh;
+    // Split screen: the clip covers its cell (box, in frame fractions) and is cut to it; position keyframes
+    // and motion move it inside the cell.
+    const box = boxOf(c);
+    const FW = box ? box.w * W : W, FH = box ? box.h * H : H;
+    const ox = box ? box.x * W : 0, oy = box ? box.y * H : 0;
     let s;
     const kS = kfList(c, "scale") ? Math.max(0.01, kfVal(c, "scale", local, 1)) : null;
-    if (c.fit === "fill") s = Math.max(W / bw, H / bh) * (kS ?? 1);
+    if (box) s = Math.max(FW / bw, FH / bh) * (kS ?? (c.fit === "custom" ? Math.max(1, c.scale || 1) : 1));
+    else if (c.fit === "fill") s = Math.max(W / bw, H / bh) * (kS ?? 1);
     else s = Math.min(W / bw, H / bh) * (kS ?? (c.fit === "custom" ? c.scale || 1 : 1));
     // Motion preset (Ken Burns): a slow zoom or pan over the clip's whole length, so it follows trims.
     let mx = 0, my = 0;
@@ -305,11 +451,17 @@
     if (mo) {
       const d = clipDur(c) || 1, u = clamp(local / d, 0, 1), e = u * u * (3 - 2 * u);
       s *= mo.s0 + (mo.s1 - mo.s0) * e;
-      mx = (mo.x0 + (mo.x1 - mo.x0) * e) * W; my = (mo.y0 + (mo.y1 - mo.y0) * e) * H;
+      mx = (mo.x0 + (mo.x1 - mo.x0) * e) * FW; my = (mo.y0 + (mo.y1 - mo.y0) * e) * FH;
     }
     const dw = sw * s, dh = sh * s;
-    const cx = W / 2 + animVal(c, "x", local) * W + mx + (xf ? xf.dx : 0), cy = H / 2 + animVal(c, "y", local) * H + my + (xf ? xf.dy : 0);
+    const cx = ox + FW / 2 + animVal(c, "x", local) * FW + mx + (xf ? xf.dx : 0), cy = oy + FH / 2 + animVal(c, "y", local) * FH + my + (xf ? xf.dy : 0);
     g.save();
+    if (box) {
+      g.beginPath();
+      const r = Math.max(0, Math.min(FW, FH) * clamp(box.r || 0, 0, 0.5));
+      if (r > 0 && g.roundRect) g.roundRect(ox + (xf ? xf.dx : 0), oy + (xf ? xf.dy : 0), FW, FH, r); else g.rect(ox + (xf ? xf.dx : 0), oy + (xf ? xf.dy : 0), FW, FH);
+      g.clip();
+    }
     g.globalAlpha = clamp(alpha * animVal(c, "opacity", local), 0, 1);
     g.translate(cx, cy);
     if (xf && xf.scale) g.scale(xf.scale, xf.scale);
@@ -319,8 +471,36 @@
     if (f !== "none") g.filter = f;
     g.drawImage(src.img, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
     g.restore();
+    if (box) return quad(ox + FW / 2 + (xf ? xf.dx : 0), oy + FH / 2 + (xf ? xf.dy : 0), FW / 2, FH / 2, 0);
     const k = xf && xf.scale ? xf.scale : 1;
     return quad(cx, cy, (dw * k) / 2, (dh * k) / 2, rot);
+  }
+  /** A clip's split-screen cell { x, y, w, h, r } (fractions of the frame), or null for the whole frame. */
+  function boxOf(c) {
+    const b = c && c.box;
+    if (!b || !(b.w > 0.01) || !(b.h > 0.01)) return null;
+    return b;
+  }
+  /**
+   * Split-screen layouts: cells in reading order. gap: space between cells (fraction of the short side).
+   * Applied by app.applyLayout to the selected clips in track order (main first).
+   */
+  const LAYOUTS = {
+    lr: { name: "Side by side", cells: [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]] },
+    tb: { name: "Top and bottom", cells: [[0, 0, 1, 0.5], [0, 0.5, 1, 0.5]] },
+    three: { name: "Three across", cells: [[0, 0, 1 / 3, 1], [1 / 3, 0, 1 / 3, 1], [2 / 3, 0, 1 / 3, 1]] },
+    big: { name: "One big, two small", cells: [[0, 0, 2 / 3, 1], [2 / 3, 0, 1 / 3, 0.5], [2 / 3, 0.5, 1 / 3, 0.5]] },
+    grid: { name: "Grid of four", cells: [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]] },
+  };
+  /** The cells of a layout for a W×H frame with a gap (fraction of the short side) and corner rounding r. */
+  function layoutCells(key, W, H, gap = 0, r = 0) {
+    const L = LAYOUTS[key];
+    if (!L) return [];
+    const gx = (gap * Math.min(W, H)) / W, gy = (gap * Math.min(W, H)) / H;
+    return L.cells.map(([x, y, w, h]) => {
+      const l = x > 1e-6 ? gx / 2 : gx, t = y > 1e-6 ? gy / 2 : gy, rr = x + w < 1 - 1e-6 ? gx / 2 : gx, bb = y + h < 1 - 1e-6 ? gy / 2 : gy;
+      return gap > 0 ? { x: x + l, y: y + t, w: Math.max(0.02, w - l - rr), h: Math.max(0.02, h - t - bb), r } : { x, y, w, h, r };
+    });
   }
   /** Blurred background fill (CapCut's "canvas blur"): the clip itself, cropped to fill the frame, softened and a
    *  little darker, under a clip that fits inside it. Drawn at 1/16 size with a small blur and scaled up, which is
@@ -529,8 +709,8 @@
         return;
       }
       let s = srcFor(c);
-      if (s && a > 0 && needsFx(c) && NS.applyFx) s = NS.applyFx(c, s) || s;
-      if (s && a > 0 && c.bgBlur && c.track === "main" && c.fit !== "fill") drawBlurBg(g, c, s, W, H, a);
+      if (s && a > 0 && needsFx(c) && NS.applyFx) s = NS.applyFx(c, s, p) || s;
+      if (s && a > 0 && c.bgBlur && c.track === "main" && c.fit !== "fill" && !boxOf(c)) drawBlurBg(g, c, s, W, H, a);
       if (s && a > 0) hits.push({ clip: c, quad: drawVisual(g, c, s, W, H, a, xf, local), main: true });
     };
     if (!(mainTrack && mainTrack.hidden)) {
@@ -726,21 +906,25 @@
    * Integrated loudness of buffer[a..b] seconds in LUFS (ITU-R BS.1770-4: K-weighting, 400 ms blocks with 75 %
    * overlap, absolute gate at -70 LUFS, relative gate 10 LU below). -Infinity for silence.
    */
+  /** BS.1770 K-weighting for a sample rate: a high shelf, then a high pass (as libebur128 derives them). */
+  function kWeights(sr) {
+    let K = Math.tan((Math.PI * 1681.974450955533) / sr);
+    const Vh = 10 ** (3.999843853973347 / 20), Vb = Vh ** 0.4996667741545416, Q1 = 0.7071752369554196;
+    let a0 = 1 + K / Q1 + K * K;
+    const shelf = { b: [(Vh + (Vb * K) / Q1 + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - (Vb * K) / Q1 + K * K) / a0], a: [1, (2 * (K * K - 1)) / a0, (1 - K / Q1 + K * K) / a0] };
+    K = Math.tan((Math.PI * 38.13547087602444) / sr);
+    const Q2 = 0.5003270373238773;
+    a0 = 1 + K / Q2 + K * K;
+    const pass = { b: [1, -2, 1], a: [1, (2 * (K * K - 1)) / a0, (1 - K / Q2 + K * K) / a0] };
+    return { shelf, pass };
+  }
   function loudness(buffer, a = 0, b = Infinity) {
     const sr = buffer.sampleRate;
     const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(buffer.length, Math.ceil(Math.min(b, buffer.length / sr) * sr));
     const n = i1 - i0;
     if (!(n > 0)) return -Infinity;
-    // K-weighting: a high shelf and a high pass, derived for this sample rate (as libebur128 does).
-    let K = Math.tan((Math.PI * 1681.974450955533) / sr);
-    const Vh = 10 ** (3.999843853973347 / 20), Vb = Vh ** 0.4996667741545416, Q1 = 0.7071752369554196;
-    let a0 = 1 + K / Q1 + K * K;
-    const b10 = (Vh + (Vb * K) / Q1 + K * K) / a0, b11 = (2 * (K * K - Vh)) / a0, b12 = (Vh - (Vb * K) / Q1 + K * K) / a0;
-    const a11 = (2 * (K * K - 1)) / a0, a12 = (1 - K / Q1 + K * K) / a0;
-    K = Math.tan((Math.PI * 38.13547087602444) / sr);
-    const Q2 = 0.5003270373238773;
-    a0 = 1 + K / Q2 + K * K;
-    const a21 = (2 * (K * K - 1)) / a0, a22 = (1 - K / Q2 + K * K) / a0;
+    const { shelf, pass } = kWeights(sr);
+    const [b10, b11, b12] = shelf.b, [, a11, a12] = shelf.a, [, a21, a22] = pass.a;
     // Sum of squares per 100 ms step; a 400 ms block is four steps.
     const step = Math.max(1, Math.round(sr * 0.1));
     const nSteps = Math.ceil(n / step);
@@ -908,9 +1092,9 @@
   function toVtt(cues) { return `WEBVTT\n\n${cues.map((q) => `${stamp(q.a, ".")} --> ${stamp(q.b, ".")}\n${q.text}\n`).join("\n")}`; }
 
   Object.assign(NS, {
-    ASPECTS, RESOLUTIONS, FONTS, MOTIONS, TEXT_ANIM_KEYS: ["none", "fade", "slide", "pop", "zoom", "type", "words", "karaoke"], CLIP_DEFAULTS, TEXT_DEFAULTS, RAMPS, EASES, KF_PROPS, LOOKS, CAPTION_STYLE,
-    dims, uid, newProject, clipDur, clipEnd, mainClips, layout, duration, isVisual, trackOf, mediaOf,
-    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, loudness, beats, clamp,
+    ASPECTS, RESOLUTIONS, FONTS, TITLE_TEMPLATES, MOTIONS, LAYOUTS, layoutCells, boxOf, TEXT_ANIM_KEYS: ["none", "fade", "slide", "pop", "zoom", "type", "words", "karaoke"], CLIP_DEFAULTS, TEXT_DEFAULTS, RAMPS, EASES, EASE_BEZ, easeOf, bezier, stabTracks, stabPlan, stabAt, KF_PROPS, LOOKS, CAPTION_STYLE,
+    dims, uid, newProject, clipDur, clipEnd, mainClips, layout, transDur, duration, isVisual, trackOf, mediaOf,
+    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, loudness, kWeights, beats, clamp,
     srcTime, srcOffset, speedAt, rateOf, isFreeze, rampOf, kfList, kfVal, baseVal, animVal, kfTimes, setKf, delKf, splitKf,
     needsFx, gradeOf, reverseBuffer, parseCaptions, captionCues, toSrt, toVtt,
   });
