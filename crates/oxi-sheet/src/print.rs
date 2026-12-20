@@ -432,7 +432,8 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
     let mut font: Option<Font> = None;
     let mut fill: Option<(String, Option<Color>, Option<Color>)> = None;
     let mut fill_child = "";
-    let mut gradient: Option<Option<Color>> = None;
+    // A gradient prints as the average of its stops: (sum of r, g, b, count), capped at 8 stops.
+    let mut gradient: Option<(f32, f32, f32, u32)> = None;
     let mut border: Option<Sides> = None;
     let mut side: Option<(&'static str, f32, BorderStyle)> = None;
     let mut xf: Option<Xf> = None;
@@ -455,21 +456,31 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                     }
                     Sec::Fills if d == sec_depth => {
                         let c = match (fill.take(), gradient.take()) {
-                            (_, Some(g)) => g,
+                            (_, Some((r, g, b, n))) if n > 0 => {
+                                let k = n as f32;
+                                Some(Color {
+                                    r: r / k,
+                                    g: g / k,
+                                    b: b / k,
+                                    a: 1.0,
+                                })
+                            }
+                            (_, Some(_)) => None,
                             (Some((pattern, fg, bg)), None) => match pattern.as_str() {
                                 "" | "none" => None,
                                 "solid" => fg.or(bg).or(Some(Color::BLACK)),
-                                _ => {
-                                    // Patterned fills print as a mix of the two colours.
+                                p => pattern_ink(p).map(|ink| {
+                                    // Patterned fills print as their overall tone: the pattern
+                                    // colour over the background at the pattern's ink coverage.
                                     let f = fg.unwrap_or(Color::BLACK);
                                     let b = bg.unwrap_or(Color::WHITE);
-                                    Some(Color {
-                                        r: (f.r + b.r * 3.0) / 4.0,
-                                        g: (f.g + b.g * 3.0) / 4.0,
-                                        b: (f.b + b.b * 3.0) / 4.0,
+                                    Color {
+                                        r: f.r * ink + b.r * (1.0 - ink),
+                                        g: f.g * ink + b.g * (1.0 - ink),
+                                        b: f.b * ink + b.b * (1.0 - ink),
                                         a: 1.0,
-                                    })
-                                }
+                                    }
+                                }),
                             },
                             (None, None) => None,
                         };
@@ -592,13 +603,17 @@ fn parse_styles(ctx: &Ctx, text: &str, what: &str, theme: Theme) -> Result<Style
                         f.2 = pal.color(&e, what)?;
                     }
                 }
-                b"gradientFill" => gradient = Some(None),
+                b"gradientFill" => gradient = Some((0.0, 0.0, 0.0, 0)),
                 b"stop" => fill_child = "stop",
                 b"color" if fill_child == "stop" => {
                     if let Some(g) = gradient.as_mut()
-                        && g.is_none()
+                        && g.3 < 8
+                        && let Some(c) = pal.color(&e, what)?
                     {
-                        *g = pal.color(&e, what)?;
+                        g.0 += c.r;
+                        g.1 += c.g;
+                        g.2 += c.b;
+                        g.3 += 1;
                     }
                 }
                 _ => {}
@@ -3165,6 +3180,20 @@ impl Tool for XlsxToDoc {
     }
 }
 
+/// The share of a cell an Excel fill pattern inks with its pattern colour (pattern pixels in its 8×8 tile).
+fn pattern_ink(p: &str) -> Option<f32> {
+    Some(match p {
+        "gray0625" => 0.0625,
+        "gray125" => 0.125,
+        "lightGray" | "lightHorizontal" | "lightVertical" | "lightDown" | "lightUp" => 0.25,
+        "lightTrellis" => 0.375,
+        "lightGrid" => 0.4375,
+        "mediumGray" | "darkHorizontal" | "darkVertical" | "darkDown" | "darkUp" => 0.5,
+        "darkGray" | "darkGrid" | "darkTrellis" => 0.75,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -3204,6 +3233,65 @@ mod tests {
         assert_eq!(tint(0xFFFFFF, -0.1499984740745262), 0xD9D9D9);
         // Accent 1 lightened by 60%: B4C6E7.
         assert_eq!(tint(0x4472C4, 0.5999938962981048), 0xB4C7E7);
+    }
+
+    fn styles_of(fills: &str) -> Styles {
+        let mut reg = oxi_core::Registry::new();
+        crate::register(&mut reg);
+        let ctx = Ctx::new(std::sync::Arc::new(reg));
+        let xml = format!(
+            r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fills>{fills}</fills></styleSheet>"#
+        );
+        parse_styles(&ctx, &xml, "styles", Theme::default()).unwrap()
+    }
+
+    fn rgb(c: Option<Color>) -> Option<(u8, u8, u8)> {
+        c.map(|c| {
+            let q = |v: f32| (v * 255.0).round() as u8;
+            (q(c.r), q(c.g), q(c.b))
+        })
+    }
+
+    #[test]
+    fn gradients_print_as_the_average_of_their_stops() {
+        let st = styles_of(
+            r#"<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>
+               <fill><gradientFill type="path"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="0.5"><color rgb="FF00FF00"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#,
+        );
+        // White to blue is a light blue, not white (the first stop).
+        assert_eq!(rgb(st.fill(0)), Some((128, 128, 255)));
+        assert_eq!(rgb(st.fill(1)), Some((85, 85, 85)));
+    }
+
+    #[test]
+    fn patterns_print_as_their_tone() {
+        let st = styles_of(
+            r#"<fill><patternFill patternType="darkGray"><fgColor rgb="FF000000"/><bgColor rgb="FFFFFFFF"/></patternFill></fill>
+               <fill><patternFill patternType="lightUp"><fgColor rgb="FFFF0000"/></patternFill></fill>
+               <fill><patternFill patternType="madeUp"><fgColor rgb="FFFF0000"/></patternFill></fill>"#,
+        );
+        assert_eq!(rgb(st.fill(0)), Some((64, 64, 64)));
+        assert_eq!(rgb(st.fill(1)), Some((255, 191, 191)));
+        assert_eq!(st.fill(2), None);
+    }
+
+    #[test]
+    fn hostile_gradients_are_capped() {
+        // Thousands of stops, colourless stops and an empty gradient never fail.
+        let many: String = (0..5000)
+            .map(|i| {
+                format!(
+                    r#"<stop position="0"><color rgb="FF{:06X}"/></stop>"#,
+                    (i * 40503) % 0x100_0000
+                )
+            })
+            .collect();
+        let st = styles_of(&format!(
+            r#"<fill><gradientFill>{many}</gradientFill></fill><fill><gradientFill><stop position="x"><color/></stop></gradientFill></fill><fill><gradientFill/></fill>"#
+        ));
+        assert!(st.fill(0).is_some());
+        assert_eq!(st.fill(1), None);
+        assert_eq!(st.fill(2), None);
     }
 
     #[test]
