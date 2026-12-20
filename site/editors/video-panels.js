@@ -366,12 +366,18 @@
         timing.push(slider("Speed", { min: 0.25, max: 4, step: 0.05, get: () => C(app.project).speed, set: (p, v) => { C(p).speed = v; }, fmt: (v) => `${Math.round(v * 100) / 100}×` }),
           h("div", { class: "sx-seg ed-video-seg ed-video-speedpresets", role: "group", "aria-label": "Speed presets" },
             ...[0.5, 1, 1.5, 2].map((v) => h("button", { type: "button", "aria-pressed": String(c.speed === v), text: `${v}×`, onClick: () => app.edit((p) => { C(p).speed = v; }) }))),
-          c.type === "audio" || (m && m.hasAudio) ? check("Keep pitch", () => C(app.project).keepPitch !== false, (p, v) => { C(p).keepPitch = v; }) : null,
-          c.speed !== 1 && !c.ramp && !c.reverse && (c.type === "audio" || (m && m.hasAudio)) ? h("p", { class: "ed-video-hint", text: c.keepPitch === false ? "Off: sound plays faster or slower and changes pitch, like tape." : "On: sound keeps its pitch at any speed." }) : null);
+          c.type === "audio" || (m && m.hasAudio) ? check("Keep pitch", () => C(app.project).keepPitch !== false, (p, v) => { C(p).keepPitch = v; }, { rebuild: true }) : null);
         {
-          timing.push(select("Speed ramp", [["", "None"], ...Object.entries(V.RAMPS).map(([k, r]) => [k, r.name])], () => c.ramp || "", (p, v) => { C(p).ramp = v || null; }),
+          // Keep pitch covers speed, ramps and reverse alike: on, the sound is time-stretched (WSOLA); off, it plays like tape.
+          const sound = c.type === "audio" || (m && m.hasAudio);
+          const varies = c.speed !== 1 || Boolean(V.rampOf(c));
+          const pitchHint = !sound ? "" : !varies ? (c.reverse ? "Sound plays backwards at its own pitch." : "")
+            : c.keepPitch === false ? "Keep pitch off: sound speeds up and slows down like tape, so its pitch changes."
+              : `Keep pitch on: sound keeps its pitch at any speed${V.rampOf(c) ? ", along the ramp" : ""}${c.reverse ? ", and in reverse" : ""}.`;
+          timing.push(pitchHint ? h("p", { class: "ed-video-hint", text: pitchHint }) : null,
+            select("Speed ramp", [["", "None"], ...Object.entries(V.RAMPS).map(([k, r]) => [k, r.name])], () => c.ramp || "", (p, v) => { C(p).ramp = v || null; }),
             check("Reverse", () => c.reverse, (p, v) => { C(p).reverse = v; }, { rebuild: true }),
-            c.ramp || c.reverse ? h("p", { class: "ed-video-hint", text: `${c.ramp ? "The speed follows the ramp, times the speed above. " : ""}${c.reverse ? "The clip plays backwards. " : ""}Sound follows the speed like tape, so its pitch changes.` }) : null);
+            c.ramp || c.reverse ? h("p", { class: "ed-video-hint", text: `${c.ramp ? "The speed follows the ramp, times the speed above." : ""}${c.ramp && c.reverse ? " " : ""}${c.reverse ? "The clip plays backwards." : ""}` }) : null);
         }
         if (c.type === "video") timing.push(h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.freezeFrame(2) }, icon("pause", 15), h("span", { text: "Freeze frame at playhead (2 s)" })));
       }

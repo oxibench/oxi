@@ -862,6 +862,7 @@
         return e.v;
       }
       function dropEl(id) {
+        dropFeed(id);
         const e = els.get(id);
         if (!e) return;
         try { e.v.pause(); e.v.removeAttribute("src"); e.v.load(); } catch { /* gone */ }
@@ -871,10 +872,138 @@
         if (v.seeking) { v._pending = target; return; }
         v.currentTime = target;
       }
+      /* ---- backwards playback (reversed clips, J shuttle): a <video> only plays forwards and seeking it
+       * every frame stutters, so a decoder runs ahead of the playhead, backwards in short forward-decoded
+       * chunks, into a bounded ring of bitmaps (BackFeed). The element is the fallback. */
+      const feeds = new Map(); // clip id -> BackFeed
+      const FEED_BYTES = 192 * 1024 * 1024, FEED_SIDE = 1280;
+      class BackFeed {
+        constructor(r, fps) {
+          this.r = r; this.items = []; this.lo = Infinity; this.hi = -Infinity; this.src = null; this.times = null;
+          this.fd = 1 / fps; this.st = 0; this.speed = 1; this.low = 0; this.busy = false; this.dead = false; this.failed = false;
+          this.used = performance.now(); this.cap = 24; this.first = true; this.keys = null;
+        }
+        async open() {
+          const src = await V.openSource(this.r);
+          if (this.dead) { src.close(); return; }
+          this.src = src;
+          if (src.kind === "decoder") {
+            const pts = [...new Set(src.samples.map((s) => s.pts))].sort((a, b) => a - b);
+            this.times = Float64Array.from(pts);
+            this.keys = src.samples.filter((s) => s.key).map((s) => s.pts).sort((a, b) => a - b);
+            if (pts.length > 1) this.fd = Math.max(1 / 240, Math.min(0.5, (pts[pts.length - 1] - pts[0]) / (pts.length - 1)));
+            this.rot = (this.r.demux && this.r.demux.video && this.r.demux.video.rotation) || 0;
+          } else this.rot = 0;
+        }
+        /** Index of the first frame time >= x. */
+        idx(x) { const T = this.times; let a = 0, b = T.length; while (a < b) { const m = (a + b) >> 1; if (T[m] < x) a = m + 1; else b = m; } return a; }
+        /** The decoded frame shown at source time st, or null. */
+        get(st) {
+          let best = null;
+          for (const it of this.items) { if (it.ts <= st + 5e-4) best = it; else break; }
+          return best && st - best.ts <= this.fd * 1.5 ? best : null;
+        }
+        /** The decoded frame nearest to st (a stand-in while nothing better is ready). */
+        near(st) {
+          let best = null;
+          for (const it of this.items) if (!best || Math.abs(it.ts - st) < Math.abs(best.ts - st)) best = it;
+          return best && Math.abs(best.ts - st) < 0.5 ? best : null;
+        }
+        /** Keep frames from st down to st - (lookahead) decoded. */
+        want(st, speed, low) {
+          this.st = st; this.speed = speed; this.low = low; this.used = performance.now();
+          if (!this.busy && !this.dead && !this.failed) this.run();
+        }
+        prune() {
+          // Frames well above the playhead have been shown already.
+          let n = this.items.length;
+          while (n && this.items[n - 1].ts > this.st + 2 * this.fd) { n--; this.items[n].img.close(); }
+          this.items.length = n;
+          this.hi = n ? this.items[n - 1].ts : -Infinity;
+          if (!n) this.lo = Infinity;
+        }
+        async run() {
+          this.busy = true;
+          try {
+            if (!this.src) await this.open();
+            while (!this.dead && this.src) {
+              this.prune();
+              const st = this.st, fd = this.fd;
+              const covered = this.items.length > 0 && st >= this.lo - fd * 0.5 && st <= this.hi + fd * 1.5;
+              if (!covered) this.clear();
+              const top = covered ? this.lo : st + fd * 0.5;
+              const ahead = Math.min(this.cap * 0.6 * fd, Math.max(0.4, this.speed * 0.9));
+              const goal = Math.max(this.low, st - ahead);
+              if (covered && this.lo <= goal + fd * 0.5) break;
+              if (top <= this.low + 1e-4) break;
+              if (this.items.length >= this.cap - 2) break;
+              // A short first chunk shows something quickly; later chunks start on a key frame when it fits the budget.
+              const room = Math.max(2, Math.min(this.cap - this.items.length, this.first ? 4 : Math.round(this.cap * 0.45)));
+              let a = Math.max(this.low - fd * 0.5, top - room * fd);
+              if (this.keys && !this.first) {
+                let k = -Infinity;
+                for (const x of this.keys) { if (x <= a + 1e-6) k = x; else break; }
+                if (k > -Infinity && top - k <= (this.cap - this.items.length) * fd && k < top - fd * 0.5) a = Math.max(this.low - fd * 0.5, k - 1e-4);
+              }
+              this.first = false;
+              const n0 = this.items.length;
+              await this.fill(a, top);
+              if (!covered && this.items.length === n0) break; // no frames there (before the first one): try again next tick
+            }
+          } catch { this.failed = true; } finally { this.busy = false; }
+        }
+        async fill(a, top) {
+          const got = [];
+          const times = this.times;
+          const list = [];
+          if (times) for (let i = this.idx(a); i < times.length && times[i] < top - 1e-6; i++) list.push(times[i]);
+          else for (let x = Math.ceil(a / this.fd - 1e-6) * this.fd; x < top - 1e-6; x += this.fd) list.push(x);
+          for (const x of list) {
+            // The playhead ran below this chunk (or the feed closed): stop, a new chunk starts where it is.
+            if (this.dead || this.st < a - this.fd) break;
+            const f = await this.src.frameAt(x + 1e-4);
+            if (!f || this.dead) continue;
+            const ts = this.src.kind === "decoder" && typeof f.timestamp === "number" ? f.timestamp / 1e6 : x;
+            if (got.length && Math.abs(got[got.length - 1].ts - ts) < 1e-6) continue;
+            got.push({ ts, img: await this.bitmap(f) });
+          }
+          if (this.dead || this.st < a - this.fd) { for (const it of got) it.img.close(); return; }
+          if (!got.length) { this.lo = Math.min(this.lo, a); if (!this.items.length) this.hi = a; return; }
+          const all = got.concat(this.items).sort((x, y) => x.ts - y.ts);
+          this.items = all.filter((it, i) => { if (i && Math.abs(all[i - 1].ts - it.ts) < 1e-6) { it.img.close(); return false; } return true; });
+          this.lo = Math.min(a, this.items[0].ts);
+          this.hi = this.items[this.items.length - 1].ts;
+        }
+        async bitmap(f) {
+          const fw = f.displayWidth || f.videoWidth || f.width, fh = f.displayHeight || f.videoHeight || f.height;
+          const s = Math.min(1, FEED_SIDE / Math.max(fw, fh));
+          const w = Math.max(1, Math.round(fw * s)), hh = Math.max(1, Math.round(fh * s));
+          this.cap = Math.max(12, Math.min(150, Math.floor(FEED_BYTES / (w * hh * 4))));
+          if (!this.rot) return createImageBitmap(f, s < 1 ? { resizeWidth: w, resizeHeight: hh, resizeQuality: "medium" } : {});
+          const q = this.rot === 90 || this.rot === 270;
+          const oc = new OffscreenCanvas(q ? hh : w, q ? w : hh);
+          const og = oc.getContext("2d");
+          og.translate(oc.width / 2, oc.height / 2);
+          og.rotate((this.rot * Math.PI) / 180);
+          og.drawImage(f, -w / 2, -hh / 2, w, hh);
+          return oc.transferToImageBitmap();
+        }
+        clear() { for (const it of this.items) it.img.close(); this.items = []; this.lo = Infinity; this.hi = -Infinity; this.first = true; }
+        close() { this.dead = true; this.clear(); if (this.src) { try { this.src.close(); } catch { /* closed */ } } this.src = null; }
+      }
+      function dropFeed(id) { const f = feeds.get(id); if (f) { f.close(); feeds.delete(id); } }
+      /** Source time shown for clip c at timeline time t (clamped to the media). */
+      function desiredOf(c, t, v) {
+        const md = (v && v.duration) || app.media(c.media)?.duration || 0;
+        return Math.max(0, Math.min(md - 0.02, V.srcTime(c, Math.max(t, c.start) - c.start)));
+      }
+      let movedAt = 0, lastSyncT = -1;
       function syncVideos(t, playing, rate) {
+        if (t !== lastSyncT || playing) { lastSyncT = t; movedAt = performance.now(); }
         const p = app.project;
         const fps = p.settings.fps || 30;
         const keep = new Set();
+        const back = new Set();
         for (const c of p.clips) {
           if (c.type !== "video") continue;
           const tr = V.trackOf(p, c);
@@ -885,11 +1014,21 @@
           if (!v) continue;
           keep.add(c.id);
           if (v.readyState < 1) continue;
-          const md = v.duration || app.media(c.media)?.duration || 0;
           const active = t >= c.start && t < end;
           const local = Math.max(t, c.start) - c.start;
-          const desired = Math.max(0, Math.min(md - 0.02, V.srcTime(c, local)));
-          // Reversed clips and stills cannot play forwards: they follow the clock by seeking.
+          const desired = desiredOf(c, t, v);
+          // Source time running backwards (a reversed clip, or J on a forward clip): decoded ahead by a BackFeed.
+          // Paused on a reversed clip, the feed warms up once the playhead rests, so Play starts smoothly.
+          const resting = !playing && c.reverse && active && performance.now() - movedAt > 250;
+          if (!V.isFreeze(c) && ((playing && (rate > 0 ? c.reverse : !c.reverse) && t < end + 0.1) || resting)) {
+            let feed = feeds.get(c.id);
+            if (!feed) { feed = new BackFeed(app.rt.get(c.media), fps); feeds.set(c.id, feed); }
+            back.add(c.id);
+            feed.want(desired, Math.abs(V.speedAt(c, local) * (playing ? rate : 1)), c.in);
+            // Until the feed has the frame, the element seeks as before.
+            if (playing && !feed.failed && feed.get(desired)) { if (!v.paused) v.pause(); continue; }
+          }
+          // Stills, and backwards playback without a decoder, follow the clock by seeking.
           const seekOnly = c.reverse || V.isFreeze(c);
           if (playing && active && rate > 0 && !seekOnly) {
             const pr = Math.min(16, V.speedAt(c, local) * rate);
@@ -907,6 +1046,9 @@
             if (Math.abs(v.currentTime - desired) > 0.5 / fps && !(V.isFreeze(c) && v.seeking)) seek(v, desired);
           }
         }
+        // Feeds no longer playing backwards close after a second (the element takes over once it has seeked).
+        const nowMs = performance.now();
+        for (const [id, f] of feeds) if (!back.has(id) && (nowMs - f.used > 1000 || !keep.has(id))) dropFeed(id);
         // Release elements far from the playhead (keep a few recently used ones).
         const extra = [...els.entries()].filter(([id]) => !keep.has(id)).sort((a, b) => a[1].used - b[1].used);
         for (const [id, e] of extra) { if (!e.v.paused) e.v.pause(); }
@@ -916,9 +1058,11 @@
         for (const n of nodes) { try { if (n.stop) n.stop(); n.disconnect(); } catch { /* done */ } }
         nodes = [];
       }
-      /* ---- pitch-preserving speed (WSOLA in a worker; see timestretch.js) */
-      const needsStretch = (c) => (c.type === "video" || c.type === "audio") && Math.abs(c.speed - 1) > 1e-6 && c.keepPitch !== false && !c.reverse && !c.ramp && !V.isFreeze(c);
-      const stretchKey = (c) => `${c.media}|${c.speed}|${c.in}|${c.out}`;
+      /* ---- pitch-preserving speed, ramps and reverse (WSOLA in a worker; see timestretch.js).
+       * Keep pitch (the default) stretches the clip's samples (reversed first for a reversed clip) along
+       * its speed or ramp curve; with Keep pitch off the sound plays like tape (see special below). */
+      const needsStretch = (c) => (c.type === "video" || c.type === "audio") && c.keepPitch !== false && !V.isFreeze(c) && (Math.abs(c.speed - 1) > 1e-6 || Boolean(V.rampOf(c)));
+      const stretchKey = (c) => `${c.media}|${c.speed}|${c.in}|${c.out}|${c.reverse ? "r" : ""}|${V.rampOf(c) ? c.ramp : ""}`;
       const stretchJobs = new Map(); // key -> { clipId, job, promise, progress }
       let exportHold = new Map();    // key -> AudioBuffer, kept for the export that is running
       function refreshPrep() {
@@ -941,14 +1085,12 @@
         if (!r || !r.audio || !TS) return Promise.resolve(null);
         for (const [k, j] of stretchJobs) if (j.clipId === c.id && k !== key) { j.job && j.job.cancel(); stretchJobs.delete(k); }
         const buf = r.audio, sr = buf.sampleRate;
-        const f0 = Math.max(0, Math.min(buf.length, Math.floor(c.in * sr)));
-        const f1 = Math.max(f0, Math.min(buf.length, Math.ceil(c.out * sr)));
-        const chans = [];
-        for (let k = 0; k < Math.min(2, buf.numberOfChannels); k++) chans.push(buf.getChannelData(k).slice(f0, f1));
+        const plan = V.stretchPlan(c, sr);
+        const chans = V.clipSamples(buf, c.in, c.out, plan.reverse);
         if (!chans.length || !chans[0].length) return Promise.resolve(null);
         const entry = { clipId: c.id, job: null, promise: null, progress: 0 };
         stretchJobs.set(key, entry);
-        entry.job = TS.job(chans, sr, c.speed, { onProgress: (x) => { entry.progress = x; refreshPrep(); } });
+        entry.job = TS.job(chans, sr, plan.speed, { map: plan.map, onProgress: (x) => { entry.progress = x; refreshPrep(); } });
         entry.promise = entry.job.promise.then((out) => {
           const ab = new AudioBuffer({ length: out[0].length, numberOfChannels: out.length, sampleRate: sr });
           out.forEach((d, i) => ab.copyToChannel(d, i));
@@ -980,11 +1122,13 @@
         if (waits.length) await Promise.all(waits);
         exportHold = hold;
       }
-      /* ---- reversed sound and speed ramps: tape style (the pitch follows the speed) */
+      /* ---- reversed sound at 1× (just the samples backwards), and Keep pitch off on ramps and in reverse:
+       * tape style (the pitch follows the speed) */
       const reversed = new Map();
       function special(c, r) {
         if (V.isFreeze(c)) return { none: true };
-        if (!c.reverse && !c.ramp) return null;
+        if (!c.reverse && !V.rampOf(c)) return null;
+        if (needsStretch(c)) return null; // pitch kept: the stretched buffer
         let buf = r.audio;
         if (c.reverse) {
           const key = `${c.media}|${c.in}|${c.out}`;
@@ -1000,8 +1144,8 @@
         if (!r || !r.audio) return null;
         const sp = special(c, r);
         if (sp) return sp.none ? null : sp;
-        if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
-        if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        if (c.keepPitch === false && Math.abs(c.speed - 1) > 1e-6) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        if (!needsStretch(c)) return { buffer: r.audio, offset0: c.in };
         const st = stretched.get(stretchKey(c));
         if (st) return { buffer: st, offset0: 0 };
         requestStretch(c); // silent until the pitch-true buffer is ready: never the wrong pitch
@@ -1013,12 +1157,13 @@
         if (!r || !r.audio) return null;
         const sp = special(c, r);
         if (sp) return sp.none ? null : sp;
-        if (Math.abs(c.speed - 1) < 1e-6) return { buffer: r.audio, offset0: c.in };
-        if (c.keepPitch === false) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        if (c.keepPitch === false && Math.abs(c.speed - 1) > 1e-6) return { buffer: r.audio, offset0: c.in, rate: c.speed, timeScale: c.speed };
+        if (!needsStretch(c)) return { buffer: r.audio, offset0: c.in };
         const key = stretchKey(c);
         let st = exportHold.get(key) || stretched.get(key);
         if (!st && window.OXI_TIMESTRETCH) {
-          st = V.timeStretch(r.audio, c.in, c.out, c.speed);
+          const plan = V.stretchPlan(c, r.audio.sampleRate);
+          st = V.timeStretch(r.audio, c.in, c.out, plan.speed, plan);
           stretched.set(key, st);
         }
         return st ? { buffer: st, offset0: 0 } : null;
@@ -1127,11 +1272,21 @@
       function frameSource(c) {
         if (c.type === "image") { const r = app.rt.get(c.media); return r && r.bitmap ? { img: r.bitmap, w: r.bitmap.width, h: r.bitmap.height } : null; }
         const e = els.get(c.id);
+        const feed = feeds.get(c.id);
+        if (feed && feed.items.length) {
+          // The decoded frame, unless the element already shows the right one (it has full resolution).
+          const desired = desiredOf(c, app.t, e && e.v);
+          const v = e && e.v;
+          const elOk = v && v.readyState >= 2 && v.videoWidth && !v.seeking && Math.abs(v.currentTime - desired) <= feed.fd * 0.75;
+          const it = elOk ? null : feed.get(desired);
+          if (it) return { img: it.img, w: it.img.width, h: it.img.height };
+          if (!e || e.v.readyState < 2 || !e.v.videoWidth) { const n = feed.near(desired); return n ? { img: n.img, w: n.img.width, h: n.img.height } : null; }
+        }
         if (!e || e.v.readyState < 2 || !e.v.videoWidth) return null;
         return { img: e.v, w: e.v.videoWidth, h: e.v.videoHeight };
       }
-      function destroy() { stopAudio(); stopShuttleAudio(); for (const j of stretchJobs.values()) j.job && j.job.cancel(); for (const id of [...els.keys()]) dropEl(id); }
-      return { play, pause, tick, frameSource, reschedule, destroy, exportBuffer, bufferFor, elFor, syncVideos, now, prepareAudio, prefetch, stretched: stretchKey, cache: stretched, shuttleInfo: () => (shSrc ? { ...shLast } : null) };
+      function destroy() { for (const id of [...feeds.keys()]) dropFeed(id); stopAudio(); stopShuttleAudio(); for (const j of stretchJobs.values()) j.job && j.job.cancel(); for (const id of [...els.keys()]) dropEl(id); }
+      return { play, pause, tick, frameSource, reschedule, destroy, feeds, exportBuffer, bufferFor, elFor, syncVideos, now, prepareAudio, prefetch, stretched: stretchKey, cache: stretched, shuttleInfo: () => (shSrc ? { ...shLast } : null) };
     }
     cleanups.push(() => player.destroy());
 

@@ -1,6 +1,7 @@
 // The video editor's pro features, driven through the UI and checked in the exported files:
 // keyframes (position, scale, opacity, volume, easing), chroma key, colour (temperature, tint, looks),
-// captions (SRT/VTT in and out, burn-in), speed ramps, reverse, freeze frame, voice-over recording
+// captions (SRT/VTT in and out, burn-in), speed ramps, reverse (smooth in the live preview), keep pitch on
+// ramps and in reverse (measured in Hz), freeze frame, voice-over recording
 // (fake microphone) with ducking, export frame rate / aspect / fit-fill / cancel, hostile files,
 // undo and redo, and the phone layout.
 //   node site/scripts/dev/video-editor-pro.mjs [workDir]          (server on PORT, default 8103)
@@ -25,6 +26,8 @@ const sine = (f, d) => ['-f', 'lavfi', '-i', `sine=frequency=${f}:duration=${d}:
 const F = {
   // Brightness grows with time (0 → 240 over 4 s): reverse, freeze and ramps show in the level.
   ramp: ffm(['-f', 'lavfi', '-i', 'color=c=black:s=160x120:d=4:r=25', ...sine(440, 4), '-vf', "geq=r='min(255,T*60)':g='min(255,T*60)':b='min(255,T*60)'", '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest'], 'ramp.mp4'),
+  // The same rising brightness as camera-like footage (720p, 30 fps, grain, a key frame every 2 s) for reverse playback.
+  rampHd: ffm(['-f', 'lavfi', '-i', 'color=c=black:s=1280x720:d=4:r=30', '-vf', "geq=lum='min(255,T*55)':cb=128:cr=128,noise=alls=10:allf=t", '-c:v', 'libx264', '-preset', 'veryfast', '-g', '60', '-pix_fmt', 'yuv420p'], 'ramphd.mp4'),
   green: ffm(['-f', 'lavfi', '-i', 'color=c=0x00ff00:s=320x240:d=3:r=25', '-vf', 'drawbox=x=110:y=70:w=100:h=100:color=red:t=fill', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'green.mp4'),
   blue: ffm(['-f', 'lavfi', '-i', 'color=c=0x2040e0:s=320x240:d=3:r=25', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'blue.mp4'),
   gray: ffm(['-f', 'lavfi', '-i', 'color=c=0x808080:s=320x240:d=2:r=25', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'gray.mp4'),
@@ -32,6 +35,8 @@ const F = {
   dot: ffm(['-f', 'lavfi', '-i', 'color=c=white:s=64x64', '-frames:v', '1'], 'dot.png'),
   music: ffm([...sine(330, 8), '-af', 'volume=2'], 'music.wav'),
   tone: ffm([...sine(440, 4), '-af', 'volume=4'], 'tone.wav'),
+  // 440 Hz for the first 2 s, then 660 Hz: shows where in the source the stretched sound is.
+  twotone: ffm(['-f', 'lavfi', '-i', "aevalsrc=0.5*sin(2*PI*if(lt(t\\,2)\\,440\\,660)*t):s=48000:d=4"], 'twotone.wav'),
   long: ffm(['-f', 'lavfi', '-i', 'testsrc2=duration=20:size=640x360:rate=30', ...sine(440, 20), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest'], 'long.mp4'),
   prores: ffm(['-f', 'lavfi', '-i', 'testsrc2=duration=1:size=160x120:rate=25', '-c:v', 'prores', '-pix_fmt', 'yuv422p10le'], 'prores.mov'),
   wide: ffm(['-f', 'lavfi', '-i', 'color=c=red:s=17000x64', '-frames:v', '1'], 'wide.png'),
@@ -376,6 +381,134 @@ try {
     check(near(info.dur, rd, 0.12) && ok, 'ramp: export length and frames follow the ramp curve', `dur=${info.dur} want ${rd.toFixed(2)}; levels ${got.map((x) => x.toFixed(0))} want ${ref.map((x) => x.toFixed(0))} (source at ${wantSrc.map((x) => x.toFixed(2))} s)`);
     const ma = pcm(ex.file);
     check(rms(ma, 0, Math.floor(48000 * (rd - 0.2))) > 0.05, 'ramp: the sound follows the ramp', `rms=${rms(ma, 0, Math.floor(48000 * (rd - 0.2))).toFixed(3)}`);
+  }
+
+  /* ================= 5b. reverse in the live preview: smooth, frames in order */
+  if (run('reverse-preview')) {
+    await fresh();
+    await importWait(F.rampHd);
+    const c = await addToTrack('ramphd.mp4', 'main');
+    await selectClip(c);
+    await setField('Reverse', true); await sleep(300);
+    // Play 2.2 s from 0.4 s and read the middle of the preview canvas on every animation frame.
+    const play = () => EA(`await (async () => {
+      app.seek(0.4); await new Promise((r) => setTimeout(r, 600));
+      const cv = document.querySelector('.ed-video-canvas'), g = cv.getContext('2d');
+      const out = []; let t0 = 0;
+      app.player.play(1);
+      await new Promise((res) => { const f = (now) => { if (!t0) t0 = now; const w = cv.width, h = cv.height; const d = g.getImageData(Math.round(w * 0.4), Math.round(h * 0.4), Math.round(w * 0.2), Math.round(h * 0.2)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; out.push([now - t0, s / (d.length / 4)]); if (now - t0 < 2200) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      app.player.pause();
+      return out;
+    })()`);
+    const stats = (smp) => {
+      const win = smp.filter(([t]) => t >= 300 && t <= 2200);
+      let changes = 0, ups = 0, upMax = 0;
+      for (let i = 1; i < win.length; i++) { const d = win[i][1] - win[i - 1][1]; if (Math.abs(d) > 0.35) { changes++; if (d > 0) { ups++; upMax = Math.max(upMax, d); } } }
+      const span = (win[win.length - 1][0] - win[0][0]) / 1000;
+      return { fps: changes / span, ups, upMax, raf: (win.length - 1) / span, first: win[0][1], last: win[win.length - 1][1] };
+    };
+    await play(); // warm up the decoders once
+    const s = stats(await play());
+    const detail = `${s.fps.toFixed(1)} distinct frames/s (source 30, ${s.raf.toFixed(0)} paints/s), level ${s.first.toFixed(0)} → ${s.last.toFixed(0)}, ${s.ups} steps up (max ${s.upMax.toFixed(1)})`;
+    check(s.fps >= 24, 'reverse preview: plays at close to the source frame rate', detail);
+    check(s.ups === 0 && s.first > s.last + 60, 'reverse preview: frames come in reverse order (brightness only falls)', detail);
+    // At 2× the source runs backwards at 60 frames a second: still smooth, still in order.
+    await E(`app.edit((p) => { p.clips.find((x) => x.id === ${JSON.stringify(c)}).speed = 2; }), 1`); await sleep(300);
+    const play2 = () => EA(`await (async () => {
+      app.seek(0.1); await new Promise((r) => setTimeout(r, 600));
+      const cv = document.querySelector('.ed-video-canvas'), g = cv.getContext('2d');
+      const out = []; let t0 = 0;
+      app.player.play(1);
+      await new Promise((res) => { const f = (now) => { if (!t0) t0 = now; const w = cv.width, h = cv.height; const d = g.getImageData(Math.round(w * 0.4), Math.round(h * 0.4), Math.round(w * 0.2), Math.round(h * 0.2)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; out.push([now - t0, s / (d.length / 4)]); if (now - t0 < 1700) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      app.player.pause();
+      return out;
+    })()`);
+    const s2 = stats((await play2()).map(([t, v]) => [t + 500, v]).filter(([t]) => t <= 2200));
+    check(s2.fps >= 24 && s2.ups === 0, 'reverse preview: smooth and in order at 2× too', `${s2.fps.toFixed(1)} distinct frames/s, level ${s2.first.toFixed(0)} → ${s2.last.toFixed(0)}, ${s2.ups} steps up`);
+    await E(`app.edit((p) => { p.clips.find((x) => x.id === ${JSON.stringify(c)}).speed = 1; }), 1`); await sleep(300);
+    // J on a forward clip plays it backwards through the same decoder.
+    await E(`app.edit((p) => { p.clips.find((x) => x.id === ${JSON.stringify(c)}).reverse = false; }), 1`); await sleep(300);
+    const shuttle = await EA(`await (async () => {
+      app.seek(3.6); await new Promise((r) => setTimeout(r, 600));
+      const cv = document.querySelector('.ed-video-canvas'), g = cv.getContext('2d');
+      const out = []; let t0 = 0;
+      app.shuttle(-1);
+      await new Promise((res) => { const f = (now) => { if (!t0) t0 = now; const w = cv.width, h = cv.height; const d = g.getImageData(Math.round(w * 0.4), Math.round(h * 0.4), Math.round(w * 0.2), Math.round(h * 0.2)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; out.push([now - t0, s / (d.length / 4)]); if (now - t0 < 2200) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      app.player.pause();
+      return out;
+    })()`);
+    const s3 = stats(shuttle);
+    check(s3.fps >= 24 && s3.ups === 0 && s3.first > s3.last + 60, 'reverse preview: J plays a forward clip backwards smoothly', `${s3.fps.toFixed(1)} distinct frames/s, level ${s3.first.toFixed(0)} → ${s3.last.toFixed(0)}, ${s3.ups} steps up`);
+    await E(`app.edit((p) => { p.clips.find((x) => x.id === ${JSON.stringify(c)}).reverse = true; }), 1`); await sleep(300);
+    // Paused, the reversed clip still shows the right frame at the playhead.
+    await seek(1.0); await sleep(700);
+    const still = await b.ev(`(() => { const cv = document.querySelector('.ed-video-canvas'); const d = cv.getContext('2d').getImageData(Math.round(cv.width * 0.4), Math.round(cv.height * 0.4), Math.round(cv.width * 0.2), Math.round(cv.height * 0.2)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; return s / (d.length / 4); })()`);
+    const want3 = ((3 * 55 - 16) * 255) / 219; // video range: luma 16..235 shows as 0..255
+    check(near(still, want3, 10), 'reverse preview: paused at 1 s it shows the source frame at 3 s', `level ${still.toFixed(1)} (want about ${want3.toFixed(0)})`);
+  }
+
+  /* ================= 5c. keep pitch on speed ramps and in reverse */
+  if (run('pitch')) {
+    // Frequency of the sine in x[a..b) from its rising zero crossings (sub-sample).
+    const zcf = (x, sr, a, b) => { let n = 0, first = -1, last = -1; for (let i = Math.max(1, a); i < Math.min(b, x.length); i++) if (x[i - 1] < 0 && x[i] >= 0) { const p = i - 1 + x[i - 1] / (x[i - 1] - x[i]); if (first < 0) first = p; last = p; n++; } return n > 1 ? ((n - 1) * sr) / (last - first) : 0; };
+    const within = (f, want, tol) => Math.abs(f - want) <= want * tol;
+    await fresh();
+    await importWait(F.ramp);
+    const c = await addToTrack('ramp.mp4', 'main');
+    const cid = JSON.stringify(c);
+    await selectClip(c);
+    await b.ev(`(() => { const lab = [...document.querySelectorAll('.ed-video-right label')].find((l) => l.textContent.trim() === 'Speed ramp'); const s = document.getElementById(lab.htmlFor); s.value = 'montage'; s.dispatchEvent(new Event('change')); })()`);
+    await sleep(300);
+    const keepShown = await b.ev(`[...document.querySelectorAll('.ed-video-right label')].some((l) => l.textContent.trim() === 'Keep pitch')`);
+    const hint = await b.ev(`[...document.querySelectorAll('.ed-video-right .ed-video-hint')].map((x) => x.textContent).join(' | ')`);
+    check(keepShown && /keeps its pitch/i.test(hint) && !/like tape/i.test(hint), 'pitch: a ramp clip shows Keep pitch and says the pitch is kept', hint);
+    const rd = await E(`V.clipDur(app.clip(${cid}))`);
+    // Windows (fractions of the clip) inside the Montage ramp's 1×, 3× and 0.5× stretches.
+    const wins = [[0.03, 0.17, 1], [0.35, 0.48, 3], [0.65, 0.83, 0.5]];
+    const sr = 48000;
+    const measure = (x) => wins.map(([u0, u1]) => zcf(x, sr, Math.floor(u0 * rd * sr), Math.floor(u1 * rd * sr)));
+    // Live preview: the buffer the player schedules for this clip.
+    await b.waitFor(`(() => { const g = app.player.bufferFor(app.clip(${cid})); return !!(g && g.buffer) && !g.rateAt; })()`, 20000, 'pitch-kept ramp buffer').catch(() => {});
+    const live = await E(`(() => { const g = app.player.bufferFor(app.clip(${cid})); const d = g.buffer.getChannelData(0), sr = g.buffer.sampleRate, rd = V.clipDur(app.clip(${cid})); const zc = (a, b) => { let n = 0, f = -1, l = -1; for (let i = Math.max(1, a); i < Math.min(b, d.length); i++) if (d[i - 1] < 0 && d[i] >= 0) { const p = i - 1 + d[i - 1] / (d[i - 1] - d[i]); if (f < 0) f = p; l = p; n++; } return n > 1 ? ((n - 1) * sr) / (l - f) : 0; }; return { f: ${JSON.stringify(wins)}.map(([u0, u1]) => zc(Math.floor((g.offset0 || 0) * sr + u0 * rd * sr), Math.floor((g.offset0 || 0) * sr + u1 * rd * sr))), dur: g.buffer.duration, rd, rate: g.rate || 1 }; })()`);
+    check(live.f.every((f) => within(f, 440, 0.03)) && live.rate === 1 && near(live.dur, rd, 0.05), 'pitch: live preview of a ramp keeps 440 Hz', `Hz ${live.f.map((f) => f.toFixed(1))}, buffer ${live.dur.toFixed(2)} s for a ${rd.toFixed(2)} s clip`);
+    let ex = await exportVia('MP4');
+    let f = measure(pcm(ex.file));
+    check(f.every((x) => within(x, 440, 0.03)), 'pitch: exported ramp with Keep pitch stays at 440 Hz (1×, 3×, 0.5× parts)', `Hz ${f.map((x) => x.toFixed(1))}`);
+    await setField('Keep pitch', false); await sleep(300);
+    ex = await exportVia('MP4');
+    f = measure(pcm(ex.file));
+    check(within(f[0], 440, 0.03) && within(f[1], 1320, 0.05) && within(f[2], 220, 0.05), 'pitch: exported ramp without Keep pitch changes pitch like tape', `Hz ${f.map((x) => x.toFixed(1))} (want 440, 1320, 220)`);
+    // Reversed at 2×.
+    await E(`app.edit((p) => { const x = p.clips.find((y) => y.id === ${cid}); x.ramp = null; x.reverse = true; x.speed = 2; x.keepPitch = true; }), 1`);
+    await sleep(300);
+    const d2 = await E(`V.clipDur(app.clip(${cid}))`);
+    const mid = (x) => zcf(x, sr, Math.floor(0.15 * d2 * sr), Math.floor(0.85 * d2 * sr));
+    await b.waitFor(`(() => { const g = app.player.bufferFor(app.clip(${cid})); return !!(g && g.buffer) && !g.rate; })()`, 20000, 'pitch-kept reverse buffer').catch(() => {});
+    ex = await exportVia('MP4');
+    const on = mid(pcm(ex.file));
+    check(near(probeDur(ex.file), d2, 0.15) && within(on, 440, 0.03), 'pitch: reversed 2× with Keep pitch stays at 440 Hz', `${on.toFixed(1)} Hz, ${d2.toFixed(2)} s`);
+    await E(`app.edit((p) => { p.clips.find((y) => y.id === ${cid}).keepPitch = false; }), 1`);
+    await sleep(200);
+    ex = await exportVia('MP4');
+    const off = mid(pcm(ex.file));
+    check(within(off, 880, 0.05), 'pitch: reversed 2× without Keep pitch plays an octave up', `${off.toFixed(1)} Hz (want 880)`);
+    // The stretched sound stays in step with the picture: the tone changes where the source reaches 2 s.
+    await fresh();
+    await importWait(F.twotone);
+    const tt = JSON.stringify(await addToTrack('twotone.wav', null, 0));
+    for (const [label, edit, before, after] of [
+      ['Montage ramp', `x.ramp = 'montage';`, 440, 660],
+      ['reversed 2×', `x.reverse = true; x.speed = 2;`, 660, 440],
+    ]) {
+      await E(`app.edit((p) => { const x = p.clips.find((y) => y.id === ${tt}); x.ramp = null; x.reverse = false; x.speed = 1; x.keepPitch = true; ${edit} }), 1`);
+      await sleep(200);
+      // Output time where the source passes 2 s.
+      const at = await E(`(() => { const c = app.clip(${tt}); let lo = 0, hi = V.clipDur(c); for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if ((V.srcTime(c, m) - 2) * (c.reverse ? -1 : 1) < 0) lo = m; else hi = m; } return lo; })()`);
+      const { file } = await exportVia('MP4');
+      const x = pcm(file);
+      const fa = zcf(x, sr, Math.floor((at - 0.3) * sr), Math.floor((at - 0.06) * sr)), fb = zcf(x, sr, Math.floor((at + 0.06) * sr), Math.floor((at + 0.3) * sr));
+      check(within(fa, before, 0.03) && within(fb, after, 0.03), `pitch: ${label} with Keep pitch stays in step with the source`, `${fa.toFixed(1)} Hz → ${fb.toFixed(1)} Hz around ${at.toFixed(2)} s (want ${before} → ${after})`);
+    }
   }
 
   /* ================= 6. voice-over (fake microphone) and ducking */

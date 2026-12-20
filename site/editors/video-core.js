@@ -537,7 +537,7 @@
       const rate = got.rate || 1;
       src.playbackRate.value = rate;
       if (got.rateAt) {
-        // Speed ramp: the playback rate follows the clip's speed curve (the pitch follows, like tape).
+        // Speed ramp without Keep pitch: the playback rate follows the clip's speed curve (the pitch follows, like tape).
         const n = Math.max(2, Math.min(4000, Math.ceil((s1 - s0) * 100)));
         const curve = new Float32Array(n);
         for (let i = 0; i < n; i++) curve[i] = Math.max(0.01, got.rateAt(s0 - c.start + ((s1 - s0) * i) / (n - 1)));
@@ -566,14 +566,42 @@
     return nodes;
   }
 
-  /** Pitch-keeping time stretch of buffer[a..b] seconds by `speed` (same WSOLA as the audio editor, editors/timestretch.js). Synchronous: used by the exporter as a fallback. */
-  function timeStretch(buffer, a, b, speed) {
+  /**
+   * How a clip's sound is stretched with its pitch kept: { speed, map, reverse }. speed sizes the WSOLA
+   * grains (the fastest local speed); map (speed ramps) gives output → input sample positions along the
+   * ramp curve, every 10 ms of output; reverse: the samples are reversed first, so the map reads forwards.
+   */
+  function stretchPlan(c, sr) {
+    const pts = rampOf(c);
+    if (!pts) return { speed: c.speed || 1, map: null, reverse: Boolean(c.reverse) };
+    const d = clipDur(c);
+    const n = Math.max(2, Math.min(200000, Math.ceil(d * 100) + 1));
+    const o = new Float64Array(n), i = new Float64Array(n);
+    for (let k = 0; k < n; k++) { const x = (d * k) / (n - 1); o[k] = x * sr; i[k] = srcOffset(c, x) * sr; }
+    let top = 0;
+    for (const [, s] of pts) top = Math.max(top, s);
+    return { speed: (c.speed || 1) * top, map: { outLen: Math.max(1, Math.round(d * sr)), o, i }, reverse: Boolean(c.reverse) };
+  }
+  /** The source samples of buffer[a..b] seconds (at most 2 channels), reversed when asked. */
+  function clipSamples(buffer, a, b, reverse) {
+    const sr = buffer.sampleRate;
+    const i0 = Math.max(0, Math.min(buffer.length, Math.floor(a * sr))), i1 = Math.max(i0, Math.min(buffer.length, Math.ceil(b * sr)));
+    const chans = [];
+    for (let k = 0; k < Math.min(2, buffer.numberOfChannels); k++) {
+      const d = buffer.getChannelData(k).slice(i0, i1);
+      if (reverse) d.reverse();
+      chans.push(d);
+    }
+    return chans;
+  }
+  /** Pitch-keeping time stretch of buffer[a..b] seconds by `speed` (same WSOLA as the audio editor, editors/timestretch.js);
+   *  opts { map, reverse } from stretchPlan for ramps and reversed clips. Synchronous: used by the exporter as a fallback. */
+  function timeStretch(buffer, a, b, speed, opts = {}) {
     const TS = window.OXI_TIMESTRETCH;
     const sr = buffer.sampleRate;
-    const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(buffer.length, Math.ceil(b * sr));
-    const chans = [];
-    for (let k = 0; k < Math.min(2, buffer.numberOfChannels); k++) chans.push(buffer.getChannelData(k).slice(i0, Math.max(i0 + 1, i1)));
-    const res = TS.stretch(chans, sr, speed);
+    const chans = clipSamples(buffer, a, b, opts.reverse);
+    if (chans.length && !chans[0].length) chans.forEach((x, k) => { chans[k] = new Float32Array(1); });
+    const res = TS.stretch(chans, sr, speed, opts.map || undefined);
     const out = new AudioBuffer({ numberOfChannels: res.length, length: Math.max(1, res[0].length), sampleRate: sr });
     res.forEach((d, k) => out.copyToChannel(d, k));
     return out;
@@ -651,7 +679,7 @@
   Object.assign(NS, {
     ASPECTS, RESOLUTIONS, FONTS, CLIP_DEFAULTS, TEXT_DEFAULTS, RAMPS, EASES, KF_PROPS, LOOKS, CAPTION_STYLE,
     dims, uid, newProject, clipDur, clipEnd, mainClips, layout, duration, isVisual, trackOf, mediaOf,
-    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, peaks, clamp,
+    renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, clamp,
     srcTime, srcOffset, speedAt, rateOf, isFreeze, rampOf, kfList, kfVal, baseVal, animVal, kfTimes, setKf, delKf, splitKf,
     needsFx, gradeOf, reverseBuffer, parseCaptions, captionCues, toSrt, toVtt,
   });

@@ -173,13 +173,15 @@ try {
   await b.E(`app.seek(25), 1`); await sleep(600);
   await b.key('j'); await sleep(150);
   const frames = await b.EA(`new Promise((res) => {
-    const v = app.player.elFor(app.project.clips.find((c) => c.type === 'video'));
+    // Reverse play draws decoded frames on the preview canvas (the <video> stays paused), so count distinct pictures there.
+    const cv = document.querySelector('.ed-video-canvas'), sm = document.createElement('canvas'); sm.width = 64; sm.height = 36; const g = sm.getContext('2d', { willReadFrequently: true });
     const seen = new Set(); const ts = []; const t0 = performance.now(); let lastT = app.t, monotone = true;
-    (function f() { if (v) seen.add(Math.round(v.currentTime * 100)); if (app.t > lastT + 1e-6) monotone = false; lastT = app.t; ts.push(performance.now()); if (performance.now() - t0 < 1500) requestAnimationFrame(f); else res({ distinct: seen.size, monotone, end: app.t, vt: v && v.currentTime, n: ts.length }); })();
+    const sig = () => { g.drawImage(cv, 0, 0, 64, 36); const d = g.getImageData(0, 0, 64, 36).data; let a = 0, b2 = 0; for (let i = 0; i < d.length; i += 4) { a = (a + d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7) % 1000000007; b2 = (b2 * 31 + d[i + 1]) % 1000000007; } return a + ':' + b2; };
+    (function f() { seen.add(sig()); if (app.t > lastT + 1e-6) monotone = false; lastT = app.t; ts.push(performance.now()); if (performance.now() - t0 < 1500) requestAnimationFrame(f); else res({ distinct: seen.size, monotone, end: app.t, n: ts.length }); })();
   })`);
   await b.key('k'); await sleep(200);
   const want = frames.end;
-  check(frames.distinct >= 15 && frames.monotone, 'reverse play steps through frames smoothly (>= 10 distinct frames per second, time only moves back)', `distinct video positions=${frames.distinct} in 1.5 s, monotone=${frames.monotone}`);
+  check(frames.distinct >= 15 && frames.monotone, 'reverse play steps through frames smoothly (>= 10 distinct frames per second, time only moves back)', `distinct preview pictures=${frames.distinct} in 1.5 s, monotone=${frames.monotone}`);
   await sleep(500);
   const vend = await b.E(`(() => { const v = app.player.elFor(app.project.clips.find((c) => c.type === 'video')); return v ? v.currentTime : -1; })()`);
   check(near(vend, await b.E(`app.t`), 0.25), 'after reverse the shown frame matches the playhead', `video=${vend.toFixed(2)} playhead=${(await b.E('app.t')).toFixed(2)}`);

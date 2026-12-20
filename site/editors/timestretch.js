@@ -6,23 +6,39 @@
  * channel uses the same positions, so the stereo image holds. The output is exactly
  * round(length / speed) frames long.
  *
- *   OXI_TIMESTRETCH.stretch(chans, sr, speed)           -> Float32Array[]   (synchronous)
- *   OXI_TIMESTRETCH.job(chans, sr, speed, { onProgress }) -> { promise, cancel }
+ * Variable speed (speed ramps): pass map = { outLen, o, i }, two ascending Float64Arrays of matching
+ * output and input sample positions (piecewise linear). Each grain is then taken near i(o) instead of
+ * o × speed, so the tempo follows the curve and the pitch stays; `speed` should be the fastest local
+ * speed (it sizes the grains). The output is map.outLen frames long.
+ *
+ *   OXI_TIMESTRETCH.stretch(chans, sr, speed, map?)     -> Float32Array[]   (synchronous)
+ *   OXI_TIMESTRETCH.job(chans, sr, speed, { onProgress, map }) -> { promise, cancel }
  *                                                         (a Web Worker; a chunked main-thread
  *                                                          fallback when workers are blocked)
  *
- * This file is also the worker: new Worker(<this file's url>) answers { id, chans, sr, speed }. */
+ * This file is also the worker: new Worker(<this file's url>) answers { id, chans, sr, speed, map }. */
 "use strict";
 
 (function (root) {
   const isWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope;
 
   /** Incremental stretcher: step(ms) does a slice of work and returns true when finished. */
-  function createStretcher(chans, sr, speed) {
+  function createStretcher(chans, sr, speed, map) {
     const ch = chans.length;
     const inLen = ch ? chans[0].length : 0;
     speed = Math.min(16, Math.max(0.05, Number(speed) || 1));
-    const outLen = Math.max(1, Math.round(inLen / speed));
+    if (map && !(map.o && map.i && map.o.length >= 2 && map.o.length === map.i.length && map.outLen > 0)) map = null;
+    const outLen = map ? Math.max(1, Math.min(Math.round(map.outLen), Math.round((inLen / 0.05)))) : Math.max(1, Math.round(inLen / speed));
+    // Input position for output position o (map: linear between points; o only grows, so a cursor walks it).
+    let mc = 0;
+    const nominalAt = (o) => {
+      if (!map) return o * speed;
+      const O = map.o, I = map.i, last = O.length - 1;
+      while (mc < last - 1 && O[mc + 1] <= o) mc++;
+      const o0 = O[mc], o1 = O[mc + 1];
+      const k = o1 > o0 ? (o - o0) / (o1 - o0) : 0;
+      return I[mc] + (I[mc + 1] - I[mc]) * Math.max(0, Math.min(1, k));
+    };
     const outs = chans.map(() => new Float32Array(outLen));
     const norm = new Float32Array(outLen);
     // Longer grains at high speed so the analysis hop never outruns the grain.
@@ -60,7 +76,7 @@
       const o = k * Hs;
       let best = 0;
       if (k > 0) {
-        const nominal = Math.round(o * speed);
+        const nominal = Math.round(nominalAt(o));
         const ref = prevBest + Hs; // where the previous grain would have continued
         // Coarse: decimated domain.
         // Keep every grain inside the input so the last samples are covered.
@@ -124,10 +140,10 @@
     };
   }
 
-  function stretch(chans, sr, speed) {
+  function stretch(chans, sr, speed, map) {
     if (!chans.length) return [];
-    if (Math.abs(speed - 1) < 1e-9) return chans.map((c) => c.slice());
-    const s = createStretcher(chans, sr, speed);
+    if (!map && Math.abs(speed - 1) < 1e-9) return chans.map((c) => c.slice());
+    const s = createStretcher(chans, sr, speed, map);
     s.step(0);
     return s.result();
   }
@@ -139,7 +155,7 @@
     self.onmessage = (e) => {
       const m = e.data || {};
       try {
-        const s = createStretcher(m.chans, m.sr, m.speed);
+        const s = createStretcher(m.chans, m.sr, m.speed, m.map);
         let last = 0;
         for (;;) {
           const done = s.step(60);
@@ -189,7 +205,7 @@
     let cancelled = false, id = 0, timer = 0;
     const promise = new Promise((resolve, reject) => {
       const runLocal = () => {
-        const s = createStretcher(chans, sr, speed);
+        const s = createStretcher(chans, sr, speed, opts.map);
         const tick = () => {
           if (cancelled) return;
           if (s.step(8)) { resolve(s.result()); return; }
@@ -207,7 +223,7 @@
         if (!w2) { pending.delete(myId); runLocal(); return; }
         // The worker takes its own copy so the caller's buffers stay usable.
         const copies = chans.map((c) => c.slice());
-        try { w2.postMessage({ id: myId, chans: copies, sr, speed }, copies.map((c) => c.buffer)); }
+        try { w2.postMessage({ id: myId, chans: copies, sr, speed, map: opts.map || null }, copies.map((c) => c.buffer)); }
         catch { pending.delete(myId); runLocal(); }
       };
       pending.set(myId, { resolve, reject, onProgress: opts.onProgress, fallback: runLocal, post });
