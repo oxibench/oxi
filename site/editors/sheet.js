@@ -1067,25 +1067,60 @@
     const m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(t);
     return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase() : "";
   };
+  /** A gradient fill, canonical: "l<degree>" (linear, clockwise from left-to-right) or "p<left>,<right>,<top>,<bottom>" (path: the
+   *  stops grow outward from that inner box), then ";<hex>@<position>" per stop (2–8 stops, positions 0–1, ascending). "" when invalid. */
+  const normGd = (v) => {
+    if (typeof v !== "string" || v.length > 400) return "";
+    const parts = v.split(";");
+    const head = parts.shift();
+    const num = (x, lo, hi) => { const n = Number(x); return Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 1000) / 1000 : null; };
+    let h;
+    if (/^l/.test(head)) { const d = num(head.slice(1), -3600, 3600); if (d === null) return ""; h = `l${((d % 360) + 360) % 360}`; }
+    else if (/^p/.test(head)) { const q = head.slice(1).split(",").map((x) => num(x, 0, 1)); if (q.length !== 4 || q.some((x) => x === null)) return ""; h = `p${q.join(",")}`; }
+    else return "";
+    const stops = [];
+    for (const t of parts.slice(0, 8)) { const m = /^(#[0-9a-f]{6})@([\d.]+)$/i.exec(t); const pos = m ? num(m[2], 0, 1) : null; if (pos === null) return ""; if (stops.length && pos < stops[stops.length - 1][1]) return ""; stops.push([m[1].toLowerCase(), pos]); }
+    return stops.length >= 2 ? `${h};${stops.map(([c, q]) => `${c}@${q}`).join(";")}` : "";
+  };
+  /** A parsed gradient: { kind: "l", deg } or { kind: "p", box: [l, r, t, b] }, with stops [[hex, pos]]. */
+  const gdParse = (gd) => {
+    const parts = gd.split(";"), head = parts.shift();
+    const stops = parts.map((t) => { const [c, q] = t.split("@"); return [c, Number(q)]; });
+    return head[0] === "l" ? { kind: "l", deg: Number(head.slice(1)), stops } : { kind: "p", box: head.slice(1).split(",").map(Number), stops };
+  };
+  /** The one colour that stands for a gradient where a single colour is all a format or a control can show: the stops' average. */
+  const gdAverage = (stops) => {
+    let r = 0, gg = 0, b = 0;
+    for (const [c] of stops) { const n = parseInt(c.slice(1), 16); r += n >> 16; gg += (n >> 8) & 255; b += n & 255; }
+    const k = stops.length || 1, hx = (x) => Math.round(x / k).toString(16).padStart(2, "0");
+    return `#${hx(r)}${hx(gg)}${hx(b)}`;
+  };
+  /** CSS for a gradient (HTML copy): Excel's 0° runs left to right, CSS's 90°. */
+  const gdCss = (gd) => {
+    const g = gdParse(gd), st = g.stops.map(([c, q]) => `${c} ${Math.round(q * 1000) / 10}%`).join(", ");
+    if (g.kind === "l") return `linear-gradient(${(g.deg + 90) % 360}deg, ${st})`;
+    const [l, r, t, b] = g.box;
+    return `radial-gradient(farthest-corner at ${Math.round(((l + r) / 2) * 100)}% ${Math.round(((t + b) / 2) * 100)}%, ${st})`;
+  };
   const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 24, 36];
   const DEFAULT_PT = 11;
   const normSz = (v) => { const n = Math.round(Number(v) * 2) / 2; return Number.isFinite(n) && n >= 4 && n <= 96 && n !== DEFAULT_PT ? n : 0; };
-  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${normFmt(o.fmt)}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}|${normBk(o.bk, normBd(o.bd))}`;
+  const styleKey = (o) => `${o.b ? 1 : 0}${o.i ? 1 : 0}${o.u ? 1 : 0}${o.sk ? 1 : 0}${o.wr ? 1 : 0}|${o.al || ""}|${o.va || ""}|${normFmt(o.fmt)}|${normHex(o.fg)}|${normHex(o.bg)}|${normSz(o.sz)}|${normBd(o.bd)}|${normBk(o.bk, normBd(o.bd))}|${normHex(o.bg) ? normGd(o.gd) : ""}`;
   function style(o) {
     if (!o) return null;
     const b = o.b ? 1 : 0, i = o.i ? 1 : 0, u = o.u ? 1 : 0, sk = o.sk ? 1 : 0, wr = o.wr ? 1 : 0;
     const al = o.al === "l" || o.al === "c" || o.al === "r" ? o.al : "", va = o.va === "t" || o.va === "m" || o.va === "b" ? o.va : "";
     const fmt = normFmt(o.fmt);
-    const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd), bk = normBk(o.bk, bd);
+    const fg = normHex(o.fg), bg = normHex(o.bg), sz = normSz(o.sz), bd = normBd(o.bd), bk = normBk(o.bk, bd), gd = bg ? normGd(o.gd) : "";
     if (!b && !i && !u && !sk && !wr && !al && !va && !fmt && !fg && !bg && !sz && !bd) return null;
-    const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}|${bk}`;
+    const k = `${b}${i}${u}${sk}${wr}|${al}|${va}|${fmt}|${fg}|${bg}|${sz}|${bd}|${bk}|${gd}`;
     let s = STYLE_CACHE.get(k);
-    if (!s) { s = Object.freeze({ b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd, bk }); STYLE_CACHE.set(k, s); if (STYLE_CACHE.size > 400000) STYLE_CACHE.clear(); }
+    if (!s) { s = Object.freeze({ b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd, bk, gd }); STYLE_CACHE.set(k, s); if (STYLE_CACHE.size > 400000) STYLE_CACHE.clear(); }
     return s;
   }
   /** A cell that names no look of its own while its row or column has one keeps the plain look: this marker in `st`. styleAt answers null for it,
    *  so it never shows as a style; it is only there to stop the row or column look reaching the cell (and it is saved and written as such). */
-  const PLAIN = Object.freeze({ b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fmt: "", fg: "", bg: "", sz: 0, bd: "", bk: "", plain: 1 });
+  const PLAIN = Object.freeze({ b: 0, i: 0, u: 0, sk: 0, wr: 0, al: "", va: "", fmt: "", fg: "", bg: "", sz: 0, bd: "", bk: "", gd: "", plain: 1 });
   /** Caps on whole-row and whole-column styles: how many a sheet may name (a column style is one entry per column, a row style one per row). */
   const ROWCOL = { ranges: 20000, rows: 100000, cols: MAXC, work: 400000 };
   /** Merged ranges ({ r0, c0, r1, c1 }) are kept in an array; a hostile file cannot ask for more than these. */
@@ -1804,6 +1839,10 @@
   }
   const xlFlag = (tag, inner) => { const m = new RegExp(`<${tag}\\b([^>]*?)/?>`).exec(inner); if (!m) return false; const a = attrs(m[1]); return !(a.val === "0" || a.val === "false" || (tag === "u" && a.val === "none")); };
   /** cellXfs of a styles.xml as editor styles (null where an xf looks like the default). Reads fonts, fills, borders, alignment and number formats. */
+  /** How much of a cell each Excel fill pattern inks with its pattern colour (the share of pattern pixels in its 8×8 tile). */
+  const XL_PATTERN_INK = { gray0625: 0.0625, gray125: 0.125, lightGray: 0.25, mediumGray: 0.5, darkGray: 0.75,
+    lightHorizontal: 0.25, lightVertical: 0.25, lightDown: 0.25, lightUp: 0.25, lightGrid: 0.4375, lightTrellis: 0.375,
+    darkHorizontal: 0.5, darkVertical: 0.5, darkDown: 0.5, darkUp: 0.5, darkGrid: 0.75, darkTrellis: 0.75 };
   function parseXlsxStyles(t, theme) {
     const fmts = new Map();
     for (const m of t.matchAll(/<numFmt\b([^>]*)\/?>/g)) { const a = attrs(m[1]); fmts.set(+a.numFmtId, a.formatCode || ""); }
@@ -1818,12 +1857,33 @@
     });
     const baseSz = fonts[0] && fonts[0].sz ? fonts[0].sz : DEFAULT_PT;
     const fills = [...block("fills").matchAll(/<fill\b[^>]*?(?:\/>|>([\s\S]*?)<\/fill>)/g)].slice(0, 20000).map((m) => {
+      const gf = /<gradientFill\b([^>]*?)(?:\/>|>([\s\S]*?)<\/gradientFill>)/.exec(m[1] || "");
+      if (gf) {
+        const a = attrs(gf[1]);
+        const stops = [...(gf[2] || "").matchAll(/<stop\b([^>]*?)>([\s\S]*?)<\/stop>/g)].slice(0, 8).map((sm) => {
+          const cm = /<color\b([^>]*?)\/?>/.exec(sm[2]);
+          return [(cm && xlColor(attrs(cm[1]), theme)) || "#ffffff", Math.max(0, Math.min(1, Number(attrs(sm[1]).position) || 0))];
+        }).sort((x, y) => x[1] - y[1]);
+        if (!stops.length) return { bg: "", gd: "" };
+        if (stops.length === 1) return { bg: stops[0][0], gd: "" };
+        const n = (v, d) => { const x = Number(v); return Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : d; };
+        const head = a.type === "path" ? `p${n(a.left, 0)},${n(a.right, 0)},${n(a.top, 0)},${n(a.bottom, 0)}` : `l${Number(a.degree) || 0}`;
+        return { bg: gdAverage(stops), gd: normGd(`${head};${stops.map(([c, q]) => `${c}@${q}`).join(";")}`) };
+      }
       const pf = /<patternFill\b([^>]*?)(?:\/>|>([\s\S]*?)<\/patternFill>)/.exec(m[1] || "");
-      if (!pf) return "";
-      const type = attrs(pf[1]).patternType;
-      if (type && type !== "solid") return "";
-      const fgc = /<fgColor\b([^>]*?)\/?>/.exec(pf[2] || "");
-      return fgc ? xlColor(attrs(fgc[1]), theme) : "";
+      if (!pf) return { bg: "", gd: "" };
+      const type = attrs(pf[1]).patternType || "none";
+      if (type === "none") return { bg: "", gd: "" };
+      const fgc = /<fgColor\b([^>]*?)\/?>/.exec(pf[2] || ""), bgc = /<bgColor\b([^>]*?)\/?>/.exec(pf[2] || "");
+      const fgx = (fgc && xlColor(attrs(fgc[1]), theme)) || (type === "solid" ? "" : "#000000");
+      if (type === "solid") return { bg: fgx, gd: "" };
+      // A hatch or dot pattern: the editor shows its overall tone, the pattern colour mixed over the background at the pattern's ink coverage.
+      const ink = XL_PATTERN_INK[type];
+      if (ink === undefined) return { bg: "", gd: "" };
+      const bgx = (bgc && xlColor(attrs(bgc[1]), theme)) || "#ffffff";
+      const f = parseInt(fgx.slice(1), 16), b = parseInt(bgx.slice(1), 16);
+      const mixc = (sh) => Math.round(((b >> sh) & 255) * (1 - ink) + ((f >> sh) & 255) * ink).toString(16).padStart(2, "0");
+      return { bg: `#${mixc(16)}${mixc(8)}${mixc(0)}`, gd: "" };
     });
     const borders = [...block("borders").matchAll(/<border\b([^>]*?)(?:\/>|>([\s\S]*?)<\/border>)/g)].slice(0, 20000).map((m) => {
       const lv = { t: 0, r: 0, b: 0, l: 0, u: 0, d: 0 }, cl = { t: "", r: "", b: "", l: "", u: "", d: "" };
@@ -1850,7 +1910,7 @@
       const sz = f.sz && f.sz !== baseSz ? f.sz : 0;
       return style({
         b: f.b ? 1 : 0, i: f.i ? 1 : 0, u: f.u ? 1 : 0, sk: f.sk ? 1 : 0, fg: f.fg || "", sz,
-        bg: fills[+(a.fillId || 0)] || "", bd: (borders[+(a.borderId || 0)] || {}).bd || "",
+        bg: (fills[+(a.fillId || 0)] || {}).bg || "", gd: (fills[+(a.fillId || 0)] || {}).gd || "", bd: (borders[+(a.borderId || 0)] || {}).bd || "",
         bk: (() => { const cl = (borders[+(a.borderId || 0)] || {}).cl; return cl ? bkOf(bdKeep(cl.t, f.fg), bdKeep(cl.r, f.fg), bdKeep(cl.b, f.fg), bdKeep(cl.l, f.fg), bdKeep(cl.u, f.fg), bdKeep(cl.d, f.fg)) : ""; })(),
         al: al.horizontal === "center" || al.horizontal === "centerContinuous" ? "c" : al.horizontal === "right" ? "r" : al.horizontal === "left" ? "l" : "",
         va: al.vertical === "top" ? "t" : al.vertical === "center" ? "m" : al.vertical === "bottom" ? "b" : "",
@@ -2292,8 +2352,16 @@
     fontId({});
     const fillId = (st) => {
       if (!st.bg) return 0;
-      let i = fillKeys.get(st.bg);
-      if (i === undefined) { i = fillList.length + 2; fillKeys.set(st.bg, i); fillList.push(`<fill><patternFill patternType="solid"><fgColor rgb="${rgb(st.bg)}"/><bgColor indexed="64"/></patternFill></fill>`); }
+      const fk = st.gd ? `${st.bg}|${st.gd}` : st.bg;
+      let i = fillKeys.get(fk);
+      if (i === undefined) {
+        i = fillList.length + 2; fillKeys.set(fk, i);
+        if (st.gd) {
+          const g = gdParse(st.gd);
+          const head = g.kind === "l" ? `<gradientFill degree="${g.deg}">` : `<gradientFill type="path" left="${g.box[0]}" right="${g.box[1]}" top="${g.box[2]}" bottom="${g.box[3]}">`;
+          fillList.push(`<fill>${head}${g.stops.map(([c, q]) => `<stop position="${q}"><color rgb="${rgb(c)}"/></stop>`).join("")}</gradientFill></fill>`);
+        } else fillList.push(`<fill><patternFill patternType="solid"><fgColor rgb="${rgb(st.bg)}"/><bgColor indexed="64"/></patternFill></fill>`);
+      }
       return i;
     };
     const borderId = (st) => {
@@ -2956,6 +3024,29 @@
     const autoText = (bg) => { const n = parseInt(bg.slice(1), 16); return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 150 ? "#111111" : "#ffffff"; };
     /** Text colour of a cell: its own, else black or white against its fill, else the theme's. Borders use the same ink. */
     const inkOf = (st) => (st && st.fg) || (st && st.bg ? autoText(st.bg) : C.text);
+    /** A cell's fill: its colour, or its gradient (linear along the angle so the end stops reach the corners; path as an ellipse from the inner box). */
+    const paintFill = (st, x, y, w, h) => {
+      if (!st.gd || w < 1 || h < 1) { g.fillStyle = st.bg; g.fillRect(x, y, w, h); return; }
+      const gp = gdParse(st.gd);
+      let gr;
+      if (gp.kind === "l") {
+        const a = (gp.deg * Math.PI) / 180, dx = Math.cos(a), dy = Math.sin(a), half = Math.abs((w / 2) * dx) + Math.abs((h / 2) * dy);
+        const mx = x + w / 2, my = y + h / 2;
+        gr = g.createLinearGradient(mx - dx * half, my - dy * half, mx + dx * half, my + dy * half);
+      } else {
+        const [l, r, t, b] = gp.box, px = x + ((l + r) / 2) * w, py = y + ((t + b) / 2) * h;
+        const rx = Math.max(px - x, x + w - px, 1), ry = Math.max(py - y, y + h - py, 1);
+        g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+        g.translate(px, py); g.scale(rx, ry);
+        gr = g.createRadialGradient(0, 0, 0, 0, 0, Math.SQRT2);
+        for (const [c, q] of gp.stops) gr.addColorStop(q, c);
+        g.fillStyle = gr; g.fillRect(-(px - x) / rx, -(py - y) / ry, w / rx, h / ry);
+        g.restore();
+        return;
+      }
+      for (const [c, q] of gp.stops) gr.addColorStop(q, c);
+      g.fillStyle = gr; g.fillRect(x, y, w, h);
+    };
     /* ---- row heights: a row grows to fit wrapped text or a large font, and never shrinks below what the file set */
     const MAXROW = 545;
     const colSpanW = (sh, c0, c1) => { let w = 0; for (let c = c0; c <= c1 && c < c0 + 200; c++) w += (sh.colW[c]) || DW; return w; };
@@ -3324,7 +3415,7 @@
         const r = dispToRow(i);
         const y = rowY(i, v.st), rh = rowHt(i);
         const row = sh.rows[r];
-        if (hasSt) for (let c = c0; c <= c1; c++) { const st = sh.styleAt(r, c); if (st && st.bg) { g.fillStyle = st.bg; g.fillRect(RW + cx[c] - v.sl, y, colW(c), rh); } }
+        if (hasSt) for (let c = c0; c <= c1; c++) { const st = sh.styleAt(r, c); if (st && st.bg) paintFill(st, RW + cx[c] - v.sl, y, colW(c), rh); }
         if (rng && r >= sel.r0 && r <= sel.r1) {
           const xa = RW + cx[Math.max(c0, sel.c0)] - v.sl, xb = RW + cx[Math.min(c1, sel.c1) + 1] - v.sl;
           if (xb > xa && sel.c1 >= c0 && sel.c0 <= c1) { g.fillStyle = C.accentSurf; g.fillRect(xa, y, xb - xa, rh); }
@@ -3370,8 +3461,7 @@
           if (a > iB || b < iA || m.c0 > c1 || m.c1 < c0) continue;
           const x = RW + cx[m.c0] - v.sl, w = cx[m.c1 + 1] - cx[m.c0], y = rowY(a, v.st), h = rowY(b, v.st) + rowHt(b) - y;
           const st = sh.styleAt(m.r0, m.c0);
-          g.fillStyle = st && st.bg ? st.bg : C.cell;
-          g.fillRect(x, y, w, h);
+          if (st && st.bg) paintFill(st, x, y, w, h); else { g.fillStyle = C.cell; g.fillRect(x, y, w, h); }
           if (!(st && st.bg)) { g.fillStyle = C.grid; g.fillRect(x, y + h - 1, w, 1); g.fillRect(x + w - 1, y, 1, h); }
           if (rng && m.r1 >= sel.r0 && m.r0 <= sel.r1 && m.c1 >= sel.c0 && m.c0 <= sel.c1) { g.fillStyle = C.accentSurf; g.fillRect(x, y, w, h); }
           const val = sh.get(m.r0, m.c0);
@@ -3844,6 +3934,7 @@
       if (st.al) p.push(`text-align:${{ l: "left", c: "center", r: "right" }[st.al]}`);
       if (st.va) p.push(`vertical-align:${{ t: "top", m: "middle", b: "bottom" }[st.va]}`);
       if (st.bg) p.push(`background:${st.bg}`);
+      if (st.gd) p.push(`background-image:${gdCss(st.gd)}`);
       if (st.fg) p.push(`color:${st.fg}`);
       if (st.b) p.push("font-weight:bold");
       if (st.i) p.push("font-style:italic");
@@ -4008,6 +4099,30 @@
       });
     }
     /** Applies one CSS declaration block, in order, to a paste style state. */
+    /** A CSS linear-gradient() (an angle or "to <side>", 2–8 colour stops) as a gradient fill, else "". */
+    function cssGradient(v) {
+      const m = /linear-gradient\((.*)\)/.exec(v);
+      if (!m || m[1].length > 400) return "";
+      const args = m[1].split(/,(?![^(]*\))/).map((x) => x.trim());
+      let deg = 180;
+      const SIDES = { "to top": 0, "to right": 90, "to bottom": 180, "to left": 270, "to top right": 45, "to right top": 45, "to bottom right": 135, "to right bottom": 135, "to bottom left": 225, "to left bottom": 225, "to top left": 315, "to left top": 315 };
+      const am = /^(-?[\d.]+)(deg|turn|rad)$/.exec(args[0] || "");
+      if (am) { deg = Number(am[1]) * (am[2] === "turn" ? 360 : am[2] === "rad" ? 180 / Math.PI : 1); args.shift(); }
+      else if (args[0] in SIDES) deg = SIDES[args.shift()];
+      const stops = [];
+      for (const a of args.slice(0, 8)) {
+        const pm = /\s+(-?[\d.]+)%$/.exec(a);
+        const c = cssColor(pm ? a.slice(0, pm.index).trim() : a);
+        if (!c) return "";
+        stops.push([c, pm ? Math.max(0, Math.min(1, Number(pm[1]) / 100)) : null]);
+      }
+      if (stops.length < 2) return "";
+      if (stops[0][1] === null) stops[0][1] = 0;
+      if (stops[stops.length - 1][1] === null) stops[stops.length - 1][1] = 1;
+      for (let i = 1; i < stops.length - 1; i++) if (stops[i][1] === null) { let j = i; while (stops[j][1] === null) j++; const a0 = stops[i - 1][1], a1 = stops[j][1]; for (let q = i; q < j; q++) stops[q][1] = a0 + ((a1 - a0) * (q - i + 1)) / (j - i + 1); }
+      for (let i = 1; i < stops.length; i++) stops[i][1] = Math.max(stops[i][1], stops[i - 1][1]);
+      return normGd(`l${(((deg - 90) % 360) + 360) % 360};${stops.map(([c, q]) => `${c}@${Math.round(q * 1000) / 1000}`).join(";")}`);
+    }
     function applyCss(st, text) {
       const src = String(text || "").slice(0, HTML_PASTE.styleChars);
       for (const part of cssDecls(src)) {
@@ -4022,9 +4137,12 @@
         else if (k === "text-decoration" || k === "text-decoration-line") { st.u = /underline/.test(v) ? 1 : 0; st.sk = /line-through/.test(v) ? 1 : 0; }
         else if (k === "color") { const c = cssColor(v); st.fg = c === "#000000" ? "" : c; } // black is the automatic text colour
         else if (k === "background-color") st.bg = cssColor(v);
+        else if (k === "background-image") { const gd = cssGradient(v); if (gd) { st.gd = gd; if (!st.bg) st.bg = gdAverage(gdParse(gd).stops); } }
         else if (k === "background") {
-          st.bg = "";
-          for (const tok of v.match(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|\b[a-z]{3,24}\b/g) || []) { const c = cssColor(tok); if (c) { st.bg = c; break; } }
+          st.bg = ""; st.gd = "";
+          const gd = cssGradient(v);
+          if (gd) { st.gd = gd; st.bg = gdAverage(gdParse(gd).stops); }
+          else for (const tok of v.match(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|\b[a-z]{3,24}\b/g) || []) { const c = cssColor(tok); if (c) { st.bg = c; break; } }
         } else if (k === "font-size") {
           const m = /^([\d.]+)\s*(pt|px)?$/.exec(v);
           if (m) st.sz = m[2] === "px" ? Number(m[1]) * 0.75 : Number(m[1]);
@@ -4800,7 +4918,7 @@
       },
       /** Toggle a yes/no look (i, u, sk, wr) on the selection, from the active cell's state. */
       toggle(prop, label) { const on = !(S.cur.styleAt(S.ar, S.ac) || {})[prop]; styleRange((st) => ({ ...st, [prop]: on ? 1 : 0 }), on ? label : `Not ${label.toLowerCase()}`); },
-      fillColor(hex) { styleRange((st) => ({ ...st, bg: hex || "" }), hex ? "Fill colour" : "No fill"); },
+      fillColor(hex) { styleRange((st) => ({ ...st, bg: hex || "", gd: "" }), hex ? "Fill colour" : "No fill"); },
       textColor(hex) { styleRange((st) => ({ ...st, fg: hex || "" }), hex ? "Text colour" : "Automatic text colour"); },
       size(pt) { styleRange((st) => ({ ...st, sz: normSz(pt) }), "Font size"); },
       valign(v) { const cur = (S.cur.styleAt(S.ar, S.ac) || {}).va; const next = cur === v ? "" : v; styleRange((st) => ({ ...st, va: next }), "Vertical alignment"); },
@@ -5933,7 +6051,7 @@
       const doMeta = dirty.meta;
       dirty.sheets.clear(); dirty.meta = false;
       // whole-row and whole-column looks: [index, [look fields]] pairs
-      const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk]]);
+      const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk, s.gd]]);
       const meta = {
         v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec],
         sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: s.freeze, colW: s.colW.slice(0, 2000),
@@ -5958,7 +6076,7 @@
         let w = 0;
         for (const [k, s] of sh.st) {
           let ix = at.get(s);
-          if (ix === undefined) { ix = table.length; at.set(s, ix); table.push(s === PLAIN ? 0 : [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk]); }
+          if (ix === undefined) { ix = table.length; at.set(s, ix); table.push(s === PLAIN ? 0 : [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk, s.gd]); }
           flat[w++] = keyR(k); flat[w++] = keyC(k); flat[w++] = ix;
         }
         await idb.setMany([[`fx:${id}`, fx], [`st2:${id}`, { table, flat }]]);
@@ -5987,12 +6105,12 @@
         b.sheets.push(sh);
         const st2 = await idb.get(`st2:${m.id}`);
         if (st2 && Array.isArray(st2.table) && st2.flat) {
-          const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12] }) : a === 0 ? PLAIN : null));
+          const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12], gd: a[13] }) : a === 0 ? PLAIN : null));
           const f = st2.flat;
           for (let i = 0; i + 2 < f.length; i += 3) { const s = looks[f[i + 2]]; if (s) sh.st.set(key(f[i], f[i + 1]), s); }
         } else for (const [r, c, s0, al, fmt] of (await idb.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
         // whole-row and whole-column looks (sessions saved before them have none)
-        const looksIn = (arr, max, into) => { if (Array.isArray(arr)) for (const e of arr.slice(0, ROWCOL.rows)) { if (!Array.isArray(e) || !Array.isArray(e[1]) || !(e[0] >= 0 && e[0] < max)) continue; const a = e[1]; const st = style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12] }); if (st) into.set(e[0] | 0, st); } };
+        const looksIn = (arr, max, into) => { if (Array.isArray(arr)) for (const e of arr.slice(0, ROWCOL.rows)) { if (!Array.isArray(e) || !Array.isArray(e[1]) || !(e[0] >= 0 && e[0] < max)) continue; const a = e[1]; const st = style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12], gd: a[13] }); if (st) into.set(e[0] | 0, st); } };
         looksIn(m.rowLooks, MAXR, sh.rowSt); looksIn(m.colLooks, MAXC, sh.colSt);
         if (Array.isArray(m.merges)) sh.setMerges(cleanMerges(m.merges.filter((g) => Array.isArray(g) && g.length === 4).map((g) => ({ r0: +g[0], c0: +g[1], r1: +g[2], c1: +g[3] }))).list);
         if (Array.isArray(m.rowBase)) for (const e of m.rowBase) if (Array.isArray(e) && e[0] >= 0 && e[0] < MAXR && e[1] > 0 && e[1] < 5000) sh.rowBase.set(e[0] | 0, +e[1]);

@@ -1388,6 +1388,64 @@ td {mso-number-format:General;}
   R.check(hb2.v === 2999 && hb2.distinct > 300 && hb2.ms < 15000 && hb2.size > 10000 && hb2.draw < 250, 'hostile XLSX: 10,000 border styles each with its own colour open, draw and export', j(hb2));
 
 
+  /* ---------------- gradient and pattern fills */
+  const gStyles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+    + '<fill><gradientFill degree="0"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>'
+    + '<fill><gradientFill degree="90"><stop position="0"><color theme="0"/></stop><stop position="0.5"><color rgb="FF00FF00"/></stop><stop position="1"><color theme="0"/></stop></gradientFill></fill>'
+    + '<fill><gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill></fill>'
+    + '<fill><patternFill patternType="darkGray"><fgColor rgb="FF000000"/><bgColor rgb="FFFFFFFF"/></patternFill></fill>'
+    + '<fill><patternFill patternType="lightUp"><fgColor rgb="FFFF0000"/></patternFill></fill></fills>'
+    + '<borders count="1"><border/></borders><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' + [2, 3, 4, 5, 6].map((f) => `<xf numFmtId="0" fontId="0" fillId="${f}" borderId="0" applyFill="1"/>`).join('') + '</cellXfs>';
+  const gSheet = '<cols><col min="2" max="2" width="40" customWidth="1"/></cols><sheetData>' + [1, 2, 3, 4, 5].map((s) => `<row r="${s + 1}" ht="40" customHeight="1"><c r="B${s + 1}" s="${s}"><v>${s}</v></c></row>`).join('') + '</sheetData>';
+  const gOpen = await t2.XA(`(async () => { const bytes = await window.__buildXlsx(${j(gSheet)}, ${j(gStyles)}); await X.clearAll(); await X.openFile(new File([bytes], 'gradients.xlsx')); return ['B2', 'B3', 'B4', 'B5', 'B6'].map((r) => { const s = X.style(r) || {}; return [s.bg || '', s.gd || '']; }); })()`);
+  R.check(gOpen[0][1] === 'l0;#ff0000@0;#0000ff@1' && gOpen[1][1] === 'l90;#ffffff@0;#00ff00@0.5;#ffffff@1' && gOpen[2][1] === 'p0.5,0.5,0.5,0.5;#ffffff@0;#000000@1', 'XLSX gradient fills are read: linear at 0° and 90° (theme colours, three stops) and path', j(gOpen));
+  R.check(gOpen[0][0] === '#800080' && gOpen[3][0] === '#404040' && gOpen[3][1] === '' && gOpen[4][0] === '#ffbfbf', 'a gradient also has a single stand-in colour (the stops\' average); dark grey and light-up patterns show their tone over the background', j(gOpen));
+  const gx = async (ref, fx, fy) => X(`(() => { X.redrawNow(); const b = X.cellBox(${j(ref)}); return X.pixel(Math.round(b.x + b.w * ${fx}), Math.round(b.y + b.h * ${fy})); })()`);
+  const gl = await gx('B2', 0.06, 0.5), gr = await gx('B2', 0.94, 0.5);
+  R.check(gl[0] > 200 && gl[2] < 60 && gr[2] > 200 && gr[0] < 60, 'the canvas draws the 0° gradient red on the left, blue on the right', j([gl, gr]));
+  const gt = await gx('B3', 0.5, 0.04), gm = await gx('B3', 0.5, 0.5);
+  R.check(gt[0] > 200 && gt[1] > 200 && gm[1] > 200 && gm[0] < 60, 'the 90° gradient runs top to bottom: white at the top, green in the middle', j([gt, gm]));
+  const pc = await gx('B4', 0.5, 0.5), pe = await gx('B4', 0.02, 0.06);
+  R.check(pc[0] > 220 && pe[0] < 80, 'the path gradient is white in the centre and dark at the corners', j([pc, pe]));
+  // XLSX round trip writes <gradientFill> back
+  const grt = await roundTrip('xlsx');
+  const gBack = await t2.X(`['B2', 'B3', 'B4'].map((r) => (X.style(r) || {}).gd || '')`);
+  R.check(/<gradientFill degree="0"><stop position="0"><color rgb="FFFF0000"\/><\/stop><stop position="1"><color rgb="FF0000FF"\/><\/stop><\/gradientFill>/.test(grt.xml) && /<gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5">/.test(grt.xml) && Number.isInteger(grt.engineRows), 'XLSX writes <gradientFill> (linear and path) and the engine decodes the file', (grt.xml.match(/<fills.*?<\/fills>/s) || [''])[0].slice(0, 700));
+  R.check(j(gBack) === j(gOpen.slice(0, 3).map((x) => x[1])), 'XLSX round trip keeps every gradient', j(gBack));
+  // copy writes a CSS gradient; paste reads it back
+  const gHtml = await copyHtml('B2', 'B3');
+  R.check(/background-image:linear-gradient\(90deg, #ff0000 0%, #0000ff 100%\)/.test(gHtml) && /background:#800080/.test(gHtml), 'copy writes the gradient as CSS, after a plain background for apps that cannot show it', gHtml.slice(0, 400));
+  await pasteHtml('D2', gHtml, 'other text, so the HTML is read');
+  R.check(((await st('D2')) || {}).gd === 'l0;#ff0000@0;#0000ff@1' && ((await st('D3')) || {}).gd === 'l90;#ffffff@0;#00ff00@0.5;#ffffff@1', 'copy → paste keeps the gradients', j([await st('D2'), await st('D3')]));
+  await pasteHtml('F2', '<table><tr><td style="background: linear-gradient(to bottom, #ffffff, rgb(0, 128, 0) 75%, #000)">g</td><td style="background-image: linear-gradient(45deg, red, blue)">h</td></tr></table>', 'g\th');
+  R.check(((await st('F2')) || {}).gd === 'l90;#ffffff@0;#008000@0.75;#000000@1' && ((await st('G2')) || {}).gd === 'l315;#ff0000@0;#0000ff@1', 'paste: CSS gradients with "to bottom", rgb(), short hex, missing positions and an angle are read', j([await st('F2'), await st('G2')]));
+  // sessions keep gradients; picking a fill colour replaces the gradient, and undo brings it back
+  await t2.XA(`X.saveNow(true)`);
+  await sleep(300);
+  await openSheet({ b: t2.b, fresh: false });
+  await t2.waitFor(`X.book.sheets.length === 1`, 8000, 'restored');
+  await defineBuilders();
+  R.check(((await st('B4')) || {}).gd === 'p0.5,0.5,0.5,0.5;#ffffff@0;#000000@1' && ((await st('D2')) || {}).gd === 'l0;#ff0000@0;#0000ff@1', 'a reloaded session keeps the gradients', j([await st('B4'), await st('D2')]));
+  await sel('B2');
+  await X(`X.cmd.fillColor('#00aa00')`);
+  const gFill = (await st('B2')) || {};
+  R.check(gFill.bg === '#00aa00' && !gFill.gd && near(await gx('B2', 0.06, 0.5), [0, 170, 0]) && near(await gx('B2', 0.94, 0.5), [0, 170, 0]), 'a fill colour replaces the gradient', j(gFill));
+  await X(`X.undo()`);
+  R.check(((await st('B2')) || {}).gd === 'l0;#ff0000@0;#0000ff@1', 'undo brings the gradient back', j(await st('B2')));
+  // hostile gradients: too many stops, bad positions, bad angles, no stops, huge attributes
+  const hgd = await t2.XA(`(async () => {
+    const stops = (n) => Array.from({ length: n }, (_, i) => '<stop position="' + (i / Math.max(1, n - 1)) + '"><color rgb="FF' + ((i * 40503) % 16777216).toString(16).padStart(6, '0') + '"/></stop>').join('');
+    const fills = ['<gradientFill degree="45">' + stops(5000) + '</gradientFill>', '<gradientFill degree="NaN"><stop position="x"><color rgb="ZZ"/></stop><stop position="9"><color/></stop></gradientFill>', '<gradientFill degree="1e308">' + stops(2) + '</gradientFill>', '<gradientFill type="path" left="-4" right="99" top="x">' + stops(3) + '</gradientFill>', '<gradientFill/>', '<gradientFill degree="' + '9'.repeat(5000) + '">' + stops(2) + '</gradientFill>', '<patternFill patternType="madeUp"><fgColor rgb="FFFF0000"/></patternFill>'];
+    const styles = '<fonts count="1"><font><sz val="11"/></font></fonts><fills count="' + (fills.length + 2) + '"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' + fills.map((f) => '<fill>' + f + '</fill>').join('') + '</fills><borders count="1"><border/></borders><cellXfs count="' + (fills.length + 1) + '"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' + fills.map((_, i) => '<xf numFmtId="0" fontId="0" fillId="' + (i + 2) + '" borderId="0" applyFill="1"/>').join('') + '</cellXfs>';
+    const sheet = '<sheetData>' + fills.map((_, i) => '<row r="' + (i + 1) + '"><c r="A' + (i + 1) + '" s="' + (i + 1) + '"><v>' + i + '</v></c></row>').join('') + '</sheetData>';
+    const bytes = await window.__buildXlsx(sheet, styles);
+    await X.clearAll(); const t0 = performance.now(); await X.openFile(new File([bytes], 'hostile-gradients.xlsx')); X.redrawNow();
+    const out = fills.map((_, i) => { const s = X.style('A' + (i + 1)) || {}; return [s.bg || '', s.gd || '']; });
+    const b = await X.exportBlob('xlsx');
+    return { out, ms: performance.now() - t0, size: b.size };
+  })()`);
+  R.check(hgd.out[0][1].split(';').length === 9 && hgd.out[1][1] === 'l0;#ffffff@0;#ffffff@1' && hgd.out[3][1] === 'p0,1,0,0;#000000@0;#009e37@0.5;#013c6e@1' && hgd.out[4][0] === '' && hgd.out[6][0] === '' && hgd.ms < 5000 && hgd.size > 1000, 'hostile gradients: 5,000 stops are capped at 8, bad positions and colours, huge angles, a clamped path box, an empty gradient and an unknown pattern open, draw and export', j(hgd).slice(0, 600));
+
   R.check(t.errors.length === 0 && (await t2.errors.length) === 0, 'no console errors', t.errors.slice(0, 4).join(' | '));
 } catch (e) {
   R.check(false, 'suite crashed', String((e && e.stack) || e));
