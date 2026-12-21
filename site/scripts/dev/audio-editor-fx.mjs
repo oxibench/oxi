@@ -236,6 +236,33 @@ const toneAmp = (x, f, a, b) => { let s = 0, c = 0; for (let i = a; i < b; i++) 
   check(Math.abs(rk.bpm - 110) <= 0.5 && rk.confidence > 0.1 && rk.confidence < 0.5, 'tempo: kicks under loud noise still give 110 BPM, with a lower confidence than clean clicks', JSON.stringify(rk));
   const tiny = DSP.tempo([new Float32Array(100)], sr);
   check(tiny && tiny.bpm === 0, 'tempo: a clip far too short gives 0 BPM, no throw', JSON.stringify(tiny));
+
+  /* round 3: half or double, and songs longer than 150 s */
+  const hit = (x, t, kind, g = 1) => { const s0 = Math.round(t * sr); for (let i = 0; i < 4800 && s0 + i < x.length; i++) { const u = i / sr; x[s0 + i] += g * (kind === 'kick' ? 0.8 * Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-u * 30)) * u) * Math.exp(-u * 9) : kind === 'snare' ? 0.5 * gauss() * Math.exp(-u * 25) + 0.3 * Math.sin(2 * Math.PI * 200 * u) * Math.exp(-u * 20) : 0.15 * gauss() * Math.exp(-u * 120)); } };
+  const groove = (bpm, secs, hats, from = 0.1) => {
+    const x = new Float32Array(secs * sr), per = 60 / bpm;
+    for (let t = from, n = 0; t < secs; t += per, n++) { hit(x, t, n % 2 ? 'snare' : 'kick'); if (hats) { hit(x, t, 'hat'); hit(x, t + per / 2, 'hat'); } }
+    for (let i = 0; i < x.length; i++) x[i] += 0.05 * Math.sin(2 * Math.PI * 220 * i / sr);
+    return x;
+  };
+  const dRows = [];
+  let dOk = true;
+  for (const [bpm, hats] of [[174, false], [174, true], [160, false], [180, true], [87, true], [90, true], [120, true]]) {
+    const r = DSP.tempo([groove(bpm, 30, hats)], sr);
+    const per = 60 / bpm; let d = Math.abs(r.offset - (0.1 % per)); d = Math.min(d, per - d);
+    dRows.push(`${bpm}${hats ? '+hats' : ''}→${r.bpm} (${(d * 1000).toFixed(0)} ms)`);
+    if (Math.abs(r.bpm - bpm) > 0.5 || d > 0.012) dOk = false;
+  }
+  check(dOk, 'tempo: kick and snare on every beat at 160–180 BPM are not halved; 87–120 BPM with hi-hats between are not doubled', dRows.join(', '));
+  // a 200 s song whose beat starts at 155 s (an intro longer than the old 150 s window)
+  const longSong = groove(100, 200, false, 155.25);
+  const rShort = DSP.tempo([longSong], sr), rLong = DSP.tempo([longSong], sr, { maxSec: 600 });
+  { const per = 0.6; let d = Math.abs(rLong.offset - (155.25 % per)); d = Math.min(d, per - d);
+    check(rShort.bpm === 0 && Math.abs(rLong.bpm - 100) <= 0.3 && d <= 0.012, 'tempo: with maxSec 600 a beat that starts after 150 s is found (100 BPM, grid within 12 ms); the old 150 s window saw none', `${JSON.stringify(rShort)} / ${JSON.stringify(rLong)}, ${(d * 1000).toFixed(1)} ms`); }
+  // the editor analyses long mixes at 22.05 kHz: same answer
+  const ds = new Float32Array(Math.floor(longSong.length / 2)); for (let i = 0; i < ds.length; i++) ds[i] = 0.5 * (longSong[2 * i] + longSong[2 * i + 1]);
+  const r22 = DSP.tempo([ds], sr / 2, { maxSec: 600 });
+  check(Math.abs(r22.bpm - 100) <= 0.3, 'tempo at 24 kHz (how long mixes are analysed) gives the same 100 BPM', JSON.stringify(r22));
 }
 
 /* ---------------- round 2: noise reduction that follows changing noise */

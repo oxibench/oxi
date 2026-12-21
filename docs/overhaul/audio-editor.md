@@ -170,3 +170,82 @@ no Record button on the empty screen.
   It assumes a steady tempo.
 - Reverb uses its own generated rooms; there is no import of an impulse-response file.
 - There is no box (rubber-band) clip selection. Modifier-click and "Select this and everything after" cover multi-select.
+
+## Round 3 (2026-12-21)
+
+Goal: a first-time user can do the everyday jobs without knowing where things are, and round 2's gaps are closed. Fresh audit
+as a first-time user (1440 dark, 390×844 light): with nothing selected the inspector opened on expert settings (sample rate,
+crossfades) and offered no task; after opening a file a clip is selected, so even those were hidden. Track headers had no
+level readout and the phone hid volume and pan altogether. Clips lived only on a canvas, so keyboard and screen-reader users
+could not reach them. No overflow and no console errors.
+
+### Built
+
+- **Quick jobs** (header button with the wand, and at the top of the project panel): *Make a ringtone* selects the loudest
+  30 s of the mix (from the peak overviews, 0.25 s steps), or keeps your selection, and opens Export with the Ringtone preset
+  (30 s, faded, −14 LUFS). *Clean up a voice* turns on the low cut, noise reduction, de-ess, the voice EQ, the podcast
+  compressor and the limiter on the selected track (or every track), then opens Export with the Podcast preset (−16 LUFS).
+  *Voice over music* (two or more tracks) ducks the music track live, guessing it as the track that sounds most of the time it
+  spans (a select lets you pick another), cleans up the others and opens Export with Podcast. The empty screen points to them.
+- **Live ducking** ("Duck under the other tracks" on the music track). The duck follows every edit: any other audible track's
+  activity (from its peaks, gain, fades and volume line, 20 ms frames, threshold "Counts as playing above") becomes
+  trapezoids (150 ms down, 400 ms up, short gaps joined) on a gain node after the track's own effects, in the preview and the
+  export. Nothing is written to volume lines. Round 2's one-off "Duck the other tracks" stays for hand edits.
+- **Track volume line**: points in timeline time across all the track's clips, so it stays put when clips move. Draw it with
+  the volume tool once "Show and edit the track line" is on (click to add and drag, ⌥-click or double-tap to remove), or type
+  "Track level at the playhead". Ripple deletes and inserted gaps move its points.
+- **Track effects** after the clips, in this order: EQ (6 bands), compressor, echo, reverb. Same editors and presets as the
+  clip effects. Tails lengthen the project.
+- **Reverb from a recorded room**: "Load a room (impulse response)…" in any reverb section. WAV/MP3/FLAC… up to 25 MB, cut
+  to 12 s and 2 channels, NaNs zeroed, silent files refused, resampled to the project rate and normalised to a fixed energy.
+  It is a project source, not a track. Decay and damping hide while a recorded room is used; "Use a generated room" goes back.
+- **Low cut in the clean-up chain** (4th-order Butterworth high-pass, 40–200 Hz, first by default and movable like the other
+  clean-up steps). Run before noise reduction, it lets the automatic noise profile find the pauses under heavy rumble. On a
+  memo with 40 Hz rumble, noise reduction alone leaves the hiss (−0.1 dB); low cut first takes it 13 dB down; moved after noise
+  reduction, the hiss is back. Old projects get the low cut prepended to their saved order.
+- **Mixer** (X, header button): a strip per track with a meter (peak per channel, `role="meter"`), a vertical fader, pan, M
+  and S, and its track effects; a master strip with fader and Limit. Phone: 40 px controls, scrolls sideways inside itself.
+- **Box selection**: drag on the empty area below the tracks, or ⌘/Ctrl-drag on empty lane space (⇧ adds). Clips the box
+  touches are selected live; a click without a drag clears the selection and seeks.
+- **Clip gain handle**: a dB pill on a selected clip (90 px wide or more; 150 px on touch). Drag up or down (0.2 dB/px, ⇧
+  fine, 0.25 dB/px on touch), ⌥-click or double-tap for 0 dB. It applies to every selected clip.
+- **Clips by keyboard and screen reader**: one button per clip over the lanes (pointer events off, so the canvas keeps mouse
+  and touch), labelled "name, start to end on track, selected", with one tab stop per track. ← → Home End move between
+  clips, ↑ ↓ to the nearest clip on the next track, Enter selects (⇧ adds), ⌥← ⌥→ nudge 0.1 s (⇧ 1 s), ⌥↑ ⌥↓ move clips
+  between tracks, Delete deletes. The shortcut sheet lists them, plus X and the box and gain gestures.
+- **Stems**: Export → "Each track (N stems)" renders every track that has clips on its own, full project length, with its
+  fader, pan and track effects, into a zip ("01 name.wav"…). No loudness matching on stems.
+- **Tempo**: detection reads up to 10 minutes (the mix is rendered mono at 22.05 kHz for it; a clip reads its own source).
+  Fast music with a hit on every beat no longer reads at half speed: when the hits halfway between the found beats are about
+  as strong in plain energy (a kick between snares, not a hi-hat), the tempo doubles (up to 200 BPM). A straight-line fit
+  through the refined beats then sets the period and phase, ignoring weak rises, so a long intro does not pull the grid.
+  174, 170, 160 and 180 BPM kick/snare now read correctly within 0.1 BPM and 3 ms; 87–120 BPM with hi-hats are not doubled.
+- **Metronome**: "Click (metronome) while playing and recording" on the beat grid (120 BPM until a tempo is set), 1.5 kHz on
+  each bar's first beat and 1 kHz on the others, with its own volume. It is not in the export.
+  "Make a click track" adds the clicks as a real clip on a new track (8 bars when the project is shorter).
+- **Count-in** (off, 1 or 2 bars): clicks before the take; the take starts at the playhead and holds nothing of the count-in.
+- **Punch-in** (range panel, "Punch in (record over it)"): plays the project from the pre-roll (none, 1, 2 or 4 s) while
+  recording, stops by itself at the range end, and replaces just that range on the same track with the take. The recorder's
+  worklet stamps each chunk with its audio frame, so the take lands within a few milliseconds of the range start.
+- **Markers list**: rename and jump were already there; now checked.
+- Test hook `oxiAudio.captureOutput(sec)`: records what the speakers get (master and metronome) through the recorder worklet
+  and returns a WAV, so live-only sound (the click, the count-in) is measured with ffmpeg like exports are.
+
+### Fixes found while testing
+
+- A punch-in without the click never stopped by itself: the timer that watches the range end only ran while clicks were
+  wanted. It now runs for every punch-in.
+- After a clean-up preset, a later plain WAV export was still loudness-matched (export settings persist); the new checks
+  measure against the voice in the same file. Not a bug, but noted for anyone writing checks.
+- The quick-jobs button left the transport saying "1 clip selected" after clearing the selection.
+- On a phone, the clip gain pill (in the middle of a selected clip) took a finger drag meant to move the clip. A drag that
+  starts on the pill now decides by its first 6 px: mostly vertical changes the gain, mostly sideways moves the clip.
+- Focusing a clip on a track scrolled out of the lanes lost focus (offscreen lanes are not drawn); the track now scrolls in
+  first.
+- Track-header and mixer sliders gave screen readers raw numbers; they now say "−10 dB" and "100 % left", and their names follow
+  a rename.
+- Test helpers: `pcm()` cached a file's channel count by path, and exports reuse names, so a mono file read after a stereo one
+  of the same name lost half its level. The exporter can now switch loudness matching and edge fades off (`norm: false`,
+  `fade: false`), which a preset otherwise leaves on for later exports.
+- The touch suite's 40 px check skips elements with `pointer-events: none` (the keyboard clip buttons are not tap targets).
+- r2's chain checks expect the low cut: 9 effects, clean-up order starting `lowcut`.

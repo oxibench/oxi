@@ -15,13 +15,14 @@
   if (typeof registerProcessor === "function" && typeof AudioWorkletProcessor === "function") {
     registerProcessor("oxi-audio-rec", class extends AudioWorkletProcessor {
       constructor() { super(); this.n = 0; this.size = 2048; this.l = new Float32Array(this.size); this.r = new Float32Array(this.size); this.on = true; this.port.onmessage = (e) => { if (e.data === "stop") { this.flush(); this.on = false; this.port.postMessage({ last: true }); } }; }
-      flush() { if (!this.n) return; const l = this.l.slice(0, this.n), r = this.r.slice(0, this.n); this.port.postMessage({ l, r }, [l.buffer, r.buffer]); this.n = 0; }
+      flush() { if (!this.n) return; const l = this.l.slice(0, this.n), r = this.r.slice(0, this.n); this.port.postMessage({ l, r, f: this.f }, [l.buffer, r.buffer]); this.n = 0; }
       process(inputs) {
         const inp = inputs[0];
         if (!this.on) return false;
         if (!inp || !inp.length) return true;
         const a = inp[0], b = inp[1] || inp[0];
-        for (let i = 0; i < a.length; i++) { this.l[this.n] = a[i]; this.r[this.n] = b[i]; if (++this.n === this.size) this.flush(); }
+        // f: the audio frame of the chunk's first sample (currentFrame is the worklet scope's clock)
+        for (let i = 0; i < a.length; i++) { if (this.n === 0) this.f = typeof currentFrame === "number" ? currentFrame + i : null; this.l[this.n] = a[i]; this.r[this.n] = b[i]; if (++this.n === this.size) this.flush(); }
         return true;
       }
     });
@@ -827,23 +828,68 @@
       onProgress(0.9);
       if (!bestP || !(best > 0)) return { bpm: 0, offset: 0, confidence: 0 };
       // phase: the offset whose beat grid collects the most onset strength
-      let bestPh = 0, bestS = -1;
-      for (let ph = 0; ph < bestP; ph += 0.25) {
-        let s = 0;
-        for (let x = ph; x < frames; x += bestP) { const i = Math.round(x); s += on[i] + 0.5 * ((on[i - 1] || 0) + (on[i + 1] || 0)); }
-        if (s > bestS) { bestS = s; bestPh = ph; }
+      const phaseOf = (P) => {
+        let bp = 0, bs = -1;
+        for (let ph = 0; ph < P; ph += 0.25) {
+          let s = 0;
+          for (let x = ph; x < frames; x += P) { const i = Math.round(x); s += on[i] + 0.5 * ((on[i - 1] || 0) + (on[i + 1] || 0)); }
+          if (s > bs) { bs = s; bp = ph; }
+        }
+        return bp;
+      };
+      // how hard the grid lines hit: the biggest rise of the plain energy (over 15 ms) from 40 ms before to 20 ms after
+      // each line, averaged. Unlike the spectral flux this weighs a kick as much as a snare, and a hi-hat far less.
+      const gridStrength = (P, ph) => {
+        let s = 0, n = 0;
+        for (let x = ph; x < frames; x += P) {
+          const i = Math.round(x);
+          let m = 0;
+          for (let k = i - 8; k <= i + 4; k++) if (k >= 3 && k < frames) { const r = en[k] - en[k - 3]; if (r > m) m = r; }
+          s += m; n++;
+        }
+        return n ? s / n : 0;
+      };
+      let bestPh = phaseOf(bestP);
+      // half or double: fast music with a hit on every beat (drum and bass at 174, kick and snare alternating) also fits
+      // a comb at half the tempo, and the prior pulls towards 120. When the hits halfway between the found beats are
+      // about as strong (a kick between snares, not a hi-hat between kicks and snares), the tempo is the double.
+      const bpm0 = (60 * fps) / bestP;
+      let offRatio = 0, doubled = false;
+      if (!o.noDouble && bpm0 * 2 <= Math.min(maxBpm, 200)) {
+        const onS = gridStrength(bestP, bestPh), offS = gridStrength(bestP, bestPh + bestP / 2);
+        offRatio = onS > 0 ? offS / onS : 0;
+        if (offRatio >= (o.doubleRatio || 0.5)) { bestP /= 2; bestPh = phaseOf(bestP); doubled = true; }
       }
       // fine phase: spectral flux peaks late on soft attacks (a kick's sweep reaches the low bins after ~40 ms), so each
       // grid line is moved to the steepest rise of the plain energy (5 ms frames) within 80 ms before to 30 ms after it
-      const dev = [];
-      for (let x = bestPh; x < frames; x += bestP) {
+      const cand = [];
+      for (let x = bestPh, j = 0; x < frames; x += bestP, j++) {
         const i = Math.round(x);
         let bi = i, bv = 0;
         for (let k = i - 16; k <= i + 6; k++) if (k >= 1 && k < frames) { const r = en[k] - en[k - 1]; if (r > bv) { bv = r; bi = k; } }
-        if (bv > 0) dev.push(bi - x);
+        if (bv > 0) cand.push([j, bi, bv, x]);
       }
-      dev.sort((a, b) => a - b);
-      const ph = bestPh + (dev.length ? dev[dev.length >> 1] : 0);
+      // only clear hits count: a quiet intro or a held chord gives tiny rises anywhere, which would pull the grid
+      const rises = cand.map((h) => h[2]).sort((a, b) => a - b);
+      const floor = rises.length ? 0.25 * rises[Math.floor(rises.length * 0.9)] : 0;
+      const strong = cand.filter((h) => h[2] >= floor);
+      const dev = strong.map((h) => h[1] - h[3]).sort((a, b) => a - b), hits = strong.map((h) => [h[0], h[1]]);
+      let ph = bestPh + (dev.length ? dev[dev.length >> 1] : 0);
+      // then a straight line through the refined beats (least squares, twice: the second without the beats more than
+      // 15 ms off the first line) sets the period and the phase, so a tempo 0.2 BPM off no longer drifts 30 ms by the end
+      const fit = (pts) => {
+        const n = pts.length;
+        if (n < 8) return null;
+        let sj = 0, sy = 0, sjj = 0, sjy = 0;
+        for (const [j, y] of pts) { sj += j; sy += y; sjj += j * j; sjy += j * y; }
+        const d = n * sjj - sj * sj;
+        if (!(d > 0)) return null;
+        const P = (n * sjy - sj * sy) / d;
+        return { P, a: (sy - P * sj) / n };
+      };
+      let line = fit(hits);
+      if (line) line = fit(hits.filter(([j, y]) => Math.abs(y - (line.a + line.P * j)) <= 3)) || line;
+      if (line && Math.abs(line.P - bestP) <= bestP * 0.01) { bestP = line.P; ph = line.a; }
       const period = bestP / fps;
       let offset = (((ph / fps) % period) + period) % period;
       if (offset > period - 0.002) offset = 0; // a beat right at the start, not one period later
@@ -852,9 +898,11 @@
       let mu = 0, m2 = 0;
       for (let f = 0; f < frames; f++) { mu += on[f]; m2 += on[f] * on[f]; }
       mu /= frames; m2 /= frames;
-      const conf = m2 - mu * mu > 1e-12 ? clamp((Math.max(at(bestP), at(bestP - 1), at(bestP + 1)) - mu * mu) / (m2 - mu * mu), 0, 1) : 0;
+      // (after doubling, the two-beat period counts too: kick and snare alternate, so the comb repeats every two beats)
+      const pk = (P) => Math.max(at(P), at(P - 1), at(P + 1));
+      const conf = m2 - mu * mu > 1e-12 ? clamp((Math.max(pk(bestP), doubled ? pk(bestP * 2) : 0) - mu * mu) / (m2 - mu * mu), 0, 1) : 0;
       if (conf < 0.08) return { bpm: 0, offset: 0, confidence: Math.round(conf * 1000) / 1000 }; // noise, a held note: no beat
-      return { bpm: Math.round(((60 * fps) / bestP) * 10) / 10, offset: Math.round(offset * 10000) / 10000, confidence: Math.round(conf * 1000) / 1000 };
+      return { bpm: Math.round(((60 * fps) / bestP) * 10) / 10, offset: Math.round(offset * 10000) / 10000, confidence: Math.round(conf * 1000) / 1000, offRatio: Math.round(offRatio * 1000) / 1000 };
     }
 
     /* ---------------- reverb impulse response: early reflections, then decorrelated noise that decays by 60 dB in `decay`
@@ -887,7 +935,13 @@
       return out;
     }
 
-    /** Steps on one set of channels, in order: [{ type: 'declick'|'denoise'|'deess'|'gate', ...options }]. Returns new arrays. */
+    /** A 4th-order Butterworth high-pass (two biquads, −24 dB/octave): takes out rumble, wind and handling noise. */
+    function lowcut(chans, sr, o) {
+      const f = clamp(Number(o.f) || 80, 20, 400);
+      const c1 = biquad("highpass", f, 0.5412, 0, sr), c2 = biquad("highpass", f, 1.3066, 0, sr);
+      return chans.map((x) => { const y = runBiquad(c1, x, new Float32Array(x.length)); return runBiquad(c2, y, y); });
+    }
+    /** Steps on one set of channels, in order: [{ type: 'lowcut'|'declick'|'denoise'|'deess'|'gate', ...options }]. Returns new arrays. */
     function chain(chans, sr, steps, onProgress = NOOP, stop = NEVER) {
       let cur = chans;
       const info = {};
@@ -898,12 +952,13 @@
         else if (st.type === "denoise") { cur = denoise(cur, sr, st, prog, stop); if (denoise.weak) info.noPauses = true; }
         else if (st.type === "deess") cur = deess(cur, sr, st, prog, stop);
         else if (st.type === "gate") cur = gate(cur, sr, st);
+        else if (st.type === "lowcut") cur = lowcut(cur, sr, st);
         prog(1);
       });
       return { chans: cur === chans ? chans.map((c) => Float32Array.from(c)) : Array.from(cur), info };
     }
 
-    return { plan, fft, profileOf, autoProfile, denoise, declick, deess, gate, biquad, biquadDb, runBiquad, truePeak, samplePeak, limit, lufs, loudness, silences, specColumn, spectrogram, tempo, reverbIR, chain, dbToLin, linToDb };
+    return { plan, fft, profileOf, autoProfile, denoise, declick, deess, gate, lowcut, biquad, biquadDb, runBiquad, truePeak, samplePeak, limit, lufs, loudness, silences, specColumn, spectrogram, tempo, reverbIR, chain, dbToLin, linToDb };
   }
   const DSP = DSP_LIB();
   if (typeof window === "undefined") { if (typeof module !== "undefined" && module.exports) module.exports = { DSP, DSP_LIB }; return; }
@@ -1017,6 +1072,10 @@
     duck: "M3 7h6l3 6h9M3 17h18",
     beat: "M5 20V8M10 20V4M15 20V8M20 20V4M3 20h18",
     region: "M4 5h16v14H4zM4 9h16",
+    mixer: "M6 4v16M12 4v16M18 4v16M4 14h4M10 8h4M16 12h4",
+    metro: "M9 3h6l4 18H5zM12 17l5-9M8 14h8",
+    punch: "M4 12h4M16 12h4M8 7v10M16 7v10M12 9a3 3 0 100 6 3 3 0 000-6z",
+    gainh: "M7 14l5-5 5 5",
   };
   function icon(name) {
     const s = document.createElementNS(SVGNS, "svg");
@@ -1204,7 +1263,7 @@
     /* ---------------------------------------------------------- project state */
     let SR = DEFAULT_SR; // project sample rate: every source is decoded to it
     const newState = () => ({ name: "Untitled project", sources: {}, tracks: [], markers: [], masterDb: 0, rate: SR, noise: {}, limiter: { on: false, ceiling: -1 }, xfade: true, tempo: defaultTempo() });
-    const defaultTempo = () => ({ bpm: 0, offset: 0, grid: false, snap: true });
+    const defaultTempo = () => ({ bpm: 0, offset: 0, grid: false, snap: true, click: false, clickDb: -6, countIn: 0, preroll: 2 });
     let S = newState();
     const buffers = new Map();   // source id -> AudioBuffer (48 kHz)
     const peaksOf = new Map();   // source id -> peak pyramid
@@ -1219,16 +1278,17 @@
       return null;
     }
     /** How long a clip keeps sounding after its end: the echo repeats until they are 60 dB down, then the reverb's decay. */
-    function tailOf(c) {
-      if (!c || c.bypass) return 0;
+    function tailOf(c) { return !c || c.bypass ? 0 : fxTail(c); }
+    /** Echo and reverb tail of a clip or a track (their echo and verb settings). */
+    function fxTail(o) {
       let t = 0;
-      const e = c.echo, v = c.verb;
+      const e = o.echo, v = o.verb;
       if (e && e.on && e.mix > 0) { const fb = clamp(Number(e.fb) || 0, 0, 0.9); t += clamp(Number(e.time) || 0.3, 0.02, 2) * (fb > 0.01 ? Math.min(40, Math.ceil(Math.log(0.001) / Math.log(fb))) : 1); }
-      if (v && v.on && v.mix > 0) t += clamp(Number(v.decay) || 1.8, 0.1, 12) + clamp(Number(v.pre) || 0, 0, 250) / 1000;
+      if (v && v.on && v.mix > 0) t += (v.ir && buffers.has(v.ir) ? buffers.get(v.ir).duration : clamp(Number(v.decay) || 1.8, 0.1, 12)) + clamp(Number(v.pre) || 0, 0, 250) / 1000;
       return Math.min(t, 30);
     }
-    /** The project ends where the last sound ends, echo and reverb tails included. */
-    const projectDur = () => S.tracks.reduce((m, t) => t.clips.reduce((mm, c) => Math.max(mm, clipEnd(c) + tailOf(c)), m), 0);
+    /** The project ends where the last sound ends, echo and reverb tails included (the clips' and then the track's). */
+    const projectDur = () => S.tracks.reduce((m, t) => (t.clips.length ? Math.max(m, t.clips.reduce((mm, c) => Math.max(mm, clipEnd(c) + tailOf(c)), 0) + fxTail(t)) : m), 0);
     const hasClips = () => S.tracks.some((t) => t.clips.length > 0);
     const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -1303,6 +1363,7 @@
     function addTrack(name) {
       const n = S.tracks.length;
       const t = { id: uid("t"), name: name || `Track ${n + 1}`, vol: 0, pan: 0, mute: false, solo: false, color: n % TRACK_COLORS.length, comp: defaultComp(), duck: defaultDuck(), clips: [] };
+      upgradeTrack(t);
       S.tracks.push(t);
       return t;
     }
@@ -1316,10 +1377,11 @@
       };
     }
     const defaultEcho = () => ({ on: false, time: 0.3, fb: 0.4, tone: 6000, mix: 0.3 });
-    const defaultVerb = () => ({ on: false, decay: 1.8, damp: 0.5, pre: 20, mix: 0.25 });
+    const defaultVerb = () => ({ on: false, decay: 1.8, damp: 0.5, pre: 20, mix: 0.25, ir: null });
     const defaultStereo = () => ({ on: false, width: 100, karaoke: false, bass: true });
     /** The clean-up steps run first (offline, in a worker), in this order; the live effects follow, in theirs. */
-    const CLEAN_ORDER = ["declick", "nr", "deess", "gate"];
+    const CLEAN_ORDER = ["lowcut", "declick", "nr", "deess", "gate"];
+    const CLEAN_ORDER_V1 = ["declick", "nr", "deess", "gate"]; // before the low cut joined (round 3)
     const LIVE_ORDER = ["stereo", "eq", "echo", "verb"];
     const isOrder = (a, ref) => Array.isArray(a) && a.length === ref.length && ref.every((k) => a.includes(k));
     /* ---- clip and track settings added after the first release; old projects and sessions are upgraded on load */
@@ -1331,8 +1393,8 @@
       { t: "highshelf", f: 8000, q: 0.7071, g: 0 },
       { t: "lowpass", f: 16000, q: 0.7071, g: 0, on: false },
     ];
-    const defaultFx = () => ({ nr: { on: false, amount: 15, sens: 6, profile: null }, declick: { on: false, strength: 5 }, deess: { on: false, thr: -30, amount: 8 } });
-    const defaultDuck = () => ({ amt: 12, thr: -40 });
+    const defaultFx = () => ({ nr: { on: false, amount: 15, sens: 6, profile: null }, declick: { on: false, strength: 5 }, deess: { on: false, thr: -30, amount: 8 }, lowcut: { on: false, f: 80 } });
+    const defaultDuck = () => ({ amt: 12, thr: -40, live: false });
     const defaultComp = () => ({ on: false, thr: -24, ratio: 3, attack: 10, release: 150, knee: 6, makeup: 0 });
     const isPass = (b) => b.t === "highpass" || b.t === "lowpass";
     const bandActive = (b) => (isPass(b) ? !!b.on : Math.abs(b.g) > 0.01);
@@ -1344,7 +1406,7 @@
         c.eq = { bands: b };
       }
       const fx = defaultFx();
-      c.fx = c.fx && typeof c.fx === "object" ? { nr: { ...fx.nr, ...c.fx.nr }, declick: { ...fx.declick, ...c.fx.declick }, deess: { ...fx.deess, ...c.fx.deess } } : fx;
+      c.fx = c.fx && typeof c.fx === "object" ? { nr: { ...fx.nr, ...c.fx.nr }, declick: { ...fx.declick, ...c.fx.declick }, deess: { ...fx.deess, ...c.fx.deess }, lowcut: { ...fx.lowcut, ...c.fx.lowcut } } : fx;
       if (!c.gate) c.gate = { on: false, thr: -45 };
       if (!FADE_SHAPES.some((x) => x[0] === c.fadeInShape)) c.fadeInShape = "linear";
       if (!FADE_SHAPES.some((x) => x[0] === c.fadeOutShape)) c.fadeOutShape = "linear";
@@ -1355,6 +1417,7 @@
       c.echo = { ...defaultEcho(), ...(c.echo || {}) };
       c.verb = { ...defaultVerb(), ...(c.verb || {}) };
       c.stereo = { ...defaultStereo(), ...(c.stereo || {}) };
+      if (isOrder(c.cleanOrder, CLEAN_ORDER_V1)) c.cleanOrder = ["lowcut", ...c.cleanOrder];
       if (!isOrder(c.cleanOrder, CLEAN_ORDER)) c.cleanOrder = [...CLEAN_ORDER];
       if (!isOrder(c.liveOrder, LIVE_ORDER)) c.liveOrder = [...LIVE_ORDER];
       c.bypass = !!c.bypass;
@@ -1367,11 +1430,23 @@
       s.tempo = { ...defaultTempo(), ...(s.tempo || {}) };
       if (!Array.isArray(s.markers)) s.markers = [];
       for (const t of s.tracks || []) {
-        t.comp = { ...defaultComp(), ...(t.comp || {}) };
-        t.duck = { ...defaultDuck(), ...(t.duck || {}) };
+        upgradeTrack(t);
         for (const c of t.clips) upgradeClip(c);
       }
       return s;
+    }
+    /** Track settings added in round 3: track effects (EQ, echo, reverb after the clips), the track volume line (points in
+     *  timeline seconds) and live ducking. */
+    function upgradeTrack(t) {
+      t.comp = { ...defaultComp(), ...(t.comp || {}) };
+      t.duck = { ...defaultDuck(), ...(t.duck || {}) };
+      if (!t.eq || !Array.isArray(t.eq.bands)) t.eq = { bands: defaultEq() };
+      if (t.eqOn == null) t.eqOn = true;
+      t.echo = { ...defaultEcho(), ...(t.echo || {}) };
+      t.verb = { ...defaultVerb(), ...(t.verb || {}) };
+      t.env = Array.isArray(t.env) ? t.env.filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.db)) : [];
+      t.showEnv = !!t.showEnv;
+      return t;
     }
     const FADE_SHAPES = [["linear", "Linear"], ["equal", "Equal power"], ["exp", "Exponential"], ["scurve", "S-curve"]];
     /** Fade shapes, k from 0 (silent) to 1 (full): equal power keeps crossfades level, exponential is even in dB (−60 dB start). */
@@ -1438,7 +1513,11 @@
         if (!t) continue;
         splitTrackAt(t, a); splitTrackAt(t, b);
         t.clips = t.clips.filter((c) => !(c.start >= a - EPS && clipEnd(c) <= b + EPS));
-        if (ripple) for (const c of t.clips) if (c.start >= b - EPS) c.start -= b - a;
+        if (ripple) {
+          for (const c of t.clips) if (c.start >= b - EPS) c.start -= b - a;
+          // the track volume line closes up with the audio: points inside the gap go, later ones move left
+          if (Array.isArray(t.env) && t.env.length) t.env = t.env.filter((p) => p.t <= a + EPS || p.t >= b - EPS).map((p) => (p.t >= b - EPS ? { ...p, t: p.t - (b - a) } : p));
+        }
       }
     }
     function insertGap(trackIds, at, len) {
@@ -1447,6 +1526,7 @@
         if (!t) continue;
         splitTrackAt(t, at);
         for (const c of t.clips) if (c.start >= at - EPS) c.start += len;
+        if (Array.isArray(t.env)) for (const p of t.env) if (p.t >= at - EPS) p.t += len;
       }
     }
     /** Clone the part of each track inside [a,b), starting at 0. */
@@ -1503,7 +1583,8 @@
       const fx = c.fx || {}, st = [];
       if (c.bypass) return st;
       for (const k of isOrder(c.cleanOrder, CLEAN_ORDER) ? c.cleanOrder : CLEAN_ORDER) {
-        if (k === "declick" && fx.declick && fx.declick.on) st.push({ type: "declick", strength: fx.declick.strength });
+        if (k === "lowcut" && fx.lowcut && fx.lowcut.on) st.push({ type: "lowcut", f: fx.lowcut.f });
+        else if (k === "declick" && fx.declick && fx.declick.on) st.push({ type: "declick", strength: fx.declick.strength });
         else if (k === "nr" && fx.nr && fx.nr.on) {
           const adaptive = fx.nr.mode === "adaptive";
           st.push({ type: "denoise", amount: fx.nr.amount, sens: fx.nr.sens, ...(adaptive ? { adaptive: true } : {}), profileId: !adaptive && fx.nr.profile && S.noise && S.noise[fx.nr.profile] ? fx.nr.profile : null });
@@ -1932,7 +2013,8 @@
       const on = { stereo: stereoOn(c), eq: activeBands(c).length > 0, echo: echoOn(c), verb: verbOn(c) };
       return (isOrder(c.liveOrder, LIVE_ORDER) ? c.liveOrder : LIVE_ORDER).filter((k) => on[k]);
     }
-    const irKey = (v) => `${clamp(Number(v.decay) || 1.8, 0.1, 12).toFixed(2)}|${clamp(Number(v.damp), 0, 1).toFixed(2)}|${clamp(Number(v.pre) || 0, 0, 250).toFixed(0)}`;
+    const userIr = (v) => (v && v.ir && buffers.has(v.ir) && S.sources[v.ir] ? v.ir : null);
+    const irKey = (v) => (userIr(v) ? `ir:${v.ir}|${clamp(Number(v.pre) || 0, 0, 250).toFixed(0)}` : `${clamp(Number(v.decay) || 1.8, 0.1, 12).toFixed(2)}|${clamp(Number(v.damp), 0, 1).toFixed(2)}|${clamp(Number(v.pre) || 0, 0, 250).toFixed(0)}`);
     /** What a running preview cannot change in place: a different set or order of nodes, another impulse response. */
     const liveSig = (c) => `${liveChain(c).join(",")}|${bandSig(c)}|${verbOn(c) ? irKey(c.verb) : ""}|${stereoOn(c) ? `${c.stereo.karaoke ? "k" : "w"}${c.stereo.bass ? "b" : ""}` : ""}|${hasEnv(c) ? "e" : ""}`;
     /** Dry and wet levels for a mix of 0..1: the dry signal stays at full level up to 50 %, then gives way. */
@@ -1961,13 +2043,35 @@
       const key = `${sr}|${irKey(v)}`;
       let b = irCache.get(key);
       if (!b) {
-        const [L, R] = DSP.reverbIR(sr, v);
+        const [L, R] = userIr(v) ? userIrChans(buffers.get(v.ir), sr, v.pre) : DSP.reverbIR(sr, v);
         b = new AudioBuffer({ length: L.length, numberOfChannels: 2, sampleRate: sr });
         b.copyToChannel(L, 0); b.copyToChannel(R, 1);
         irCache.set(key, b);
         while (irCache.size > 8) irCache.delete(irCache.keys().next().value);
       }
       return b;
+    }
+    /** A room recorded by the user (an impulse response file): resampled to the context rate (linear), at most 2 channels,
+     *  a pre-delay in front, and scaled to the same energy as the generated rooms so the mix slider means the same. */
+    function userIrChans(buf, sr, preMs) {
+      const n0 = buf.length, ratio = buf.sampleRate / sr, n = Math.max(1, Math.floor(n0 / ratio));
+      const pre = Math.round((clamp(Number(preMs) || 0, 0, 250) / 1000) * sr);
+      const out = [];
+      for (let ch = 0; ch < 2; ch++) {
+        const src = buf.getChannelData(Math.min(ch, buf.numberOfChannels - 1));
+        const h = new Float32Array(pre + n);
+        let e = 0;
+        for (let i = 0; i < n; i++) {
+          const x = i * ratio, k = Math.floor(x), f = x - k;
+          let v = (src[k] || 0) * (1 - f) + (src[k + 1] || 0) * f;
+          if (!Number.isFinite(v)) v = 0;
+          h[pre + i] = v; e += v * v;
+        }
+        out.push({ h, e });
+      }
+      const e = (out[0].e + out[1].e) / 2;
+      const k = e > 1e-12 ? Math.sqrt(0.5 / e) : 0;
+      return out.map(({ h }) => { for (let i = 0; i < h.length; i++) h[i] *= k; return h; });
     }
     function verbStage(actx, input, v) {
       const out = actx.createGain(), dry = actx.createGain(), wet = actx.createGain(), conv = actx.createConvolver();
@@ -2017,36 +2121,151 @@
       set(node.attack, clamp(cp.attack / 1000, 0.0005, 1)); set(node.release, clamp(cp.release / 1000, 0.01, 1));
     }
     const compOn = (t) => !!(t.comp && t.comp.on);
+    /* ---- the track bus: clips → track EQ → compressor → track echo → track reverb → volume line → ducking → fader → pan */
+    const trackBands = (t) => (t.eqOn === false || !t.eq || !Array.isArray(t.eq.bands) ? [] : t.eq.bands.filter(bandActive));
+    const tEchoOn = (t) => !!(t.echo && t.echo.on && t.echo.mix > 0);
+    const tVerbOn = (t) => !!(t.verb && t.verb.on && t.verb.mix > 0);
+    /** What a running preview cannot change in place on a track. */
+    const trackSig = (t) => `${trackBands(t).map((b) => b.t).join(",")}|${compOn(t) ? "c" : ""}|${tEchoOn(t) ? "e" : ""}|${tVerbOn(t) ? irKey(t.verb) : ""}`;
+    const tEnvPts = (t) => (Array.isArray(t.env) && t.env.length ? t.env.slice().sort((a, b) => a.t - b.t) : []);
+    function tEnvDbAt(t, x, pts) {
+      pts = pts || tEnvPts(t);
+      if (!pts.length) return 0;
+      if (x <= pts[0].t) return pts[0].db;
+      for (let i = 1; i < pts.length; i++) if (x <= pts[i].t) { const a = pts[i - 1], b = pts[i]; return a.db + (b.db - a.db) * ((x - a.t) / (b.t - a.t || 1)); }
+      return pts[pts.length - 1].db;
+    }
+    /** The track volume line on a gain param: even in dB between points (exponential ramps), as on clips. */
+    function scheduleTrackEnv(param, t, fromPos, baseT) {
+      const pts = tEnvPts(t);
+      param.cancelScheduledValues(0);
+      param.setValueAtTime(dbToLin(tEnvDbAt(t, fromPos, pts)), baseT);
+      for (const p of pts) if (p.t > fromPos + 1e-6) { try { param.exponentialRampToValueAtTime(Math.max(1e-4, dbToLin(p.db)), baseT + (p.t - fromPos)); } catch { /* past */ } }
+    }
+    /** Put the track line at timeline time x to `db`: move a point within `near` seconds, or add one. */
+    function setTrackEnvAt(t, x, db, near = 0.005) {
+      db = clamp(Math.round(db * 10) / 10, ENV_MIN, ENV_MAX);
+      x = Math.max(0, x);
+      if (!Array.isArray(t.env)) t.env = [];
+      const hit = t.env.find((p) => Math.abs(p.t - x) <= near);
+      if (hit) { hit.db = db; return hit; }
+      const p = { t: x, db };
+      t.env.push(p);
+      return p;
+    }
+
+    /* ---- live ducking: a track set to "duck under the other tracks" is turned down wherever another audible track plays.
+     *      Where they play is read from the clips themselves (peaks × clip gain, fades and volume line), so it follows every
+     *      edit: clips added, moved or trimmed later are ducked too. The plan is a list of [time, dB] points per track. */
+    const DUCK_FRAME = 0.02;
+    const actCache = new Map();
+    function clipActivity(c, thr) {
+      const pk = peaksOf.get(c.src);
+      if (!pk) return [];
+      const key = `${c.src}|${c.srcIn}|${c.srcDur}|${c.speed}|${c.reverse ? 1 : 0}|${c.gainDb}|${c.norm}|${c.fadeIn}|${c.fadeOut}|${c.fadeInShape}|${c.fadeOutShape}|${JSON.stringify(c.env || [])}|${thr}|${SR}`;
+      let spans = actCache.get(key);
+      if (spans) return spans;
+      spans = [];
+      const dur = clipDur(c), lim = dbToLin(thr), g = dbToLin(c.gainDb) * (c.norm || 1), pts = envPts(c), o = [0, 0];
+      let on = -1;
+      for (let tau = 0; tau < dur; tau += DUCK_FRAME) {
+        const t1 = Math.min(dur, tau + DUCK_FRAME);
+        const s0 = srcAtTau(c, c.reverse ? t1 : tau), s1 = srcAtTau(c, c.reverse ? tau : t1);
+        peakRange(pk, s0 * SR, Math.max(s0 * SR + 1, s1 * SR), o);
+        const tm = (tau + t1) / 2;
+        const lvl = Math.max(-o[0], o[1]) * g * clipEnv(c, tm) * (pts.length ? dbToLin(envDbAt(c, tm, pts)) : 1);
+        if (lvl > lim) { if (on < 0) on = tau; }
+        else if (on >= 0) { spans.push([on, tau]); on = -1; }
+      }
+      if (on >= 0) spans.push([on, dur]);
+      actCache.set(key, spans);
+      if (actCache.size > 400) actCache.delete(actCache.keys().next().value);
+      return spans;
+    }
+    /** Map track id → ducking points [[t, dB], …] (only tracks that duck and have something to duck under). */
+    function duckPlan() {
+      const plan = new Map();
+      const targets = S.tracks.filter((t) => t.duck && t.duck.live && t.clips.length);
+      if (!targets.length) return plan;
+      refreshXf();
+      const anySolo = S.tracks.some((t) => t.solo);
+      const keys = S.tracks.filter((t) => !(t.duck && t.duck.live) && t.clips.length && trackLevel(t, anySolo) > 0);
+      for (const tg of targets) {
+        const thr = clamp(Number(tg.duck.thr) || -40, -80, 0), amt = clamp(Number(tg.duck.amt) || 12, 0, 60);
+        const raw = [];
+        for (const k of keys) for (const c of k.clips) if (buffers.has(c.src)) for (const [a, b] of clipActivity(c, thr)) raw.push([c.start + a, c.start + b]);
+        raw.sort((x, y) => x[0] - y[0]);
+        const spans = [];
+        for (const [x, y] of raw) {
+          const l = spans[spans.length - 1];
+          if (l && x - l[1] < DUCK_ATT + DUCK_REL + 0.1) l[1] = Math.max(l[1], y); else spans.push([x, y]);
+        }
+        const kept = spans.filter(([x, y]) => y - x >= 0.08);
+        if (!kept.length) continue;
+        const pts = [];
+        for (const [x, y] of kept) pts.push([Math.max(0, x - DUCK_ATT), 0], [x, -amt], [y, -amt], [y + DUCK_REL, 0]);
+        plan.set(tg.id, pts);
+      }
+      return plan;
+    }
+    const duckLinAt = (pts, x) => {
+      if (!pts || !pts.length || x <= pts[0][0]) return 1;
+      for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) { const [ta, da] = pts[i - 1], [tb, db] = pts[i]; const a = dbToLin(da), b = dbToLin(db); return a + (b - a) * ((x - ta) / (tb - ta || 1)); }
+      return 1;
+    };
+    function scheduleDuck(param, pts, fromPos, baseT) {
+      param.cancelScheduledValues(0);
+      param.setValueAtTime(duckLinAt(pts, fromPos), baseT);
+      if (!pts) return;
+      for (const [x, d] of pts) if (x > fromPos + 1e-6) { try { param.linearRampToValueAtTime(dbToLin(d), baseT + (x - fromPos)); } catch { /* past */ } }
+    }
+
     function buildGraph(actx, dest, o) {
       const g = { clipNodes: new Map(), trackNodes: new Map(), srcs: [], from: o.from, to: o.to, base: o.base };
       const anySolo = S.tracks.some((t) => t.solo);
-      const floorT = actx instanceof OfflineAudioContext ? 0 : actx.currentTime;
+      const offline = actx instanceof OfflineAudioContext;
+      const floorT = offline ? 0 : actx.currentTime;
       refreshXf();
+      const ducks = duckPlan();
+      const st2 = (n) => { n.channelCount = 2; n.channelCountMode = "explicit"; n.channelInterpretation = "speakers"; return n; };
       for (const t of S.tracks) {
         if (o.only && t.id !== o.only) continue;
         const lvl = o.only ? dbToLin(t.vol) : trackLevel(t, anySolo);
         if (o.skipSilent && lvl === 0) continue;
         // Balance, not a summing panner: centre is unity and panning only turns the far side down.
-        const gain = actx.createGain(), split = actx.createChannelSplitter(2), merge = actx.createChannelMerger(2);
+        const gain = st2(actx.createGain()), split = actx.createChannelSplitter(2), merge = actx.createChannelMerger(2);
         const gL = actx.createGain(), gR = actx.createGain();
-        gain.channelCount = 2; gain.channelCountMode = "explicit"; gain.channelInterpretation = "speakers"; // mono clips play as L = R at full level
-        gain.gain.value = lvl;
+        gain.gain.value = lvl; // mono clips play as L = R at full level
         const [pl, pr] = panGains(t.pan);
         gL.gain.value = pl; gR.gain.value = pr;
         gain.connect(split); split.connect(gL, 0); split.connect(gR, 1);
         gL.connect(merge, 0, 0); gR.connect(merge, 0, 1); merge.connect(dest);
-        let input = gain, comp = null, makeup = null;
+        const input = st2(actx.createGain());
+        let tail = input, comp = null, makeup = null;
+        const teq = [], tfx = {};
+        for (const b of trackBands(t)) { const n = actx.createBiquadFilter(); n.type = b.t; setBand(n, b); tail.connect(n); tail = n; teq.push(n); }
         if (compOn(t)) {
-          // clips → compressor → make-up gain → volume and pan
-          input = actx.createGain();
-          input.channelCount = 2; input.channelCountMode = "explicit"; input.channelInterpretation = "speakers";
           comp = actx.createDynamicsCompressor();
           setComp(comp, t.comp);
           makeup = actx.createGain();
           makeup.gain.value = dbToLin(clamp(t.comp.makeup || 0, -12, 24));
-          input.connect(comp); comp.connect(makeup); makeup.connect(gain);
+          tail.connect(comp); comp.connect(makeup); tail = makeup;
         }
-        g.trackNodes.set(t.id, { gain, gL, gR, split, merge, input, comp, makeup });
+        if (tEchoOn(t)) { tfx.echo = echoStage(actx, tail, t.echo); tail = tfx.echo.out; }
+        if (tVerbOn(t)) { tfx.verb = verbStage(actx, tail, t.verb); tail = tfx.verb.out; }
+        const auto = actx.createGain(), duck = actx.createGain();
+        tail.connect(auto); auto.connect(duck); duck.connect(gain);
+        scheduleTrackEnv(auto.gain, t, o.from, o.base);
+        const dp = ducks.get(t.id) || null;
+        scheduleDuck(duck.gain, dp, o.from, o.base);
+        let anL = null, anR = null;
+        if (!offline && o.meters) {
+          const ms = actx.createChannelSplitter(2);
+          anL = actx.createAnalyser(); anR = actx.createAnalyser();
+          anL.fftSize = 1024; anR.fftSize = 1024;
+          merge.connect(ms); ms.connect(anL, 0); ms.connect(anR, 1);
+        }
+        g.trackNodes.set(t.id, { gain, gL, gR, split, merge, input, comp, makeup, teq, tfx, auto, duck, anL, anR, sig: trackSig(t), duckSig: JSON.stringify(dp) });
         const lead = comp ? compLatency : 0;
         for (const c of t.clips) {
           if (clipEnd(c) <= o.from || c.start >= o.to) continue;
@@ -2058,7 +2277,7 @@
     }
     function killGraph(g) {
       for (const s of g.srcs) { try { s.stop(); } catch { /* not started */ } try { s.disconnect(); } catch { /* gone */ } }
-      for (const tn of g.trackNodes.values()) { try { tn.gain.disconnect(); tn.merge.disconnect(); if (tn.input !== tn.gain) tn.input.disconnect(); } catch { /* gone */ } }
+      for (const tn of g.trackNodes.values()) { try { tn.gain.disconnect(); tn.merge.disconnect(); tn.input.disconnect(); tn.duck.disconnect(); } catch { /* gone */ } }
     }
     /** How late a DynamicsCompressorNode's output is (its look-ahead), measured once: compressed tracks start that much earlier. */
     let compLatency = 0.006;
@@ -2097,7 +2316,7 @@
       return clamp(it.from + Math.max(0, now - it.base), it.from, it.to);
     }
     function mkIter(from, to, base) {
-      const g = buildGraph(ac, masterGain, { from, to, base, stale: true });
+      const g = buildGraph(ac, masterGain, { from, to, base, stale: true, meters: true });
       return { g, from, to, base, end: base + (to - from) };
     }
     async function play(mode) {
@@ -2126,6 +2345,7 @@
       playing = true;
       refreshTransport();
       kick();
+      startMetro();
     }
     function stopNodes() { for (const it of iters) killGraph(it.g); iters = []; killShuttle(); }
 
@@ -2252,13 +2472,20 @@
       masterGain.gain.setTargetAtTime(dbToLin(S.masterDb), now, 0.01);
       const anySolo = S.tracks.some((t) => t.solo);
       refreshXf();
+      const ducks = duckPlan();
       for (const it of iters) {
         const pos = it.from + Math.max(0, now - it.base);
         for (const t of S.tracks) {
           const tn = it.g.trackNodes.get(t.id);
           if (!tn) { restartSoon(); return; }
           tn.gain.gain.setTargetAtTime(trackLevel(t, anySolo), now, 0.012);
-          if (!!tn.comp !== compOn(t)) { restartSoon(); return; }
+          if (tn.sig !== trackSig(t)) { restartSoon(); return; }
+          trackBands(t).forEach((b, i) => setBand(tn.teq[i], b, now));
+          if (tn.tfx.echo) setEcho(tn.tfx.echo, t.echo, now);
+          if (tn.tfx.verb) setVerb(tn.tfx.verb, t.verb, now);
+          scheduleTrackEnv(tn.auto.gain, t, Math.max(pos, it.from), now + 0.004);
+          const dp = ducks.get(t.id) || null, ds = JSON.stringify(dp);
+          if (ds !== tn.duckSig) { tn.duckSig = ds; scheduleDuck(tn.duck.gain, dp, Math.max(pos, it.from), now + 0.004); }
           if (tn.comp) { setComp(tn.comp, t.comp, now); tn.makeup.gain.setTargetAtTime(dbToLin(clamp(t.comp.makeup || 0, -12, 24)), now, 0.02); }
           const [pl, pr] = panGains(t.pan);
           tn.gL.gain.setTargetAtTime(pl, now, 0.012); tn.gR.gain.setTargetAtTime(pr, now, 0.012);
@@ -2288,6 +2515,9 @@
      *  clip name) and disappear on clips too narrow to hold two 44 px targets. */
     const fadeHandleY = (coarse) => (coarse ? geom().track - 4 - 18 : 4 + 17);
     const fadeHandlesFit = (w, coarse) => (coarse ? w >= 110 : w >= 24);
+    /** The clip gain handle: a pill at the top middle of a selected clip's waveform, dragged up or down. */
+    const gainPill = (x0, x1, coarse) => ({ x: (x0 + x1) / 2, y: 4 + 17 + (coarse ? 16 : 10), w: coarse ? 64 : 52, h: coarse ? 26 : 16 });
+    const gainFits = (w, coarse) => w >= (coarse ? 150 : 90);
     let laneW = 600;
     let dpr = Math.min(2, window.devicePixelRatio || 1);
     const xOf = (t) => (t - view.t0) * view.pps;
@@ -2509,7 +2739,7 @@
       if (xf && xf.in > 0) fadeShape(x0, x0 + xf.in * view.pps, "equal", true);
       if (xf && xf.out > 0) fadeShape(x1 - xf.out * view.pps, x1, "equal", false);
       // volume line: shown when the clip has one, and on every clip with the volume tool
-      if (hasEnv(c) || view.tool === "env") drawEnv(g, c, x0, top + lab, bot, selected);
+      if ((hasEnv(c) || view.tool === "env") && !S.tracks[ti].showEnv) drawEnv(g, c, x0, top + lab, bot, selected);
       // label strip
       g.fillStyle = col; g.globalAlpha = selected ? 0.9 : 0.55;
       g.fillRect(x0, top, w, lab);
@@ -2517,7 +2747,7 @@
       g.fillStyle = COL["--bg-canvas"];
       g.font = "600 11px " + getComputedStyle(root).getPropertyValue("--font-sans");
       g.textBaseline = "middle";
-      const fxOn = !c.bypass && c.fx && ((c.fx.nr && c.fx.nr.on) || (c.fx.declick && c.fx.declick.on) || (c.fx.deess && c.fx.deess.on));
+      const fxOn = !c.bypass && c.fx && ((c.fx.lowcut && c.fx.lowcut.on) || (c.fx.nr && c.fx.nr.on) || (c.fx.declick && c.fx.declick.on) || (c.fx.deess && c.fx.deess.on));
       const tags = [c.bypass ? "bypassed" : "", c.reverse ? "rev" : "", hasEnv(c) ? "vol" : "", stereoOn(c) && !c.bypass ? (c.stereo.karaoke ? "karaoke" : `width ${Math.round(c.stereo.width)}%`) : "", echoOn(c) && !c.bypass ? "echo" : "", verbOn(c) && !c.bypass ? "reverb" : "", c.speed !== 1 ? `${+c.speed.toFixed(2)}×${c.keepPitch === false ? " tape" : ""}` : "", c.pitch ? `${c.pitch > 0 ? "+" : ""}${c.pitch} st` : "", fxOn ? "clean" : "", activeBands(c).length ? "EQ" : "", c.gate && c.gate.on && !c.bypass ? "gate" : "", c.norm ? "norm" : "", c.gainDb ? `${c.gainDb > 0 ? "+" : ""}${c.gainDb.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
       if (w > 28) g.fillText(tags ? `${c.name}  ·  ${tags}` : c.name, Math.max(x0, 0) + 6, top + lab / 2 + 0.5);
       g.restore();
@@ -2544,6 +2774,17 @@
         const bw = coarseMQ.matches ? 6 : 4;
         g.fillRect(x0 - 0.5, top + 4, bw, bot - top - 8);
         g.fillRect(x1 - bw + 0.5, top + 4, bw, bot - top - 8);
+        if (gainFits(w, coarseMQ.matches)) {
+          const gp = gainPill(clamp(x0, 0, laneW), clamp(x1, 0, laneW), coarseMQ.matches), gd = c.gainDb || 0, act = gainDrag === c.id;
+          g.save();
+          g.fillStyle = act ? COL["--accent-primary"] : COL["--bg-elevated"]; g.strokeStyle = COL["--accent-primary"]; g.lineWidth = 1;
+          g.beginPath(); g.roundRect(gp.x - gp.w / 2, gp.y - gp.h / 2, gp.w, gp.h, gp.h / 2); g.fill(); g.stroke();
+          g.fillStyle = act ? COL["--bg-canvas"] : COL["--text-primary"];
+          g.font = `600 ${coarseMQ.matches ? 12 : 10.5}px ` + getComputedStyle(root).getPropertyValue("--font-mono");
+          g.textAlign = "center"; g.textBaseline = "middle";
+          g.fillText(`${gd > 0 ? "+" : ""}${Math.abs(gd) < 0.05 ? "0" : gd.toFixed(1)} dB`, gp.x, gp.y + 0.5);
+          g.restore();
+        }
       }
     }
 
@@ -2583,6 +2824,41 @@
       g.restore();
     }
     let envDrag = null;
+    /** The track volume line across the whole lane (blue, so it never reads as a clip's line). Thin and dashed while hidden
+     *  from editing; with "Show and edit" it is full strength with its points. */
+    const tEnvRect = () => { const H = geom().track; return [8, H - 8]; };
+    function drawTrackEnv(g, t, H) {
+      const pts = tEnvPts(t), [yT, yB] = tEnvRect(), edit = !!t.showEnv;
+      g.save();
+      g.strokeStyle = COL["--info"] || COL["--accent-primary"]; g.lineWidth = edit ? 2 : 1.2; g.globalAlpha = edit ? 0.95 : 0.6;
+      if (!edit) g.setLineDash([5, 4]);
+      g.beginPath();
+      const xA = Math.max(0, xOf(0)), xB = laneW;
+      g.moveTo(xA, envY(tEnvDbAt(t, tOf(xA), pts), yT, yB));
+      for (const p of pts) { const x = xOf(p.t); if (x > xA && x < xB) g.lineTo(x, envY(p.db, yT, yB)); }
+      g.lineTo(xB, envY(tEnvDbAt(t, tOf(xB), pts), yT, yB));
+      g.stroke();
+      g.setLineDash([]);
+      if (edit) {
+        const r = coarseMQ.matches ? 6 : 4;
+        g.globalAlpha = 1; g.fillStyle = COL["--info"] || COL["--accent-primary"]; g.strokeStyle = COL["--bg-canvas"]; g.lineWidth = 1.5;
+        for (const p of pts) {
+          const x = xOf(p.t);
+          if (x < -r || x > laneW + r) continue;
+          g.beginPath(); g.arc(x, envY(p.db, yT, yB), tEnvDrag && tEnvDrag.p === p ? r + 2 : r, 0, 6.2832); g.fill(); g.stroke();
+        }
+        if (tEnvDrag && tEnvDrag.id === t.id) {
+          const x = xOf(tEnvDrag.p.t), y = envY(tEnvDrag.p.db, yT, yB);
+          const tx = `${tEnvDrag.p.db > 0 ? "+" : ""}${tEnvDrag.p.db.toFixed(1)} dB`;
+          g.font = "600 11px " + getComputedStyle(root).getPropertyValue("--font-mono");
+          const tw = g.measureText(tx).width + 10, lx = clamp(x + 10, 2, laneW - tw - 2), ly = clamp(y - 22, yT, yB - 18);
+          g.fillStyle = COL["--bg-elevated"]; g.globalAlpha = 0.95; g.fillRect(lx, ly, tw, 18); g.globalAlpha = 1;
+          g.fillStyle = COL["--text-primary"]; g.textBaseline = "middle"; g.fillText(tx, lx + 5, ly + 9.5);
+        }
+      }
+      g.restore();
+    }
+    let tEnvDrag = null, gainDrag = null, lastGainTap = null;
     /** Beat grid times (seconds) from t0 to t1, with whether each is the first beat of a 4/4 bar. */
     function beatsIn(t0, t1, max = 4000) {
       const tp = S.tempo || {};
@@ -2613,6 +2889,13 @@
       const anySolo = S.tracks.some((x) => x.solo);
       const dim = anySolo ? !t.solo : t.mute;
       for (const c of t.clips) drawClip(g, c, ti, H, sel.clips.has(c.id), dim);
+      if (t.showEnv || (t.env && t.env.length)) drawTrackEnv(g, t, H);
+      if (boxSel && ti >= Math.min(boxSel.ti0, boxSel.ti1) && ti <= Math.max(boxSel.ti0, boxSel.ti1)) {
+        const a = xOf(Math.min(boxSel.t0, boxSel.t1)), z = xOf(Math.max(boxSel.t0, boxSel.t1));
+        g.fillStyle = COL["--accent-primary"]; g.globalAlpha = 0.12; g.fillRect(a, 0, z - a, H);
+        g.globalAlpha = 0.9; g.strokeStyle = COL["--accent-primary"]; g.lineWidth = 1; g.setLineDash([4, 3]);
+        g.strokeRect(a + 0.5, 0.5, Math.max(0, z - a - 1), H - 1); g.setLineDash([]); g.globalAlpha = 1;
+      }
       if (rangeOk() && (sel.rangeAll || !sel.track || sel.track === t.id)) {
         const a = xOf(sel.range.a), b = xOf(sel.range.b);
         g.fillStyle = COL["--accent-primary"]; g.globalAlpha = 0.16;
@@ -2635,6 +2918,96 @@
         g.strokeStyle = COL["--accent-primary"]; g.lineWidth = 1; g.setLineDash([3, 3]);
         g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); g.setLineDash([]);
       }
+      syncClipNav(row, t);
+    }
+    /* ---- keyboard and screen-reader access to clips: one button per clip laid over the lane (the canvas keeps the mouse
+     *      and touch). Tab reaches one clip per track; the arrows move between clips and tracks, Enter selects, ⌥ + arrows
+     *      nudge the selected clips (⇧ for 1 s steps) or move them to the track above or below. */
+    let navFocus = null; // clip id that keeps the roving tab stop
+    function syncClipNav(row, t) {
+      const H = geom().track, keep = new Set();
+      const gl = `Clips on ${t.name}`;
+      if (row.nav.getAttribute("aria-label") !== gl) row.nav.setAttribute("aria-label", gl);
+      const sorted = t.clips.slice().sort((a, b) => a.start - b.start);
+      const tabId = sorted.some((c) => c.id === navFocus) ? navFocus : (sorted.find((c) => sel.clips.has(c.id)) || sorted[0] || {}).id;
+      for (const c of sorted) {
+        keep.add(c.id);
+        let b = row.navBtns.get(c.id);
+        if (!b) {
+          b = el("button", { type: "button", class: "ed-audio-cnav", "data-clip": c.id, tabindex: "-1" });
+          b.addEventListener("focus", () => { navFocus = c.id; const v0 = view.t0; ensureVisible(c.start); if (view.t0 !== v0) markDirty(); });
+          b.addEventListener("click", () => { selectClips([c.id], false); announce(`Selected ${c.name}`); });
+          row.navBtns.set(c.id, b); row.nav.append(b);
+        }
+        const x0 = xOf(c.start), x1 = xOf(clipEnd(c));
+        const a = clamp(x0, -2, laneW + 2), z = clamp(x1, -2, laneW + 2);
+        b.style.left = `${a}px`; b.style.width = `${Math.max(2, z - a)}px`; b.style.height = `${H - 8}px`;
+        b.classList.toggle("is-off", x1 < 0 || x0 > laneW);
+        const on = sel.clips.has(c.id);
+        const label = `${c.name}, ${fmtTime(c.start)} to ${fmtTime(clipEnd(c))} on ${t.name}${on ? ", selected" : ""}`;
+        if (b.getAttribute("aria-label") !== label) b.setAttribute("aria-label", label);
+        b.setAttribute("aria-pressed", String(on));
+        b.tabIndex = c.id === tabId ? 0 : -1;
+      }
+      for (const [id, b] of row.navBtns) if (!keep.has(id)) { b.remove(); row.navBtns.delete(id); }
+    }
+    function focusClipBtn(id) {
+      const f = findClip(id);
+      if (!f) return false;
+      const row = rows[S.tracks.indexOf(f.track)];
+      if (!row) return false;
+      // a track scrolled out of the lanes is not drawn, so bring it in and lay out its buttons first
+      row.el.scrollIntoView({ block: "nearest" });
+      syncClipNav(row, f.track);
+      markDirty(); drawAll();
+      const b = row.navBtns.get(id);
+      if (!b) return false;
+      navFocus = id; b.tabIndex = 0; b.focus({ preventScroll: true });
+      return true;
+    }
+    function clipNavKey(e) {
+      const id = e.target.dataset.clip, f = findClip(id);
+      if (!f) return false;
+      const ti = S.tracks.indexOf(f.track), k = e.key;
+      const sorted = f.track.clips.slice().sort((a, b) => a.start - b.start), i = sorted.indexOf(f.clip);
+      if (k === "Enter") { selectClips([id], e.shiftKey || e.metaKey || e.ctrlKey); announce(`Selected ${f.clip.name}`); focusClipBtn(id); return true; }
+      if (e.altKey && (k === "ArrowLeft" || k === "ArrowRight")) {
+        if (!sel.clips.has(id)) selectClips([id], false);
+        const step = (e.shiftKey ? 1 : 0.1) * (k === "ArrowLeft" ? -1 : 1);
+        const items = selectedClips();
+        const lim = Math.min(...items.map(({ clip }) => clip.start));
+        const dt = Math.max(step, -lim);
+        edit("Nudge clip", () => { for (const { clip } of items) clip.start = Math.max(0, clip.start + dt); }, { key: "nudge" });
+        announce(`${f.clip.name} at ${fmtTime(f.clip.start)}`);
+        focusClipBtn(id);
+        return true;
+      }
+      if (e.altKey && (k === "ArrowUp" || k === "ArrowDown")) {
+        if (!sel.clips.has(id)) selectClips([id], false);
+        const d = k === "ArrowUp" ? -1 : 1;
+        const items = selectedClips(), tis = items.map(({ track }) => S.tracks.indexOf(track));
+        if (Math.min(...tis) + d < 0 || Math.max(...tis) + d >= S.tracks.length) { announce(d < 0 ? "Already on the top track" : "Already on the bottom track"); return true; }
+        edit("Move clip to another track", () => { for (const { clip, track } of items) { const dest = S.tracks[S.tracks.indexOf(track) + d]; track.clips.splice(track.clips.indexOf(clip), 1); dest.clips.push(clip); } });
+        const nf = findClip(id);
+        if (nf) { sel.track = nf.track.id; announce(`${f.clip.name} moved to ${nf.track.name}`); }
+        focusClipBtn(id);
+        return true;
+      }
+      let to = null;
+      if (k === "ArrowLeft" && i > 0) to = sorted[i - 1];
+      else if (k === "ArrowRight" && i < sorted.length - 1) to = sorted[i + 1];
+      else if (k === "Home") to = sorted[0];
+      else if (k === "End") to = sorted[sorted.length - 1];
+      else if (k === "ArrowUp" || k === "ArrowDown") {
+        for (let j = ti + (k === "ArrowUp" ? -1 : 1); j >= 0 && j < S.tracks.length; j += k === "ArrowUp" ? -1 : 1) {
+          const cs = S.tracks[j].clips;
+          if (!cs.length) continue;
+          to = cs.reduce((best, c) => (Math.abs(c.start - f.clip.start) < Math.abs(best.start - f.clip.start) ? c : best), cs[0]);
+          break;
+        }
+      } else return false;
+      if (to) { focusClipBtn(to.id); } else announce("No more clips that way");
+      return true;
     }
     let snapGuide = null;
 
@@ -2752,6 +3125,7 @@
         again = again || meterL > 0.002 || meterR > 0.002;
       }
       if (grEl) { updateGr(); if (playing) again = true; }
+      if (mixOpen && drawMixMeters()) again = true;
       if (rec) { drawRec(); again = true; }
       if (again) kick();
     }
@@ -2804,6 +3178,8 @@
         btn("fit", { ic: "fit", label: "Fit project in view", key: "F", cls: "ed-audio-hide-s", onClick: fitView }),
         btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
         btn("spec", { ic: "spectrum", label: "Spectrogram view", key: "G", toggle: true, onClick: () => toggleSpec() }),
+        btn("mixer", { ic: "mixer", label: "Mixer: faders, pan, meters for every track", key: "X", toggle: true, onClick: () => toggleMixer() }),
+        btn("jobs", { ic: "wand", label: "Quick jobs: make a ringtone, clean up a voice, voice over music", onClick: () => showJobs() }),
       ],
       open: { run: () => fileInput.click(), text: "Add", label: "Add audio or video files", attrs: { "data-id": "add" } },
       newDoc: { run: () => newProject(true), label: "New project", title: "New project (clears this session)", attrs: { "data-id": "new" } },
@@ -2918,7 +3294,9 @@
       for (const [icn, fn] of [[head.querySelector(".ed-audio-head__ctl .ed-audio-ctl-ic"), resetVol], [head.querySelector(".ed-audio-head__pan .ed-audio-ctl-ic"), resetPan]]) if (icn) onDouble(icn, fn);
       const lane = el("div", { class: "ed-audio-lane" }, cv);
       const rowEl = el("div", { class: "ed-audio-row", "data-track": t.id }, head, lane);
-      const r = { id: t.id, el: rowEl, cv, g: cv.getContext("2d"), nameB, mB, sB, vol, pan, dot, lane };
+      const nav = el("div", { class: "ed-audio-clipnav", role: "group", "aria-label": `Clips on ${t.name}` });
+      lane.append(nav);
+      const r = { id: t.id, el: rowEl, cv, g: cv.getContext("2d"), nameB, mB, sB, vol, pan, dot, lane, nav, navBtns: new Map() };
       cv.addEventListener("pointerdown", (e) => laneDown(e, rows.indexOf(r)));
       cv.addEventListener("pointermove", (e) => laneMove(e, rows.indexOf(r)));
       cv.addEventListener("pointerup", (e) => laneUp(e));
@@ -2963,7 +3341,12 @@
         r.sB.setAttribute("aria-pressed", String(t.solo));
         if (document.activeElement !== r.vol) r.vol.value = String(t.vol);
         if (document.activeElement !== r.pan) r.pan.value = String(t.pan);
-        r.vol.title = `Track volume: ${t.vol > 0 ? "+" : ""}${t.vol} dB (double-click to reset)`;
+        r.vol.title = `Track volume: ${t.vol > 0 ? "+" : ""}${t.vol} dB (${TOUCH ? "double-tap the speaker" : "double-click"} to reset)`;
+        // screen readers hear dB and left/right, not the raw slider numbers; names follow a rename
+        r.vol.setAttribute("aria-valuetext", `${t.vol > 0 ? "+" : ""}${t.vol} dB`);
+        r.pan.setAttribute("aria-valuetext", Math.abs(t.pan) < 0.025 ? "centre" : `${Math.round(Math.abs(t.pan) * 100)} % ${t.pan < 0 ? "left" : "right"}`);
+        r.vol.setAttribute("aria-label", `Volume of ${t.name}`); r.pan.setAttribute("aria-label", `Pan of ${t.name}`);
+        r.pan.title = `Pan: ${Math.abs(t.pan) < 0.025 ? "centre" : `${Math.round(Math.abs(t.pan) * 100)} % ${t.pan < 0 ? "left" : "right"}`} (${TOUCH ? "double-tap L/R" : "double-click"} to centre)`;
         r.dot.style.background = `var(${TRACK_COLORS[t.color % TRACK_COLORS.length]})`;
       });
       lanesEl.classList.toggle("is-empty", rows.length === 0);
@@ -3038,6 +3421,10 @@
         const x0 = xOf(c.start), x1 = xOf(clipEnd(c));
         if (x < x0 - 2 || x > x1 + 2 || y < 3 || y > H - 3) continue;
         const selected = sel.clips.has(c.id);
+        if (selected && gainFits(x1 - x0, coarse)) {
+          const gp = gainPill(clamp(x0, 0, laneW), clamp(x1, 0, laneW), coarse);
+          if (Math.abs(x - gp.x) <= gp.w / 2 + (coarse ? 6 : 2) && Math.abs(y - gp.y) <= gp.h / 2 + (coarse ? 8 : 3)) return { clip: c, zone: "gain" };
+        }
         const hy = fadeHandleY(coarse);
         if ((selected || c.fadeIn > 0 || c.fadeOut > 0) && fadeHandlesFit(x1 - x0, coarse)) {
           const hi = x0 + c.fadeIn * view.pps, ho = x1 - c.fadeOut * view.pps;
@@ -3084,11 +3471,12 @@
       const cv = rows[ti].cv, rect = cv.getBoundingClientRect();
       const x = e.clientX - rect.left, y = e.clientY - rect.top;
       let cur = view.tool === "range" ? "text" : "default";
-      if (view.tool === "env") { const h = envHit(ti, x, y, "mouse"); cur = h ? (h.point ? "grab" : "crosshair") : "default"; }
+      if (view.tool === "env" && S.tracks[ti] && S.tracks[ti].showEnv) cur = "crosshair";
+      else if (view.tool === "env") { const h = envHit(ti, x, y, "mouse"); cur = h ? (h.point ? "grab" : "crosshair") : "default"; }
       else if (rangeEdgeAt(ti, x)) cur = "ew-resize";
       else if (view.tool === "move") {
         const h = hitTest(ti, x, y, "mouse");
-        if (h) cur = h.zone === "left" || h.zone === "right" ? "ew-resize" : h.zone === "body" ? "grab" : "pointer";
+        if (h) cur = h.zone === "left" || h.zone === "right" ? "ew-resize" : h.zone === "gain" ? "ns-resize" : h.zone === "body" ? "grab" : "pointer";
       }
       cv.style.cursor = cur;
     }
@@ -3158,6 +3546,26 @@
           openContextMenu(cx, cy, ti, t); pressMenuAt = performance.now();
         }, 480);
       }
+      if (view.tool === "env" && S.tracks[ti] && S.tracks[ti].showEnv) {
+        cancelLongPress();
+        const tr = S.tracks[ti], [yT, yB] = tEnvRect(), coarse = e.pointerType === "touch" || e.pointerType === "pen", rr = coarse ? 20 : 8, now = performance.now();
+        let hitP = null, bd = rr;
+        for (const p of tr.env || []) { const d = Math.hypot(xOf(p.t) - x, envY(p.db, yT, yB) - y); if (d <= bd) { bd = d; hitP = p; } }
+        if (hitP && (e.altKey || (lastEnvTap && lastEnvTap.p === hitP && now - lastEnvTap.at < 420))) {
+          lastEnvTap = null;
+          const tid = tr.id, pt = hitP;
+          edit("Remove track volume point", () => { const x2 = trackById(tid); if (x2) x2.env = x2.env.filter((q) => !(Math.abs(q.t - pt.t) < 1e-9 && q.db === pt.db)); }, { kind: "params" });
+          announce("Track volume point removed");
+          return;
+        }
+        if (!tr.env.length) tr.env.push({ t: 0, db: 0 });
+        const p = hitP || setTrackEnvAt(tr, Math.max(0, t), envDbOfY(y, yT, yB), 0);
+        lastEnvTap = { p, at: now };
+        drag = { ...base, type: "tenv", tid: tr.id, p };
+        tEnvDrag = { id: tr.id, p };
+        markDirty();
+        return;
+      }
       if (view.tool === "env") {
         const h = envHit(ti, x, y, e.pointerType);
         if (h) {
@@ -3184,6 +3592,20 @@
       const edge = rangeEdgeAt(ti, x);
       if (edge) { drag = { ...base, type: "rangeEdge", which: edge }; return; }
       const hit = view.tool === "move" ? hitTest(ti, x, y, e.pointerType) : null;
+      if (hit && hit.zone === "gain") {
+        cancelLongPress();
+        const c = hit.clip, now = performance.now();
+        if (e.altKey || (lastGainTap && lastGainTap.id === c.id && now - lastGainTap.at < 420)) {
+          lastGainTap = null;
+          edit("Clip gain 0 dB", () => eachClip((x) => { x.gainDb = 0; }), { kind: "params" });
+          announce("Clip gain 0 dB");
+          return;
+        }
+        lastGainTap = { id: c.id, at: now };
+        drag = { ...base, type: "gain", id: c.id, g0: c.gainDb || 0, ids: [...sel.clips], g0s: selectedClips().map(({ clip }) => clip.gainDb || 0), t, ti, decided: false };
+        gainDrag = c.id;
+        return;
+      }
       if (hit && hit.zone === "fadeIn" || hit && hit.zone === "fadeOut") { drag = { ...base, type: "fade", id: hit.clip.id, which: hit.zone }; return; }
       if (hit && (hit.zone === "left" || hit.zone === "right") && (!touch || sel.clips.has(hit.clip.id))) { drag = { ...base, type: "trim", id: hit.clip.id, which: hit.zone }; return; }
       if (hit) {
@@ -3198,8 +3620,34 @@
         return;
       }
       if (touch && view.tool === "move") { drag = { ...base, type: "tap", id: null, t, panOnly: true }; return; }
+      if (view.tool === "move" && (e.metaKey || e.ctrlKey)) { startBox(base, t, ti, e.shiftKey); return; }
       drag = { ...base, type: "range", anchor: t, shift: e.shiftKey };
     }
+    /* ---- box (rubber-band) selection: ⌘/Ctrl-drag on empty lane space, or any drag on the empty area under the tracks.
+     *      Every clip the box touches is selected; with ⇧ the box adds to the selection. */
+    let boxSel = null;
+    function startBox(base, t, ti, additive) {
+      boxSel = { t0: Math.max(0, t), t1: Math.max(0, t), ti0: ti, ti1: ti, keep: additive ? new Set(sel.clips) : new Set() };
+      drag = { ...base, type: "box" };
+      sel.range = null; sel.marker = null;
+    }
+    function boxClips() {
+      const b = boxSel, a = Math.min(b.t0, b.t1), z = Math.max(b.t0, b.t1), r0 = Math.min(b.ti0, b.ti1), r1 = Math.max(b.ti0, b.ti1);
+      const ids = new Set(b.keep);
+      for (let i = r0; i <= r1; i++) { const tr = S.tracks[i]; if (tr) for (const c of tr.clips) if (clipEnd(c) > a && c.start < z) ids.add(c.id); }
+      return ids;
+    }
+    lanesEl.addEventListener("pointerdown", (e) => {
+      if (e.target !== lanesEl || pinch || (e.pointerType === "mouse" && e.button !== 0) || view.tool === "env") return;
+      try { lanesEl.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      root.focus({ preventScroll: true });
+      closeMenu();
+      const t = tOf(e.clientX - laneLeft());
+      startBox({ pid: e.pointerId, ptype: e.pointerType, sx: e.clientX, sy: e.clientY, ti: rowIndexAtY(e.clientY), moved: false, before: snap(), t0: view.t0, mod: e.shiftKey }, t, rowIndexAtY(e.clientY), e.shiftKey);
+    });
+    lanesEl.addEventListener("pointermove", (e) => { if (e.target === lanesEl && drag && drag.type === "box") dragMove(e); });
+    lanesEl.addEventListener("pointerup", (e) => { if (e.target === lanesEl && drag && drag.type === "box") laneUp(e); });
+    lanesEl.addEventListener("pointercancel", (e) => { if (e.target === lanesEl && drag && drag.type === "box") laneUp(e, true); });
     function dragMove(e) {
       const d = drag;
       if (!d || e.pointerId !== d.pid || pinch) return;
@@ -3212,6 +3660,48 @@
       if (d.type === "tap") { drag = { ...d, type: "pan" }; return; }
       if (d.type === "holdRange") { closeMenu(); d.type = "range"; if (sel.clips.size) { sel.clips.clear(); } announce("Selecting a range"); }
       if (d.type === "pan") { view.t0 = Math.max(0, d.t0 - dx / view.pps); markDirty(); return; }
+      if (d.type === "gain") {
+        // the pill sits in the middle of the clip: a mostly sideways start is a move, not a gain change
+        if (!d.decided) {
+          if (Math.hypot(dx, dy) < 6) return;
+          d.decided = true;
+          if (Math.abs(dx) > Math.abs(dy)) {
+            gainDrag = null;
+            const items = selectedClips().map(({ clip, track }) => ({ id: clip.id, ti0: S.tracks.indexOf(track), start0: clip.start, end0: clipEnd(clip) }));
+            drag = { ...d, type: "move", items, wasSel: true, ti0: d.ti };
+            if (rows[d.ti]) rows[d.ti].cv.style.cursor = "grabbing";
+            dragMove(e);
+            return;
+          }
+        }
+        const k = e.shiftKey ? 0.05 : d.ptype === "mouse" ? 0.2 : 0.25;
+        const delta = Math.round(-dy * k * 10) / 10;
+        d.ids.forEach((id, i) => { const f = findClip(id); if (f) f.clip.gainDb = clamp(Math.round((d.g0s[i] + delta) * 10) / 10, -36, 24); });
+        markDirty(); syncInspector();
+        if (playing) applyLive();
+        return;
+      }
+      if (d.type === "box") {
+        autoScroll(e.clientX);
+        boxSel.t1 = Math.max(0, t);
+        boxSel.ti1 = rowIndexAtY(e.clientY);
+        sel.clips = boxClips();
+        markDirty(); refreshInfo();
+        return;
+      }
+      if (d.type === "tenv") {
+        const tr = trackById(d.tid);
+        if (!tr) return;
+        const rect = rows[d.ti].cv.getBoundingClientRect(), [yT, yB] = tEnvRect();
+        const pts = tEnvPts(tr), i = pts.indexOf(d.p);
+        const lo = i > 0 ? pts[i - 1].t + 0.001 : 0, hi = i >= 0 && i < pts.length - 1 ? pts[i + 1].t - 0.001 : Infinity;
+        d.p.t = clamp(t, Math.min(lo, hi), Math.max(lo, hi));
+        const q = e.shiftKey ? 10 : 2;
+        d.p.db = clamp(Math.round(envDbOfY(e.clientY - rect.top, yT, yB) * q) / q, ENV_MIN, ENV_MAX);
+        markDirty();
+        if (playing) applyLive();
+        return;
+      }
       if (d.type === "env") {
         const f = findClip(d.id);
         if (!f) return;
@@ -3305,20 +3795,28 @@
       if (!d || e.pointerId !== d.pid) return;
       // the last move can arrive coalesced into the up event: apply its position before finishing
       if (!cancelled && d.moved && d.lastEv && (e.clientX !== d.lastEv.clientX || e.clientY !== d.lastEv.clientY)) dragMove(e);
-      drag = null; snapGuide = null; envDrag = null;
+      drag = null; snapGuide = null; envDrag = null; tEnvDrag = null; gainDrag = null;
+      if (d.type === "box") {
+        boxSel = null;
+        if (!d.moved) { if (!d.mod) clearSelection(); seek(Math.max(0, tOf(e.clientX - laneLeft()))); }
+        else { selectClips([...sel.clips], false); announce(`Selected ${sel.clips.size} clip${sel.clips.size === 1 ? "" : "s"}`); }
+        markDirty(); refreshInfo();
+        return;
+      }
       const cv = e.target;
       if (cv && cv.style) cv.style.cursor = "";
       if (cancelled && !d.moved) { markDirty(); return; }
       const after = snap();
       const changedModel = after !== d.before;
       if (changedModel) {
-        pushHistory(d.before, null, { move: "Move clip", trim: "Trim clip", fade: "Fade", env: "Volume line" }[d.type] || "Edit");
-        const kind = d.type === "fade" || d.type === "env" ? "params" : "structure";
+        pushHistory(d.before, null, { move: "Move clip", trim: "Trim clip", fade: "Fade", env: "Volume line", tenv: "Track volume line", gain: "Clip gain" }[d.type] || "Edit");
+        const kind = d.type === "fade" || d.type === "env" || d.type === "tenv" || d.type === "gain" ? "params" : "structure";
+        if (d.type === "gain") { const f = findClip(d.id); if (f) announce(`Clip gain ${f.clip.gainDb > 0 ? "+" : ""}${(f.clip.gainDb || 0).toFixed(1)} dB`); }
         changed(kind);
         if (d.type === "move") announce("Moved clip");
-        if (d.type === "env") announce(`Volume ${d.p.db > 0 ? "+" : ""}${d.p.db.toFixed(1)} dB`);
+        if (d.type === "env" || d.type === "tenv") announce(`${d.type === "tenv" ? "Track volume" : "Volume"} ${d.p.db > 0 ? "+" : ""}${d.p.db.toFixed(1)} dB`);
       }
-      if (d.type === "env") { markDirty(); return; }
+      if (d.type === "env" || d.type === "tenv" || d.type === "gain") { markDirty(); return; }
       if (!d.moved) {
         const t = tOf(e.clientX - laneLeft());
         if (d.type === "tap" || d.type === "move" || d.type === "range" || d.type === "none") {
@@ -3475,6 +3973,7 @@
     /* ---------------------------------------------------------- change notifications */
     function changed(kind) {
       syncRows();
+      if (mixOpen) syncMixer();
       refreshInfo();
       markDirty();
       syncInspector();
@@ -3482,6 +3981,7 @@
       prefetchStretches();
       if (playing) { if (kind === "params") applyLive(); else restartSoon(); }
       else if (ac && masterGain) masterGain.gain.setTargetAtTime(dbToLin(S.masterDb), ac.currentTime, 0.01);
+      if (playing || rec) startMetro();
     }
     function refreshInfo() {
       const n = S.tracks.reduce((a, t) => a + t.clips.length, 0);
@@ -3511,6 +4011,7 @@
       btns.loop.setAttribute("aria-pressed", String(view.loop));
       btns.snap.setAttribute("aria-pressed", String(view.snap));
       btns.spec.setAttribute("aria-pressed", String(view.spec));
+      if (btns.mixer) btns.mixer.setAttribute("aria-pressed", String(mixOpen));
       btns.rec.setAttribute("aria-pressed", String(!!rec));
       btns.rec.setAttribute("aria-label", rec ? "Stop recording" : "Record");
       btns.rec.title = rec ? "Stop recording (⇧R)" : "Record from the microphone (⇧R)";
@@ -3519,6 +4020,126 @@
       btns["t-env"].setAttribute("aria-pressed", String(view.tool === "env"));
       root.dataset.tool = view.tool;
       root.classList.toggle("is-playing", playing);
+    }
+
+    /* ---------------------------------------------------------- mixer: one strip per track (meter, fader, pan, mute, solo,
+     *            what runs on it) and the master (meter, fader, limiter). The same settings as the track headers. */
+    let mixOpen = false;
+    const mixEl = el("section", { class: "ed-audio-mixer", "aria-label": "Mixer", hidden: true });
+    tlEl.append(mixEl);
+    const strips = new Map(); // track id (or "master") -> { el, cv, fader, out, pan, panOut, m, s, tags, lvl: [l, r] }
+    let mixSig = "";
+    function toggleMixer(force) {
+      mixOpen = force == null ? !mixOpen : !!force;
+      mixEl.hidden = !mixOpen;
+      root.classList.toggle("is-mixer", mixOpen);
+      if (mixOpen) { mixSig = ""; syncMixer(); }
+      refreshTransport();
+      announce(mixOpen ? "Mixer open" : "Mixer closed");
+      kick();
+    }
+    const panText = (v) => (Math.abs(v) < 0.025 ? "C" : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`);
+    const dbText = (v) => `${v > 0 ? "+" : ""}${Number(v).toFixed(1)}`;
+    function stripFor(t) {
+      const id = t ? t.id : "master";
+      const nm = t ? t.name : "Master";
+      const cv = el("canvas", { class: "ed-audio-strip__meter", role: "meter", "aria-label": `Level of ${nm}`, "aria-valuemin": "-60", "aria-valuemax": "0", "aria-valuenow": "-60", "data-db": "-inf" });
+      const fader = el("input", { type: "range", class: "ed-audio-fader", min: "-40", max: "12", step: "0.5", "aria-label": `Fader of ${nm}`, "aria-orientation": "vertical" });
+      const out = el("output", { class: "ed-audio-strip__db" });
+      const st = { id, el: null, cv, fader, out, lvl: [0, 0], hold: 0 };
+      if (t) {
+        fader.addEventListener("input", () => edit("Track volume", () => { const x = trackById(id); if (x) x.vol = Number(fader.value); }, { key: `vol:${id}`, kind: "params" }));
+        fader.addEventListener("dblclick", () => { fader.value = "0"; fader.dispatchEvent(new Event("input")); });
+        const pan = el("input", { type: "range", class: "ed-audio-range ed-audio-range--sm", min: "-1", max: "1", step: "0.05", "aria-label": `Pan of ${nm} (mixer)` });
+        pan.addEventListener("input", () => edit("Track pan", () => { const x = trackById(id); if (x) x.pan = Number(pan.value); }, { key: `pan:${id}`, kind: "params" }));
+        pan.addEventListener("dblclick", () => { pan.value = "0"; pan.dispatchEvent(new Event("input")); });
+        const panOut = el("output", { class: "ed-audio-strip__pan" });
+        const m = el("button", { type: "button", class: "ed-audio-ms", text: "M", "aria-label": `Mute ${nm}`, "aria-pressed": "false", onClick: () => edit("Mute", () => { const x = trackById(id); if (x) x.mute = !x.mute; }, { kind: "params" }) });
+        const so = el("button", { type: "button", class: "ed-audio-ms ed-audio-ms--solo", text: "S", "aria-label": `Solo ${nm}`, "aria-pressed": "false", onClick: () => edit("Solo", () => { const x = trackById(id); if (x) x.solo = !x.solo; }, { kind: "params" }) });
+        const tags = el("p", { class: "ed-audio-strip__fx" });
+        const name = el("button", { type: "button", class: "ed-audio-strip__name", title: "Track settings and effects", onClick: () => { selectTrack(id); if (phoneMQ.matches) toggleSheet(true); } }, el("i", { class: "ed-audio-dot", style: { background: `var(${TRACK_COLORS[t.color % TRACK_COLORS.length]})` } }), el("span", { text: nm }));
+        Object.assign(st, { pan, panOut, m, s: so, tags, name });
+        st.el = el("div", { class: "ed-audio-strip", role: "group", "aria-label": `Track ${nm}`, "data-track": id },
+          name, el("div", { class: "ed-audio-strip__body" }, cv, fader), out,
+          el("div", { class: "ed-audio-strip__panrow" }, pan, panOut), el("div", { class: "ed-audio-strip__ms" }, m, so), tags);
+      } else {
+        fader.addEventListener("input", () => edit("Master volume", () => { S.masterDb = Number(fader.value); }, { key: "master", kind: "params" }));
+        fader.addEventListener("dblclick", () => { fader.value = "0"; fader.dispatchEvent(new Event("input")); });
+        const lim = el("button", { type: "button", class: "ed-audio-ms ed-audio-strip__lim", text: "Limit", "aria-label": "Limit peaks on the master", "aria-pressed": "false", onClick: () => edit("Limit peaks", () => { S.limiter.on = !S.limiter.on; }, { kind: "params" }) });
+        Object.assign(st, { lim });
+        st.el = el("div", { class: "ed-audio-strip ed-audio-strip--master", role: "group", "aria-label": "Master" },
+          el("p", { class: "ed-audio-strip__name ed-audio-strip__name--m" }, el("span", { text: "Master" })), el("div", { class: "ed-audio-strip__body" }, cv, fader), out,
+          el("div", { class: "ed-audio-strip__ms" }, lim), el("p", { class: "ed-audio-strip__fx", text: "after every track" }));
+      }
+      return st;
+    }
+    function syncMixer() {
+      if (!mixOpen) return;
+      const sig = S.tracks.map((t) => `${t.id}:${t.name}:${t.color}`).join("|");
+      if (sig !== mixSig) {
+        mixSig = sig;
+        strips.clear();
+        const row = el("div", { class: "ed-audio-mix__strips" });
+        for (const t of S.tracks) { const st = stripFor(t); strips.set(t.id, st); row.append(st.el); }
+        const ms = stripFor(null); strips.set("master", ms);
+        mixEl.replaceChildren(
+          el("div", { class: "ed-audio-mix__h" }, el("h2", { text: "Mixer" }), el("span", { class: "ed-audio-note", text: S.tracks.length ? "Faders, pan and meters for every track. Track names open their effects." : "Add audio to get a strip per track." }),
+            el("button", { type: "button", class: "ed-audio-btn ed-audio-btn--sm", "aria-label": "Close the mixer", onClick: () => toggleMixer(false) }, icon("close"))),
+          el("div", { class: "ed-audio-mix__wrap" }, row, ms.el));
+      }
+      const anySolo = S.tracks.some((t) => t.solo);
+      for (const t of S.tracks) {
+        const st = strips.get(t.id);
+        if (!st) continue;
+        if (document.activeElement !== st.fader) st.fader.value = String(t.vol);
+        st.out.textContent = `${dbText(t.vol)} dB`;
+        if (document.activeElement !== st.pan) st.pan.value = String(t.pan);
+        st.panOut.textContent = panText(t.pan);
+        st.fader.setAttribute("aria-valuetext", `${dbText(t.vol)} dB`);
+        st.pan.setAttribute("aria-valuetext", Math.abs(t.pan) < 0.025 ? "centre" : `${Math.round(Math.abs(t.pan) * 100)} % ${t.pan < 0 ? "left" : "right"}`);
+        st.m.setAttribute("aria-pressed", String(!!t.mute)); st.s.setAttribute("aria-pressed", String(!!t.solo));
+        st.el.classList.toggle("is-silent", trackLevel(t, anySolo) === 0);
+        st.el.classList.toggle("is-sel", sel.track === t.id);
+        const fx = [trackBands(t).length ? "EQ" : "", compOn(t) ? "Comp" : "", tEchoOn(t) ? "Echo" : "", tVerbOn(t) ? "Reverb" : "", t.duck && t.duck.live ? "Ducks" : "", t.env && t.env.length ? "Line" : ""].filter(Boolean);
+        st.tags.textContent = fx.length ? fx.join(" · ") : "No track effects";
+      }
+      const ms = strips.get("master");
+      if (ms) {
+        if (document.activeElement !== ms.fader) ms.fader.value = String(S.masterDb);
+        ms.out.textContent = `${dbText(S.masterDb)} dB`;
+        ms.fader.setAttribute("aria-valuetext", `${dbText(S.masterDb)} dB`);
+        ms.lim.setAttribute("aria-pressed", String(!!(S.limiter && S.limiter.on)));
+      }
+    }
+    /** Meters: peak per channel, falling 24 dB a second, with the reading on the canvas for screen readers and tests. */
+    function drawMixMeters() {
+      let moving = false;
+      const it = playing && !shuttle ? iters[0] : null;
+      for (const [id, st] of strips) {
+        let l = 0, r = 0;
+        if (id === "master") { if (playing && anaL) { l = levelOf(anaL); r = levelOf(anaR); } }
+        else { const tn = it && it.g.trackNodes.get(id); if (tn && tn.anL) { l = levelOf(tn.anL); r = levelOf(tn.anR); } }
+        st.lvl[0] = Math.max(l, st.lvl[0] * 0.92); st.lvl[1] = Math.max(r, st.lvl[1] * 0.92);
+        if (st.lvl[0] > 0.001 || st.lvl[1] > 0.001) moving = true;
+        const pk = Math.max(st.lvl[0], st.lvl[1]);
+        const dbv = pk > 1e-4 ? Math.round(linToDb(pk) * 10) / 10 : -Infinity;
+        const txt = Number.isFinite(dbv) ? String(dbv) : "-inf";
+        if (st.cv.dataset.db !== txt) { st.cv.dataset.db = txt; st.cv.setAttribute("aria-valuenow", String(Number.isFinite(dbv) ? Math.max(-60, dbv) : -60)); }
+        const cv = st.cv, w = cv.clientWidth || 14, h = cv.clientHeight || 120;
+        if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+        const g = cv.getContext("2d");
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.fillStyle = COL["--bg-sunken"]; g.fillRect(0, 0, w, h);
+        const bw = (w - 3) / 2;
+        [st.lvl[0], st.lvl[1]].forEach((v, i) => {
+          const d = v > 1e-4 ? linToDb(v) : -60, k = clamp((d + 60) / 60, 0, 1), y = h * (1 - k);
+          g.fillStyle = d > -1 ? COL["--danger"] : d > -9 ? COL["--warning"] : COL["--success"];
+          g.fillRect(1 + i * (bw + 1), y, bw, h - y);
+        });
+        g.fillStyle = COL["--border-strong"];
+        for (const m of [-6, -12, -24, -48]) g.fillRect(0, Math.round(h * (-m / 60)), w, 1);
+      }
+      return playing || moving;
     }
 
     function toggleSpec() {
@@ -3530,7 +4151,8 @@
     /* ---------------------------------------------------------- recording: the microphone onto a new track at the playhead */
     let rec = null;
     function toggleRecord() { if (rec) stopRecording(); else startRecording(); }
-    async function startRecording() {
+    /** opts.punch = { a, b, trackId }: play from `a − pre-roll`, record, and replace a…b on that track with the take. */
+    async function startRecording(opts = {}) {
       if (rec || recStarting) return;
       const md = navigator.mediaDevices;
       if (!md || !md.getUserMedia) { toast("This browser cannot record on this page (recording needs a secure https page)."); return; }
@@ -3543,9 +4165,16 @@
         if (!alive) { stream.getTracks().forEach((t) => t.stop()); return; }
         if (playing) pause();
         stopGrain();
+        const punch = opts.punch && trackById(opts.punch.trackId) && opts.punch.b - opts.punch.a > 0.05 ? { ...opts.punch } : null;
+        if (punch) {
+          // the pre-roll and the range must be ready to play before the take's clock starts
+          const pre0 = Math.max(0, punch.a - clamp(Number(S.tempo.preroll) || 0, 0, 10));
+          if (anyUnready(pre0, Math.min(projectDur(), punch.b + 1))) await ensureStretched(pre0, Math.min(projectDur(), punch.b + 1));
+          if (!alive) { stream.getTracks().forEach((t) => t.stop()); return; }
+        }
         const node = ac.createMediaStreamSource(stream);
         const sink = ac.createGain(); sink.gain.value = 0;
-        const r = { stream, node, sp: null, wk: null, sink, L: [], R: [], frames: 0, at: playPos, sr: ac.sampleRate, peak: 0, clipAt: 0, stereo: false, engine: "", done: false };
+        const r = { stream, node, sp: null, wk: null, sink, L: [], R: [], frames: 0, at: punch ? punch.a : playPos, sr: ac.sampleRate, peak: 0, clipAt: 0, stereo: false, engine: "", done: false, punch };
         const take = (l, rr) => {
           if (r.done) return;
           let pk = 0;
@@ -3559,7 +4188,7 @@
         const wk = await recWorklet();
         if (wk && alive) {
           r.wk = wk; r.engine = "worklet";
-          wk.port.onmessage = (e) => { const d = e.data || {}; if (d.last) { if (r.onLast) r.onLast(); return; } if (d.l) take(d.l, d.r); };
+          wk.port.onmessage = (e) => { const d = e.data || {}; if (d.last) { if (r.onLast) r.onLast(); return; } if (d.l) { if (!r.frames && Number.isFinite(d.f)) r.capStart = d.f / r.sr; take(d.l, d.r); } };
           node.connect(wk); wk.connect(sink); sink.connect(ac.destination);
         } else {
           const sp = ac.createScriptProcessor(4096, 2, 2);
@@ -3568,10 +4197,31 @@
           sp.onaudioprocess = (e) => { const ib = e.inputBuffer; const l = ib.getChannelData(0).slice(); take(l, ib.numberOfChannels > 1 ? ib.getChannelData(1).slice() : l); };
           r.sp = sp; r.engine = "script";
         }
+        // The timeline clock of the take: position p0 at ac time `base`. Capture starts now; the count-in (or a punch-in's
+        // pre-roll) is the stretch before the take's start, and is cut off when the take is kept.
+        const tp = S.tempo || {}, beat = 60 / clickBpm();
+        const cin = punch ? 0 : clamp(Math.round(Number(tp.countIn) || 0), 0, 4) * 4 * beat;
+        const pre = punch ? Math.min(punch.a, clamp(Number(tp.preroll) || 0, 0, 10)) : 0;
+        r.capStart = ac.currentTime;
+        r.base = r.capStart + 0.1;
+        r.p0 = r.at - cin - pre;
+        r.keepFrom = r.at;
+        r.clock = { from: r.p0, to: Infinity, base: r.base, key: `rec${Math.round(r.capStart * 1000)}` };
+        r.counting = cin > 0;
         rec = r;
+        if (punch) {
+          // hear the project from the pre-roll on, in step with the take
+          const total = projectDur();
+          if (r.p0 < total - 0.01) {
+            playStart = r.p0; playMode = { kind: "all", a: 0, b: 0 };
+            iters = [mkIter(r.p0, total, r.base)];
+            playing = true;
+          }
+        }
         root.classList.add("is-recording"); recEl.hidden = false;
         refreshTransport(); refreshInfo(); kick();
-        announce("Recording. Press Shift R or the record button to stop.");
+        startMetro();
+        announce(punch ? `Punch-in: playing from ${fmtTime(r.p0)}, recording replaces ${fmtTime(punch.a)} to ${fmtTime(punch.b)} on ${trackById(punch.trackId).name}. It stops by itself.` : cin ? `Count-in: ${Math.round(cin / beat)} beats, then recording. Press Shift R to stop.` : "Recording. Press Shift R or the record button to stop.");
       } finally { recStarting = false; }
     }
     let recStarting = false;
@@ -3584,9 +4234,13 @@
         return new AudioWorkletNode(ac, "oxi-audio-rec", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit", channelInterpretation: "speakers" });
       } catch { recModule = null; return null; }
     }
+    /** Where the take is on the timeline now (from its clock), or null before it has one. */
+    const recPos = (r) => (r && ac && r.base != null ? r.p0 + (ac.currentTime - r.base) : null);
     function drawRec() {
       if (!rec) return;
-      recTime.textContent = fmtTime(rec.frames / rec.sr, 1);
+      const pos = recPos(rec);
+      if (pos != null && pos < rec.keepFrom) recTime.textContent = rec.punch ? `Pre-roll ${(rec.keepFrom - pos).toFixed(1)}` : `Count-in ${Math.ceil((rec.keepFrom - pos) * clickBpm() / 60)}`;
+      else recTime.textContent = fmtTime(pos != null ? Math.max(0, pos - rec.keepFrom) : rec.frames / rec.sr, 1);
       const db = linToDb(rec.peak);
       recBar.style.width = `${clamp(((db + 60) / 60) * 100, 0, 100)}%`;
       recLvl.classList.toggle("is-clip", performance.now() - rec.clipAt < 1500);
@@ -3606,34 +4260,167 @@
       if (r.wk) r.wk.port.onmessage = null;
       r.stream.getTracks().forEach((t) => t.stop());
       root.classList.remove("is-recording"); recEl.hidden = true;
+      if (r.punch && playing) { stopNodes(); playing = false; playPos = r.punch.b; }
+      stopMetro();
       refreshTransport(); refreshInfo();
-      if (r.frames < r.sr * 0.05) { toast("The recording was too short to keep."); return; }
-      const cat = (parts) => { const out = new Float32Array(r.frames); let o = 0; for (const p of parts) { out.set(p.subarray(0, Math.min(p.length, r.frames - o)), o); o += p.length; } return out; };
+      // keep the frames from the take's start (after the count-in or pre-roll) up to its end (a punch-in's range end)
+      const fOf = (T) => Math.round((T - r.p0 + r.base - r.capStart) * r.sr);
+      const k0 = clamp(fOf(r.keepFrom), 0, r.frames), k1 = clamp(r.punch ? fOf(r.punch.b) : r.frames, k0, r.frames);
+      const n = k1 - k0;
+      if (n < r.sr * 0.05) { toast(r.punch ? "The punch-in stopped before its range began, so nothing was replaced." : "The recording was too short to keep."); return; }
+      const cat = (parts) => { const out = new Float32Array(n); let o = 0; for (const p of parts) { const a = Math.max(0, k0 - o), b = Math.min(p.length, k1 - o); if (b > a) out.set(p.subarray(a, b), o + a - k0); o += p.length; if (o >= k1) break; } return out; };
       const chans = r.stereo ? [cat(r.L), cat(r.R)] : [cat(r.L)];
-      let buf = new AudioBuffer({ length: r.frames, numberOfChannels: chans.length, sampleRate: r.sr });
+      let buf = new AudioBuffer({ length: n, numberOfChannels: chans.length, sampleRate: r.sr });
       chans.forEach((d, i) => buf.copyToChannel(d, i));
       if (r.sr !== SR) {
-        const oc = new OfflineAudioContext(chans.length, Math.max(1, Math.round((r.frames * SR) / r.sr)), SR);
+        const oc = new OfflineAudioContext(chans.length, Math.max(1, Math.round((n * SR) / r.sr)), SR);
         const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start(0);
         buf = await oc.startRendering();
       }
       if (!alive) return;
-      const n = Object.values(S.sources).filter((x) => /^Recording \d+/.test(x.name)).length + 1;
-      const name = `Recording ${n}.wav`;
+      const n2 = Object.values(S.sources).filter((x) => /^Recording \d+/.test(x.name)).length + 1;
+      const name = r.punch ? `Punch-in ${n2}.wav` : `Recording ${n2}.wav`;
       const outCh = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) outCh.push(buf.getChannelData(ch));
       const { id, meta } = registerSource(name, buf, encodeWav(outCh, SR, 24));
       meta.name = name;
       let clipId = null;
+      if (r.punch && trackById(r.punch.trackId)) {
+        const { a, trackId } = r.punch, b = a + buf.duration;
+        edit("Punch-in", () => {
+          S.sources[id] = meta;
+          const t = trackById(trackId);
+          if (!t) return;
+          splitTrackAt(t, a); splitTrackAt(t, b);
+          t.clips = t.clips.filter((c) => !(c.start >= a - EPS && clipEnd(c) <= b + EPS));
+          const c = makeClip(id, a);
+          t.clips.push(c); clipId = c.id; sel.track = t.id; sel.range = null;
+        });
+        if (clipId) selectClips([clipId], false);
+        ensureVisible(a);
+        announce(`Punch-in: replaced ${fmtTime(a)} to ${fmtTime(b)} with the new take`);
+        return;
+      }
       edit("Record", () => {
         S.sources[id] = meta;
-        const t = addTrack(`Recording ${n}`);
+        const t = addTrack(`Recording ${n2}`);
         const c = makeClip(id, r.at);
         t.clips.push(c); clipId = c.id; sel.track = t.id;
-        if (S.name === "Untitled project") S.name = `Recording ${n}`;
+        if (S.name === "Untitled project") S.name = `Recording ${n2}`;
       });
       selectClips([clipId], false);
       ensureVisible(r.at + buf.duration);
       announce(`Recorded ${fmtDur(buf.duration)} on a new track`);
+    }
+
+    /* ---------------------------------------------------------- metronome: clicks on the beat grid while playing and
+     *      recording, the count-in before a take, and a click track (a real clip) for the export */
+    const clickBpm = () => (S.tempo && S.tempo.bpm > 0 ? S.tempo.bpm : 120); // 120 BPM until a tempo is set or detected
+    const clickOff = () => (S.tempo && S.tempo.bpm > 0 ? S.tempo.offset || 0 : 0);
+    /** Beats in [t0, t1] on the click grid (negative times too: a count-in runs before the take): [t, accented]. */
+    function clickBeats(t0, t1) {
+      const beat = 60 / clickBpm(), off = clickOff(), out = [];
+      for (let k = Math.ceil((t0 - off) / beat - 1e-9); out.length < 2000; k++) { const t = off + k * beat; if (t > t1) break; out.push([t, ((k % 4) + 4) % 4 === 0]); }
+      return out;
+    }
+    /** One click: a 30 ms tone burst, 1.5 kHz on the bar's first beat, 1 kHz on the others. */
+    function clickSamples(sr, accent) {
+      const n = Math.round(sr * 0.03), d = new Float32Array(n), f = accent ? 1500 : 1000, amp = accent ? 0.9 : 0.6;
+      for (let i = 0; i < n; i++) { const t = i / sr; d[i] = amp * Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 160) * Math.min(1, i / 24); }
+      return d;
+    }
+    const clickBufs = new Map();
+    function clickBuf(sr, accent) {
+      const k = `${sr}|${accent ? 1 : 0}`;
+      let b = clickBufs.get(k);
+      if (!b) { b = new AudioBuffer({ length: Math.round(sr * 0.03), numberOfChannels: 1, sampleRate: sr }); b.copyToChannel(clickSamples(sr, accent), 0); clickBufs.set(k, b); }
+      return b;
+    }
+    let metro = null; // { timer, gain, done: Set, srcs: [] }
+    // the tick also runs through a punch-in without clicks: it stops the take at the range end
+    const clicksWanted = () => (rec ? !!(rec.counting || S.tempo.click) : !!(S.tempo && S.tempo.click && playing && !shuttle));
+    const metroWanted = () => clicksWanted() || !!(rec && rec.punch);
+    /** The timeline clocks that sound now: pos = from + (ac time − base). */
+    function metroClocks() {
+      if (rec && rec.clock) return [rec.clock];
+      if (playing && !shuttle) return iters.map((it) => ({ from: it.from, to: it.to, base: it.base, key: `it${Math.round(it.base * 1000)}` }));
+      return [];
+    }
+    function startMetro() {
+      if (!ac || metro || !metroWanted()) return;
+      const gain = ac.createGain();
+      gain.connect(masterBus);
+      metro = { gain, done: new Set(), srcs: [], timer: setInterval(metroTick, 40) };
+      metroTick();
+    }
+    function stopMetro() {
+      if (!metro) return;
+      clearInterval(metro.timer);
+      for (const sN of metro.srcs) { try { sN.stop(); sN.disconnect(); } catch { /* done */ } }
+      try { metro.gain.disconnect(); } catch { /* gone */ }
+      metro = null;
+    }
+    function metroTick() {
+      if (!metro) return;
+      if (!alive || !ac || !metroWanted()) { stopMetro(); return; }
+      const now = ac.currentTime, ahead = 0.25;
+      metro.gain.gain.value = dbToLin(clamp(Number(S.tempo.clickDb) || 0, -40, 6));
+      // a punch-in or a count-in only clicks before the take starts, unless the click is on
+      const onlyBefore = rec && !S.tempo.click ? rec.keepFrom : Infinity;
+      for (const c of clicksWanted() ? metroClocks() : []) {
+        const t0 = c.from + Math.max(0, now - c.base), t1 = Math.min(c.to, onlyBefore - 0.001, c.from + (now + ahead - c.base));
+        if (!(t1 > t0 - 0.01)) continue;
+        for (const [t, acc] of clickBeats(t0 - 0.01, t1)) {
+          const key = `${c.key}|${Math.round(t * 1000)}`;
+          if (metro.done.has(key)) continue;
+          const at = c.base + (t - c.from);
+          if (at < now - 0.01) continue;
+          metro.done.add(key);
+          const src = ac.createBufferSource();
+          src.buffer = clickBuf(ac.sampleRate, acc);
+          src.connect(metro.gain);
+          src.start(Math.max(now, at));
+          metro.srcs.push(src);
+          src.onended = () => { const i = metro ? metro.srcs.indexOf(src) : -1; if (i >= 0) metro.srcs.splice(i, 1); try { src.disconnect(); } catch { /* gone */ } };
+        }
+      }
+      if (metro.done.size > 4000) metro.done.clear();
+      if (rec) {
+        const pos = recPos(rec);
+        if (rec.counting && pos != null && pos >= rec.keepFrom) { rec.counting = false; announce("Recording"); }
+        if (rec.punch && pos != null && pos >= rec.punch.b + 0.05) stopRecording();
+      }
+    }
+    /** A click track: the metronome as a clip on its own track, over the whole project (8 bars when it is empty). */
+    function makeClickTrack() {
+      const beat = 60 / clickBpm(), dur = Math.max(hasClips() ? projectDur() : 0, 32 * beat);
+      const n = Math.ceil(dur * SR), d = new Float32Array(n);
+      const hi = clickSamples(SR, true), lo = clickSamples(SR, false);
+      for (const [t, acc] of clickBeats(0, dur)) { const s0 = Math.round(t * SR), src = acc ? hi : lo; for (let i = 0; i < src.length && s0 + i < n; i++) if (s0 + i >= 0) d[s0 + i] += src[i]; }
+      const buf = new AudioBuffer({ length: n, numberOfChannels: 1, sampleRate: SR });
+      buf.copyToChannel(d, 0);
+      const name = `Click ${+clickBpm().toFixed(2)} BPM.wav`;
+      const { id, meta } = registerSource(name, buf, encodeWav([d], SR, 16));
+      meta.name = name;
+      let clipId = null;
+      edit("Make a click track", () => { S.sources[id] = meta; const t = addTrack(`Click ${+clickBpm().toFixed(1)} BPM`); const c = makeClip(id, 0); t.clips.push(c); clipId = c.id; sel.track = t.id; });
+      if (clipId) selectClips([clipId], false);
+      announce(`Click track at ${+clickBpm().toFixed(1)} BPM added`);
+    }
+    function opPunchIn() {
+      if (!rangeOk()) { toast("Select the part to record over first: drag across it on its track."); return; }
+      const t = sel.track && !sel.rangeAll ? trackById(sel.track) : S.tracks.length === 1 ? S.tracks[0] : null;
+      if (!t) { toast("Punch-in records over one track: drag the range on that track (not with Shift)."); return; }
+      startRecording({ punch: { a: sel.range.a, b: sel.range.b, trackId: t.id } });
+    }
+    function recordingSection() {
+      const tp = () => S.tempo;
+      return sec("Recording and metronome",
+        check("Click (metronome) while playing and recording", () => !!tp().click, (on) => { tp().click = on; }, "params", `On the beat grid, at ${tp().bpm > 0 ? `${+tp().bpm.toFixed(1)} BPM` : "120 BPM until you set or detect a tempo"}. The click is not in the export.`),
+        slider({ label: "Click volume", min: -30, max: 6, step: 1, def: -6, get: () => tp().clickDb, set: (v) => { tp().clickDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "clickdb" }),
+        choice("Count-in before recording", [["0", "Off"], ["1", "1 bar"], ["2", "2 bars"]], () => String(tp().countIn || 0), (v) => { tp().countIn = Number(v); }),
+        choice("Pre-roll before a punch-in", [["0", "None"], ["1", "1 s"], ["2", "2 s"], ["4", "4 s"]], () => String(tp().preroll == null ? 2 : tp().preroll), (v) => { tp().preroll = Number(v); }),
+        el("div", { class: "ed-audio-acts" }, act("Make a click track", "metro", makeClickTrack)),
+        note("Punch-in: select a range on a track and choose Punch in. The project plays from the pre-roll and the new take replaces just that range."));
     }
 
     /* ---------------------------------------------------------- editing commands */
@@ -3772,6 +4559,7 @@
       if (!alive || !root.isConnected || !root.offsetParent) return;
       if (document.querySelector("dialog[open].ed-audio-dlg")) return;
       if (inField(e.target)) return;
+      if (e.target && e.target.classList && e.target.classList.contains("ed-audio-cnav") && !e.metaKey && !e.ctrlKey && clipNavKey(e)) { e.preventDefault(); return; }
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key;
       const lk = k.length === 1 ? k.toLowerCase() : k;
@@ -3803,6 +4591,7 @@
       else if (lk === "m") opMarker();
       else if (lk === "r" && e.shiftKey) toggleRecord();
       else if (lk === "g") toggleSpec();
+      else if (lk === "x") toggleMixer();
       else if (lk === "i" && rangeOk()) opSplitRange();
       else if (lk === "v") setTool("move");
       else if (lk === "r") setTool("range");
@@ -3910,11 +4699,13 @@
     const SHORTCUTS = [
       ["Playback", [["Space", "Play / pause"], ["⇧ Space", "Play the selection"], ["K", "Pause"], ["L", "Play. Press again for 2×, then 4× (tape-style, the pitch follows)"], ["J", "Play backwards. Press again for 2×, then 4×"], ["K + J / K + L", "Step back / forward one frame (1/30 s)"], ["Home / End", "Go to start / end"], ["← / →", "Move the playhead (⇧ ×10, ⌥ fine)"], ["⇧ L", "Loop on / off"]]],
       ["Editing", [["S", "Split at the playhead"], ["⌫ / Delete", "Delete clip, range (closes the gap) or marker"], ["⇧⌫", "Delete the clip and close the gap (ripple)"], [`${MOD}D`, "Duplicate clip"], [`${MOD}X / C / V`, "Cut / copy / paste"], [`${MOD}A`, "Select all clips"], ["[ / ]", "Set range start / end at the playhead"], ["I", "Split the range into its own clips"], ["M", "Add a marker"], ["⇧M", "Add the range as a region"], [`${MOD}Z / ⇧${MOD}Z / Ctrl+Y`, "Undo / redo"], ["⇧H", "History: go back to any step"], ["B", "Bypass the clip's effects (compare)"]]],
-      ["View and tools", [["V / R / E", "Move, range or volume-line tool"], ["N", "Snap on / off (hold ⌥ to skip once)"], ["+ / −", "Zoom in / out"], [`${MOD}scroll or pinch`, "Zoom at the pointer"], ["Shift+scroll", "Scroll sideways"], ["F", "Fit the project in view"], ["G", "Spectrogram / waveform"], ["⇧R", "Record from the microphone / stop"], [`${MOD}E`, "Export"], [`${MOD}O`, "Add audio"], ["?", "This list"]]],
+      ["View and tools", [["V / R / E", "Move, range or volume-line tool"], ["N", "Snap on / off (hold ⌥ to skip once)"], ["+ / −", "Zoom in / out"], [`${MOD}scroll or pinch`, "Zoom at the pointer"], ["Shift+scroll", "Scroll sideways"], ["F", "Fit the project in view"], ["G", "Spectrogram / waveform"], ["X", "Mixer: faders, pan, meters"], ["⇧R", "Record from the microphone / stop"], [`${MOD}E`, "Export"], [`${MOD}O`, "Add audio"], ["?", "This list"]]],
+      ["Clips by keyboard", [["Tab", "Reach the clips of each track"], ["← / →", "Previous / next clip (Home / End: first / last)"], ["↑ / ↓", "The nearest clip on the track above / below"], ["Enter", "Select the clip (⇧ adds it)"], ["⌥← / ⌥→", "Nudge the selected clips 0.1 s (⇧ for 1 s)"], ["⌥↑ / ⌥↓", "Move them to the track above / below"], [`${MOD}drag`, "Box-select clips (or drag below the tracks)"], ["dB pill", "Drag it on a selected clip for clip gain (⌥-click resets)"]]],
     ];
     const GESTURES = [
       ["Timeline", [["Tap", "Select a clip, or move the playhead on the ruler"], ["Hold, then drag", "Select a time range (cut, copy, fade, clean up part of a clip)"], ["Drag a selected clip", "Move it. Drag its edges to trim and the dots to fade"], ["Drag on empty space", "Scroll the timeline (with the range tool, select a span)"], ["Pinch", "Zoom the timeline"], ["Long-press", "Open the menu for that spot"], ["Double-tap a track name", "Rename the track"]]],
       ["Volume line", [["Volume tool, then tap a clip", "Add a point"], ["Drag a point", "Turn that moment up or down"], ["Double-tap a point", "Remove it"]]],
+      ["Clip gain", [["Drag the dB pill of a selected clip", "Up or down for louder or quieter"], ["Double-tap the pill", "Back to 0 dB"]]],
       ["Sliders", [["Double-tap a slider's name or icon", "Reset it"]]],
       ["Effects", [["Drag a numbered EQ dot", "Shape the sound: sideways for frequency, up and down for gain"], ["Hold and drag over pure noise, then Learn noise", "Teach noise reduction what to remove"]]],
     ];
@@ -3956,6 +4747,9 @@
     const sign = (v, d = 1) => `${v > 0 ? "+" : ""}${v.toFixed(d)}`;
     const eachClip = (fn) => selectedClips().forEach(({ clip, track }) => fn(clip, track));
     const firstClip = () => (selectedClips()[0] || {}).clip;
+    /** What the shared effect editors (EQ, echo, reverb) work on: the selected clips, or one track (track effects). */
+    const CLIP_T = { kind: "clip", first: () => firstClip(), each: (fn) => eachClip(fn) };
+    const trackT = (id) => ({ kind: "track", first: () => trackById(id) || {}, each: (fn) => { const t = trackById(id); if (t) fn(t); } });
 
     function sec(title, ...kids) { return el("section", { class: "ed-audio-sec" }, title ? el("h3", { text: title }) : null, ...kids); }
     function slider({ label, min, max, step, get, set, fmt, def, key, kind, hint, dyn }) {
@@ -4018,7 +4812,8 @@
           act("Cut", "cut", opCut), act("Copy", "copy", opCopy), act("Delete", "trash", opDelete),
           act("Silence it", "silence", opSilenceRange), act("Trim to it", "trim", opTrimToSelection),
           act("Split into clips", "split", opSplitRange), act("Fade in", null, () => opFadeRange(true)), act("Fade out", null, () => opFadeRange(false)),
-          act("Learn noise", "wand", opLearnNoise), act("Shorten pauses…", null, () => openTruncate(true)), act("Add region", "region", opAddRegion)),
+          act("Learn noise", "wand", opLearnNoise), act("Shorten pauses…", null, () => openTruncate(true)), act("Add region", "region", opAddRegion),
+          act("Punch in (record over it)", "punch", opPunchIn)),
         note(sel.track && !sel.rangeAll ? (TOUCH ? "Applies to the selected track." : "Applies to the selected track. Shift-drag selects every track.") : "Applies to every track."),
         note("To clean up or EQ just this part, choose Split into clips: the part becomes its own clip with its own effects."));
     }
@@ -4037,10 +4832,10 @@
       ["phone", "Telephone", (b) => { b[0].on = true; b[0].f = 300; b[5].on = true; b[5].f = 3400; b[2].f = 1500; b[2].q = 0.7; b[2].g = 4; }],
     ];
     const EQ_F0 = 20, EQ_F1 = 20000, EQ_DB = 18;
-    function eqEditor() {
+    function eqEditor(T = CLIP_T) {
       const cv = el("canvas", { class: "ed-audio-eqcv", role: "img", height: "150" });
       const g = cv.getContext("2d");
-      const bands = () => eqBands(firstClip());
+      const bands = () => eqBands(T.first());
       const fx = (f, w) => (Math.log(f / EQ_F0) / Math.log(EQ_F1 / EQ_F0)) * w;
       const fOf = (x, w) => EQ_F0 * Math.pow(EQ_F1 / EQ_F0, clamp(x / w, 0, 1));
       const yOf = (db, h) => h / 2 - (db / EQ_DB) * (h / 2 - 10);
@@ -4092,7 +4887,7 @@
         if (dragI < 0) return;
         const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
         const f = Math.round(fOf(x, r.width)), db = Math.round(dbOf(y, 150) * 2) / 2, i = dragI;
-        edit("EQ", () => eachClip((c) => { const b = eqBands(c)[i]; if (!b) return; b.f = f; if (!isPass(b)) b.g = db; else b.on = true; }), { key: `eqdrag:${inspSig}:${i}`, kind: "params" });
+        edit("EQ", () => T.each((c) => { const b = eqBands(c)[i]; if (!b) return; b.f = f; if (!isPass(b)) b.g = db; else b.on = true; }), { key: `eqdrag:${inspSig}:${i}`, kind: "params" });
       });
       const end = () => { dragI = -1; };
       cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
@@ -4101,33 +4896,33 @@
         if (!b || b.t !== "peaking") return;
         e.preventDefault();
         const q = clamp(Math.round(b.q * (e.deltaY < 0 ? 1.1 : 0.9) * 100) / 100, 0.3, 8);
-        edit("EQ width", () => eachClip((c) => { const bb = eqBands(c)[eqBand]; if (bb) bb.q = q; }), { key: `eqq:${inspSig}`, kind: "params" });
+        edit("EQ width", () => T.each((c) => { const bb = eqBands(c)[eqBand]; if (bb) bb.q = q; }), { key: `eqq:${inspSig}`, kind: "params" });
       }, { passive: false });
       inspCtl.push({ refresh: draw });
       const tabs = el("div", { class: "ed-audio-bands", role: "group", "aria-label": "EQ band" });
       const tabBs = BAND_NAMES.map((n, i) => el("button", { type: "button", class: "ed-audio-band", "aria-pressed": "false", title: n, onClick: () => { eqBand = i; refreshBand(); } }, el("b", { text: String(i + 1) }), el("span", { text: n })));
       tabs.append(...tabBs);
       const bandOf = (c) => eqBands(c)[eqBand] || {};
-      const fSl = slider({ label: "Band frequency", min: Math.log2(EQ_F0), max: Math.log2(EQ_F1), step: 0.01, def: Math.log2(1000), get: () => Math.log2(bandOf(firstClip()).f || 1000), set: (v) => eachClip((c) => { const b = bandOf(c); b.f = Math.round(Math.pow(2, v)); if (isPass(b)) b.on = true; }), fmt: (v) => fmtHz(Math.pow(2, v)), kind: "params", key: `eqf:${inspSig}` });
-      const gSl = slider({ label: "Band gain", min: -EQ_DB, max: EQ_DB, step: 0.5, def: 0, get: () => bandOf(firstClip()).g || 0, set: (v) => eachClip((c) => { bandOf(c).g = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params", key: `eqg:${inspSig}` });
-      const qSl = slider({ label: "Band width (Q)", min: 0.3, max: 8, step: 0.05, def: 1, get: () => bandOf(firstClip()).q || 1, set: (v) => eachClip((c) => { bandOf(c).q = v; }), fmt: (v) => v.toFixed(2), kind: "params", key: `eqq:${inspSig}`, hint: "Low values shape a wide range, high values a narrow one." });
-      const onCk = check("Band on", () => bandOf(firstClip()).on, (on) => eachClip((c) => { bandOf(c).on = on; }), "params");
+      const fSl = slider({ label: "Band frequency", min: Math.log2(EQ_F0), max: Math.log2(EQ_F1), step: 0.01, def: Math.log2(1000), get: () => Math.log2(bandOf(T.first()).f || 1000), set: (v) => T.each((c) => { const b = bandOf(c); b.f = Math.round(Math.pow(2, v)); if (isPass(b)) b.on = true; }), fmt: (v) => fmtHz(Math.pow(2, v)), kind: "params", key: `eqf:${inspSig}` });
+      const gSl = slider({ label: "Band gain", min: -EQ_DB, max: EQ_DB, step: 0.5, def: 0, get: () => bandOf(T.first()).g || 0, set: (v) => T.each((c) => { bandOf(c).g = v; }), fmt: (v) => `${sign(v)} dB`, kind: "params", key: `eqg:${inspSig}` });
+      const qSl = slider({ label: "Band width (Q)", min: 0.3, max: 8, step: 0.05, def: 1, get: () => bandOf(T.first()).q || 1, set: (v) => T.each((c) => { bandOf(c).q = v; }), fmt: (v) => v.toFixed(2), kind: "params", key: `eqq:${inspSig}`, hint: "Low values shape a wide range, high values a narrow one." });
+      const onCk = check("Band on", () => bandOf(T.first()).on, (on) => T.each((c) => { bandOf(c).on = on; }), "params");
       function refreshBand() {
-        const b = bandOf(firstClip());
-        tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(firstClip())[i] || {})); });
+        const b = bandOf(T.first());
+        tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(T.first())[i] || {})); });
         gSl.hidden = isPass(b); qSl.hidden = b.t !== "peaking"; onCk.hidden = !isPass(b);
         for (const c of inspCtl) c.refresh();
       }
-      inspCtl.push({ refresh: () => { const b = bandOf(firstClip()); tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(firstClip())[i] || {})); }); gSl.hidden = isPass(b); qSl.hidden = b.t !== "peaking"; onCk.hidden = !isPass(b); } });
+      inspCtl.push({ refresh: () => { const b = bandOf(T.first()); tabBs.forEach((x, i) => { x.setAttribute("aria-pressed", String(i === eqBand)); x.classList.toggle("is-on", bandActive(eqBands(T.first())[i] || {})); }); gSl.hidden = isPass(b); qSl.hidden = b.t !== "peaking"; onCk.hidden = !isPass(b); } });
       const pre = el("select", { class: "ed-audio-in", "aria-label": "EQ preset" }, EQ_PRESETS.map(([v, t]) => el("option", { value: v, text: t })));
       pre.addEventListener("change", () => {
         const p = EQ_PRESETS.find((x) => x[0] === pre.value);
         pre.value = "";
         if (!p || !p[2]) return;
-        edit(`EQ preset ${p[1]}`, () => eachClip((c) => { const b = defaultEq(); p[2](b); c.eq = { bands: b }; }), { kind: "params" });
+        edit(`EQ preset ${p[1]}`, () => T.each((c) => { const b = defaultEq(); p[2](b); c.eq = { bands: b }; }), { kind: "params" });
         announce(`EQ: ${p[1]}`);
       });
-      const sc = sec("EQ", el("div", { class: "ed-audio-eqtop" }, pre, act("Flat", null, () => edit("Flat EQ", () => eachClip((c) => { c.eq = { bands: defaultEq() }; }), { kind: "params" }))),
+      const sc = sec("EQ", el("div", { class: "ed-audio-eqtop" }, pre, act("Flat", null, () => edit("Flat EQ", () => T.each((c) => { c.eq = { bands: defaultEq() }; }), { kind: "params" }))),
         cv, note(TOUCH ? "Drag a numbered dot to shape the sound." : "Drag a numbered dot: sideways for frequency, up and down for gain. Scroll on a mid band to change its width."),
         tabs, fSl, gSl, qSl, onCk);
       refreshBand();
@@ -4154,6 +4949,8 @@
       const refreshStat = () => { const t = statText(); if (statEl.textContent !== t) statEl.textContent = t; statEl.hidden = !t; };
       inspCtl.push({ refresh: refreshStat }); refreshStat();
       return sec("Clean up",
+        check("Cut rumble (low cut)", () => firstClip().fx.lowcut.on, (on) => eachClip((c) => { c.fx.lowcut.on = on; }), "params", "Removes rumble, wind and handling noise below the frequency. It runs first, so noise reduction can find the pauses."),
+        slider({ label: "Low cut below", min: 40, max: 200, step: 5, def: 80, get: () => firstClip().fx.lowcut.f, set: (v) => eachClip((c) => { c.fx.lowcut.f = v; c.fx.lowcut.on = true; }), fmt: (v) => `${v} Hz`, kind: "params", key: `lc:${inspSig}` }),
         check("Reduce noise", () => nr().on, (on) => eachClip((c) => { c.fx.nr.on = on; }), "params", "Takes out steady hiss, hum and room noise."),
         slider({ label: "Noise reduction", min: 3, max: 40, step: 1, def: 15, get: () => nr().amount, set: (v) => eachClip((c) => { c.fx.nr.amount = v; c.fx.nr.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `nra:${inspSig}` }),
         slider({ label: "Sensitivity", min: 0, max: 18, step: 1, def: 6, get: () => nr().sens, set: (v) => eachClip((c) => { c.fx.nr.sens = v; c.fx.nr.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `nrs:${inspSig}`, hint: "Higher removes more, but quiet words can start to sound watery." }),
@@ -4172,8 +4969,9 @@
 
 
     /* ---- the clip's effect chain: every effect with an on/off switch and its place in the order */
-    const FX_NAMES = { declick: "Remove clicks", nr: "Reduce noise", deess: "De-ess", gate: "Noise gate", stereo: "Stereo width / karaoke", eq: "Equalizer", echo: "Echo", verb: "Reverb" };
+    const FX_NAMES = { lowcut: "Low cut (rumble)", declick: "Remove clicks", nr: "Reduce noise", deess: "De-ess", gate: "Noise gate", stereo: "Stereo width / karaoke", eq: "Equalizer", echo: "Echo", verb: "Reverb" };
     const FX_ON = {
+      lowcut: [(c) => c.fx.lowcut.on, (c, v) => { c.fx.lowcut.on = v; }],
       declick: [(c) => c.fx.declick.on, (c, v) => { c.fx.declick.on = v; }],
       nr: [(c) => c.fx.nr.on, (c, v) => { c.fx.nr.on = v; }],
       deess: [(c) => c.fx.deess.on, (c, v) => { c.fx.deess.on = v; }],
@@ -4252,44 +5050,84 @@
     ];
     const VERB_PRESETS = [
       ["", "Presets…"],
-      ["room", "Small room", { decay: 0.6, damp: 0.6, pre: 5, mix: 0.2 }],
-      ["voice", "Warm voice", { decay: 1.0, damp: 0.5, pre: 15, mix: 0.18 }],
-      ["plate", "Plate", { decay: 1.6, damp: 0.25, pre: 10, mix: 0.25 }],
-      ["hall", "Concert hall", { decay: 2.6, damp: 0.45, pre: 25, mix: 0.28 }],
-      ["church", "Cathedral", { decay: 5.5, damp: 0.35, pre: 45, mix: 0.35 }],
+      ["room", "Small room", { decay: 0.6, damp: 0.6, pre: 5, mix: 0.2, ir: null }],
+      ["voice", "Warm voice", { decay: 1.0, damp: 0.5, pre: 15, mix: 0.18, ir: null }],
+      ["plate", "Plate", { decay: 1.6, damp: 0.25, pre: 10, mix: 0.25, ir: null }],
+      ["hall", "Concert hall", { decay: 2.6, damp: 0.45, pre: 25, mix: 0.28, ir: null }],
+      ["church", "Cathedral", { decay: 5.5, damp: 0.35, pre: 45, mix: 0.35, ir: null }],
     ];
-    function presetSel(label, list, key, name) {
+    function presetSel(label, list, key, name, T = CLIP_T) {
       const pre = el("select", { class: "ed-audio-in", "aria-label": `${name} preset` }, list.map(([v, n]) => el("option", { value: v, text: n })));
       pre.addEventListener("change", () => {
         const p = list.find((x) => x[0] === pre.value);
         pre.value = "";
         if (!p || !p[2]) return;
-        edit(`${name} ${p[1]}`, () => eachClip((c) => { Object.assign(c[key], p[2], { on: true }); }), { kind: "params" });
+        edit(`${name} ${p[1]}`, () => T.each((c) => { Object.assign(c[key], p[2], { on: true }); }), { kind: "params" });
         announce(`${name}: ${p[1]}`);
       });
       return pre;
     }
-    function echoSection() {
-      const e = () => firstClip().echo;
+    function echoSection(T = CLIP_T) {
+      const e = () => T.first().echo;
       const on = (c) => { c.echo.on = true; };
       return sec("Echo",
-        el("div", { class: "ed-audio-eqtop" }, check("Echo", () => e().on, (v) => eachClip((c) => { c.echo.on = v; }), "params"), presetSel("Echo", ECHO_PRESETS, "echo", "Echo")),
+        el("div", { class: "ed-audio-eqtop" }, check("Echo", () => e().on, (v) => T.each((c) => { c.echo.on = v; }), "params"), presetSel("Echo", ECHO_PRESETS, "echo", "Echo", T)),
         note("Repeats that fade away. The project grows so the last one can ring out."),
-        slider({ label: "Delay", min: 20, max: 2000, step: 5, def: 300, get: () => Math.round(e().time * 1000), set: (v) => eachClip((c) => { c.echo.time = v / 1000; on(c); }), fmt: (v) => `${v} ms`, kind: "params", key: `ecd:${inspSig}` }),
-        slider({ label: "Feedback", min: 0, max: 90, step: 1, def: 40, get: () => Math.round(e().fb * 100), set: (v) => eachClip((c) => { c.echo.fb = v / 100; on(c); }), fmt: (v) => `${v} %`, kind: "params", key: `ecf:${inspSig}`, hint: "How much of each repeat comes back: more makes more repeats." }),
-        slider({ label: "Echo tone", min: 1000, max: 16000, step: 100, def: 6000, get: () => e().tone, set: (v) => eachClip((c) => { c.echo.tone = v; on(c); }), fmt: (v) => `${(v / 1000).toFixed(1)} kHz`, kind: "params", key: `ect:${inspSig}`, hint: "Lower makes each repeat darker, like tape." }),
-        slider({ label: "Echo mix", min: 0, max: 100, step: 1, def: 30, get: () => Math.round(e().mix * 100), set: (v) => eachClip((c) => { c.echo.mix = v / 100; on(c); }), fmt: (v) => `${v} %`, kind: "params", key: `ecm:${inspSig}` }));
+        slider({ label: "Delay", min: 20, max: 2000, step: 5, def: 300, get: () => Math.round(e().time * 1000), set: (v) => T.each((c) => { c.echo.time = v / 1000; on(c); }), fmt: (v) => `${v} ms`, kind: "params", key: `ecd:${inspSig}` }),
+        slider({ label: "Feedback", min: 0, max: 90, step: 1, def: 40, get: () => Math.round(e().fb * 100), set: (v) => T.each((c) => { c.echo.fb = v / 100; on(c); }), fmt: (v) => `${v} %`, kind: "params", key: `ecf:${inspSig}`, hint: "How much of each repeat comes back: more makes more repeats." }),
+        slider({ label: "Echo tone", min: 1000, max: 16000, step: 100, def: 6000, get: () => e().tone, set: (v) => T.each((c) => { c.echo.tone = v; on(c); }), fmt: (v) => `${(v / 1000).toFixed(1)} kHz`, kind: "params", key: `ect:${inspSig}`, hint: "Lower makes each repeat darker, like tape." }),
+        slider({ label: "Echo mix", min: 0, max: 100, step: 1, def: 30, get: () => Math.round(e().mix * 100), set: (v) => T.each((c) => { c.echo.mix = v / 100; on(c); }), fmt: (v) => `${v} %`, kind: "params", key: `ecm:${inspSig}` }));
     }
-    function verbSection() {
-      const v = () => firstClip().verb;
+    /* ---- impulse responses from the user's files: size-capped, decoded by the browser (or the engine), at most 12 s and
+     *      2 channels, kept as a source of the project (so the session and undo keep them) but never placed on a track */
+    const IR_MAX_BYTES = 25e6, IR_MAX_SEC = 12;
+    const irInput = el("input", { type: "file", class: "ed-audio-irfile", hidden: true, accept: "audio/*,.wav,.flac,.aif,.aiff,.ogg,.mp3,.m4a", "aria-label": "Choose an impulse response file" });
+    root.append(irInput);
+    let irTarget = null;
+    irInput.addEventListener("change", () => { const f = irInput.files && irInput.files[0]; irInput.value = ""; if (f && irTarget) loadIr(f, irTarget); });
+    function pickIr(T) { irTarget = T; irInput.click(); }
+    async function loadIr(file, T) {
+      try {
+        if (!file.size) throw new Error("the file is empty");
+        if (file.size > IR_MAX_BYTES) throw new Error(`it is ${fmtBytes(file.size)}; impulse responses are short, use one under ${fmtBytes(IR_MAX_BYTES)}`);
+        setBusy(`Reading the room in ${file.name}…`);
+        const dec = await decodeAny(file.name, await file.arrayBuffer());
+        let buf = dec.buf, bytes = dec.bytes;
+        const ch = Math.min(2, buf.numberOfChannels);
+        const n = Math.min(buf.length, Math.round(IR_MAX_SEC * buf.sampleRate));
+        let peak = 0;
+        const chans = [];
+        for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c).slice(0, n); for (let i = 0; i < n; i++) { if (!Number.isFinite(d[i])) d[i] = 0; const a = Math.abs(d[i]); if (a > peak) peak = a; } chans.push(d); }
+        if (peak < 1e-6) throw new Error("it is silent");
+        if (n !== buf.length || ch !== buf.numberOfChannels) {
+          buf = new AudioBuffer({ length: n, numberOfChannels: ch, sampleRate: buf.sampleRate });
+          chans.forEach((d, i) => buf.copyToChannel(d, i));
+          bytes = encodeWav(chans, buf.sampleRate, 16);
+          if (n < dec.buf.length) toast(`Used the first ${IR_MAX_SEC} s of ${file.name}.`);
+        }
+        const { id, meta } = registerSource(file.name, buf, bytes);
+        meta.name = file.name; meta.ir = true;
+        edit("Load a room", () => { S.sources[id] = meta; T.each((c) => { c.verb.ir = id; c.verb.on = true; if (!(c.verb.mix > 0)) c.verb.mix = 0.25; }); }, { kind: "params" });
+        announce(`Reverb room: ${file.name}`);
+      } catch (e) { toast(`Could not use ${file.name} as a room: ${e && e.message ? e.message : e}`, "err"); }
+      finally { setBusy(null); }
+    }
+    function verbSection(T = CLIP_T) {
+      irTarget = T; // the room file the user picks goes to the reverb that is on screen
+      const v = () => T.first().verb;
       const on = (c) => { c.verb.on = true; };
+      const irName = el("output", { class: "ed-audio-ro" });
+      const back = act("Use a generated room", null, () => edit("Generated room", () => T.each((c) => { c.verb.ir = null; }), { kind: "params" }));
+      const size = slider({ label: "Room size (decay)", min: 0.2, max: 8, step: 0.1, def: 1.8, get: () => v().decay, set: (x) => T.each((c) => { c.verb.decay = x; c.verb.ir = null; on(c); }), fmt: (x) => `${x.toFixed(1)} s`, kind: "params", key: `rvd:${inspSig}` });
+      const damp = slider({ label: "Damping", min: 0, max: 100, step: 1, def: 50, get: () => Math.round(v().damp * 100), set: (x) => T.each((c) => { c.verb.damp = x / 100; c.verb.ir = null; on(c); }), fmt: (x) => `${x} %`, kind: "params", key: `rvm:${inspSig}`, hint: "Soft walls: the highs die away sooner." });
+      inspCtl.push({ refresh: () => { const id = userIr(v()); irName.textContent = id ? `Recorded room: ${S.sources[id].name}` : "Generated room"; back.hidden = !id; size.hidden = !!id; damp.hidden = !!id; } });
       return sec("Reverb",
-        el("div", { class: "ed-audio-eqtop" }, check("Reverb", () => v().on, (x) => eachClip((c) => { c.verb.on = x; }), "params"), presetSel("Reverb", VERB_PRESETS, "verb", "Reverb")),
-        note("Puts the sound in a room, from a small booth to a cathedral."),
-        slider({ label: "Room size (decay)", min: 0.2, max: 8, step: 0.1, def: 1.8, get: () => v().decay, set: (x) => eachClip((c) => { c.verb.decay = x; on(c); }), fmt: (x) => `${x.toFixed(1)} s`, kind: "params", key: `rvd:${inspSig}` }),
-        slider({ label: "Damping", min: 0, max: 100, step: 1, def: 50, get: () => Math.round(v().damp * 100), set: (x) => eachClip((c) => { c.verb.damp = x / 100; on(c); }), fmt: (x) => `${x} %`, kind: "params", key: `rvm:${inspSig}`, hint: "Soft walls: the highs die away sooner." }),
-        slider({ label: "Pre-delay", min: 0, max: 200, step: 1, def: 20, get: () => v().pre, set: (x) => eachClip((c) => { c.verb.pre = x; on(c); }), fmt: (x) => `${x} ms`, kind: "params", key: `rvp:${inspSig}`, hint: "A short gap before the room answers keeps words clear." }),
-        slider({ label: "Reverb mix", min: 0, max: 100, step: 1, def: 25, get: () => Math.round(v().mix * 100), set: (x) => eachClip((c) => { c.verb.mix = x / 100; on(c); }), fmt: (x) => `${x} %`, kind: "params", key: `rvx:${inspSig}` }));
+        el("div", { class: "ed-audio-eqtop" }, check("Reverb", () => v().on, (x) => T.each((c) => { c.verb.on = x; }), "params"), presetSel("Reverb", VERB_PRESETS, "verb", "Reverb", T)),
+        note("Puts the sound in a room, from a small booth to a cathedral, or in a real room you load as an impulse response (a WAV of a clap or sweep in that room, up to 12 s)."),
+        el("div", { class: "ed-audio-acts" }, irName, act("Load a room (impulse response)…", "open", () => pickIr(T)), back),
+        size, damp,
+        slider({ label: "Pre-delay", min: 0, max: 200, step: 1, def: 20, get: () => v().pre, set: (x) => T.each((c) => { c.verb.pre = x; on(c); }), fmt: (x) => `${x} ms`, kind: "params", key: `rvp:${inspSig}`, hint: "A short gap before the room answers keeps words clear." }),
+        slider({ label: "Reverb mix", min: 0, max: 100, step: 1, def: 25, get: () => Math.round(v().mix * 100), set: (x) => T.each((c) => { c.verb.mix = x / 100; on(c); }), fmt: (x) => `${x} %`, kind: "params", key: `rvx:${inspSig}` }));
     }
     function stereoSection() {
       const st = () => firstClip().stereo;
@@ -4302,12 +5140,14 @@
     }
 
     /* ---- tempo of a clip: detect it, then change it without changing the pitch */
+    const TEMPO_MAX = 600, TEMPO_SR = 22050;
     async function detectTempo(c) {
       const buf = buffers.get(c.src);
       if (!buf) return null;
       const f0 = clamp(Math.floor(c.srcIn * buf.sampleRate), 0, buf.length), f1 = clamp(Math.ceil((c.srcIn + c.srcDur) * buf.sampleRate), f0, buf.length);
       if ((f1 - f0) / buf.sampleRate < 4) throw new Error("the clip is shorter than 4 s");
-      const job = runDsp("tempo", () => { const out = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) out.push(buf.getChannelData(ch).slice(f0, f1)); return out; }, buf.sampleRate, {});
+      const f2 = Math.min(f1, f0 + Math.round(TEMPO_MAX * buf.sampleRate));
+      const job = runDsp("tempo", () => { const out = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) out.push(buf.getChannelData(ch).slice(f0, f2)); return out; }, buf.sampleRate, { maxSec: TEMPO_MAX });
       return job.promise;
     }
     function tempoClipBlock() {
@@ -4507,11 +5347,27 @@
     }
     function duckSection(t) {
       const tt = () => trackById(sel.track) || t;
-      return sec("Duck other tracks",
-        note("Turns music and other tracks down wherever this track plays (a voice over music), and back up in the pauses. It writes points on their volume lines, so you can fine-tune them."),
+      return sec("Ducking",
+        check("Duck under the other tracks", () => tt().duck.live, (on) => { tt().duck.live = on; }, "params", "Turns this track (the music) down while any other track plays (a voice), and back up in the pauses. It follows your edits: clips you add or move later are ducked too."),
         slider({ label: "Duck by", min: 3, max: 30, step: 1, def: 12, get: () => tt().duck.amt, set: (v) => { tt().duck.amt = v; }, fmt: (v) => `−${v} dB`, kind: "params", key: `dka:${t.id}` }),
-        slider({ label: "Counts as playing above", min: -60, max: -15, step: 1, def: -40, get: () => tt().duck.thr, set: (v) => { tt().duck.thr = v; }, fmt: (v) => `${v} dB`, kind: "params", key: `dkt:${t.id}`, hint: "Raise it if background noise on this track keeps the music down." }),
+        slider({ label: "Counts as playing above", min: -60, max: -15, step: 1, def: -40, get: () => tt().duck.thr, set: (v) => { tt().duck.thr = v; }, fmt: (v) => `${v} dB`, kind: "params", key: `dkt:${t.id}`, hint: "Raise it if background noise on the voice keeps the music down." }),
+        note("Or, from the voice track, write the ducking onto the other tracks' volume lines once, to fine-tune it by hand:"),
         el("div", { class: "ed-audio-acts" }, act("Duck the other tracks", "duck", () => opDuck(tt().id))));
+    }
+    /* ---- the track volume line: one line over the whole track, in timeline time (it stays put when clips move) */
+    function trackEnvSection(t) {
+      const tt = () => trackById(t.id) || t;
+      const count = el("output", { class: "ed-audio-ro" });
+      inspCtl.push({ refresh: () => { const n = (tt().env || []).length; count.textContent = n ? `${n} point${n === 1 ? "" : "s"}` : "Flat (no points)"; } });
+      return sec("Track volume line",
+        note(TOUCH ? "One line for the whole track, across clips. Show it, then with the volume tool tap the lane to add a point, drag it, double-tap it to remove it." : "One line for the whole track, across clips and gaps. Show it, then with the volume tool (E) click the lane to add a point, drag it, double-click or ⌥-click it to remove it."),
+        check("Show and edit the track line", () => tt().showEnv, (on) => { tt().showEnv = on; if (on && view.tool !== "env") setTool("env"); }, "params", "While it shows, the volume tool draws on the track line instead of the clips' lines."),
+        slider({ label: "Track level at the playhead", min: ENV_MIN, max: ENV_MAX, step: 0.5, def: 0, key: `tenv:${t.id}`, kind: "params",
+          get: () => Math.round(tEnvDbAt(tt(), playPos) * 2) / 2,
+          set: (v) => { const x = tt(); if (!x.env.length && projectDur() > 0) { x.env.push({ t: 0, db: 0 }); } setTrackEnvAt(x, playPos, v, 0.05); x.showEnv = true; },
+          fmt: (v) => `${sign(v)} dB`, hint: "Adds a point where the playhead is, or moves the one already there." }),
+        el("div", { class: "ed-audio-acts" }, count,
+          act("Clear the track line", null, () => edit("Clear track line", () => { tt().env = []; }, { kind: "params" }))));
     }
     /* ---- project tempo: beat grid and snapping */
     function tempoSection() {
@@ -4527,12 +5383,13 @@
       const stat = el("p", { class: "ed-audio-note", role: "status" });
       const det = act("Detect tempo", "beat", async () => {
         if (!hasClips()) return;
-        det.disabled = true; stat.textContent = "Listening to the mix…";
+        det.disabled = true; stat.textContent = projectDur() > TEMPO_MAX ? "Listening to the first 10 minutes of the mix…" : "Listening to the mix…";
         try {
-          const to = Math.min(projectDur(), 150);
+          // up to 10 minutes, mixed to mono at 22.05 kHz (beats live well below 10 kHz; a quarter of the work and memory)
+          const to = Math.min(projectDur(), TEMPO_MAX);
           await ensureStretched(0, to);
-          const buf = await renderMaster(0, to, 2, SR);
-          const r = await runDsp("tempo", () => chansOf(buf).map((x) => x.slice()), SR, {}).promise;
+          const buf = await renderMaster(0, to, 1, TEMPO_SR);
+          const r = await runDsp("tempo", () => chansOf(buf).map((x) => x.slice()), TEMPO_SR, { maxSec: TEMPO_MAX }).promise;
           if (!alive) return;
           if (!r || !r.bpm) { stat.textContent = "No steady beat found."; return; }
           edit("Detect tempo", () => { Object.assign(tp(), { bpm: r.bpm, offset: Math.round(r.offset * 1000) / 1000, grid: true }); }, { kind: "params" });
@@ -4567,8 +5424,13 @@
         el("div", { class: "ed-audio-acts" },
           act("Delete track", "trash", () => { const id = t.id; edit("Delete track", () => { S.tracks = S.tracks.filter((x) => x.id !== id); }); sel.track = null; sel.clips.clear(); renderInspector(true); }, "ed-audio-danger"),
           act("Add track", "plus", () => edit("Add track", () => { sel.track = addTrack().id; })))),
-        compSection(t),
+        trackEnvSection(t),
         duckSection(t),
+        sec("Track effects", note("They run on everything on this track, after each clip's own effects: EQ, then the compressor, echo and reverb.")),
+        eqEditor(trackT(t.id)),
+        compSection(t),
+        echoSection(trackT(t.id)),
+        verbSection(trackT(t.id)),
         sec("Project", rateField(), el("div", { class: "ed-audio-acts" }, act("Loudness, limiter and regions", null, () => { sel.track = null; sel.clips.clear(); syncRows(); renderInspector(true); markDirty(); })))];
     }
     function rateField() {
@@ -4578,6 +5440,120 @@
       return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Project sample rate" })), rs, el("small", { text: "Sources are converted to this rate when you add them. Exports use it unless you pick another." }));
     }
     let lastLoud = null;
+    /* ---- quick jobs: three everyday tasks, one button each, each ending in the export preset that fits */
+    /** The `len` seconds with the most sound in the mix (from the peak overviews, 0.25 s steps): a song's chorus, usually. */
+    function loudestSpan(len) {
+      const dur = projectDur();
+      if (dur <= len + 0.01) return { a: 0, b: dur };
+      const F = 0.25, n = Math.ceil(dur / F), e = new Float64Array(n), o = [0, 0];
+      const anySolo = S.tracks.some((t) => t.solo);
+      for (const t of S.tracks) {
+        const tl = trackLevel(t, anySolo);
+        if (!(tl > 0)) continue;
+        for (const c of t.clips) {
+          const pk = peaksOf.get(c.src);
+          if (!pk) continue;
+          const g = dbToLin(c.gainDb) * (c.norm || 1) * tl, d = clipDur(c);
+          for (let tau = 0; tau < d; tau += F) {
+            const t1 = Math.min(d, tau + F), s0 = srcAtTau(c, c.reverse ? t1 : tau), s1 = srcAtTau(c, c.reverse ? tau : t1);
+            peakRange(pk, s0 * SR, Math.max(s0 * SR + 1, s1 * SR), o);
+            const v = Math.max(-o[0], o[1]) * g * clipEnv(c, (tau + t1) / 2), i = Math.floor((c.start + tau) / F);
+            if (i >= 0 && i < n) e[i] += v * v;
+          }
+        }
+      }
+      const w = Math.max(1, Math.round(len / F));
+      let sum = 0, best = -1, bi = 0;
+      for (let i = 0; i < n; i++) {
+        sum += e[i];
+        if (i >= w) sum -= e[i - w];
+        if (i >= w - 1 && sum > best * (1 + 1e-9) + 1e-12) { best = sum; bi = i - w + 1; }
+      }
+      const a = clamp(bi * F, 0, Math.max(0, dur - len));
+      return { a, b: Math.min(dur, a + len) };
+    }
+    function jobRingtone() {
+      if (!hasClips()) return;
+      const had = rangeOk();
+      if (!had) { const r = loudestSpan(RING_MAX); sel.range = { a: r.a, b: r.b }; sel.rangeAll = true; sel.clips.clear(); sel.marker = null; }
+      const { a, b } = sel.range;
+      seek(a); ensureVisible(a); renderInspector(true); refreshInfo(); markDirty();
+      announce(had ? `Ringtone from your selection, ${fmtTime(a)} to ${fmtTime(Math.min(b, a + RING_MAX))}` : `Picked the loudest ${Math.round(b - a)} seconds, ${fmtTime(a)} to ${fmtTime(b)}. Drag the selection's edges to change it.`);
+      openExport("ring");
+    }
+    /** Tracks the voice jobs work on: the selected track, or every track that has clips (but not one ducking as music). */
+    const voiceTracks = () => { const t = sel.track && trackById(sel.track); return t && t.clips.length && !(t.duck && t.duck.live) ? [t] : S.tracks.filter((x) => x.clips.length && !(x.duck && x.duck.live)); };
+    function cleanVoice(t) {
+      for (const c of t.clips) {
+        c.fx.lowcut.on = true; c.fx.lowcut.f = 80;
+        c.fx.nr.on = true; c.fx.nr.amount = Math.max(15, c.fx.nr.amount || 0);
+        c.fx.deess.on = true;
+        const b = defaultEq(); (EQ_PRESETS.find((x) => x[0] === "voice") || [])[2](b); b[0].on = false; c.eq = { bands: b }; c.eqOn = true;
+      }
+      Object.assign(t.comp, (COMP_PRESETS.find((x) => x[0] === "podcast") || [])[2], { on: true });
+    }
+    function jobCleanVoice() {
+      const ts = voiceTracks();
+      if (!ts.length) return;
+      edit("Quick job: clean up a voice", () => { for (const t of ts) cleanVoice(t); S.limiter.on = true; });
+      announce(`Cleaned up ${ts.length === 1 ? ts[0].name : `${ts.length} tracks`}: noise reduction, de-ess, voice EQ and a podcast compressor. Export uses the Podcast preset (−16 LUFS).`);
+      openExport("podcast");
+    }
+    /** The track that is most likely the music: the one that sounds most of the time it spans (voices pause). */
+    function guessMusic() {
+      let best = null, bestF = -1;
+      for (const t of S.tracks) {
+        if (!t.clips.length) continue;
+        let on = 0, span = 0;
+        for (const c of t.clips) { span += clipDur(c); for (const [x, y] of clipActivity(c, -40)) on += y - x; }
+        const f = span > 0 ? on / span : 0;
+        if (f > bestF + 1e-6) { bestF = f; best = t; }
+      }
+      return best;
+    }
+    let jobMusicId = null;
+    function jobVoiceOverMusic() {
+      const withClips = S.tracks.filter((t) => t.clips.length);
+      if (withClips.length < 2) { toast("Add a voice recording and a music file first: each goes on its own track."); return; }
+      const m = (jobMusicId && trackById(jobMusicId)) || guessMusic();
+      if (!m) return;
+      edit("Quick job: voice over music", () => {
+        m.duck.live = true; m.duck.amt = m.duck.amt || 12;
+        for (const t of withClips) if (t !== m) cleanVoice(t);
+        S.limiter.on = true;
+      });
+      announce(`${m.name} now ducks 12 dB under the voice and comes back up in the pauses. Voices are cleaned up. Export uses the Podcast preset.`);
+      openExport("podcast");
+    }
+    /** Show the quick jobs (project inspector) and put the keyboard on the first one. */
+    function showJobs() {
+      if (!hasClips()) { toast("Open a file first: drop it here or press Add. Then pick a quick job."); return; }
+      sel.clips.clear(); sel.track = null; sel.marker = null;
+      syncRows(); renderInspector(true); refreshInfo(); markDirty();
+      if (phoneMQ.matches) toggleSheet(true);
+      const first = inspEl.querySelector(".ed-audio-job");
+      if (first) { first.scrollIntoView({ block: "nearest" }); first.focus({ preventScroll: true }); }
+      announce("Quick jobs: make a ringtone, clean up a voice, or voice over music");
+    }
+    function quickJobs() {
+      if (!hasClips()) return null;
+      const withClips = S.tracks.filter((t) => t.clips.length);
+      const job = (label, sub, fn, id) => el("button", { type: "button", class: "ed-audio-job", "data-job": id, onClick: fn }, el("b", { text: label }), el("small", { text: sub }));
+      let musicSel = null;
+      if (withClips.length >= 2) {
+        const g = (jobMusicId && trackById(jobMusicId)) || guessMusic();
+        musicSel = el("select", { class: "ed-audio-in", "aria-label": "Music track" }, withClips.map((t) => el("option", { value: t.id, text: t.name })));
+        if (g) musicSel.value = g.id;
+        musicSel.addEventListener("change", () => { jobMusicId = musicSel.value; });
+      }
+      return sec("Quick jobs",
+        el("div", { class: "ed-audio-jobs" },
+          job("Make a ringtone", rangeOk() ? "from the selection, 30 s, faded" : "the loudest 30 s, faded", jobRingtone, "ring"),
+          job("Clean up a voice", "less noise, clearer, even level", jobCleanVoice, "voice"),
+          withClips.length >= 2 ? job("Voice over music", "music ducks under the voice", jobVoiceOverMusic, "duck") : null),
+        musicSel ? el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Music track (for Voice over music)" })), musicSel) : null,
+        note(withClips.length >= 2 ? "Each job sets things you can still change in the inspector, then opens Export with the right preset." : "Each job sets things you can still change in the inspector, then opens Export with the right preset. Add a second file (music) for Voice over music."));
+    }
     function projectPanel() {
       const list = el("ul", { class: "ed-audio-markers" });
       for (const m of [...S.markers].sort((a, b) => a.t - b.t)) {
@@ -4615,11 +5591,12 @@
         } catch (e) { loudOut.textContent = `Could not measure: ${e.message || e}`; }
         analyze.disabled = false;
       });
-      return [sec("Project",
+      return [quickJobs(), sec("Project",
         slider({ label: "Master volume", min: -40, max: 12, step: 0.5, def: 0, get: () => S.masterDb, set: (v) => { S.masterDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "master" }),
         rateField(),
         check("Crossfade overlapping clips", () => S.xfade !== false, (on) => { S.xfade = on; }, "params", "Where two clips on a track overlap, one fades out as the other fades in (equal power, no dip).")),
         tempoSection(),
+        recordingSection(),
         sec("Loudness",
           check("Limit peaks", () => lim().on, (on) => { lim().on = on; }, "params", "A brick-wall limiter on the mix: nothing goes over the ceiling, so you can turn up without clipping."),
           slider({ label: "Ceiling", min: -6, max: 0, step: 0.1, def: -1, get: () => lim().ceiling, set: (v) => { lim().ceiling = v; lim().on = true; }, fmt: (v) => `${v.toFixed(1)} dBTP`, kind: "params", key: "limc" }),
@@ -4937,6 +5914,7 @@
         el("h2", { text: "Open audio" }),
         el("p", { text: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and MKV work. Add more files to mix them on separate tracks.` }),
         el("div", { class: "ed-audio-drop__b" }, browse, recB, pasteB, sample),
+        el("p", { class: "ed-audio-drop__jobs", text: "Then pick a quick job in the inspector: make a ringtone, clean up a voice recording, or put a voice over music." }),
         el("small", { text: "Everything stays in this tab. Nothing is uploaded." }),
         TOUCH ? null : el("small", { class: "ed-audio-drop__k" }, "Press ", el("kbd", { text: "?" }), " for keyboard shortcuts.")));
       emptyEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); emptyEl.classList.add("is-over"); } });
@@ -5072,7 +6050,8 @@
         el("button", { type: "button", "data-v": "all", onClick: () => { EXP.scope = "all"; expRefresh(); } }),
         el("button", { type: "button", "data-v": "sel", onClick: () => { EXP.scope = "sel"; expRefresh(); } }),
         el("button", { type: "button", "data-v": "regions", onClick: () => { EXP.scope = "regions"; expRefresh(); } }),
-        el("button", { type: "button", "data-v": "markers", onClick: () => { EXP.scope = "markers"; expRefresh(); } }));
+        el("button", { type: "button", "data-v": "markers", onClick: () => { EXP.scope = "markers"; expRefresh(); } }),
+        el("button", { type: "button", "data-v": "tracks", title: "One file per track, each as long as the project, so they line up when you load them into another editor", onClick: () => { EXP.scope = "tracks"; EXP.ring = false; if (EXP.preset === "ring") EXP.preset = ""; expRefresh(); } }));
       const segCh = el("div", { class: "ed-audio-seg", role: "group", "aria-label": "Channels" },
         el("button", { type: "button", "data-v": "0", text: "Auto", title: "Mono when every source is mono and nothing is panned or has reverb, otherwise stereo", onClick: custom(() => { EXP.ch = 0; }) }),
         el("button", { type: "button", "data-v": "2", text: "Stereo", onClick: custom(() => { EXP.ch = 2; }) }),
@@ -5132,8 +6111,14 @@
     const cutPoints = () => [...new Set(S.markers.filter((m) => m.end == null).map((m) => m.t))].filter((t) => t > 0.01 && t < projectDur() - 0.01).sort((a, b) => a - b);
     const safeName = (n) => (n || "audio").replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "audio";
     /** The parts an export writes: one for the project or the selection, one per region, or one per stretch between markers. */
+    /** Tracks that sound in the mix (not muted, and soloed when anything is): one stem each. */
+    const stemTracks = () => { const anySolo = S.tracks.some((t) => t.solo); return S.tracks.filter((t) => t.clips.length && trackLevel(t, anySolo) > 0); };
     function exportParts() {
       const base = safeName(S.name);
+      if (EXP.scope === "tracks") {
+        const ts = stemTracks(), pad = String(ts.length).length, end = projectDur();
+        return ts.map((t, i) => ({ from: 0, to: end, only: t.id, name: `${String(i + 1).padStart(Math.max(2, pad), "0")} ${safeName(t.name)}` }));
+      }
       if (EXP.scope === "regions") {
         const regs = regionsOf();
         const pad = String(regs.length).length;
@@ -5160,12 +6145,16 @@
       if (EXP.scope === "sel" && !rangeOk()) EXP.scope = "all";
       if (EXP.scope === "regions" && !regionsOf().length) EXP.scope = "all";
       if (EXP.scope === "markers" && !cutPoints().length) EXP.scope = "all";
+      if (EXP.scope === "tracks" && stemTracks().length < 2) EXP.scope = "all";
       const fcur = FORMATS.find((f) => f.id === EXP.fmt);
       if (!fcur || !fmtOk(fcur)) EXP.fmt = "wav";
       for (const b of u.segPre.children) b.setAttribute("aria-pressed", String(b.dataset.p === EXP.preset));
       for (const b of u.segFmt.children) { const f = FORMATS.find((x) => x.id === b.dataset.v); b.setAttribute("aria-pressed", String(b.dataset.v === EXP.fmt)); b.hidden = !fmtOk(f); if (f.id === "m4a") b.textContent = EXP.ring ? "M4R (iPhone)" : "M4A (AAC)"; }
       u.mp3Note.hidden = mp3Ok;
-      const [bAll, bSel, bReg, bMk] = u.segScope.children;
+      const [bAll, bSel, bReg, bMk, bStem] = u.segScope.children;
+      const nStem = stemTracks().length;
+      bStem.textContent = nStem > 1 ? `Each track (${nStem} stems)` : "Each track (one track)";
+      bStem.disabled = nStem < 2; bStem.hidden = S.tracks.filter((t) => t.clips.length).length < 2;
       bAll.textContent = `Whole project (${fmtDur(projectDur())})`;
       bSel.textContent = rangeOk() ? `Selection (${fmtDur(sel.range.b - sel.range.a)})` : "Selection (none)";
       bSel.disabled = !rangeOk();
@@ -5213,8 +6202,9 @@
       else if (EXP.fmt === "opus" || EXP.fmt === "m4a") bytes = (dur * EXP.bitrate * 1000) / 8 * (nch === 1 && EXP.fmt === "opus" ? 0.6 : 1);
       else bytes = (dur * ({ 3: 110, 4: 130, 5: 160, 6: 190, 8: 256 }[EXP.quality] || 160) * 1000) / 8 * (nch === 1 ? 0.6 : 1);
       u.info.textContent = `${parts.length > 1 ? `${parts.length} files in a .zip · ` : ""}${fmtDur(dur)} · about ${fmtBytes(Math.round(bytes))}${EXP.fmt === "wav" ? "" : " (an estimate)"}`;
+      const stemNote = EXP.scope === "tracks" ? " Each stem has its track's volume, pan and effects, and the master volume; loudness normalisation and the master limiter are left out so the stems add up to the mix." : "";
       const ringNote = EXP.ring ? ` Ringtones are cut to ${RING_MAX} s from the start of the ${EXP.scope === "sel" ? "selection" : "project"}.${EXP.fmt === "m4a" ? " On an iPhone, add the .m4r file in Finder or iTunes." : " Android takes this file as it is; iPhones need M4R, which this browser cannot encode."}` : "";
-      u.note.textContent = (EXP.fmt === "wav" ? "WAV is written in this tab." : EXP.fmt === "m4a" ? "AAC is encoded by your browser." : `${FORMATS.find((f) => f.id === EXP.fmt).label} is encoded by the Rust engine${window.OXI_WASM_BRIDGE ? "" : " (not available on this page)"}. The first time loads the audio module (about 6 MB).`) + ringNote;
+      u.note.textContent = (EXP.fmt === "wav" ? "WAV is written in this tab." : EXP.fmt === "m4a" ? "AAC is encoded by your browser." : `${FORMATS.find((f) => f.id === EXP.fmt).label} is encoded by the Rust engine${window.OXI_WASM_BRIDGE ? "" : " (not available on this page)"}. The first time loads the audio module (about 6 MB).`) + ringNote + stemNote;
       u.go.disabled = !!exporting || dur < 0.01;
     }
     /** MP3 is offered only when the engine's manifest lists an encoder for it. */
@@ -5396,10 +6386,11 @@
           const p = parts[i], span = 100 / parts.length, base = i * span;
           const label = parts.length > 1 ? ` (${i + 1} of ${parts.length})` : "";
           setProg(base, `Rendering the mix${label}…`);
-          const rendered = await renderMaster(p.from, p.to, nch, orate, (q) => setProg(base + span * 0.5 * q, `Rendering the mix${label}… ${Math.round(q * 100)}%`));
+          const onP = (q) => setProg(base + span * 0.5 * q, `Rendering ${p.only ? "the stem" : "the mix"}${label}… ${Math.round(q * 100)}%`);
+          const rendered = p.only ? await renderMix({ from: p.from, to: p.to, channels: nch, sr: orate, onProgress: onP, only: p.only }) : await renderMaster(p.from, p.to, nch, orate, onP);
           if (exportCancelled) throw new Error("cancelled");
           const chans = chansOf(rendered);
-          if (EXP.norm) {
+          if (EXP.norm && !p.only) {
             setProg(base + span * 0.55, `Setting the loudness${label}…`);
             await new Promise((r) => setTimeout(r, 0));
             const r = normalizeTo(chans, orate, EXP.target);
@@ -5418,7 +6409,7 @@
         else {
           const seen = new Set();
           for (const f of files) { let n = f.name, k = 2; while (seen.has(n)) n = f.name.replace(/(\.[^.]+)$/, ` (${k++})$1`); f.name = n; seen.add(n); }
-          blob = zipStore(files); mime = "application/zip"; outName = `${safeName(S.name)} ${EXP.scope === "regions" ? "regions" : "parts"}.zip`;
+          blob = zipStore(files); mime = "application/zip"; outName = `${safeName(S.name)} ${EXP.scope === "regions" ? "regions" : EXP.scope === "tracks" ? "stems" : "parts"}.zip`;
         }
         setProg(100, "Done.");
         u.progWrap.hidden = true;
@@ -5441,13 +6432,15 @@
         expRefresh();
       }
     }
-    function openExport() {
+    function openExport(preset) {
       if (!hasClips()) { toast("Nothing to export yet. Add some audio first."); return; }
       if (exporting) { openDlg(expUi.dlg); return; }
       detectMp3();
       if (!expUi.dlg) buildExportDialog();
       if (rangeOk()) EXP.scope = "sel"; else EXP.scope = "all";
       expUi.progWrap.hidden = true; expUi.msg.hidden = true;
+      const pb = typeof preset === "string" && expUi.dlg.querySelector(`.ed-audio-preset[data-p="${preset}"]`);
+      if (pb) pb.click();
       expRefresh();
       openDlg(expUi.dlg);
     }
@@ -5528,7 +6521,28 @@
       get aac() { return aacOk; },
       /** Clean-up and stretch jobs still running (0 when every clip plays its final sound). */
       get busy() { return fxJobs.size + stretchJobs.size; },
-      get recording() { return rec ? { seconds: rec.frames / rec.sr, engine: rec.engine } : null; },
+      get recording() { return rec ? { seconds: rec.frames / rec.sr, engine: rec.engine, counting: !!rec.counting, punch: !!rec.punch, pos: recPos(rec) } : null; },
+      /** What the speakers get (after the master and the metronome) for `sec` seconds, as a 16-bit mono WAV in base64,
+       *  with the ac time of its first sample and the timeline clock then: for checks of live-only sound (the click). */
+      async captureOutput(sec) {
+        ensureAudio();
+        if (ac.state !== "running") await ac.resume();
+        const node = await recWorklet();
+        if (!node) return null;
+        const parts = [];
+        let n = 0, first = null;
+        node.port.onmessage = (e) => { const d = e.data || {}; if (d.l) { if (first == null) first = Number.isFinite(d.f) ? d.f / ac.sampleRate : ac.currentTime - d.l.length / ac.sampleRate; parts.push(d.l); n += d.l.length; } };
+        const sink = ac.createGain(); sink.gain.value = 0;
+        masterBus.connect(node); node.connect(sink); sink.connect(ac.destination);
+        await new Promise((res) => setTimeout(res, clamp(Number(sec) || 1, 0.1, 30) * 1000));
+        try { masterBus.disconnect(node); } catch { /* gone */ }
+        node.port.onmessage = null;
+        for (const x of [node, sink]) { try { x.disconnect(); } catch { /* gone */ } }
+        const out = new Float32Array(n); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+        const bytes = new Uint8Array(encodeWav([out], ac.sampleRate, 16));
+        let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return { sr: ac.sampleRate, start: first, wav: btoa(bin) };
+      },
       /** Draw times of the last frames (ms): count, mean, 95th percentile and the worst; reset() starts over. */
       perf: {
         get draws() { const n = Math.min(drawN, drawTimes.length); const a = Array.from(drawTimes.subarray(0, n)).sort((x, y) => x - y); return { n: drawN, mean: n ? a.reduce((x, y) => x + y, 0) / n : 0, p95: n ? a[Math.min(n - 1, Math.floor(n * 0.95))] : 0, max: n ? a[n - 1] : 0 }; },

@@ -285,7 +285,7 @@ try {
   const order1 = (await st()).tracks[0].clips[0].cleanOrder.join(',');
   r = await exportAs('wav', { ch: 1 });
   const gapGateFirst = lvl(r.file, 1.6, 1.95), toneGF = lvl(r.file, 2.1, 2.4);
-  check(order0 === 'declick,nr,deess,gate' && order1 === 'declick,gate,nr,deess', 'Moving Noise gate earlier twice puts it before noise reduction', `${order0} → ${order1}`);
+  check(order0 === 'lowcut,declick,nr,deess,gate' && order1 === 'lowcut,declick,gate,nr,deess', /* round 3 put the low cut first */ 'Moving Noise gate earlier twice puts it before noise reduction', `${order0} → ${order1}`);
   check(gapNrFirst < gapGateFirst - 10 && gapGateFirst < -45, 'Chain order matters: noise reduction then gate silences the pauses; gate first leaves the reduced hiss', `${gapNrFirst.toFixed(1)} vs ${gapGateFirst.toFixed(1)} dBFS`);
   await tick('Bypass all effects (hear the original)');
   await settle();
@@ -435,7 +435,7 @@ try {
     await tap(px(1), L.y + 60);
     await p.ev(`document.querySelector('[data-id=insp]').click(); true`); await sleep(500);
     const chain = await p.ev(`(() => { const rows = [...document.querySelectorAll('.ed-audio-insp .ed-audio-chain li')]; const bs = [...document.querySelectorAll('.ed-audio-insp .ed-audio-chain button')].map((x) => x.getBoundingClientRect()); const ins = document.querySelector('.ed-audio-insp'); return { rows: rows.length, minH: Math.min(...bs.map((r) => r.height)), minW: Math.min(...bs.map((r) => r.width)), over: ins.scrollWidth > ins.clientWidth + 1 }; })()`);
-    check(chain.rows === 8 && chain.minH >= 40 && chain.minW >= 40 && !chain.over, 'phone: the effect chain lists 8 effects with 40 px reorder buttons and no sideways scroll', JSON.stringify(chain));
+    check(chain.rows === 9 && chain.minH >= 40 && chain.minW >= 40 && !chain.over, 'phone: the effect chain lists 9 effects (the low cut joined in round 3) with 40 px reorder buttons and no sideways scroll', JSON.stringify(chain));
     await p.ev(`document.querySelector('.ed-audio-insp input[data-fx="echo"]').click(); true`);
     await sleep(200);
     check((await p.state()).tracks[0].clips[0].echo.on, 'phone: the chain switch turns Echo on');

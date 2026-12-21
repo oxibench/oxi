@@ -347,3 +347,57 @@ select.ed-audio-in { padding-right: 6px; }
 }
 .ed-audio-sec > .ed-audio-note + .ed-audio-fld, .ed-audio-sec > .ed-audio-eqtop + .ed-audio-note { margin-top: 6px; }
 .ed-audio-sec > .ed-audio-note:has(+ .ed-audio-fld) { margin-bottom: 10px; }
+
+/* ---- round 3: mixer */
+.ed-audio-mixer { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; min-height: 0; background: var(--bg-canvas); }
+.ed-audio-mix__h { display: flex; align-items: center; gap: 12px; height: 44px; flex: none; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.ed-audio-mix__h h2 { margin: 0; font: 600 14px var(--font-sans); }
+.ed-audio-mix__h .ed-audio-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-audio-mix__wrap { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 12px; overflow: hidden; }
+.ed-audio-mix__strips { flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding-bottom: 4px; }
+.ed-audio-strip { flex: none; width: 96px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto auto; gap: 8px; justify-items: center; padding: 10px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-surface); min-height: 0; }
+.ed-audio-strip.is-sel { border-color: var(--accent-primary); box-shadow: inset 0 0 0 1px var(--accent-border, var(--accent-primary)); }
+.ed-audio-strip.is-silent .ed-audio-strip__body { opacity: 0.45; }
+.ed-audio-strip--master { background: var(--bg-elevated); border-color: var(--border-strong); }
+.ed-audio-strip__name { width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font: 600 12.5px var(--font-sans); cursor: pointer; margin: 0; }
+.ed-audio-strip__name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-audio-strip__name:hover { background: var(--bg-sunken); }
+.ed-audio-strip__name--m { cursor: default; }
+.ed-audio-strip__name--m:hover { background: transparent; }
+.ed-audio-strip__name .ed-audio-dot { display: inline-block; }
+.ed-audio-strip__body { display: flex; gap: 10px; align-items: stretch; justify-content: center; min-height: 80px; height: 100%; }
+.ed-audio-strip__meter { width: 14px; height: 100%; min-height: 80px; border-radius: 3px; }
+.ed-audio-fader { writing-mode: vertical-lr; direction: rtl; width: 28px; height: 100%; min-height: 80px; margin: 0; accent-color: var(--accent-primary); cursor: pointer; }
+.ed-audio-fader:focus-visible, .ed-audio-strip__name:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.ed-audio-strip__db { font: 500 12px var(--font-mono); color: var(--text-primary); }
+.ed-audio-strip__panrow { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 30px; gap: 4px; align-items: center; }
+.ed-audio-strip__pan { font: 500 11px var(--font-mono); color: var(--text-secondary); text-align: right; }
+.ed-audio-strip__ms { display: flex; gap: 6px; }
+.ed-audio-strip__lim { width: auto; padding: 0 8px; }
+.ed-audio-strip__fx { margin: 0; min-height: 30px; font-size: 11px; line-height: 1.35; color: var(--text-tertiary); text-align: center; }
+@media (pointer: coarse) {
+  .ed-audio-fader { width: 40px; }
+  .ed-audio-strip { width: 104px; }
+  .ed-audio-strip__name { min-height: 40px; }
+}
+@media (max-width: 760px) {
+  .ed-audio-mix__wrap { padding: 8px; gap: 8px; }
+  .ed-audio-mix__h .ed-audio-note { display: none; }
+  .ed-audio-mix__h h2 { flex: 1; }
+}
+
+/* ---- round 3: keyboard access to clips (buttons over the lanes; the canvas keeps the pointer) */
+.ed-audio-clipnav { position: absolute; inset: 0; pointer-events: none; }
+.ed-audio-cnav { position: absolute; top: 4px; margin: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; pointer-events: none; color: transparent; font-size: 0; }
+.ed-audio-cnav.is-off { display: none; }
+.ed-audio-cnav:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 1px; box-shadow: 0 0 0 4px var(--accent-primary); }
+
+/* ---- round 3: quick jobs (project inspector) and the hint under Open audio */
+.ed-audio-jobs { display: grid; gap: 6px; }
+.ed-audio-job { display: grid; gap: 2px; justify-items: start; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--text-primary); font: 600 14px var(--font-sans); text-align: left; cursor: pointer; }
+.ed-audio-job small { font: 500 12px var(--font-sans); color: var(--text-tertiary); }
+.ed-audio-job:hover { border-color: var(--border-strong); }
+.ed-audio-job:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.ed-audio-drop p.ed-audio-drop__jobs { font-size: 13px; color: var(--text-tertiary); }
+@media (pointer: coarse) { .ed-audio-job { min-height: 48px; } }
+.ed-audio-jobs + .ed-audio-fld { margin-top: 6px; }

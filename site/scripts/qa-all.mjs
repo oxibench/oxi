@@ -85,6 +85,7 @@ const SUITES = [
   // Volume lines, ducking, crossfades, echo/reverb, karaoke, effect chain, tempo grid, history, ripple delete; a 60-minute file.
   ['audio-editor-r2', dev('audio-editor-r2.mjs'), [], {}, 5],
   ['audio-editor-long', dev('audio-editor-long.mjs'), [], {}, 5],
+  ['audio-editor-r3', dev('audio-editor-r3.mjs'), [], {}, 8],
   ['video-editor-e2e', dev('video-editor-e2e.mjs'), [], {}, 5],
   ['video-editor-verify', dev('video-editor-verify.mjs'), [], {}, 5],
   ['video-editor-ui', dev('video-editor-ui.mjs'), [], {}, 10],

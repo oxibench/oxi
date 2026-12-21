@@ -141,6 +141,7 @@ try {
       const r = n.getBoundingClientRect();
       if (!r.width || !r.height || n.closest('[hidden]') || n.closest('dialog:not([open])') || getComputedStyle(n).visibility === 'hidden') continue;
       if (n.type === 'file' || n.classList.contains('ed-audio-sr')) continue;
+      if (getComputedStyle(n).pointerEvents === 'none') continue; // not a tap target (the keyboard and screen-reader clip buttons; taps reach the canvas)
       const box = n.type === 'checkbox' ? (n.closest('label') || n).getBoundingClientRect() : r;
       if (Math.min(box.width, box.height) < 40 - 0.5) out.push((n.getAttribute('aria-label') || n.title || n.textContent || n.tagName).slice(0, 28) + ' ' + Math.round(box.width) + 'x' + Math.round(box.height));
     }

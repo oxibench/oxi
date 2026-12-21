@@ -37,15 +37,20 @@ export function exporter(b, dl, work) {
     const keep = path.join(work, `done-${Date.now()}`);
     fs.mkdirSync(keep, { recursive: true });
     for (const n of fs.existsSync(dl) ? fs.readdirSync(dl) : []) fs.renameSync(path.join(dl, n), path.join(keep, n));
-    await b.ev(`document.querySelector('[data-id=export]').click(); true`);
+    // opts.open === false: the dialog is already open (a quick job opened it with its preset); fmt null keeps the preset's format
+    if (opts.open !== false) await b.ev(`document.querySelector('[data-id=export]').click(); true`);
     await b.waitFor('document.querySelector("dialog.ed-audio-dlg[open] .ed-audio-seg")', 5000, 'export dialog');
-    await b.ev(`document.querySelector('dialog[open] .ed-audio-seg button[data-v=${fmt}]').click(); true`);
+    if (fmt) await b.ev(`document.querySelector('dialog[open] .ed-audio-seg button[data-v=${fmt}]').click(); true`);
     if (opts.scope) await b.ev(`document.querySelector('dialog[open] [aria-label="What to export"] button[data-v=${opts.scope}]').click(); true`);
     if (opts.ch) await b.ev(`document.querySelector('dialog[open] [aria-label=Channels] button[data-v="${opts.ch}"]').click(); true`);
     for (const [label, v] of [['Sample rate', opts.rate], ['Bit depth', opts.bits], ['Opus bitrate', opts.bitrate], ['MP3 bitrate', opts.mp3rate], ['Vorbis quality', opts.quality]]) {
       if (v) await b.ev(`(() => { const s = document.querySelector('dialog[open] select[aria-label="${label}"]'); s.value = '${v}'; s.dispatchEvent(new Event('change')); })()`);
     }
     if (opts.norm) await b.ev(`(() => { const c = document.querySelector('dialog[open] input[aria-label="Normalize loudness"]'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+    // false (not just missing) switches a setting off that an earlier preset may have left on
+    for (const [k, label] of [['norm', 'Normalize loudness'], ['fade', 'Fade the edges']]) {
+      if (opts[k] === false) await b.ev(`(() => { const c = document.querySelector('dialog[open] input[aria-label="${label}"]'); if (c && c.checked) { c.checked = false; c.dispatchEvent(new Event('change')); } return true; })()`);
+    }
     await b.ev(`document.querySelector('dialog[open] .ed-audio-dlg__f .ed-audio-primary').click(); true`);
     if (opts.cancelAfterMs != null) {
       await b.waitFor('!document.querySelector("dialog[open] .ed-audio-exp-prog").hidden', 10000, 'progress');
