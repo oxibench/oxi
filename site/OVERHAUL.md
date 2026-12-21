@@ -229,6 +229,15 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
   - Full qa-all 40/40 in 51m58s. Verified live: image background section 30/30, video reverse and pitch 18/18, sheet-editor-format 278/278, convert-matrix all pass.
   - Note: `qa-all.mjs` ignores `BASE`; to test the live site run the suite scripts directly with `BASE=<url>`.
 
+- 2026-12-21 (fbc6de81 … d137fa94; live as build 9127b28dc833):
+  - Round 1 and 2 for every area, one commit each: audio (fbc6de81, b5752fcb), video (3c7d6c53, 8875de76), doc and PDF (e51418ac, c2a1dfa5), sheet (14a79b0f, 68f12bb0), engine (927bd3f8, cabcaa47), image (d26ae4ae), tools (a4c12b29), shell (035fed56). What each round added and what is left is in `docs/overhaul/<area>.md`.
+  - `office-pdf` is now a secondary module, so PDF thumbnails load the 2.5 MB `pdf-render` instead of the 10 MB `office-pdf`.
+  - Audio editor: one Esc clears the whole selection, the selected track included, so a second Esc leaves the editor (d137fa94).
+  - qa-all now has 56 suites. A full run on a clean checkout of cabcaa47 passed 52 of them. The other four were `audio-editor-shell` (fixed in d137fa94, now 18/18) and three that need a local engine build or the `oxi` CLI, which a bare worktree doesn't have: `test-engine`, `offline-check` and `perf-check`. On d137fa94: `sheet-editor-round2` 169/169, `audio-editor-r2` 66/66, `audio-editor-e2e` 36/36.
+  - Verified live: `editors-shell-check audio-editor` 18/18, `sheet-editor-round2` 169/169, `convert-matrix-extra` 48/48, `shell-ux` clean. The first live run of `editors-shell-check` after each fresh deploy crashed Node with no message and passed on the re-run. `pdf-editor-progress` proxies through a local http server, so it cannot run against the live site; locally it passes 19/19.
+  - Deploy note: wrangler sees two Cloudflare accounts, so set `CLOUDFLARE_ACCOUNT_ID` to the oxibench account when deploying. Always stage with `stage-engine.mjs --out` as described under Deploy; copying `site/` as-is ships an unstamped service worker and the dev scripts.
+  - Not committed: round-3 agents for every area stopped at the usage limit partway through. Their unfinished edits are still in the working tree and are not tested. Review them and test them before any commit.
+
 ## Known gaps and next priorities
 
 - HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Stills (Grab frame, Extract frames at times) come straight from the browser's decoder, within ~2 dB PSNR of ffmpeg's own decode against the true test pattern; GIFs get lossless APNG frames and every-Nth-frame extraction takes the browser's stills of those frames; no frame tool goes through a lossy copy any more.
