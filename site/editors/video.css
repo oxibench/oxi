@@ -98,10 +98,25 @@
 .ed-video-check { height: auto; min-height: 28px; font-size: 13px; align-items: flex-start; line-height: 1.35; }
 .ed-video-check input { margin-top: 1px; accent-color: var(--accent-primary); }
 .ed-video-sec { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-canvas); }
-.ed-video-sec > summary { cursor: pointer; padding: 9px 12px; font-weight: 600; font-size: 12.5px; list-style: none; display: flex; justify-content: space-between; }
-.ed-video-sec > summary::after { content: "+"; color: var(--text-tertiary); }
-.ed-video-sec[open] > summary::after { content: "−"; }
+.ed-video-sec > summary { position: relative; cursor: pointer; padding: 9px 32px 9px 12px; font-weight: 600; font-size: 12.5px; list-style: none; display: flex; align-items: baseline; gap: 8px; border-radius: var(--radius-md); }
+.ed-video-sec > summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+/* Chevron: right when closed, down when open. */
+.ed-video-sec > summary::before { content: ""; position: absolute; right: 14px; top: 50%; width: 6px; height: 6px; border-right: 1.5px solid var(--text-tertiary); border-bottom: 1.5px solid var(--text-tertiary); transform: translate(0, -50%) rotate(-45deg); transition: transform var(--dur-fast) var(--ease-standard); }
+.ed-video-sec[open] > summary::before { transform: translate(0, -75%) rotate(45deg); }
+/* What is set in a closed group, after its name (also read out with it). */
+.ed-video-sec > summary[data-state]::after { content: attr(data-state); margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-size: 12px; color: var(--text-tertiary); }
+.ed-video-sec[open] > summary[data-state]::after { content: none; }
 .ed-video-sec > summary::-webkit-details-marker { display: none; }
+@media (prefers-reduced-motion: reduce) { .ed-video-sec > summary::before { transition: none; } }
+/* Inspector tabs: Edit · Colour · Audio · Speed · Motion (the ones a clip has). */
+.ed-video-itabs { position: sticky; top: -12px; z-index: 3; display: flex; min-height: 36px; margin: -4px -16px 0; padding: 0 8px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
+.ed-video-itab { flex: 1 1 auto; min-width: 0; height: 36px; padding: 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-secondary); font: 500 12.5px/1 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.ed-video-itab:hover { color: var(--text-primary); }
+.ed-video-itab[aria-selected="true"] { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--accent-primary); }
+.ed-video-itab:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.ed-video-ipane { display: grid; align-content: start; gap: 8px; }
+.ed-video-ipane[hidden] { display: none; }
+@media (pointer: coarse) { .ed-video-itab { height: 44px; } }
 .ed-video-sec-body { display: grid; gap: 12px; padding: 4px 12px 14px; }
 .ed-video-insp-meta { margin: 0; color: var(--text-tertiary); font-size: 12px; overflow-wrap: anywhere; }
 .ed-video-insp-actions { padding-top: 4px; }
@@ -482,3 +497,4 @@
 .ed-video-queue li.is-running .ed-video-queue-state { color: var(--accent-text); }
 .ed-video-queue li.is-failed .ed-video-queue-state { color: #ef4444; }
 .ed-video-dlg-btns { flex-wrap: wrap; }
+.ed-video-loud .ed-video-select--sm { width: auto; flex: 1 1 120px; height: 32px; }

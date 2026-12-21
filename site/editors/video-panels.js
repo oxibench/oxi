@@ -88,10 +88,32 @@
       input.addEventListener("change", () => app.commit({ fromInspector: true }));
       return field(label, input);
     }
+    /*
+     * A collapsible group. The user's choice to open or close a group is remembered (by title, in this browser), so a
+     * group stays the way it was left when the inspector is drawn again (after a trim, for another clip, next visit).
+     * open: the default when there is no remembered choice; FORCE opens it whatever was remembered.
+     */
+    const secPrefs = (() => { try { return JSON.parse(localStorage.getItem("oxi-video-insp") || "{}") || {}; } catch { return {}; } })();
+    if (!secPrefs.open || typeof secPrefs.open !== "object") secPrefs.open = {};
+    const savePrefs = () => { try { localStorage.setItem("oxi-video-insp", JSON.stringify(secPrefs)); } catch { /* private mode */ } };
+    const FORCE = 2;
     function section(title, open, ...kids) {
-      const d = h("details", { class: "ed-video-sec", open: open || null }, h("summary", { text: title }), h("div", { class: "ed-video-sec-body" }, ...kids));
+      const pref = secPrefs.open[title];
+      const isOpen = open === FORCE ? true : typeof pref === "boolean" ? pref : Boolean(open);
+      const d = h("details", { class: "ed-video-sec", open: isOpen || null }, h("summary", { text: title }), h("div", { class: "ed-video-sec-body" }, ...kids));
+      // Setting `open` while building queues one toggle event; that one is not the user's choice.
+      let initial = isOpen;
+      d.addEventListener("toggle", () => {
+        if (initial) { initial = false; if (d.open) return; }
+        secPrefs.open[title] = d.open;
+        savePrefs();
+        // Opened from elsewhere (a test, a link to a group) while its tab is hidden: show that tab.
+        if (d.open && d.dataset.tab && d.closest("[hidden]")) { showInspTab(d.dataset.tab, "keep"); d.scrollIntoView({ block: "nearest" }); }
+      });
       return d;
     }
+    /** A short line on a closed group saying what is set in it ("2× · reversed"); read out with the group's name. */
+    const stateOf = (d, text) => { if (d && text) d.querySelector("summary").dataset.state = text; return d; };
     const pct = (v) => `${Math.round(v * 100)}%`;
     const secs = (v) => `${(Math.round(v * 10) / 10).toFixed(1)} s`;
 
@@ -348,7 +370,7 @@
     let beatEvery = 1;
     function beatRow(c) {
       if (c.reverse || c.ramp || V.isFreeze(c)) return null;
-      const sel = h("select", { "aria-label": "Which beats to mark" },
+      const sel = h("select", { class: "ed-video-select ed-video-select--sm", "aria-label": "Which beats to mark" },
         ...[[1, "Every beat"], [2, "Every 2 beats"], [4, "Every bar (4 beats)"]].map(([v, t]) => h("option", { value: String(v), text: t, selected: v === beatEvery || null })));
       sel.addEventListener("change", () => { beatEvery = Number(sel.value) || 1; });
       return h("div", { class: "ed-video-loud" },
@@ -494,6 +516,7 @@
         if (!c) return;
         const next = keyframeSection(kfState.C, c, kfState.props, V.clipDur(c));
         next.open = kfState.el.open;
+        next.dataset.tab = kfState.el.dataset.tab || "";
         kfState.el.replaceWith(next);
         kfState.el = next;
       });
@@ -502,6 +525,8 @@
       const sel = app.selected();
       syncers = [];
       kfState = null;
+      const prevScroll = rightBody.scrollTop, prevClip = rightBody.dataset.clip;
+      rightBody.dataset.clip = "";
       rightBody.textContent = "";
       const title = sel.length === 1 ? ({ video: "Video clip", image: "Image", text: "Text", audio: "Audio clip" })[sel[0].type] : sel.length ? `${sel.length} clips` : "Inspector";
       rightHead.replaceChildren(h("h2", { text: title }), iconBtn("close", "Close inspector", () => closeSheets(), { class: "ed-video-sheet-close" }));
@@ -531,9 +556,17 @@
       const localT = () => app.t - (C(app.project).start || 0);
       /** A slider for a property that can have keyframes: it shows and edits the value at the playhead. */
       const anim = (label, prop, cfg) => slider(label, { ...cfg, get: () => V.animVal(C(app.project), prop, localT()), set: (p, v) => app.setAnim(C(p), prop, v) });
+      const keepScroll = prevClip === id ? prevScroll : 0;
+      rightBody.dataset.clip = id;
       rightBody.append(h("p", { class: "ed-video-insp-meta", text: `${m ? m.name + " · " : ""}${fmtDur(d)} · starts ${fmtTime(c.start, app.project.settings.fps)}` }));
+      // Groups go into tabs (Edit · Colour · Audio · Speed · Motion for a video), so a clip's settings fit on one or two
+      // screens; a closed group says what is set in it.
+      const panes = new Map();
+      const put = (tabId, el, state) => { if (!el) return; if (state) stateOf(el, state); if (el.tagName === "DETAILS") el.dataset.tab = tabId; if (!panes.has(tabId)) panes.set(tabId, []); panes.get(tabId).push(el); };
+      const isAV = c.type === "video" || c.type === "audio";
+      const fmtX = (v) => `${Math.round(v * 100) / 100}×`;
 
-      // Timing
+      // Timing: length and start (Edit tab); speed, ramp, reverse and freeze (Speed tab)
       const timing = [];
       if (c.type === "image" || c.type === "text" || V.isFreeze(c)) {
         const dIn = h("input", { type: "number", min: "0.1", max: "3600", step: "0.1", value: String(Math.round(d * 100) / 100) });
@@ -545,8 +578,11 @@
         sIn.addEventListener("change", () => app.edit((p) => { C(p).start = Math.max(0, Number(sIn.value) || 0); }));
         timing.push(field("Start (seconds)", sIn));
       }
-      if ((c.type === "video" || c.type === "audio") && !V.isFreeze(c)) {
-        timing.push(slider("Speed", { min: 0.25, max: 4, step: 0.05, get: () => C(app.project).speed, set: (p, v) => { C(p).speed = v; }, fmt: (v) => `${Math.round(v * 100) / 100}×` }),
+      if (V.isFreeze(c)) timing.push(h("p", { class: "ed-video-hint", text: `A still of ${m ? m.name : "the clip"} at ${fmtTime(c.freeze, app.project.settings.fps)}.` }));
+      if (timing.length) put("edit", section("Timing", true, ...timing), `${fmtDur(d)}${c.track !== "main" ? ` from ${fmtTime(c.start, app.project.settings.fps)}` : ""}`);
+      if (isAV && !V.isFreeze(c)) {
+        const speed = [];
+        speed.push(slider("Speed", { min: 0.25, max: 4, step: 0.05, get: () => C(app.project).speed, set: (p, v) => { C(p).speed = v; }, fmt: fmtX }),
           h("div", { class: "sx-seg ed-video-seg ed-video-speedpresets", role: "group", "aria-label": "Speed presets" },
             ...[0.5, 1, 1.5, 2].map((v) => h("button", { type: "button", "aria-pressed": String(c.speed === v), text: `${v}×`, onClick: () => app.edit((p) => { C(p).speed = v; }) }))),
           c.type === "audio" || (m && m.hasAudio) ? check("Keep pitch", () => C(app.project).keepPitch !== false, (p, v) => { C(p).keepPitch = v; }, { rebuild: true }) : null);
@@ -557,33 +593,47 @@
           const pitchHint = !sound ? "" : !varies ? (c.reverse ? "Sound plays backwards at its own pitch." : "")
             : c.keepPitch === false ? "Keep pitch off: sound speeds up and slows down like tape, so its pitch changes."
               : `Keep pitch on: sound keeps its pitch at any speed${V.rampOf(c) ? ", along the ramp" : ""}${c.reverse ? ", and in reverse" : ""}.`;
-          timing.push(pitchHint ? h("p", { class: "ed-video-hint", text: pitchHint }) : null,
+          speed.push(pitchHint ? h("p", { class: "ed-video-hint", text: pitchHint }) : null,
             select("Speed ramp", [["", "None"], ...Object.entries(V.RAMPS).map(([k, r]) => [k, r.name])], () => c.ramp || "", (p, v) => { C(p).ramp = v || null; }),
             check("Reverse", () => c.reverse, (p, v) => { C(p).reverse = v; }, { rebuild: true }),
             c.ramp || c.reverse ? h("p", { class: "ed-video-hint", text: `${c.ramp ? "The speed follows the ramp, times the speed above." : ""}${c.ramp && c.reverse ? " " : ""}${c.reverse ? "The clip plays backwards." : ""}` }) : null);
         }
-        if (c.type === "video") timing.push(h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.freezeFrame(2) }, icon("pause", 15), h("span", { text: "Freeze frame at playhead (2 s)" })));
+        if (c.type === "video") speed.push(h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.freezeFrame(2) }, icon("pause", 15), h("span", { text: "Freeze frame at playhead (2 s)" })));
+        put("speed", section("Speed", true, ...speed), [fmtX(c.speed || 1), c.ramp && V.RAMPS[c.ramp] ? V.RAMPS[c.ramp].name : "", c.reverse ? "reversed" : ""].filter(Boolean).join(" · "));
       }
-      if (V.isFreeze(c)) timing.push(h("p", { class: "ed-video-hint", text: `A still of ${m ? m.name : "the clip"} at ${fmtTime(c.freeze, app.project.settings.fps)}.` }));
-      if (timing.length) rightBody.append(section("Timing", true, ...timing));
 
-      if (c.type === "text") rightBody.append(...textControls(C, c));
+      if (c.type === "text") {
+        const [txt, font, box, pos, ani] = textControls(C, c);
+        put("text", txt, `“${(c.text.content || "").split("\n")[0].slice(0, 24)}”`);
+        put("text", font, `${(FONT_NAMES.find(([k]) => k === c.text.font) || ["", "Sans"])[1]} ${c.text.size}`);
+        put("text", box, [c.text.bg ? "box" : "", c.text.outline ? "outline" : "", c.text.shadow ? "shadow" : ""].filter(Boolean).join(" · ") || "None");
+        put("edit", pos);
+        put("motion", ani, [c.text.animIn, c.text.animOut].map((k) => (TEXT_ANIMS_IN.find(([v]) => v === k) || ["", ""])[1]).filter((x) => x && x !== "None").join(" → ") || "None");
+      }
 
       // Frame
       if (c.type === "video" || c.type === "image") {
         const custom = c.fit === "custom";
-        rightBody.append(section("Position and size", true,
+        put("edit", section("Position and size", true,
           seg("Fit", [["fit", "Fit"], ["fill", "Fill"], ["custom", "Custom"]], () => c.fit, (p, v) => { const x = C(p); x.fit = v; if (v === "custom" && !x.scale) x.scale = 1; }, { rebuild: true }),
           c.track === "main" && c.fit !== "fill" ? check("Blurred background behind it", () => c.bgBlur, (p, v) => { C(p).bgBlur = v; }) : null,
-          select("Motion", [["", "None"], ...Object.entries(V.MOTIONS).map(([k, mo]) => [k, mo.name])], () => c.motion || "", (p, v) => { C(p).motion = v || null; }),
-          c.type === "image" ? h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", title: "Zoom in and out on every picture in turn, like a slideshow", onClick: () => {
-            let i = 0;
-            app.edit((p) => { for (const x of V.mainClips(p).concat(p.clips.filter((q) => q.track !== "main"))) if (x.type === "image") x.motion = i++ % 2 ? "zoomout" : "zoomin"; });
-            app.toast(`Gentle zooms on ${i} picture${i === 1 ? "" : "s"}.`);
-          } }, h("span", { text: "Zoom every picture (slideshow)" })) : null,
           custom || V.kfList(c, "scale") ? anim("Scale", "scale", { min: 0.05, max: 4, step: 0.01, fmt: pct }) : null,
           anim("Horizontal position", "x", { min: -1, max: 1, step: 0.005, fmt: pct }),
           anim("Vertical position", "y", { min: -1, max: 1, step: 0.005, fmt: pct }),
+          slider("Rotation", { min: -180, max: 180, step: 1, get: () => C(app.project).rotate, set: (p, v) => { C(p).rotate = v; }, fmt: (v) => `${v}°` }),
+          h("div", { class: "ed-video-btnrow" },
+            iconBtn("rotl", "Rotate left 90°", () => app.edit((p) => { const x = C(p); x.rotate = ((((x.rotate || 0) - 90 + 180) % 360) + 360) % 360 - 180; })),
+            iconBtn("rotr", "Rotate right 90°", () => app.edit((p) => { const x = C(p); x.rotate = ((((x.rotate || 0) + 90 + 180) % 360) + 360) % 360 - 180; })),
+            iconBtn("fliph", "Flip horizontally", () => app.edit((p) => { C(p).flipH = !C(p).flipH; }), { attrs: { "aria-pressed": String(c.flipH) } }),
+            iconBtn("flipv", "Flip vertically", () => app.edit((p) => { C(p).flipV = !C(p).flipV; }), { attrs: { "aria-pressed": String(c.flipV) } }),
+            h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset", onClick: () => app.edit((p) => { Object.assign(C(p), { x: 0, y: 0, scale: 1, rotate: 0, flipH: false, flipV: false, crop: { l: 0, t: 0, r: 0, b: 0 }, fit: C(p).track === "main" ? "fit" : "custom" }); }) }))),
+          [{ fit: "Fit", fill: "Fill", custom: `Custom ${pct(c.scale || 1)}` }[c.fit] || "Fit", c.bgBlur && c.fit !== "fill" && c.track === "main" ? "blurred bars" : "", c.rotate ? `${c.rotate}°` : "", c.flipH || c.flipV ? "flipped" : ""].filter(Boolean).join(" · "));
+        const cr = c.crop || {};
+        const cropped = ["l", "t", "r", "b"].filter((k) => cr[k] > 0);
+        put("edit", section("Crop", cropped.length > 0,
+          ...["l", "t", "r", "b"].map((k) => slider({ l: "Left", t: "Top", r: "Right", b: "Bottom" }[k], { min: 0, max: 0.45, step: 0.005, get: () => C(app.project).crop[k], set: (p, v) => { C(p).crop[k] = v; }, fmt: pct }))),
+          cropped.length ? cropped.map((k) => `${{ l: "left", t: "top", r: "right", b: "bottom" }[k]} ${pct(cr[k])}`).join(" · ") : "None");
+        put("edit", section("Layout", Boolean(c.box),
           h("span", { class: "ed-video-label", text: "Picture in picture" }),
           h("div", { class: "sx-seg ed-video-seg ed-video-pip", role: "group", "aria-label": "Picture in picture" },
             ...[["tl", "Top left", -1, -1], ["tr", "Top right", 1, -1], ["bl", "Bottom left", -1, 1], ["br", "Bottom right", 1, 1], ["c", "Centre", 0, 0]].map(([k, label, sx, sy]) =>
@@ -594,28 +644,8 @@
                 if (x.kf) { delete x.kf.x; delete x.kf.y; delete x.kf.scale; }
                 x.x = sx * (0.5 - sc / 2 - 0.04); x.y = sy * (0.5 - sc / 2 - 0.04);
               }) }))),
-          ...splitControls([c.id], c),
-          slider("Rotation", { min: -180, max: 180, step: 1, get: () => C(app.project).rotate, set: (p, v) => { C(p).rotate = v; }, fmt: (v) => `${v}°` }),
-          h("div", { class: "ed-video-btnrow" },
-            iconBtn("rotl", "Rotate left 90°", () => app.edit((p) => { const x = C(p); x.rotate = ((((x.rotate || 0) - 90 + 180) % 360) + 360) % 360 - 180; })),
-            iconBtn("rotr", "Rotate right 90°", () => app.edit((p) => { const x = C(p); x.rotate = ((((x.rotate || 0) + 90 + 180) % 360) + 360) % 360 - 180; })),
-            iconBtn("fliph", "Flip horizontally", () => app.edit((p) => { C(p).flipH = !C(p).flipH; }), { attrs: { "aria-pressed": String(c.flipH) } }),
-            iconBtn("flipv", "Flip vertically", () => app.edit((p) => { C(p).flipV = !C(p).flipV; }), { attrs: { "aria-pressed": String(c.flipV) } }),
-            h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset", onClick: () => app.edit((p) => { Object.assign(C(p), { x: 0, y: 0, scale: 1, rotate: 0, flipH: false, flipV: false, crop: { l: 0, t: 0, r: 0, b: 0 }, fit: C(p).track === "main" ? "fit" : "custom" }); }) })),
-          h("h3", { class: "ed-video-subhead", text: "Crop" }),
-          ...["l", "t", "r", "b"].map((k) => slider({ l: "Left", t: "Top", r: "Right", b: "Bottom" }[k], { min: 0, max: 0.45, step: 0.005, get: () => C(app.project).crop[k], set: (p, v) => { C(p).crop[k] = v; }, fmt: pct })),
-        ));
-        rightBody.append(section("Colour", Boolean((c.look && c.look !== "none") || c.temp || c.tint),
-          h("span", { class: "ed-video-label", text: "Looks" }),
-          h("div", { class: "ed-video-chiprow ed-video-looks", role: "group", "aria-label": "Looks" },
-            ...Object.entries(V.LOOKS).map(([k, lk]) => h("button", { type: "button", class: "ed-video-chip", "aria-pressed": String((c.look || "none") === k), text: lk.name, onClick: () => app.edit((p) => { C(p).look = k; }) }))),
-          slider("Temperature", { min: -1, max: 1, step: 0.01, get: () => C(app.project).temp || 0, set: (p, v) => { C(p).temp = v; }, fmt: (v) => (v > 0 ? `+${Math.round(v * 100)} warm` : v < 0 ? `${Math.round(v * 100)} cool` : "0") }),
-          slider("Tint", { min: -1, max: 1, step: 0.01, get: () => C(app.project).tint || 0, set: (p, v) => { C(p).tint = v; }, fmt: (v) => (v > 0 ? `+${Math.round(v * 100)} magenta` : v < 0 ? `${Math.round(v * 100)} green` : "0") }),
-          slider("Brightness", { min: 0, max: 2, step: 0.01, get: () => C(app.project).brightness, set: (p, v) => { C(p).brightness = v; }, fmt: pct }),
-          slider("Contrast", { min: 0, max: 2, step: 0.01, get: () => C(app.project).contrast, set: (p, v) => { C(p).contrast = v; }, fmt: pct }),
-          slider("Saturation", { min: 0, max: 2, step: 0.01, get: () => C(app.project).saturation, set: (p, v) => { C(p).saturation = v; }, fmt: pct }),
-          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset colour", onClick: () => app.edit((p) => { Object.assign(C(p), { look: "none", temp: 0, tint: 0, brightness: 1, contrast: 1, saturation: 1 }); }) })));
-        rightBody.append(section("Curves and LUT", Boolean(V.hasCurves(c.curves) || (c.lut && c.lut.id)), ...gradeControls(C, c)));
+          ...splitControls([c.id], c)),
+          c.box ? "In a split screen" : c.fit === "custom" && (c.scale || 1) < 0.6 ? "Picture in picture" : "Full frame");
         if (c.type === "video") {
           const sb = c.stab || {};
           const rt = app.rtOf(c.media) || {};
@@ -624,14 +654,30 @@
           if (sb.on && !V.stabTracks.has(c.media) && !rt.stabState && rt.status === "ready") setTimeout(() => app.analyseStab(c.media), 0);
           const state = !sb.on ? "" : rt.stabState === "making" ? `Measuring the shake… ${Math.round((rt.stabP || 0) * 100)} %` : rt.stabState === "queued" ? "Measuring the shake next…"
             : rt.stabState === "failed" ? "This browser cannot read this video's frames, so it cannot be steadied." : P ? `Steady. It zooms in ${Math.round((P.z - 1) * 100)} % to hide the moving edges.` : "";
-          rightBody.append(section("Stabilise", Boolean(sb.on),
+          put("edit", section("Stabilise", Boolean(sb.on),
             check("Steady shaky footage", () => Boolean(sb.on), (p, v) => { const x = C(p); x.stab = { strength: 0.5, ...(x.stab || {}), on: v }; if (v) setTimeout(() => app.analyseStab(c.media), 0); }, { rebuild: true }),
             sb.on ? slider("Smoothness", { min: 0, max: 1, step: 0.05, get: () => (C(app.project).stab ? C(app.project).stab.strength : 0.5), set: (p, v) => { if (C(p).stab) C(p).stab.strength = v; }, fmt: (v) => (v < 0.34 ? "Light" : v < 0.67 ? "Medium" : "Strong") }) : null,
             state ? h("p", { class: "ed-video-hint ed-video-stabstate", role: "status", text: state }) : null,
-            sb.on ? h("p", { class: "ed-video-hint", text: "Removes shake, not rotation. Stronger smoothing zooms in more." }) : null));
+            sb.on ? h("p", { class: "ed-video-hint", text: "Removes shake, not rotation. Stronger smoothing zooms in more." }) : null),
+          sb.on ? `On · ${(sb.strength ?? 0.5) < 0.34 ? "light" : (sb.strength ?? 0.5) < 0.67 ? "medium" : "strong"}` : "Off");
         }
+        const tweaked = Boolean(c.temp || c.tint || (c.brightness ?? 1) !== 1 || (c.contrast ?? 1) !== 1 || (c.saturation ?? 1) !== 1);
+        put("colour", section("Colour", true,
+          h("span", { class: "ed-video-label", text: "Looks" }),
+          h("div", { class: "ed-video-chiprow ed-video-looks", role: "group", "aria-label": "Looks" },
+            ...Object.entries(V.LOOKS).map(([k, lk]) => h("button", { type: "button", class: "ed-video-chip", "aria-pressed": String((c.look || "none") === k), text: lk.name, onClick: () => app.edit((p) => { C(p).look = k; }) }))),
+          slider("Temperature", { min: -1, max: 1, step: 0.01, get: () => C(app.project).temp || 0, set: (p, v) => { C(p).temp = v; }, fmt: (v) => (v > 0 ? `+${Math.round(v * 100)} warm` : v < 0 ? `${Math.round(v * 100)} cool` : "0") }),
+          slider("Tint", { min: -1, max: 1, step: 0.01, get: () => C(app.project).tint || 0, set: (p, v) => { C(p).tint = v; }, fmt: (v) => (v > 0 ? `+${Math.round(v * 100)} magenta` : v < 0 ? `${Math.round(v * 100)} green` : "0") }),
+          slider("Brightness", { min: 0, max: 2, step: 0.01, get: () => C(app.project).brightness, set: (p, v) => { C(p).brightness = v; }, fmt: pct }),
+          slider("Contrast", { min: 0, max: 2, step: 0.01, get: () => C(app.project).contrast, set: (p, v) => { C(p).contrast = v; }, fmt: pct }),
+          slider("Saturation", { min: 0, max: 2, step: 0.01, get: () => C(app.project).saturation, set: (p, v) => { C(p).saturation = v; }, fmt: pct }),
+          h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset colour", onClick: () => app.edit((p) => { Object.assign(C(p), { look: "none", temp: 0, tint: 0, brightness: 1, contrast: 1, saturation: 1 }); }) })),
+          [c.look && c.look !== "none" && V.LOOKS[c.look] ? V.LOOKS[c.look].name : "", tweaked ? "adjusted" : ""].filter(Boolean).join(" · ") || "None");
+        const lutName = c.lut && c.lut.id ? ((app.project.luts || []).find((x) => x.id === c.lut.id) || {}).name : "";
+        put("colour", section("Curves and LUT", Boolean(V.hasCurves(c.curves) || (c.lut && c.lut.id)), ...gradeControls(C, c)),
+          [V.hasCurves(c.curves) ? "curves" : "", lutName ? `${lutName}${(c.lut.mix ?? 1) < 1 ? ` ${pct(c.lut.mix)}` : ""}` : ""].filter(Boolean).join(" · ") || "None");
         const key = c.key || {};
-        rightBody.append(section("Chroma key (green screen)", Boolean(key.on),
+        put("colour", section("Chroma key (green screen)", Boolean(key.on),
           check("Remove a colour", () => key.on, (p, v) => { const x = C(p); x.key = { color: "#00ff00", sim: 0.4, smooth: 0.08, spill: 0.5, ...(x.key || {}), on: v }; }, { rebuild: true }),
           key.on ? h("div", { class: "sx-seg ed-video-seg", role: "group", "aria-label": "Key colour" },
             ...[["#00ff00", "Green"], ["#0000ff", "Blue"]].map(([col, name]) => h("button", { type: "button", "aria-pressed": String((key.color || "").toLowerCase() === col), text: name, onClick: () => app.edit((p) => { C(p).key.color = col; }) }))) : null,
@@ -643,22 +689,33 @@
           key.on ? slider("Strength", { min: 0.02, max: 1.2, step: 0.01, get: () => C(app.project).key.sim, set: (p, v) => { C(p).key.sim = v; }, fmt: pct }) : null,
           key.on ? slider("Edge softness", { min: 0, max: 0.5, step: 0.01, get: () => C(app.project).key.smooth, set: (p, v) => { C(p).key.smooth = v; }, fmt: pct }) : null,
           key.on ? slider("Spill removal", { min: 0, max: 1, step: 0.01, get: () => C(app.project).key.spill, set: (p, v) => { C(p).key.spill = v; }, fmt: pct }) : null,
-          key.on && c.track === "main" ? h("p", { class: "ed-video-hint", text: "Put a background under it: move this clip to an overlay track, or set the project background colour." }) : null));
-        rightBody.append(section("Opacity and fades", false,
+          key.on && c.track === "main" ? h("p", { class: "ed-video-hint", text: "Put a background under it: move this clip to an overlay track, or set the project background colour." }) : null),
+          key.on ? `On · ${key.color}` : "Off");
+        put("edit", section("Opacity and fades", false,
           anim("Opacity", "opacity", { min: 0, max: 1, step: 0.01, fmt: pct }),
           slider("Fade in", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeIn, set: (p, v) => { C(p).vfadeIn = v; }, fmt: secs }),
-          slider("Fade out", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeOut, set: (p, v) => { C(p).vfadeOut = v; }, fmt: secs }),
-        ));
+          slider("Fade out", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeOut, set: (p, v) => { C(p).vfadeOut = v; }, fmt: secs })),
+          [pct(c.opacity ?? 1), c.vfadeIn ? `in ${secs(c.vfadeIn)}` : "", c.vfadeOut ? `out ${secs(c.vfadeOut)}` : ""].filter(Boolean).join(" · "));
+        put("motion", section("Zoom and pan", Boolean(c.motion),
+          select("Motion", [["", "None"], ...Object.entries(V.MOTIONS).map(([k, mo]) => [k, mo.name])], () => c.motion || "", (p, v) => { C(p).motion = v || null; }),
+          h("p", { class: "ed-video-hint", text: "A slow zoom or pan over the whole clip (Ken Burns)." }),
+          c.type === "image" ? h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", title: "Zoom in and out on every picture in turn, like a slideshow", onClick: () => {
+            let i = 0;
+            app.edit((p) => { for (const x of V.mainClips(p).concat(p.clips.filter((q) => q.track !== "main"))) if (x.type === "image") x.motion = i++ % 2 ? "zoomout" : "zoomin"; });
+            app.toast(`Gentle zooms on ${i} picture${i === 1 ? "" : "s"}.`);
+          } }, h("span", { text: "Zoom every picture (slideshow)" })) : null),
+          c.motion && V.MOTIONS[c.motion] ? V.MOTIONS[c.motion].name : "None");
       }
       if (c.type === "text") {
-        rightBody.append(section("Fade", false,
+        put("edit", section("Fade", false,
           anim("Opacity", "opacity", { min: 0, max: 1, step: 0.01, fmt: pct }),
           slider("Fade in", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeIn, set: (p, v) => { C(p).vfadeIn = v; }, fmt: secs }),
-          slider("Fade out", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeOut, set: (p, v) => { C(p).vfadeOut = v; }, fmt: secs })));
+          slider("Fade out", { min: 0, max: Math.min(5, d), step: 0.1, get: () => C(app.project).vfadeOut, set: (p, v) => { C(p).vfadeOut = v; }, fmt: secs })),
+          [pct(c.opacity ?? 1), c.vfadeIn ? `in ${secs(c.vfadeIn)}` : "", c.vfadeOut ? `out ${secs(c.vfadeOut)}` : ""].filter(Boolean).join(" · "));
       }
       // Audio
       if (c.type === "audio" || (c.type === "video" && m && m.hasAudio)) {
-        rightBody.append(section("Audio", true,
+        put("audio", section("Audio", true,
           c.type === "video" && c.detached ? h("p", { class: "ed-video-hint", text: "This clip's audio is on an audio track. Delete that clip and turn off “detached” to bring it back." }) : null,
           check("Mute this clip", () => c.muted, (p, v) => { C(p).muted = v; }),
           anim("Volume", "volume", { min: 0, max: 2, step: 0.01, fmt: pct }),
@@ -669,35 +726,71 @@
           slider("Fade out", { min: 0, max: Math.min(10, d), step: 0.1, get: () => C(app.project).afadeOut, set: (p, v) => { C(p).afadeOut = v; }, fmt: secs }),
           c.type === "video" ? (c.detached
             ? check("Audio detached", () => true, (p, v) => { if (!v) C(p).detached = false; })
-            : h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.detachAudio(c) }, icon("link", 15), h("span", { text: "Detach audio to its own track" }))) : null,
-        ));
+            : h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.detachAudio(c) }, icon("link", 15), h("span", { text: "Detach audio to its own track" }))) : null),
+          c.muted ? "Muted" : [`Volume ${pct(c.volume ?? 1)}`, c.role === "voice" ? "voice" : "", c.detached ? "detached" : ""].filter(Boolean).join(" · "));
       } else if (c.type === "video") {
-        rightBody.append(section("Audio", false, h("p", { class: "ed-video-hint", text: m && m.hasAudio === false ? "This video has no sound." : "Reading the sound…" })));
+        put("audio", section("Audio", true, h("p", { class: "ed-video-hint", text: m && m.hasAudio === false ? "This video has no sound." : "Reading the sound…" })), m && m.hasAudio === false ? "No sound" : "");
       }
       // Keyframes
       const props = c.type === "audio" ? ["volume"] : c.type === "text" ? ["x", "y", "scale", "opacity"]
         : ["x", "y", "scale", "opacity", ...((m && m.hasAudio && !c.detached && !V.isFreeze(c)) ? ["volume"] : [])];
       const kfSec = keyframeSection(C, c, props, d);
       kfState = { el: kfSec, C, id, props };
-      rightBody.append(kfSec);
+      put(c.type === "audio" ? "audio" : "motion", kfSec);
       // Transition into this clip
+      let tsec = null;
       if (c.track === "main") {
         const main = V.mainClips(app.project);
         const i = main.findIndex((x) => x.id === id);
         if (i > 0) {
-          const tsec = section("Transition from the previous clip", focusTransition || Boolean(c.trans),
+          tsec = section("Transition from the previous clip", focusTransition ? FORCE : Boolean(c.trans),
             select("Type", [["none", "None"], ...TRANSITIONS], () => (c.trans ? c.trans.type : "none"), (p, v) => { const x = C(p); x.trans = v === "none" ? null : { type: v, dur: x.trans ? x.trans.dur : 0.5 }; }),
             c.trans ? slider("Duration", { min: 0.1, max: 2, step: 0.05, get: () => (C(app.project).trans || {}).dur, set: (p, v) => { const x = C(p); if (x.trans) x.trans.dur = v; }, fmt: secs }) : null);
-          rightBody.append(tsec);
-          if (focusTransition) setTimeout(() => tsec.scrollIntoView({ block: "nearest" }), 0);
+          put("edit", tsec, c.trans ? `${(TRANSITIONS.find(([k]) => k === c.trans.type) || ["", c.trans.type])[1]} · ${secs(c.trans.dur)}` : "None");
         }
       }
+      // The tabs this clip has, in a fixed order; the last tab used stays chosen from clip to clip.
+      const TAB_NAMES = [["text", "Text"], ["edit", "Edit"], ["colour", "Colour"], ["audio", "Audio"], ["speed", "Speed"], ["motion", "Motion"]];
+      const tabs = TAB_NAMES.filter(([k]) => panes.has(k));
+      if (focusTransition) secPrefs.tab = "edit";
+      let cur = tabs.some(([k]) => k === secPrefs.tab) ? secPrefs.tab : tabs[0][0];
+      const bar = h("div", { class: "ed-video-itabs", role: "tablist", "aria-label": "Clip settings" });
+      const paneEls = new Map();
+      for (const [k, label] of tabs) {
+        const pid = nid();
+        const b = h("button", { type: "button", role: "tab", id: pid + "t", class: "ed-video-itab", dataset: { tab: k }, "aria-controls": pid, text: label });
+        b.addEventListener("click", () => showInspTab(k, true));
+        bar.append(b);
+        paneEls.set(k, [b, h("div", { class: "ed-video-ipane", role: "tabpanel", id: pid, "aria-labelledby": pid + "t", dataset: { tab: k } }, ...panes.get(k))]);
+      }
+      bar.addEventListener("keydown", (e) => {
+        const i = tabs.findIndex(([k]) => k === cur);
+        const j = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
+        if (j === null) return;
+        e.preventDefault(); e.stopPropagation();
+        const k = tabs[(j + tabs.length) % tabs.length][0];
+        showInspTab(k, true);
+        paneEls.get(k)[0].focus();
+      });
+      showInspTab = (k, user) => {
+        if (!paneEls.has(k)) return;
+        cur = k;
+        // The tab stays chosen for the next clip (and the next visit); a click on a tab starts at its top.
+        if (user) { secPrefs.tab = k; savePrefs(); if (user !== "keep") rightBody.scrollTop = 0; }
+        for (const [kk, [b, pane]] of paneEls) { const on = kk === k; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; pane.hidden = !on; }
+      };
+      if (tabs.length > 1) rightBody.append(bar);
+      for (const [, [, pane]] of paneEls) rightBody.append(pane);
+      showInspTab(cur);
       rightBody.append(h("div", { class: "ed-video-btnrow ed-video-insp-actions" },
         h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.splitAt() }, icon("split", 15), h("span", { text: "Split" })),
         h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.duplicateSelected() }, icon("copy", 15), h("span", { text: "Duplicate" })),
         h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.deleteSelected() }, icon("trash", 15), h("span", { text: "Delete" }))));
+      if (keepScroll) rightBody.scrollTop = keepScroll;
+      if (focusTransition && tsec) setTimeout(() => tsec.scrollIntoView({ block: "nearest" }), 0);
       focusTransition = false;
     }
+    let showInspTab = () => {};
 
     /* ---------------- split screen */
     let layGap = 0, layRound = false;
@@ -913,9 +1006,10 @@
         graphBox.replaceChildren(...(gp ? easeGraph(C, c, gp, segOf(gp)) : []));
       }
       refreshGraph();
-      return section("Keyframes", any,
+      const nKf = props.reduce((n, pr) => n + (V.kfList(c, pr) || []).length, 0);
+      return stateOf(section("Keyframes", any,
         h("p", { class: "ed-video-hint", text: inside ? "Add a keyframe, move the playhead, then change the value: the clip animates between keyframes." : "Move the playhead over this clip to add keyframes." }),
-        ...rows, graphBox);
+        ...rows, graphBox), nKf ? `${nKf} keyframe${nKf === 1 ? "" : "s"}` : "None");
     }
     /**
      * The shape of one easing (time across, value up, with room above and below for overshoot). A custom curve
@@ -1173,6 +1267,7 @@
     }
     const codecName = (c) => !c ? "" : c.startsWith("avc1") ? "H.264" : c.startsWith("vp09") ? "VP9" : c.startsWith("av01") ? "AV1" : c === "vp8" ? "VP8" : c.startsWith("mp4a") ? "AAC" : c === "opus" ? "Opus" : c;
     function renderExport() {
+      loadQueue();
       const s = exSettings();
       const res = ex.res || s.res;
       const { W, H } = V.dims(s, res);
@@ -1312,6 +1407,7 @@
         const base = tag;
         for (let i = 2; queue.jobs.some((j) => j.tag === tag && j.opts.format === ex.format); i++) tag = base ? `${base}-${i}` : String(i);
         queue.jobs.push({ opts, tag, label: [pr0 ? pr0.name : null, fmtName, dimsText, ex.aspect !== "project" ? s.aspect : null].filter(Boolean).join(" · "), state: "waiting", result: null });
+        storeQueue();
         renderExport();
       } }, icon("plus", 16), h("span", { text: "Add to queue" }));
       let qEl = null;
@@ -1319,11 +1415,11 @@
         const STATE = { waiting: "", running: "exporting…", done: "", failed: "failed", cancelled: "cancelled", skipped: "not exported" };
         qEl = h("div", { class: "ed-video-queue", role: "group", "aria-label": "Export queue" },
           h("div", { class: "ed-video-queue-head" }, h("b", { text: `Queue · ${queue.jobs.length} file${queue.jobs.length === 1 ? "" : "s"}` }),
-            queue.running ? null : h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { queue.jobs = []; renderExport(); } })),
+            queue.running ? null : h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { queue.jobs = []; storeQueue(); renderExport(); } })),
           h("ol", {}, ...queue.jobs.map((j, i) => h("li", { class: `is-${j.state}`, dataset: { state: j.state } },
             h("span", { class: "ed-video-queue-name", text: j.label }),
             h("span", { class: "ed-video-queue-state", text: j.result ? `${j.result.name} · ${fmtBytes(j.result.size)}` : STATE[j.state] }),
-            queue.running ? null : iconBtn("close", `Remove ${j.label} from the queue`, () => { queue.jobs.splice(i, 1); renderExport(); }, { size: 14, class: "ed-video-ib--xs" })))),
+            queue.running ? null : iconBtn("close", `Remove ${j.label} from the queue`, () => { queue.jobs.splice(i, 1); storeQueue(); renderExport(); }, { size: 14, class: "ed-video-ib--xs" })))),
         );
       }
       const allBtn = queue.jobs.length ? h("button", { type: "button", class: "btn btn--primary ed-video-queuego", disabled: queue.running || ex.busy || null, onClick: () => app.exportQueue.run() }, icon("download", 16), h("span", { text: `Export all ${queue.jobs.length}` })) : null;
@@ -1334,13 +1430,27 @@
     /* ---------------- export queue */
     const JOB_KEYS = ["format", "res", "quality", "range", "mp3rate", "gifW", "gifFps", "fps", "aspect", "frame", "preset", "limitMB", "customMB"];
     const queue = { jobs: [], running: false, stop: false };
+    // The queue is kept in the project (autosave and project files), without the results of a run.
+    let qSrc;
+    function loadQueue() {
+      if (queue.running || app.project.exportQueue === qSrc) return;
+      qSrc = app.project.exportQueue;
+      queue.jobs = (Array.isArray(qSrc) ? qSrc : []).map((j) => ({ opts: { ...j.opts }, tag: j.tag || "", label: j.label || "", state: "waiting", result: null }));
+    }
+    function storeQueue() {
+      if (queue.jobs.length) app.project.exportQueue = queue.jobs.map((j) => ({ opts: { ...j.opts }, tag: j.tag, label: j.label }));
+      else delete app.project.exportQueue;
+      qSrc = app.project.exportQueue;
+      app.saveSoon();
+    }
     app.exportQueue = {
-      get jobs() { return queue.jobs; },
+      get jobs() { loadQueue(); return queue.jobs; },
       /** Add the dialog's current settings (or these) as a job. */
       add(job) { if (job) Object.assign(ex, job); renderExport(); const b = dlg.querySelector(".ed-video-queueadd"); if (b && !b.disabled) b.click(); return queue.jobs.length; },
-      clear() { if (!queue.running) { queue.jobs = []; renderExport(); } },
+      clear() { if (!queue.running) { queue.jobs = []; storeQueue(); renderExport(); } },
       /** Export every job in turn; resolves to the files (null for one that failed or was cancelled). */
       async run() {
+        loadQueue();
         if (queue.running || ex.busy || !queue.jobs.length) return [];
         queue.running = true; queue.stop = false;
         for (const j of queue.jobs) { j.state = "waiting"; j.result = null; }

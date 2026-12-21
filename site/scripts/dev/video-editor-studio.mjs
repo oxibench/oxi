@@ -510,7 +510,7 @@ if (run('ease')) await withEditor({ label: 'ease' }, async (b) => {
   r = await follows('bez', bezRef(0.7, 0, 0.2, 1.3));
   check(r.worst < 0.006, 'ease: custom: the exported dot follows cubic-bezier(0.7, 0, 0.2, 1.3)', `worst ${r.worst.toFixed(4)}; got ${r.got.map((x) => x.toFixed(3))}`);
   // Drag the first handle on the graph: one undo step.
-  const g = await E(`(()=>{ const c=document.querySelector('.ed-video-easegraph'); c.scrollIntoView({block:'center'}); const r=c.getBoundingClientRect(); return {l:r.left, t:r.top, w:r.width, h:r.height} })()`);
+  const g = await E(`(()=>{ const c=document.querySelector('.ed-video-easegraph'); const p=c.closest('.ed-video-ipane'); if (p && p.hidden) document.getElementById(p.getAttribute('aria-labelledby')).click(); const s=c.closest('details'); if (s) s.open=true; c.scrollIntoView({block:'center'}); const r=c.getBoundingClientRect(); return {l:r.left, t:r.top, w:r.width, h:r.height} })()`);
   const before = await E(`JSON.stringify(app.project.clips[0].kf.x[0].b)`);
   // Handle 1 is at (0.7, 0); find its pixel from the graph's own mapping: value range is recomputed from the curve.
   const hp = await E(`(()=>{ const c=document.querySelector('.ed-video-easegraph'); const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data; let n=0;

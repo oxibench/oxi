@@ -149,6 +149,25 @@
       duck: { on: bool(o.duck && o.duck.on), level: num(o.duck && o.duck.level, 0.3, 0, 1) },
     };
     if (o.captions && typeof o.captions === "object") p.captions = { burn: bool(o.captions.burn, true) };
+    // The export queue: at most 12 jobs, each rebuilt from the dialog's known settings.
+    const Q = [];
+    for (const j of (Array.isArray(o.exportQueue) ? o.exportQueue : []).slice(0, 12)) {
+      const q = j && typeof j === "object" && j.opts && typeof j.opts === "object" ? j.opts : null;
+      if (!q) continue;
+      const format = oneOf(q.format, ["mp4", "webm", "gif", "png", "mp3", "srt", "vtt"], null);
+      if (!format) continue;
+      Q.push({
+        opts: {
+          format, res: oneOf(q.res, NS.RESOLUTIONS, null), quality: oneOf(q.quality, ["low", "standard", "high", "max"], "standard"),
+          range: oneOf(q.range, ["all", "loop"], "all"), mp3rate: oneOf(q.mp3rate, [128, 192, 256, 320], 192), gifW: oneOf(q.gifW, [320, 480, 640, 800], 480),
+          gifFps: oneOf(q.gifFps, [8, 12, 15, 20], 12), fps: oneOf(q.fps, [24, 25, 30, 60], null), aspect: oneOf(q.aspect, ["project", ...Object.keys(NS.ASPECTS)], "project"),
+          frame: oneOf(q.frame, ["blur", "fit", "fill"], "fit"), preset: typeof q.preset === "string" && /^[a-z]{1,20}$/.test(q.preset) ? q.preset : null,
+          limitMB: num(q.limitMB, 0, -1, 100000), customMB: num(q.customMB, 50, 1, 100000),
+        },
+        tag: typeof j.tag === "string" && /^[\w-]{0,40}$/.test(j.tag) ? j.tag : "", label: str(j.label, format.toUpperCase(), 120),
+      });
+    }
+    if (Q.length) p.exportQueue = Q;
     // LUTs: at most 32, each a base64 table whose length matches its size exactly (video-grade.js).
     const lutIds = new Set();
     for (const L of (Array.isArray(o.luts) ? o.luts : []).slice(0, 32)) {

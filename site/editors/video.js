@@ -208,8 +208,10 @@
     /** Live change without a history step (slider drag); call app.commit() at the end. */
     app.live = (fn, opts = {}) => { app.begin(); fn(app.project); V.layout(app.project); changed({ ...opts, live: true }); };
     const restore = (json) => {
-      const keep = app.project.media;
+      const keep = app.project.media, keepQueue = app.project.exportQueue;
       app.project = JSON.parse(json);
+      // The export queue is not part of undo either: it stays as it is.
+      if (keepQueue) app.project.exportQueue = keepQueue; else delete app.project.exportQueue;
       // Imported media is not part of undo: keep items imported after that snapshot.
       for (const m of app.project.media) removedMedia.delete(m.id);
       for (const m of keep) if (!app.project.media.some((x) => x.id === m.id) && app.rt.has(m.id) && !removedMedia.has(m.id)) app.project.media.push(m);
@@ -245,6 +247,8 @@
     /* ---------------- autosave */
     let saveTimer = 0, saveWarned = false;
     const hasWork = () => app.project.clips.length > 0 || app.project.media.length > 0;
+    /** Save soon without an undo step (for things that are not edits, such as the export queue). */
+    app.saveSoon = () => scheduleSave();
     function scheduleSave() {
       clearTimeout(saveTimer);
       if (app.frame) app.frame.status(hasWork() ? "saving" : "");
