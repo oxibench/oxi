@@ -3818,7 +3818,7 @@
       else if (k === "Escape") {
         if (menuEl) closeMenu();
         else if (sheetOpen) toggleSheet(false);
-        else if (sel.clips.size || sel.range || sel.marker || drag) { if (drag) { drag = null; snapGuide = null; } clearSelection(); }
+        else if (sel.clips.size || sel.range || sel.marker || drag) { if (drag) { drag = null; snapGuide = null; } sel.track = null; syncRows(); clearSelection(); } // one Esc drops the whole selection, so a second Esc leaves
         else if (playing) pause();
         else if (sel.track && trackById(sel.track)) { sel.track = null; syncRows(); renderInspector(true); markDirty(); announce("Project settings"); }
         else handled = false; // nothing to dismiss: the shell leaves the editor
