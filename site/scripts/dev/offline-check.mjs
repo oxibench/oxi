@@ -229,6 +229,8 @@ if (want(4)) {
   await ev(`document.querySelectorAll('.sx-toast__x').forEach((b) => b.click())`);
   await sleep(400);
   await ev(dropFileJs('x.mp4', 'video/mp4', Buffer.from('\u0000\u0000\u0000\u0018ftypmp42 not a real video')));
+  // Trim stays off until there is something to cut, so give it a start time.
+  await ev(`(() => { const f = [...document.querySelectorAll('.sx-sec--opts input')].find((i) => i.placeholder === 'e.g. 1:23.5'); if (f) { f.value = '1'; f.dispatchEvent(new Event('input', { bubbles: true })); f.dispatchEvent(new Event('change', { bubbles: true })); } })()`);
   await page.waitFor(`(() => { const b = document.querySelector('.sx-act--rail'); return b && !b.disabled; })()`, { timeout: 10000 }).catch(() => false);
   await ev(`document.querySelector('.sx-act--rail').click()`);
   await sleep(700);
