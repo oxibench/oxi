@@ -8,6 +8,7 @@ const b = await launch();
 let fails = 0;
 const ok = (name, cond, extra = '') => { console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' ' + extra : ''}`); if (!cond) fails++; };
 const errors = [];
+const shots = process.env.SHOTS;
 
 /* ---------- desktop, light */
 let p = await b.page({ width: 1920, height: 1080, theme: 'light' });
@@ -215,6 +216,30 @@ await p.key('k', { meta: true, code: 75 }); await p.sleep(300);
 await p.type('match system'); await p.sleep(300);
 await p.key('Enter', { code: 13, text: '\r' }); await p.sleep(600);
 ok('palette "match my system" goes back to the system theme', (await p.ev('localStorage.getItem("oxi-theme")')) === null && (await p.ev('document.documentElement.dataset.theme')) === 'light');
+
+/* ---------- theme menu, opened with a real mouse click (a scripted click skips the menu) */
+for (const [w, h, mobile] of [[1440, 900, false], [1000, 700, false], [390, 844, true]]) {
+  for (const theme of ['dark', 'light']) {
+    const q = await b.page({ width: w, height: h, mobile, theme });
+    const tag = `theme menu ${w} ${theme}`;
+    await q.go(base + '#/', 1200);
+    const press = async (sel) => {
+      const c = await q.ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, ...c, button: 'left', clickCount: 1 }, q.sessionId);
+      await q.sleep(450);
+    };
+    await press('#theme-toggle');
+    if (shots) await q.shot(`${shots}/theme-menu-${w}-${theme}.png`, false);
+    const m = await q.ev(`(() => { const e = document.querySelector('.theme-menu'); if (!e) return null; const r = e.getBoundingClientRect(), t = document.querySelector('#theme-toggle').getBoundingClientRect(); const it = [...e.querySelectorAll('button')].map((x) => x.getBoundingClientRect());
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return { w: r.width, h: r.height, l: r.left, r: innerWidth - r.right, gap: r.top - t.bottom, stacked: it.every((x, i) => !i || x.top >= it[i - 1].bottom), icon: Math.max(...[...e.querySelectorAll('svg')].map((x) => x.getBoundingClientRect().width)), ticks: [...e.querySelectorAll('.theme-menu__on')].filter((x) => getComputedStyle(x).visibility === 'visible').length, onTop: e.contains(top), btnShift: Math.abs(t.height - document.querySelector('#theme-toggle').offsetHeight) }; })()`);
+    ok(`${tag}: a small list under the button`, m && m.w <= 240 && m.h <= 170 && m.gap >= 0 && m.gap <= 12 && m.l >= 0 && m.r >= 0 && m.stacked && m.icon <= 20 && m.ticks === 1 && m.onTop, JSON.stringify(m));
+    const other = theme === 'dark' ? 'light' : 'dark';
+    await press(`.theme-menu [data-pref="${other}"]`);
+    ok(`${tag}: choosing ${other} applies it and closes the menu`, await q.ev(`document.documentElement.dataset.theme === '${other}' && document.querySelector('.theme-menu').hidden && document.querySelector('.theme-menu').getBoundingClientRect().height === 0`));
+    await q.ev(`localStorage.removeItem('oxi-theme')`);
+    errors.push(...q.errors);
+  }
+}
 errors.push(...p.errors);
 
 /* ---------- search: verbs people use for the same job */
