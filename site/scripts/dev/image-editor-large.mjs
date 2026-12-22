@@ -189,6 +189,6 @@ try {
   note(`memory after export: ${rss2.toFixed(0)} MB`);
   check('the browser stays under 3 GB after a full-resolution export', rss2 < 3000, `${rss2} MB`);
 } catch (e) {
-  console.log('FAIL  large run crashed:', e && e.stack || e); process.exitCode = 1;
+  console.log('FAIL  large run crashed:', e && e.stack || e); process.exit(1);
 }
 t.finish(b);

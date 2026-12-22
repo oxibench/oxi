@@ -20,7 +20,9 @@ const hash = () => b.ev('location.hash');
 
 async function openEditor(from = '#/tools') {
   await b.goto(`${BASE}?mode=simple${from}`);
-  await sleep(800);
+  await sleep(500);
+  await b.ev(`document.querySelector('.ed-fr-dlg[open] [data-id=go]')?.click()`); // only the hash changed, so the editor asks first
+  await sleep(300);
   await b.ev(`location.hash = '#/t/image-editor'`);
   await b.until(`!!document.querySelector('.ed-image')`, 30000);
   await sleep(500);
@@ -109,7 +111,7 @@ try {
   /* ---- paste and drop anywhere on the page (ctx.acceptFiles) */
   await openEditor();
   // The editor restores the last session; start from an empty editor.
-  await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-top .ed-image-ib[aria-label="File and more"]').click(); await new Promise((r) => setTimeout(r, 50)); [...document.querySelectorAll('.ed-image-menui')].find((x) => /^New \\(/.test(x.textContent.trim())).click(); await new Promise((r) => setTimeout(r, 120)); document.querySelector('dialog[open] .ed-image-b--primary')?.click(); await new Promise((r) => setTimeout(r, 300)); } })()`);
+  await b.ev(`(async () => { const E = __T.ed(); if (E.S.doc) { document.querySelector('.ed-image-newb').click(); for (let i = 0; i < 40 && E.S.doc; i++) { await new Promise((r) => setTimeout(r, 100)); document.querySelector('.ed-fr-dlg[open] [data-id=go]')?.click(); } } })()`);
   check('the editor starts empty', await b.ev(`!${E}.S.doc`));
   const fileExpr = (name, col) => `(async () => { const f = await __T.file(${J(name)}, 200, 120, 'x.fillStyle = ${col}; x.fillRect(0, 0, w, h);'); const dt = new DataTransfer(); dt.items.add(f); return dt; })()`;
   await b.ev(`(async () => { const dt = await ${fileExpr('pasted.png', '"#c33"')}; document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
@@ -134,6 +136,7 @@ try {
   /* ---- an iPhone photo (HEIC) opens: decoded by the browser, 1200 × 800 */
   await openEditor();
   await b.ev(`(async () => { const r = await fetch('editors/sample-photo.heic'); __T.open(new File([await r.blob()], 'IMG_0001.heic', { type: 'image/heic' })); })()`);
+  await sleep(600); await b.ev(`document.querySelector('.ed-fr-dlg[open] [data-id=go]')?.click()`); // the pasted picture is in no file: it asks first
   await b.until(`${E}.S.doc && ${E}.S.doc.name === 'IMG_0001.heic' && !document.querySelector('.ed-image.is-busy')`, 60000).catch(() => {});
   const heic = await b.ev(`(() => { const d = ${E}.S.doc; return d ? [d.w, d.h, d.layers.length] : null; })()`);
   check('a HEIC photo opens as a 1200 × 800 document', JSON.stringify(heic) === '[1200,800,1]', J(heic));
@@ -184,6 +187,6 @@ try {
   await b.ev(`__T.tab('Layers')`).catch(() => {}); await sleep(400);
   if (shotDir) await b.shot(`${shotDir}/light-390-layers.png`);
 } catch (e) {
-  console.log('FAIL  shell run crashed:', (e && e.stack) || e); process.exitCode = 1;
+  check('the run finished', false, String((e && e.stack) || e));
 }
 t.finish(b);

@@ -86,6 +86,7 @@ const SUITES = [
   ['shell-ux', dev('shell-ux.mjs'), [], {}, 5],
   ['shell-r3', dev('shell-r3.mjs'), [], {}, 5],
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
+  ['used-states', dev('used-states.mjs'), [], {}, 20],
   ['editor-save', dev('editor-save.mjs'), [], {}, 20],
   // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],

@@ -6624,7 +6624,7 @@ void main() {
     function fileItems() {
       return [
         { label: "Add image as layer…", icon: "image", onClick: () => pick("layer"), disabled: !S.doc },
-        { label: "New canvas…", icon: "newFile", onClick: () => openNewCanvas() },
+        { label: "New blank canvas…", icon: "newFile", onClick: () => openNewCanvas() },
         { label: "Start from a template…", icon: "template", onClick: () => openStudio("openTemplates") },
         { label: "Try a sample photo", icon: "sparkle", onClick: () => openSample() },
         { sep: true },
