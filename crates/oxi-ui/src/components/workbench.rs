@@ -23,6 +23,9 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 };
 
 const CSS: &str = include_str!("workbench.css");
+
+/// The stored theme, else the system's preference.
+const LOAD_THEME_JS: &str = "let t = null; try { t = localStorage.getItem('oxi-theme'); } catch (e) {} return t === 'light' || t === 'dark' ? t : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');";
 const NATIVE: bool = cfg!(all(feature = "desktop", not(target_arch = "wasm32")));
 const SHOW_WATCH: bool = cfg!(not(target_arch = "wasm32"));
 /// The Models screen: local ML weights (download, verify, delete).
@@ -96,6 +99,14 @@ pub fn app() -> Element {
             let on = sound::parse_pref(&stored);
             SOUND_ON.store(on, Ordering::Relaxed);
             sound_on.set(on);
+        });
+        // As the web app does: the theme last picked here, else the system's.
+        spawn(async move {
+            if let Ok(value) = dioxus::document::eval(LOAD_THEME_JS).join::<String>().await
+                && value == "light"
+            {
+                theme.set(value);
+            }
         });
     });
     // Play each cue the session raises (export done, error, save) exactly once.
@@ -190,6 +201,9 @@ pub fn app() -> Element {
                         sfx(Sound::Click);
                         let next = if theme.read().as_str() == "dark" { "light" } else { "dark" };
                         theme.set(next.to_string());
+                        let _ = dioxus::document::eval(&format!(
+                            "try {{ localStorage.setItem('oxi-theme', '{next}'); }} catch (e) {{}}"
+                        ));
                     },
                     if theme_name == "dark" { "Light" } else { "Dark" }
                 }
@@ -589,6 +603,10 @@ fn page_nav(mut session: Session, snap: &Workbench) -> Element {
                 "‹"
             }
             span { class: "ob-num", "Page {shown} of {total}" }
+            // The preview stops at a few pages, so "of 8" must not read as the file's length.
+            if total == crate::preview::MAX_PREVIEW_PAGES {
+                span { class: "ob-meta", "previewed" }
+            }
             button {
                 class: "ob-btn ob-btn--ghost",
                 disabled: at + 1 >= total,
@@ -895,11 +913,13 @@ fn convert_tab(mut session: Session, snap: &Workbench) -> Element {
             {targets.into_iter().map(|target| {
                 let format = target.format.clone();
                 let pressed_now = selected.as_deref() == Some(format.as_str());
-                let code = present::badge_code(&format);
+                let code = present::format_label(&format);
+                let name = present::format_name(&format);
                 rsx! {
                     button {
                         key: "{format}",
                         class: "ob-pill",
+                        title: "{name}",
                         aria_pressed: pressed(pressed_now),
                         onclick: move |_| {
                             sfx(Sound::Click);
@@ -1128,13 +1148,19 @@ fn batch_view(
 ) -> Element {
     let dir = batch_dir.read().clone();
     let count = batch_paths.read().len();
+    let files = if count == 1 { "file" } else { "files" };
+    let about = match count {
+        0 => "Choose files to run the steps picked in Studio on each of them.".to_string(),
+        _ if dir.is_empty() => format!("{count} {files}"),
+        _ => format!("{count} {files} · output {dir}"),
+    };
     rsx! {
         section { class: "ob-batch",
             h2 { class: "ob-h3", "Batch" }
-            p { class: "ob-meta", "{count} files · output {dir}" }
+            p { class: "ob-meta", "{about}" }
             div { class: "ob-actions",
                 button {
-                    class: "ob-btn ob-btn--primary",
+                    class: if count == 0 { "ob-btn ob-btn--primary" } else { "ob-btn" },
                     onclick: move |_| pick_batch(batch_paths, batch_dir),
                     "Choose files…"
                 }
@@ -1147,14 +1173,16 @@ fn batch_view(
                 }
                 button {
                     class: "ob-btn ob-btn--primary",
-                    disabled: snap.running,
+                    disabled: snap.running || count == 0,
                     onclick: move |_| start_batch(session, cancel, batch_paths, batch_dir),
                     "Run batch"
                 }
-                button {
-                    class: "ob-btn",
-                    onclick: move |_| reveal_dir(&batch_dir.read()),
-                    "Open output folder"
+                if NATIVE && !dir.is_empty() {
+                    button {
+                        class: "ob-btn",
+                        onclick: move |_| reveal_dir(&batch_dir.read()),
+                        "Open output folder"
+                    }
                 }
             }
             div { class: "ob-queue",
@@ -1386,7 +1414,7 @@ fn pipeline_text(engine: &Engine, snap: &Workbench) -> (String, String) {
             } else {
                 snap.name.as_str()
             };
-            let output = output_name(input, &pipeline);
+            let output = crate::cli_gen::output_beside(input, &pipeline);
             let cli = cli_command(input, &output, &pipeline).unwrap_or_else(|err| err.to_string());
             let yaml = recipe_yaml(&pipeline).unwrap_or_else(|err| err.to_string());
             (cli, yaml)

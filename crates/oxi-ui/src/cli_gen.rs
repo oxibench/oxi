@@ -169,6 +169,19 @@ pub fn output_name(input_name: &str, pipeline: &Pipeline) -> String {
     }
 }
 
+/// [`output_name`] for a command run next to its input, where the same name
+/// would write over the file being read. Batch writes elsewhere and keeps it.
+pub fn output_beside(input_name: &str, pipeline: &Pipeline) -> String {
+    let name = output_name(input_name, pipeline);
+    if name != input_name.rsplit(['/', '\\']).next().unwrap_or(input_name) {
+        return name;
+    }
+    match name.split_once('.') {
+        Some((stem, ext)) => format!("{stem}-out.{ext}"),
+        None => format!("{name}-out"),
+    }
+}
+
 fn file_stem(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let lower = base.to_ascii_lowercase();

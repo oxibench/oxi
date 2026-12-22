@@ -22,7 +22,7 @@ const MAX_ROWS: usize = 20;
 /// Columns kept from a table preview.
 const MAX_COLS: usize = 12;
 /// Pages drawn for one document. Later pages stay available to the engine, not the strip.
-const MAX_PREVIEW_PAGES: usize = 8;
+pub const MAX_PREVIEW_PAGES: usize = 8;
 
 /// One rendered page.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -618,7 +618,6 @@ fn truncated_png_does_not_panic() {
 
 #[test]
 fn routes_preselect_tools_and_targets() {
-    assert_eq!(routes::landings().len(), 14);
     assert_eq!(
         parse_route("/transcribe").unwrap().tool_id,
         Some("ml.transcribe")
@@ -1613,4 +1612,67 @@ fn every_input_keeps_its_arrow_keys() {
         }
     }
     assert!(seen >= 4, "found {seen} fields");
+}
+
+#[test]
+fn convert_buttons_and_tool_names_read_as_words() {
+    for (format, label) in [
+        ("json", "JSON"),
+        ("yaml", "YAML"),
+        ("jpeg", "JPEG"),
+        ("webp", "WebP"),
+        ("docx", "DOCX"),
+        ("markdown", "Markdown"),
+    ] {
+        assert_eq!(crate::present::format_label(format), label);
+    }
+    assert_eq!(tool_label("pdf.to-pdfa"), "Convert to PDF/A");
+    assert_eq!(tool_label("pdf.from-images"), "Images to PDF");
+    assert_eq!(tool_label("text.encoding-convert"), "Convert text encoding");
+}
+
+#[test]
+fn a_file_is_only_offered_tools_that_read_it() {
+    let ids = |format: &str| -> Vec<String> {
+        let g = actions_for(engine().registry(), format).unwrap();
+        [g.convert, g.edit, g.organize, g.secure, g.extract]
+            .into_iter()
+            .flatten()
+            .map(|action| action.id)
+            .collect()
+    };
+    let pdf = ids("pdf");
+    for wrong in [
+        "font.split",
+        "data.format",
+        "archive.test",
+        "image.compress",
+        "text.diff",
+        "office.strip",
+    ] {
+        assert!(
+            !pdf.iter().any(|id| id == wrong),
+            "{wrong} offered for a PDF"
+        );
+    }
+    for right in ["pdf.compress", "archive.create", "crypto.encrypt"] {
+        assert!(
+            pdf.iter().any(|id| id == right),
+            "{right} missing for a PDF"
+        );
+    }
+    assert!(!pdf.iter().any(|id| id == "pdf.from-images"));
+    assert!(ids("png").iter().any(|id| id == "pdf.from-images"));
+    assert!(ids("ttf").iter().any(|id| id == "font.split"));
+    assert!(ids("json").iter().any(|id| id == "data.format"));
+    assert!(ids("markdown").iter().any(|id| id == "text.normalize"));
+}
+
+#[test]
+fn a_suggested_output_never_overwrites_the_input() {
+    let same = oxi::Pipeline::default();
+    assert_eq!(
+        crate::cli_gen::output_beside("report.pdf", &same),
+        "report-out.pdf"
+    );
 }

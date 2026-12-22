@@ -366,16 +366,6 @@ impl Workbench {
         self.install(engine, vec![file], true, true)
     }
 
-    /// Read `path` after the engine's input-size limit, then [`Self::open_bytes`].
-    pub fn open_path(&mut self, engine: &Engine, path: &Path) -> oxi::Result<()> {
-        let meta = std::fs::metadata(path).map_err(|err| OxiError::io(path.display(), err))?;
-        engine.config().limits.check_input(meta.len())?;
-        let bytes = std::fs::read(path).map_err(|err| OxiError::io(path.display(), err))?;
-        let name = file_label(path);
-        let file = open_one(engine, &name, bytes, Some(path.to_path_buf()))?;
-        self.install(engine, vec![file], true, true)
-    }
-
     /// Append probed files. An empty `files` is a no-op.
     ///
     /// A file that fails to probe is skipped. When every file fails, the error
@@ -461,13 +451,6 @@ impl Workbench {
         }
         self.active_index = index;
         self.bind_active(engine)
-    }
-
-    /// Show the file at `index` and draw its preview on this thread.
-    pub fn set_active(&mut self, engine: &Engine, index: usize) -> oxi::Result<()> {
-        self.focus_file(engine, index)?;
-        self.load_preview(engine);
-        Ok(())
     }
 
     /// Install already-probed files without drawing a preview.
@@ -1524,14 +1507,42 @@ fn applies(from: Kind, format: FormatId, tool: &dyn oxi::Tool) -> bool {
         };
     }
     match tool.signature().input {
-        Kind::Any => true,
+        Kind::Any => reads_any(tool.id(), format),
         Kind::Format(id) => Kind::Format(id) == from,
+        // The one IR tool that reads another family: pictures into a PDF.
+        Kind::Ir(_) if tool.id() == "pdf.from-images" => format
+            .info()
+            .is_some_and(|info| info.family == oxi::format::Family::Image),
         // IR tools stay in their own family. A PDF can reach a table, and that
         // route is real, but sheet.sort is not a PDF action.
         Kind::Ir(_) => format
             .info()
             .is_some_and(|info| family == info.family.as_str()),
     }
+}
+
+/// Which files a `Kind::Any` tool is worth offering for. The signature says it
+/// takes any bytes, but "Split font" on a PDF can only fail.
+fn reads_any(id: &str, format: FormatId) -> bool {
+    if matches!(
+        id,
+        "archive.create" | "crypto.encrypt" | "crypto.hash" | "crypto.verify"
+    ) {
+        return true;
+    }
+    let Some(info) = format.info() else {
+        return false;
+    };
+    let family = oxi::tool::family_of(id);
+    if family == "text" {
+        use oxi::format::Family;
+        return matches!(info.family, Family::Text | Family::Data)
+            || matches!(
+                info.id.as_str(),
+                "markdown" | "html" | "typst" | "csv" | "tsv" | "svg"
+            );
+    }
+    family == info.family.as_str()
 }
 
 fn intent_of(id: &str, role: Role) -> Intent {

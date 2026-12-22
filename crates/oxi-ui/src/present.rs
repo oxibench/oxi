@@ -71,6 +71,87 @@ pub fn progress_percent(done: u64, total: u64) -> u64 {
     done.saturating_mul(100) / total
 }
 
+/// Tools whose name built from the id would read badly ("Extract Images PDF", "Encoding Convert Text").
+const PLAIN_NAMES: &[(&str, &str)] = &[
+    ("archive.extract", "Extract files"),
+    ("archive.list", "List contents"),
+    ("archive.protect", "Protect archive"),
+    ("archive.test", "Test archive"),
+    ("archive.unlock", "Unlock archive"),
+    ("crypto.decrypt", "Decrypt file"),
+    ("crypto.encrypt", "Encrypt file"),
+    ("crypto.hash", "Checksum"),
+    ("crypto.keygen", "Make a key"),
+    ("crypto.strip", "Strip Metadata"),
+    ("crypto.verify", "Verify checksum"),
+    ("data.diff", "Compare data"),
+    ("data.format", "Format data"),
+    ("data.merge", "Merge data"),
+    ("data.minify", "Minify data"),
+    ("data.query", "Query data"),
+    ("data.sort-keys", "Sort keys"),
+    ("data.validate", "Validate data"),
+    ("font.coverage", "Font coverage"),
+    ("font.inspect", "Inspect font"),
+    ("font.rename", "Rename font"),
+    ("font.split", "Split font"),
+    ("font.subset", "Subset font"),
+    ("font.validate", "Validate font"),
+    ("image.auto-orient", "Fix orientation"),
+    ("image.color-convert", "Convert colours"),
+    ("image.edit-exif", "Edit EXIF"),
+    ("image.frames-join", "Join frames"),
+    ("image.frames-split", "Split into frames"),
+    ("image.icon-set", "Make icon set"),
+    ("image.strip", "Strip Metadata"),
+    ("office.compare", "Compare documents"),
+    ("office.compare-markup", "Compare with markup"),
+    ("office.extract-images", "Extract images"),
+    ("office.extract-text", "Extract text"),
+    ("office.find-replace", "Find and replace"),
+    ("office.stats", "Document statistics"),
+    ("office.template-fill", "Fill template"),
+    ("pdf.annotate", "Annotate PDF"),
+    ("pdf.extract-attachments", "Extract attachments"),
+    ("pdf.extract-images", "Extract images"),
+    ("pdf.extract-pages", "Extract pages"),
+    ("pdf.extract-tables", "Extract tables"),
+    ("pdf.fill-form", "Fill form"),
+    ("pdf.from-images", "Images to PDF"),
+    ("pdf.metadata", "Read metadata"),
+    ("pdf.ocr", "OCR PDF"),
+    ("pdf.page-numbers", "Add page numbers"),
+    ("pdf.set-metadata", "Set metadata"),
+    ("pdf.sign-visual", "Add signature"),
+    ("pdf.strip", "Strip Metadata"),
+    ("pdf.to-pdfa", "Convert to PDF/A"),
+    ("sheet.clean", "Clean sheet"),
+    ("sheet.dedupe", "Remove duplicates"),
+    ("sheet.filter", "Filter rows"),
+    ("sheet.head", "First rows"),
+    ("sheet.merge", "Merge sheets"),
+    ("sheet.schema", "Column types"),
+    ("sheet.select", "Pick columns"),
+    ("sheet.sort", "Sort rows"),
+    ("sheet.split", "Split sheet"),
+    ("sheet.stats", "Sheet statistics"),
+    ("slides.extract-images", "Extract images"),
+    ("slides.extract-notes", "Extract speaker notes"),
+    ("slides.extract-text", "Extract text"),
+    ("slides.merge", "Merge presentations"),
+    ("slides.outline", "Outline"),
+    ("slides.stats", "Presentation statistics"),
+    ("text.count", "Count words"),
+    ("text.diff", "Compare text"),
+    ("text.diff-report", "Comparison report"),
+    ("text.encoding-convert", "Convert text encoding"),
+    ("text.encoding-detect", "Detect text encoding"),
+    ("text.line-endings", "Line endings"),
+    ("text.normalize", "Normalize text"),
+    ("render.rasterize", "Render to image"),
+    ("render.to-svg", "Render to SVG"),
+];
+
 /// Title Case label for a registry id (`pdf.compress` → `Compress PDF`).
 pub fn tool_label(id: &str) -> String {
     match id {
@@ -100,7 +181,11 @@ pub fn tool_label(id: &str) -> String {
         "office.strip" | "slides.strip" | "sheet.strip" | "archive.strip" => {
             return "Strip Metadata".to_string();
         }
-        _ => {}
+        other => {
+            if let Some((_, name)) = PLAIN_NAMES.iter().find(|(id, _)| *id == other) {
+                return (*name).to_string();
+            }
+        }
     }
     let verb = title_words(&oxi::tool::verb_of(id).replace('.', " "));
     let family = match oxi::tool::family_of(id) {
@@ -186,6 +271,24 @@ pub fn badge_class(format: &str) -> &'static str {
         Some(Family::Audio) | Some(Family::Video) => "ob-badge fmt-media",
         _ => "ob-badge fmt-docs",
     }
+}
+
+/// What a "convert to" button says: the format's name when it is short ("JSON", "WebP"), else its id ("DOCX").
+/// The three-letter badge code would read "JSO", "YAM" or "JPE" there.
+#[must_use]
+pub fn format_label(format: &str) -> String {
+    match oxi::FormatId::from_id(format).and_then(|id| id.info()) {
+        Some(info) if info.name.len() <= 8 => info.name.to_string(),
+        _ => format.to_ascii_uppercase(),
+    }
+}
+
+/// The full name of a format, for tooltips.
+#[must_use]
+pub fn format_name(format: &str) -> String {
+    oxi::FormatId::from_id(format)
+        .and_then(|id| id.info())
+        .map_or_else(|| format.to_ascii_uppercase(), |info| info.name.to_string())
 }
 
 /// Two- or three-letter code shown inside a format badge.

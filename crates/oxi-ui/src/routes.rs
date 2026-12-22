@@ -168,11 +168,6 @@ const LANDINGS: &[Landing] = &[
     },
 ];
 
-/// Every landing page, in switcher order.
-pub fn landings() -> &'static [Landing] {
-    LANDINGS
-}
-
 /// Resolve `path` to a landing page.
 ///
 /// Accepts a query string, a fragment, a trailing slash, and a path with or
