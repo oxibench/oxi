@@ -449,7 +449,7 @@
     st.stale = true;
     if (st.run) st.run.cancel();
     let ok = false;
-    try { C.job(); ok = Boolean(cur()); st.err = null; st.ask = false; } catch (e) { st.err = e.message || null; st.ask = true; if (!e.message) { st.res = null; st.mode = "before"; } }
+    try { C.job(); ok = Boolean(cur()); st.err = null; st.ask = false; } catch (e) { st.err = e.message || null; st.ask = true; if (!e.message) { const had = st.res; st.res = null; st.mode = "before"; if (had && on()) drawStage(); } }
     const joins = C.st.steps.find((s) => C.many(s.id));
     if (joins && inputs().length < 2) { ok = false; st.err = `${C.nameOf(joins.id)} needs two or more files of this kind. Add them on the left.`; st.ask = true; }
     if (ok && liveOk()) timer = setTimeout(() => run(), 280);

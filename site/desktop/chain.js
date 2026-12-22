@@ -52,7 +52,7 @@
   /** The families whose other tools show under "More" for a kind. */
   const MORE = { pdf: ["pdf", "render"], image: ["image", "ml", "apple"], doc: ["office", "text"], slides: ["slides"], table: ["sheet"], data: ["data", "text"], audio: ["audio"], video: ["video"], archive: ["archive"], font: ["font"], svg: ["render"], other: [] };
   const HIDDEN = /^(crypto\.keygen|crypto\.strip|pdf\.ocr|pdf\.linearize|render\.|ml\.(ocr|remove-bg)$)/; // doubles of a curated tool, or not a step
-  const HIDDEN_OPTS = new Set(["model_dir", "schema_version"]);
+  const HIDDEN_OPTS = new Set(["model_dir", "schema_version", "page_separator"]);
 
   /* ------------------------------------------------------------------ words: [name, what it does] */
   const WORD = {
@@ -95,7 +95,7 @@
     "pdf.watermark": { $first: ["text", "opacity", "size", "position"], opacity: { slider: [0.05, 1, "", 0.05] }, size: { slider: [12, 144, " pt"] }, scale: { label: "Logo scale", slider: [0.1, 1, "", 0.05] }, angle: { slider: [0, 90, "°"] }, behind: { label: "Behind the page content" } },
     "pdf.page-numbers": { $first: ["format", "position", "size"], format: { label: "Text", hint: "{n} is the page, {total} the count" }, size: { slider: [6, 24, " pt"] }, start: { label: "Start at" } },
     "pdf.crop": { $first: ["margin", "pages"], margin: { label: "Trim from each side", placeholder: "e.g. 20 or 10mm" }, rect: { label: "Or an exact rectangle" } },
-    "pdf.split": { every: { label: "Pages per file", placeholder: "1" }, ranges: { label: "Or ranges", placeholder: "1-3, 4-8" } },
+    "pdf.split": { $first: ["every", "ranges"], every: { label: "Pages per file", placeholder: "1" }, ranges: { label: "Or ranges", placeholder: "1-3, 4-8" } },
     "pdf.extract-pages": { pages: { label: "Pages to keep", placeholder: "1-3, 7" } },
     "pdf.reorder": { order: { label: "New order", placeholder: "3,1,2 or reverse" } },
     "pdf.protect": { $first: ["user_password", "no_print", "no_copy", "no_modify"], user_password: { label: "Password", secret: true, need: true }, owner_password: { label: "Owner password", secret: true }, no_print: { label: "Forbid printing" }, no_copy: { label: "Forbid copying text" }, no_modify: { label: "Forbid editing" } },

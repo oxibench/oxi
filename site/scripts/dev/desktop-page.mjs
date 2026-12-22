@@ -296,6 +296,7 @@ if (!fs.existsSync(built)) {
     await p.click(`document.querySelector('.wk-menu .wk-ib')`);
     check(await until(() => p.ev(`localStorage.getItem('oxi.recipes') === '[]'`)), 'recipes: and can be deleted');
     await p.ev(`(() => { const c = OXI_NATIVE.chain; c.st.steps = []; c.st.to = ''; c.st.name = ''; c.changed('steps'); return 1; })()`);
+    check(await until(() => p.ev(`document.querySelector('.wk-view img').alt === 'box.png' && !document.querySelector('.wk-modes')`)), 'studio: without steps the original is on screen again');
   });
 
   await section('models', async () => {
