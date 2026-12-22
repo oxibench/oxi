@@ -1,0 +1,31 @@
+[package]
+name = "oxi-desktop"
+description = "Oxibench desktop app: the web app in a native window, with the native engine behind it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["window"]
+# The native window. Without it the library, the bridge and `--serve` still build and test.
+window = ["dep:wry", "dep:tao", "dep:rfd"]
+# Local AI models on the native engine.
+ml = ["oxi/ml"]
+
+[dependencies]
+serde_json.workspace = true
+wry = { version = "0.53.5", optional = true }
+tao = { version = "0.34.8", optional = true }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+oxi = { workspace = true, features = ["default"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxi = { workspace = true, features = ["default", "apple"] }
