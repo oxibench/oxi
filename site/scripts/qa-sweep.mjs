@@ -608,6 +608,8 @@ const SEARCH_TOP1 = [
     ['powerpoint to pdf','pptx-to-pdf'],
     ['markdown to pdf','md-to-pdf'],
     ['pdf to text','pdf-extract-text'],
+    ['extract images from pdf','pdf-images'],
+    ['get pictures out of a pdf','pdf-images'],
   ['excel to csv','xlsx-to-csv'],
     ['csv to excel','convert-any'],
     ['csv to json','csv-to-json'],

@@ -683,7 +683,7 @@
       case "favorites": return { name: "fav" };
       case "open": return { name: "home" };
       case "shared": return { name: "shared" };
-      default: return { name: "home" };
+      default: return { name: "home", unknown: true };
     }
   }
 
@@ -781,6 +781,7 @@
       }
       return;
     }
+    if (route.unknown) { toast("That page does not exist. Here is the home page.", "warn"); go("#/", { replace: true }); return; }
     root.removeAttribute("data-route");
     setDrawer(false);
     closeMenu(false);
