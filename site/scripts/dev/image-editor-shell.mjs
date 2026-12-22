@@ -148,7 +148,10 @@ try {
 
   /* ---- light theme inside the shell */
   await b.ev(`(async () => { const E = __T.ed(); const dt = await ${fileExpr('x', '"#c33"')}; })()`).catch(() => {});
-  await b.ev(`document.querySelector('#theme-toggle').click()`); await sleep(500);
+  await b.ev(`document.querySelector('#theme-toggle').click()`);
+  // The colours are read only after the cross-fade; on a busy machine it starts late.
+  for (let i = 0; i < 60; i++) { await sleep(150); if (i > 2 && await b.ev(`document.documentElement.getAttribute('data-theme') === 'light' && !document.documentElement.classList.contains('theme-fading')`)) break; }
+  await sleep(300);
   const theme = await b.ev(`document.documentElement.getAttribute('data-theme')`);
   check('the shell theme toggle switches to light', theme === 'light', String(theme));
   const tools = [['Move', 'Move'], ['Adjust', 'Adjust'], ['Filters', 'Filters'], ['Layers', 'Layers']];

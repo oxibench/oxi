@@ -39,7 +39,7 @@ New suite `site/scripts/dev/image-editor-design.mjs` (sections: effects text wra
 
 ## Not done (and why)
 - Multi-select (several layers moved or aligned together) and layer groups: the selection is a single layer throughout the editor; changing that touches most tools and is a round of its own.
-- Ready-made design templates: no assets to ship under a clear licence; blank canvases with social sizes and crop-to-size cover the sizing part.
+- Ready-made design templates were skipped in this round; built in round 3 below, drawn entirely by our own code.
 
 ## Verification (2026-12-21, after the last change)
 - `image-editor-design` (new): 172/172, 74–163 s depending on machine load.
@@ -53,4 +53,27 @@ New suite `site/scripts/dev/image-editor-design.mjs` (sections: effects text wra
 - Layer groups: a click picks the group, ⌘-click one member; collapse, hide, arrange, drag in and out, export a group.
 - Undo gives back the selection the undone edit acted on.
 - Suite: `image-editor-r2.mjs` (multi 23, align 8, groups 20).
-- Not built: ready-made templates, history thumbnails, export to several sizes at once, batch edits.
+- The four items left open here (templates, history thumbnails, several sizes, batch) are built in round 3 below.
+
+## Round 3 (2026-12-22): templates, history thumbnails, several sizes, batch
+
+New files, loaded at idle after the editor starts (and so cached for offline use then): `editors/image-templates.js`, `editors/image-studio.js`.
+
+- **Templates** (19): from the empty screen, the New canvas dialog and the menu. Social, video, banners, print and invitations. Each is data drawn with the editor's own text, shape and effect layers: no third-party images, fonts, logos or brand names. Previews are rendered from the same data. Photo frames ("Drop your photo here") are filled by a drop, a paste or the picker, cropped to fit; the panel can zoom and move the photo inside the frame, from the kept original.
+- **History thumbnails**: at most 96 px, made in idle time from the already composed preview, never during a gesture, freed with their step (80 steps, under 3 MB). On a 24 MP photo one costs about 26 ms of drawing on the software GPU.
+- **Export several sizes**: presets and custom sizes, Fit (with a chosen colour around) or Fill per size, JPEG, PNG or WebP, one ZIP, progress and Cancel.
+- **Batch edit pictures**: applies the open picture's adjustments, filter and watermark text, shape or logo layers (kept at the same corner, scaled to each picture's short side), with optional crop and resize, to many files, one at a time. One result line per file; a broken file does not stop the rest; Cancel saves nothing.
+  - Not carried over: brush strokes, retouching, masks, redactions, selections, guides, camera data.
+- ⌘S now uses the shared wording of the other editors.
+
+### Limits
+- The ZIP writer stores without compressing (pictures are already compressed) and stops at 4 GB or 65 000 files.
+- Batch and several-size ZIPs are built in memory before they are saved.
+- Text in templates uses system fonts, so line widths differ a little between computers; text shrinks to fit its box.
+- On a phone the "Add your photo" button can cover the bottom edge of a tall design until the frame is filled.
+
+### Verification
+- `image-editor-r3.mjs` (new): 65/65, about 2.5 minutes. Sections: templates frames history sizes batch phone.
+- `image-editor-r2` 49/49, `pro` 163/163, `design` 172/172, `features` 127/127, `shell` 26/26, `e2e` all, `editors-early-drop.mjs image-editor` 7/7.
+- `image-editor-touch` 34/34. Before this round's changes one pinch check failed once (picture point moved 46 px); it passed on the run after them.
+- `image-editor-large`: 30/30 on the new code in one run. Under heavy machine load the SwiftShader slider checks (Vignette, Levels, < 200 ms) miss; alternating runs show the previous `image.js` missing them the same way (Vignette 343 ms) and matching timings otherwise.

@@ -15,6 +15,26 @@
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
   const SCRIPT_BASE = (document.currentScript && document.currentScript.src) || new URL("editors/image.js", document.baseURI).href;
 
+  // The template gallery, several-sizes export and batch edits live in their own files, fetched when the editor has
+  // started (so they are cached for offline use) or on first use.
+  const PARTS = ["image-templates", "image-studio"];
+  let partsP = null;
+  function loadParts() {
+    if (!partsP) {
+      partsP = Promise.all(PARTS.map((name) => new Promise((res, rej) => {
+        if (document.querySelector(`script[data-ed-image="${name}"]`)) return res();
+        const s = document.createElement("script");
+        s.src = new URL(`${name}.js`, SCRIPT_BASE).href;
+        s.dataset.edImage = name;
+        s.onload = () => res();
+        s.onerror = () => { s.remove(); rej(new Error(`Could not load editors/${name}.js. Check your connection and try again.`)); };
+        document.head.append(s);
+      })));
+      partsP.catch(() => { partsP = null; });
+    }
+    return partsP;
+  }
+
   /* ================================================================ small helpers */
   const SVGNS = "http://www.w3.org/2000/svg";
   const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -1070,6 +1090,7 @@ void main() {
       if (!v || typeof v !== "object" || depth > 40) return;
       if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
       if (typeof v.src === "string" && (v.kind === "mask" || v.type === "image")) out.add(v.src);
+      if (v.type === "image" && v.slot && typeof v.slot.orig === "string") out.add(v.slot.orig); // a framed photo's original
       for (const k in v) if (k !== "src" && v[k] && typeof v[k] === "object") walk(v[k], depth + 1);
     };
     walk(doc && doc.layers, 0);
@@ -2258,6 +2279,10 @@ void main() {
           tbtn("Try a sample", () => openSample(), { icon: "sparkle" })),
       ),
       h("div", { class: "ed-image-blank" },
+        h("span", { class: "ed-image-lbl", text: "Or start from a design" }),
+        h("button", { type: "button", class: "ed-image-tplopen", onClick: () => openStudio("openTemplates") },
+          h("span", { class: "ed-image-tplopen-ico" }, icon("template", 22)),
+          h("span", {}, h("b", { text: "Browse templates" }), h("small", { text: "Posts, stories, thumbnails, banners, posters, cards and invitations" }))),
         h("span", { class: "ed-image-lbl", text: "Or start with a blank canvas" }),
         h("div", { class: "ed-image-chips" },
           NEW_PRESETS.slice(0, 4).map(([n, w, hh]) => h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas(n) }, h("b", { text: n }), h("small", { text: `${w} × ${hh}` }))),
@@ -2269,6 +2294,8 @@ void main() {
       tbtn("Reset", () => { initCrop(); syncPanelSoft(); requestDraw(); }),
       tbtn("Cancel", () => cancelCrop()),
       tbtn("Apply crop", () => applyCrop(), { primary: true, icon: "check", title: "Apply crop (Enter)" }));
+    const slotBarB = tbtn("Add your photo", () => { const L = emptySlots()[0]; if (L) pickSlot(L); }, { primary: true, icon: "image" });
+    const slotBar = h("div", { class: "ed-image-floatbar ed-image-slotbar", hidden: true }, slotBarB);
     const maskBarText = h("span", { class: "ed-image-maskbar-t", text: "Editing a mask" });
     const maskBar = h("div", { class: "ed-image-floatbar ed-image-maskbar", hidden: true, role: "status" },
       icon("mask", 16), maskBarText,
@@ -2287,7 +2314,7 @@ void main() {
       h("div", { class: "ed-image-seg", role: "radiogroup", "aria-label": "Refine with" }, cutModeBtns),
       tbtn("Done", () => setCut(null), { primary: true, icon: "check", title: "Stop refining (Esc)" }));
     const dropHint = h("div", { class: "ed-image-drophint", hidden: true }, icon("plus", 20), h("span", { text: "Drop to add as a layer" }));
-    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, maskBar, cutBar, busyEl, dropHint);
+    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, slotBar, maskBar, cutBar, busyEl, dropHint);
     const tabsEl = h("div", { class: "ed-image-tabs", role: "tablist", "aria-label": "Inspector" });
     const panel = h("div", { class: "ed-image-panel", role: "tabpanel", tabindex: "-1" });
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
@@ -2391,7 +2418,39 @@ void main() {
       if (docCanvas.width !== w || docCanvas.height !== hh) { docCanvas.width = w; docCanvas.height = hh; }
       compose(dctx, D, w / D.w, hh / D.h, previewContent, { skipId: S.editing, fx: previewFx, fxc: fxCache, fxq: fxDraft ? 0.5 : 1 });
       detail.stale = true; detail.gen++; // the sharp zoomed-in render no longer matches the document
+      composed++;
+      thumbSoon();
       sideSoon();
+    }
+    /* History thumbnails: the composed preview scaled down, taken when the browser is idle and only while the picture
+     * on screen is the current step's. At most HIST_MAX canvases of THUMB_LONG² pixels (under 3 MB), freed with their step. */
+    const THUMB_LONG = 96;
+    let composed = 0, thumbT = 0, thumbIdle = 0;
+    const thumbStats = { made: 0, ms: 0, worst: 0 };
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 60));
+    function thumbSoon() {
+      clearTimeout(thumbT);
+      thumbT = setTimeout(() => { if (!thumbIdle) thumbIdle = idle(() => { thumbIdle = 0; makeThumb(); }, { timeout: 2000 }); }, 250);
+    }
+    function makeThumb() {
+      const e = alive && S.doc ? S.hist[S.hi] : null;
+      if (!e || e.thumbAt === composed || needCompose) return;
+      // Mid-gesture, while typing or comparing, the screen is not the step: the next composition comes back here.
+      if (act || S.editing || S.live || S.compare || fxDraft) return;
+      const t0 = performance.now();
+      if (JSON.stringify(e.doc) !== JSON.stringify(S.doc)) return;
+      const k = THUMB_LONG / Math.max(docCanvas.width, docCanvas.height);
+      const c = e.thumb || document.createElement("canvas");
+      c.width = Math.max(1, Math.round(docCanvas.width * k)); c.height = Math.max(1, Math.round(docCanvas.height * k));
+      const x = c.getContext("2d");
+      x.imageSmoothingQuality = "high";
+      x.drawImage(docCanvas, 0, 0, c.width, c.height);
+      e.thumb = c;
+      e.thumbAt = composed;
+      const ms = performance.now() - t0;
+      thumbStats.made++; thumbStats.ms += ms; thumbStats.worst = Math.max(thumbStats.worst, ms);
+      const slot = panel.querySelector(`.ed-image-histb[data-i="${S.hi}"] .ed-image-histthumb`);
+      if (slot && slot.firstChild !== c) slot.replaceChildren(c);
     }
     const cache = new Map();   // layer id → { key, val } for text and shapes
     const fxCache = new Map(); // layer and scale → its finished layer effects, so a move does not redo them
@@ -3489,6 +3548,7 @@ void main() {
       const [dx, dy] = toD(...stagePt(e));
       const L = hitLayer(dx, dy);
       if (L && L.type === "text") { if (selMore.length) setSels([L.id], L.id); startTextEdit(L); }
+      else if (L && L.slot) { setSels([L.id], L.id); pickSlot(L); }
       else if (L && L.group) setSels([L.id], L.id); // a double-click goes into the group: just this layer
     });
     on(canvas, "wheel", (e) => {
@@ -4811,6 +4871,7 @@ void main() {
       if (!alive) return;
       panelSync = null;
       panelTextArea = null;
+      updateSlotBar();
       const keep = panel.dataset.view === S.tab + S.tool;
       const st = panel.scrollTop;
       panel.textContent = "";
@@ -5013,6 +5074,7 @@ void main() {
         section("Blending", layerBlendControls(L)),
         effectsSection(L),
       ];
+      if (L.type === "image" && L.slot) out.push(frameSection(L));
       if (L.type === "image") {
         const cutOp = cutOpOf(L), refining = S.cut === L.id && Boolean(cutOp);
         out.push(section("Remove background", [
@@ -5037,6 +5099,63 @@ void main() {
       if (L.type === "redact") more.push(tbtn("Redaction style", () => setTool("redact"), { icon: "sliders" }));
       if (more.length) out.splice(1, 0, h("div", { class: "ed-image-grid2" }, more));
       return out;
+    }
+    /* ---------------------------------------------------------- photo frames (templates)
+       A frame is a photo layer with L.slot. Filling it keeps the picture's original and makes a copy cut to the
+       frame's shape, so it can be re-framed or swapped at any time. */
+    const emptySlots = () => (S.doc ? S.doc.layers.filter((l) => l.type === "image" && l.slot && !l.slot.orig && l.visible && !l.locked).sort((a, b) => a.slot.n - b.slot.n) : []);
+    function updateSlotBar() {
+      const n = emptySlots().length;
+      slotBar.hidden = !n || S.tool !== "move" || Boolean(S.crop || S.cut || S.maskEdit);
+      if (n) slotBarB.querySelector("span").textContent = n > 1 ? `Add your photos (${n} frames)` : "Add your photo";
+    }
+    let slotPick = null;
+    function pickSlot(L) { slotPick = L.id; pick("slot"); }
+    async function frameSlot(L, origId, at) {
+      const orig = sources.get(origId);
+      if (!orig) throw new Error("The original picture is no longer here. Choose it again.");
+      const ratio = L.w / L.h, zoom = clamp(at.zoom || 1, 1, 8);
+      const cw = Math.min(orig.w, orig.h * ratio) / zoom, ch = cw / ratio;
+      const sx = (orig.w - cw) * clamp(at.ox, 0, 1), sy = (orig.h - ch) * clamp(at.oy, 0, 1);
+      const k = Math.min(1, 6000 / Math.max(cw, ch));
+      const c = newCanvas(cw * k, ch * k), x = c.getContext("2d");
+      const circle = L.slot.shape === "circle", radius = (L.slot.radius || 0) * (c.width / L.w);
+      if (circle) { x.beginPath(); x.ellipse(c.width / 2, c.height / 2, c.width / 2, c.height / 2, 0, 0, Math.PI * 2); x.clip(); }
+      else if (radius > 0) { x.beginPath(); roundRectPath(x, 0, 0, c.width, c.height, radius); x.clip(); }
+      x.imageSmoothingQuality = "high";
+      const bmp = await createImageBitmap(orig.blob);
+      x.drawImage(bmp, sx, sy, cw, ch, 0, 0, c.width, c.height);
+      bmp.close();
+      const png = circle || radius > 0 || !/jpe?g/i.test(orig.type);
+      const blob = await canvasBlob(c, png ? "image/png" : "image/jpeg", png ? undefined : 0.95);
+      const src = await decodeSource(uid(), blob, orig.name);
+      sources.set(src.id, src);
+      try { await idbPut("srcs", src.id, { blob, name: src.name }); } catch { /* storage full or blocked */ }
+      L.src = src.id;
+      L.slot = { ...L.slot, orig: origId, ox: at.ox, oy: at.oy, zoom };
+    }
+    let frameQ = Promise.resolve();
+    function reframe(id, patch) {
+      frameQ = frameQ.then(async () => {
+        const L = layerById(id);
+        if (!L || !L.slot || !L.slot.orig) return;
+        const next = { ...L, slot: { ...L.slot } };
+        await frameSlot(next, L.slot.orig, { ...L.slot, ...patch });
+        if (layerById(id) !== L) return; // undone or closed while it was being cut
+        L.src = next.src; L.slot = next.slot;
+        commit("Reframe photo", { panel: false, merge: true });
+      }).catch((e) => toast(String((e && e.message) || e), "err"));
+    }
+    function frameSection(L) {
+      const s = L.slot, filled = Boolean(s.orig), dis = L.locked ? { disabled: true } : {};
+      const pos = (label, key, min, max, val, def, to) => slider({ label, min, max, value: val, def, unit: "%", onInput: () => {}, onCommit: (v) => reframe(L.id, { [key]: to(v) }) });
+      return section("Photo frame", [
+        tbtn(filled ? "Replace photo" : "Choose photo", () => pickSlot(L), { icon: filled ? "replace" : "image", primary: !filled, attrs: dis }),
+        filled ? [pos("Zoom in the frame", "zoom", 100, 400, Math.round((s.zoom || 1) * 100), 100, (v) => v / 100),
+          pos("Move left and right", "ox", 0, 100, Math.round(s.ox * 100), 50, (v) => v / 100),
+          pos("Move up and down", "oy", 0, 100, Math.round(s.oy * 100), 50, (v) => v / 100)] : null,
+        note(filled ? "The picture is cut to the frame. These move it inside the frame without losing anything." : "Drop a picture on the frame, paste one, or choose a file. It is cut to fit."),
+      ], { open: true });
     }
     /** Layer effects (shadow, glow, outline) with one-click looks. Text has its own outline and shadow, so it only gets the glow here. */
     function fxDefaults() {
@@ -6289,8 +6408,8 @@ void main() {
       S.hist.forEach((e, i) => {
         ol.append(h("li", {}, h("button", {
           type: "button", class: `ed-image-histb${i === S.hi ? " is-cur" : ""}${i > S.hi ? " is-future" : ""}`, "aria-current": i === S.hi ? "step" : null,
-          onClick: () => goHist(i),
-        }, h("span", { text: e.label }))));
+          dataset: { i }, onClick: () => goHist(i),
+        }, h("span", { class: "ed-image-histthumb", "aria-hidden": "true" }, e.thumb || null), h("span", { class: "ed-image-histlabel", text: e.label }))));
       });
       setTimeout(() => { const cur = ol.querySelector(".is-cur"); if (cur && ol.scrollHeight > ol.clientHeight) ol.scrollTop = cur.offsetTop - ol.clientHeight / 2; }, 0);
       return section(`History (${S.hist.length})`, [ol, note(`${MOD}Z undoes, ⇧${MOD}Z redoes. Click a step to go back to it.`)]);
@@ -6546,8 +6665,11 @@ void main() {
       return [
         { label: "Add image as layer…", icon: "image", onClick: () => pick("layer"), disabled: !S.doc },
         { label: "New canvas…", icon: "newFile", onClick: () => openNewCanvas() },
+        { label: "Start from a template…", icon: "template", onClick: () => openStudio("openTemplates") },
         { label: "Try a sample photo", icon: "sparkle", onClick: () => openSample() },
         { sep: true },
+        { label: "Export several sizes…", icon: "sizes", onClick: () => openStudio("openSizes"), disabled: !S.doc },
+        { label: "Batch edit pictures…", icon: "batch", onClick: () => openStudio("openBatch"), disabled: !S.doc },
         { label: "Copy image", icon: "copy", onClick: () => copyImage(), disabled: !S.doc },
         { label: "New (close this image)", icon: "trash", onClick: () => askNew(), disabled: !S.doc },
       ].map((it) => (it.sep ? it : { ...it, cls: "ed-image-menui" }));
@@ -6641,7 +6763,7 @@ void main() {
         S.sel = null;
         afterOpen(`New canvas ${w} × ${hh}`);
       };
-      dlg = dialog("New canvas", body, [tbtn("Cancel", () => dlg.close()), tbtn("Create", create, { primary: true })]);
+      dlg = dialog("New canvas", body, [tbtn("Templates…", () => { dlg.close(); openStudio("openTemplates"); }, { icon: "template" }), h("span", { class: "ed-image-sp" }), tbtn("Cancel", () => dlg.close()), tbtn("Create", create, { primary: true })]);
       void p0;
     }
 
@@ -6985,6 +7107,7 @@ void main() {
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Presets" }), presets),
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Format" }), fmtGrid, noteEl),
         qWrap, sizeWrap,
+        tbtn("Export several sizes at once…", () => { dlg.close(); openStudio("openSizes"); }, { icon: "sizes" }),
         h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "File name" }), h("div", { class: "ed-image-namerow" }, nameIn, extEl)),
         trimRow,
         stripRow,
@@ -7037,7 +7160,9 @@ void main() {
     on(fileIn, "change", () => {
       const files = [...(fileIn.files || [])];
       fileIn.value = "";
-      if (files.length) openFiles(files, fileMode === "layer" && Boolean(S.doc));
+      if (!files.length) return;
+      if (fileMode === "slot") openFiles(files, Boolean(S.doc), slotPick);
+      else openFiles(files, fileMode === "layer" && Boolean(S.doc));
     });
     async function decodeSource(id, blob, name) {
       const bmp = await createImageBitmap(blob);
@@ -7067,19 +7192,31 @@ void main() {
       if (fit) { const s = Math.min(1, (D.w * 0.8) / w, (D.h * 0.8) / hh); w *= s; hh *= s; }
       return mkLayer("image", { src: src.id, name: S.doc.layers.some((l) => l.type === "image") ? stem(src.name).slice(0, 40) : "Photo", x: D.w / 2, y: D.h / 2, w, h: hh, adj: {}, filter: null, curves: null, mask: [] });
     }
-    async function openFiles(files, asLayers) {
+    /** into: fill template frames first. true takes the empty ones in order, a [x, y] drop point the frame under it,
+     *  a layer id that frame. */
+    async function openFiles(files, asLayers, into = false) {
       files = files.filter(Boolean);
       const fonts = files.filter(isFontFile);
       if (fonts.length) { files = files.filter((f) => !isFontFile(f)); await addFontFiles(fonts); }
       if (!files.length) return;
       setBusy(files.length > 1 ? `Opening ${files.length} images…` : `Opening ${files[0].name || "image"}…`);
       emptyErr.hidden = true;
-      let added = 0, newDoc = false;
+      let added = 0, newDoc = false, framed = 0;
       try {
         for (const f of files) {
           const name = f.name || "pasted-image.png";
           const src = await addSource(f, name);
-          if (!asLayers && !newDoc) {
+          let frame = null;
+          if (asLayers && into && S.doc) {
+            if (!framed && typeof into === "string") frame = layerById(into);
+            else if (!framed && Array.isArray(into)) frame = hitLayer(into[0], into[1], (l) => Boolean(l.slot));
+            frame = frame && frame.slot && !frame.locked ? frame : emptySlots()[0] || null;
+          }
+          if (frame) {
+            await frameSlot(frame, src.id, { ox: 0.5, oy: 0.5, zoom: 1 });
+            S.sel = frame.id;
+            framed++;
+          } else if (!asLayers && !newDoc) {
             sources.forEach((s, id) => { if (id !== src.id) sources.delete(id); });
             S.doc = { w: src.w, h: src.h, bg: null, name, size: f.size || src.blob.size, layers: [] };
             const L = imageLayerFor(src, false);
@@ -7093,6 +7230,7 @@ void main() {
           }
         }
         if (newDoc) afterOpen(`Open ${S.doc.name}`, added);
+        else if (framed && !added) { commit(framed > 1 ? `Add ${framed} photos` : "Add your photo"); }
         else { commit(added > 1 ? `Add ${added} photos` : "Add photo"); toast(added > 1 ? `Added ${added} layers` : "Added as a new layer"); }
       } catch (e) {
         const msg = e && e.message ? e.message : String(e);
@@ -7178,6 +7316,47 @@ void main() {
         return true;
       } finally { setBusy(null); }
     }
+    /* ---------------------------------------------------------- templates, several sizes, batch */
+    const templateKit = { uid, fitText, measure: textMetrics, newCanvas, roundRect: roundRectPath, addPicture: addCanvasSource };
+    const studioApi = {
+      h, ibtn, tbtn, check, selectEl, seg, numIn, slider, dialog, toast, clamp, uid, stem, fmtBytes, newCanvas, sizeProblem,
+      CROP_SIZES, EXPORTS, accept: ACCEPT, sources, renderDocAt, encodeCanvas, normaliseBlob, resizeLayers, lname, kit: templateKit,
+      doc: () => S.doc,
+      download: (blob, name, mime) => { if (typeof ctx.download === "function") ctx.download(blob, name, mime); },
+      useTemplate,
+    };
+    async function openStudio(which) {
+      try {
+        await loadParts();
+        if (!alive || root.querySelector("dialog[open]")) return;
+        endTextEdit();
+        window.OXI_IMAGE_STUDIO[which](studioApi);
+      } catch (e) { toast(String((e && e.message) || e), "err"); }
+    }
+    /** Open a template as a new document, asking first when there are edits to lose. */
+    function useTemplate(tpl, done) {
+      const open = async () => {
+        done();
+        setBusy(`Opening ${tpl.name}…`);
+        try {
+          await boot;
+          const doc = await window.OXI_IMAGE_TEMPLATES.build(tpl, templateKit);
+          if (!alive) return;
+          const used = srcRefs(doc);
+          for (const id of [...sources.keys()]) if (!used.has(id)) sources.delete(id);
+          S.doc = doc; S.sel = null; exifCache = null;
+          setBusy(null);
+          afterOpen(`Template: ${tpl.name}`);
+          setTool("move");
+        } catch (e) { toast(String((e && e.message) || e), "err"); } finally { setBusy(null); }
+      };
+      if (!S.doc || S.hist.length <= 1) { open(); return; }
+      const keep = tbtn("Keep editing", () => dlg.close());
+      const go = tbtn("Open template", () => { dlg.close(); open(); }, { primary: true });
+      const dlg = dialog("Replace the open image?", h("p", { text: "Opening a template closes this image and clears your undo history. Export first if you want to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
+      go.focus();
+    }
+
     /* ---------------------------------------------------------- your own fonts */
     const fontFaces = new Map(); // name → FontFace in document.fonts
     async function installFont(name, data) {
@@ -7300,7 +7479,7 @@ void main() {
       if (mod && !e.shiftKey && (k === "r" || k === "R")) { e.preventDefault(); toggleRulers(); return; }
       if (mod && k === ";") { e.preventDefault(); toggleGuides(); return; }
       if (mod && (k === "e" || k === "E")) { e.preventDefault(); openExport(); return; }
-      if (mod && (k === "s" || k === "S")) { e.preventDefault(); openExport(); if (!S.savedHint) { S.savedHint = true; toast("Your work is saved in this browser as you go. Export makes a file.", "info"); } return; }
+      if (mod && (k === "s" || k === "S")) { e.preventDefault(); saveNow().then((ok) => toast(ok ? "Saved in this browser. Export to get a file." : FR.STATUS.error, ok ? "ok" : "warn")); openExport(); return; }
       if (mod && (k === "c" || k === "C")) { e.preventDefault(); copyPixels(e.shiftKey); return; }
       if (mod && (e.code === "BracketLeft" || e.code === "BracketRight" || k === "[" || k === "]" || k === "{" || k === "}")) {
         e.preventDefault();
@@ -7385,7 +7564,7 @@ void main() {
       const files = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => /^image\//.test(f.type));
       if (!files.length) return;
       e.preventDefault();
-      openFiles(files.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `pasted-image${i ? `-${i + 1}` : ""}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type }))), Boolean(S.doc));
+      openFiles(files.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `pasted-image${i ? `-${i + 1}` : ""}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type }))), Boolean(S.doc), true);
     });
     let dragDepth = 0;
     const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
@@ -7399,7 +7578,7 @@ void main() {
       stage.classList.remove("is-over");
       dropHint.hidden = true;
       const files = [...e.dataTransfer.files];
-      if (files.length) openFiles(files, Boolean(S.doc));
+      if (files.length) openFiles(files, Boolean(S.doc), S.doc ? toD(...stagePt(e)) : false);
     });
     on(window, "pagehide", () => { saveNow(); });
     on(document, "visibilitychange", () => { if (document.visibilityState === "hidden") saveNow(); });
@@ -7408,7 +7587,7 @@ void main() {
     // Images dropped or pasted anywhere on the page (the shell routes them here): open, or add as layers when a document is open.
     // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
     let boot = Promise.resolve();
-    if (viaShell) ctx.acceptFiles((files) => { const go = () => { if (alive) openFiles([...files].filter(Boolean), Boolean(S.doc)); }; boot.then(go, go); });
+    if (viaShell) ctx.acceptFiles((files) => { const go = () => { if (alive) openFiles([...files].filter(Boolean), Boolean(S.doc), true); }; boot.then(go, go); });
     readTheme();
     renderTabs();
     setTool("move");
@@ -7425,16 +7604,17 @@ void main() {
       try { ok = await restore(); } catch { ok = false; }
       if (!ok && alive) { emptyEl.hidden = false; renderPanel(); }
     })();
+    boot.then(() => idle(() => { if (alive) loadParts().catch(() => {}); }));
 
     /* Test hook (dev scripts only read it). */
-    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), fxState: () => ({ draft: fxDraft, cache: fxCache }), zoomTo, commit, setTool, selIds, setSels, groupSelected, ungroupSelected, alignLayers, distributeLayers, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
+    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, thumbStats, emptySlots: () => emptySlots().map((l) => l.id), openStudio, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), fxState: () => ({ draft: fxDraft, cache: fxCache }), zoomTo, commit, setTool, selIds, setSels, groupSelected, ungroupSelected, alignLayers, distributeLayers, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
 
     return () => {
       alive = false;
       saveNow();
       toolsFit.destroy();
       closeMenu();
-      clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer);
+      clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer); clearTimeout(thumbT);
       stopAnts();
       if (rafId) cancelAnimationFrame(rafId);
       for (const f of offs.splice(0)) { try { f(); } catch { /* already gone */ } }
