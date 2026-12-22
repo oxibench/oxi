@@ -4935,9 +4935,6 @@
         add(f.headings || f.format || f.links || f.tables || f.images || f.lists || f.quote || f.align, "All formatting: headings, bold and italic, links, tables, pictures and alignment become plain text (lists keep - and 1. markers; pictures become their alt text)");
       } else if (fmt === "docx" || fmt === "odt" || fmt === "epub" || fmt === "pdf") {
         add(f.headingAlign, "Alignment of headings (paragraph alignment is kept)");
-        if (fmt === "odt") add(f.listLook, "Numbering and bullet styles you chose (OpenDocument lists use 1., a., i. and •, ◦, ▪ by level)");
-        if (fmt === "docx") add(f.ulLook && [...ed.querySelectorAll("ul ul")].some((L) => L.style.listStyleType), "Bullet shapes of nested lists (they use the default dot)");
-        if (fmt === "docx" || fmt === "odt") add(f.jumps, "Jumps from the table of contents (the lines and their text stay; Word and LibreOffice cannot follow them)");
         if (fmt === "epub") {
           add(f.pageBreak, "Page breaks become chapter breaks in some readers");
           add(f.hf, "The header and footer (e-books have no fixed pages)");

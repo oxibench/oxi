@@ -195,7 +195,7 @@ try {
   await sleep(700);
   await b.key('e', { code: 'KeyE' });
   await b.until(`document.querySelectorAll('.ed-pdf-tl-line').length >= 3`, 8000, 'outlines');
-  check('text inside a drawing (Form XObject) and invisible text get no outline', await ev(`document.querySelectorAll('.ed-pdf-tl-line').length`) === 4, await ev(`document.querySelectorAll('.ed-pdf-tl-line').length`));
+  check('text inside a drawing (Form XObject) gets an outline too; invisible text gets none', await ev(`document.querySelectorAll('.ed-pdf-tl-line').length`) === 5, await ev(`document.querySelectorAll('.ed-pdf-tl-line').length`));
   await clickUser(80, 705);
   await b.until(`document.querySelector('.ed-pdf-tedit-in')`, 3000);
   await typeInEditor('WORLD HELLO');
@@ -216,10 +216,16 @@ try {
   await typeInEditor('Turned words changed');
   await b.key('Enter', { code: 'Enter' });
   await sleep(200);
+  await clickUser(80, 513);
+  await b.until(`document.querySelector('.ed-pdf-tedit-in')`, 3000, 'drawing line editor');
+  check('a line inside a drawing can be opened', await ev(`document.querySelector('.ed-pdf-tedit-in').value === 'Words inside a drawing'`));
+  await typeInEditor('Changed in the drawing');
+  await b.key('Enter', { code: 'Enter' });
+  await sleep(200);
   ex = await exportNow();
   check('export with an embedded font succeeds', !ex.err, ex.err);
   pages = await textOf(ex.bytes);
-  check('exported text: both edits, the turned line, the untouched lines, the drawing and the scan text', /WORLD HELLO/.test(pages[0]) && /QUICK ZEBRA \?/.test(pages[0]) && /Turned words changed/.test(pages[0]) && /Plain helvetica line/.test(pages[0]) && /Words inside a drawing/.test(pages[0]) && !/HELLO WORLD/.test(pages[0]) && !/QUICK BROWN/.test(pages[0]) && !/Turned words here/.test(pages[0]), pages[0]);
+  check('exported text: both edits, the turned line, the untouched lines, the changed drawing and the scan text', /WORLD HELLO/.test(pages[0]) && /QUICK ZEBRA \?/.test(pages[0]) && /Turned words changed/.test(pages[0]) && /Plain helvetica line/.test(pages[0]) && /Changed in the drawing/.test(pages[0]) && !/Words inside a drawing/.test(pages[0]) && !/HELLO WORLD/.test(pages[0]) && !/QUICK BROWN/.test(pages[0]) && !/Turned words here/.test(pages[0]), pages[0]);
   const raw = Buffer.from(ex.bytes).toString('latin1');
   check('the fallback font is a real standard font in the file', /\/BaseFont\s*\/Times-Roman/.test(raw));
   const eLines = await linesOf(ex.bytes);

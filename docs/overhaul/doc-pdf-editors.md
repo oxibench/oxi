@@ -269,3 +269,19 @@ It is a real slowdown for every PDF opened on a cold cache.
   pictures download `office-pdf` (10 MB) instead of 2.5 MB. This breaks pdf-editor-progress.
 - `site/scripts/qa-all.mjs`: add `site/scripts/dev/doc-editor-writing.mjs` ("doc-editor writing", about 6 min)
   and `site/scripts/dev/pdf-editor-textedit.mjs` ("pdf-editor textedit", about 2 min).
+
+## Round 3 (2026-12-22)
+
+PDF editor
+- Crop and page size: drag handles or typed margins (mm, in, pt), paper sizes, orientation, one / selected / all pages.
+- Text inside drawings (Form XObjects) can be edited.
+- Pictures that are part of the PDF: with Edit text, click one to replace, remove or restore it. The new picture is fitted
+  inside the old place. A picture drawn twice changes only where you click. When nothing on the page draws the old
+  picture any more, its data is left out of the file too. Inline images (`BI … EI`) are not offered.
+- Fixed: turning a page after editing its text threw an error (text edits have no `pts`); edits now turn with the page.
+- Suites: `pdf-editor-crop.mjs` 22, `pdf-editor-pictures.mjs` 21, `pdf-editor-textedit.mjs` 43.
+
+Document editor
+- The engine now writes heading bookmarks and list styles, so the DOCX and ODT export dialogs no longer warn about them.
+  `doc-editor-writing.mjs` checks that all 8 contents links have a target in both files, and that PDF contents lines are links.
+- The "Requests" above for `oxi-office` are done. Not attempted: track changes, print layout with real page flow.

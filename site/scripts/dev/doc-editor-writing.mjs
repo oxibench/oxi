@@ -148,8 +148,23 @@ try {
   {
     const r = await exportVia('docx', 'docx');
     const xml = unzip(r.bytes)['word/document.xml'].toString();
-    t.ok('DOCX export: contents lines are internal hyperlinks (w:anchor) with their text', (xml.match(/<w:hyperlink w:anchor="[^"]+"/g) || []).length === 8 && /w:anchor="appendix-raw-data"/.test(xml), (xml.match(/w:anchor="[^"]*"/g) || []).slice(0, 3));
-    t.ok('DOCX export: the dialog says the jumps do not survive (Word gets no heading bookmarks)', /table of contents/i.test(r.note), r.note);
+    const targets = new Set((xml.match(/<w:bookmarkStart [^>]*w:name="[^"]*"/g) || []).map((m) => m.match(/w:name="([^"]*)"/)[1]));
+    const anchors = (xml.match(/<w:hyperlink w:anchor="[^"]+"/g) || []).map((m) => m.match(/w:anchor="([^"]+)"/)[1]);
+    t.ok('DOCX export: all 8 contents lines link to a bookmark that exists', anchors.length === 8 && new Set(anchors).size === 8 && anchors.every((a) => targets.has(a)), { anchors, targets: [...targets] });
+    t.ok('DOCX export: the dialog has no loss to report about the contents', !/table of contents/i.test(r.note), r.note);
+  }
+  {
+    const r = await exportVia('odt', 'odt');
+    const xml = unzip(r.bytes)['content.xml'].toString();
+    const targets = new Set((xml.match(/<text:bookmark(?:-start)? [^>]*text:name="[^"]*"/g) || []).map((m) => m.match(/text:name="([^"]*)"/)[1]));
+    const hrefs = (xml.match(/xlink:href="#[^"]+"/g) || []).map((m) => m.slice(13, -1));
+    t.ok('ODT export: all 8 contents lines link to a bookmark that exists', hrefs.length === 8 && hrefs.every((a) => targets.has(a)), { hrefs, targets: [...targets] });
+    t.ok('ODT export: the dialog has no loss to report about the contents', !/table of contents/i.test(r.note), r.note);
+  }
+  {
+    const r = await exportVia('pdf', 'pdf');
+    const raw = r.bytes.toString('latin1');
+    t.ok('PDF export: contents lines are clickable (link annotations)', (raw.match(/\/Subtype\s*\/Link/g) || []).length >= 8, { links: (raw.match(/\/Subtype\s*\/Link/g) || []).length, objstm: /ObjStm/.test(raw), note: r.note });
   }
   t.ok('no TOC: Insert says to add headings first', await (async () => {
     await ev(`[...document.querySelectorAll('button')].find(x => /New document/.test(x.getAttribute('aria-label') || x.title || x.textContent)).click()`);
@@ -228,7 +243,10 @@ try {
   }
   {
     const r = await exportVia('odt', 'odt');
-    t.ok('ODT dialog warns: chosen numbering styles do not survive', /Numbering and bullet styles you chose/.test(r.note), r.note);
+    const back = await readBack(r.bytes, 'odt', 'odt');
+    const s = await parse(back, `(d) => [...d.querySelectorAll('ol,ul')].map(L => L.tagName + (L.getAttribute('start') || '') + ':' + (L.getAttribute('type') || L.style.listStyleType || '-'))`);
+    t.ok('ODT read back: OL start 4 type I, nested type A, UL square', s.includes('OL4:I') && s.includes('OL:A') && s.includes('UL:square'), s);
+    t.ok('ODT dialog: nothing lost', !/Numbering|Bullet/.test(r.note), r.note);
     t.ok('ODT keeps the start number', /text:start-value="4"/.test(unzip(r.bytes)['content.xml'].toString()));
   }
   {

@@ -110,6 +110,7 @@
     underline: "M7 4v7a5 5 0 0010 0V4 M5 20h14",
     strike: "M5 12h14 M16 6.5c-.7-1.5-2.3-2.5-4.3-2.5-2.5 0-4.2 1.4-4.2 3.2 0 1.3.8 2.2 2.3 2.8 M8 17c.6 1.8 2.3 3 4.4 3 2.6 0 4.4-1.4 4.4-3.4",
     hash: "M5 9h14 M4 15h14 M10 4L8 20 M16 4l-2 16",
+    crop: "M6 2v16h16 M2 6h16v16",
     editText: "M4 7V5h10v2 M9 5v12 M7 17h4 M14 19l1-3.5 5-5a1.4 1.4 0 012 2l-5 5z",
   };
   function ico(name, size) {
@@ -235,7 +236,7 @@
    * read-only, it never throws past `lines()`. */
   const PT = (() => {
     const I = () => window.OXI_PDF_CORE._internal;
-    const LIM = { content: 24 << 20, ops: 600000, runs: 30000, glyphs: 400000, depth: 6, fonts: 200, cmap: 70000 };
+    const LIM = { content: 24 << 20, ops: 600000, runs: 30000, glyphs: 400000, depth: 6, fonts: 200, cmap: 70000, images: 2000, forms: 500 };
     const isNum = (v) => typeof v === "number" && Number.isFinite(v);
     const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
     const apply = (m, x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
@@ -451,7 +452,9 @@
         fonts.set(key, f);
         return f;
       }
-      async function run(bytes, res, ctm0, depth, inForm, seen) {
+      const forms = new Map(); // chain key ("/12/40": form XObject object numbers from the page down) -> {num, name, data, dict, res, parent, dup}
+      const images = [];
+      async function run(bytes, res, ctm0, depth, inForm, seen, chain) {
         if (depth > LIM.depth) return;
         const lx = new C.Lexer(bytes, 0);
         let st = { ctm: ctm0.slice(), fill: [0, 0, 0], fcs: 1, font: null, fname: "", fs: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
@@ -483,7 +486,7 @@
             }
           }
           if (!gl.length) return;
-          runs.push({ i: runs.length, kind, s: s0, e: e0, m: m0, up: [m0[2], m0[3]], size: Math.hypot(m0[2], m0[3]), adv, fs, th, tc: st.tc, tw: st.tw, font: f, fname: st.fname, tr: st.tr, fill: st.fill.slice(), inForm, glyphs: gl, text: gl.map((g) => g.ch).join(""), extra });
+          runs.push({ i: runs.length, kind, s: s0, e: e0, m: m0, up: [m0[2], m0[3]], size: Math.hypot(m0[2], m0[3]), adv, fs, th, tc: st.tc, tw: st.tw, font: f, fname: st.fname, tr: st.tr, fill: st.fill.slice(), inForm, chain, glyphs: gl, text: gl.map((g) => g.ch).join(""), extra });
         };
         for (let guard = 0; guard < 50000000; guard++) {
           lx.skipWs();
@@ -570,7 +573,14 @@
               const ref = xo instanceof C.PdfDict && nm instanceof C.PdfName ? xo.get(nm.v) : null;
               const key = ref instanceof C.PdfRef ? ref.num : null;
               const x = R(ref);
-              if (x instanceof C.PdfStream && R(x.dict.get("Subtype")) instanceof C.PdfName && R(x.dict.get("Subtype")).v === "Form" && !(key !== null && seen.has(key))) {
+              const sub = x instanceof C.PdfStream ? R(x.dict.get("Subtype")) : null;
+              if (images.length >= LIM.images) truncated = true;
+              else if (sub instanceof C.PdfName && sub.v === "Image" && nm instanceof C.PdfName) {
+                const iw = R(x.dict.get("Width")), ih = R(x.dict.get("Height"));
+                const m = st.ctm;
+                if (m.every(Number.isFinite) && Math.abs(m[0] * m[3] - m[1] * m[2]) > 1e-6) images.push({ i: images.length, s: s0, e: e0, name: nm.v, num: key, ctm: m.slice(), chain, inForm, w: isNum(iw) ? iw : 0, h: isNum(ih) ? ih : 0 });
+              }
+              if (sub instanceof C.PdfName && sub.v === "Form" && !(key !== null && seen.has(key))) {
                 let fd = null;
                 try { fd = await C.decodeStream(doc, x, budget); } catch { fd = null; }
                 if (fd && fd.length <= LIM.content) {
@@ -578,7 +588,11 @@
                   const fm = Array.isArray(mt) && mt.length === 6 && mt.every((v) => isNum(R(v))) ? mt.map(R) : [1, 0, 0, 1, 0, 0];
                   const fres = R(x.dict.get("Resources"));
                   if (key !== null) seen.add(key);
-                  await run(fd, fres instanceof C.PdfDict ? fres : res, mul(fm, st.ctm), depth + 1, true, seen);
+                  const ck = `${chain}/${key === null ? "x" : key}`;
+                  const effRes = fres instanceof C.PdfDict ? fres : res;
+                  if (forms.has(ck)) forms.get(ck).dup = true;
+                  else if (forms.size < LIM.forms) forms.set(ck, { num: key, ref: ref instanceof C.PdfRef ? ref : null, name: nm instanceof C.PdfName ? nm.v : "", data: fd, dict: x.dict, res: effRes, parent: chain, dup: key === null || !(nm instanceof C.PdfName) });
+                  await run(fd, effRes, mul(fm, st.ctm), depth + 1, true, seen, forms.has(ck) ? ck : `${ck}!`);
                   if (key !== null) seen.delete(key);
                 }
               }
@@ -591,8 +605,12 @@
         }
       }
       const res0 = R(page.dict.has("Resources") ? page.dict.get("Resources") : page.inh.Resources);
-      await run(data, res0, [1, 0, 0, 1, 0, 0], 0, false, new Set());
-      return { data, runs, res: res0, truncated };
+      await run(data, res0, [1, 0, 0, 1, 0, 0], 0, false, new Set(), "");
+      // a form drawn twice on the page (or under one that is) cannot be changed for one place only: leave it alone
+      const dupChain = (ck) => { if (!ck) return false; if (ck.endsWith("!")) return true; for (let c = ck; c; c = c.slice(0, c.lastIndexOf("/"))) { const f = forms.get(c); if (!f || f.dup) return true; } return false; };
+      for (const r of runs) r.dup = dupChain(r.chain);
+      for (const im of images) im.dup = dupChain(im.chain);
+      return { data, runs, res: res0, truncated, forms, images };
     }
 
     /** Runs grouped into visual lines (same direction and baseline, no wide gap), each with its text and glyph boxes. */
@@ -647,7 +665,8 @@
         ln.m = r0.m;
         ln.font = r0.font;
         ln.fill = r0.fill;
-        ln.editable = ln.runs.every((r) => !r.inForm && r.fs !== 0) && ln.text.trim().length > 0 && ln.runs.length <= 400;
+        ln.editable = ln.runs.every((r) => !r.dup && r.fs !== 0) && ln.text.trim().length > 0 && ln.runs.length <= 400;
+        ln.inForm = ln.runs.some((r) => r.inForm);
       }
       return lines.filter((l) => l.chars.length);
     }
@@ -674,7 +693,7 @@
           const pg = doc.pages()[idx];
           if (!pg) throw new Error("no such page");
           const a = await analyze(doc, pg);
-          return { lines: toLines(a.runs), runs: a.runs, truncated: a.truncated, geo: pageGeo(doc, pg) };
+          return { lines: toLines(a.runs), runs: a.runs, images: a.images.filter((im) => !im.dup), truncated: a.truncated, geo: pageGeo(doc, pg) };
         }));
       }
       return d.pages.get(idx);
@@ -799,7 +818,7 @@
       for (const [ref, text, stm] of objs) {
         let u;
         if (stm) {
-          const head = latin1(`${ref.num} ${ref.gen} obj\n<<${stm.Filter ? `/Filter /${stm.Filter} ` : ""}/Length ${stm.data.length}>>\nstream\n`);
+          const head = latin1(`${ref.num} ${ref.gen} obj\n<<${stm.dict ? stm.dict + " " : ""}${stm.Filter ? `/Filter /${stm.Filter} ` : ""}/Length ${stm.data.length}>>\nstream\n`);
           const foot = latin1("\nendstream\nendobj\n");
           u = new Uint8Array(head.length + stm.data.length + foot.length);
           u.set(head, 0); u.set(stm.data, head.length); u.set(foot, head.length + stm.data.length);
@@ -897,6 +916,103 @@
       return { bytes: res, removed };
     }
     /**
+     * Page boxes, after the build. plans: [{idx, vis: [x0, y0, x1, y1] the part of the page that stays, in the page's
+     * displayed space (points from its top-left corner), size: {w, h} | null the paper it goes on, displayed}].
+     * Without a size the page gets a CropBox. With one, a new MediaBox of that size: the visible part is scaled to fit,
+     * centred and clipped, and every annotation (links, form fields, comments) moves with it. Incremental update.
+     */
+    async function boxes(bytes, plans) {
+      const C = I();
+      const doc = await C.openDoc(bytes);
+      if (doc.repaired) throw Object.assign(new Error("This PDF is damaged, so its pages cannot be cropped or resized."), { code: "E-PDFED-REPAIRED" });
+      const pages = doc.pages();
+      const prev = lastStartXref(bytes);
+      if (prev === null) throw Object.assign(new Error("This PDF has no cross-reference table to update."), { code: "E-PDFED-XREF" });
+      let next = 0;
+      for (const k of doc.xref.keys()) if (k >= next) next = k + 1;
+      const sz = doc.trailer.get("Size");
+      if (isNum(sz) && sz > next) next = sz;
+      const objs = [];
+      const alloc = () => new C.PdfRef(next++, 0);
+      const R = (v) => doc.resolve(v);
+      const BOXES = ["MediaBox", "CropBox", "TrimBox", "BleedBox", "ArtBox", "Rotate", "Contents", "Parent"];
+      const nums = (v) => { const a = R(v); return Array.isArray(a) && a.length <= 400000 && a.every((x) => isNum(R(x))) ? a.map((x) => Number(R(x))) : null; };
+      for (const plan of plans) {
+        const pg = pages[plan.idx];
+        if (!pg || !pg.ref) throw Object.assign(new Error("A page to crop is missing."), { code: "E-PDFED-PAGE" });
+        const geo = pageGeo(doc, pg);
+        const [x0, y0, x1, y1] = geo.crop, rot = geo.rotate;
+        const H = rot % 180 ? x1 - x0 : y1 - y0;
+        const toUser = ([x, yDown]) => {
+          const vx = x, vy = H - yDown;
+          if (rot === 90) return [x1 - vy, y0 + vx];
+          if (rot === 180) return [x1 - vx, y1 - vy];
+          if (rot === 270) return [x0 + vy, y1 - vx];
+          return [x0 + vx, y0 + vy];
+        };
+        const v = plan.vis.map(Number);
+        if (!v.every(Number.isFinite)) throw Object.assign(new Error("The crop is not a valid box."), { code: "E-PDFED-BOX" });
+        const q0 = toUser([v[0], v[1]]), q1 = toUser([v[2], v[3]]);
+        const m = geo.media;
+        const cb = [Math.max(m[0], Math.min(q0[0], q1[0])), Math.max(m[1], Math.min(q0[1], q1[1])), Math.min(m[2], Math.max(q0[0], q1[0])), Math.min(m[3], Math.max(q0[1], q1[1]))].map((x) => Math.round(x * 1000) / 1000);
+        const cw = cb[2] - cb[0], ch = cb[3] - cb[1];
+        if (!(cw >= 1 && ch >= 1)) throw Object.assign(new Error("The crop leaves nothing of the page."), { code: "E-PDFED-BOX" });
+        const nd = new C.PdfDict();
+        for (const [k, x] of pg.dict.map) if (!BOXES.includes(k)) nd.set(k, x);
+        nd.set("Parent", pg.dict.get("Parent"));
+        if (!nd.has("Resources") && pg.inh.Resources !== undefined) nd.set("Resources", pg.inh.Resources);
+        if (rot) nd.set("Rotate", rot);
+        if (!plan.size) {
+          nd.set("MediaBox", m);
+          nd.set("CropBox", cb);
+          if (pg.dict.has("Contents")) nd.set("Contents", pg.dict.get("Contents"));
+          objs.push([pg.ref, ser(nd, 0)]);
+          continue;
+        }
+        const TW = rot % 180 ? Number(plan.size.h) : Number(plan.size.w), TH = rot % 180 ? Number(plan.size.w) : Number(plan.size.h);
+        if (!(TW >= 1 && TH >= 1 && TW <= 14400 && TH <= 14400)) throw Object.assign(new Error("That paper size is not valid."), { code: "E-PDFED-BOX" });
+        const k = Math.min(TW / cw, TH / ch), tx = (TW - cw * k) / 2 - cb[0] * k, ty = (TH - ch * k) / 2 - cb[1] * k;
+        const T = (x, y) => [Math.round((x * k + tx) * 1000) / 1000, Math.round((y * k + ty) * 1000) / 1000];
+        const list = [];
+        const cv = pg.dict.get("Contents");
+        const cr = R(cv);
+        if (Array.isArray(cr)) { for (const x of cr.slice(0, 5000)) if (x instanceof C.PdfRef) list.push(x); } else if (cv instanceof C.PdfRef) list.push(cv);
+        const preRef = alloc(), postRef = alloc();
+        objs.push([preRef, null, { data: latin1(`q ${fmtN(k)} 0 0 ${fmtN(k)} ${fmtN(tx)} ${fmtN(ty)} cm ${fmtN(cb[0])} ${fmtN(cb[1])} ${fmtN(cw)} ${fmtN(ch)} re W n\n`) }]);
+        objs.push([postRef, null, { data: latin1("\nQ\n") }]);
+        nd.set("Contents", [preRef, ...list, postRef]);
+        nd.set("MediaBox", [0, 0, Math.round(TW * 1000) / 1000, Math.round(TH * 1000) / 1000]);
+        // annotations move and scale with the content
+        const fixAnnot = (d) => {
+          const out = new C.PdfDict();
+          for (const [kk, x] of d.map) out.set(kk, x);
+          const r = nums(d.get("Rect"));
+          if (r && r.length === 4) { const a = T(r[0], r[1]), b = T(r[2], r[3]); out.set("Rect", [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]); }
+          for (const key of ["QuadPoints", "L", "Vertices", "CL"]) { const a = nums(d.get(key)); if (a && a.length % 2 === 0) out.set(key, a.flatMap((_, j) => (j % 2 ? [] : T(a[j], a[j + 1])))); }
+          const ink = R(d.get("InkList"));
+          if (Array.isArray(ink)) out.set("InkList", ink.slice(0, 1000).map((st) => { const a = nums(st); return a ? a.flatMap((_, j) => (j % 2 ? [] : T(a[j], a[j + 1]))) : []; }));
+          return out;
+        };
+        const an = pg.dict.get("Annots");
+        const anArr = R(an);
+        if (Array.isArray(anArr)) {
+          const arr = [];
+          for (const x of anArr.slice(0, 5000)) {
+            const d = R(x);
+            if (!(d instanceof C.PdfDict)) { arr.push(x); continue; }
+            if (x instanceof C.PdfRef) { objs.push([x, ser(fixAnnot(d), 0)]); arr.push(x); } else arr.push(fixAnnot(d));
+          }
+          nd.set("Annots", arr);
+        }
+        objs.push([pg.ref, ser(nd, 0)]);
+      }
+      if (!objs.length) return bytes;
+      const out = writeUpdate(doc, bytes, objs, next, prev);
+      const check = await C.openDoc(out);
+      if (check.pages().length !== pages.length) throw Object.assign(new Error("The changed PDF did not read back correctly."), { code: "E-PDFED-VERIFY" });
+      return out;
+    }
+    /**
      * Patch a PDF. plans: [{idx, variant, edits: [{runs: [{i,text,o}], text, fam, bold, italic, color:[r,g,b]}], crop?: [x0,y0,x1,y1]}]
      * Plans with variant=false change the page in place; variant=true add a new page (a changed copy) at the end of the
      * page tree. Returns {bytes, idx: [new page index per plan], fonts: [{how, lost}] per edit}.
@@ -928,21 +1044,24 @@
         const res = new C.PdfDict();
         if (res0 instanceof C.PdfDict) for (const [k, v] of res0.map) res.set(k, v);
         let contents = null;
-        if (plan.edits && plan.edits.length) {
+        if ((plan.edits && plan.edits.length) || (plan.images && plan.images.length)) {
           const a = await analyze(doc, pg);
-          const repl = [];
+          const moved = (what) => Object.assign(new Error(`The ${what} you changed could not be found in the file again.`), { code: "E-PDFED-MOVED" });
+          const repl = new Map(); // chain key ("" = the page) -> [{s, e, t}]
+          const addRepl = (ck, r) => { if (!repl.has(ck)) repl.set(ck, []); repl.get(ck).push(r); };
+          const newX = new Map(); // chain key -> [[name, ref]] new XObject entries
           const tail = [];
           const fontsDict = new C.PdfDict();
           const fd0 = R(res.get("Font"));
           if (fd0 instanceof C.PdfDict) for (const [k, v] of fd0.map) fontsDict.set(k, v);
-          let fN = 0;
-          for (const ed of plan.edits) {
+          let fN = 0, xN = 0;
+          for (const ed of plan.edits || []) {
             const rs = matchRuns(a.runs, ed.runs);
-            if (!rs || rs.some((r) => r.inForm)) throw Object.assign(new Error("The text you changed could not be found in the file again."), { code: "E-PDFED-MOVED" });
+            if (!rs || rs.some((r) => r.dup)) throw moved("text");
             for (const r of rs) {
               const n = r.fs && r.th ? -(r.adv * 1000) / (r.fs * r.th) : 0;
               const tj = `[${fmtN(n)}] TJ`;
-              repl.push({ s: r.s, e: r.e, t: r.kind === "'" ? `T* ${tj}` : r.kind === "\"" ? `${fmtN(r.extra.aw)} Tw ${fmtN(r.extra.ac)} Tc T* ${tj}` : tj });
+              addRepl(r.chain || "", { s: r.s, e: r.e, t: r.kind === "'" ? `T* ${tj}` : r.kind === "\"" ? `${fmtN(r.extra.aw)} Tw ${fmtN(r.extra.ac)} Tc T* ${tj}` : tj });
             }
             if (!ed.text) { report.push({ how: "removed", lost: 0 }); continue; }
             const first = rs.slice().sort((x, y) => {
@@ -958,6 +1077,15 @@
               const fr = alloc();
               objs.push([fr, ser(new C.PdfDict({ Type: new C.PdfName("Font"), Subtype: new C.PdfName("Type1"), BaseFont: new C.PdfName(base), Encoding: new C.PdfName("WinAnsiEncoding") }), 0)]);
               fontsDict.set(fname, fr);
+            } else if (first.chain) {
+              // the font is named in the drawing's own resources: the page draws the new words, so it gets the same font object
+              const fres = a.forms.get(first.chain)?.res;
+              const fdict = fres instanceof C.PdfDict ? R(fres.get("Font")) : null;
+              const fv = fdict instanceof C.PdfDict ? fdict.get(first.fname) : undefined;
+              if (fv === undefined) throw moved("text");
+              fname = `OxiTF${++fN}`;
+              while (fontsDict.has(fname)) fname = `OxiTF${++fN}`;
+              fontsDict.set(fname, fv);
             }
             report.push({ how: enc.how, lost: enc.lost, font: enc.how === "standard" ? stdName(ed.fam || first.font.family, ed.bold ?? first.font.bold, ed.italic ?? first.font.italic) : first.font.base });
             const col = (ed.color || first.fill).map((x) => fmtN(Math.round(clamp(Number(x) || 0, 0, 1) * 1000) / 1000)).join(" ");
@@ -965,21 +1093,86 @@
             const tcw = enc.how === "original" ? `${fmtN(first.tc / fs)} Tc ${fmtN(first.tw / fs)} Tw` : "0 Tc 0 Tw";
             tail.push(`q BT ${fmtName(fname)} 1 Tf ${tcw} 100 Tz 0 Ts 0 Tr ${col} rg ${first.m.map(fmtN).join(" ")} Tm [${enc.body}] TJ ET Q`);
           }
-          repl.sort((x, y) => y.s - x.s);
-          let body = a.data;
-          for (const rp of repl) {
-            const ins = latin1(" " + rp.t + " ");
-            const nb = new Uint8Array(body.length - (rp.e - rp.s) + ins.length);
-            nb.set(body.subarray(0, rp.s), 0); nb.set(ins, rp.s); nb.set(body.subarray(rp.e), rp.s + ins.length);
-            body = nb;
+          // pictures of the page: each change touches one place it is drawn (a picture used twice stays elsewhere)
+          const changed = new Set(); // the places changed below
+          for (const im of plan.images || []) {
+            const near = (x) => x.name === im.key.name && x.ctm.every((v, j) => Math.abs(v - im.key.ctm[j]) < 0.02);
+            const hit = (a.images[im.key.i] && near(a.images[im.key.i]) ? a.images[im.key.i] : a.images.find(near)) || null;
+            if (!hit || hit.dup) throw moved("picture");
+            const ck = hit.chain || "";
+            changed.add(hit);
+            if (!im.img) { addRepl(ck, { s: hit.s, e: hit.e, t: "" }); report.push({ how: "image-removed", lost: 0 }); continue; }
+            const g = im.img;
+            const iw = Math.max(1, Math.round(Number(g.w) || 1)), ih = Math.max(1, Math.round(Number(g.h) || 1));
+            const ir = alloc();
+            let extra = "";
+            if (g.alpha) { const sm = alloc(); objs.push([sm, null, { dict: `/Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} /ColorSpace /DeviceGray /BitsPerComponent 8`, Filter: "FlateDecode", data: g.alpha }]); extra = ` /SMask ${sm.num} ${sm.gen} R`; }
+            if (!/^(DCTDecode|FlateDecode)$/.test(g.filter)) throw Object.assign(new Error("That picture cannot be written into the PDF."), { code: "E-PDFED-IMAGE" });
+            objs.push([ir, null, { dict: `/Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} /ColorSpace /${g.comps === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8${extra}`, Filter: g.filter, data: g.data }]);
+            const nm = `OxiIM${++xN}`;
+            if (!newX.has(ck)) newX.set(ck, []);
+            newX.get(ck).push([nm, ir]);
+            let t = `${fmtName(nm)} Do`;
+            if (im.fit === "fit") {
+              const m = hit.ctm, bw = Math.hypot(m[0], m[1]), bh = Math.hypot(m[2], m[3]);
+              const B = bw / (bh || 1), ar = iw / ih;
+              const [sx, sy] = ar > B ? [1, B / ar] : [ar / B, 1];
+              t = `q ${fmtN(sx)} 0 0 ${fmtN(sy)} ${fmtN((1 - sx) / 2)} ${fmtN((1 - sy) / 2)} cm ${t} Q`;
+            }
+            addRepl(ck, { s: hit.s, e: hit.e, t });
+            report.push({ how: "image", lost: 0 });
           }
-          const pre = latin1("q\n"), post = latin1(`\nQ\n${tail.join("\n")}\n`);
-          const all = new Uint8Array(pre.length + body.length + post.length);
-          all.set(pre, 0); all.set(body, pre.length); all.set(post, pre.length + body.length);
-          const z = await zlib(all).catch(() => null);
-          const cref = alloc();
-          objs.push([cref, null, z ? { Filter: "FlateDecode", data: z } : { data: all }]);
-          contents = cref;
+          const spliced = (data, list) => {
+            let body = data;
+            for (const rp of (list || []).slice().sort((x, y) => y.s - x.s)) {
+              const ins = latin1(" " + rp.t + " ");
+              const nb = new Uint8Array(body.length - (rp.e - rp.s) + ins.length);
+              nb.set(body.subarray(0, rp.s), 0); nb.set(ins, rp.s); nb.set(body.subarray(rp.e), rp.s + ins.length);
+              body = nb;
+            }
+            return body;
+          };
+          // drawings (form XObjects) that change get a changed copy, and so does every drawing above them; the page then names the copy
+          const touched = new Set();
+          for (const ck of [...repl.keys(), ...newX.keys()]) for (let c = ck; c; c = c.slice(0, c.lastIndexOf("/"))) touched.add(c);
+          const copyRef = new Map();
+          // a picture that is drawn nowhere on the page any more also leaves the resources, so its data is not carried along
+          const drop = new Set();
+          if (!a.truncated) for (const im of changed) if (im.num !== null && !a.images.some((x) => x.num === im.num && !changed.has(x))) drop.add(im.num);
+          const xobjWith = (resDict, ck) => {
+            const xd = new C.PdfDict();
+            const x0 = resDict instanceof C.PdfDict ? R(resDict.get("XObject")) : null;
+            if (x0 instanceof C.PdfDict) for (const [k, v] of x0.map) if (!(v instanceof C.PdfRef && drop.has(v.num))) xd.set(k, v);
+            for (const [child, ref] of copyRef) { const f = a.forms.get(child); if (f && f.parent === ck) xd.set(f.name, ref); }
+            for (const [nm, ref] of newX.get(ck) || []) xd.set(nm, ref);
+            return xd;
+          };
+          for (const ck of [...touched].sort((x, y) => y.split("/").length - x.split("/").length)) {
+            const f = a.forms.get(ck);
+            if (!f || f.dup) throw moved("drawing");
+            const fres = new C.PdfDict();
+            if (f.res instanceof C.PdfDict) for (const [k, v] of f.res.map) fres.set(k, v);
+            fres.set("XObject", xobjWith(f.res, ck));
+            const nd = new C.PdfDict();
+            for (const [k, v] of f.dict.map) if (!["Length", "Filter", "DecodeParms", "Resources"].includes(k)) nd.set(k, v);
+            nd.set("Resources", fres);
+            const data = spliced(f.data, repl.get(ck));
+            const z = await zlib(data).catch(() => null);
+            const r = alloc();
+            objs.push([r, null, { dict: ser(nd, 0).slice(2, -2), ...(z ? { Filter: "FlateDecode", data: z } : { data }) }]);
+            copyRef.set(ck, r);
+          }
+          if (repl.has("") || tail.length) {
+            const body = spliced(a.data, repl.get(""));
+            const pre = latin1("q\n"), post = latin1(`\nQ\n${tail.join("\n")}\n`);
+            const all = new Uint8Array(pre.length + body.length + post.length);
+            all.set(pre, 0); all.set(body, pre.length); all.set(post, pre.length + body.length);
+            const z = await zlib(all).catch(() => null);
+            const cref = alloc();
+            objs.push([cref, null, z ? { Filter: "FlateDecode", data: z } : { data: all }]);
+            contents = cref;
+          }
+          if (copyRef.size || newX.has("") || drop.size) res.set("XObject", xobjWith(res0, ""));
           res.set("Font", fontsDict);
         }
         const nd = new C.PdfDict();
@@ -1021,13 +1214,13 @@
       if (check.pages().length !== pages.length + variants.length) throw Object.assign(new Error("The changed PDF did not read back correctly."), { code: "E-PDFED-VERIFY" });
       return { bytes: res, idx: out, fonts: report };
     }
-    return { pageLines, viewMap, quad, patch, pruneFields, encode: encodeText, analyze: async (bytes, idx) => { const doc = await I().openDoc(bytes); const pg = doc.pages()[idx]; const a = await analyze(doc, pg); return { runs: a.runs.length, lines: toLines(a.runs).map((l) => l.text), truncated: a.truncated }; }, stdName };
+    return { pageLines, viewMap, quad, patch, boxes, pruneFields, encode: encodeText, analyze: async (bytes, idx) => { const doc = await I().openDoc(bytes); const pg = doc.pages()[idx]; const a = await analyze(doc, pg); return { runs: a.runs.length, lines: toLines(a.runs).map((l) => l.text), truncated: a.truncated }; }, stdName };
   })();
   EDITORS.pdfText = PT;
 
   /* ================================================================ the editor */
   const TOOLS = [
-    ["select", "select", "Select", "V"], ["edittext", "editText", "Edit text", "E", "change the PDF’s own words"], ["text", "text", "Text", "T"], ["note", "note", "Note", "N", "a comment readers open in any PDF app"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
+    ["select", "select", "Select", "V"], ["edittext", "editText", "Edit text", "E", "change the PDF’s own words and pictures"], ["text", "text", "Text", "T"], ["note", "note", "Note", "N", "a comment readers open in any PDF app"], ["ink", "pen", "Draw", "P"], ["highlight", "highlight", "Highlight", "H"],
     ["underline", "underline", "Underline", "Y"], ["strike", "strike", "Strike-out", "K"],
     ["rect", "rect", "Rectangle", "U"], ["ellipse", "ellipse", "Ellipse", "O"], ["line", "line", "Line", "L"], ["arrow", "arrow", "Arrow", "A"],
     ["redact", "redact", "Redact", "X", "removes what is under it when you export"], ["whiteout", "whiteout", "White-out", "W", "cosmetic: covers with white, the text stays in the file"],
@@ -1141,6 +1334,46 @@
       return sz ? { w: sz.w, h: sz.h } : { w: 612, h: 792 };
     }
     const nextId = () => uid("p");
+    /** How a page sits on its paper: the crop (margins taken off each side, in displayed points) and a new paper size
+     *  the visible part is scaled into. W x H is the paper in points, k the scale of the page on it, and (ox, oy) where
+     *  the page's own top-left corner lands on the paper (negative when cropped). */
+    function frameOf(p) {
+      const ps = pageSize(p);
+      const c = p.box && p.box.crop ? p.box.crop : null;
+      const l = c ? c[0] : 0, t = c ? c[1] : 0;
+      const vw = Math.max(1, ps.w - l - (c ? c[2] : 0)), vh = Math.max(1, ps.h - t - (c ? c[3] : 0));
+      const sz = p.box && p.box.size;
+      if (sz) {
+        const lo = Math.min(sz.w, sz.h), hi = Math.max(sz.w, sz.h);
+        const land = sz.orient === "landscape" || (sz.orient !== "portrait" && vw > vh);
+        const W = land ? hi : lo, H = land ? lo : hi;
+        const k = Math.min(W / vw, H / vh);
+        return { W, H, k, ox: (W - vw * k) / 2 - l * k, oy: (H - vh * k) / 2 - t * k, vis: [l, t, l + vw, t + vh], sized: true };
+      }
+      return { W: vw, H: vh, k: 1, ox: -l, oy: -t, vis: [l, t, l + vw, t + vh], sized: false };
+    }
+    const hasBox = (p) => Boolean(p.box && (p.box.crop || p.box.size));
+    const PAPERS = { a3: ["A3", 841.89, 1190.55], a4: ["A4", 595.28, 841.89], a5: ["A5", 419.53, 595.28], letter: ["Letter", 612, 792], legal: ["Legal", 612, 1008], tabloid: ["Tabloid", 792, 1224] };
+    const MIN_CROP = 18; // points of the page that always stay (a quarter inch)
+    /** Crop margins [left, top, right, bottom] made to fit a page: at least MIN_CROP of it stays. Null when nothing is cut. */
+    function fitCrop(c, ps) {
+      const v = [0, 1, 2, 3].map((i) => Math.max(0, Number(c && c[i]) || 0));
+      for (const [a, b, len] of [[0, 2, ps.w], [1, 3, ps.h]]) {
+        const room = Math.max(0, len - Math.min(MIN_CROP, len)), sum = v[a] + v[b];
+        if (sum > room) { const f = room / sum; v[a] *= f; v[b] *= f; }
+      }
+      const out = v.map((x) => Math.round(x * 100) / 100);
+      return out.some((x) => x > 0) ? out : null;
+    }
+    /** A page's box after a quarter turn (dir 90 or -90): the margins turn with the page, a fixed orientation flips. */
+    function turnBox(box, dir) {
+      if (!box) return box;
+      const c = box.crop, o = box.size && box.size.orient;
+      return {
+        crop: c ? (dir > 0 ? [c[3], c[0], c[1], c[2]] : [c[1], c[2], c[3], c[0]]) : null,
+        size: box.size ? { ...box.size, orient: o === "portrait" ? "landscape" : o === "landscape" ? "portrait" : o } : null,
+      };
+    }
 
     /* ------------------------------------------------ history */
     const hist = { list: [], i: -1 };
@@ -1513,13 +1746,20 @@
           const [cx, cy] = mapPt([a.cx, a.cy]);
           return { ...a, cx, cy, rot: a.type === "note" ? 0 : (((a.rot || 0) + dir) % 360 + 360) % 360 };
         }
+        if (a.type === "tedit") {
+          const c = [mapPt([a.box.x0, a.box.y0]), mapPt([a.box.x1, a.box.y1])];
+          const t = { ...a, box: { x0: Math.min(c[0][0], c[1][0]), y0: Math.min(c[0][1], c[1][1]), x1: Math.max(c[0][0], c[1][0]), y1: Math.max(c[0][1], c[1][1]) } };
+          if (a.at) { t.at = mapPt(a.at); t.ang = (a.ang || 0) + dir; }
+          if (a.quad) t.quad = a.quad.map(mapPt);
+          return t;
+        }
         return { ...a, pts: a.pts.map(mapPt) };
       });
     }
     function rotatePages(ids, dir) {
       if (!ids.length) return;
       const set = new Set(ids);
-      S.pages = S.pages.map((p) => (set.has(p.id) ? { ...p, rot: (((p.rot + dir) % 360) + 360) % 360, annots: p.annots.length ? turnAnnots(p.annots, dir, pageSize(p)) : p.annots } : p));
+      S.pages = S.pages.map((p) => (set.has(p.id) ? { ...p, rot: (((p.rot + dir) % 360) + 360) % 360, annots: p.annots.length ? turnAnnots(p.annots, dir, pageSize(p)) : p.annots, ...(p.box ? { box: turnBox(p.box, dir) } : {}) } : p));
       commit(dir > 0 ? "Rotate right" : "Rotate left");
     }
     function deletePages(ids) {
@@ -1559,7 +1799,8 @@
     }
     function blankLike(i) {
       const ref = S.pages[clamp(i, 0, Math.max(0, S.pages.length - 1))];
-      const sz = ref ? pageSize(ref) : { w: 595.28, h: 841.89 };
+      const fr = ref ? frameOf(ref) : null;
+      const sz = fr ? { w: fr.W, h: fr.H } : { w: 595.28, h: 841.89 };
       return { id: nextId(), src: null, idx: 0, blank: { w: sz.w, h: sz.h }, rot: 0, annots: [] };
     }
     function insertBlank(at) { insertPages([blankLike(Math.max(0, at - 1))], at, "Insert blank page"); }
@@ -1628,7 +1869,17 @@
           const b = a.box || { x0: 0, y0: 0, x1: 0, y1: 0 };
           g.style.pointerEvents = "none";
           g.append(s("rect", { x: b.x0 - 0.8, y: b.y0 - 0.8, width: Math.max(0, b.x1 - b.x0 + 1.6), height: Math.max(0, b.y1 - b.y0 + 1.6), fill: a.bg || "#ffffff", class: "ed-pdf-tedit-cover" }));
-          if (a.text) g.append(s("text", { transform: `translate(${a.at[0]} ${a.at[1]}) rotate(${a.ang || 0})`, "font-family": TEXT_FAMILY[a.fam] || TEXT_FAMILY.sans, "font-size": a.vsize, "font-weight": a.bold ? 700 : 400, "font-style": a.italic ? "italic" : "normal", fill: a.color || "#000000", "xml:space": "preserve", class: "ed-pdf-tedit-text" }, a.text));
+          if (a.pic) {
+            // a changed picture: the new one fitted inside the old one's place (quad = its top-left, top-right and bottom-left corners)
+            const asset = a.img ? S.assets.get(a.img) : null;
+            if (asset) {
+              const [o, x, y] = a.quad;
+              const bw = Math.hypot(x[0] - o[0], x[1] - o[1]) || 1, bh = Math.hypot(y[0] - o[0], y[1] - o[1]) || 1;
+              const im = s("image", { x: 0, y: 0, width: bw, height: bh, preserveAspectRatio: "xMidYMid meet", transform: `matrix(${(x[0] - o[0]) / bw} ${(x[1] - o[1]) / bw} ${(y[0] - o[0]) / bh} ${(y[1] - o[1]) / bh} ${o[0]} ${o[1]})` });
+              im.setAttribute("href", opt.inline && asset.dataUrl ? asset.dataUrl : asset.url);
+              g.append(im);
+            }
+          } else if (a.text) g.append(s("text", { transform: `translate(${a.at[0]} ${a.at[1]}) rotate(${a.ang || 0})`, "font-family": TEXT_FAMILY[a.fam] || TEXT_FAMILY.sans, "font-size": a.vsize, "font-weight": a.bold ? 700 : 400, "font-style": a.italic ? "italic" : "normal", fill: a.color || "#000000", "xml:space": "preserve", class: "ed-pdf-tedit-text" }, a.text));
           break;
         }
         case "whiteout":
@@ -1760,7 +2011,8 @@
     ui.org.append(ui.grid);
     ui.pv = h("div", { class: "ed-pdf-pv", tabindex: "-1" });
     ui.sheet = h("div", { class: "ed-pdf-sheet" });
-    ui.pv.append(ui.sheet);
+    ui.pframe = h("div", { class: "ed-pdf-pframe" }, ui.sheet);
+    ui.pv.append(ui.pframe);
     ui.qbar = h("div", { class: "ed-pdf-qbar", role: "toolbar", "aria-label": "Selected mark" });
     ui.zoomPill = h("div", { class: "ed-pdf-zoompill" }, iconBtn("zoomOut", "Zoom out", () => zoomBy(-1)), iconBtn("fit", "Fit page", () => { S.scale = 0; refreshPageView(); refreshTop(); }), iconBtn("zoomIn", "Zoom in", () => zoomBy(1)));
     ui.renderNote = h("div", { class: "ed-pdf-note", role: "status", hidden: true });
@@ -1834,6 +2086,7 @@
           toolBtn("rotL", "Rotate left", "⇧R", () => rotatePages(targetIds(), -90), undefined, !n),
           toolBtn("rotR", "Rotate right", "R", () => rotatePages(targetIds(), 90), undefined, !n),
           toolBtn("copy", "Duplicate", "⌘D", () => duplicatePages(targetIds()), undefined, !n),
+          toolBtn("crop", "Crop and resize", "", () => openCrop(targetIds()), undefined, !n),
           toolBtn("trash", "Delete", "Del", () => deletePages(targetIds()), undefined, !n),
           h("span", { class: "ed-pdf-tool-sep" }),
           toolBtn("extract", "Extract", "", () => extractSelection(), undefined, !n),
@@ -1894,15 +2147,20 @@
       if (withOverlay) { o.ov = s("svg", { class: "ed-pdf-paper-ov", preserveAspectRatio: "none", "aria-hidden": "true" }); paper.append(o.ov); }
       return o;
     }
-    /** Lay a page into a box of boxW x boxH pixels. Returns the pixels-per-point factor. */
-    function fillPaper(pp, page, boxW, boxH, want, prio) {
-      const ps = pageSize(page), base = baseSize(page);
-      const k = Math.min(boxW / ps.w, boxH / ps.h);
-      const pw = ps.w * k, ph = ps.h * k, bw = base.w * k, bh = base.h * k;
+    /** Lay a page into a box of boxW x boxH pixels. Returns the pixels-per-point factor. whole: the page as it is in the
+     *  file, without its crop or new paper size (the page view and the crop dialog clip it themselves). */
+    function fillPaper(pp, page, boxW, boxH, want, prio, whole) {
+      const ps = pageSize(page), base = baseSize(page), fr = whole ? frameOf({ ...page, box: null }) : frameOf(page);
+      const boxed = !whole && hasBox(page);
+      const kf = Math.min(boxW / fr.W, boxH / fr.H);
+      const k = kf * fr.k; // pixels per point of the page itself
+      const pw = ps.w * k, ph = ps.h * k, bw = base.w * k, bh = base.h * k, ox = fr.ox * kf, oy = fr.oy * kf;
       const st = pp.paper.style;
-      st.width = `${pw}px`; st.height = `${ph}px`;
+      st.width = `${fr.W * kf}px`; st.height = `${fr.H * kf}px`;
+      pp.paper.classList.toggle("has-box", boxed);
       const im = pp.img.style;
-      im.width = `${bw}px`; im.height = `${bh}px`; im.left = `${(pw - bw) / 2}px`; im.top = `${(ph - bh) / 2}px`;
+      im.width = `${bw}px`; im.height = `${bh}px`; im.left = `${ox + (pw - bw) / 2}px`; im.top = `${oy + (ph - bh) / 2}px`;
+      if (pp.ov) { const os = pp.ov.style; if (boxed) { os.left = `${ox}px`; os.top = `${oy}px`; os.width = `${pw}px`; os.height = `${ph}px`; os.inset = "auto"; } else os.cssText = ""; }
       im.transform = page.rot ? `rotate(${page.rot}deg)` : "";
       const src = srcOf(page);
       let url = null;
@@ -1933,6 +2191,7 @@
     }, { root: ui.org, rootMargin: "400px 0px" }) : null;
     cleanups.push(() => io && io.disconnect());
     let wantRaf = 0;
+    let cropPreview = null; // set while the crop dialog is open: draws its page and asks for a sharper picture
     function scheduleWant() { if (!wantRaf) wantRaf = requestAnimationFrame(() => { wantRaf = 0; updateWanted(); }); }
 
     function thumbBox() { const tw = S.thumbW; return { tw, th: Math.round(tw * 1.32) }; }
@@ -2041,13 +2300,14 @@
         if (p && ui.paper) {
           const ps = pageSize(p);
           const k = currentScale();
-          fillPaper(ui.paper, p, ps.w * k, ps.h * k, want, 10);
+          fillPaper(ui.paper, p, ps.w * k, ps.h * k, want, 10, true);
         }
         for (const [id, t] of stripThumbs) {
           const p2 = pageById(id);
           if (p2 && t.near) fillPaper(t.pp, p2, 52, 70, want, 3);
         }
       }
+      if (cropPreview) cropPreview(want);
       const noteBad = R.error && S.pages.some((p) => srcOf(p)?.kind === "pdf");
       ui.renderNote.hidden = !noteBad;
       if (noteBad) ui.renderNote.textContent = `Page pictures could not be drawn (${R.error.message}). You can still reorder, rotate and export.`;
@@ -2327,11 +2587,11 @@
       if (S.scale > 0) return S.scale;
       const p = pageById(S.cur);
       if (!p) return 1;
-      const ps = pageSize(p);
+      const fr = frameOf(p);
       const pad = isPhone() ? 24 : 56;
       const w = Math.max(120, (ui.pv.clientWidth || ui.stage.clientWidth || 800) - pad);
       const hh = Math.max(120, (ui.pv.clientHeight || ui.stage.clientHeight || 600) - pad);
-      return clamp(Math.min(w / ps.w, hh / ps.h), 0.2, 4);
+      return clamp(Math.min(w / fr.W, hh / fr.H) * fr.k, 0.2, 4);
     }
     function zoomBy(dir) {
       if (S.view === "organize") {
@@ -2406,11 +2666,18 @@
         });
       }
       if (shownPage !== p.id) { annNodes.clear(); ui.ann.firstChild.textContent = ""; shownPage = p.id; closeLineEditor(); }
-      const ps = pageSize(p), k = currentScale();
+      const ps = pageSize(p), k = currentScale(), fr = frameOf(p);
       ui.sheet.style.width = `${ps.w * k}px`;
       ui.sheet.style.height = `${ps.h * k}px`;
+      // the paper: the page itself, or its crop / new paper size (the page sits inside, clipped)
+      const kf = k / fr.k;
+      ui.pframe.style.width = `${fr.W * kf}px`;
+      ui.pframe.style.height = `${fr.H * kf}px`;
+      ui.sheet.style.left = `${fr.ox * kf}px`;
+      ui.sheet.style.top = `${fr.oy * kf}px`;
+      ui.pframe.classList.toggle("has-box", fr.W !== ps.w || fr.H !== ps.h || fr.ox !== 0 || fr.oy !== 0);
       ui.ann.setAttribute("viewBox", `0 0 ${ps.w} ${ps.h}`);
-      fillPaper(ui.paper, p, ps.w * k, ps.h * k, [], 10);
+      fillPaper(ui.paper, p, ps.w * k, ps.h * k, [], 10, true);
       drawAnnotLayer();
       drawFormLayer();
       drawHandles();
@@ -2418,7 +2685,7 @@
       refreshQbar();
       ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y pinch-zoom";
       ui.ann.style.cursor = S.tool === "select" ? "" : S.tool === "text" || S.tool === "edittext" ? "text" : "crosshair";
-      if (S.tool !== "edittext") closeLineEditor();
+      if (S.tool !== "edittext" || (TX.ed && !TX.ed.inp && (TX.ed.k !== currentScale() || TX.ed.rot !== p.rot))) closeLineEditor();
       paintTextLayer();
       scheduleWant();
     }
@@ -2618,7 +2885,15 @@
       return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), at: o, ang: round1((Math.atan2(o2[1] - o[1], o2[0] - o[0]) * 180) / Math.PI), size: ln.size };
     }
     const runKey = (runs) => runs.map((r) => r.i).sort((a, b) => a - b).join(",");
-    const editOf = (p, ln) => { const k = runKey(ln.runs); return p.annots.find((a) => a.type === "tedit" && runKey(a.runs) === k) || null; };
+    /** Where a picture of the page sits, in page coordinates: its corners (top-left, top-right, bottom-left) and the box around it. */
+    function picGeom(im, vm) {
+      const m = im.ctm, at = (u, v) => vm([m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]]);
+      const quad = [at(0, 1), at(1, 1), at(0, 0)], all = [...quad, at(1, 0)];
+      const xs = all.map((v) => v[0]), ys = all.map((v) => v[1]);
+      return { quad, all, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    }
+    const picEditOf = (p, im) => p.annots.find((a) => a.type === "tedit" && a.pic && a.pic.i === im.i) || null;
+    const editOf = (p, ln) => { const k = runKey(ln.runs); return p.annots.find((a) => a.type === "tedit" && !a.pic && runKey(a.runs) === k) || null; };
     /** The colour behind a line, read from the page picture just outside the line (white when it cannot be read). */
     function sampleBg(p, b) {
       try {
@@ -2659,10 +2934,14 @@
       ui.ann.classList.toggle("is-edittext", showEdit);
       if (!pl) { if (showEdit && !TX.none) { TX.none = true; refreshInspector(true); } return; }
       const wasNone = TX.none;
-      TX.none = !pl.lines.some((l) => l.editable);
+      TX.none = !pl.lines.some((l) => l.editable) && !pl.images.length;
       if (showEdit && wasNone !== TX.none && !TX.ed) refreshInspector(true);
       const vm = PT.viewMap(pl.geo, p.rot);
       if (showEdit) {
+        pl.images.forEach((im) => {
+          const q = picGeom(im, vm);
+          g.append(s("polygon", { points: [q.all[0], q.all[1], q.all[3], q.all[2]].map((v) => `${round1(v[0])},${round1(v[1])}`).join(" "), class: `ed-pdf-tl-pic${picEditOf(p, im) ? " is-done" : ""}`, "data-pic": im.i }));
+        });
         for (let i = 0; i < pl.lines.length; i++) {
           const ln = pl.lines[i];
           if (!ln.editable) continue;
@@ -2692,7 +2971,7 @@
         // the words of your text edits, measured in the font they are shown in
         const cv = paintTextLayer.cv || (paintTextLayer.cv = document.createElement("canvas").getContext("2d"));
         for (const a of p.annots) {
-          if (a.type !== "tedit" || !a.text) continue;
+          if (a.type !== "tedit" || a.pic || !a.text) continue;
           const ft = fold(a.text);
           if (ft.length !== a.text.length) continue;
           cv.font = `${a.italic ? "italic " : ""}${a.bold ? "700 " : ""}${a.vsize}px ${TEXT_FAMILY[a.fam] || TEXT_FAMILY.sans}`;
@@ -2723,7 +3002,18 @@
         const d = Math.hypot(dx, dy);
         if (d <= slack && d < bd) { bd = d; best = ln; }
       }
-      if (!best) { toast(pl.lines.some((l) => l.editable) ? "Click on a line of text to change it." : "This page has no text to edit. It may be a scan (a picture of text)."); return; }
+      if (!best) {
+        // no line here: the picture on top under the pointer, if any
+        const pic = pl.images.slice().reverse().find((im) => {
+          const [o, x, y] = picGeom(im, vm).quad;
+          const ax = x[0] - o[0], ay = x[1] - o[1], bx = y[0] - o[0], by = y[1] - o[1], det = ax * by - ay * bx;
+          const dx = pt[0] - o[0], dy = pt[1] - o[1];
+          const u = (dx * by - dy * bx) / det, v = (ax * dy - ay * dx) / det;
+          return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+        });
+        if (pic) { openPictureBar(p, pl, pic); return; }
+      }
+      if (!best) { closeLineEditor(); toast(pl.lines.some((l) => l.editable) || pl.images.length ? "Click on a line of text or a picture to change it." : "This page has no text or pictures that can be changed."); return; }
       openLineEditor(p, pl, best);
     }
     function closeLineEditor() {
@@ -2731,6 +3021,41 @@
       if (!ed) return;
       TX.ed = null;
       ed.wrap.remove();
+    }
+    /** Replace, remove or restore a picture that is part of the PDF. */
+    function openPictureBar(p, pl, im) {
+      closeLineEditor();
+      const q = picGeom(im, PT.viewMap(pl.geo, p.rot));
+      const ex = picEditOf(p, im);
+      const k = currentScale();
+      const change = (img, label) => {
+        const cur = pageById(p.id);
+        if (!cur || S.cur !== p.id) return;
+        const old = picEditOf(cur, im);
+        const a = {
+          id: old ? old.id : newId(), type: "tedit", runs: [], orig: "", text: "",
+          pic: { i: im.i, name: im.name, ctm: im.ctm.slice() }, img,
+          bg: old ? old.bg : sampleBg(p, q), quad: q.quad.map((v) => v.map(round1)),
+          box: { x0: round1(q.x0), y0: round1(q.y0), x1: round1(q.x1), y1: round1(q.y1) },
+        };
+        closeLineEditor();
+        if (old) updateAnnot(a); else addAnnot(a);
+        commit(label);
+        ui.pv.focus({ preventScroll: true });
+      };
+      const btn = (text, act, kind, fn) => h("button", { type: "button", class: `ed-pdf-btn ed-pdf-btn--${kind} ed-pdf-btn--sm`, "data-pic-act": act, onClick: fn }, text);
+      const bar = h("div", { class: "ed-pdf-tedit-bar", role: "group", "aria-label": "Picture in the PDF" },
+        h("p", { class: "ed-pdf-tedit-info", text: ex ? (ex.img ? "Picture replaced" : "Picture removed") : `Picture, ${im.w} × ${im.h} px` }),
+        btn("Replace…", "replace", "primary", () => choosePicture((asset) => change(asset.id, "Replace picture"))),
+        ex && !ex.img ? null : btn("Remove", "remove", "ghost", () => change(null, "Remove picture")),
+        ex ? btn("Restore original", "restore", "ghost", () => { closeLineEditor(); removeAnnot(ex.id); commit("Restore picture"); toast("The original picture is back."); }) : null);
+      const wrap = h("div", { class: "ed-pdf-tedit" }, h("div", { class: "ed-pdf-tedit-pic", style: `left:${q.x0 * k}px;top:${q.y0 * k}px;width:${(q.x1 - q.x0) * k}px;height:${(q.y1 - q.y0) * k}px` }), bar);
+      ui.sheet.append(wrap);
+      TX.ed = { wrap, inp: null, p: p.id, k, rot: p.rot };
+      const bh = bar.offsetHeight || 40, ph = pageSize(p).h * k;
+      bar.style.left = `${Math.max(0, Math.min(q.x0 * k, pageSize(p).w * k - bar.offsetWidth))}px`;
+      bar.style.top = `${q.y0 * k - bh - 8 >= 0 ? q.y0 * k - bh - 8 : Math.min(q.y1 * k + 8, ph - bh - 8)}px`;
+      bar.querySelector("button").focus({ preventScroll: true });
     }
     function openLineEditor(p, pl, ln) {
       closeLineEditor();
@@ -2809,7 +3134,7 @@
         const sc = p.blank ? null : srcOf(p);
         if (!sc || sc.kind !== "pdf") continue;
         const eds = p.annots.filter((a) => a.type === "tedit");
-        const sig = eds.length ? JSON.stringify(eds.map((a) => [a.runs.map((r) => r.i), a.text, a.fam, a.bold, a.italic, a.color])) : "";
+        const sig = eds.length ? JSON.stringify(eds.map((a) => [a.runs.map((r) => r.i), a.text, a.fam, a.bold, a.italic, a.color, a.pic ? [a.pic.i, a.img] : 0])) : "";
         if (!groups.has(sc.id)) groups.set(sc.id, new Map());
         const gm = groups.get(sc.id);
         if (!gm.has(p.idx)) gm.set(p.idx, []);
@@ -2824,7 +3149,12 @@
           const plain = list.some((x) => !x.sig);
           sigs.forEach((sig, k) => {
             const it = list.find((x) => x.sig === sig);
-            plans.push({ idx, variant: plain || k > 0, edits: it.eds.map((a) => ({ runs: a.runs, text: a.text, fam: a.fam, bold: a.bold, italic: a.italic, color: rgbOfHex(a.color) })) });
+            plans.push({ idx, variant: plain || k > 0, edits: it.eds.filter((a) => !a.pic).map((a) => ({ runs: a.runs, text: a.text, fam: a.fam, bold: a.bold, italic: a.italic, color: rgbOfHex(a.color) })),
+              images: it.eds.filter((a) => a.pic).map((a) => {
+                const as = a.img ? S.assets.get(a.img) : null;
+                if (a.img && !as) throw Object.assign(new Error("A picture you added is no longer stored in this browser. Replace it again."), { code: "E-PDFED-IMAGE" });
+                return { key: a.pic, img: as ? as.pdf : null, fit: "fit" };
+              }) });
             owners.push(list.filter((x) => x.sig === sig).map((x) => x.p.id));
           });
         }
@@ -3536,7 +3866,7 @@
     }
 
     /* ------------------------------------------------ images, signature, date */
-    function pickImageForPage() {
+    function choosePicture(use) {
       const input = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif", hidden: true });
       input.addEventListener("change", async () => {
         const f = input.files && input.files[0];
@@ -3547,12 +3877,13 @@
           const kind = sniff(bytes);
           if (!kind || kind === "pdf") { toast("Choose a PNG, JPEG or WebP picture."); return; }
           const asset = await makeAsset(bytes, kind, f.name);
-          placeImageAsset(asset, "Add image");
+          use(asset);
         } catch (e) { toast(e && e.message ? e.message : "That picture could not be read."); }
       });
       root.append(input);
       input.click();
     }
+    const pickImageForPage = () => choosePicture((asset) => placeImageAsset(asset, "Add image"));
     function placeImageAsset(asset, label, maxFrac, ptPerPx) {
       const p = pageById(S.cur);
       if (!p) return;
@@ -3707,6 +4038,7 @@
             actBtn("rotR", "Rotate right", () => rotatePages(ids, 90)),
             actBtn("copy", "Duplicate", () => duplicatePages(ids)),
             actBtn("trash", "Delete", () => deletePages(ids), { danger: true }),
+            actBtn("crop", "Crop and resize…", () => openCrop(ids)),
             actBtn("extract", "Extract to new PDF", () => extractSelection()),
             actBtn("plus", "Blank page after", () => insertBlank(insertAfterSelection())),
             actBtn("filePlus", "Pages from file…", () => pickFiles(insertAfterSelection())),
@@ -3757,12 +4089,12 @@
         void TX.none;
         const eds = p.annots.filter((a) => a.type === "tedit");
         out.push(section("Edit text",
-          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. When you export, the old words are taken out of the file and the new ones are written in their place: in the same font when it has every letter you type, otherwise in the closest standard font.` }),
-          TX.none ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: "This page has no text that can be changed. It may be a scan (a picture of text) or the text may be inside a drawing." }) : null,
-          eds.length ? h("ul", { class: "ed-pdf-tedit-list", "aria-label": "Text changed on this page" }, ...eds.map((a) => h("li", {},
-            h("span", { class: "ed-pdf-tedit-was", text: a.orig }), h("span", { class: "ed-pdf-tedit-now", text: a.text || "(removed)" }),
+          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. When you export, the old words are taken out of the file and the new ones are written in their place: in the same font when it has every letter you type, otherwise in the closest standard font. ${TOUCH ? "Tap" : "Click"} a picture to replace or remove it.` }),
+          TX.none ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: "This page has no text or pictures that can be changed." }) : null,
+          eds.length ? h("ul", { class: "ed-pdf-tedit-list", "aria-label": "Changed on this page" }, ...eds.map((a) => h("li", {},
+            h("span", { class: "ed-pdf-tedit-was", text: a.pic ? "Picture" : a.orig }), h("span", { class: "ed-pdf-tedit-now", text: a.pic ? (a.img ? `Replaced${S.assets.get(a.img)?.name ? ` with ${S.assets.get(a.img).name}` : ""}` : "(removed)") : a.text || "(removed)" }),
             a.lost ? h("span", { class: "ed-pdf-tedit-warn", text: `${plural(a.lost, "character")} will show as ?` }) : null,
-            h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { removeAnnot(a.id); commit("Restore text"); } }, "Restore")))) : null));
+            h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { closeLineEditor(); removeAnnot(a.id); commit(a.pic ? "Restore picture" : "Restore text"); } }, "Restore")))) : null));
       }
       if (S.tool === "redact") out.push(section("Redact settings", h("p", { class: "ed-pdf-hint", text: "Drag over the text, picture or mark you want to remove. You can draw several boxes." }), h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: REDACT_COPY })));
       if (S.tool !== "select" && S.opts[S.tool]) {
@@ -3770,7 +4102,7 @@
         const acc = { get: (k) => S.opts[t][k], set: (patch, final) => { Object.assign(S.opts[t], patch); saveOpts(); if (final) refreshInspector(true); } };
         out.push(section(`${MARK_NAMES[t]} settings`, ...markControls(t, acc), h("p", { class: "ed-pdf-hint", text: t === "text" ? (TOUCH ? "Tap the page to type, or drag to set the width." : "Click the page to type, or drag to set the width.") : t === "highlight" ? "Drag over what you want to highlight." : "Drag on the page to draw." })));
       }
-      const ps = pageSize(p);
+      const ps = pageSize(p), fr = frameOf(p);
       const idx = pageIndex(p.id);
       const src = srcOf(p);
       const form = formOf(p);
@@ -3783,11 +4115,12 @@
             actBtn("eraser", "Clear all fields", () => clearForm(src), { danger: true }))));
       }
       out.push(section(`Page ${idx + 1} of ${S.pages.length}`,
-        h("p", { class: "ed-pdf-hint", text: `${Math.round(ps.w)} × ${Math.round(ps.h)} pt${p.rot ? ` · turned ${p.rot}°` : ""}${src ? ` · ${src.name}` : p.blank ? " · blank page" : ""}` }),
+        h("p", { class: "ed-pdf-hint", text: `${Math.round(fr.W)} × ${Math.round(fr.H)} pt${hasBox(p) ? ` (${p.box.crop ? "cropped" : "resized"} from ${Math.round(ps.w)} × ${Math.round(ps.h)})` : ""}${p.rot ? ` · turned ${p.rot}°` : ""}${src ? ` · ${src.name}` : p.blank ? " · blank page" : ""}` }),
         pageHasRedact(p) ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: `${plural(p.annots.filter(isRedact).length, "redaction")} on this page. On export it becomes a ${REDACT_DPI} dpi picture and the covered content is removed.` }) : null,
         h("div", { class: "ed-pdf-actgrid" },
           actBtn("rotL", "Rotate left", () => rotatePages([p.id], -90)),
           actBtn("rotR", "Rotate right", () => rotatePages([p.id], 90)),
+          actBtn("crop", "Crop and resize…", () => openCrop([p.id])),
           actBtn("copy", "Duplicate page", () => duplicatePages([p.id])),
           actBtn("trash", "Delete page", () => deletePages([p.id]), { danger: true }),
           actBtn("plus", "Blank page after", () => insertBlank(idx + 1)),
@@ -3894,6 +4227,122 @@
         body: h("div", { class: "ed-pdf-keys" }, rows.map(([title, items]) => h("section", {}, h("h3", { text: title }), h("dl", {}, items.map(([k, v]) => [h("dt", { text: k }), h("dd", {}, v.split(" · ").map((x) => h("kbd", { text: x })))]))))),
         actions: [{ label: "Done", kind: "primary", onClick: (c) => c.close() }],
       });
+    }
+
+    /* ---- crop and page size */
+    function openCrop(ids) {
+      const set = new Set(ids);
+      const list = S.pages.filter((p) => set.has(p.id));
+      if (!list.length) return;
+      const page = list.find((p) => p.id === S.cur) || list[0];
+      const ps = pageSize(page);
+      const UNITS = { mm: [72 / 25.4, 1], in: [72, 2], pt: [1, 0] };
+      let unit = UNITS[S.opts.cropUnit] ? S.opts.cropUnit : "mm";
+      let crop = ((page.box && page.box.crop) || [0, 0, 0, 0]).slice();
+      const s0 = page.box && page.box.size;
+      let paper = s0 ? s0.name : "", orient = (s0 && s0.orient) || "auto", range = "sel";
+      const pp = buildPaper(true);
+      const NAMES = ["Left", "Top", "Right", "Bottom"];
+      const boxEl = h("div", { class: "ed-pdf-cropbox" }, ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((d) => h("span", { class: `ed-pdf-croph is-${d}`, dataset: { d } })));
+      const prev = h("div", { class: "ed-pdf-cropprev" }, pp.paper, boxEl);
+      const show = (pt) => { const [f, dp] = UNITS[unit]; return String(Number((pt / f).toFixed(dp))); };
+      const ins = NAMES.map((n, i) => h("input", {
+        type: "number", class: "ed-pdf-input", min: 0, step: "any", inputmode: "decimal", "aria-label": `Cut from the ${n.toLowerCase()}`,
+        onInput: () => { crop[i] = Math.max(0, Number(ins[i].value) || 0) * UNITS[unit][0]; draw(i); },
+        onChange: () => { limit(i); draw(); },
+      }));
+      const sizeSel = h("select", { class: "ed-pdf-input", "aria-label": "Page size", onChange: () => { paper = sizeSel.value; draw(); } },
+        h("option", { value: "", text: "Keep the page’s size" }), Object.entries(PAPERS).map(([k, [n, w, hh]]) => h("option", { value: k, text: `${n} (${Math.round(w / 72 * 25.4)} × ${Math.round(hh / 72 * 25.4)} mm)` })));
+      sizeSel.value = PAPERS[paper] ? paper : "";
+      paper = sizeSel.value;
+      const orSeg = segField([["auto", "Auto"], ["portrait", "Portrait"], ["landscape", "Landscape"]], orient, (v) => { orient = v; draw(); });
+      const unitSeg = segField([["mm", "mm"], ["in", "in"], ["pt", "pt"]], unit, (v) => { unit = v; S.opts.cropUnit = v; saveOpts(); draw(); });
+      const rangeSeg = S.pages.length > 1 ? segField([["sel", list.length > 1 ? `${list.length} selected pages` : `Page ${pageIndex(page.id) + 1} only`], ["all", `All ${S.pages.length} pages`]], range, (v) => { range = v; draw(); }) : null;
+      const result = h("p", { class: "ed-pdf-hint", role: "status" });
+      /** Keep a quarter inch of the page: the side being changed gives way. */
+      function limit(i) {
+        const len = i % 2 ? ps.h : ps.w, other = crop[(i + 2) % 4];
+        crop[i] = clamp(crop[i], 0, Math.max(0, len - Math.min(MIN_CROP, len) - other));
+      }
+      const boxNow = () => {
+        const c = fitCrop(crop, ps), P = PAPERS[paper];
+        return c || P ? { crop: c, size: P ? { name: paper, w: P[1], h: P[2], orient } : null } : null;
+      };
+      let k = 1;
+      function paint(want) { k = fillPaper(pp, { ...page, box: null }, (prev.clientWidth || 280) - 28, (prev.clientHeight || 300) - 28, want || [], 12, true); }
+      function draw(typing) {
+        const c = fitCrop(crop, ps) || [0, 0, 0, 0];
+        const x0 = pp.paper.offsetLeft, y0 = pp.paper.offsetTop, st = boxEl.style;
+        st.left = `${x0 + c[0] * k}px`; st.top = `${y0 + c[1] * k}px`;
+        st.width = `${(ps.w - c[0] - c[2]) * k}px`; st.height = `${(ps.h - c[1] - c[3]) * k}px`;
+        ins.forEach((n, i) => { if (i !== typing) n.value = show(crop[i]); });
+        for (const [seg, v] of [[orSeg, orient], [unitSeg, unit], [rangeSeg, range]]) if (seg) for (const b of seg.children) b.setAttribute("aria-pressed", String(b.dataset.v === v));
+        for (const b of orSeg.children) b.disabled = !paper;
+        const fr = frameOf({ ...page, box: boxNow() });
+        result.textContent = `Page ${pageIndex(page.id) + 1} becomes ${show(fr.W)} × ${show(fr.H)} ${unit}${fr.sized && Math.abs(fr.k - 1) > 0.005 ? `, its content at ${Math.round(fr.k * 100)}%` : ""}.`;
+      }
+      boxEl.addEventListener("pointerdown", (e) => {
+        if (e.button) return;
+        e.preventDefault();
+        const d = e.target.dataset.d || "move", c0 = crop.slice(), x = e.clientX, y = e.clientY;
+        boxEl.setPointerCapture(e.pointerId);
+        const move = (ev) => {
+          const dx = (ev.clientX - x) / k, dy = (ev.clientY - y) / k;
+          crop = c0.slice();
+          if (d === "move") {
+            const mx = clamp(dx, -c0[0], c0[2]), my = clamp(dy, -c0[1], c0[3]);
+            crop = [c0[0] + mx, c0[1] + my, c0[2] - mx, c0[3] - my];
+          } else {
+            if (d.includes("w")) { crop[0] = c0[0] + dx; limit(0); }
+            if (d.includes("e")) { crop[2] = c0[2] - dx; limit(2); }
+            if (d.includes("n")) { crop[1] = c0[1] + dy; limit(1); }
+            if (d.includes("s")) { crop[3] = c0[3] - dy; limit(3); }
+          }
+          draw();
+        };
+        const end = () => { boxEl.removeEventListener("pointermove", move); boxEl.removeEventListener("pointerup", end); boxEl.removeEventListener("pointercancel", end); };
+        boxEl.addEventListener("pointermove", move); boxEl.addEventListener("pointerup", end); boxEl.addEventListener("pointercancel", end);
+      });
+      const refit = () => { paint([]); draw(); };
+      dialog({
+        title: "Crop and resize", cls: "ed-pdf-dlg--wide ed-pdf-dlg--crop", focusFirst: false,
+        body: h("div", { class: "ed-pdf-cropgrid" }, prev, h("div", { class: "ed-pdf-cropside" },
+          fld("Cut from each side", h("div", { class: "ed-pdf-cropins" }, NAMES.map((n, i) => h("label", {}, h("span", { text: n }), ins[i]))), unitSeg),
+          fld("Page size", sizeSel, orSeg),
+          rangeSeg ? fld("Apply to", rangeSeg) : null,
+          result,
+          h("p", { class: "ed-pdf-hint", text: "Cropping hides the edges; they stay in the file. To take them out for good, use Redact, or choose Flatten to images when you export." }))),
+        onClose: () => { cropPreview = null; window.removeEventListener("resize", refit); },
+        actions: [
+          { label: "Reset", onClick: () => { crop = [0, 0, 0, 0]; paper = sizeSel.value = ""; orient = "auto"; draw(); } },
+          { label: "Cancel", onClick: (c) => c.close() },
+          {
+            label: "Apply", kind: "primary", onClick: (c) => {
+              const on = range === "all" ? new Set(S.pages.map((p) => p.id)) : set;
+              const P = PAPERS[paper];
+              let n = 0;
+              const pages = S.pages.map((p) => {
+                if (!on.has(p.id)) return p;
+                const cr = fitCrop(crop, pageSize(p));
+                const box = cr || P ? { crop: cr, size: P ? { name: paper, w: P[1], h: P[2], orient } : null } : null;
+                if (JSON.stringify(box) === JSON.stringify(p.box || null)) return p;
+                n++;
+                const q = { ...p };
+                if (box) q.box = box; else delete q.box;
+                return q;
+              });
+              c.close();
+              if (!n) return;
+              S.pages = pages;
+              commit(n === 1 ? "Crop page" : `Crop ${n} pages`);
+            },
+          },
+        ],
+      });
+      cropPreview = paint;
+      window.addEventListener("resize", refit);
+      refit();
+      scheduleWant();
     }
 
     /* ---- password */
@@ -4285,7 +4734,9 @@
           try { const pr = await PT.pruneFields(built instanceof Uint8Array ? built : new Uint8Array(built)); built = pr.bytes; if (opts) opts.prunedFields = pr.removed; }
           catch { /* the form still works; it only lists fields whose pages are gone */ }
         }
-        return addNotes(built, pages, red, o);
+        const noted = await addNotes(built, pages, red, o);
+        const plans = pages.map((p, i) => { if (!hasBox(p)) return null; const fr = frameOf(p); return { idx: i, vis: fr.vis, size: fr.sized ? { w: fr.W, h: fr.H } : null }; }).filter(Boolean);
+        return plans.length ? PT.boxes(noted instanceof Uint8Array ? noted : new Uint8Array(noted), plans) : noted;
       });
     }
     /** The crop box and /Rotate of every page of a source PDF (cached), so a note lands where it was put. */
@@ -4337,7 +4788,21 @@
       const items = [];
       await withForms(pages, o, () => paintPages(pages.map((p) => ({ p, dpi: o.dpi })), o, async (i, p, cv, c2, g) => {
         await drawMarks(c2, p.annots, g.ps, g.W, g.H);
-        items.push({ jpeg: await jpegOf(cv, 0.86), wPx: g.W, hPx: g.H, wPt: round1(g.ps.w), hPt: round1(g.ps.h) });
+        const fr = frameOf(p);
+        let pic = cv, wPt = g.ps.w, hPt = g.ps.h;
+        if (hasBox(p)) {
+          // only the visible part goes into the picture, placed on its paper
+          const z = Math.min(g.k / fr.k, 6000 / Math.max(fr.W, fr.H)), q = (z * fr.k) / g.k;
+          pic = document.createElement("canvas");
+          pic.width = Math.max(1, Math.round(fr.W * z)); pic.height = Math.max(1, Math.round(fr.H * z));
+          const x = pic.getContext("2d");
+          x.fillStyle = "#ffffff"; x.fillRect(0, 0, pic.width, pic.height);
+          const [l, t, r, bt] = fr.vis;
+          x.beginPath(); x.rect((fr.ox + l * fr.k) * z, (fr.oy + t * fr.k) * z, (r - l) * fr.k * z, (bt - t) * fr.k * z); x.clip();
+          x.drawImage(cv, fr.ox * z, fr.oy * z, g.W * q, g.H * q);
+          wPt = fr.W; hPt = fr.H;
+        }
+        items.push({ jpeg: await jpegOf(pic, 0.86), wPx: pic.width, hPx: pic.height, wPt: round1(wPt), hPt: round1(hPt) });
         o.onProgress(i + 1, pages.length);
       }));
       return L.buildFromJpegs(items, { title: o.title });
@@ -4419,7 +4884,8 @@
       const note = h("p", { class: "ed-pdf-hint" });
       const redNote = h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", role: "note", hidden: true });
       const annCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => !isRedact(a) && a.type !== "tedit").length, 0);
-      const teditCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "tedit").length, 0);
+      const teditCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "tedit" && !a.pic).length, 0);
+      const picCount = S.pages.reduce((n, p) => n + p.annots.filter((a) => a.type === "tedit" && a.pic).length, 0);
       const warnChars = unlockedWarn();
       const dpiFld = fld("Picture quality", dpiSeg);
       const formSeg = segField([["keep", "Keep fillable"], ["flat", "Flatten"]], "keep", (v) => { o.flattenForm = v === "flat"; syncUi(); });
@@ -4471,7 +4937,7 @@
         const pages = o.range === "sel" ? selCount : allCount;
         note.textContent = o.flatten
           ? `${plural(pages, "page")} become pictures. The text can no longer be selected or searched.`
-          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}${teditCount ? ` · ${plural(teditCount, "line")} of the PDF’s text changed in place` : ""}. Text stays selectable.`;
+          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}${teditCount ? ` · ${plural(teditCount, "line")} of the PDF’s text changed in place` : ""}${picCount ? ` · ${plural(picCount, "picture")} replaced or removed` : ""}. Text stays selectable.`;
         const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
         redNote.hidden = !redPages;
         if (redPages) redNote.textContent = o.flatten
@@ -4589,6 +5055,11 @@
       if (mod && key === "f" && !e.altKey && S.pages.length) { e.preventDefault(); openFind(); return; }
       if (mod && key === "g" && F.open) { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); return; }
       if (isTyping(e.target)) return;
+      if (TX.ed && !TX.ed.inp && !["Tab", "Enter", " ", "Shift", "Meta", "Control", "Alt"].includes(k)) {
+        // the picture bar: Esc closes it, any other shortcut closes it and then does its own job
+        closeLineEditor();
+        if (k === "Escape") { e.preventDefault(); ui.pv.focus({ preventScroll: true }); return; }
+      }
       if (mod && key === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (mod && key === "y") { e.preventDefault(); redo(); return; }
       if (mod && key === "e") { e.preventDefault(); openExport(); return; }

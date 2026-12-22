@@ -42,12 +42,15 @@ const SUITES = [
   ['image-editor-pro', dev('image-editor-pro.mjs'), [], {}, 8],
   // Layer effects, text styles and wrapping, own fonts, shapes, crop sizes, guides, export presets, shortcuts.
   ['image-editor-design', dev('image-editor-design.mjs'), [], {}, 8],
+  ['image-editor-r2', dev('image-editor-r2.mjs'), [], {}, 5],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
   // Fillable forms (fill, flatten, hostile forms), find, notes, underline and strike-out, page numbers on export.
   ['pdf-editor-forms', dev('pdf-editor-forms.mjs'), [], {}, 5],
   ['pdf-editor-review', dev('pdf-editor-review.mjs'), [], {}, 5],
   // Editing a PDF's own text in place (fonts, positions, hostile files).
   ['pdf-editor-textedit', dev('pdf-editor-textedit.mjs'), [], {}, 6],
+  ['pdf-editor-pictures', dev('pdf-editor-pictures.mjs'), [], {}, 4],
+  ['pdf-editor-crop', dev('pdf-editor-crop.mjs'), [], {}, 5],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
   ['sheet-editor-touch', dev('sheet-editor-touch.mjs'), [], {}, 10],
