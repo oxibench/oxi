@@ -272,6 +272,20 @@ if (want('image-resize')) {
   ok('resize: Never larger keeps a 200 × 100 picture at its size, centred in a transparent 1080 box', o.w === 1080 && o.h === 1080 && o.px[1][3] === 0 && o.px[0][3] === 255 && o.px[2][3] === 255 && o.px[2][0] > 230 && o.px[2][1] < 30, o);
   await T(`const n = [...document.querySelectorAll(".sx-sec--opts .sx-check input")].find((x) => /Never make/.test(x.parentElement.textContent)); if (n.checked) n.click(); __T.setVal("[data-opt=preset]", "");`);
   await layoutChecks('resize');
+  // The blurred border must be blurred in Safari too, which has no canvas filters.
+  for (const off of [false, true]) {
+    if (off) await p.ev(`window.__fd = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'filter'); delete CanvasRenderingContext2D.prototype.filter; true`);
+    await p.ev('location.hash = "#/"'); await sleep(300); // leave first, so the tool is mounted afresh
+    await open('image-resize');
+    await T(`__T.drop([await __T.quadJpg(1600, 1000)])`);
+    await previewReady();
+    await T(`__T.setVal("[data-opt=preset]", "1080x1080"); __T.setVal("[data-opt=fit]", "contain"); __T.setVal("[data-opt=pad]", "blur")`); await sleep(500);
+    await runAction();
+    o = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[532, 40], [548, 40], [100, 40], [980, 40]])`);
+    const [l, r, far, farR] = o.px;
+    ok(`resize: the border is really blurred ${off ? 'without' : 'with'} canvas filters`, l[0] > 60 && l[1] > 60 && r[0] > 60 && r[1] > 60 && Math.abs(l[0] - r[0]) < 90 && far[0] > 170 && far[1] < 60 && farR[1] > 170 && farR[0] < 60, o.px);
+    if (off) await p.ev(`Object.defineProperty(CanvasRenderingContext2D.prototype, 'filter', window.__fd); true`);
+  }
 }
 
 if (want('image-crop')) {

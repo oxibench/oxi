@@ -1868,10 +1868,25 @@
           const kk = Math.max(tw / s.w, th / s.h);
           const bw = s.w * kk, bh = s.h * kk;
           const blurPx = Math.max(8, Math.round(Math.max(tw, th) / 40));
-          if (ctxFilterWorks) g.filter = `blur(${blurPx}px) brightness(85%)`;
-          g.drawImage(s.draw, (tw - bw) / 2 - blurPx, (th - bh) / 2 - blurPx, bw + blurPx * 2, bh + blurPx * 2);
-          g.filter = "none";
-          if (!ctxFilterWorks) { g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, 0, tw, th); }
+          const box = [(tw - bw) / 2 - blurPx, (th - bh) / 2 - blurPx, bw + blurPx * 2, bh + blurPx * 2];
+          if (ctxFilterWorks) {
+            g.filter = `blur(${blurPx}px) brightness(85%)`;
+            g.drawImage(s.draw, ...box);
+            g.filter = "none";
+          } else {
+            // No canvas filters (Safari): halve the photo until a pixel is about as wide as the blur, then double it back up.
+            // Doubling step by step with smoothing gives a soft blur; one big jump would show squares.
+            const steps = [];
+            const mk = (w, h, src) => { const k = document.createElement("canvas"); k.width = Math.max(1, Math.round(w)); k.height = Math.max(1, Math.round(h)); const x = k.getContext("2d"); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, k.width, k.height); return k; };
+            let q = mk(Math.min(box[2], 1024), Math.min(box[2], 1024) * box[3] / box[2], s.draw);
+            const small = Math.max(4, Math.min(box[2], box[3]) / blurPx);
+            while (Math.min(q.width, q.height) > small * 0.75) { steps.push([q.width, q.height]); const n = mk(q.width / 2, q.height / 2, q); freeCanvas(q); q = n; }
+            while (steps.length) { const [w, h] = steps.pop(); const n = mk(w, h, q); freeCanvas(q); q = n; }
+            g.drawImage(q, ...box);
+            freeCanvas(q);
+            g.fillStyle = "rgba(0,0,0,0.15)"; // the same 85 % brightness
+            g.fillRect(0, 0, tw, th);
+          }
         } else if (pad !== "none") { g.fillStyle = pad; g.fillRect(0, 0, tw, th); }
       }
       g.drawImage(pic, Math.round((tw - dw) / 2), Math.round((th - dh) / 2));
