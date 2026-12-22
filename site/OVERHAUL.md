@@ -244,6 +244,14 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
   - Fixed (da671558): a file dropped or pasted while an editor was still opening was lost without a message. The shell now holds it, says so, and hands it over; the editors wait until the last session is restored before they take it. `editors-early-drop` covers all six editors, with and without a saved session. This was also behind the first-live-run failures of `editors-shell-check`, together with the test looking for the back button too early.
   - Checked: all suites locally except `test-engine` (needs the `oxi` CLI), `image-editor-features`, `-touch`, `-large`, `-e2e` and `pdf-editor-progress`. `qa-sweep` had 5 failures out of 6541, fixed and rechecked in part (297/297), not as a full second sweep. After da671558: 26 editor and shell suites pass. Live: `editors-shell-check` video and audio 18/18 on the first run after the deploy, `editors-early-drop` 40/40, `pdf-editor-crop` 22/22.
 
+- 2026-12-22, copy, code and editor pass:
+  - Copy: text shortened or removed on every page (a1dafd04); about 2,000 words fewer, warnings about data loss kept.
+  - Audit (`docs/overhaul/audit-2026-12-22.md`; engine results in `rust-audit.md`): each finding checked, valid ones applied. Security and privacy: PDF redaction removes form values and hidden text copies; metadata stripping covers comments, tracked-change authors, content credentials. Site: one ZIP and CRC module, one storage module for all editors, text and PDF tool code loads on first use, Cancel reaches the running step, dead code removed.
+  - Editors: `store.js` (storage) and `frame.js` (home, Recent, status, leave question) serve all six. Suites: `editor-save` 54, `editor-frame` 210.
+  - New tool: Split vocals and instruments (`docs/overhaul/stem-splitter.md`).
+  - UI pass: every screen listed in `docs/overhaul/screens.md`; desktop app compared there, with a recommendation.
+  - Kept on purpose: `glyph_outline` and `missing_links` (tests use them), the worker's own CRC (it runs without the page's scripts), separate strip and CFB code per format family (families must not import each other).
+
 ## Known gaps and next priorities
 
 - HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Stills (Grab frame, Extract frames at times) come straight from the browser's decoder, within ~2 dB PSNR of ffmpeg's own decode against the true test pattern; GIFs get lossless APNG frames and every-Nth-frame extraction takes the browser's stills of those frames; no frame tool goes through a lossy copy any more.

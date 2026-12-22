@@ -52,7 +52,7 @@ const CASES = [
     const id = g.createImageData(1600, 1200); for (let i = 0; i < id.data.length; i += 4) { const v = (i / 4) % 1600; id.data[i] = v % 256; id.data[i + 1] = (Math.random() * 255) | 0; id.data[i + 2] = ((i / 6400) | 0) % 256; id.data[i + 3] = 255; }
     g.putImageData(id, 0, 0);
     const jpg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
-    const photo = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: jpg, w: 1600, h: 1200, components: 3 }], { pageSize: 'letter', margin: 36 });
+    await OXI_TOOL_CODE('pdf'); const photo = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: jpg, w: 1600, h: 1200, components: 3 }], { pageSize: 'letter', margin: 36 });
     T.setFiles([new File([photo], 'photo.pdf', { type: 'application/pdf' })]);
     T.setOpts({ level: 'strong' });
     const r1 = await T.run(); const sb = (await T.result()).blob; const strong = sb.size;
@@ -63,7 +63,7 @@ const CASES = [
     return { ok: quiet && shown && r1.kind === 'ok' && r2.kind === 'ok' && strong < light && light < photo.length && sw === 960 && said, info: 'custom fields hidden ' + quiet + ', shown ' + shown + '; input ' + photo.length + ' B, strong ' + strong + ' B (' + sw + ' px wide: 96 DPI over 10 in on a landscape Letter page) < light ' + light + ' B; ' + r1.text };`, 'pdf-compress (levels: photos downsampled to the placed DPI; Strong smaller than Light)'),
   C('pdf-compress', `
     const junk = new Uint8Array(400000); junk[0] = 0xff; junk[1] = 0xd8; for (let i = 2; i < junk.length; i++) junk[i] = (i * 7919) & 255;
-    const bad = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: junk, w: 2000, h: 1500, components: 3 }], { pageSize: 'a4', margin: 0 });
+    await OXI_TOOL_CODE('pdf'); const bad = window.OXI_PDF_CORE.buildPdfFromJpegs([{ jpegBytes: junk, w: 2000, h: 1500, components: 3 }], { pageSize: 'a4', margin: 0 });
     T.setFiles([new File([bad], 'broken-photo.pdf', { type: 'application/pdf' })]); T.setOpts({ level: 'strong' });
     const r = await T.run();
     const kept = T.results().length === 1 && (await T.result()).blob.size >= 400000;
@@ -385,6 +385,10 @@ const CASES = [
   // ---------------- local ML (models are added by the user; this machine may not have them)
   C('ai-transcribe', `
     return { ok: (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()) && /Download model|Replace file/.test(T.root().textContent), info: 'models panel shown; action ' + (T.act().disabled ? 'waits' : 'ready') };`),
+  C('ai-stems', `
+    for (let i = 0; i < 100 && !/Not installed|Installed/.test(T.root().textContent); i++) await new Promise((r) => setTimeout(r, 100));
+    const m = T.root().textContent;
+    return { ok: /Not installed|Installed/.test(m) && /basic-quality/.test(m), info: 'models panel shown; action ' + (T.act().disabled ? 'waits' : 'ready') };`),
   C('ai-upscale', `
     const s = await T.sample();
     return { ok: s[0] === 'sample-text.png' && (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()), info: 'sample ' + s[0] };`),

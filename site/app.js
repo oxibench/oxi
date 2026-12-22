@@ -215,7 +215,6 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
     if (btn) {
       const label = btn.querySelector("span");
       const use = btn.querySelector("use");
-      const prev = label ? label.textContent : "";
       btn.classList.toggle("is-done", ok);
       if (!ok && btn._source) {
         try {

@@ -6,7 +6,7 @@
 //   - stageSite(): copy site/ (APFS clone) and run stage-engine.mjs on it, like the deploy does.
 //   - mkPdf(): a small valid PDF generated here.
 import { spawn, spawnSync } from 'node:child_process';
-import { seedProfile } from './chrome-profile.mjs';
+import { seedProfile, acceptDialogs } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -156,6 +156,7 @@ export async function launchChrome({ profile } = {}) {
   const listeners = new Set();
   const sessions = new Map(); // sessionId -> { type, url }
   const state = { net: null, cpu: 1 };
+  acceptDialogs(ws);
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.id && wait.has(m.id)) { const w = wait.get(m.id); wait.delete(m.id); m.error ? w.rej(new Error(`${m.error.message}`)) : w.res(m.result); return; }
@@ -214,7 +215,7 @@ export async function launchChrome({ profile } = {}) {
         if (m.sessionId !== sessionId) return;
         if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
         if (m.method === 'Runtime.consoleAPICalled') { const t = m.params.args.map((a) => a.value ?? a.description).join(' '); consoleMsgs.push(`${m.params.type}: ${t}`); if (m.params.type === 'error') errors.push(t); }
-        if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`${m.params.entry.text} ${m.params.entry.url || ''}`);
+        if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) errors.push(`${m.params.entry.text} ${m.params.entry.url || ''}`);
       });
       await send('Runtime.enable', {}, sessionId);
       await send('Log.enable', {}, sessionId);

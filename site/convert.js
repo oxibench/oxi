@@ -536,7 +536,6 @@
     const f = o.format || to;
     return `${stemOf(file.name)}.${EXT[f] || f}`;
   }
-  let active = null;
 
   /** A HEIC photo as a PNG File with the same stem, decoded by this browser (Safari, or WebCodecs HEVC). */
   let heicLoad = null;
@@ -573,6 +572,7 @@
     let handle = null;
     let cancelled = false;
     const report = (p) => { try { if (onProgress) onProgress(p); } catch { /* caller's problem */ } };
+    const inner = (f, fmt) => (handle = convert(f, fmt, opts, onProgress)); // Cancel reaches the step that is running
     const p = (async () => {
       const t = await table();
       const to = String(format || "").toLowerCase();
@@ -593,14 +593,14 @@
         const png = await heicToPng(file, (d, n) => report({ phase: "work", done: d, total: n, text: `Decoding ${file.name}: tile ${d} of ${n}` }));
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
         if (to === "png") return { name: png.name, blob: png, mime: "image/png", format: "png", files: [{ name: png.name, blob: png, mime: "image/png" }], module: null, warnings: [] };
-        return convert(png, to, opts, onProgress);
+        return inner(png, to);
       }
       if (kindOf(from) === "video" && kindOf(to) === "audio" && to !== "audio-track") {
-        const got = await convert(file, "audio-track", opts, onProgress);
+        const got = await inner(file, "audio-track");
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
         if (got.format === to) return { ...got, to };
         const track = new File([got.blob], got.name, { type: got.mime });
-        const res = await convert(track, to, opts, onProgress);
+        const res = await inner(track, to);
         return { ...res, from, warnings: [...(got.warnings || []), ...(res.warnings || [])] };
       }
       const plan = buildJob(from, to, opts);
@@ -667,40 +667,6 @@
     return p;
   }
 
-  // Same rule as simple-engine-wasm.js: a file that cannot be parsed reads as damaged in plain words; the engine's own detail follows.
-  const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
-  const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
-  const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
-  /** "a" or "an" as the word is said: abbreviations letter by letter (an MKV, an SVG, a PDF), words by their first sound (a FLAC, an image). */
-  function article(w) {
-    const first = String(w).split(/\s/)[0];
-    if (/^[A-Z0-9.]{2,}$/.test(first) && !/^(FLAC|HEIC|RAR|WOFF2?|JSON|YAML|TOML|ZIP|GIF|WAV|OPUS|OGG)$/.test(first)) return /^[AEFHILMNORSX8]/.test(first) ? "an" : "a";
-    return /^[aeiou]/i.test(first) && !/^(uni|use|one)/i.test(first) ? "an" : "a";
-  }
-  function damagedInfo(e, input) {
-    const code = (e && e.code) || "";
-    if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
-    // The engine says "corrupt" (exit code 4) for any input it cannot parse; errors without a kind are judged by their code and words.
-    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4);
-    const unknown = e && e.kind == null && e.exit_code == null;
-    if (!corrupt && !(unknown && (DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || "")))) return null;
-    const ext = String(input || (e && e.input) || "").split(".").pop();
-    const fam = (/^E-([A-Z]+)-/.exec(code) || [])[1];
-    const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
-    const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
-    return {
-      message: `This file could not be read: it looks damaged, or it is not really ${article(what)} ${what}.`,
-      hint: `If it opens elsewhere, export it again and retry.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
-    };
-  }
-  // Engine hints are written for the CLI; drop the clauses that only make sense there.
-  const webHint = (h) => {
-    if (!h) return null;
-    const kept = String(h).split(/(?<=[.;])\s+/).map((part) => part.split(/;\s*/).filter((c) => !/`?\boxi [a-z]|(^|\s)--[a-z]/.test(c)).join("; ").replace(/[;,]\s*$/, ""))
-      .filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`));
-    return kept.length ? kept.join(" ") : null;
-  };
-
   /** A sentence: capital first letter, closing full stop. Engine messages are written as lower-case clauses. */
   const sentence = (m) => {
     const t = String(m || "").trim().replace(/^[a-z]/, (c) => c.toUpperCase());
@@ -711,8 +677,8 @@
   function normalizeError(e, at) {
     const code = e && typeof e.code === "string" && e.code ? e.code : "E-BROWSER";
     let message = (e && e.message) || String(e);
-    let hint = webHint(e && e.hint);
-    const dmg = damagedInfo(e, (e && e.input) || (at && at.name));
+    let hint = bridge().webHint(e && e.hint);
+    const dmg = bridge().damagedInfo(e, (e && e.input) || (at && at.name));
     // The name says one format and the contents another (a text file renamed to .wav): the engine
     // finds no route from what the bytes really are.
     const real = code === "E-NO-ROUTE" && at && at.from ? (/no conversion route from ([\w-]+) to/.exec(message) || [])[1] : null;

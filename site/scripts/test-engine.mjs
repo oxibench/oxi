@@ -313,7 +313,7 @@ const HEVC_CASES = [
     check: (o) => o.name === 'clip.mp3' && mp3(o.bytes) && audioDecodes(saved('x.mp3', o.bytes)) },
   { id: 'video-thumbnail', label: 'video-thumbnail (HEVC in a browser without a decoder explains)', files: ['clip.mov'],
     setup: 'window.__vd = window.VideoDecoder; window.VideoDecoder = undefined;', cleanup: 'window.VideoDecoder = window.__vd;',
-    expectErr: /HEVC \(H\.265\)[\s\S]*This browser cannot decode it either[\s\S]*Most Compatible/ },
+    expectErr: /HEVC \(H\.265\)[\s\S]*Open this page in Safari[\s\S]*Most Compatible/ },
 ];
 if (media.ok) CASES.push(...MEDIA_CASES, ...(media.hevc ? HEVC_CASES.filter((c) => (!c.hdr || media.hdr) && c.files.every((f) => fs.existsSync(path.join(fx, f)))) : []));
 const MEDIA_TOOL_IDS = [...new Set(MEDIA_CASES.map((c) => c.id))];
@@ -506,11 +506,12 @@ for (const mode of modes) {
   console.log(`\n=== mode: ${mode === 'headers' ? 'with site/_headers (COOP/COEP/CSP, like Cloudflare Pages)' : 'no headers (like GitHub Pages)'}`);
   await withChrome(mode, async ({ evaluate, load, problems, requests, shot, setWidth }) => {
     await load();
+    await evaluate(`Promise.all(['text', 'pdf'].map((e) => window.OXI_TOOL_CODE(e))).then(() => 1)`); // loaded on first use
     const page = await evaluate(`({ isolated: crossOriginIsolated, tools: (window.OXI_TOOLS || []).length,
       missing: (window.OXI_TOOLS || []).filter((t) => typeof window.OXI_ENGINES[(t.kind || '').split(':')[0]] !== 'function').map((t) => t.id),
       wasmTools: (window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).length })`);
     report(page.isolated === (mode === 'headers'), `crossOriginIsolated is ${page.isolated}`);
-    report(page.tools === 150 && page.missing.length === 0, `150 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
+    report(page.tools === 154 && page.missing.length === 0, `154 tools, every one has a runner (missing: ${page.missing.join(', ') || 'none'})`);
     report(page.wasmTools === 36, `36 wasm tools (${page.wasmTools})`);
     const noSpec = await evaluate(`(window.OXI_TOOLS || []).filter((t) => t.kind.startsWith('wasm:')).map((t) => t.id).filter((id) => !window.OXI_WASM_BRIDGE.SPECS[id])`);
     report(noSpec.length === 0, `every wasm tool has an in-browser recipe (missing: ${noSpec.join(', ') || 'none'})`);
@@ -670,10 +671,10 @@ for (const mode of modes) {
         const r = await evaluate(`(async () => {
           await __t.open(${JSON.stringify(c.id)});
           const root = document.querySelector('#sx-tool');
-          await __t.waitFor(() => root.querySelector('input[type=file][accept=".onnx"]'), 20000);
+          await __t.waitFor(() => root.querySelector('.xw-model input[type=file]'), 20000);
           const accept = [...root.querySelectorAll('label.sx-check')].find((l) => /I accept/.test(l.textContent));
           if (accept) { const cb = accept.querySelector('input'); cb.checked = true; cb.dispatchEvent(new Event('change')); }
-          const mi = root.querySelector('input[type=file][accept=".onnx"]');
+          const mi = root.querySelector('.xw-model input[type=file]');
           const dt = new DataTransfer();
           for (const [n, b] of ${JSON.stringify(c.models.map(([n, b]) => [n, b.toString('base64')]))}) dt.items.add(__t.b64ToFile(n, b));
           mi.files = dt.files; mi.dispatchEvent(new Event('change'));
@@ -709,7 +710,7 @@ for (const mode of modes) {
     const bad = await evaluate(`(async () => {
       await __t.open('apple-lift');
       await __t.sleep(300);
-      const input = [...document.querySelectorAll('#sx-tool input[type=file]')].find((i) => i.accept === '.onnx');
+      const input = [...document.querySelectorAll('#sx-tool input[type=file]')].find((i) => i.closest('.xw-model'));
       const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(4574861)], 'u2netp.onnx')); input.files = dt.files;
       input.dispatchEvent(new Event('change'));
       await __t.waitFor(() => document.querySelector('#sx-tool .sx-msg--err'), 20000);

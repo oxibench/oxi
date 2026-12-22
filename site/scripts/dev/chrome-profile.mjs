@@ -23,3 +23,12 @@ export function seedProfile(dir, downloads = path.join(dir, 'downloads')) {
   if (path.dirname(path.resolve(dir)) === path.resolve(os.tmpdir()) && path.basename(dir).startsWith('oxi-')) temp.add(dir);
   return dir;
 }
+
+/** Say yes to "Leave site?" when a test reloads or leaves an editor with unexported changes. */
+export function acceptDialogs(ws) {
+  let id = 1e9; // far from the ids the test's own calls use
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.method === 'Page.javascriptDialogOpening' && m.params.type === 'beforeunload') ws.send(JSON.stringify({ id: ++id, method: 'Page.handleJavaScriptDialog', params: { accept: true }, sessionId: m.sessionId }));
+  });
+}

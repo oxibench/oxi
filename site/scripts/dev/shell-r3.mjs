@@ -111,11 +111,11 @@ for (const id of ['image-editor', 'video-editor', 'pdf-editor', 'audio-editor', 
   await q.sleep(3500);
   await q.key('s', { meta: true, code: 83, codeName: 'KeyS' });
   await q.sleep(1500);
-  said[id] = await q.ev(`[...document.querySelectorAll('.sx-toast, [class*="toast"]')].map((t) => t.innerText).join(' ').match(/Saved in this browser\\. Export to get a file\\./)?.[0] || document.querySelector('.sx-toasts')?.innerText || ''`);
+  said[id] = await q.ev(`[...document.querySelectorAll('.sx-toast, [class*="toast"]')].map((t) => t.innerText).join(' ').match(/Saved on this device\\. Export to get a file\\./)?.[0] || document.querySelector('.sx-toasts')?.innerText || ''`);
   errors.push(...q.errors);
   await b.send('Target.closeTarget', { targetId: (await b.send('Target.getTargetInfo', {}, q.sessionId)).targetInfo.targetId });
 }
-ok('⌘S says the same sentence in all six editors', Object.values(said).every((t) => t === 'Saved in this browser. Export to get a file.'), JSON.stringify(said));
+ok('⌘S says the same sentence in all six editors', Object.values(said).every((t) => t === 'Saved on this device. Export to get a file.'), JSON.stringify(said));
 
 /* ---------- phone */
 for (const theme of ['light', 'dark']) {

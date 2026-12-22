@@ -430,7 +430,7 @@ await withChrome(async ({ evaluate, load, problems, shot }) => {
       return { groups, note, resText, zip: !!zipBtn, hasPages, chainText, img, scrollW: document.documentElement.scrollWidth, w: innerWidth };
     })()`);
     results.ui.push(ui);
-    const uiOk = ui.groups.includes('Documents') && /engine module/.test(ui.note) && /Markdown → PDF/.test(ui.resText) && /PNG → PDF/.test(ui.resText) && ui.zip && ui.hasPages && /PDF → PNG/.test(ui.chainText) && ui.img;
+    const uiOk = ui.groups.includes('Documents') && /Downloads [\d.]+ MB/.test(ui.note) && /Markdown → PDF/.test(ui.resText) && /PNG → PDF/.test(ui.resText) && ui.zip && ui.hasPages && /PDF → PNG/.test(ui.chainText) && ui.img;
     console.log(`  ${uiOk ? 'ok  ' : 'FAIL'} open, two files to PDF, Download all, Convert again to PNG with page options`);
     if (!uiOk) console.log(JSON.stringify(ui, null, 1));
     results.uiOk = uiOk;

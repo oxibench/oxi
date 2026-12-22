@@ -27,7 +27,6 @@
   const utf8Len = (s) => new TextEncoder().encode(s).length;
   const kb = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`);
   const plural = (n, one, many) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many || (/(?:ch|sh|s|x|z)$/.test(one) ? `${one}es` : `${one}s`)}`;
-  const rid = () => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0]; };
 
   function randInt(max) {
     if (!(max >= 1)) return 0;
@@ -39,7 +38,6 @@
   }
 
   /* ---- CSV */
-  const DELIMS = { auto: "auto", comma: ",", semicolon: ";", tab: "\t", pipe: "|" };
   // Pick the delimiter that splits the first lines into the same number of (>1) cells most consistently.
   function detectDelimiter(text) {
     const head = text.slice(0, 20000).split(/\r\n|\r|\n/).filter((l) => l.trim()).slice(0, 8);
@@ -822,14 +820,14 @@
         parts.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? Number(m[2]) : JSON.parse(m[3]));
         last = rx.lastIndex;
       }
-      if (last !== path.length || !parts.length) throw new ToolError(`Cannot read the path "${path}"`);
+      if (last !== path.length || !parts.length || parts.includes("__proto__")) throw new ToolError(`Cannot read the path "${path}"`);
       if (root === undefined) root = typeof parts[0] === "number" ? [] : {};
       let o = root;
       for (let k = 0; k < parts.length; k++) {
         const p = parts[k];
         if ((typeof p === "number") !== Array.isArray(o)) throw new ToolError(`Path "${path}" mixes array and object`);
         if (k === parts.length - 1) { o[p] = v; break; }
-        if (o[p] === undefined) o[p] = typeof parts[k + 1] === "number" ? [] : {};
+        if (!Object.hasOwn(o, p)) o[p] = typeof parts[k + 1] === "number" ? [] : {};
         o = o[p];
         if (o === null || typeof o !== "object") throw new ToolError(`Path "${path}" conflicts with a value`);
       }
@@ -3431,7 +3429,6 @@
     const { el } = ctx;
     const C = controls(ctx);
     const note = (t) => el("p", { class: "tx-note", text: t });
-    const grab = (c) => c.get();
 
     if (mode === "base64") {
       const dir = C.seg("dir", "Direction", [["enc", "Encode"], ["dec", "Decode"]], "enc");
@@ -3494,7 +3491,7 @@
       ctx.onCleanup(() => { if (prevUrl) URL.revokeObjectURL(prevUrl); });
     } else if (mode === "url") {
       const dir = C.seg("dir", "Direction", [["enc", "Encode"], ["dec", "Decode"]], "enc");
-      const m = C.select("mode", "Encode as", [["component", "Component (everything, for one value)"], ["full", "Whole URL (keeps : / ? # &)"], ["form", "Form data (space becomes +)"]], "component");
+      const m = C.select("mode", "Encode as", [["component", "One value (component)"], ["full", "Whole URL (keeps : / ? # &)"], ["form", "Form data (space becomes +)"]], "component");
       ctx.options("Options", dir.node, m.node, note("Decoding turns %XX back into characters; in Form mode + also means a space. When the input is a full URL its parts are listed below."));
       liveTool(ctx, {
         work: "url", code: "URL", controls: { dir, mode: m },
@@ -3524,7 +3521,7 @@
         },
       });
     } else if (mode === "encodings") {
-      const dir = C.select("dir", "Convert", [["enc", "Text → hex, binary, decimal, Morse…"], ["hex", "Hex → text"], ["bin", "Binary → text"], ["dec", "Decimal bytes → text"], ["morse", "Morse → text"]], "enc");
+      const dir = C.select("dir", "Convert", [["enc", "Text → codes"], ["hex", "Hex → text"], ["bin", "Binary → text"], ["dec", "Decimal bytes → text"], ["morse", "Morse → text"]], "enc");
       ctx.options("Options", dir.node, note("Text is encoded as UTF-8, so é is two bytes (C3 A9). Morse uses spaces between letters and / between words."));
       liveTool(ctx, {
         work: "encodings", code: "ENCODINGS", controls: { dir },

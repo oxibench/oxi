@@ -8,18 +8,11 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   /* ------------------------------------------------ SHA-256 & CRC32 */
-  const CRC_TABLE = (() => {
-    const t = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-      t[i] = c >>> 0;
-    }
-    return t;
-  })();
+  const CRC_TABLE = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
 
-  function crc32(bytes) {
-    let c = 0xffffffff;
+  /** The CRC-32 of bytes; pass the last result as `crc` to go on with the next part of a stream. */
+  function crc32(bytes, crc = 0) {
+    let c = crc ^ 0xffffffff;
     for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
   }
@@ -208,7 +201,7 @@
    * a malformed file gives fewer details, never an exception. */
   const VIDEO_TOOLS = ["video-trim", "video-extract-audio", "video-convert", "video-to-gif", "video-thumbnail", "video-strip", "video-info", "video-frames"];
   const VIDEO_CONTAINER_TOOLS = ["video-trim", "video-extract-audio", "video-convert", "video-strip", "video-info"];
-  const AUDIO_TOOLS = ["audio-convert", "audio-trim", "audio-volume", "audio-normalize", "audio-fade", "audio-silence", "audio-info", "audio-tags", "audio-strip", "audio-waveform"];
+  const AUDIO_TOOLS = ["audio-convert", "audio-trim", "audio-volume", "audio-normalize", "audio-fade", "audio-silence", "audio-info", "audio-tags", "audio-strip", "audio-waveform", "ai-stems", "ai-transcribe"];
   const CODEC_NAMES = {
     avc1: "H.264", avc3: "H.264", hvc1: "HEVC (H.265)", hev1: "HEVC (H.265)", dvh1: "HEVC (Dolby Vision)", dvhe: "HEVC (Dolby Vision)",
     av01: "AV1", vp08: "VP8", vp09: "VP9", mp4v: "MPEG-4 Part 2", apcn: "ProRes", apch: "ProRes", apcs: "ProRes", apco: "ProRes", ap4h: "ProRes 4444",
@@ -466,12 +459,29 @@
   }
   window.OXI_SNIFF_MEDIA = sniffMedia;
 
-  window.OXI_INSPECT_FILE = async function inspectFile(file) {
-    const buf = await file.arrayBuffer();
-    const u8 = new Uint8Array(buf);
+  /** The part of a big file that says what it is: the start, or for MP4 and MOV the index, which can sit at the end. */
+  async function headOf(file) {
+    const read = async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer());
+    const start = await read(0, 4e6);
+    if (str4(start, 4) !== "ftyp") return start;
+    for (let at = 0, n = 0; at + 16 <= file.size && n < 64; n++) {
+      const b = await read(at, at + 16), dv = new DataView(b.buffer);
+      const size = dv.getUint32(0) === 1 ? Number(dv.getBigUint64(8)) : dv.getUint32(0) || file.size - at;
+      if (str4(b, 4) === "moov" && size < 64e6) return new Uint8Array(await new Blob([file.slice(0, firstBox(start)), file.slice(at, at + size)]).arrayBuffer());
+      if (size < 8) break;
+      at += size;
+    }
+    return start;
+  }
+  const firstBox = (u8) => new DataView(u8.buffer).getUint32(0); // its length
+
+  /** What a file is. quick: a file over 64 MB is not read whole, so it comes without a checksum or a ZIP's entry count. */
+  window.OXI_INSPECT_FILE = async function inspectFile(file, { quick = false } = {}) {
+    const part = quick && file.size > 64e6;
+    const u8 = part ? await headOf(file) : new Uint8Array(await file.arrayBuffer());
     const head = new TextDecoder("latin1").decode(u8.subarray(0, 512));
     const ext = (file.name.split(".").pop() || "").toLowerCase();
-    const sha256 = await sha256Hex(buf);
+    const sha256 = part ? "" : await sha256Hex(u8);
     const details = [];
     let format = "BIN";
     let badgeClass = "fmt";
@@ -527,7 +537,7 @@
     } else if (u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04) {
       const entries = parseZipEntries(u8);
       const names = new Set(entries.map((e) => e.name));
-      details.push(["Entries", String(entries.length)]);
+      if (!part) details.push(["Entries", String(entries.length)]);
       if (names.has("word/document.xml") || ext === "docx") {
         format = "DOCX"; badgeClass = "fmt fmt--docs"; mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         suggestedIds = ["docx-to-pdf", "docx-to-md", "office-inspect", "zip-extract", "file-encrypt"];
@@ -1052,6 +1062,7 @@
       else if (m === 0xfe) drop = "Comment";
       else if (m === 0xe2 && startsWith(body, "ICC_PROFILE")) drop = keepIcc ? null : "Colour profile";
       else if (m === 0xe2 && startsWith(body, "MPF")) drop = "Multi-picture index";
+      else if (m === 0xeb) drop = "Content credentials";
       else if (m >= 0xe2 && m <= 0xef && m !== 0xee) drop = `APP${m - 0xe0} data`;
       if (drop) { if (!found.includes(drop)) found.push(drop); } else parts.push(seg);
       i += 2 + len;
@@ -1083,6 +1094,7 @@
         if (key && !keys.includes(key)) keys.push(key);
       } else if (type === "eXIf") { drop = "EXIF"; exif = readExif(u8.subarray(i + 8, end)); }
       else if (type === "tIME") drop = "Modified time";
+      else if (type === "caBX") drop = "Content credentials";
       else if (type === "iCCP" && !keepIcc) drop = "Colour profile";
       if (drop) { if (!found.includes(drop)) found.push(drop); } else parts.push(u8.subarray(i, end));
       i = end;
@@ -1110,6 +1122,7 @@
       let drop = null;
       if (cc === "EXIF") { drop = "EXIF"; const body = u8.subarray(i + 8, i + 8 + size); exif = readExif(startsWith(body, "Exif\0") ? body.subarray(6) : body); }
       else if (cc === "XMP ") drop = "XMP";
+      else if (cc === "C2PA") drop = "Content credentials";
       else if (cc === "ICCP" && !keepIcc) drop = "Colour profile";
       if (drop) found.push(drop); else chunks.push(u8.slice(i, Math.min(next, u8.length)));
       i = next;
@@ -1364,12 +1377,14 @@
         last = null;
         clearAfter();
         afterCol.hidden = false;
+        outSec.hidden = !src; // not an image at all: no empty Original and Result boxes
         ctx.status("err", errText(e), { code: e.code || "E-IMAGE" });
       }
     }
 
     function showOut(file, out) {
       ctx.status(null);
+      outSec.hidden = false;
       extra.textContent = "";
       if (out.extra) extra.append(out.extra);
       if (out.note) extra.append(el("p", { class: "mx-sub", text: out.note }));
@@ -1553,7 +1568,7 @@
       lockCb = check("lock", "Keep the aspect ratio", true);
       pctIn = P("pct", range(5, 400, 50, 5), 50);
       presetSel = sel([["", "Custom size"], ["1080x1080", "Instagram post · 1080 × 1080"], ["1080x1350", "Instagram portrait · 1080 × 1350"], ["1080x1920", "Story, Reel, TikTok · 1080 × 1920"],
-        ["1280x720", "YouTube thumbnail · 1280 × 720"], ["1600x900", "X post · 1600 × 900"], ["1200x630", "Link preview (Open Graph) · 1200 × 630"], ["1584x396", "LinkedIn banner · 1584 × 396"],
+        ["1280x720", "YouTube thumbnail · 1280 × 720"], ["1600x900", "X post · 1600 × 900"], ["1200x630", "Link preview · 1200 × 630"], ["1584x396", "LinkedIn banner · 1584 × 396"],
         ["1920x1080", "Full HD · 1920 × 1080"], ["3840x2160", "4K UHD · 3840 × 2160"], ["512x512", "App icon · 512 × 512"]]);
       presetSel.dataset.opt = "preset";
       fitSel = P("fit", sel([["cover", "Fill the box (crop the edges)"], ["contain", "Fit inside (add a border)"], ["stretch", "Stretch to the box"]]), "cover");
@@ -1669,7 +1684,7 @@
       const posField = groupOf(el, "Position", el("div", { class: "mx-grid9" }, ...posBtns));
       wmSize = P("size", range(0, 40, 0, 1), 0);
       wmSize.dataset.opt = "wmSize";
-      wmAngle = P("angle", sel([["auto", "Auto (diagonal in the centre and tiled)"], ["0", "Level (0°)"], ["-30", "Rising 30°"], ["-45", "Rising 45°"], ["30", "Falling 30°"], ["45", "Falling 45°"], ["-90", "Upright (90°)"]]), "auto");
+      wmAngle = P("angle", sel([["auto", "Auto"], ["0", "Level (0°)"], ["-30", "Rising 30°"], ["-45", "Rising 45°"], ["30", "Falling 30°"], ["45", "Falling 45°"], ["-90", "Upright (90°)"]]), "auto");
       wmOpacity = P("opacity", range(10, 100, 45, 5), 45);
       syncWm = () => {
         const logo = wmKind.get() === "logo";
@@ -2727,7 +2742,7 @@
     const check = (key, text, def) => { const cb = P(key, el("input", { type: "checkbox", checked: def }), def); return { cb, node: el("label", { class: "sx-check" }, cb, text) }; };
 
     const modeSel = P("mode", el("select", {},
-      el("option", { value: "auto", text: "Automatic (colour when the image has colour)" }),
+      el("option", { value: "auto", text: "Automatic" }),
       el("option", { value: "bw", text: "Black and white (logos, line art)" }),
       el("option", { value: "color", text: "Colour poster (2 to 12 colours)" })), "auto");
     // Automatic: colour when more than 2% of the visible pixels are clearly coloured.
@@ -3668,7 +3683,26 @@
   /* ------------------------------------------------ APPLE (macOS-only) tools
    * Apple Vision and ImageIO exist only on macOS, so these run from the oxi CLI. The page builds
    * the exact command for the user's file and options; there is no run button. */
+  /** A ZIP of stored entries, [[name, bytes or text]]: for what is packed already. Fixed dates, so equal input gives an equal file. */
+  function storeZip(entries) {
+    const enc = new TextEncoder(), parts = [], central = [];
+    let off = 0;
+    for (const [name, content] of entries) {
+      const n = enc.encode(name), d = typeof content === "string" ? enc.encode(content) : content;
+      const h = new DataView(new ArrayBuffer(46)); // the central record; from byte 6 on it holds the local header's fields
+      h.setUint32(0, 0x02014b50, true); h.setUint16(4, 20, true); h.setUint16(6, 20, true); h.setUint16(8, 0x0800, true); h.setUint16(14, 0x21, true);
+      h.setUint32(16, crc32(d), true); h.setUint32(20, d.length, true); h.setUint32(24, d.length, true); h.setUint16(28, n.length, true); h.setUint32(42, off, true);
+      parts.push(new Uint8Array([0x50, 0x4b, 3, 4]), h.buffer.slice(6, 32), n, d);
+      central.push(h.buffer, n);
+      off += 30 + n.length + d.length;
+    }
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true);
+    e.setUint32(12, central.reduce((s, p) => s + p.byteLength, 0), true); e.setUint32(16, off, true);
+    return new Blob([...parts, ...central, e.buffer], { type: "application/zip" });
+  }
   window.OXI_BUILD_ZIP = buildZip;
+  window.OXI_ZIP = { crc32, store: storeZip };
 
   E.apple = function runApple(mount, ctx) {
     const { el } = ctx;

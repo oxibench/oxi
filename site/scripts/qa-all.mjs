@@ -86,6 +86,7 @@ const SUITES = [
   ['shell-ux', dev('shell-ux.mjs'), [], {}, 5],
   ['shell-r3', dev('shell-r3.mjs'), [], {}, 5],
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
+  ['editor-save', dev('editor-save.mjs'), [], {}, 20],
   // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],
   ['audio-editor-e2e', dev('audio-editor-e2e.mjs'), [], {}, 5],
@@ -105,7 +106,9 @@ const SUITES = [
   ['video-editor-everyday', dev('video-editor-everyday.mjs'), [], {}, 6],
   // 240-clip timeline speed, curves and LUTs, split screen, chroma key, beat transitions, titles, easing, LUFS meter, saved proxies, export queue, stabilise.
   ['video-editor-studio', dev('video-editor-studio.mjs'), [], {}, 12],
-  ['video-captions', dev('video-editor-autocaptions.mjs'), [], {}, 3],
+  // Split vocals and instruments, with the real models (skips without OXI_MODEL_DIR/separate).
+  ['stems', dev('stems.mjs'), [], { PORT: '8331', BASE: '' }, 6],
+  ['video-captions', dev('video-editor-autocaptions.mjs'), [], { PORT: '8330', BASE: '' }, 3],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   // Every offered pair with its content and metadata checked, 320 sampled X → Y → Z chains, damaged and mislabelled
   // inputs, and a few conversions clicked through the screen (dev/convert-matrix.mjs; about 2 minutes).

@@ -2529,39 +2529,10 @@
     }
   }
 
-  /* ================================================================ tiny ZIP (store) */
-  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
-  function zipStore(files) {
-    const chunks = [], central = [];
-    let off = 0;
-    const enc = new TextEncoder();
-    for (const f of files) {
-      const name = enc.encode(f.name);
-      const crc = crc32(f.bytes);
-      const h = new DataView(new ArrayBuffer(30));
-      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
-      h.setUint16(10, 0, true); h.setUint16(12, 0x21, true); h.setUint32(14, crc, true);
-      h.setUint32(18, f.bytes.length, true); h.setUint32(22, f.bytes.length, true); h.setUint16(26, name.length, true);
-      chunks.push(new Uint8Array(h.buffer), name, f.bytes);
-      const c = new DataView(new ArrayBuffer(46));
-      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
-      c.setUint16(14, 0x21, true); c.setUint32(16, crc, true); c.setUint32(20, f.bytes.length, true); c.setUint32(24, f.bytes.length, true);
-      c.setUint16(28, name.length, true); c.setUint32(42, off, true);
-      central.push(new Uint8Array(c.buffer), name);
-      off += 30 + name.length + f.bytes.length;
-    }
-    const cd = concatBytes(central);
-    const e = new DataView(new ArrayBuffer(22));
-    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
-    e.setUint32(12, cd.length, true); e.setUint32(16, off, true);
-    return concatBytes([...chunks, cd, new Uint8Array(e.buffer)]);
-  }
-
   const CORE = {
     PdfError, LIMITS,
     buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
-    inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun, zipStore,
+    inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun,
     _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
   root.OXI_PDF_CORE = CORE;
@@ -3444,7 +3415,7 @@
       }),
     });
 
-    const input = kit.singleInput({
+    kit.singleInput({
       title: "PDF to split",
       samplePages: 6,
       extra: [gridHost, note],
@@ -4694,6 +4665,6 @@
   root.OXI_PDF_LIB = {
     PdfError, build: edBuild, buildFromJpegs: edBuildFromJpegs, pageInfo: edPageInfo, makeSample: edSample,
     textLayout: edTextLayout, wrapText: edWrap, textWidth: edTextWidth, toWin: edToWin, smooth: edSmooth, arrowHead: edArrowHead,
-    jpegInfo, zipStore, extractText: extractPdfText, annotOps: edAnnotOps, TEXT_ASCENT, TEXT_LEADING,
+    jpegInfo, extractText: extractPdfText, annotOps: edAnnotOps, TEXT_ASCENT, TEXT_LEADING,
   };
 })();

@@ -582,7 +582,26 @@
     };
   }
 
+  /* An editor with work that is in no file asks before the page changes. ctx.guard({ needed: () => bool, ask: () => promise<bool> }) */
+  let leaveGuard = null;
+  let asking = false;
+  /** True when the editor on screen has to be asked first; go() runs when the person agrees to leave. */
+  function askBeforeLeaving(proceed) {
+    if (asking) return true;
+    if (!leaveGuard || !leaveGuard.needed()) return false;
+    const guard = leaveGuard;
+    asking = true;
+    guard.ask().catch(() => true).then((ok) => {
+      asking = false;
+      if (!ok || leaveGuard !== guard) return;
+      leaveGuard = null;
+      proceed();
+    });
+    return true;
+  }
+
   function runCleanups() {
+    leaveGuard = null;
     const list = activeCleanups;
     activeCleanups = [];
     for (const fn of list) { try { fn(); } catch { /* a tool's cleanup must not break navigation */ } }
@@ -691,6 +710,7 @@
   const canGoBack = () => histIdx > 0;
 
   function go(hash, opts = {}) {
+    if (askBeforeLeaving(() => go(hash, opts))) return;
     const url = location.pathname + location.search + hash;
     const route = parseHash(hash) || { name: "home" };
     if (location.hash !== hash || opts.force) {
@@ -706,6 +726,7 @@
   }
 
   window.addEventListener("popstate", (e) => {
+    const from = histIdx;
     if (e.state && typeof e.state.oxi === "number") histIdx = e.state.oxi;
     else {
       // A new entry made outside go(): a typed hash, a plain link or location.hash = …
@@ -716,12 +737,15 @@
     const route = parseHash(location.hash);
     if (!route) return;
     if (shownKey() === viewKeyOf(route) && route.name !== "search") return;
+    // The address has already changed: put it back while the editor asks, and make the same step again afterwards.
+    const step = histIdx - from;
+    if (step && askBeforeLeaving(() => history.go(step))) { history.go(-step); return; }
     renderRoute(route, { fromHistory: true });
   });
   window.addEventListener("hashchange", () => {
     if (!inSimple()) return;
     const route = parseHash(location.hash);
-    if (!route || shownKey() === viewKeyOf(route)) return;
+    if (!route || asking || shownKey() === viewKeyOf(route)) return;
     renderRoute(route, { fromHistory: true });
   });
 
@@ -1485,16 +1509,6 @@
   }
 
   /* ------------------------------------------------ accept matching for drops */
-  function acceptMatches(accept, file) {
-    if (!accept) return true;
-    const name = String(file.name || "").toLowerCase();
-    const type = String(file.type || "").toLowerCase();
-    return accept.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).some((a) => {
-      if (a.startsWith(".")) return name.endsWith(a);
-      if (a.endsWith("/*")) return type.startsWith(a.slice(0, -1));
-      return type === a;
-    });
-  }
   function acceptLabel(accept) {
     if (!accept) return [];
     const out = [];
@@ -1559,7 +1573,7 @@
   async function suggestedToolsFor(file, excludeId) {
     let ids = null;
     if (typeof window.OXI_INSPECT_FILE === "function") {
-      try { ids = (await window.OXI_INSPECT_FILE(file)).suggestedIds || []; } catch { ids = null; }
+      try { ids = (await window.OXI_INSPECT_FILE(file, { quick: true })).suggestedIds || []; } catch { ids = null; }
     }
     const list = ids ? ids.map((id) => byId.get(id)).filter(Boolean) : F.toolsForFile(file).slice(0, 10);
     return list.filter((t) => t.id !== excludeId);
@@ -1926,22 +1940,25 @@
     };
 
     const [engineKey] = String(tool.kind || "").split(":");
-    const runner = (window.OXI_ENGINES || {})[engineKey];
-    if (typeof runner === "function") {
-      try {
-        runner(mount, ctx);
-      } catch (err) {
-        mount.append(el("div", { class: "sx-msg sx-msg--err", text: `This tool could not start: ${err && err.message ? err.message : err}. Reload the page.` }));
+    const failed = (err) => mount.replaceChildren(el("div", { class: "sx-msg sx-msg--err", role: "alert", text: `This tool could not start: ${err && err.message ? err.message : err}` }));
+    const start = () => {
+      try { window.OXI_ENGINES[engineKey](mount, ctx); } catch (err) { failed(err); }
+      ready();
+    };
+    const code = window.OXI_TOOL_CODE && window.OXI_TOOL_CODE(engineKey);
+    if (!code) { start(); return; }
+    mount.append(el("div", { class: "sx-menu__loading", role: "status" }, el("span", { class: "sx-spin" }), "Loading…"));
+    current.codeLoads = code;
+    code.then(() => { if (current && current.ctx === ctx) { current.codeLoads = null; mount.replaceChildren(); start(); } }, failed);
+
+    function ready() {
+      if (wb) { enhanceLegacy(tool, wb, ctx); markNoteSections(wb); }
+      // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
+      // Editors read ctx.files themselves.
+      if (files && files.length > 1 && !current.isEditor) {
+        const h = current.dropHandler && current.dropHandler(files);
+        if (h) h(files);
       }
-    } else {
-      mount.append(el("div", { class: "sx-msg sx-msg--warn", text: "This tool is still loading. Reload the page if it does not appear." }));
-    }
-    if (wb) { enhanceLegacy(tool, wb, ctx); markNoteSections(wb); }
-    // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
-    // Editors read ctx.files themselves.
-    if (files && files.length > 1 && !current.isEditor) {
-      const h = current.dropHandler && current.dropHandler(files);
-      if (h) h(files);
     }
   }
 
@@ -1985,10 +2002,10 @@
     activeCleanups.push(() => mo.disconnect());
   }
 
-  /* Engine status lines ("Engine module "pdf" is loaded…") are detail, not part of the task: they live
+  /* Engine status lines ("Checking the in-browser engine…") are detail, not part of the task: they live
    * in Details. A note that says something the user must act on (a first download of 3 MB, a model to
    * add) stays where the tool put it. Its section hides when nothing else is in it. */
-  const ENGINE_NOTE = /^(Checking the in-browser engine|Engine module .+ is loaded|Uses engine module)/;
+  const ENGINE_NOTE = /^Checking the in-browser engine/;
   function routeEngineNote(node, sec) {
     const wb = current && current.wb;
     if (!wb || !node.parentNode) return;
@@ -2137,9 +2154,9 @@
       if (acceptHandler) return acceptHandler;
       if (current.isEditor) return (fs) => { early.push(...fs); };
       if (!legacyDrop) return null;
-      if (incoming && legacyDrop.accept && !incoming.some((f) => acceptMatches(legacyDrop.accept, f))) return null;
+      if (incoming && legacyDrop.accept && !incoming.some((f) => F.acceptMatches(legacyDrop.accept, f))) return null;
       return (fs) => {
-        const ok = legacyDrop.accept ? fs.filter((f) => acceptMatches(legacyDrop.accept, f)) : fs;
+        const ok = legacyDrop.accept ? fs.filter((f) => F.acceptMatches(legacyDrop.accept, f)) : fs;
         legacyDrop.onFiles(legacyDrop.multiple ? ok : ok.slice(0, 1));
       };
     };
@@ -2312,6 +2329,8 @@
         if (kind === "ok" && o.autoHide !== false) statusTimer = setTimeout(() => { s.hidden = true; }, o.autoHide || 6000);
       },
 
+      guard(g) { leaveGuard = g; },
+
       acceptFiles(handler) {
         if (typeof handler !== "function") return;
         acceptHandler = handler;
@@ -2410,7 +2429,7 @@
               return s.startsWith(".") ? [...F.groupsOfName(`x${s}`)].filter((g) => g !== "any") : [];
             }))] : ins;
             const f = await makeSampleFor(groups.length ? groups : ins);
-            if (f && (!accept || acceptMatches(accept, f))) take([f]);
+            if (f && (!accept || F.acceptMatches(accept, f))) take([f]);
             else toast("No sample for this kind of file. Drop one of your own.", "info");
           },
         }, "Try a sample");
@@ -2497,11 +2516,13 @@
     ];
   }
 
+  let dropSeq = 0;
   async function handleUniversalFiles(files) {
     files = (files || []).filter(Boolean);
     if (!files.length || !resultEl) return;
     if (!current || current.view !== "home") go("#/");
     const file = files[0];
+    const mine = ++dropSeq; // a slow big file must not replace the card of one dropped after it
     playSound("drop");
     if (homeThumbUrl) { URL.revokeObjectURL(homeThumbUrl); homeThumbUrl = null; }
     resultEl.hidden = false;
@@ -2517,14 +2538,16 @@
     let info;
     try {
       info = typeof window.OXI_INSPECT_FILE === "function"
-        ? await window.OXI_INSPECT_FILE(file)
+        ? await window.OXI_INSPECT_FILE(file, { quick: true })
         : { format: (F.extOf(file.name) || "file").toUpperCase(), badgeClass: "fmt", mime: file.type || "application/octet-stream", size: file.size, sha256: "", details: [], suggestedIds: F.toolsForFile(file).slice(0, 8).map((t) => t.id) };
     } catch (err) {
+      if (mine !== dropSeq) return;
       resultEl.textContent = "";
       resultEl.append(el("div", { class: "sx-msg sx-msg--err", text: `Could not read this file: ${err && err.message ? err.message : err}` }));
       playSound("error");
       return;
     }
+    if (mine !== dropSeq) return;
 
     resultEl.textContent = "";
     const facts = [["Size", fmtBytes(info.size ?? file.size)], ["Type", info.mime || "application/octet-stream"], ...(info.details || [])];
@@ -2533,7 +2556,11 @@
     let thumb;
     if (/^image\/(png|jpeg|webp|gif|bmp|avif|svg\+xml)$/.test(info.mime || file.type)) {
       homeThumbUrl = URL.createObjectURL(file);
-      thumb = el("span", { class: "sx-result__thumb" }, el("img", { src: homeThumbUrl, alt: "" }));
+      thumb = el("span", { class: "sx-result__thumb" }, el("img", { src: homeThumbUrl, alt: "", onError: () => {
+        if (mine !== dropSeq || !thumb.isConnected) return;
+        thumb.replaceWith(el("span", { class: "sx-result__thumb sx-result__thumb--fmt" }, svgUse("i-alert"), el("b", { text: info.format || "FILE" })));
+        convertBox.replaceWith(el("div", { class: "sx-msg sx-msg--warn", text: "This image did not open. It may be damaged or incomplete." }));
+      } }));
     } else {
       thumb = el("span", { class: `sx-result__thumb sx-result__thumb--fmt ${String(info.badgeClass || "").replace(/^fmt\s*/, "")}` }, svgUse("i-file"), el("b", { text: info.format || "FILE" }));
     }
@@ -2723,6 +2750,7 @@
   function routeFiles(files, how) {
     if (!files.length) return;
     if (current && current.view === "tool" && current.tool) {
+      if (current.codeLoads) { current.codeLoads.then(() => routeFiles(files, how), () => {}); return; }
       const h = current.dropHandler && current.dropHandler(files);
       if (h) {
         playSound("drop");
@@ -2829,6 +2857,7 @@
       if (sxRoot && sxRoot.classList.contains("is-drawer")) { setDrawer(false); drawerBtn && drawerBtn.focus(); return; }
       if (typing) { e.target.blur(); return; }
       if (e.defaultPrevented) return;
+      e.preventDefault(); // or this same key press would close the question an editor asks before leaving
       if (current && current.view === "tool") { back(hashForView(`cat:${current.tool.cat}`)); return; }
       if (current && current.view !== "home") { back("#/"); }
       return;
@@ -2912,7 +2941,7 @@
   const homeSearch = $("#sx-hsearch");
   if (homeSearch) {
     const q = $("#sx-hsearch-q", homeSearch);
-    if (q) q.placeholder = `Search ${TOOLS.length} tools: compress, pdf to word…`;
+    if (q) q.placeholder = `Search ${TOOLS.length} tools${matchMedia("(max-width: 480px)").matches ? "" : ": compress, pdf to word…"}`;
     homeSearch.addEventListener("submit", (e) => {
       e.preventDefault();
       const v = q ? q.value.trim() : "";

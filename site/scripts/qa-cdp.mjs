@@ -3,7 +3,7 @@
 // Chrome for Testing from Playwright's cache (or CHROME_BIN), always with --mute-audio. The profile
 // directory this creates is removed again by close().
 import { spawn } from 'node:child_process';
-import { seedProfile } from './dev/chrome-profile.mjs';
+import { seedProfile, acceptDialogs } from './dev/chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,7 @@ export async function launch() {
   let seq = 0;
   const wait = new Map();
   const listeners = new Set();
+  acceptDialogs(ws);
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.id && wait.has(m.id)) { const w = wait.get(m.id); wait.delete(m.id); m.error ? w.rej(new Error(m.error.message)) : w.res(m.result); }

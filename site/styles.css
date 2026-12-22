@@ -16,7 +16,7 @@
   --fs-18: 18px; --fs-20: 20px; --fs-24: 24px; --fs-28: 28px; --fs-32: 32px;
   --fs-display: clamp(30px, 4.4vw, 52px); --fs-title: clamp(26px, 3vw, 32px); --fs-value: clamp(30px, 5vw, 56px);
   /* Spacing (DESIGN.md §2): layout on the 4 px grid. */
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
@@ -48,7 +48,7 @@
   --highlight-top: inset 0 1px 0 rgb(255 255 255 / 0.05);
   --shadow-2: 0 4px 12px rgb(0 0 0 / 0.40), 0 1px 2px rgb(0 0 0 / 0.30);
   --shadow-3: 0 24px 64px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.35);
-  --nav-bg: rgb(11 12 15 / 0.72);
+  --nav-bg: rgb(11 12 15 / 0.95);
   --glow: rgb(242 120 66 / 0.20);
   --grid-line: rgb(255 255 255 / 0.035);
 }
@@ -99,7 +99,7 @@
   --highlight-top: inset 0 1px 0 rgb(255 255 255 / 0.8);
   --shadow-2: 0 4px 12px rgb(22 24 28 / 0.08), 0 1px 2px rgb(22 24 28 / 0.06);
   --shadow-3: 0 24px 56px rgb(22 24 28 / 0.14), 0 2px 6px rgb(22 24 28 / 0.08);
-  --nav-bg: rgb(246 247 248 / 0.76);
+  --nav-bg: rgb(246 247 248 / 0.95);
   --glow: rgb(205 76 12 / 0.12);
   --grid-line: rgb(22 24 28 / 0.045);
 }
@@ -326,7 +326,6 @@ html.theme-fading::view-transition-new(*) { animation: theme-in 260ms var(--ease
 #term-out .o-dim { color: var(--text-tertiary); }
 #term-out .o-ok { color: var(--success); }
 #term-out .o-warn { color: var(--warning); }
-#term-out .o-err { color: var(--danger); }
 #term-out .o-acc { color: var(--accent-text); }
 #term-out .o-line { display: inline; animation: line-in var(--dur-base) var(--ease-standard) both; }
 @keyframes line-in { from { opacity: 0; } to { opacity: 1; } }

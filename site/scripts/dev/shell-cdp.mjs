@@ -2,7 +2,7 @@
 //   const b = await launch(); const p = await b.page({ width: 390, mobile: true, theme: 'dark' });
 //   await p.go(url); await p.ev('1+1'); await p.shot(path); b.close();
 import { spawn } from 'node:child_process';
-import { seedProfile } from './chrome-profile.mjs';
+import { seedProfile, acceptDialogs } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,7 @@ export async function launch() {
   let seq = 0;
   const wait = new Map();
   const listeners = new Set();
+  acceptDialogs(ws);
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.id && wait.has(m.id)) { const w = wait.get(m.id); wait.delete(m.id); m.error ? w.rej(new Error(m.error.message)) : w.res(m.result); }
@@ -36,6 +37,7 @@ export async function launch() {
   const send = (method, params = {}, sessionId) => new Promise((res, rej) => { const id = ++seq; wait.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
   return {
     send,
+    on: (fn) => listeners.add(fn),
     async page({ width = 1440, height = 900, mobile = false, theme = 'dark', reducedMotion = false } = {}) {
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -44,7 +46,7 @@ export async function launch() {
         if (m.sessionId !== sessionId) return;
         if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
         if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
-        if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`${m.params.entry.text} ${m.params.entry.url || ''}`);
+        if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) errors.push(`${m.params.entry.text} ${m.params.entry.url || ''}`);
       });
       await send('Runtime.enable', {}, sessionId);
       await send('Log.enable', {}, sessionId);

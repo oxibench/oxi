@@ -135,7 +135,7 @@ export async function dev(T) {
   await feed(p, mk({ alg: 'none' }, { a: 1 }));
   T.ok('jwt-decode: alg none is flagged as unsigned', /no signature/i.test(await q(p, '[data-tx="sig"]')), await q(p, '[data-tx="sig"]'));
   await feed(p, mk({ alg: 'RS256' }, { a: 1 }, 'abc'));
-  T.ok('jwt-decode: RS256 is decoded but says it cannot be verified here', /public key/i.test(await q(p, '[data-tx="sig"]')) && (await p.ev(`document.querySelector('[data-tx="sig"]').dataset.state`)) !== 'valid');
+  T.ok('jwt-decode: RS256 is decoded but says it cannot be verified here', /not verified/i.test(await q(p, '[data-tx="sig"]')) && (await p.ev(`document.querySelector('[data-tx="sig"]').dataset.state`)) !== 'valid');
   await feed(p, 'only.two');
   T.ok('jwt-decode: garbage → E-JWT-FORMAT', /E-JWT-FORMAT/.test(await status(p)), await status(p));
   await feed(p, 'one');

@@ -3,3 +3,5 @@ target/
 *.pyc
 .DS_Store
 dist/
+fuzz/corpus/
+fuzz/artifacts/
