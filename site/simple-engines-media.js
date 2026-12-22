@@ -1498,7 +1498,7 @@
 
     /* --- output format & quality (most modes) */
     const FMT_LISTS = {
-      compress: [["smart", "Auto (JPEG stays JPEG, else WebP)"], ["image/jpeg", "JPEG (.jpg)"], ["image/webp", "WebP (.webp)"], ["image/png", "PNG (lossless)"]],
+      compress: [["smart", "Auto (best for each file)"], ["image/jpeg", "JPEG (.jpg)"], ["image/webp", "WebP (.webp)"], ["image/png", "PNG (lossless)"]],
       convert: [["image/jpeg", "JPEG (.jpg)"], ["image/png", "PNG (.png)"], ["image/webp", "WebP (.webp)"], ["image/bmp", "BMP (.bmp)"], ["image/x-icon", "ICO (.ico, up to 256 px)"]],
       alpha: [["image/png", "PNG (keeps transparency)"], ["image/webp", "WebP (keeps transparency)"]],
       opaque: [["image/png", "PNG"], ["image/jpeg", "JPEG"], ["image/webp", "WebP"]],
@@ -1536,7 +1536,10 @@
       const goalKbField = fieldOf(el, "Largest file size (KB)", goalKb);
       syncGoal = () => { goalKbField.hidden = goalSel.value !== "custom"; if (goalSel.value) qField.hidden = true; };
       goalSel.addEventListener("change", () => { syncQuality(); syncGoal(); });
-      add(fieldOf(el, "Format", fmtSel), fieldOf(el, "File size goal", goalSel), goalKbField, qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
+      const fmtHint = el("p", { class: "mx-sub mx-hint", text: "" });
+      const syncFmtHint = () => { fmtHint.textContent = fmtSel.value === "smart" ? "JPEG photos stay JPEG; PNG and other images become WebP, which keeps transparency." : ""; fmtHint.hidden = !fmtHint.textContent; };
+      fmtSel.addEventListener("change", syncFmtHint); syncFmtHint();
+      add(fieldOf(el, "Format", fmtSel), fmtHint, fieldOf(el, "File size goal", goalSel), goalKbField, qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
     } else if (mode === "heic") {
       add(fieldOf(el, "Convert to", fmtSel), qField);
     } else if (mode === "convert") {
@@ -1612,7 +1615,7 @@
       flipV = check("flipV", "Flip upside down", false);
       add(groupOf(el, "Rotate clockwise", angle.node), flipH.node, flipV.node, fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "filters") {
-      filterSel = P("filter", sel([["grayscale(100%)", "Black and white"], ["sepia(90%)", "Sepia"], ["invert(100%)", "Invert colours"], ["blur(4px)", "Soft blur"], ["contrast(135%) saturate(125%)", "Vivid"], ["brightness(115%) contrast(92%)", "Warm matte"], ["hue-rotate(180deg)", "Hue shift 180°"], ["duotone", "Duotone (navy to copper)"]]), "grayscale(100%)");
+      filterSel = P("filter", sel([["grayscale(100%)", "Black and white"], ["sepia(90%)", "Sepia"], ["invert(100%)", "Invert colours"], ["blur(4px)", "Soft blur"], ["brightness(125%)", "Brighter"], ["brightness(78%)", "Darker"], ["contrast(140%)", "More contrast"], ["contrast(135%) saturate(125%)", "Vivid"], ["brightness(115%) contrast(92%)", "Warm matte"], ["hue-rotate(180deg)", "Hue shift 180°"], ["duotone", "Duotone (navy to copper)"]]), "grayscale(100%)");
       add(fieldOf(el, "Filter", filterSel), fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "bgremove") {
       pickIn = P("pick", el("input", { type: "color", value: "#ffffff" }), "#ffffff");
@@ -1876,9 +1879,11 @@
       return c;
     }
 
-    const ctxFilterWorks = (() => { try { const g = document.createElement("canvas").getContext("2d"); g.filter = "blur(1px)"; return g.filter === "blur(1px)"; } catch { return false; } })();
+    // Asked of a fresh context, not by setting it: a browser without canvas filters (Safari) keeps any property it is given.
+    const ctxFilterWorks = (() => { try { return typeof document.createElement("canvas").getContext("2d").filter === "string"; } catch { return false; } })();
     const clamp8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
     function pixelFilter(name) {
+      const steps = [...name.matchAll(/(brightness|contrast|saturate)\((\d+)%\)/g)].map((m) => [m[1], Number(m[2]) / 100]);
       return (d) => {
         for (let i = 0; i < d.length; i += 4) {
           const r = d[i], gg = d[i + 1], b = d[i + 2];
@@ -1892,15 +1897,15 @@
           else if (name === "duotone") {
             const t = (0.2126 * r + 0.7152 * gg + 0.0722 * b) / 255;
             d[i] = 27 + (242 - 27) * t; d[i + 1] = 31 + (120 - 31) * t; d[i + 2] = 61 + (66 - 61) * t;
-          } else if (name.startsWith("contrast")) {
-            const ct = (v) => clamp8((v - 128) * 1.35 + 128);
-            let nr = ct(r), ng = ct(gg), nb = ct(b);
-            const y = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
-            nr = clamp8(y + (nr - y) * 1.25); ng = clamp8(y + (ng - y) * 1.25); nb = clamp8(y + (nb - y) * 1.25);
+          } else {
+            // brightness, contrast and saturate, in the order the filter names them (as the CSS filters define them)
+            let nr = r, ng = gg, nb = b;
+            for (const [fn, k] of steps) {
+              if (fn === "saturate") { const y = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb; nr = clamp8(y + (nr - y) * k); ng = clamp8(y + (ng - y) * k); nb = clamp8(y + (nb - y) * k); continue; }
+              const add = fn === "contrast" ? 127.5 * (1 - k) : 0;
+              nr = clamp8(nr * k + add); ng = clamp8(ng * k + add); nb = clamp8(nb * k + add);
+            }
             d[i] = nr; d[i + 1] = ng; d[i + 2] = nb;
-          } else if (name.startsWith("brightness")) {
-            const f = (v) => clamp8((v * 1.15 - 128) * 0.92 + 128);
-            d[i] = f(r); d[i + 1] = f(gg); d[i + 2] = f(b);
           }
         }
       };

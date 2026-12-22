@@ -357,6 +357,27 @@ if (want('image-filters')) {
   await runAction();
   const d2 = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[150, 150]])`);
   ok('filters: duotone maps white to copper', d2.px[0][0] > 230 && d2.px[0][1] > 105 && d2.px[0][1] < 135 && d2.px[0][2] < 80, d2);
+  await p.ev('__T.selectByText("Filter", "brightness(78%)")'); await sleep(600);
+  await runAction();
+  const d3 = await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, [[150, 150]])`);
+  ok('filters: Darker turns white to 78 % grey', d3.px[0].slice(0, 3).every((v) => Math.abs(v - 199) <= 4), d3);
+  // Safari has no canvas filters: the pixel fallback must give the same picture
+  const pts = '[[10, 10], [190, 10], [10, 190], [150, 150]]';
+  for (const [name, value] of [['Darker', 'brightness(78%)'], ['More contrast', 'contrast(140%)'], ['Vivid', 'contrast(135%) saturate(125%)'], ['Warm matte', 'brightness(115%) contrast(92%)']]) {
+    const both = [];
+    for (const off of [false, true]) {
+      if (off) await p.ev(`window.__fd = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'filter'); delete CanvasRenderingContext2D.prototype.filter; true`);
+      await p.ev('location.hash = "#/"'); await sleep(300); // leave first, so the tool is mounted afresh
+      await open('image-filters');
+      await T(`__T.drop([await __T.quadPng(200, 200)])`);
+      await previewReady();
+      await p.ev(`__T.selectByText("Filter", ${JSON.stringify(value)})`); await sleep(400);
+      await runAction();
+      both.push((await T(`const d = await __T.downloads(); return await __T.info(d[0].blob, ${pts})`)).px);
+      if (off) await p.ev(`Object.defineProperty(CanvasRenderingContext2D.prototype, 'filter', window.__fd); true`);
+    }
+    ok(`filters: ${name} looks the same without canvas filters`, both[0].every((q, i) => q.every((v, c) => Math.abs(v - both[1][i][c]) <= 3)), both);
+  }
   await layoutChecks('filters');
 }
 

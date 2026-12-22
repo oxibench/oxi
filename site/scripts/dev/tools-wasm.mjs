@@ -191,8 +191,12 @@ const CASES = [
     return { ok: r.kind === 'ok' && o.name === 'sample-video-trimmed.mp4' && Math.abs(Number(info.duration) - 1.5) < 0.6 && !!player, info: o.name + ' duration ' + info.duration };`),
   C('video-trim', `
     await T.sample(); T.setOpts({ start: '0', end: '' }); // the sample fills 1 – 2.5 s; clear it
-    const r = await T.run();
-    return { ok: r.kind === 'err' && /E-SITE-TIME/.test(r.text) && /nothing would be cut/.test(r.text), info: r.text };`, 'video-trim (no cut refused)'),
+    const btn = () => [...T.root().querySelectorAll('button')].find((x) => /Choose the part to keep|^Trim/.test(x.textContent.trim()));
+    await T.waitFor(() => btn() && btn().disabled, 5000);
+    const off = btn().textContent.trim();
+    T.setOpts({ start: '1', end: '' });
+    await T.waitFor(() => btn() && !btn().disabled, 5000);
+    return { ok: /Choose the part to keep/.test(off) && /^Trim/.test(btn().textContent.trim()), info: off + ' -> ' + btn().textContent.trim() };`, 'video-trim (nothing to cut: the button says so)'),
   C('video-trim', `
     await T.sample();
     const s = ['start', 'end'].map((k) => T.root().querySelector('[name=' + k + ']')?.value);

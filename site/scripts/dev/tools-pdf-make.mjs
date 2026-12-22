@@ -1,6 +1,7 @@
 // PDF tool tests, part 2: watermark, page numbers, PDF to text, images to PDF, text to PDF.
 import zlib from 'node:zlib';
-import { mkPdf, readPdf, openTool, dropFiles, pdfBlobs, clearBlobs, click, text, setValue, run, status, resultNames, legacyPanels, railBtn, engineProbe, b64 } from './tools-pdf-lib.mjs';
+import { pdfFromObjects } from './pdf-editor-fixtures.mjs';
+import { mkPdf, readPdf, unzip, openTool, dropFiles, blobs, pdfBlobs, clearBlobs, click, text, setValue, run, status, resultNames, legacyPanels, railBtn, engineProbe, b64 } from './tools-pdf-lib.mjs';
 
 const texts = (pdf) => pdf.pages.map((p) => p.text.trim());
 const doc = (label, n, extra = {}) => mkPdf(Array.from({ length: n }, (_, i) => ({ text: `${label} ${i + 1}`, ...extra })));
@@ -230,6 +231,80 @@ export async function extractText(T) {
   await dropFiles(p, [{ name: 'long.pdf', data: doc('Long page', 300) }]);
   T.ok('text: 300 pages extract', await waitFor(() => p.ev(`/300 pages/.test(document.querySelector('.pt-stats')?.innerText || '')`), 60, 300), await text(p, '.pt-stats'));
   await standard(T, p, 'text');
+}
+
+/** Two pages with one image of each kind: JPEG, RGB with a soft mask, indexed, 1-bit grey, CMYK, a tiny one, one used on
+ *  both pages, one inside a drawing, and one in a compression the reader does not know. */
+function picturesPdf(jpeg) {
+  const st = (dict, data) => `<< ${dict} /Length ${data.length} >>\nstream\n${Buffer.from(data).toString('latin1')}\nendstream`;
+  const im = (w, h, rest, raw, z = true) => st(`/Type /XObject /Subtype /Image /Width ${w} /Height ${h} ${rest}${z ? ' /Filter /FlateDecode' : ''}`, z ? zlib.deflateSync(raw) : raw);
+  const fill = (n, px) => Buffer.alloc(n * px.length, Buffer.from(px));
+  return pdfFromObjects({
+    1: '<< /Type /Catalog /Pages 2 0 R >>',
+    2: '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 5 0 R /Resources << /XObject << /A 6 0 R /B 7 0 R /C 9 0 R /T 12 0 R /X 13 0 R >> >> >>',
+    4: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 5 0 R /Resources << /XObject << /A 6 0 R /D 10 0 R /F 14 0 R >> >> >>',
+    5: st('', Buffer.from('q Q')),
+    6: st(`/Type /XObject /Subtype /Image /Width 64 /Height 48 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`, jpeg),
+    7: im(40, 40, '/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 8 0 R', fill(1600, [200, 30, 40])),
+    8: im(40, 40, '/ColorSpace /DeviceGray /BitsPerComponent 8', fill(1600, [128])),
+    9: im(40, 36, '/ColorSpace [/Indexed /DeviceRGB 1 <0A141E F0C828>] /BitsPerComponent 1', Buffer.alloc(5 * 36, 0xff)),
+    10: im(50, 40, '/ColorSpace /DeviceCMYK /BitsPerComponent 8', fill(2000, [255, 0, 0, 0])),
+    11: im(60, 33, '/ColorSpace /DeviceGray /BitsPerComponent 1', Buffer.alloc(8 * 33, 0)),
+    12: im(4, 4, '/ColorSpace /DeviceGray /BitsPerComponent 8', fill(16, [9])),
+    13: st('/Type /XObject /Subtype /Image /Width 90 /Height 90 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode', Buffer.from('nonsense')),
+    14: st('/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /G 11 0 R /Self 14 0 R >> >>', Buffer.from('/G Do')),
+  }, 1);
+}
+export async function extractImages(T) {
+  const p = await T.b.page({ width: 1440, height: 1000 });
+  await openTool(p, T.base, 'pdf-images');
+  T.ok('extract: action disabled without a file', (await railBtn(p)).disabled === true);
+  const jpeg = Buffer.from(await p.ev(`(() => { const c = document.createElement('canvas'); c.width = 64; c.height = 48; c.getContext('2d').fillRect(0, 0, 30, 48); return c.toDataURL('image/jpeg').split(',')[1]; })()`), 'base64');
+  const D = picturesPdf(jpeg);
+  await dropFiles(p, [{ name: 'pics.pdf', data: D }]);
+  await p.sleep(800);
+  await run(p);
+  let names = await resultNames(p);
+  T.ok('extract: five images in page order, the shared one once, the tiny one skipped', names.length === 5 && names[0] === 'pics-p1-001.jpg' && names.filter((n) => /^pics-p1-/.test(n)).length === 3 && names.filter((n) => /^pics-p2-\d+\.png$/.test(n)).length === 2, JSON.stringify(names));
+  T.ok('extract: says one image could not be read', /1 image could not be read/.test(await status(p)), await status(p));
+  // the files themselves, through "Download all"
+  await clearBlobs(p);
+  await p.ev(`[...document.querySelectorAll('.sx-wb__out button')].find((x) => /all|zip/i.test(x.textContent)).click()`);
+  let zips = [];
+  await waitFor(async () => (zips = await blobs(p, '/zip/')).length > 0, 20, 200);
+  const files = zips.length ? unzip(zips.pop().buf) : [];
+  T.ok('extract: the JPEG is byte for byte the one in the PDF', files.length === 5 && files.find((f) => /001\.jpg$/.test(f.name))?.data.equals(jpeg), files.map((f) => f.name).join());
+  const px = {};
+  for (const f of files.filter((x) => /\.png$/.test(x.name))) {
+    const v = await p.ev(`(async () => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob('${b64(f.data)}'), (c) => c.charCodeAt(0))])); const c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; const g = c.getContext('2d'); g.drawImage(bm, 0, 0); return [bm.width, bm.height, ...g.getImageData(5, 5, 1, 1).data]; })()`);
+    px[`${v[0]}x${v[1]}`] = v.slice(2);
+  }
+  const near = (a, w) => Array.isArray(a) && a.every((v, i) => Math.abs(v - w[i]) <= 3);
+  T.ok('extract: RGB with its soft mask as transparency', near(px['40x40'], [200, 30, 40, 128]), JSON.stringify(px));
+  T.ok('extract: indexed colours', near(px['40x36'], [240, 200, 40, 255]), JSON.stringify(px));
+  T.ok('extract: CMYK cyan', near(px['50x40'], [0, 255, 255, 255]), JSON.stringify(px));
+  T.ok('extract: a 1-bit image inside a drawing (that also contains itself)', near(px['60x33'], [0, 0, 0, 255]), JSON.stringify(px));
+  await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=skip-small]'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await setValue(p, `${opts} input[aria-label="Pages"]`, '1');
+  await run(p);
+  names = await resultNames(p);
+  T.ok('extract: page 1 only, tiny images included', names.length === 4 && names.every((n) => /-p1-/.test(n)), JSON.stringify(names));
+  await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=skip-small]'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await openTool(p, T.base, 'pdf-images');
+  await dropFiles(p, [{ name: 'words.pdf', data: mkPdf([{ text: 'Only words' }]) }]);
+  await p.sleep(700); await run(p);
+  T.ok('extract: a PDF without images says so and points to PDF to SVG', /No images/.test(await status(p)) && /PDF to SVG/.test(await status(p)), await status(p));
+  await openTool(p, T.base, 'pdf-images');
+  await dropFiles(p, [{ name: 'x.pdf', data: Buffer.from('not a pdf') }]);
+  await p.sleep(600);
+  T.ok('extract: a non-PDF is explained', /not a PDF/i.test(await text(p, '.sx-sec--in')) && (await railBtn(p)).disabled === true);
+  await openTool(p, T.base, 'pdf-images');
+  await p.ev(`[...document.querySelectorAll('#sx-tool button, #sx-tool a')].find((x) => /try a sample/i.test(x.textContent)).click()`);
+  await waitFor(async () => (await railBtn(p)).disabled === false, 20, 200);
+  await run(p);
+  T.ok('extract: the sample has pictures to find', (await resultNames(p)).length === 2, `${await status(p)} ${JSON.stringify(await resultNames(p))}`);
+  await standard(T, p, 'extract');
 }
 
 async function makeImages(p) {

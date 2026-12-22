@@ -1401,6 +1401,22 @@
     } catch (e) { throw wrapErr(e); }
   }
 
+  /** Turn each page by its own angle: turnOf(srcIndex0) gives a multiple of 90 (0 leaves the page alone). */
+  async function rotatePagesPdf(buf, turnOf) {
+    try {
+      const doc = await openDoc(buf);
+      return assemble([{ doc, indexes: doc.pages().map((_, k) => k) }], {
+        keepCatalogOf: doc,
+        pageHook(d, c) {
+          const t = Number(turnOf(c.srcIndex)) || 0;
+          if (!t) return;
+          const r = normRotate(c.geo.rotate + t);
+          if (r) d.set("Rotate", r); else d.delete("Rotate");
+        },
+      });
+    } catch (e) { throw wrapErr(e); }
+  }
+
   function uniqueKey(dict, base) {
     let k = base, i = 1;
     while (dict.has(k)) k = `${base}${i++}`;
@@ -1587,6 +1603,154 @@
       if (!changed) return null;
       const bytes = assemble([{ doc, indexes: pages.map((_, i) => i) }], { keepCatalogOf: doc });
       return { bytes: await bytes, changed, saved };
+    } catch (e) { if (e && e.code === "E-CANCELLED") throw e; throw wrapErr(e); }
+  }
+
+  /**
+   * Every image the pages draw (image XObjects, also inside forms), once each, in page order.
+   * JPEG (DCTDecode) and JPEG 2000 come out byte for byte; other images are decoded here (8-bit RGB,
+   * grey, CMYK, indexed and 1-bit, with their soft mask as transparency) and given back as RGBA pixels
+   * for the caller to encode. Returns { images: [{ page, w, h, kind: "jpeg"|"jp2"|"rgba", bytes?, rgba? }], skipped }.
+   */
+  async function extractPdfImages(buf, opts) {
+    const o = opts || {};
+    const minSide = Math.max(1, Number(o.minSide) || 1);
+    const pageSet = Array.isArray(o.pages) && o.pages.length ? new Set(o.pages) : null;
+    const cancelled = typeof o.cancelled === "function" ? o.cancelled : () => false;
+    try {
+      const doc = await openDoc(buf);
+      const pages = doc.pages();
+      const order = []; // [ref num, page (1-based)]
+      const seen = new Set();
+      const visit = (resV, pageNo, depth, forms) => {
+        const res = doc.resolve(resV);
+        if (!(res instanceof PdfDict) || depth > 6) return;
+        const xo = doc.resolve(res.get("XObject"));
+        if (!(xo instanceof PdfDict)) return;
+        for (const k of xo.keys()) {
+          const ref = xo.get(k);
+          if (!(ref instanceof PdfRef)) continue;
+          const st = doc.get(ref.num);
+          if (!(st instanceof PdfStream)) continue;
+          if (isName(st.dict.get("Subtype"), "Image")) {
+            if (!seen.has(ref.num)) { seen.add(ref.num); order.push([ref.num, pageNo]); }
+          } else if (isName(st.dict.get("Subtype"), "Form") && !forms.has(ref.num)) {
+            forms.add(ref.num);
+            visit(st.dict.get("Resources"), pageNo, depth + 1, forms);
+          }
+        }
+      };
+      pages.forEach((pg, i) => {
+        if (pageSet && !pageSet.has(i + 1)) return;
+        visit(pg.dict.has("Resources") ? pg.dict.get("Resources") : pg.inh.Resources, i + 1, 0, new Set());
+      });
+      if (order.length > 5000) throw ERR.limit("This PDF has more than 5000 images.");
+      const budget = { left: LIMITS.maxInflateTotal };
+      const images = [];
+      let skipped = 0, done = 0;
+      const filterNames = (d) => { let f = doc.resolve(d.get("Filter")); if (f instanceof PdfName) f = [f]; return Array.isArray(f) ? f.map((x) => { const v = doc.resolve(x); return v instanceof PdfName ? v.v : ""; }) : []; };
+      // The colour space as { n, kind, base?, lookup?, hival? }.
+      const colorOf = (csV, depth = 0) => {
+        const cs = doc.resolve(csV);
+        if (depth > 4) return null;
+        if (isName(cs, "DeviceRGB") || isName(cs, "CalRGB") || isName(cs, "RGB")) return { n: 3, kind: "rgb" };
+        if (isName(cs, "DeviceGray") || isName(cs, "CalGray") || isName(cs, "G")) return { n: 1, kind: "gray" };
+        if (isName(cs, "DeviceCMYK") || isName(cs, "CMYK")) return { n: 4, kind: "cmyk" };
+        if (Array.isArray(cs) && cs.length) {
+          const head = doc.resolve(cs[0]);
+          if (isName(head, "ICCBased")) { const icc = doc.resolve(cs[1]); const n = icc instanceof PdfStream ? icc.dict.get("N") : 0; return n === 3 ? { n: 3, kind: "rgb" } : n === 1 ? { n: 1, kind: "gray" } : n === 4 ? { n: 4, kind: "cmyk" } : null; }
+          if (isName(head, "CalRGB")) return { n: 3, kind: "rgb" };
+          if (isName(head, "CalGray")) return { n: 1, kind: "gray" };
+          if (isName(head, "Indexed") || isName(head, "I")) {
+            const base = colorOf(cs[1], depth + 1);
+            const hival = doc.resolve(cs[2]);
+            let lk = doc.resolve(cs[3]);
+            if (!base || base.kind === "indexed" || !isNum(hival)) return null;
+            if (lk instanceof PdfString) lk = lk.bytes || lk.v;
+            return { n: 1, kind: "indexed", base, hival: Math.max(0, Math.min(255, hival | 0)), lookupV: lk };
+          }
+        }
+        return null;
+      };
+      for (const [num, pageNo] of order) {
+        if (cancelled()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
+        if (typeof o.progress === "function") o.progress(++done, order.length);
+        const st = doc.get(num);
+        const d = st.dict;
+        const w = d.get("Width"), h = d.get("Height");
+        if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) { skipped++; continue; }
+        if (w < minSide && h < minSide) continue;
+        if (w * h > LIMITS.maxImagePixels) { skipped++; continue; }
+        const fl = filterNames(d);
+        const last = fl[fl.length - 1];
+        if (last === "DCTDecode" || last === "DCT" || last === "JPXDecode") {
+          let bytes = st.data;
+          if (fl.length > 1) {
+            // Outer filters (Flate around the JPEG) are undone; the JPEG itself is kept as it is.
+            const inner = new PdfStream(new PdfDict({ Filter: fl.slice(0, -1).map((x) => N(x)) }), st.data);
+            try { bytes = await decodeStream(doc, inner, budget); } catch { bytes = null; }
+            if (!bytes) { skipped++; continue; }
+          }
+          images.push({ page: pageNo, w, h, kind: last === "JPXDecode" ? "jp2" : "jpeg", bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
+          continue;
+        }
+        let data = null;
+        try { data = await decodeStream(doc, st, budget); } catch (e) { if (e instanceof PdfError && e.code === "LIMIT") throw e; data = null; }
+        if (!data) { skipped++; continue; }
+        const mask = d.get("ImageMask") === true;
+        const bpc = mask ? 1 : d.get("BitsPerComponent");
+        const cs = mask ? { n: 1, kind: "gray" } : colorOf(d.get("ColorSpace"));
+        if (!cs || ![1, 2, 4, 8].includes(bpc) || (cs.kind !== "indexed" && bpc !== 8 && !(cs.kind === "gray"))) { skipped++; continue; }
+        const rowBytes = Math.ceil((w * cs.n * bpc) / 8);
+        if (data.length < rowBytes * h) { skipped++; continue; }
+        const rgba = new Uint8ClampedArray(w * h * 4);
+        const sample = (row, i) => { // the i-th sample of a row, 0..(2^bpc - 1)
+          if (bpc === 8) return data[row + i];
+          const bit = i * bpc;
+          return (data[row + (bit >> 3)] >> (8 - bpc - (bit & 7))) & ((1 << bpc) - 1);
+        };
+        const maxV = (1 << bpc) - 1;
+        let lookup = null;
+        if (cs.kind === "indexed") {
+          let lk = cs.lookupV;
+          if (lk instanceof PdfStream) { try { lk = await decodeStream(doc, lk, budget); } catch { lk = null; } }
+          if (typeof lk === "string") lk = latin1Bytes(lk);
+          if (!(lk instanceof Uint8Array)) { skipped++; continue; }
+          lookup = lk;
+        }
+        const dec = doc.resolve(d.get("Decode"));
+        const inv = Array.isArray(dec) && dec.length >= 2 && doc.resolve(dec[0]) === 1 && doc.resolve(dec[1]) === 0;
+        for (let y = 0; y < h; y++) {
+          const row = y * rowBytes;
+          for (let x = 0; x < w; x++) {
+            const p = (y * w + x) * 4;
+            let r, g, b, a = 255;
+            if (cs.kind === "indexed") {
+              const ix = Math.min(cs.hival, sample(row, x)) * cs.base.n;
+              if (cs.base.kind === "rgb") { r = lookup[ix]; g = lookup[ix + 1]; b = lookup[ix + 2]; }
+              else if (cs.base.kind === "gray") { r = g = b = lookup[ix]; }
+              else { const c = lookup[ix] / 255, m = lookup[ix + 1] / 255, yy = lookup[ix + 2] / 255, k = lookup[ix + 3] / 255; r = 255 * (1 - c) * (1 - k); g = 255 * (1 - m) * (1 - k); b = 255 * (1 - yy) * (1 - k); }
+            } else if (cs.kind === "gray") {
+              let v = Math.round((sample(row, x) / maxV) * 255);
+              if (inv) v = 255 - v;
+              if (mask) { a = v ? 0 : 255; v = 0; } // a stencil mask: 0 paints (black), 1 is see-through
+              r = g = b = v;
+            } else if (cs.kind === "rgb") { const i = row + x * 3; r = data[i]; g = data[i + 1]; b = data[i + 2]; }
+            else { const i = row + x * 4; let c = data[i], m = data[i + 1], yy = data[i + 2], k = data[i + 3]; if (inv) { c = 255 - c; m = 255 - m; yy = 255 - yy; k = 255 - k; } r = 255 - Math.min(255, c + k); g = 255 - Math.min(255, m + k); b = 255 - Math.min(255, yy + k); }
+            rgba[p] = r; rgba[p + 1] = g; rgba[p + 2] = b; rgba[p + 3] = a;
+          }
+        }
+        // A soft mask of the same size becomes the alpha channel.
+        const sm = d.get("SMask") instanceof PdfRef ? doc.get(d.get("SMask").num) : null;
+        if (sm instanceof PdfStream && sm.dict.get("Width") === w && sm.dict.get("Height") === h && sm.dict.get("BitsPerComponent") === 8) {
+          let md = null;
+          try { md = await decodeStream(doc, sm, budget); } catch { md = null; }
+          if (md && md.length >= w * h) for (let i = 0; i < w * h; i++) rgba[i * 4 + 3] = md[i];
+        }
+        images.push({ page: pageNo, w, h, kind: "rgba", rgba });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      return { images, skipped, pages: pages.length };
     } catch (e) { if (e && e.code === "E-CANCELLED") throw e; throw wrapErr(e); }
   }
 
@@ -2396,7 +2560,7 @@
 
   const CORE = {
     PdfError, LIMITS,
-    buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
+    buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
     inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun, zipStore,
     _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
@@ -2446,6 +2610,13 @@
 .pt-sheet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden;border-radius:2px;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3),0 0 0 1px rgb(0 0 0/.06)}
 .pt-sheet img{position:absolute;left:50%;top:50%;display:block;transform:translate(-50%,-50%) rotate(var(--rot,0deg));transition:transform var(--dur-base) var(--ease-emphasized)}
 .pt-num{font:500 12px/16px var(--font-mono)}
+.pt-cell{position:relative;display:grid}
+.pt-ctools{position:absolute;right:6px;bottom:28px;display:flex;gap:4px;opacity:0;transition:opacity var(--dur-fast) var(--ease-standard)}
+.pt-cell:hover .pt-ctools,.pt-cell:focus-within .pt-ctools,.pt-ctools.is-on{opacity:1}
+.pt-cbtn{width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid var(--border-control);border-radius:var(--radius-sm);background:var(--bg-elevated);color:var(--text-primary);cursor:pointer;box-shadow:0 1px 3px rgb(0 0 0/.18)}
+.pt-cbtn:hover{border-color:var(--accent-border);color:var(--accent-text)}
+.pt-cbtn:focus-visible{outline:2px solid var(--accent-primary);outline-offset:1px}
+@media (pointer:coarse){.pt-ctools{opacity:1}.pt-cbtn{width:36px;height:36px}}
 .pt-chk{position:absolute;top:6px;left:6px;width:18px;height:18px;display:grid;place-items:center;border:2px solid var(--border-control);border-radius:50%;background:var(--bg-surface);color:transparent;transition:background-color var(--dur-fast) var(--ease-standard),border-color var(--dur-fast) var(--ease-standard)}
 .pt-page[aria-pressed="true"] .pt-chk{border-color:var(--accent-primary);background:var(--accent-primary);color:var(--on-accent)}
 .pt-page.is-static .pt-chk{display:none}
@@ -2471,7 +2642,9 @@
 .pt-stats{margin:8px 0 0;font-size:13px;color:var(--text-tertiary)}
 @media (max-width:640px){
   .pt-row{grid-template-columns:auto auto minmax(0,1fr) auto}
-  .pt-range{grid-column:2/-1;grid-row:2;margin-top:6px}
+  .pt-row:not(.pt-row--img) .pt-main{grid-column:3/-1}
+  .pt-range{grid-column:2/4;grid-row:2;margin-top:6px}
+  .pt-row .pt-rm-text{grid-column:4;grid-row:2;margin-top:6px}
   .pt-grid{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
 }
 @media (pointer:coarse){.pt-grip{width:36px;height:48px}.pt-rm{width:40px;height:40px}.pt-range{height:40px}}
@@ -2492,6 +2665,7 @@
       x: "M6 6l12 12M18 6L6 18",
       check: "M5 12.5l4.5 4.5L19 7.5",
       rot: "M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5",
+      rotl: "M4 12a8 8 0 1 0 2.6-5.9M4 4v5h5",
     };
     const s = document.createElementNS(SVG_NS, "svg");
     s.setAttribute("viewBox", "0 0 24 24");
@@ -2571,7 +2745,7 @@
     async function upgradeSample(file, pages) {
       if (file && file.name === "sample.pdf" && file.size < 200000) {
         const head = await file.slice(0, 4000).text(); // the title comes before the chart image
-        if (/Oxibench sample (PDF|report)/.test(head)) return new File([sampleBytes(pages)], "oxibench-sample.pdf", { type: "application/pdf" });
+        if (/Oxibench sample (PDF|report)/.test(head)) return new File([typeof pages === "function" ? await pages() : sampleBytes(pages)], "oxibench-sample.pdf", { type: "application/pdf" });
       }
       return file;
     }
@@ -2738,7 +2912,7 @@
     }
 
     /* --- the page grid: pictures from the engine, optional selection and a visual rotation */
-    function pageGrid({ entry, interactive, selected, rotationOf, badgeOf, onToggle }) {
+    function pageGrid({ entry, interactive, selected, rotationOf, badgeOf, onToggle, cellTools }) {
       const total = entry.info.pages;
       const shown = Math.min(total, MAX_GRID_PAGES);
       const box = el("div", { class: "pt-grid", role: interactive ? "group" : "list", "aria-label": "Pages" });
@@ -2807,7 +2981,9 @@
         node.__cell = c;
         if (interactive) node.addEventListener("click", (ev) => { onToggle(n, { shift: ev.shiftKey }); });
         cells.push(c);
-        box.append(node);
+        // Per-page buttons (turn this page) sit beside the page button, never inside it.
+        if (cellTools) box.append(el("div", { class: "pt-cell" }, node, el("div", { class: "pt-ctools" }, ...cellTools(n))));
+        else box.append(node);
         if (observer) observer.observe(node); else if (i < 24) { c.requested = true; renderer.request(entry, n, 32, (url) => { if (url) { cache.set(n, url); sheet.classList.remove("is-skel"); img.src = url; } }); }
       }
       if (interactive) {
@@ -3292,36 +3468,58 @@
     const angleP = ctx.prefs("angle", 90);
     let angle = [90, 180, 270].includes(Number(angleP.get())) ? Number(angleP.get()) : 90;
     let entry = null, grid = null;
+    // Turns made with a page's own buttons, on top of the turn for the selected pages.
+    const extra = new Map();
     const gridHost = el("div", {});
     const note = kit.previewNote();
     const sel = selectionState(kit, ctx, { emptyMeansAll: true, onChange: () => refresh() });
     const picks = quickPicks(kit, sel, () => (entry ? entry.info.pages : 0));
     const seg = kit.segmented([[90, "90° right"], [180, "180°"], [270, "90° left"]], angle, (v) => { angle = Number(v); angleP.set(angle); refresh(); }, "Rotation");
+    const norm = (d) => ((d % 360) + 360) % 360;
+    const turnOf = (n) => norm((sel.has(n) ? angle : 0) + (extra.get(n) || 0));
+    const turned = () => (entry ? Array.from({ length: entry.info.pages }, (_, i) => i + 1).filter((n) => turnOf(n)) : []);
+    const resetBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Reset page turns", hidden: true, onClick: () => { extra.clear(); refresh(); } });
+    const nudge = (n, d) => { extra.set(n, norm((extra.get(n) || 0) + d)); refresh(); };
+    const degText = (d) => (d === 90 ? "90° right" : d === 270 ? "90° left" : d === 180 ? "180°" : "no turn");
 
     function buildGrid() {
       gridHost.textContent = "";
       grid = null;
       if (!entry || !entry.info.ok) return;
-      grid = kit.pageGrid({ entry, interactive: true, selected: (n) => sel.has(n), rotationOf: (n) => (sel.has(n) ? angle : 0), onToggle: (n, o) => sel.toggle(n, o) });
-      gridHost.append(el("div", { class: "pt-gridhead" }, el("b", { text: "Click pages to include them (⇧ for a range)" }), picks), grid.node);
+      grid = kit.pageGrid({
+        entry, interactive: true, selected: (n) => sel.has(n), rotationOf: turnOf, onToggle: (n, o) => sel.toggle(n, o),
+        cellTools: (n) => [
+          el("button", { type: "button", class: "pt-cbtn", title: "Turn this page left", "aria-label": `Turn page ${n} left`, dataset: { turn: "-90", page: String(n) }, onClick: () => nudge(n, -90) }, svgIcon("rotl", 16)),
+          el("button", { type: "button", class: "pt-cbtn", title: "Turn this page right", "aria-label": `Turn page ${n} right`, dataset: { turn: "90", page: String(n) }, onClick: () => nudge(n, 90) }, svgIcon("rot", 16)),
+        ],
+      });
+      gridHost.append(el("div", { class: "pt-gridhead" }, el("b", { text: "Click pages to include them (⇧ for a range), or turn one page with its own buttons" }), picks), grid.node, el("div", { class: "pt-tools" }, resetBtn));
       if (entry.info.pages > grid.shown) gridHost.append(el("p", { class: "pt-hint", text: `Previews for the first ${grid.shown} pages. The Pages box applies to all ${entry.info.pages}.` }));
     }
     function refresh() {
       if (grid) grid.update();
-      const ok = Boolean(entry && entry.info.ok) && !sel.error && sel.list.length > 0;
+      resetBtn.hidden = ![...extra.values()].some(Boolean);
+      const list = turned();
+      const ok = Boolean(entry && entry.info.ok) && !sel.error && list.length > 0;
       act.setDisabled(!ok);
-      act.setLabel(ok ? `Rotate ${kit.plural(sel.list.length, "page")}` : "Rotate pages");
-      if (entry && entry.info.ok && !sel.error && !sel.list.length) sel.msg.textContent = "Select at least one page.";
+      act.setLabel(ok ? `Rotate ${kit.plural(list.length, "page")}` : "Rotate pages");
+      if (entry && entry.info.ok && !sel.error && !sel.list.length) {
+        sel.msg.textContent = list.length ? "Only the pages turned with their own buttons change." : "Select at least one page, or turn a page with its own buttons.";
+        sel.msg.classList.toggle("is-warn", !list.length);
+      }
     }
     const act = ctx.action({
       label: "Rotate pages",
       run: kit.guard(async () => {
         ctx.status("busy", "Rotating…");
         await tick();
+        const list = turned();
+        const mixed = [...extra.values()].some(Boolean);
         const all = sel.list.length === entry.info.pages;
-        const out = await rotatePdf(entry.bytes, angle, all ? undefined : sel.list);
-        const label = angle === 90 ? "90° right" : angle === 270 ? "90° left" : "180°";
-        const box = ctx.results([{ name: `${kit.baseName(entry.name)}-rotated.pdf`, bytes: out, before: entry.size, note: `${label} · ${all ? "all pages" : describePages(sel.list)}` }], { title: `Rotated ${kit.plural(sel.list.length, "page")} ${label}` });
+        const out = mixed ? await rotatePagesPdf(entry.bytes, (i) => turnOf(i + 1)) : await rotatePdf(entry.bytes, angle, all ? undefined : sel.list);
+        const label = mixed ? "each page by its own turn" : degText(angle);
+        const where = list.length === entry.info.pages ? "all pages" : describePages(list);
+        const box = ctx.results([{ name: `${kit.baseName(entry.name)}-rotated.pdf`, bytes: out, before: entry.size, note: `${label} · ${where}` }], { title: mixed ? `Rotated ${kit.plural(list.length, "page")}` : `Rotated ${kit.plural(list.length, "page")} ${label}` });
         kit.pictureResults(box, [{ name: "x.pdf", bytes: out }]);
       }),
     });
@@ -3329,8 +3527,8 @@
       title: "PDF to rotate",
       samplePages: 6,
       extra: [gridHost, note],
-      onLoad: (e) => { entry = e; sel.reset(e.info.pages); buildGrid(); refresh(); },
-      onClear: () => { entry = null; sel.reset(0); buildGrid(); refresh(); },
+      onLoad: (e) => { entry = e; extra.clear(); sel.reset(e.info.pages); buildGrid(); refresh(); },
+      onClear: () => { entry = null; extra.clear(); sel.reset(0); buildGrid(); refresh(); },
     });
     ctx.options("Rotation", kit.field("Turn clockwise by", seg), el("div", { style: { marginTop: "12px" } }, kit.field("Pages", sel.rangeIn), sel.msg));
     ctx.output("Result");
@@ -3710,6 +3908,82 @@
       onClear: () => { token++; entry = null; result = null; out.value = ""; stats.textContent = ""; ocrHost.textContent = ""; copyBtn.disabled = dlBtn.disabled = true; },
     });
     ctx.options("Text", el("label", { class: "sx-check" }, markers, "Mark page breaks"), el("div", { style: { marginTop: "12px" } }, kit.field("Pages", sel.rangeIn), sel.msg));
+  };
+
+  /* ---------------------------------------------------------------- PDF → IMAGES INSIDE IT */
+  TOOLS.images = function images(kit, ctx) {
+    const { el } = kit;
+    let entry = null, stop = false;
+    const smallP = ctx.prefs("skipSmall", true);
+    const small = el("input", { type: "checkbox", checked: Boolean(smallP.get()), "data-opt": "skip-small" });
+    small.addEventListener("change", () => smallP.set(small.checked));
+    const sel = selectionState(kit, ctx, { emptyMeansAll: true, onChange: () => refresh() });
+    const cancelBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Cancel", hidden: true, onClick: () => { stop = true; } });
+    const act = ctx.action({
+      label: "Extract images",
+      run: kit.guard(async () => {
+        stop = false; cancelBtn.hidden = false;
+        try {
+          ctx.status("busy", "Looking for images…");
+          await tick();
+          const my = entry;
+          const r = await extractPdfImages(my.bytes, {
+            pages: sel.all || !sel.list.length ? null : sel.list,
+            minSide: small.checked ? 32 : 1,
+            cancelled: () => stop || kit.isDisposed(),
+            progress: (n, of) => ctx.status("busy", `Reading image ${n} of ${of}…`),
+          });
+          const base = kit.baseName(my.name);
+          const files = [];
+          for (const im of r.images) {
+            if (stop || kit.isDisposed()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
+            let ext = im.kind === "jp2" ? "jp2" : "jpg", bytes = im.bytes;
+            if (im.kind === "rgba") {
+              const cv = document.createElement("canvas");
+              cv.width = im.w; cv.height = im.h;
+              cv.getContext("2d").putImageData(new ImageData(im.rgba, im.w, im.h), 0, 0);
+              const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+              cv.width = cv.height = 0; im.rgba = null;
+              if (!blob) { r.skipped++; continue; }
+              bytes = new Uint8Array(await blob.arrayBuffer()); ext = "png";
+            }
+            files.push({ name: `${base}-p${im.page}-${String(files.length + 1).padStart(3, "0")}.${ext}`, bytes, note: `page ${im.page} · ${im.w} × ${im.h} px` });
+          }
+          const left = r.skipped ? `${kit.plural(r.skipped, "image")} could not be read (an unusual colour or compression format).` : "";
+          if (!files.length) {
+            ctx.status("err", r.skipped ? `No image could be extracted. ${left}` : `No images${small.checked ? " of 32 px or more" : ""} in ${sel.all || !sel.list.length ? "this PDF" : "these pages"}. Drawings and text are not images: use PDF to SVG or convert the pages to PNG.`);
+            return;
+          }
+          ctx.results(files, { title: `${kit.plural(files.length, "image")} found`, zipName: `${base}-images.zip` });
+          if (left) ctx.status("warn", left);
+        } finally { cancelBtn.hidden = true; }
+      }),
+    });
+    function refresh() { act.setDisabled(!(entry && entry.info.ok) || Boolean(sel.error)); }
+    kit.singleInput({
+      title: "PDF with images",
+      samplePages: async () => {
+        const pics = [["#4f46e5", "#22d3ee"], ["#ea580c", "#facc15"]].map(([a, b], i) => {
+          const cv = document.createElement("canvas");
+          cv.width = 960; cv.height = 640;
+          const g = cv.getContext("2d"), gr = g.createLinearGradient(0, 0, 960, 640);
+          gr.addColorStop(0, a); gr.addColorStop(1, b);
+          g.fillStyle = gr; g.fillRect(0, 0, 960, 640);
+          g.fillStyle = "#ffffff"; g.font = "700 64px system-ui, sans-serif"; g.fillText(`Sample picture ${i + 1}`, 60, 340);
+          return cv;
+        });
+        const images = [];
+        for (const cv of pics) { const bl = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.9)); images.push({ jpegBytes: new Uint8Array(await bl.arrayBuffer()), w: cv.width, h: cv.height, components: 3 }); }
+        return buildPdfFromJpegs(images, { pageSize: "a4", margin: 36 });
+      },
+      onLoad: (e) => { entry = e; sel.reset(e.info.pages); refresh(); },
+      onClear: () => { entry = null; stop = true; sel.reset(0); refresh(); },
+    });
+    ctx.options("Images", el("label", { class: "sx-check" }, small, "Skip tiny images (under 32 px)"),
+      el("div", { style: { marginTop: "12px" } }, kit.field("Pages", sel.rangeIn), sel.msg),
+      el("p", { class: "pt-hint", text: "JPEG photos come out exactly as they are stored. Other images are saved as PNG." }), cancelBtn);
+    ctx.output("Result");
+    refresh();
   };
 
   /* ---------------------------------------------------------------- IMAGES → PDF */

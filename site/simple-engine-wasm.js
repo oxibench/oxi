@@ -303,6 +303,13 @@
     if (o.end && Number(o.end) <= Number(o.start || 0)) throw siteErr("E-SITE-TIME", "The end must come after the start.");
     return o;
   }
+  /** Trim's start and end describe the whole file (start 0, no end): nothing to cut yet. Bad text is left to run(). */
+  function noCut(v) {
+    try {
+      const st = parseTime(v.start), en = parseTime(v.end);
+      return !(Number(st) > 0) && en === "" ? "Choose the part to keep" : null;
+    } catch { return null; }
+  }
   const TIME = (key, label, def, extra) => Object.assign({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal", remember: false }, extra || {});
   const IMG_OUT = { key: "img", label: "Image format", type: "select", def: "png", choices: [["png", "PNG (sharp)"], ["jpeg", "JPEG (smaller)"]] };
   // The engine writes WAV, FLAC, Ogg Vorbis, Opus and MP3; M4A and AAC can be read but not written.
@@ -490,7 +497,7 @@
      * The `video` module has the containers and the picture codecs (trim, remux, GIF, frames);
      * audio edits run on `audio`; the waveform image needs PNG too, which `ml` has. */
     "video-trim": {
-      accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video", sampleValues: { start: "1", end: "2.5" },
+      accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video", sampleValues: { start: "1", end: "2.5" }, ready: noCut,
       help: "Nothing is re-encoded, so the cut starts at the key frame at or before your start time (often up to a second or two early).",
       scrub: { start: "Set start", end: "Set end" }, range: { start: "start", end: "end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
@@ -636,7 +643,7 @@
       },
     },
     "audio-trim": {
-      accept: AUDIO_IN, tools: ["audio.trim"], preview: true, label: "Trim", manual: true,
+      accept: AUDIO_IN, tools: ["audio.trim"], preview: true, label: "Trim", manual: true, ready: noCut,
       scrub: { start: "Set start", end: "Set end" }, range: { start: "start", end: "end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", ""), AUDIO_OUT, ...AUDIO_QUALITY],
       job: (v, files) => audioJob(v, files, [{ tool: "audio.trim", opts: cutOpts(v) }]),
@@ -1485,6 +1492,7 @@
       values[key] = v;
       if (inputsByKey[key]) inputsByKey[key].value = v;
       for (const h of fieldHooks) if (h !== from) h(key);
+      if (spec.ready) changed();
     };
 
     const pwd = el("input", { type: "password", name: "password", autocomplete: spec.password === "new" ? "new-password" : "current-password" });
@@ -1701,6 +1709,9 @@
         engineNote.textContent = sizeNote(manifest, mod || guess, spec) || "";
       }
       act.setDisabled(running ? false : !files.length || files.length < (spec.minFiles || 1) || !mod || !modelsReady);
+      // spec.ready(values): a reason the run would do nothing (a trim of the whole file). The button says what to do instead.
+      const why = !running && files.length && spec.ready ? spec.ready(values) : null;
+      if (why) { act.setLabel(why); act.setDisabled(true); }
     }
 
     function showErr(e) {

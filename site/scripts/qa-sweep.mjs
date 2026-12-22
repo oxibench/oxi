@@ -661,7 +661,7 @@ const SEARCH_TOP1 = [
     ['password protect pdf','pdf-protect'],
   ['remove background','apple-lift'],
     ['remove background from photo','apple-lift'],
-    ['blur faces','image-pixelate'],
+    ['blur faces','image-editor'],
     ['trim audio','audio-trim'],
     ['cut mp3','audio-trim'],
     ['trim video','video-trim'],

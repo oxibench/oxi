@@ -4444,9 +4444,10 @@
       const a = C.text("from", "From", "2026-01-01", { type: "date", remember: false });
       const b = C.text("to", "To", iso(today), { type: "date", remember: false });
       const inc = C.check("inc", "Count the end day too", false);
-      ctx.options("Options", inc.node, note("Years, months and days are counted calendar-wise (Jan 31 → Mar 1 is 1 month and 1 day here). Business days are Monday to Friday; public holidays are not known. The order of the two dates does not matter."));
+      const add = C.number("add", "Add days to the first date (optional)", "", { min: -1000000, max: 1000000, step: 1, remember: false });
+      ctx.options("Options", inc.node, add.node, note("Use a minus sign to go back in time."), note("Years, months and days are counted calendar-wise (Jan 31 → Mar 1 is 1 month and 1 day here). Business days are Monday to Friday; public holidays are not known. The order of the two dates does not matter."));
       liveTool(ctx, {
-        runEmpty: true, noChain: true, code: "DATEDIFF", controls: { from: a, to: b, inc }, inTitle: "Dates", before: [el("div", { class: "tx-grid" }, a.node, b.node)], inputs: [], out: { title: "Difference", rows: 7 },
+        runEmpty: true, noChain: true, code: "DATEDIFF", controls: { from: a, to: b, inc, add }, inTitle: "Dates", before: [el("div", { class: "tx-grid" }, a.node, b.node)], inputs: [], out: { title: "Difference", rows: 7 },
         compute(_, o) {
           const d1 = parseDay(o.from), d2 = parseDay(o.to);
           if (!d1 || !d2) fail("Pick two valid dates.", "E-DATEDIFF-INPUT");
@@ -4454,6 +4455,11 @@
           const part = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
           const human = [r.y && part(r.y, "year"), r.m && part(r.m, "month"), (r.d || (!r.y && !r.m)) && part(r.d, "day")].filter(Boolean).join(", ");
           const rows = [["Difference", human], ["Total days", r.days.toLocaleString("en-US")], ["Weeks", `${Math.floor(r.days / 7).toLocaleString("en-US")} weeks and ${r.days % 7} days`], ["Business days (Mon–Fri)", r.biz.toLocaleString("en-US")], ["Hours", (r.days * 24).toLocaleString("en-US")], ["Minutes", (r.days * 1440).toLocaleString("en-US")]];
+          if (Number.isFinite(o.add)) {
+            const n = Math.trunc(o.add), t = new Date(d1.getTime() + n * 864e5);
+            if (Math.abs(n) > 1e6 || !(t.getUTCFullYear() >= 1 && t.getUTCFullYear() <= 9999)) fail("That is too many days: the date would be outside the years 1 to 9999.", "E-DATEDIFF-RANGE");
+            rows.unshift([`${n < 0 ? "−" : "+"}${part(Math.abs(n), "day")}`, new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(t)]);
+          }
           return { text: rows.map(([k, v]) => `${k}: ${v}`).join("\n"), data: { rows, r }, note: r.swapped ? "dates swapped" : "" };
         },
         view(res, host) { host.append(kvView(ctx, res.data.rows)); },

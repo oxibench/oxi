@@ -63,3 +63,14 @@ Test-only updates: the wasm edge check for opening Clean PDF with a file now exp
 - Watermark PDF: tiled text outside Latin-1 is a picture (not searchable). The engine's `pdf.watermark` has no tiled layout.
 - Page numbers: Outside works for Latin text only (the engine numbers by selection order and has no mirrored position).
 - Catalog descriptions in `simple-catalog.js` (shell-owned) are out of date for Watermark image ("text … once or tiled"), Crop image ("zoom and position"), Watermark PDF ("Stamp text") and Compress PDF.
+
+## 2026-12-22
+
+- New tool: Extract images from PDF (`pdf-images`). JPEGs come out byte for byte; RGB, grey, CMYK, indexed and 1-bit images
+  become PNG with their soft mask. JBIG2, CCITT and other unusual formats are counted and reported, not guessed.
+- Rotate PDF: each page has its own turn buttons.
+- Trim video refuses to run when nothing is cut.
+- Date calculator: add or subtract days. Photo filters: Brighter, Darker, More contrast.
+- Fixed for browsers without canvas filters (Safari): Photo filters saved the picture unchanged, because the check for
+  support always said yes. The pixel fallback also ignored each filter's strength. Tested by removing
+  `CanvasRenderingContext2D.prototype.filter` in Chrome, not in Safari itself.

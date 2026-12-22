@@ -112,6 +112,14 @@ export async function calc(T) {
   await opt(p, 'inc', false);
   r = await dd('2026-12-25', '2027-01-04');
   T.ok('date-diff: across the new year, 10 days, 6 business days', r['Total days'] === '10' && r['Business days (Mon–Fri)'] === String(bizDays('2026-12-25', '2027-01-04')), JSON.stringify(r));
+  await dd('2024-01-31', '2024-03-01');
+  await num('add', 30); r = await rowsMap(p);
+  T.ok('date-diff: 31 January 2024 + 30 days is Friday 1 March 2024', r['+30 days'] === 'Friday, 1 March 2024' && r['Total days'] === '30', JSON.stringify(r));
+  await num('add', -31); r = await rowsMap(p);
+  T.ok('date-diff: minus 31 days is Sunday 31 December 2023', r['−31 days'] === 'Sunday, 31 December 2023', JSON.stringify(r));
+  await num('add', 99999999); await p.sleep(250);
+  T.ok('date-diff: too many days → E-DATEDIFF-RANGE', /E-DATEDIFF-RANGE/.test(await status(p)), await status(p));
+  await num('add', '');
   await setValue(p, '[data-opt="to"]', ''); await p.sleep(250);
   T.ok('date-diff: a missing date → E-DATEDIFF-INPUT', /E-DATEDIFF/.test(await status(p)), await status(p));
 

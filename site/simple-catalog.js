@@ -49,22 +49,23 @@ window.OXI_CATS = [
   add("convert-any", "studio", "Convert anything", "Turn any file into any format it can become, in one step or a chain.", "convert converter any format change file type x to y transform export pdf to png jpg image excel xlsx word docx powerpoint pptx csv json html markdown epub rtf", "convert:any", "oxi in.docx out.pdf", { popular: true });
   add("image-editor", "studio", "Image editor", "Layers, adjustments, crop, text and shapes. Export to any image format.", "photo picture edit crop filter adjust text layers draw annotate", "editor:image", "oxi image resize in.png --width 1200 -o out.png", ED);
   add("video-editor", "studio", "Video editor", "Cut and arrange clips, add titles, transitions and music. Export MP4 or WebM.", "video edit timeline cut split trim merge join text music transitions crop rotate flip resize speed reverse", "editor:video", "oxi video trim in.mp4 --start 5 --end 20 -o clip.mp4", ED);
-  add("pdf-editor", "studio", "PDF editor", "Rearrange pages, add text, highlights and signatures, redact for real.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);
+  add("pdf-editor", "studio", "PDF editor", "Change the text and pictures in a PDF, rearrange and crop pages, sign, fill forms and redact for real.", "pdf edit organize pages reorder sign signature annotate fill text", "editor:pdf", "oxi pdf merge a.pdf b.pdf -o merged.pdf", ED);
   add("audio-editor", "studio", "Audio editor", "Multitrack timeline: cut, fade, mix and add effects. Export MP3, WAV or FLAC.", "audio sound edit waveform cut trim fade volume join mp3 wav podcast", "editor:audio", "oxi audio trim in.wav --start 1 --end 9 -o clip.wav", ED);
   add("sheet-editor", "studio", "Spreadsheet editor", "Edit CSV, Excel and ODS sheets in a fast grid: formulas, sort, filter, find and replace. Export XLSX, ODS, CSV, TSV, JSON or PDF.", "spreadsheet excel xlsx ods csv tsv table grid edit cells rows columns formula sort filter sheet", "editor:sheet", "oxi sheet sort data.csv --by price -o sorted.csv", ED);
   add("doc-editor", "studio", "Document editor", "Write and edit Word, ODT, Markdown and HTML documents: headings, lists, tables, links and images. Export DOCX, ODT, PDF, Markdown, HTML, RTF, EPUB or plain text.", "document word docx odt rtf markdown md html write edit text rich text editor letter report", "editor:doc", "oxi report.md report.docx", ED);
 
-  /* ---------------- PDF (15) ---------------- */
+  /* ---------------- PDF (16) ---------------- */
   // "pdf:*" kinds run in plain JS (simple-engines-pdf.js); "wasm:pdf" ones run the Rust engine in the browser (simple-engine-wasm.js).
   add("pdf-merge", "pdf", "Merge PDFs", "Combine several PDFs into one file, in the order you choose.", "combine join append pages", "pdf:merge", "oxi pdf merge a.pdf b.pdf -o merged.pdf", P);
   add("pdf-split", "pdf", "Split PDF", "Split a PDF into single pages or page ranges.", "pages separate extract range", "pdf:split", "oxi pdf split report.pdf -o pages/");
-  add("pdf-compress", "pdf", "Compress PDF", "Shrink a PDF by recompressing images and streams.", "smaller reduce size optimize", "wasm:pdf", "oxi pdf compress big.pdf -o small.pdf", P);
-  add("pdf-rotate", "pdf", "Rotate PDF pages", "Turn every page, or chosen pages, by 90°, 180° or 270°.", "turn orientation landscape", "pdf:rotate", "oxi pdf rotate scan.pdf --angle 90 -o rotated.pdf");
-  add("pdf-watermark", "pdf", "Watermark PDF", "Stamp text such as CONFIDENTIAL across your pages.", "stamp draft confidential", "pdf:watermark", "oxi pdf watermark in.pdf --text CONFIDENTIAL -o marked.pdf");
-  add("pdf-page-numbers", "pdf", "Add page numbers", "Number the pages of a PDF in the footer.", "paginate footer numbering", "pdf:numbers", "oxi pdf page-numbers in.pdf -o numbered.pdf");
+  add("pdf-compress", "pdf", "Compress PDF", "Shrink a PDF by recompressing its photos and data, with a choice of quality.", "smaller reduce size optimize", "wasm:pdf", "oxi pdf compress big.pdf -o small.pdf", P);
+  add("pdf-rotate", "pdf", "Rotate PDF pages", "Turn every page, chosen pages, or each page its own way.", "turn orientation landscape", "pdf:rotate", "oxi pdf rotate scan.pdf --angle 90 -o rotated.pdf");
+  add("pdf-watermark", "pdf", "Watermark PDF", "Stamp text such as CONFIDENTIAL, or a logo, across your pages.", "stamp draft confidential", "pdf:watermark", "oxi pdf watermark in.pdf --text CONFIDENTIAL -o marked.pdf");
+  add("pdf-page-numbers", "pdf", "Add page numbers", "Number the pages of a PDF, at the top or bottom, in your format.", "paginate footer numbering", "pdf:numbers", "oxi pdf page-numbers in.pdf -o numbered.pdf");
   add("pdf-protect", "pdf", "Password-protect PDF", "Lock a PDF with a password using AES-256.", "lock encrypt password secure", "wasm:pdf", "oxi pdf protect in.pdf --password -o locked.pdf");
   add("pdf-unlock", "pdf", "Unlock PDF", "Remove the password from a PDF you can open.", "decrypt remove password", "wasm:pdf", "oxi pdf unlock locked.pdf --password -o open.pdf");
   add("pdf-extract-text", "pdf", "PDF to text", "Pull the plain text out of every page.", "extract copy words txt", "pdf:text", "oxi pdf extract-text report.pdf -o report.txt");
+  add("pdf-images", "pdf", "Extract images from PDF", "Save every picture inside a PDF at its original size and quality.", "photos pictures jpg png save pull out export", "pdf:images", null);
   add("pdf-to-svg", "pdf", "PDF to SVG", "Turn PDF pages into crisp, scalable vector SVG files.", "vector convert svg", "wasm:pdf", "oxi pdf to-svg report.pdf -o pages/");
   add("pdf-to-word", "pdf", "PDF to Word", "Convert a PDF to an editable DOCX with headings, tables and images.", "docx convert editable", "wasm:pdf", "oxi report.pdf report.docx", P);
   add("images-to-pdf", "pdf", "Images to PDF", "Turn one or more PNG, JPG or WebP images into a clean multi-page PDF.", "jpg jpeg png webp photos scan combine album", "pdf:from-images", "oxi pdf merge a.png b.jpg -o album.pdf", { popular: true, badge: "NEW" });
@@ -78,7 +79,7 @@ window.OXI_CATS = [
   // The id keeps its old name (links, recents and favourites point at it); it now runs in the browser.
   add("apple-heic", "image", "HEIC to JPEG", "Turn iPhone photos (HEIC) into JPEG, PNG or WebP, decoded by this browser.", "heic heif iphone jpeg jpg convert photo apple", "image:heic", "oxi IMG_0001.heic IMG_0001.jpg", { popular: true, badge: "NEW" });
   add("image-resize", "image", "Resize image", "Set an exact width and height, with the aspect ratio locked.", "scale dimensions smaller bigger", "image:resize", "oxi image resize photo.jpg --width 1280 -o photo-1280.jpg", P);
-  add("image-crop", "image", "Crop image", "Crop to 1:1, 4:3, 16:9 and more, with zoom and position.", "cut trim square aspect", "image:crop", "oxi image crop photo.jpg --x 0 --y 0 --width 1080 --height 1080 -o square.jpg");
+  add("image-crop", "image", "Crop image", "Drag a crop box, free or locked to 1:1, 4:3, 16:9 and more.", "cut trim square aspect", "image:crop", "oxi image crop photo.jpg --x 0 --y 0 --width 1080 --height 1080 -o square.jpg");
   add("image-avatar", "image", "Circle avatar", "Cut a round profile picture with a transparent background.", "profile round circle crop", "image:circle", null);
   add("image-rounded", "image", "Rounded corners", "Give any image soft rounded corners on transparency.", "radius corners round", "image:rounded", null);
   add("image-rotate", "image", "Rotate & flip", "Rotate 90°, 180° or 270°, and mirror horizontally or vertically.", "turn mirror flip orientation", "image:rotate", "oxi image rotate photo.jpg --angle 90 -o rotated.jpg");
@@ -86,8 +87,8 @@ window.OXI_CATS = [
   add("img-to-svg", "image", "Image to SVG (Vectorize)", "Trace a PNG, JPG or logo into a crisp, editable SVG.", "vectorize trace vector svg logo png jpg potrace vtracer convert outline", "image:vectorize", "oxi logo.png logo.svg", { popular: true, badge: "NEW" });
   add("image-bg-remove", "image", "Remove solid background", "Make a white or solid-colour background transparent. For people and objects, use Lift Subject.", "transparent cutout white background windows linux u2netp", "image:bgremove", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp", P);
   add("screenshot-studio", "image", "Screenshot Studio", "Frame a screenshot in a window with a gradient backdrop and shadow.", "mockup beautify frame window shadow", "image:screenshot", null, { popular: true, badge: "New" });
-  add("image-watermark", "image", "Watermark image", "Stamp your name or © on a photo, once or tiled.", "copyright stamp text overlay", "image:watermark", null);
-  add("image-pixelate", "image", "Pixelate image", "Blur faces or details with a chunky pixel effect.", "censor mosaic hide blur", "image:pixelate", null);
+  add("image-watermark", "image", "Watermark image", "Stamp your name, a © line or a logo on photos, once or tiled.", "copyright stamp text overlay", "image:watermark", null);
+  add("image-pixelate", "image", "Pixelate image", "Turn a whole picture into chunky pixels. To hide one face or detail, use the Image editor.", "censor mosaic hide blur", "image:pixelate", null);
   add("image-palette", "image", "Extract color palette", "Find the dominant colors of a photo with HEX codes.", "colors dominant swatches hex", "image:palette", null);
   add("image-base64", "image", "Image to Base64", "Turn an image into a data URI you can paste into HTML or CSS.", "data uri embed inline", "image:base64", null);
   add("svg-to-png", "image", "SVG to PNG", "Render an SVG to a sharp PNG at 1×, 2× or 4×.", "vector raster export png", "image:svgpng", "oxi logo.svg logo.png");
@@ -132,7 +133,7 @@ window.OXI_CATS = [
   add("office-inspect", "docs", "Office file inspector", "Look inside a DOCX, XLSX or PPTX: parts, sizes and properties.", "docx xlsx pptx inspect zip parts", "inspect:office", "oxi office stats report.docx");
 
   /* ---------------- Data & Sheets (12) ---------------- */
-  add("json-format", "data", "JSON formatter", "Pretty-print, validate, minify or sort the keys of JSON.", "pretty beautify validate lint indent", "data:json", "oxi data format in.json -o pretty.json", P);
+  add("json-format", "data", "JSON formatter", "Pretty-print and validate JSON, with keys sorted if you like.", "pretty beautify validate lint indent", "data:json", "oxi data format in.json -o pretty.json", P);
   add("json-minify", "data", "JSON minifier", "Remove every space and newline from JSON.", "compact minify small", "data:jsonmin", "oxi data minify in.json -o min.json");
   add("json-flatten", "data", "Flatten / unflatten JSON", "Turn nested JSON into dotted keys and back.", "dot keys nested flat", "data:flatten", null);
   add("json-diff", "data", "Compare JSON", "See what was added, removed or changed between two JSON files.", "diff compare changes", "data:jsondiff", "oxi data diff a.json b.json");
