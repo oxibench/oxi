@@ -32,9 +32,12 @@ const LIST = `(() => { let i = 0; const at = [];
     if (/record|microphone|fullscreen|full screen|^(image|video|audio|text) clip|^transition /i.test(t) || e.closest('.sx-side')) continue; // asks the system for something, or a timeline clip; the closed drawer's links are off screen
     at.push(t + '|' + String(e.className).slice(0, 40)); } return at; })()`;
 
-const b = await launch();
 const CSS_OFF = process.env.BREAK; // BREAK=theme-menu removes those rules, to prove the check notices
 async function run(name, mobile) {
+  const b = await launch(); // its own profile: pages that share one clear each other's storage
+  try { await press(b, name, mobile); } finally { b.close(); }
+}
+async function press(b, name, mobile) {
   const p = await b.page(mobile ? { width: 390, height: 844, mobile: true, theme: 'light' } : { width: 1440, height: 900, theme: 'dark' });
   const tag = `${name} ${mobile ? 390 : 1440}`, bad = [];
   await b.send('Page.setInterceptFileChooserDialog', { enabled: true }, p.sessionId);
@@ -77,7 +80,6 @@ async function run(name, mobile) {
   ok(`${tag}: no errors`, !errs.length, errs.slice(0, 4).join(' | ').slice(0, 500));
 }
 const jobs = names.flatMap((n) => [[n, false], [n, true]]);
-await Promise.all(Array.from({ length: 6 }, async () => { for (let j; (j = jobs.shift());) await run(...j).catch((e) => ok(`${j[0]} ${j[1] ? 390 : 1440}: finished`, false, e.message)); }));
-b.close();
+await Promise.all(Array.from({ length: 4 }, async () => { for (let j; (j = jobs.shift());) await run(...j).catch((e) => ok(`${j[0]} ${j[1] ? 390 : 1440}: finished`, false, e.message)); }));
 console.log(`${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);
