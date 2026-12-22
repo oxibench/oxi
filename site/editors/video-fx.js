@@ -22,7 +22,7 @@ varying vec2 uv;
 uniform sampler2D img; uniform sampler2D crv; uniform sampler2D lut;
 uniform mat3 m; uniform vec3 o; uniform float lift;
 uniform float keyOn; uniform vec2 keyC; uniform float sim; uniform float soft; uniform float spill; uniform vec3 keyW;
-uniform float crvOn; uniform float lutOn; uniform float lutN; uniform float lutMix;
+uniform float crvOn; uniform float lutOn; uniform float lutN; uniform float lutMix; uniform vec3 adj;
 vec3 curve(vec3 c){ vec3 x = clamp(c, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0;
   return vec3(texture2D(crv, vec2(x.r, 0.5)).r, texture2D(crv, vec2(x.g, 0.5)).g, texture2D(crv, vec2(x.b, 0.5)).b); }
 vec3 lut3(vec3 c){ float n = lutN; vec3 s = clamp(c, 0.0, 1.0) * (n - 1.0);
@@ -50,6 +50,10 @@ void main(){
   c = clamp(c, 0.0, 1.0);
   if (crvOn > 0.5) c = curve(c);
   if (lutOn > 0.5) c = mix(c, lut3(c), lutMix);
+  // brightness, contrast, saturation as the CSS filters define them (1, 1, 1 where the canvas does them itself)
+  c = clamp(c * adj.x, 0.0, 1.0);
+  c = clamp((c - 0.5) * adj.y + 0.5, 0.0, 1.0);
+  c = clamp(mix(vec3(dot(c, vec3(0.213, 0.715, 0.072))), c, adj.z), 0.0, 1.0);
   gl_FragColor = vec4(c * a, a);
 }`;
 
@@ -86,7 +90,7 @@ void main(){
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       loc = {};
-      for (const n of ["img", "crv", "lut", "m", "o", "lift", "keyOn", "keyC", "keyW", "sim", "soft", "spill", "crvOn", "lutOn", "lutN", "lutMix"]) loc[n] = gl.getUniformLocation(prog, n);
+      for (const n of ["img", "crv", "lut", "m", "o", "lift", "keyOn", "keyC", "keyW", "sim", "soft", "spill", "crvOn", "lutOn", "lutN", "lutMix", "adj"]) loc[n] = gl.getUniformLocation(prog, n);
       gl.uniform1i(loc.img, 0); gl.uniform1i(loc.crv, 1); gl.uniform1i(loc.lut, 2);
       const mkTex = () => {
         const t = gl.createTexture();
@@ -125,6 +129,7 @@ void main(){
     const lut = c.lut && c.lut.id && NS.lutOf ? NS.lutOf(project, c.lut.id) : null;
     const lutMix = lut ? Math.max(0, Math.min(1, Number(c.lut.mix ?? 1))) : 0;
     return { gr, key: Boolean(k), kc, kw, dom, sim: k ? Number(k.sim ?? 0.4) : 0, smooth: k ? Number(k.smooth ?? 0.08) : 0, spill: k ? Number(k.spill ?? 0.5) : 0,
+      adj: NS.canvasFilters() ? null : [Number(c.brightness ?? 1), Number(c.contrast ?? 1), Number(c.saturation ?? 1)],
       crv, crvKey: crv ? JSON.stringify(c.curves) : null, lut: lutMix > 0 ? lut : null, lutMix };
   }
   const outSize = (w, h, cap) => {
@@ -178,6 +183,7 @@ void main(){
     g.uniform1f(loc.lutOn, P.lut ? 1 : 0);
     g.uniform1f(loc.lutN, P.lut ? P.lut.size : 2);
     g.uniform1f(loc.lutMix, P.lutMix);
+    g.uniform3fv(loc.adj, P.adj || [1, 1, 1]);
     g.clearColor(0, 0, 0, 0);
     g.clear(g.COLOR_BUFFER_BIT);
     g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
@@ -222,6 +228,13 @@ void main(){
       if (P.lut) {
         const q = NS.lutSample(P.lut, cr, cg, cb);
         cr += (q[0] - cr) * P.lutMix; cg += (q[1] - cg) * P.lutMix; cb += (q[2] - cb) * P.lutMix;
+      }
+      if (P.adj) {
+        const c01 = (v) => Math.max(0, Math.min(1, v)), [bri, con, sat] = P.adj;
+        const f = (v) => c01((c01(v * bri) - 0.5) * con + 0.5);
+        cr = f(cr); cg = f(cg); cb = f(cb);
+        const y = 0.213 * cr + 0.715 * cg + 0.072 * cb;
+        cr = c01(y + (cr - y) * sat); cg = c01(y + (cg - y) * sat); cb = c01(y + (cb - y) * sat);
       }
       d[i] = cr * 255; d[i + 1] = cg * 255; d[i + 2] = cb * 255;
       d[i + 3] = a * 255;

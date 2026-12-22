@@ -323,7 +323,17 @@
     noir: { name: "Noir", m: [0.4, 0.75, 0.15, 0.4, 0.75, 0.15, 0.4, 0.75, 0.15], o: [-0.12, -0.12, -0.12] },
     sepia: { name: "Sepia", m: [0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131], o: [0, 0, 0] },
   };
+  /** Safari's canvas has no filters: there brightness, contrast and saturation go through video-fx.js instead of g.filter. */
+  let ctxFilters = null;
+  function canvasFilters(force) {
+    if (force !== undefined) ctxFilters = force; // tests: false behaves like Safari, null asks the browser again
+    if (ctxFilters === null) {
+      try { ctxFilters = typeof (typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas")).getContext("2d").filter === "string"; } catch { ctxFilters = false; }
+    }
+    return ctxFilters;
+  }
   const needsFx = (c) => Boolean((c.key && c.key.on) || (c.temp || 0) !== 0 || (c.tint || 0) !== 0 || (c.look && c.look !== "none" && LOOKS[c.look])
+    || (!canvasFilters() && filterOf(c) !== "none")
     || (c.curves && NS.hasCurves && NS.hasCurves(c.curves)) || (c.lut && c.lut.id && (c.lut.mix ?? 1) > 0));
   /** The full colour transform of a clip: matrix (row-major 3×3), offset, lift. Temperature and tint come first. */
   function gradeOf(c) {
@@ -468,7 +478,7 @@
     g.rotate(rot);
     g.scale(c.flipH ? -1 : 1, c.flipV ? -1 : 1);
     const f = filterOf(c);
-    if (f !== "none") g.filter = f;
+    if (f !== "none" && canvasFilters()) g.filter = f;
     g.drawImage(src.img, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
     g.restore();
     if (box) return quad(ox + FW / 2 + (xf ? xf.dx : 0), oy + FH / 2 + (xf ? xf.dy : 0), FW / 2, FH / 2, 0);
@@ -1096,6 +1106,6 @@
     dims, uid, newProject, clipDur, clipEnd, mainClips, layout, transDur, duration, isVisual, trackOf, mediaOf,
     renderFrame, drawText, scheduleAudio, audioClips, timeStretch, stretchPlan, clipSamples, peaks, loudness, kWeights, beats, clamp,
     srcTime, srcOffset, speedAt, rateOf, isFreeze, rampOf, kfList, kfVal, baseVal, animVal, kfTimes, setKf, delKf, splitKf,
-    needsFx, gradeOf, reverseBuffer, parseCaptions, captionCues, toSrt, toVtt,
+    needsFx, canvasFilters, gradeOf, reverseBuffer, parseCaptions, captionCues, toSrt, toVtt,
   });
 })();

@@ -206,3 +206,10 @@ Existing suites after the last change: everyday 161/161, pro 91/91, fixes 59/59,
 - The export queue lives in the open dialog; it is not saved with the project.
 - The live loudness meter needs Web Audio `IIRFilterNode` (all current browsers have it); without it the LUFS readout stays blank and the level meter still works.
 - Auto-captions are not built: there is no fully on-device speech model small enough to ship.
+
+## Round 3 (2026-12-21 and 22)
+
+- The inspector has tabs (Edit, Colour, Audio, Speed, Motion); closed groups show what is set.
+- Brightness, contrast and saturation did nothing in browsers without canvas filters (Safari), in the preview and in the
+  export. They now go through the effects shader there (`canvasFilters()` in `video-core.js`). `video-editor-pro --only
+  nofilter` compares both ways, GPU and CPU; not tried in Safari itself.

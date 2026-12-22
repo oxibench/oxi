@@ -166,6 +166,28 @@ const undoRedo = async (expr, label) => {
 try {
   check(await E(`typeof V.applyFx === 'function' && typeof V.srcTime === 'function'`), 'pro modules loaded', `fx path: ${await E('V.fxPath()')}`);
 
+  /* ================= 0. Safari has no canvas filters: brightness, contrast and saturation must look the same there */
+  if (run('nofilter')) {
+    const r = await E(`(() => {
+      const src = document.createElement('canvas'); src.width = 320; src.height = 180; const sg = src.getContext('2d');
+      const cols = ['#c81e28', '#28a03c', '#2846c8', '#d0b080', '#404040', '#a0a0a0', '#f0f0f0', '#101820']; cols.forEach((c, i) => { sg.fillStyle = c; sg.fillRect(i * 40, 0, 40, 180); });
+      const out = document.createElement('canvas'); out.width = 320; out.height = 180; const g = out.getContext('2d', { willReadFrequently: true });
+      const shot = (o) => { const c = { ...V.CLIP_DEFAULTS, id: 'x', type: 'image', track: 'main', in: 0, out: 4, start: 0, fit: 'fill', ...o }; const p = { settings: { aspect: '16:9', res: 1080, fps: 30, bg: '#000000' }, tracks: [{ id: 'main', kind: 'main' }], clips: [c], markers: [] }; V.layout(p);
+        g.setTransform(320 / 1920, 0, 0, 180 / 1080, 0, 0); V.renderFrame(g, p, 1, 1920, 1080, () => ({ img: src, w: 320, h: 180 })); g.setTransform(1, 0, 0, 1, 0, 0);
+        return cols.map((_, i) => [...g.getImageData(i * 40 + 20, 90, 1, 1).data.slice(0, 3)]); };
+      const cases = { bright: { brightness: 1.3 }, contrast: { contrast: 1.4 }, sat: { saturation: 0.4 }, all: { brightness: 0.8, contrast: 1.2, saturation: 1.5 }, warm: { brightness: 1.1, temp: 0.5 } };
+      const diff = (a, b) => Math.max(...a.map((q, i) => Math.max(...q.map((v, k) => Math.abs(v - b[i][k])))));
+      const res = { native: V.canvasFilters(null) }; const plain = shot({});
+      for (const [n, o] of Object.entries(cases)) {
+        V.canvasFilters(null); const want = shot(o);
+        V.canvasFilters(false); const gl = shot(o); V.fxForceCpu(true); const cpu = shot(o); V.fxForceCpu(false);
+        res[n] = { gl: diff(want, gl), cpu: diff(want, cpu), effect: diff(want, plain) };
+      }
+      V.canvasFilters(null); return res;
+    })()`);
+    for (const n of ['bright', 'contrast', 'sat', 'all', 'warm']) check(r.native === true && r[n].effect > 20 && r[n].gl <= 4 && r[n].cpu <= 4, `without canvas filters: ${n} looks the same on the GPU and the CPU path`, JSON.stringify(r[n]));
+  }
+
   /* ================= 1. keyframes: position, opacity, scale, volume, easing */
   if (run('keyframes')) {
     await fresh();
