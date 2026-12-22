@@ -4625,7 +4625,9 @@
       if (clipboard) { e.preventDefault(); opPaste(); }
     });
     const shellFiles = typeof ctx.acceptFiles === "function";
-    if (shellFiles) { try { ctx.acceptFiles((files) => importFiles(Array.from(files || []))); } catch { /* old shell */ } }
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (shellFiles) { try { ctx.acceptFiles((files) => { const go = () => { if (root.isConnected) importFiles(Array.from(files || [])); }; boot.then(go, go); }); } catch { /* old shell */ } }
     listen(window, "dragover", (e) => { if (!shellFiles && hasFiles(e) && root.offsetParent) { e.preventDefault(); root.classList.add("is-drop"); } });
     listen(window, "dragleave", (e) => { if (e.target === document.documentElement || !e.relatedTarget) root.classList.remove("is-drop"); });
     listen(window, "drop", (e) => {
@@ -6492,7 +6494,7 @@
     refreshTransport();
     refreshInfo();
     renderInspector(true);
-    (async () => {
+    boot = (async () => {
       if (ctx.file) {
         await store.clear();
         await importFiles([ctx.file]);

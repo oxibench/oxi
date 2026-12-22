@@ -26,6 +26,8 @@ for (const [W, H, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await b.send('Page.navigate', { url: BASE + '?mode=simple#/' }); await sleep(1800);
     await b.ev(`location.hash = '#/t/${tool}'; 1`);
     for (let i = 0; i < 100; i++) { if (await b.ev(`!!document.querySelector('${root}')`)) break; await sleep(150); }
+    // The video editor mounts its root with an "Opening" message first; the header arrives with the rest of its scripts.
+    for (let i = 0; i < 130; i++) { if (await b.ev(`!!document.querySelector('${root}-back')`)) break; await sleep(150); }
     await sleep(900);
     check(await b.ev(`!!document.querySelector('.sx-editor-mount ${root}')`), `${tag}: the editor opens inside .sx-editor-mount`);
     const fit = await b.ev(`(() => { const m = document.querySelector('.sx-editor-mount'); const r = m.getBoundingClientRect(); return { top: r.top, h: r.height, vh: innerHeight, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, sh: document.scrollingElement.scrollHeight }; })()`);

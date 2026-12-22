@@ -5151,7 +5151,9 @@
     listen(ui.stage, "scroll", () => { if (S.imgSel) placeImageUi(); if (!ui.linkBubble.hidden) showLinkBubble(); }, { passive: true });
 
     // Files dropped or pasted anywhere on the page (the shell routes them here).
-    if (typeof ctx.acceptFiles === "function") ctx.acceptFiles((files) => { if (!disposed && files.length) openFiles(files); });
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (typeof ctx.acceptFiles === "function") ctx.acceptFiles((files) => boot.then(() => { if (!disposed && files.length) openFiles(files); }));
     else {
       listen(root, "dragover", (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
       listen(root, "drop", (e) => { if (e.defaultPrevented) return; const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])]; if (fs.length) { e.preventDefault(); openFiles(fs); } });
@@ -5182,7 +5184,7 @@
     refreshTop();
     refreshToolbar();
     setPanelTab("outline");
-    (async () => {
+    boot = (async () => {
       const f = ctx.file || (ctx.files && ctx.files[0]) || null;
       if (f) {
         await openFile(f);

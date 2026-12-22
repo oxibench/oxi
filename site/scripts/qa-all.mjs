@@ -51,6 +51,7 @@ const SUITES = [
   ['pdf-editor-textedit', dev('pdf-editor-textedit.mjs'), [], {}, 6],
   ['pdf-editor-pictures', dev('pdf-editor-pictures.mjs'), [], {}, 4],
   ['pdf-editor-crop', dev('pdf-editor-crop.mjs'), [], {}, 5],
+  ['editors-early-drop', dev('editors-early-drop.mjs'), [], {}, 5],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
   ['sheet-editor-touch', dev('sheet-editor-touch.mjs'), [], {}, 10],

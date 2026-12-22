@@ -12040,7 +12040,9 @@
 
     /* ------------------------------------------------ files from the shell (drop, paste) or a drop on the editor */
     const shellDrop = typeof ctx.acceptFiles === "function";
-    if (shellDrop) ctx.acceptFiles((files) => { if (!disposed && files.length) openFiles([...files]); });
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (shellDrop) ctx.acceptFiles((files) => boot.then(() => { if (!disposed && files.length) openFiles([...files]); }));
     else {
       listen(root, "dragover", (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); root.classList.add("is-drop"); } });
       listen(root, "dragleave", (e) => { if (e.target === root || !root.contains(e.relatedTarget)) root.classList.remove("is-drop"); });
@@ -12133,7 +12135,7 @@
     /* ================================================================ boot */
     readColors();
     refreshTop();
-    (async () => {
+    boot = (async () => {
       if (ctx.file) await openFiles([ctx.file]);
       else {
         let ok = false;

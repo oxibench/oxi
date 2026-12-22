@@ -7406,14 +7406,16 @@ void main() {
 
     /* ---------------------------------------------------------- start */
     // Images dropped or pasted anywhere on the page (the shell routes them here): open, or add as layers when a document is open.
-    if (viaShell) ctx.acceptFiles((files) => openFiles([...files].filter(Boolean), Boolean(S.doc)));
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (viaShell) ctx.acceptFiles((files) => { const go = () => { if (alive) openFiles([...files].filter(Boolean), Boolean(S.doc)); }; boot.then(go, go); });
     readTheme();
     renderTabs();
     setTool("move");
     updateUndo();
     updateMeta();
     resizeStage();
-    (async () => {
+    boot = (async () => {
       try { set = mergeSettings(DEFAULTS, await idbGet("kv", "settings")); } catch { /* defaults */ }
       if (!alive) return;
       if (ctx.file) { await openFiles([ctx.file], false); return; }

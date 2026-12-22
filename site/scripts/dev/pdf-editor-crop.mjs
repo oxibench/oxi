@@ -42,7 +42,9 @@ try {
   await b.until(`document.querySelector('.ed-pdf').dataset.edView === 'page'`, 4000, 'page view');
   await sleep(400);
   await openCrop(b);
-  check('the dialog shows the page picture', await b.ev(`(() => { const i = document.querySelector('${D} .ed-pdf-paper-img'); return !i.hidden && i.naturalWidth > 0; })()`));
+  // over a real connection the first picture waits for the engine's download
+  const shown = `(() => { const i = document.querySelector('${D} .ed-pdf-paper-img'); return !!i && !i.hidden && i.naturalWidth > 0; })()`;
+  check('the dialog shows the page picture', await b.until(shown, 20000, 'page picture').then(() => true, () => false));
   await click(b, 'pt');
   const pg = await rect(b, `${D} .ed-pdf-paper`), k = pg.w / 612;
   const h = await rect(b, `${D} .ed-pdf-croph.is-nw`);

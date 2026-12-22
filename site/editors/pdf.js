@@ -5107,7 +5107,9 @@
     const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
     // The shell shows its own "Drop to add" overlay for editors that register ctx.acceptFiles; ours is only for hosts without it.
     const shellDrop = typeof ctx.acceptFiles === "function";
-    if (shellDrop) ctx.acceptFiles((files) => { if (!disposed && files.length) addFilesAt(files, insertAfterSelection()); });
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (shellDrop) ctx.acceptFiles((files) => boot.then(() => { if (!disposed && files.length) addFilesAt(files, insertAfterSelection()); }));
     listen(root, "dragenter", (e) => { if (!hasFiles(e)) return; dragDepth++; if (!shellDrop) root.classList.add("is-over"); });
     listen(root, "dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
     listen(root, "dragleave", (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) root.classList.remove("is-over"); });
@@ -5135,7 +5137,7 @@
     listen(window, "resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (S.view === "page") refreshPageView(); else layoutThumbs(); }, 80); });
 
     /* ================================================================ boot */
-    (async () => {
+    boot = (async () => {
       refresh();
       await loadSignatures();
       if (ctx.file) {

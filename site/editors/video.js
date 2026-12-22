@@ -2260,7 +2260,9 @@
 
     /* ---------------- drop / paste anywhere in the editor */
     const shellFiles = typeof ctx.acceptFiles === "function";
-    if (shellFiles) { try { ctx.acceptFiles((files) => app.importFiles(Array.from(files || []), { quiet: true })); /* the shell already toasts what it received */ } catch { /* old shell */ } }
+    // Files wait for start-up: one that landed while the last session was still being read would be mixed into it or saved over it.
+    let boot = Promise.resolve();
+    if (shellFiles) { try { ctx.acceptFiles((files) => { const go = () => { if (isAlive()) app.importFiles(Array.from(files || []), { quiet: true }); }; boot.then(go, go); }); /* the shell already toasts what it received */ } catch { /* old shell */ } }
     root.addEventListener("dragover", (e) => {
       if (shellFiles) return;
       if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); root.classList.add("is-over"); }
@@ -2524,7 +2526,7 @@
     updateTop();
     app.emit("media");
     app.emit("select");
-    restoreSaved();
+    boot = restoreSaved();
     setTimeout(() => { if (isAlive()) { sizeCanvas(); timeline.resize(); } }, 50);
   }
 

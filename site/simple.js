@@ -1921,7 +1921,8 @@
     }
     if (wb) { enhanceLegacy(tool, wb, ctx); markNoteSections(wb); }
     // Several files from the home flow or "Use in…": hand all of them to the tool's file input.
-    if (files && files.length > 1) {
+    // Editors read ctx.files themselves.
+    if (files && files.length > 1 && !current.isEditor) {
       const h = current.dropHandler && current.dropHandler(files);
       if (h) h(files);
     }
@@ -2109,6 +2110,7 @@
   function makeCtx(tool, files, params, wb, mount, track) {
     const file = files && files.length ? files[0] : null;
     let acceptHandler = null;
+    let early = []; // dropped or pasted while an editor's scripts were still loading; handed over when it registers
     let legacyDrop = null;
     let statusTimer = null;
     const prefs = prefsFor(tool.id);
@@ -2116,6 +2118,7 @@
 
     current.dropHandler = (incoming) => {
       if (acceptHandler) return acceptHandler;
+      if (current.isEditor) return (fs) => { early.push(...fs); };
       if (!legacyDrop) return null;
       if (incoming && legacyDrop.accept && !incoming.some((f) => acceptMatches(legacyDrop.accept, f))) return null;
       return (fs) => {
@@ -2123,6 +2126,7 @@
         legacyDrop.onFiles(legacyDrop.multiple ? ok : ok.slice(0, 1));
       };
     };
+    current.dropWaits = () => Boolean(current.isEditor && !acceptHandler);
     current.dropAccept = () => (acceptHandler ? null : legacyDrop && legacyDrop.accept);
 
     const ctx = {
@@ -2289,7 +2293,15 @@
         if (kind === "ok" && o.autoHide !== false) statusTimer = setTimeout(() => { s.hidden = true; }, o.autoHide || 6000);
       },
 
-      acceptFiles(handler) { if (typeof handler === "function") acceptHandler = handler; },
+      acceptFiles(handler) {
+        if (typeof handler !== "function") return;
+        acceptHandler = handler;
+        if (!early.length) return;
+        const fs = early;
+        early = [];
+        const at = current;
+        setTimeout(() => { if (current === at) handler(fs); }, 0); // after the editor has finished setting itself up
+      },
 
       prefs(key, def) {
         return {
@@ -2695,8 +2707,10 @@
       const h = current.dropHandler && current.dropHandler(files);
       if (h) {
         playSound("drop");
+        const waits = current.dropWaits && current.dropWaits();
         h(files);
-        toast(files.length === 1 ? `${files[0].name} added` : `${files.length} files added`, "ok");
+        const what = files.length === 1 ? files[0].name : `${files.length} files`;
+        toast(waits ? `${what} will open when the editor is ready` : `${what} added`, waits ? "info" : "ok");
         return;
       }
       if (current.isEditor) return;
