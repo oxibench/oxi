@@ -27,7 +27,7 @@ for (const [W, HH, mobile] of [[1440, 900, false], [390, 844, true]]) {
     // Drop a document anywhere on the page (shell -> ctx.acceptFiles -> editor).
     await b.ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(MD)}], 'dropped.md', { type: 'text/markdown' })); for (const type of ['dragenter', 'dragover', 'drop']) document.body.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true })); return 1; })()`);
     await b.until(`${H}.state.open && ${H}.state.name === 'dropped' && document.querySelector('.ed-doc-content h1')`, 60000, 'dropped document');
-    t.ok(`${tag}: a document dropped anywhere on the page opens in the editor`, await b.ev(`/<h1>Dropped notes<\\/h1><p>Some <strong>bold<\\/strong> words.<\\/p><ul><li>one<\\/li><li>two<\\/li><\\/ul>/.test(${H}.html())`), await b.ev(`${H}.html()`));
+    t.ok(`${tag}: a document dropped anywhere on the page opens in the editor`, await b.ev(`/<h1 id="dropped-notes">Dropped notes<\\/h1><p>Some <strong>bold<\\/strong> words.<\\/p><ul><li>one<\\/li><li>two<\\/li><\\/ul>/.test(${H}.html())`), await b.ev(`${H}.html()`));
 
     // Paste a picture anywhere on the page: it goes into the document.
     const n0 = await b.ev(`document.querySelectorAll('.ed-doc-content img').length`);
