@@ -297,6 +297,19 @@ if (!fs.existsSync(built)) {
     check(await until(() => p.ev(`localStorage.getItem('oxi.recipes') === '[]'`)), 'recipes: and can be deleted');
     await p.ev(`(() => { const c = OXI_NATIVE.chain; c.st.steps = []; c.st.to = ''; c.st.name = ''; c.changed('steps'); return 1; })()`);
     check(await until(() => p.ev(`document.querySelector('.wk-view img').alt === 'box.png' && !document.querySelector('.wk-modes')`)), 'studio: without steps the original is on screen again');
+
+    // zoom
+    const wide = () => p.ev(`Math.round(document.querySelector('.wk-img').getBoundingClientRect().width * devicePixelRatio)`);
+    const pct = () => text('.wk-pct');
+    const zoom = (name) => p.click(`document.querySelector('[aria-label^="${name}"]')`);
+    const full = await wide();
+    check(full === 300 && await pct() === '100%', 'zoom: a small picture shows at its own size', `${full} ${await pct()}`);
+    await zoom('Zoom out');
+    check(await wide() === 225 && await pct() === '75%', 'zoom: out makes it smaller', `${await wide()} ${await pct()}`);
+    await zoom('Zoom in'); await zoom('Zoom in'); await zoom('Zoom in');
+    check(await wide() === 600 && await pct() === '200%', 'zoom: in makes it larger', `${await wide()} ${await pct()}`);
+    await p.ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', metaKey: true, ctrlKey: !/Mac/.test(navigator.platform), bubbles: true, cancelable: true })); 1`);
+    check(await pct() === '100%' && await p.ev(`[...document.querySelectorAll('.wk-bar button')].find((b) => b.textContent === 'Fit').getAttribute('aria-pressed') === 'true'`), 'zoom: ⌘0 fits it to the window again', await pct());
   });
 
   await section('models', async () => {

@@ -17,7 +17,7 @@
   const plural = (n, w) => `${n.toLocaleString("en")} ${w}${n === 1 ? "" : "s"}`;
   const MOD = N.os === "macos" || /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
   const svg = (...d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 16 16"); s.setAttribute("aria-hidden", "true"); for (const x of d) { const p = document.createElementNS(s.namespaceURI, "path"); p.setAttribute("d", x); s.append(p); } return s; };
-  const ICON = { up: ["M8 12.5v-9M4.5 7 8 3.5 11.5 7"], down: ["M8 3.5v9M4.5 9 8 12.5 11.5 9"], x: ["M4 4l8 8M12 4l-8 8"], plus: ["M8 3v10M3 8h10"], dev: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"], left: ["M10 3.5 5.5 8l4.5 4.5"], right: ["M6 3.5 10.5 8 6 12.5"], book: ["M4 2.5h8v11L8 10.7 4 13.5Z"], go: ["M3 8h9.5M9 4.5 12.5 8 9 11.5"] };
+  const ICON = { up: ["M8 12.5v-9M4.5 7 8 3.5 11.5 7"], down: ["M8 3.5v9M4.5 9 8 12.5 11.5 9"], x: ["M4 4l8 8M12 4l-8 8"], plus: ["M8 3v10M3 8h10"], minus: ["M3 8h10"], dev: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"], left: ["M10 3.5 5.5 8l4.5 4.5"], right: ["M6 3.5 10.5 8 6 12.5"], book: ["M4 2.5h8v11L8 10.7 4 13.5Z"], go: ["M3 8h9.5M9 4.5 12.5 8 9 11.5"] };
   const icon = (n) => svg(...ICON[n]);
   const ibtn = (name, label, onClick, more = {}) => el("button", { type: "button", class: "wk-ib", title: label, "aria-label": label, onClick, ...more }, icon(name));
   const get = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } };
@@ -310,7 +310,7 @@
       if (it.size > PREVIEW_MAX) return { type: "none", text: `Too large to preview (${bytes(it.size)}). Tools still work on it.` };
       const { fmt, kind } = it;
       if (OWN.test(fmt)) return { type: "image", url: urlOf(await it.bytes(), MIME[fmt]) };
-      if (kind === "image") return { type: "image", url: urlOf((await quiet({ ...step("image.resize", { width: 1800, height: 1800, no_upscale: true }), format: "png" }, it.ref())).outputs[0].data, "image/png") };
+      if (kind === "image") return { type: "image", url: urlOf((await quiet({ ...step("image.resize", { width: 6000, height: 6000, no_upscale: true }), format: "png" }, it.ref())).outputs[0].data, "image/png") };
       if (kind === "pdf" || kind === "slides" || (kind === "doc" && !C.isText(fmt))) {
         let ref = it.ref(), n = it.probe && it.probe.pdf && it.probe.pdf.pages;
         if (it.probe && it.probe.pdf && it.probe.pdf.encrypted) return { type: "none", text: "This PDF needs its password before it can be shown." };
@@ -357,7 +357,7 @@
     const v = await look(it);
     const put = (...n) => { host.replaceChildren(...n); host.dataset.type = v.type; };
     if (v.type === "image") { const img = el("img", { src: v.url, alt: it.name, class: "wk-img", draggable: "false" }); await img.decode().catch(() => {}); put(img); }
-    else if (v.type === "pages") { const img = el("img", { alt: `Page ${at.page + 1}`, class: "wk-img is-page", draggable: "false", src: await v.page(Math.min(at.page, v.count - 1), 144) }); await img.decode().catch(() => {}); put(img); }
+    else if (v.type === "pages") { const img = el("img", { alt: `Page ${at.page + 1}`, class: "wk-img is-page", draggable: "false", src: await v.page(Math.min(at.page, v.count - 1), at.dpi || 144) }); await img.decode().catch(() => {}); put(img); }
     else if (v.type === "table") put(el("div", { class: "wk-table" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { class: "wk-n" }), ...(v.rows[0] || []).map((c, i) => el("th", { text: c, class: v.rows.length > 1 && NUMBER.test((v.rows[1] || [])[i] || "") ? "is-num" : null })))), el("tbody", {}, ...v.rows.slice(1).map((r, i) => el("tr", {}, el("td", { class: "wk-n", text: String(i + 1) }), ...r.map((c) => el("td", { text: c, class: NUMBER.test(c) ? "is-num" : null }))))))), v.more ? el("p", { class: "wk-note", text: v.more }) : "");
     else if (v.type === "text") put(el("pre", { class: "wk-text", text: v.text }), v.cut ? el("p", { class: "wk-note", text: "Start of the file" }) : v.hex ? el("p", { class: "wk-note", text: "First 1 KB" }) : "");
     else if (v.type === "data") put(dataView(v.data));
@@ -382,10 +382,71 @@
   }
   const textOfReport = (d) => (d && typeof d.text === "string" ? d.text : JSON.stringify(d, null, 2));
 
+  /* ------------------------------------------------------------------ zoom */
+  const ZOOMS = [0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 8, 16, 32];
+  const PAD = 24; // around the picture, as .wk-view has it
+  /** Sizes the picture in a stage. 100% is one pixel of the file on one pixel of the screen; a page has its paper size.
+   *  onChange after every change of size; sharper() when a page needs more pixels than it was drawn with. */
+  function zoomer(stage, onChange, sharper) {
+    let at = null, box = null, w = 0, h = 0, unit = 1, page = false; // at: null follows the window ("Fit")
+    const clamp = (z) => Math.min(ZOOMS[ZOOMS.length - 1], Math.max(ZOOMS[0], z));
+    const fit = () => Math.min(page ? 1.5 : 1, Math.max(ZOOMS[0], Math.min((stage.clientWidth - 2 * PAD) / (w * unit), (stage.clientHeight - 2 * PAD) / (h * unit))));
+    const now = () => (at == null ? fit() : at);
+    const dpi = () => (page && at != null && at * devicePixelRatio > 1.9 ? 288 : 144);
+    function size() {
+      if (!box || !stage.clientWidth) return;
+      box.style.width = `${w * unit * now()}px`; box.style.height = `${h * unit * now()}px`;
+      box.classList.toggle("is-pixels", !page && now() >= 4);
+      stage.classList.toggle("is-pan", stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
+    }
+    /** z: a number, or null for Fit. The point under (x, y) stays where it is; without one, the middle of the stage does. */
+    function set(z, x, y) {
+      if (!box) return;
+      const s = stage.getBoundingClientRect(), a = box.getBoundingClientRect(), was = dpi();
+      if (x == null) { x = s.left + s.width / 2; y = s.top + s.height / 2; }
+      const fx = (x - a.left) / a.width, fy = (y - a.top) / a.height;
+      at = z == null ? null : clamp(z);
+      size();
+      const b = box.getBoundingClientRect();
+      stage.scrollLeft += b.left + fx * b.width - x; stage.scrollTop += b.top + fy * b.height - y;
+      onChange();
+      if (dpi() !== was) sharper();
+    }
+    const step = (by, x, y) => { const z = now(); set(by > 0 ? ZOOMS.find((n) => n > z * 1.01) || z : [...ZOOMS].reverse().find((n) => n < z * 0.99) || z, x, y); };
+    new ResizeObserver(() => { if (at == null) { size(); if (box) onChange(); } }).observe(stage);
+    // Two fingers on the trackpad: WebKit tells it as gestures, Chromium as a wheel with Ctrl. ⌘ and the wheel too.
+    stage.addEventListener("wheel", (e) => { if (box && (e.ctrlKey || e.metaKey)) { e.preventDefault(); set(now() * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 100), e.clientX, e.clientY); } }, { passive: false });
+    let start = 1;
+    stage.addEventListener("gesturestart", (e) => { e.preventDefault(); start = now(); });
+    stage.addEventListener("gesturechange", (e) => { e.preventDefault(); if (box) set(start * e.scale, e.clientX, e.clientY); });
+    stage.addEventListener("gestureend", (e) => e.preventDefault());
+    stage.addEventListener("dblclick", (e) => { if (e.target.closest(".wk-img")) set(at == null ? 1 : null, e.clientX, e.clientY); });
+    // Drag the picture around when it is larger than the stage.
+    stage.addEventListener("pointerdown", (e) => {
+      if (e.button || !stage.classList.contains("is-pan") || !e.target.closest(".wk-img")) return;
+      const x = e.clientX + stage.scrollLeft, y = e.clientY + stage.scrollTop;
+      const drag = (m) => { stage.scrollLeft = x - m.clientX; stage.scrollTop = y - m.clientY; };
+      const end = () => { stage.classList.remove("is-drag"); window.removeEventListener("pointermove", drag); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); };
+      stage.classList.add("is-drag");
+      window.addEventListener("pointermove", drag); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+    });
+    return {
+      set, step, dpi, size,
+      /** A new picture: el is what gets the size, img holds the pixels. Null when there is nothing to zoom. */
+      use(el, img, isPage) { box = el; if (!el) { stage.classList.remove("is-pan"); return; } page = isPage; w = img.naturalWidth || 800; h = img.naturalHeight || 600; unit = isPage ? 96 / dpi() : /\.svg$/i.test(img.alt) ? 1 : 1 / devicePixelRatio; size(); },
+      reset() { at = null; },
+      get on() { return Boolean(box); },
+      bar: () => [ibtn("minus", `Zoom out (${MOD}−)`, () => step(-1), { disabled: now() <= ZOOMS[0] || null }),
+        btn(`${Math.round(now() * 100)}%`, () => set(1), "wk-link wk-pct", { title: "Actual size", "aria-label": `Zoom ${Math.round(now() * 100)}%, set actual size` }),
+        ibtn("plus", `Zoom in (${MOD}+)`, () => step(1), { disabled: now() >= ZOOMS[ZOOMS.length - 1] || null }),
+        btn("Fit", () => set(null), "wk-link", { title: `Fit the window (${MOD}0)`, "aria-pressed": String(at == null) })],
+    };
+  }
+
   /* ------------------------------------------------------------------ Studio */
   const LIVE_MAX = 12e6;
   const SLOW = /^(ml\.|apple\.ocr|apple\.remove-bg|video\.|pdf\.ocr|crypto\.(en|de)crypt|image\.trace|archive\.create)/;
-  const st = { files: [], at: 0, page: 0, mode: "before", zoom: false, res: null, out: 0, err: null, run: null, stale: true, live: get("oxi.live", "1") === "1", ui: null };
+  const st = { files: [], at: 0, page: 0, mode: "before", res: null, out: 0, err: null, run: null, stale: true, live: get("oxi.live", "1") === "1", ui: null };
   const cur = () => st.files[st.at] || null;
   const on = () => here === "studio" && st.ui && st.ui.root.isConnected;
   const RECENT = "oxi.studio.recent";
@@ -550,7 +611,7 @@
     u.result = el("div", { class: "wk-result", role: "status" });
     u.chain = chainBar(() => u.side, () => { const c = cur(); return el("span", { class: "wk-chip is-src" }, c.kind === "other" ? "File" : manyNow() ? plural(inputs().length, "file") : C.extOf(c.fmt).toUpperCase()); });
     body.append(u.rail, el("section", { class: "wk-main", "aria-label": "Preview" }, u.bar, u.stage, u.result, u.chain.root), u.side.root);
-    u.stage.addEventListener("click", (e) => { if (e.target.closest(".wk-img") && st.mode !== "compare") { st.zoom = !st.zoom; u.stage.classList.toggle("is-zoom", st.zoom); drawBarTop(); } });
+    u.zoom = zoomer(u.stage, drawZoom, drawStage);
     drawRail(); drawBarTop(); drawStage(); u.chain.draw(); u.side.draw(); drawRun();
     if (st.stale && !C.empty()) schedule();
   }
@@ -609,13 +670,14 @@
 
   const shown = () => (st.mode !== "before" && st.res && st.res.outs.length ? st.res.outs[st.out] : cur());
   function canCompare() { const o = st.res && st.res.outs[st.out], c = cur(), pic = (f) => f && (f.kind === "image" || f.kind === "svg" || f.kind === "pdf"); return Boolean(pic(o) && pic(c) && st.res.outs.length === 1); }
+  function drawZoom() { const u = st.ui; if (u && u.zoomBar && u.zoom.on) { u.zoomBar.hidden = false; const l = document.activeElement && u.zoomBar.contains(document.activeElement) ? [...u.zoomBar.children].indexOf(document.activeElement) : -1; u.zoomBar.replaceChildren(...u.zoom.bar()); if (l >= 0) u.zoomBar.children[l].focus(); } }
   function drawBarTop() {
     const u = st.ui, c = cur(), flags = flagsOf(c);
     const modes = st.res ? [["before", "Original"], ["after", "Result"], ...(canCompare() ? [["compare", "Compare"]] : [])] : [];
     const v = u.now;
     const pager = v && v.type === "pages" && v.count > 1 && st.mode !== "compare" ? el("span", { class: "wk-pager" }, ibtn("left", "Previous page (←)", () => turn(st.page - 1), { disabled: st.page < 1 || null }), el("span", { text: `${Math.min(st.page, v.count - 1) + 1} / ${v.count}` }), ibtn("right", "Next page (→)", () => turn(st.page + 1), { disabled: st.page >= v.count - 1 || null })) : null;
-    const zoom = v && (v.type === "image" || v.type === "pages") && st.mode !== "compare" ? btn(st.zoom ? "Fit" : "100%", () => { st.zoom = !st.zoom; u.stage.classList.toggle("is-zoom", st.zoom); drawBarTop(); }, "wk-link", { title: "Or click the picture" }) : null;
-    u.bar.replaceChildren(badge(c.fmt, c.kind), el("div", { class: "wk-bar__t" }, el("b", { text: c.name, title: c.name }), el("small", { text: facts(c) })), ...flags.map((f) => el("span", { class: "wk-flag", text: f })), el("span", { class: "wk-sp" }), ...[pager, zoom].filter(Boolean),
+    u.zoomBar = el("span", { class: "wk-pager", role: "group", "aria-label": "Zoom", hidden: !u.zoom.on || null }, ...(u.zoom.on ? u.zoom.bar() : []));
+    u.bar.replaceChildren(badge(c.fmt, c.kind), el("div", { class: "wk-bar__t" }, el("b", { text: c.name, title: c.name }), el("small", { text: facts(c) })), ...flags.map((f) => el("span", { class: "wk-flag", text: f })), el("span", { class: "wk-sp" }), ...[pager, u.zoomBar].filter(Boolean),
       ...(modes.length ? [el("div", { class: "sx-seg wk-modes", role: "group", "aria-label": "Show" }, ...modes.map(([m, t]) => el("button", { type: "button", "aria-pressed": String(st.mode === m), title: m === "after" ? "Original or result (\\)" : null, text: t, onClick: () => { st.mode = m; drawStage(); } })))] : []));
   }
   let stageSeq = 0;
@@ -629,18 +691,20 @@
     try {
       if (st.mode === "compare") { await drawCompare(next); v = { type: "image" }; }
       else if (st.mode === "after" && st.res && !st.res.outs.length) { next.append(dataView(st.res.report)); next.dataset.type = "data"; v = { type: "data" }; }
-      else v = await drawView(next, shown(), { page: st.page });
+      else v = await drawView(next, shown(), { page: st.page, dpi: u.zoom.dpi() });
     } catch (e) { next.replaceChildren(el("p", { class: "wk-note", text: `No preview. ${C.plain(e)}` })); }
     if (seq !== stageSeq || !on() || st.ui !== u) return;
     u.now = v;
     u.view.replaceWith(next); u.view = next;
-    u.stage.classList.toggle("is-zoom", st.zoom && st.mode !== "compare");
+    const img = next.querySelector(".wk-img");
+    u.zoom.use(next.querySelector(".wk-cmp") || img, img, Boolean(img) && (v.type === "pages" || img.classList.contains("is-page")));
+    if (u.page !== st.page) { u.page = st.page; u.stage.scrollTop = 0; }
     drawBarTop();
   }
   async function drawCompare(host) {
-    const pic = async (f) => { const v = await look(f); return v.type === "pages" ? v.page(Math.min(st.page, v.count - 1), 144) : v.url; };
+    const pic = async (f) => { const v = await look(f); return v.type === "pages" ? v.page(Math.min(st.page, v.count - 1), st.ui.zoom.dpi()) : v.url; };
     const [a, b] = await Promise.all([pic(cur()), pic(st.res.outs[0])]);
-    const A = el("img", { src: a, alt: "Original", class: "wk-img wk-cmp__a", draggable: "false" }), B = el("img", { src: b, alt: "Result", class: "wk-img wk-cmp__b", draggable: "false" });
+    const A = el("img", { src: a, alt: "Original", class: `wk-img wk-cmp__a${cur().kind === "pdf" ? " is-page" : ""}`, draggable: "false" }), B = el("img", { src: b, alt: "Result", class: "wk-img wk-cmp__b", draggable: "false" });
     await Promise.all([A.decode(), B.decode()]).catch(() => {});
     const range = el("input", { type: "range", min: "0", max: "100", step: "0.1", value: "50", "aria-label": "Original on the left, result on the right" });
     // The two pictures sit on each other, so they are clipped at the line instead of covering one another.
@@ -714,6 +778,7 @@
     key(e) {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") { if (st.ui.now && st.ui.now.type === "pages" && st.mode !== "compare") { const n = st.page + (e.key === "ArrowLeft" ? -1 : 1); if (n >= 0 && n < st.ui.now.count) turn(n); return true; } }
       if (e.key === "ArrowUp" || e.key === "ArrowDown") { const n = st.at + (e.key === "ArrowUp" ? -1 : 1); if (st.files.length > 1 && n >= 0 && n < st.files.length) focus(n); return st.files.length > 1; }
+      if (st.ui.zoom && st.ui.zoom.on && /^[-+=0]$/.test(e.key)) { if (e.key === "0") st.ui.zoom.set(null); else st.ui.zoom.step(e.key === "-" ? -1 : 1); return true; }
       if (e.key === "\\" && st.res) { st.mode = st.mode === "before" ? "after" : "before"; drawStage(); return true; }
       if (e.key === "Escape" && st.run) { st.run.cancel(); st.run = null; drawRun(); return true; }
       return false;
@@ -724,9 +789,10 @@
   window.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
     const mod = e.metaKey || e.ctrlKey, s = station();
-    if (mod && !e.shiftKey && !e.altKey) {
+    if (mod && !e.altKey && (!e.shiftKey || e.key === "+")) {
       const n = Number(e.key);
       if (n >= 1 && n <= STATIONS.length) { e.preventDefault(); goTo(STATIONS[n - 1][0]); return; }
+      if (/^[-+=0]$/.test(e.key) && s && s.key && s === stations.studio && s.key(e)) { e.preventDefault(); return; } // else the app's own zoom
       if (e.key.toLowerCase() === "j") { e.preventDefault(); toggleDev(); return; }
       if (!s) return;
       if (e.key === "Enter" && s.run) { e.preventDefault(); s.run(); }

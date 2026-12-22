@@ -355,8 +355,7 @@ pub fn run(start: Start) -> Result<(), String> {
         builder = builder
             .with_titlebar_transparent(true)
             .with_title_hidden(true)
-            .with_fullsize_content_view(true)
-            .with_traffic_light_inset(LogicalPosition::new(18.0, 25.5));
+            .with_fullsize_content_view(true);
     }
     if let Some((x, y)) = place.at {
         builder = builder.with_position(LogicalPosition::new(x, y));
@@ -373,7 +372,10 @@ pub fn run(start: Start) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let web = {
         use wry::WebViewBuilderExtDarwin;
-        let web = web.with_allow_link_preview(false);
+        // Set on the web view: it covers the window's own view, which would otherwise place the buttons.
+        let web = web
+            .with_allow_link_preview(false)
+            .with_traffic_light_inset(LogicalPosition::new(18.0, 25.5));
         let web = {
             let proxy = proxy.clone();
             web.with_on_web_content_process_terminate_handler(move || {
