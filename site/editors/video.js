@@ -4,7 +4,7 @@
  * video-timeline.js, video-panels.js (media bin, text, transitions, audio, project, inspector,
  * export dialog), video-core.js (model, compositor, audio mix), video-media.js (demux,
  * frame sources), video-mux.js (MP4/WebM muxers), video-export.js (WebCodecs export, GIF),
- * video-sample.js (generated sample media).
+ * video-sample.js (generated sample media), video-captions.js (automatic captions).
  *
  * Preview: <video> elements (hardware decode) composited on a canvas every frame; sound from
  * Web Audio (AudioBufferSourceNodes scheduled from decoded audio), the same graph the exporter
@@ -13,7 +13,7 @@
 
 (function () {
   const EDITORS = (window.OXI_EDITORS = window.OXI_EDITORS || {});
-  const HELPERS = ["timestretch", "video-core", "video-grade", "video-fx", "video-media", "video-mux", "video-export", "video-sample", "video-project", "video-timeline", "video-panels"];
+  const HELPERS = ["timestretch", "video-core", "video-grade", "video-fx", "video-media", "video-mux", "video-export", "video-sample", "video-project", "video-timeline", "video-captions", "video-panels"];
   let helpersP = null;
   function loadHelpers() {
     if (!helpersP) {
@@ -175,11 +175,15 @@
       snap: true,
       guides: false,
       listeners: {},
-      on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+      on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); return () => { this.listeners[ev] = this.listeners[ev].filter((x) => x !== fn); }; },
+      generation: 0,           // goes up when another project takes this one's place
       emit(ev, arg) { for (const fn of this.listeners[ev] || []) { try { fn(arg); } catch (e) { console.error(e); } } },
     };
     window.__oxiVideoApp = app; // for the dev test scripts in site/scripts/dev
     cleanups.push(() => { if (window.__oxiVideoApp === app) window.__oxiVideoApp = null; });
+
+    cleanups.push(() => app.emit("dispose"));
+    const replaced = () => { app.generation++; app.emit("replaced"); };
 
     const removedMedia = new Set(); // removed from the bin (undo can bring them back)
 
@@ -243,6 +247,11 @@
     app.clip = (id) => app.project.clips.find((c) => c.id === id);
     app.media = (id) => app.project.media.find((m) => m.id === id);
     app.duration = () => V.duration(app.project);
+    /** The moment to show: resting at the very end of the project shows its last frame, not the black after it. */
+    app.showT = () => {
+      const d = app.duration();
+      return !app.playing && d > 0 && app.t >= d - 1e-6 ? Math.max(0, d - 0.5 / (app.project.settings.fps || 30)) : app.t;
+    };
 
     /* ---------------- autosave */
     let saveTimer = 0, saveWarned = false;
@@ -525,7 +534,7 @@
           const img = new Image();
           img.src = r.url;
           try { await img.decode(); }
-          catch { throw Object.assign(new Error(`${m.name} could not be read as a picture. It may be damaged, or it is not really an image.`), { code: "E-VIDEO-CORRUPT" }); }
+          catch { throw Object.assign(new Error(`${m.name} could not be read as a picture. It may be damaged or not an image.`), { code: "E-VIDEO-CORRUPT" }); }
           const iw = img.naturalWidth, ih = img.naturalHeight;
           if (iw > LIMITS.imageSide || ih > LIMITS.imageSide || iw * ih > LIMITS.imagePixels) throw Object.assign(new Error(`${m.name} is ${iw}×${ih} pixels, more than this editor can hold (100 megapixels). Make it smaller and try again.`), { code: "E-VIDEO-TOO-LARGE" });
           r.bitmap = await createImageBitmap(img);
@@ -565,11 +574,11 @@
                 app.emit("media"); app.emit("change", { media: true });
                 return r;
               }
-              throw Object.assign(new Error(`${m.name} could not be read. It may be damaged or incomplete, or it is not really a video. If it plays in another player, export it again as MP4 (H.264) and try again.`), { code: "E-VIDEO-CORRUPT" });
+              throw Object.assign(new Error(`${m.name} could not be read. It may be damaged or not a video. If it plays elsewhere, export it again as MP4 (H.264).`), { code: "E-VIDEO-CORRUPT" });
             }
             const codec = d && d.videoCodecName;
             if (codec === "hevc" && !(d.video && (await V.DecoderSource.supported(d.video)))) {
-              throw Object.assign(new Error("This video is HEVC (H.265), which this browser cannot play. Safari and Chrome with hardware HEVC can; or convert it to H.264 first."), { code: "E-VIDEO-HEVC" });
+              throw Object.assign(new Error("This browser cannot play HEVC (H.265). Use Safari or Chrome, or convert it to H.264 first."), { code: "E-VIDEO-HEVC" });
             }
             const target = codec === "h264" || codec === "hevc" ? "mp4" : codec ? "webm" : null;
             if (!target) throw Object.assign(new Error(`This browser cannot play ${m.name}, and the engine does not know its video format. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-UNPLAYABLE" });
@@ -798,6 +807,14 @@
       toast(`Added ${cues.length} caption${cues.length === 1 ? "" : "s"} from ${file.name}.`);
       return cues.length;
     };
+    /** Put cues [{ a, b, text }] on the Captions track in one undo step; replace drops the captions already there. */
+    app.addCaptionCues = (cues, { replace = false } = {}) => app.edit((p) => {
+      p.captions = p.captions || { burn: true };
+      if (replace) p.clips = p.clips.filter((c) => !(c.type === "text" && c.caption));
+      const tr = captionTrack(p);
+      for (const q of cues) p.clips.push(newClip({ type: "text", caption: true, in: 0, out: Math.max(0.05, q.b - q.a), start: q.a, track: tr, text: { ...V.TEXT_DEFAULTS, ...V.CAPTION_STYLE, content: q.text } }));
+      for (const id of [...app.sel]) if (!p.clips.some((c) => c.id === id)) app.sel.delete(id);
+    }, { structural: true });
     /* ---------------- LUTs (.cube) */
     /**
      * Read a .cube file into project.luts (the same table twice is kept once) and put it on the selected picture
@@ -1130,7 +1147,7 @@
         ts.forEach((t, i) => p.markers.push({ id: V.uid("k"), t: Math.round(t * 1000) / 1000, label: `Beat ${i + 1}`, beat: true }));
         p.markers.sort((a, b) => a.t - b.t);
       });
-      toast(`${Math.round(res.bpm / sp)} BPM: ${ts.length} beat markers. Moved clips and the playhead snap to them; “Cut to the beat” fits the main-track clips to them.`);
+      toast(`${Math.round(res.bpm / sp)} BPM: ${ts.length} beat markers. “Cut to the beat” fits the main-track clips to them.`);
       return { ...res, count: ts.length };
     };
     app.clearBeats = () => app.edit((p) => { p.markers = p.markers.filter((m) => !m.beat); });
@@ -1824,7 +1841,7 @@
           } else if (app.rate < 0 && t <= 0) { app.t = 0; pause(); t = 0; }
           app.t = Math.max(0, t);
         }
-        syncVideos(app.t, app.playing, app.rate);
+        syncVideos(app.showT(), app.playing, app.rate);
       }
       function frameSource(c) {
         if (c.type === "image") { const r = app.rt.get(c.media); return r && r.bitmap ? { img: r.bitmap, w: r.bitmap.width, h: r.bitmap.height } : null; }
@@ -1832,7 +1849,7 @@
         const feed = feeds.get(c.id);
         if (feed && feed.items.length) {
           // The decoded frame, unless the element already shows the right one (it has full resolution).
-          const desired = desiredOf(c, app.t, e && e.v);
+          const desired = desiredOf(c, app.showT(), e && e.v);
           const v = e && e.v;
           const elOk = v && v.readyState >= 2 && v.videoWidth && !v.seeking && Math.abs(v.currentTime - desired) <= feed.fd * 0.75;
           const it = elOk ? null : feed.get(desired);
@@ -2037,7 +2054,7 @@
         h("span", { text: `${matchMedia("(pointer: coarse)").matches ? "Tap to choose files, or paste." : "Drop files here, paste, or click to browse."} MP4, MOV, WebM, MKV, images, MP3, WAV and more.` }),
       ),
       h("div", { class: "ed-video-empty-actions" }, sampleBtn, h("button", { type: "button", class: "btn btn--ghost", onClick: () => app.pickProject() }, icon("file", 16), h("span", { text: "Open a project file" }))),
-      h("p", { class: "ed-video-private", text: "Everything stays on this device: files are never uploaded." }),
+      h("p", { class: "ed-video-private", text: "Files stay on this device." }),
       fileInput,
     );
 
@@ -2084,7 +2101,7 @@
     function drawPreview() {
       const { W, H } = V.dims(app.project.settings);
       g.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
-      hits = V.renderFrame(g, app.project, app.t, W, H, (c) => player.frameSource(c));
+      hits = V.renderFrame(g, app.project, app.showT(), W, H, (c) => player.frameSource(c));
       updateSelBox();
     }
     function updateSelBox() {
@@ -2120,7 +2137,7 @@
       if (raw.kf && raw.kf.opacity) { raw.kf = { ...raw.kf }; delete raw.kf.opacity; }
       const p = { ...app.project, settings: { ...app.project.settings, bg: "#000000" }, clips: [raw], tracks: app.project.tracks.map((t) => (t.id === "main" ? { ...t, hidden: false } : t)) };
       let hit = null;
-      try { hit = V.renderFrame(g2, p, app.t, W, H, (cc) => player.frameSource(cc)).find((x) => x.clip.id === id); } catch { return null; }
+      try { hit = V.renderFrame(g2, p, app.showT(), W, H, (cc) => player.frameSource(cc)).find((x) => x.clip.id === id); } catch { return null; }
       if (!hit || !pointIn(hit.quad, px, py)) return null;
       const x0 = Math.max(0, Math.min(cv.width - 5, Math.round(px * k) - 2)), y0 = Math.max(0, Math.min(cv.height - 5, Math.round(py * k) - 2));
       let d;
@@ -2289,7 +2306,7 @@
       if (openDlg && e.key !== "Escape") return;
       if (openDlg) { // Esc closes the dialog (not while an export runs) and is ours, so the shell stays
         e.preventDefault();
-        if (!(app.exporting && app.exporting())) openDlg.close();
+        if (!(app.exporting && app.exporting()) && !(app.captioning && app.captioning())) openDlg.close();
         return;
       }
       if (picking && e.key === "Escape") { e.preventDefault(); stopPick(); toast("Colour pick cancelled"); return; }
@@ -2376,6 +2393,7 @@
     app.newProject = async (force) => {
       if (!force && (app.project.clips.length || app.project.media.length)
         && !(await askConfirm("Start a new project?", "The current project is cleared from this browser. Undo cannot bring it back.", "Start new project"))) return;
+      replaced();
       player.pause();
       player.destroy();
       for (const r of app.rt.values()) URL.revokeObjectURL(r.url);
@@ -2425,7 +2443,8 @@
       let got;
       try { got = await V.readProjectFile(file, { limits: LIMITS }); }
       catch (e) { toast(`${file.name}: ${e.message || e}`, "err"); return false; }
-      if (!force && hasWork() && !(await askConfirm("Open this project?", `${file.name} replaces the project you have open. Export or save it first if you want to keep it.`, "Open project"))) return false;
+      if (!force && hasWork() && !(await askConfirm("Open this project?", `${file.name} replaces the project you have open. Export or save it first to keep it.`, "Open project"))) return false;
+      replaced();
       player.pause(); player.destroy();
       for (const r of app.rt.values()) if (r.url) URL.revokeObjectURL(r.url);
       app.rt.clear();
@@ -2475,7 +2494,8 @@
           if (main[1]) main[1].trans = { type: "crossfade", dur: 0.6 };
           if (main[2]) main[2].trans = { type: "slide", dur: 0.5 };
           V.layout(p);
-          if (music) { const c = addMediaClip(music, null, 0); if (c) { c.out = Math.min(c.out, V.duration(p)); c.volume = 0.6; c.afadeOut = 1; } }
+          const len = V.duration(p); // of the pictures, before the music is added
+          if (music) { const c = addMediaClip(music, null, 0); if (c) { c.out = Math.min(c.out, len); c.volume = 0.6; c.afadeOut = 1; } }
           const title = newClip({ type: "text", in: 0, out: 2.5, start: 0.3, text: { ...V.TEXT_DEFAULTS, content: "Weekend in the city", animIn: "pop", size: 110, weight: 800 } });
           title.track = freeTrack(p, "overlay", title.start, title.start + 2.5, null);
           p.clips.push(title);

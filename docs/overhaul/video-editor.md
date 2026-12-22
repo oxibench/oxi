@@ -205,7 +205,7 @@ Existing suites after the last change: everyday 161/161, pro 91/91, fixes 59/59,
 - Stabilise corrects shake (translation) only: no rotation, zoom or rolling-shutter correction.
 - The export queue lives in the open dialog; it is not saved with the project.
 - The live loudness meter needs Web Audio `IIRFilterNode` (all current browsers have it); without it the LUFS readout stays blank and the level meter still works.
-- Auto-captions are not built: there is no fully on-device speech model small enough to ship.
+- Auto-captions were not built in this round; they are in round 4 below.
 
 ## Round 3 (2026-12-21 and 22)
 
@@ -213,3 +213,37 @@ Existing suites after the last change: everyday 161/161, pro 91/91, fixes 59/59,
 - Brightness, contrast and saturation did nothing in browsers without canvas filters (Safari), in the preview and in the
   export. They now go through the effects shader there (`canvasFilters()` in `video-core.js`). `video-editor-pro --only
   nofilter` compares both ways, GPU and CPU; not tried in Safari itself.
+
+## Round 4 (2026-12-22): automatic captions
+
+Text panel, Captions, **Auto captions** opens a dialog (`video-captions.js`, new; added to `HELPERS` in `video.js`).
+
+- **Model**: Whisper tiny or base, spoken language or auto. A missing model shows the site's own card (size, licence,
+  host, progress) from `OXI_WASM_BRIDGE.modelsPanel`; nothing downloads without a press. Language and model are remembered.
+- **What is heard**: the whole project (default), without music (audio tracks not marked voice; offered only when there
+  is also other sound), or the one selected clip. The editor's own mixer renders it (trims, splits, speed, offsets,
+  mutes, volume, fades, ducking), a minute at a time, to 16 kHz mono, so sound times are timeline times.
+- **Captions** (`V.captions.splitCaptions`, pure): sentences, then clauses, then even parts; at most 2 lines of 42
+  characters (fewer on vertical video; full-width characters count 2); Chinese and Japanese are cut at word boundaries;
+  time shared by length; 0.8 s or more; no overlaps; never past the end. Each segment is first tightened to where there
+  is sound, and silent ones are dropped (Whisper invents words over silence). `[Music]`-style notes are dropped.
+- They are ordinary caption clips (style, animations, SRT / VTT, burn-in) added in **one undo step**. With captions
+  already there the dialog asks: **Replace captions** or **Add to them** (new ones only where there is room).
+- **Cancel** ends the speech worker and leaves the project untouched; Esc does not throw a running job away. A new or
+  opened project, or closing the editor, stops the run. Errors say what to do: no sound, no speech, too long (60 min),
+  out of memory, timeline changed.
+- Also fixed: the Captions section showed the word “null” when a project had no captions.
+
+Verified by `video-editor-autocaptions.mjs` (PORT, default 8330; `--only pure,ui`, `--shots dir`): the splitting in Node
+(English, Chinese, Japanese, Bangla), the rendered mix (offset, 2×, trim, split, mute, volume 0), and real Whisper tiny
+runs on `say` speech (captions within 0.1 s of the words on this fixture; the check allows 1 s).
+
+Left / known limits:
+- Times come from Whisper's segments and a share by length inside them: approximate. There are no word times, so the
+  word-by-word and highlight animations pace words by length.
+- The engine reports transcription progress only late (for 150 s of sound, nothing until the end, 63 s in), so the bar
+  is indeterminate; the dialog shows the length of sound, the time so far and a rough estimate.
+- Word-by-word and highlight animations treat a line of Chinese or Japanese (no spaces) as one word.
+- The out-of-memory and over-60-minute messages have no automated check. Base was not run; only its card was checked.
+- Not tried in Safari, Firefox or on a real phone.
+

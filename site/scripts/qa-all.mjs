@@ -105,6 +105,7 @@ const SUITES = [
   ['video-editor-everyday', dev('video-editor-everyday.mjs'), [], {}, 6],
   // 240-clip timeline speed, curves and LUTs, split screen, chroma key, beat transitions, titles, easing, LUFS meter, saved proxies, export queue, stabilise.
   ['video-editor-studio', dev('video-editor-studio.mjs'), [], {}, 12],
+  ['video-captions', dev('video-editor-autocaptions.mjs'), [], {}, 3],
   ['test-convert', path.join(here, 'test-convert.mjs'), [], { PORT: '8134', BASE: '' }, 60],
   // Every offered pair with its content and metadata checked, 320 sampled X → Y → Z chains, damaged and mislabelled
   // inputs, and a few conversions clicked through the screen (dev/convert-matrix.mjs; about 2 minutes).

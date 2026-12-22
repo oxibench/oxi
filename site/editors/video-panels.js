@@ -153,7 +153,7 @@
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--primary btn--sm", onClick: () => app.pickFiles() }, icon("upload", 15), h("span", { text: "Import" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.loadSample() }, icon("sparkle", 15), h("span", { text: "Sample" }))),
-        h("p", { class: "ed-video-hint", text: TOUCH ? "Tap + on an item to add it to the timeline." : "Drag files here or onto the timeline. Drag an item to a track, or press + to add it." }),
+        h("p", { class: "ed-video-hint", text: TOUCH ? "Tap + on an item to add it to the timeline." : "Drag files here or onto the timeline. Press + to add an item." }),
       );
       const list = h("ul", { class: "ed-video-bin", "aria-label": "Media" });
       if (!app.project.media.length) list.append(h("li", { class: "ed-video-bin-empty", text: "No media yet." }));
@@ -194,7 +194,7 @@
     function renderTextTab() {
       leftBody.append(
         h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-wide", onClick: () => { app.addText(); if (isPhone()) openSheet("right"); } }, icon("plus", 15), h("span", { text: "Add text at playhead" })),
-        h("p", { class: "ed-video-hint", text: TOUCH ? "Presets: tap to add. Drag text on the preview to place it; drag the corner to resize." : "Presets: click to add. Drag text on the preview to place it; drag the corner to resize." }),
+        h("p", { class: "ed-video-hint", text: TOUCH ? "Tap a preset to add it. Drag it on the preview to place or resize it." : "Click a preset to add it. Drag it on the preview to place or resize it." }),
       );
       const grid = h("div", { class: "ed-video-presets" });
       for (const pr of PRESETS) {
@@ -231,14 +231,16 @@
       const cues = V.captionCues(app.project);
       const burn = !(app.project.captions && app.project.captions.burn === false);
       leftBody.append(h("h3", { class: "ed-video-subhead", text: "Captions" }),
-        h("p", { class: "ed-video-hint", text: cues.length ? `${cues.length} caption${cues.length === 1 ? "" : "s"} on the Captions track.` : "Import subtitles (SRT or WebVTT), or add captions one by one at the playhead." }),
+        h("p", { class: "ed-video-hint", text: cues.length ? `${cues.length} caption${cues.length === 1 ? "" : "s"} on the Captions track.` : "Make them from the sound, import SRT or VTT, or add them one by one." }),
+        h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide ed-video-autocap", onClick: () => { if (isPhone()) closeSheets(); V.captions.openDialog(app); } }, icon("sparkle", 15), h("span", { text: "Auto captions" })),
+
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => app.pickFiles(".srt,.vtt") }, icon("upload", 15), h("span", { text: "Import SRT or VTT" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => { app.addCaption(); if (isPhone()) openSheet("right"); } }, icon("plus", 15), h("span", { text: "Add caption" }))),
         check("Burn captions into the exported video", () => burn, (p, v) => { p.captions = { ...(p.captions || {}), burn: v }; }),
         cues.length ? select("Caption animation", [["none", "Plain"], ["fade", "Fade"], ["pop", "Pop"], ["words", "Word by word"], ["karaoke", "Highlight words"]],
           () => { const c0 = app.project.clips.find((c) => c.type === "text" && c.caption); return (c0 && c0.text.animIn) || "none"; },
-          (p, v) => { for (const c of p.clips) if (c.type === "text" && c.caption) { c.text.animIn = v; c.text.animOut = v === "fade" ? "fade" : "none"; c.text.animDur = 0.2; } }) : null,
+          (p, v) => { for (const c of p.clips) if (c.type === "text" && c.caption) { c.text.animIn = v; c.text.animOut = v === "fade" ? "fade" : "none"; c.text.animDur = 0.2; } }) : "",
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !cues.length || null, onClick: () => app.exportCaptions("srt") }, icon("download", 15), h("span", { text: "SRT" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !cues.length || null, onClick: () => app.exportCaptions("vtt") }, icon("download", 15), h("span", { text: "VTT" }))));
@@ -374,7 +376,7 @@
         ...[[1, "Every beat"], [2, "Every 2 beats"], [4, "Every bar (4 beats)"]].map(([v, t]) => h("option", { value: String(v), text: t, selected: v === beatEvery || null })));
       sel.addEventListener("change", () => { beatEvery = Number(sel.value) || 1; });
       return h("div", { class: "ed-video-loud" },
-        h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Find the beat of this clip's sound and put markers on it: cuts and moved clips snap to them", onClick: () => { app.markBeats(c.id, beatEvery); } }, icon("marker", 15), h("span", { text: "Mark the beats" })),
+        h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Put markers on the beat, for cuts and clips to snap to", onClick: () => { app.markBeats(c.id, beatEvery); } }, icon("marker", 15), h("span", { text: "Mark the beats" })),
         sel);
     }
     /** Loudness readout and a Normalize button for one clip. */
@@ -386,7 +388,7 @@
       return h("div", { class: "ed-video-loud" }, h("span", { class: "ed-video-hint", text: txt }), Number.isFinite(L) ? loudBtn([c.id], "Normalize") : null);
     }
     function loudBtn(ids, label) {
-      return h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Set the volume so the sound plays at −16 LUFS, the level phones and YouTube play at", onClick: () => loudMsg(app.evenLoudness(ids)) }, icon("vol", 15), h("span", { text: label }));
+      return h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Set the volume so the sound plays at −16 LUFS, the usual level", onClick: () => loudMsg(app.evenLoudness(ids)) }, icon("vol", 15), h("span", { text: label }));
     }
     function loudMsg(r) {
       const parts = [];
@@ -401,18 +403,18 @@
         h("button", { type: "button", class: "btn btn--primary btn--sm ed-video-wide", onClick: async () => {
           app.pickFiles("audio/*,.mp3,.wav,.m4a,.flac,.ogg,.opus");
         } }, icon("audio", 15), h("span", { text: "Add music" })),
-        h("p", { class: "ed-video-hint", text: "Imported music lands in the media bin; with an empty timeline it goes straight onto an audio track. Drag it from the bin to place it." }),
+        h("p", { class: "ed-video-hint", text: "Imported music goes to the media bin. Drag it onto the timeline." }),
         h("button", { type: "button", class: `btn ${app.recording ? "btn--primary" : "btn--ghost"} btn--sm ed-video-wide ed-video-rec`, "aria-pressed": String(Boolean(app.recording)), disabled: (!app.recording && app.micBlocked()) || null, onClick: async () => { await app.recordVoice(); renderLeft(); } },
           h("i", { class: "ed-video-rec-dot", "aria-hidden": "true" }), h("span", { text: app.recording ? "Stop recording" : "Record voice-over" })),
         h("p", { class: "ed-video-hint ed-video-rec-hint", text: app.recording ? "Recording… the video plays along. Stop to add it at the point you started."
-          : app.micBlocked() || "Records from your microphone at the playhead while the video plays. Wear headphones to avoid an echo." }),
+          : app.micBlocked() || "Records at the playhead while the video plays. Wear headphones to avoid an echo." }),
         h("h3", { class: "ed-video-subhead", text: "Loudness" }),
-        h("p", { class: "ed-video-hint", text: "Sets every clip's volume so voices and clip sound play equally loud (−16 LUFS) and music sits lower under them. One undo step." }),
+        h("p", { class: "ed-video-hint", text: "Makes voices equally loud (−16 LUFS), with music lower under them." }),
         h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => loudMsg(app.evenLoudness()) }, icon("vol", 15), h("span", { text: "Even out loudness of every clip" })),
         h("h3", { class: "ed-video-subhead", text: "Beats" }),
         ...(() => {
           const nb = app.project.markers.filter((m) => m.beat).length;
-          if (!nb) return [h("p", { class: "ed-video-hint", text: "Select a music clip and choose “Mark the beats” in the inspector. Then cut on the markers, or let “Cut to the beat” fit the main-track clips to them." })];
+          if (!nb) return [h("p", { class: "ed-video-hint", text: "Select a music clip and choose “Mark the beats”, then “Cut to the beat” to fit the main-track clips." })];
           return [h("p", { class: "ed-video-hint", text: `${nb} beat marker${nb === 1 ? "" : "s"} on the timeline.` }),
             h("div", { class: "ed-video-btnrow" },
               h("button", { type: "button", class: "btn btn--ghost btn--sm", title: "Make each main-track clip end on a beat marker", onClick: () => app.cutToBeats() }, icon("split", 15), h("span", { text: "Cut to the beat" })),
@@ -446,7 +448,7 @@
           const input = h("input", { type: "checkbox" });
           input.checked = app.proxiesOn();
           input.addEventListener("change", () => app.setProxies(input.checked));
-          return h("label", { class: "sx-check ed-video-check", title: "Clips bigger than 1080p get a 720p copy for the preview, which scrubs about ten times faster. The export always uses the original." }, input, h("span", { text: "Fast preview copies of 4K clips" }));
+          return h("label", { class: "sx-check ed-video-check", title: "Clips bigger than 1080p preview from a faster 720p copy. Exports use the original." }, input, h("span", { text: "Fast preview copies of 4K clips" }));
         })(),
         (() => {
           // Kept copies: how much room they take, and a button to delete them.
@@ -491,7 +493,7 @@
           h("button", { type: "button", class: "btn btn--ghost btn--sm", text: TOUCH ? "Set end" : "Set end (O)", onClick: () => { app.setLoop("out"); renderLeft(); } }),
           lp ? h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Clear", onClick: () => { app.setLoop("clear"); renderLeft(); } }) : null),
         h("h3", { class: "ed-video-subhead", text: "Project file" }),
-        h("p", { class: "ed-video-hint", text: "Your project and its files are saved in this browser as you work. Save a project file to keep a copy, move to another device or share the edit." }),
+        h("p", { class: "ed-video-hint", text: "Saved in this browser as you work. Save a project file to keep a copy or move it to another device." }),
         h("div", { class: "ed-video-btnrow" },
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !app.project.clips.length || null, onClick: () => app.saveProjectFile(true) }, icon("download", 15), h("span", { text: "Save with media" })),
           h("button", { type: "button", class: "btn btn--ghost btn--sm", disabled: !app.project.clips.length || null, title: "A small file; import the same media to link it again", onClick: () => app.saveProjectFile(false) }, h("span", { text: "Without media" }))),
@@ -689,7 +691,7 @@
           key.on ? slider("Strength", { min: 0.02, max: 1.2, step: 0.01, get: () => C(app.project).key.sim, set: (p, v) => { C(p).key.sim = v; }, fmt: pct }) : null,
           key.on ? slider("Edge softness", { min: 0, max: 0.5, step: 0.01, get: () => C(app.project).key.smooth, set: (p, v) => { C(p).key.smooth = v; }, fmt: pct }) : null,
           key.on ? slider("Spill removal", { min: 0, max: 1, step: 0.01, get: () => C(app.project).key.spill, set: (p, v) => { C(p).key.spill = v; }, fmt: pct }) : null,
-          key.on && c.track === "main" ? h("p", { class: "ed-video-hint", text: "Put a background under it: move this clip to an overlay track, or set the project background colour." }) : null),
+          key.on && c.track === "main" ? h("p", { class: "ed-video-hint", text: "Put a background under it: move this clip to an overlay track, or set a background colour." }) : null),
           key.on ? `On · ${key.color}` : "Off");
         put("edit", section("Opacity and fades", false,
           anim("Opacity", "opacity", { min: 0, max: 1, step: 0.01, fmt: pct }),
@@ -808,7 +810,7 @@
           h("div", { class: "sx-seg ed-video-seg", role: "group", "aria-label": "Gap between cells" },
             ...[[0, "No gap"], [0.012, "Thin gap"], [0.03, "Wide gap"]].map(([v, t]) => h("button", { type: "button", "aria-pressed": String(layGap === v), text: t, onClick: (e) => { layGap = v; for (const x of e.currentTarget.parentNode.children) x.setAttribute("aria-pressed", String(x === e.currentTarget)); reapply(); } })))),
         h("label", { class: "sx-check ed-video-check" }, (() => { const i = h("input", { type: "checkbox" }); i.checked = layRound; i.addEventListener("change", () => { layRound = i.checked; reapply(); }); return i; })(), h("span", { text: "Rounded corners" })),
-        h("p", { class: "ed-video-hint", text: c ? "The clip and the pictures playing with it on other tracks share the screen, main track first." : "The selected clips share the screen, main track first. Clips that play at another time move up to play alongside the first." }),
+        h("p", { class: "ed-video-hint", text: c ? "The clip and the pictures playing with it on other tracks share the screen, main track first." : "The selected clips share the screen and start together, main track first." }),
         inBox ? h("button", { type: "button", class: "btn btn--ghost btn--sm ed-video-wide", onClick: () => app.clearLayout(ids) }, h("span", { text: "Full frame again" })) : null,
       ];
     }
@@ -1183,7 +1185,7 @@
       h("div", { class: "ed-video-dlg-head" }, h("h2", { text: helpTitle }), iconBtn("close", "Close", () => kbdDlg.close())),
       TOUCH ? h("dl", { class: "ed-video-kbdlist" }, ...GESTURES.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]))
         : h("dl", { class: "ed-video-kbdlist" }, ...SHORTCUTS.flatMap(([k, v]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: v })])),
-      TOUCH ? null : h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl where this list shows ⌘. Reverse (J) plays a pre-rendered backwards mix of the next 20 seconds; if a clip is still being prepared it is silent until ready." }));
+      TOUCH ? null : h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl for ⌘." }));
     app.root.append(kbdDlg);
     app.openShortcuts = () => { if (!kbdDlg.open) kbdDlg.showModal(); };
 
@@ -1233,7 +1235,7 @@
     /** Download the caption track as SRT or WebVTT. */
     app.exportCaptions = (fmt) => {
       const cues = V.captionCues(app.project);
-      if (!cues.length) { app.toast("There are no captions to export. Import an SRT or VTT file, or add captions in the Text panel."); return null; }
+      if (!cues.length) { app.toast("There are no captions to export. Add them in the Text panel."); return null; }
       const text = fmt === "vtt" ? V.toVtt(cues) : V.toSrt(cues);
       const blob = new Blob([text], { type: fmt === "vtt" ? "text/vtt" : "application/x-subrip" });
       const name = `${stemName()}.${fmt}`;
@@ -1359,7 +1361,7 @@
         summary = `${W}×${H} PNG of the frame at ${fmtTime(app.t, s.fps)}`;
       } else if (ex.format === "mp3") {
         summary = `MP3 · ${ex.mp3rate} kbps · stereo 48 kHz · ${fmtDur(dur)} · about ${fmtBytes(Math.round((dur * ex.mp3rate * 1000) / 8))}`;
-        note = "Sound only. The Rust engine encodes it in this tab; the first time loads the audio module (about 6 MB).";
+        note = "Sound only. Downloads about 6 MB the first time.";
         if (dur <= 0 || !app.project.clips.some((c) => (c.type === "audio" || c.type === "video") && !c.muted)) { disabled = true; note = "There is no sound in this project to export."; }
       } else if (ex.format === "gif") {
         const gh = Math.round((ex.gifW * H) / W / 2) * 2;

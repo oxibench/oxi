@@ -53,7 +53,7 @@
 
 /* body: strip | left | centre | right */
 .ed-video-body {
-  display: grid; grid-template-columns: 56px var(--ed-video-left-w) minmax(0, 1fr) var(--ed-video-right-w);
+  display: grid; grid-template-columns: 68px var(--ed-video-left-w) minmax(0, 1fr) var(--ed-video-right-w);
   min-height: 0; overflow: hidden;
 }
 .ed-video-strip {
@@ -235,7 +235,9 @@
 }
 .ed-video-tl-tname { font: 600 11px/1.2 var(--font-sans); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ed-video-tl-tbtns { display: flex; gap: 0; }
-.ed-video-tl-lane { position: relative; flex: none; height: 100%; touch-action: pan-x pan-y; }
+/* Clips stack inside their lane only (they are numbered from 10 up), so they pass under the track names and the playhead. */
+.ed-video-tl-lane { position: relative; isolation: isolate; flex: none; height: 100%; touch-action: pan-x pan-y; }
+.ed-video-tl-lane:has(> .ed-video-clip.is-moving) { z-index: 4; }
 .ed-video-tl-playhead { position: absolute; left: 0; top: 0; bottom: 0; z-index: 8; width: 2px; margin-left: -1px; background: var(--danger, #ef4444); pointer-events: none; will-change: transform; }
 .ed-video-tl-playhead::before { content: ""; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid var(--danger, #ef4444); }
 .ed-video-tl-snap { position: absolute; left: 0; top: 0; bottom: 0; z-index: 7; width: 1px; background: #facc15; pointer-events: none; }
@@ -335,6 +337,25 @@
 .ed-video-exstatus { min-height: 18px; font-size: 12.5px; color: var(--text-secondary); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
 .ed-video-meter { height: 6px; border-radius: 3px; background: var(--bg-sunken); overflow: hidden; }
 .ed-video-meter i { display: block; height: 100%; width: 0; background: var(--accent-primary); transition: width var(--dur-fast) linear; }
+/* auto captions */
+.ed-video-captions[open] { display: flex; flex-direction: column; }
+.ed-video-captions .ed-video-dlg-body { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.ed-video-captions .ed-video-ib:disabled { opacity: 0.4; cursor: default; }
+.ed-video-capform, .ed-video-capmodel, .ed-video-capprog { display: grid; gap: 12px; min-width: 0; }
+.ed-video-capform[inert], .ed-video-capmodel[inert] { opacity: 0.55; }
+.ed-video-capmodel .sx-sec__b { display: grid; gap: 8px; padding: 0; min-width: 0; }
+.ed-video-capmodel .sx-sec__b > :empty { display: none; }
+.ed-video-capprog[hidden] { display: none; }
+.ed-video-capline { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12.5px; }
+.ed-video-captime { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ed-video-meter.is-busy i { width: 30% !important; transition: none; animation: ed-video-capslide var(--dur-shimmer) linear infinite; }
+@keyframes ed-video-capslide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .ed-video-meter.is-busy i { animation: none; } }
+.ed-video-capmsg { display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--danger-surface); border: 1px solid color-mix(in oklab, var(--danger) 30%, transparent); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.ed-video-capmsg[hidden] { display: none; }
+.ed-video-capmsg b { color: var(--danger); font-weight: 600; }
+.ed-video-captions .ed-video-dlg-btns .ed-video-hint { flex: 1 0 100%; }
+
 .ed-video-kbdlist { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; padding: 16px 20px; max-height: 60dvh; overflow: auto; }
 .ed-video-kbdlist dt { white-space: nowrap; }
 .ed-video-kbdlist dd { margin: 0; color: var(--text-secondary); }
@@ -348,7 +369,7 @@
   .ed-video { --ed-video-left-w: 232px; --ed-video-right-w: 272px; }
 }
 @media (max-width: 980px) and (min-width: 761px) {
-  .ed-video-body { grid-template-columns: 56px var(--ed-video-left-w) minmax(0, 1fr); }
+  .ed-video-body { grid-template-columns: 68px var(--ed-video-left-w) minmax(0, 1fr); }
   .ed-video-right { position: absolute; right: 0; top: 48px; bottom: var(--ed-video-tl-h); width: var(--ed-video-right-w); z-index: 25; box-shadow: -8px 0 24px rgba(0,0,0,0.25); transform: translateX(100%); transition: transform var(--dur-base) var(--ease-standard); }
   .ed-video-right.is-open, .ed-video:has(.ed-video-clip.is-sel) .ed-video-right { transform: none; }
 }

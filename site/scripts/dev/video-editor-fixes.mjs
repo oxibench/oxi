@@ -198,7 +198,7 @@ try {
   check(near(t1 - t2, 1 / 30, 0.002) || near(t1 - t2, 1 / 25, 0.002), 'K held + J: one frame back', `${(t1 - t2).toFixed(4)} s`);
   check(await b.E(`!app.playing`), 'frame stepping leaves playback paused');
   const overlayText = await b.E(`[...document.querySelectorAll('.ed-video-kbd dt, .ed-video-kbd dd, .ed-video-kbd p')].map((x) => x.textContent).join(' | ')`);
-  check(/Press J or L again for 2× and 4×/.test(overlayText) && /pre-rendered backwards mix/.test(overlayText), 'the shortcut overlay explains J/K/L and the reverse sound');
+  check(/Press J or L again for 2× and 4×/.test(overlayText), 'the shortcut overlay explains J/K/L');
 
   /* ================= 5. import: paste, shell hand-over, unplayable */
   await clearAll();
