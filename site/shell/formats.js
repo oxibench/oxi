@@ -100,6 +100,7 @@
   };
 
   const BY_ID = {
+    "ai-transcribe": ["audio", "video"], "ai-upscale": ["image"],
     "convert-any": ["any"], "image-editor": ["image"], "video-editor": ["video"], "pdf-editor": ["pdf"], "audio-editor": ["audio"], "sheet-editor": ["xlsx", "ods", "csv"], "doc-editor": ["docx", "odt", "epub", "md", "html"],
     "images-to-pdf": ["image"], "text-to-pdf": ["text", "md"], "svg-to-png": ["svg"], "gif-to-video": ["gif"],
     "office-inspect": ["docx", "xlsx", "pptx"], "md-preview": ["md", "text"], "html-to-md": ["html"], "html-to-text": ["html"],
@@ -523,6 +524,20 @@
     return out;
   }
 
+  /* For a search with no match: the tools whose name or tags look most like what was typed (letter pairs shared),
+   * so a garbled word still leads somewhere. close is false when nothing is alike; the popular tools come then. */
+  const pairs = (w) => { const s = ` ${w} `; const out = new Set(); for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2)); return out; };
+  const alike = (a, b) => { let n = 0; for (const p of a) if (b.has(p)) n++; return (2 * n) / (a.size + b.size); };
+  function nearest(query, n = 4, tools = window.OXI_TOOLS || []) {
+    const qs = words(norm(query)).filter((t) => t.length > 2).map(pairs);
+    const scored = tools.map((tool) => {
+      const ws = words(norm(`${tool.name} ${tool.tags || ""}`)).filter((w) => w.length > 2).map(pairs);
+      return { tool, score: Math.max(0, ...qs.map((q) => Math.max(0, ...ws.map((w) => alike(q, w))))) };
+    }).filter((r) => r.score >= 0.5).sort((a, b) => b.score - a.score || Number(Boolean(b.tool.popular)) - Number(Boolean(a.tool.popular)));
+    if (scored.length) return { close: true, tools: scored.slice(0, n).map((r) => r.tool) };
+    return { close: false, tools: tools.filter((t) => t.popular).slice(0, n) };
+  }
+
   /* The target of a conversion query as Convert anything names formats (site/convert.js: "pdf to jpg" → "jpeg",
    * "to md" → "markdown"); null when there is none or it is a group word ("to image"). */
   const targetOf = (q) => {
@@ -530,5 +545,5 @@
     if (!d || GROUP_OF[d[1]]) return null;
     return { jpg: "jpeg", md: "markdown" }[d[1]] || d[1];
   };
-  window.OXI_FORMATS = { GROUPS, SYNONYMS, extOf, groupsOfName, inputsOf, acceptsFile, toolsForFile, search, hitsIn, words, norm, targetOf };
+  window.OXI_FORMATS = { GROUPS, SYNONYMS, extOf, groupsOfName, inputsOf, acceptsFile, toolsForFile, search, hitsIn, words, norm, targetOf, nearest };
 })();

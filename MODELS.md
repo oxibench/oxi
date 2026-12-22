@@ -37,6 +37,19 @@ Inference uses `rten`, a pure-Rust ONNX and `.rten` runtime, so it works the sam
 
 Files you supply have no manifest hash. They get the same path checks as manifest files: a relative name with no `..`, no absolute path, no symlink whose target leaves `model_dir`, and a size within the input limit. A model that fails to parse or run returns `E-ML-INFER`. `ml.models` reports whether each manifest file below is present and whether the hash matches.
 
+## Browser downloads
+
+The web app cannot fetch every source above: a page may only read a server that allows it (CORS), and the site's Content-Security-Policy (`site/_headers`) allows `huggingface.co` and its CDN (`*.hf.co`) only. The **Download model** button in the AI tools therefore uses the files below (`MODELS` in `site/simple-engine-wasm.js`), pinned to a commit, checks size and SHA-256 before storing them, and keeps them in the browser's own storage. A file chosen by hand is checked the same way. This is a list, not a table: every table row in this document is compared with the compiled manifest.
+
+- `matting/u2netp.onnx`: <https://huggingface.co/BritishWerewolf/U-2-Netp/resolve/7112208dbac3a3642496c8d54e2f0f9bb3dc1dc8/onnx/model.onnx>. Byte-identical to the table row (Apache-2.0).
+- `ocr/text-detection.onnx`: <https://huggingface.co/Nicolassuez/ocrs-models/resolve/6565f9134276e19cefcbadb094ee606cfe4c5360/text-detection.onnx>. Byte-identical to the table row (CC-BY-SA-4.0). A third-party copy, held to the table's hash.
+- `ocr/text-recognition.onnx`: <https://huggingface.co/robertknight/ocrs/resolve/df0edd170279ab971b53e094c627255a87e1a503/text-rec-checkpoint-s52qdbqt.onnx>. **Not the same file as the table row**: it is the `ocrs` author's own ONNX export of the recognition checkpoint `s52qdbqt`, 9713787 bytes, SHA-256 `3774cdfe8ba082a17c181d5ab0698f3ff2fd0def07cd2b9134faec9b1a191919` (CC-BY-SA-4.0). No byte-identical copy of the table's file that a browser can read was found. The page also accepts the table's file when chosen by hand. The command line still uses the table.
+- `whisper/tiny/*` and `whisper/base/*`: the same URLs as the table.
+- `upscale/realesr-general-x4v3.onnx`: the same URL as the table.
+- `RealESRGAN_x4plus` is not offered in the browser: the single-threaded WebAssembly build took more than 2.5 minutes for a 128×128 image.
+
+Nothing is downloaded until the button is pressed. Oxibench's own site hosts no weights; whether it should is a licence decision that has not been taken.
+
 SHA-256 values below were computed from the URLs on 13 Dec 2026 (the Whisper and Real-ESRGAN rows on 14 Dec 2026).
 
 | Model | Version | File | Bytes | SHA-256 | Licence | Source |
@@ -55,3 +68,7 @@ SHA-256 values below were computed from the URLs on 13 Dec 2026 (the Whisper and
 | u2netp | 1 | matting/u2netp.onnx | 4574861 | 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8 | Apache-2.0 | https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx |
 | realesr-general-x4v3 | v0.2.5.0 onnx@c6a9717 | upscale/realesr-general-x4v3.onnx | 4866417 | 1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112 | BSD-3-Clause | https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx |
 | realesrgan-x4plus | v0.1.0 onnx-fp16@1ce5efd | upscale/RealESRGAN_x4plus.onnx | 33732421 | 249541812cd304f157c230e5019e2710c3ae91204e7f5bb292cd792b4a44cd0d | BSD-3-Clause | https://huggingface.co/julienkay/Real-ESRGAN-onnx/resolve/1ce5efdac214aba21df96f678ccbb8f823c4ab56/onnx/RealESRGAN_x4plus.onnx |
+| umxhq | Zenodo 3370489 onnx@MixDirective | separate/umxhq-vocals.onnx | 35623512 | f27742bb52b24cb039614dc76d0764e279df3eb2a9d6daa82c6daee3369ec747 | MIT | https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/e06097d3193a4c3168b5ddd2a479a680b1176c16/model.onnx |
+| umxhq | Zenodo 3370489 onnx@MixDirective | separate/umxhq-drums.onnx | 35623507 | 471628e1e48138a634f962a89f622929980cf5485ed0a4e6e648e9dfcd1145d9 | MIT | https://huggingface.co/MixDirective/open-unmix-umxhq-drums-onnx/resolve/47785d6b58acbda9a4db7f37f63703ac512e45aa/model.onnx |
+| umxhq | Zenodo 3370489 onnx@MixDirective | separate/umxhq-bass.onnx | 35623502 | 8931033f04666fdcf300d610579351d74275a6c55dd4346009290c844033726f | MIT | https://huggingface.co/MixDirective/open-unmix-umxhq-bass-onnx/resolve/1e980d2915fe2c822925b2608d6d8e815d8d90e2/model.onnx |
+| umxhq | Zenodo 3370489 onnx@MixDirective | separate/umxhq-other.onnx | 35623507 | fe62c1d8fb8326c7e68540a675dfa186a2b131f763fb41050ea5e9a9859eb76e | MIT | https://huggingface.co/MixDirective/open-unmix-umxhq-other-onnx/resolve/5b743f7c74e1949ab43ba12077b357850bc75754/model.onnx |

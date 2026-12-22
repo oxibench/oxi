@@ -2,8 +2,10 @@
  *
  * E.wasm  runs the "wasm:*" tools (PDF, Office, archives, age, audio and video) through
  *         OxiClient (crates/oxi-wasm) in a Web Worker.
- * E.ml    runs the local-ML tools (OCR, background removal) through the engine's ML
- *         module, with model files the user adds once (kept in OPFS or IndexedDB).
+ * E.ml    runs the local-ML tools (OCR, background removal, speech to text, AI upscaling)
+ *         through the engine's ML module, with model files the user adds once: one press
+ *         downloads them from huggingface.co (resumable, SHA-256 checked), or the user picks
+ *         the files. They are kept in OPFS (IndexedDB as a fallback).
  * Both draw the same workbench page from a declarative spec (SPECS, ML_SPECS): the drop
  * zone and file list in the main column, options and the engine note in the rail, one
  * primary action, the engine download in bytes and per-file progress in the status line,
@@ -741,24 +743,43 @@
     },
   };
 
-  /* ------------------------------------------------ models (MODELS.md) */
+  /* ------------------------------------------------ models (MODELS.md)
+   * `url` is what the Download button fetches: the Hugging Face mirrors (MODELS.md, "Browser downloads"),
+   * pinned to one commit, which send CORS headers. `also` lists other exports the file picker accepts
+   * (the originals named in the manifest). */
+  const HF = (repo, rev, file) => `https://huggingface.co/${repo}/resolve/${rev}/${file}`;
+  const whisperModel = (size, rev, enc, dec) => ({
+    title: `Whisper ${size} (speech to text)`, licence: "Apache-2.0", needsAccept: false,
+    repo: `onnx-community/whisper-${size}`,
+    files: [
+      { path: `whisper/${size}/encoder_model.onnx`, bytes: enc[0], sha256: enc[1], url: HF(`onnx-community/whisper-${size}`, rev, "onnx/encoder_model.onnx") },
+      { path: `whisper/${size}/decoder_model_merged.onnx`, bytes: dec[0], sha256: dec[1], url: HF(`onnx-community/whisper-${size}`, rev, "onnx/decoder_model_merged.onnx") },
+      { path: `whisper/${size}/tokenizer.json`, bytes: 2480466, sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566", url: HF(`onnx-community/whisper-${size}`, rev, "tokenizer.json") },
+    ],
+  });
   const MODELS = {
     "u2netp": {
-      title: "U²-Net small (u2netp)", licence: "Apache-2.0", needsAccept: false,
-      // Checked 2026-12-14: GitHub release downloads send no Access-Control-Allow-Origin.
-      cors: false,
-      files: [{ path: "matting/u2netp.onnx", bytes: 4574861, sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8", url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" }],
+      title: "U²-Net small (u2netp)", licence: "Apache-2.0", needsAccept: false, repo: "BritishWerewolf/U-2-Netp",
+      files: [{ path: "matting/u2netp.onnx", bytes: 4574861, sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8", url: HF("BritishWerewolf/U-2-Netp", "7112208dbac3a3642496c8d54e2f0f9bb3dc1dc8", "onnx/model.onnx") }],
     },
     "ocrs-en": {
-      title: "ocrs English OCR (detection + recognition)", licence: "CC-BY-SA-4.0", needsAccept: true,
-      // Checked 2026-12-14: the S3 bucket sends no Access-Control-Allow-Origin.
-      cors: false,
+      title: "ocrs English OCR (detection + recognition)", licence: "CC-BY-SA-4.0", needsAccept: true, repo: "robertknight/ocrs",
       files: [
-        { path: "ocr/text-detection.onnx", bytes: 2499479, sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe", url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx" },
-        { path: "ocr/text-recognition.onnx", bytes: 9713177, sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5", url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx" },
+        { path: "ocr/text-detection.onnx", bytes: 2499479, sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe", url: HF("Nicolassuez/ocrs-models", "6565f9134276e19cefcbadb094ee606cfe4c5360", "text-detection.onnx") },
+        // The ocrs author's own ONNX export of the recognition checkpoint s52qdbqt.
+        { path: "ocr/text-recognition.onnx", bytes: 9713787, sha256: "3774cdfe8ba082a17c181d5ab0698f3ff2fd0def07cd2b9134faec9b1a191919", url: HF("robertknight/ocrs", "df0edd170279ab971b53e094c627255a87e1a503", "text-rec-checkpoint-s52qdbqt.onnx"), also: [{ bytes: 9713177, sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5" }] },
       ],
     },
+    "whisper-tiny": whisperModel("tiny", "ff4177021cc41f7db950912b73ea4fdf7d01d8e7", [32904992, "6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd"], [118553827, "8d20f4157407006e871d63ca0a3c54dddd7db33dfc4ee076960f1f8b2763ce3e"]),
+    "whisper-base": whisperModel("base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c", [82468078, "a9f3b752833b49e880dec91ee5b6d936112be7c3ea07c221024ba493439f46fe"], [208521528, "514903744bb1b45803ec571af99b31110491c6f77b0a154825866995fb124b73"]),
+    "realesr-general": {
+      title: "Real-ESRGAN general ×4", licence: "BSD-3-Clause", needsAccept: false, repo: "CoderViking/realesr-general-x4v3-onnx",
+      files: [{ path: "upscale/realesr-general-x4v3.onnx", bytes: 4866417, sha256: "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112", url: HF("CoderViking/realesr-general-x4v3-onnx", "c6a971706797c7502945a2b4c4274fce4900d4ab", "realesr-general-x4v3.onnx") }],
+    },
   };
+  const modelBytes = (id) => MODELS[id].files.reduce((n, f) => n + f.bytes, 0);
+  const sizesOf = (f) => [f.bytes, ...(f.also || []).map((a) => a.bytes)];
+  const hashesOf = (f) => [f.sha256, ...(f.also || []).map((a) => a.sha256)];
 
   /* Model bytes live in the Origin Private File System, or IndexedDB where OPFS
    * cannot be written from a page (no createWritable). Keys are the MODELS.md paths. */
@@ -804,7 +825,59 @@
       backend = "idb";
       return backend;
     }
+    /* Partial downloads: "<name>.part" in OPFS, or chunks held in memory where OPFS cannot be written. */
+    const memParts = new Map();
+    const partName = (p) => `${flat(p)}.part`;
     return {
+      async partSize(path) {
+        if ((await pick()) !== "opfs") return (memParts.get(path) || []).reduce((n, c) => n + c.byteLength, 0);
+        try { return (await (await (await opfsDir()).getFileHandle(partName(path))).getFile()).size; } catch { return 0; }
+      },
+      /** A writer that appends at `from`. What is written is kept when close() runs, also after a failure; it
+       *  also commits every 32 MB, so a closed tab loses little. */
+      async openPart(path, from) {
+        if ((await pick()) !== "opfs") {
+          const parts = from ? memParts.get(path) || [] : [];
+          memParts.set(path, parts);
+          return { async write(chunk) { parts.push(chunk); }, async close() {} };
+        }
+        const fh = await (await opfsDir()).getFileHandle(partName(path), { create: true });
+        let pos = from, pending = 0, w = await fh.createWritable({ keepExistingData: from > 0 });
+        return {
+          async write(chunk) {
+            await w.write({ type: "write", position: pos, data: chunk });
+            pos += chunk.byteLength;
+            pending += chunk.byteLength;
+            if (pending >= 32e6) { pending = 0; await w.close(); w = await fh.createWritable({ keepExistingData: true }); }
+          },
+          async close() { await w.close(); },
+        };
+      },
+      async partBytes(path) {
+        if ((await pick()) !== "opfs") return new Blob(memParts.get(path) || []).arrayBuffer();
+        return (await (await (await opfsDir()).getFileHandle(partName(path))).getFile()).arrayBuffer();
+      },
+      /** The verified partial file becomes the model file. */
+      async commitPart(path, buf) {
+        if ((await pick()) !== "opfs") {
+          await idb("readwrite", (s) => s.put(buf, path));
+          memParts.delete(path);
+          return;
+        }
+        const dir = await opfsDir();
+        const fh = await dir.getFileHandle(partName(path));
+        if (typeof fh.move === "function") {
+          await fh.move(flat(path));
+          return;
+        }
+        const w = await (await dir.getFileHandle(flat(path), { create: true })).createWritable();
+        await (await fh.getFile()).stream().pipeTo(w);
+        await dir.removeEntry(partName(path));
+      },
+      async removePart(path) {
+        memParts.delete(path);
+        try { if ((await pick()) === "opfs") await (await opfsDir()).removeEntry(partName(path)); } catch { /* none */ }
+      },
       async kind() { return pick(); },
       async size(path) {
         try {
@@ -845,10 +918,157 @@
     };
   })();
 
+  async function fileInstalled(f) { return sizesOf(f).includes(await modelStore.size(f.path)); }
   async function modelInstalled(id) {
-    for (const f of MODELS[id].files) if ((await modelStore.size(f.path)) !== f.bytes) return false;
+    if (!MODELS[id]) return false;
+    for (const f of MODELS[id].files) if (!(await fileInstalled(f))) return false;
     return true;
   }
+  /** Bytes of a model already on this device, finished files and partial ones. */
+  async function modelHave(id) {
+    let n = 0;
+    for (const f of MODELS[id].files) n += (await fileInstalled(f)) ? f.bytes : Math.min(f.bytes, await modelStore.partSize(f.path));
+    return n;
+  }
+
+  /* ------------------------------------------------ model downloads
+   * One download per model, shared by every open panel; it goes on if the user looks at another page.
+   * Nothing here runs without a press. A dropped connection is retried from where it stopped (Range),
+   * Cancel keeps what arrived, and a file is stored only when its SHA-256 matches. */
+  const downloads = new Map(); // id -> { loaded, total, checking, error, ctl, done, listeners }
+  const downloadState = (id) => downloads.get(id) || null;
+  const downloadListeners = new Set();
+  const tellDownloads = (id) => { for (const fn of downloadListeners) fn(id); };
+  const pause = (ms, signal) => new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+  const mlErr = (code, message, hint, fatal) => Object.assign(siteErr(code, message, hint), { fatal: Boolean(fatal) });
+  const mbOf = (n) => `${(n / 1e6).toFixed(n < 2e7 ? 1 : 0)} MB`;
+
+  async function checkSpace(need) {
+    try {
+      if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+      const e = await navigator.storage.estimate();
+      const free = (e.quota || 0) - (e.usage || 0);
+      if (e.quota && free < need) throw mlErr("E-ML-SPACE", `There is not enough storage for this model: it needs ${mbOf(need)}, and this browser allows ${mbOf(Math.max(0, free))} more.`, "Free some disk space, remove a model you no longer use, or leave private browsing.");
+    } catch (e) {
+      if (e && e.code === "E-ML-SPACE") throw e; /* no estimate: the write itself will say */
+    }
+  }
+
+  /** Fetch one model file into the store: resume, retry, verify. */
+  async function fetchFile(f, signal, onBytes) {
+    const resumable = f.bytes > 4e6; // small files may be sent compressed, which a Range request cannot continue
+    let have = resumable ? await modelStore.partSize(f.path) : 0;
+    if (have > f.bytes) have = 0;
+    if (!have) await modelStore.removePart(f.path);
+    for (let failures = 0; have < f.bytes; ) {
+      const start = have;
+      try {
+        const res = await fetch(f.url, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer", headers: have ? { Range: `bytes=${have}-` } : {}, signal });
+        if (have && res.status === 416) { have = 0; await modelStore.removePart(f.path); continue; }
+        if (!res.ok || !res.body) throw mlErr("E-ML-DOWNLOAD", `huggingface.co answered with HTTP ${res.status}.`, "Try again later, or choose the file yourself.", res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429);
+        if (have && res.status !== 206) have = 0; // the server sent the whole file again
+        const writer = await modelStore.openPart(f.path, have);
+        const reader = res.body.getReader();
+        try {
+          let chunks = [], n = 0;
+          const flush = async () => { if (!n) return; const all = new Uint8Array(n); let at = 0; for (const c of chunks) { all.set(c, at); at += c.length; } chunks = []; n = 0; await writer.write(all); };
+          try {
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (have + value.length > f.bytes) throw mlErr("E-ML-MODEL-HASH", "The download is larger than the model, so it is not the expected file. It was not kept.", "Try again, or choose the file yourself.", true);
+              chunks.push(value);
+              n += value.length;
+              have += value.length;
+              onBytes(have);
+              if (n >= 4e6) await flush();
+            }
+          } finally {
+            await flush(); // keep what arrived, so the next try continues from here
+          }
+        } finally {
+          await writer.close().catch(() => {});
+          reader.cancel().catch(() => {});
+        }
+        if (have < f.bytes) throw new TypeError("the connection closed early");
+      } catch (e) {
+        if (signal.aborted) throw signal.reason;
+        if (e && e.fatal) { await modelStore.removePart(f.path); throw e; }
+        if (e && e.name === "QuotaExceededError") throw mlErr("E-ML-SPACE", "This device ran out of storage while saving the model.", "Free some disk space and press Resume.");
+        have = resumable ? await modelStore.partSize(f.path) : 0;
+        onBytes(have);
+        failures = have > start ? 1 : failures + 1;
+        if (failures > 3) throw e && e.code ? e : mlErr("E-ML-DOWNLOAD", "The download kept failing. Check the connection; what has arrived is kept.", "Press Resume to continue.");
+        await pause(800 * 2 ** (failures - 1), signal);
+      }
+    }
+    onBytes(f.bytes);
+    let buf = await modelStore.partBytes(f.path);
+    if ((await sha256Hex(buf)) !== f.sha256) {
+      await modelStore.removePart(f.path);
+      throw mlErr("E-ML-MODEL-HASH", "The downloaded file does not match the expected SHA-256, so it was not kept.", "Press Download to try again, or choose the file yourself.");
+    }
+    await modelStore.commitPart(f.path, buf);
+    buf = null;
+  }
+
+  /** Download every missing file of model `id`. Resolves when it is installed. Call only from a press. */
+  function ensureModel(id, { signal, onProgress } = {}) {
+    let st = downloads.get(id);
+    if (!st || !st.done) {
+      st = { loaded: 0, total: modelBytes(id), checking: false, error: null, ctl: new AbortController(), done: null, listeners: new Set() };
+      downloads.set(id, st);
+      const run = async () => {
+        const files = MODELS[id].files;
+        let base = 0, last = 0, later = 0;
+        const send = () => {
+          clearTimeout(later);
+          later = 0;
+          last = Date.now();
+          for (const fn of st.listeners) fn({ loaded: st.loaded, total: st.total, checking: st.checking });
+          tellDownloads(id);
+        };
+        const report = (loaded, force) => {
+          st.loaded = loaded;
+          if (force || Date.now() - last >= 150) send();
+          else if (!later) later = setTimeout(send, 150); // the last number is never left stale when the stream stalls
+        };
+        report(await modelHave(id), true);
+        const missing = [];
+        for (const f of files) if (!(await fileInstalled(f))) missing.push(f);
+        const rest = st.total - st.loaded;
+        if (missing.length) await checkSpace(rest + Math.max(...missing.map((f) => f.bytes)) * 0.1 + 2e7);
+        for (const f of files) {
+          if (await fileInstalled(f)) { base += f.bytes; continue; }
+          await fetchFile(f, st.ctl.signal, (n) => { st.checking = n >= f.bytes; report(base + n, st.checking); });
+          st.checking = false;
+          base += f.bytes;
+          report(base, true);
+        }
+      };
+      st.done = run().then(
+        () => { downloads.delete(id); tellDownloads(id); },
+        (e) => {
+          st.done = null;
+          st.checking = false;
+          st.error = st.ctl.signal.aborted ? null : errInfo(e && e.code ? e : mlErr("E-ML-DOWNLOAD", `The model could not be downloaded: ${(e && e.message) || e}.`, "Press Resume, or choose the file yourself."));
+          tellDownloads(id);
+          throw st.ctl.signal.aborted ? mlErr("E-CANCELLED", "Cancelled.") : e;
+        });
+      st.done.catch(() => {});
+      tellDownloads(id);
+    }
+    if (onProgress) st.listeners.add(onProgress);
+    if (signal) {
+      const stop = () => st.ctl.abort();
+      if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+    }
+    return st.done;
+  }
+  const cancelDownload = (id) => { const st = downloads.get(id); if (st) st.ctl.abort(); };
 
   /** Hand stored model files to the engine worker (again after a worker restart). */
   async function installModels(client, ids) {
@@ -1212,6 +1432,24 @@
       ".xw-cancel{display:flex;justify-content:flex-end}",
       ".xw-model{display:grid;gap:10px;padding:12px;border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--bg-canvas)}",
       ".xw-model__h{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline}",
+      ".xw-model .sx-kv{display:flex;flex-wrap:wrap}.xw-model .sx-kv>div{flex:1 1 120px}",
+      ".xw-dl{display:grid;gap:6px}",
+      ".xw-dl__bar{height:6px;border-radius:999px;background:var(--bg-sunken);overflow:hidden}",
+      ".xw-dl__bar i{display:block;height:100%;width:0;background:var(--accent-primary);transition:width .15s linear}",
+      ".xw-dl__t{font:500 12.5px/18px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums}",
+      ".xw-nosample .sx-file__sample{display:none}",
+      ".xw-segs{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto;border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--bg-canvas)}",
+      ".xw-segs li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:8px 12px;font-size:14px;line-height:21px}",
+      ".xw-segs li+li{border-top:1px solid var(--border-subtle)}",
+      ".xw-segs time{font:500 12px/21px var(--font-mono);color:var(--text-tertiary);font-variant-numeric:tabular-nums}",
+      ".xw-cmp{position:relative;overflow:auto;max-height:520px;border-radius:var(--radius-md);background:repeating-conic-gradient(var(--bg-sunken) 0 25%, var(--bg-elevated) 0 50%) 0 0/20px 20px}",
+      ".xw-cmp__in{position:relative;margin:0 auto}",
+      ".xw-cmp__in img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}",
+      ".xw-cmp__in .xw-cmp__after{position:absolute;inset:0;height:100%}",
+      ".xw-cmp__line{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--accent-primary);pointer-events:none}",
+      ".xw-cmp__tag{position:absolute;top:8px;padding:2px 8px;border-radius:var(--radius-sm,6px);background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:12px;line-height:18px;color:var(--text-primary);pointer-events:none}",
+      ".xw-cmp__tag--l{left:8px}.xw-cmp__tag--r{right:8px}",
+      ".xw-split{display:grid;gap:6px}.xw-split input{width:100%}",
       ".xw-text{width:100%;min-height:180px;resize:vertical;font:400 14px/21px var(--font-sans)}",
       ".xw-colors{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end}",
       ".xw-field-color input[type=color]{width:56px;height:40px;padding:2px;border-radius:var(--radius-md);border:1px solid var(--border-control);background:var(--bg-elevated)}",
@@ -1434,6 +1672,7 @@
     let manifest = null;
     let mod = null;
     let modelsReady = !modelIds;
+    const idsNow = () => (typeof modelIds === "function" ? modelIds(values) : modelIds);
     let running = null; // { cancel(), cancelled }
     const objectUrls = new Set();
     const keepUrl = (blob) => { const u = URL.createObjectURL(blob); objectUrls.add(u); return u; };
@@ -1637,7 +1876,7 @@
     const drop = ctx.fileDrop({
       accept: spec.accept || "", multiple: Boolean(spec.multiple),
       label: spec.multiple ? "Drop files here or click to browse" : "Drop a file here or click to browse",
-      hint: spec.browserFirst ? "Processed in this tab by your browser and the Rust engine. Nothing is uploaded." : "Processed in this tab by the Rust engine. Nothing is uploaded.",
+      hint: modelIds ? "Processed on this device by the Rust engine. Your files are never uploaded." : spec.browserFirst ? "Processed in this tab by your browser and the Rust engine. Nothing is uploaded." : "Processed in this tab by the Rust engine. Nothing is uploaded.",
       onFiles: addFiles,
       // Our own sample for kinds the shell cannot make (video, GIF, Office files, archives).
       // spec.sampleValues fills options that make the sample do something (Trim gets a range).
@@ -1647,18 +1886,19 @@
         return got;
       } : undefined,
     });
+    if (spec.noSample) drop.classList.add("xw-nosample");
     ctx.input(spec.multiple ? "Files" : "File", drop, listEl, media);
 
     /* ---------------- models (E.ml) */
     let modelsUi = null;
     if (modelIds) {
-      modelsUi = modelsPanel(ctx, modelIds, async () => { await checkModels(); changed(); });
-      ctx.input(`Model${modelIds.length > 1 || MODELS[modelIds[0]].files.length > 1 ? "s" : ""} (one-time setup)`, modelsUi.node);
+      modelsUi = modelsPanel(ctx, idsNow(), async () => { await checkModels(); changed(); });
+      ctx.input("Model (one-time setup)", modelsUi.node);
     }
     async function checkModels() {
       if (!modelIds) return;
       let ok = true;
-      for (const id of modelIds) if (!(await modelInstalled(id))) ok = false;
+      for (const id of idsNow()) if (!(await modelInstalled(id))) ok = false;
       modelsReady = ok;
     }
 
@@ -1697,6 +1937,7 @@
     }
     function changed() {
       act.setLabel(labelOf(spec, values));
+      if (modelsUi && modelsUi.setIds(idsNow())) { modelsReady = false; checkModels().then(changed); }
       for (const [o, node] of fieldNodes) if (o.show) node.hidden = !o.show(values);
       if (!manifest) { act.setDisabled(true); return; }
       mod = currentModule();
@@ -1734,7 +1975,10 @@
       values.password = pwd.value;
       values.recipients = recip.value;
       let job;
+      if (spec.custom) { await runCustom(); return; }
       try { job = spec.job(values, files.slice()); } catch (e) { showErr(e); return; }
+      // Model runs take as long as they take (the engine's 60 s per file would stop them); Cancel is always there.
+      if (modelIds) job.timeout = 0;
       mod = currentModule();
       const tools = toolsOf(spec, values);
       if (!mod) { showErr(siteErr("E-SITE-MODULE", "This engine build has no module for these files and options.", "Check the file types, or use the command line in About.")); return; }
@@ -1805,6 +2049,35 @@
         name: plan.single ? `${stem}.${ext}` : `${stem}-${String(i + 1).padStart(width, "0")}.${ext}`,
         format: jpeg ? "jpeg" : "png", input: file.name, data: await b.arrayBuffer(),
       })));
+    }
+
+    /** A tool that runs its own way (speech to text, upscaling): spec.custom does the work and draws the result. */
+    async function runCustom() {
+      const stop = new AbortController();
+      running = { cancel() { cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…"; stop.abort(); } };
+      ctx.results(null);
+      clearView();
+      showCancel(true);
+      act.setDisabled(false);
+      const setBusy = (text, frac) => {
+        ctx.status("busy", text, typeof frac === "number" ? { progress: frac } : undefined);
+        act.setBusy(true, "Working…");
+        act.setProgress(typeof frac === "number" ? frac : null);
+      };
+      setBusy("Starting the engine…");
+      try {
+        const done = await spec.custom(files[0], values, { ctx, setBusy, signal: stop.signal, showView, keepUrl });
+        showCancel(false);
+        ctx.status(done && done.warn ? "warn" : "ok", done.message, done.warn ? { code: done.warn } : { autoHide: 8000 });
+      } catch (e) {
+        showCancel(false);
+        if (stop.signal.aborted || (e && e.code === "E-CANCELLED")) ctx.status("warn", "Cancelled. Nothing was saved.", { code: "E-CANCELLED" });
+        else showErr(e);
+      } finally {
+        running = null;
+        act.setProgress(null);
+        changed();
+      }
     }
 
     /** Run the job(s), with download progress in bytes, per-file progress and Cancel. */
@@ -2153,7 +2426,7 @@
       }
       changed();
       if (autoRun && files.length && !spec.manual && modelsReady && mod) {
-        try { spec.job(Object.assign({}, values, { password: "" }), files.slice()); } catch { return; }
+        try { if (spec.job) spec.job(Object.assign({}, values, { password: "" }), files.slice()); } catch { return; }
         act.run();
       }
     }, (e) => {
@@ -2176,55 +2449,92 @@
   /* ------------------------------------------------ Models panel */
   function modelsPanel(ctx, ids, onChange) {
     const { el } = ctx;
+    injectStyles();
+    let shown = ids.slice();
     const wrap = el("div", { class: "sx-sec__b" });
+    const cards = el("div", { class: "sx-sec__b" });
     const msg = el("div", {});
+    const foot = el("p", { class: "xw-note" });
+    wrap.append(cards, foot, msg);
+    const bars = new Map(); // id -> { bar, text }
+    const accepted = new Set();
     const showErr = (code, message, hint) => { msg.textContent = ""; msg.append(el("div", { class: "sx-msg sx-msg--err", role: "alert" }, `${message}${hint ? ` ${hint}` : ""} `, el("code", { text: code }))); };
+    const link = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer", text });
+    const button = (text, onClick, cls = "btn--ghost") => el("button", { type: "button", class: `btn btn--sm xw-tap ${cls}`, text, onClick });
+    let seq = 0;
     async function draw() {
-      wrap.textContent = "";
+      const my = ++seq;
       const kind = await modelStore.kind();
-      for (const id of ids) {
+      const nodes = [];
+      for (const id of shown) {
         const m = MODELS[id];
         const installed = await modelInstalled(id);
-        const total = m.files.reduce((s, f) => s + f.bytes, 0);
-        const accept = el("input", { type: "checkbox" });
-        const input = el("input", { type: "file", accept: ".onnx", multiple: m.files.length > 1, hidden: true });
-        const pickBtn = el("button", { type: "button", class: "btn btn--sm xw-tap btn--ghost", text: installed ? "Replace file…" : `Choose file${m.files.length > 1 ? "s" : ""}…`, onClick: () => input.click() });
-        const dlBtn = m.cors ? el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Download in browser", onClick: () => download(id) }) : null;
-        const gate = () => { const ok = !m.needsAccept || accept.checked; pickBtn.disabled = !ok; if (dlBtn) dlBtn.disabled = !ok; };
-        accept.addEventListener("change", gate);
-        gate();
+        const have = installed ? 0 : await modelHave(id);
+        const st = downloadState(id);
+        const busy = Boolean(st && st.done);
+        const total = modelBytes(id);
+        const many = m.files.length > 1;
+        const input = el("input", { type: "file", accept: ".onnx,.json", multiple: many, hidden: true });
         input.addEventListener("change", async () => {
           const fs = Array.from(input.files || []);
           input.value = "";
           await addFiles(id, fs);
         });
-        wrap.append(el("div", { class: "xw-model" },
+        const accept = el("input", { type: "checkbox", checked: accepted.has(id) });
+        const pickBtn = button(installed ? "Replace file…" : `Choose file${many ? "s" : ""}…`, () => input.click());
+        const getBtn = installed || busy ? null : button(have ? `Resume download (${mbOf(total - have)} left)` : `Download model (${mbOf(total)})`, () => { msg.textContent = ""; ensureModel(id).then(() => ctx.toast("Model stored on this device"), () => {}); }, "btn--primary");
+        const gate = () => { const ok = !m.needsAccept || installed || accepted.has(id); pickBtn.disabled = !ok || busy; if (getBtn) getBtn.disabled = !ok; };
+        accept.addEventListener("change", () => { if (accept.checked) accepted.add(id); else accepted.delete(id); gate(); });
+        gate();
+        let progress = null;
+        if (busy) {
+          const bar = el("i", {});
+          const text = el("span", { class: "xw-dl__t" });
+          progress = el("div", { class: "xw-dl", role: "status" }, el("div", { class: "xw-dl__bar" }, bar), text);
+          bars.set(id, { bar, text });
+          paint(id);
+        }
+        const fail = !busy && !installed && st && st.error;
+        nodes.push(el("div", { class: "xw-model", dataset: { model: id } },
           el("div", { class: "xw-model__h" },
             el("b", { text: m.title }),
-            el("span", { class: installed ? "fmt fmt--sheets" : "fmt", text: installed ? "Installed" : "Not installed" })),
-          el("dl", { class: "sx-kv" },
-            el("div", {}, el("dt", { text: "Size" }), el("dd", { class: "is-small", text: ctx.fmtBytes(total) })),
+            el("span", { class: installed ? "fmt fmt--sheets" : "fmt", text: installed ? "Installed" : busy ? "Downloading" : have ? "Partly downloaded" : "Not installed" })),
+          installed ? el("p", { class: "xw-note" }, `${mbOf(total)} · ${m.licence} · `, link(`https://huggingface.co/${m.repo}`, "huggingface.co")) : el("dl", { class: "sx-kv" },
+            el("div", {}, el("dt", { text: "Size" }), el("dd", { class: "is-small", text: mbOf(total) })),
             el("div", {}, el("dt", { text: "Licence" }), el("dd", { class: "is-small", text: m.licence })),
-            ...m.files.map((f) => el("div", {}, el("dt", { text: "File" }), el("dd", { class: "is-small" }, el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer", text: f.path.split("/").pop() }))))),
-          installed || m.cors ? null : el("p", { class: "xw-note" },
-            "The model's host does not allow downloads from web pages, so save the file", m.files.length > 1 ? "s" : "", " with the link", m.files.length > 1 ? "s" : "", " above, then choose ", m.files.length > 1 ? "them" : "it", " here. Each file is checked against its SHA-256."),
+            el("div", {}, el("dt", { text: "From" }), el("dd", { class: "is-small" }, link(`https://huggingface.co/${m.repo}`, "huggingface.co")))),
+          installed ? null : el("p", { class: "xw-note" }, "Downloading fetches the model from huggingface.co, which sees that request. Your own files are never sent anywhere. Or save the file", many ? "s" : "", " yourself (",
+            ...m.files.flatMap((f, i) => [i ? ", " : "", link(f.url, f.path.split("/").pop())]), ") and choose ", many ? "them" : "it", " here."),
           m.needsAccept && !installed ? el("label", { class: "sx-check" }, accept,
-            el("span", {}, "I accept the ", el("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer", text: "CC-BY-SA-4.0" }), " licence of these weights")) : null,
-          el("div", { class: "sx-btns" }, pickBtn, dlBtn,
-            installed ? el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Remove", onClick: async () => {
-              for (const f of m.files) await modelStore.remove(f.path);
-              if (clientP) {
-                try {
-                  const { client } = await clientP;
-                  if (typeof client.removeModel === "function") for (const f of m.files) await client.removeModel(f.path).catch(() => {});
-                } catch { /* engine not running */ }
-              }
-              await draw();
-              onChange();
-            } }) : null),
+            el("span", {}, "I accept the ", link("https://creativecommons.org/licenses/by-sa/4.0/", m.licence), " licence of these weights")) : null,
+          fail ? el("div", { class: "sx-msg sx-msg--err", role: "alert" }, `${st.error.message}${st.error.hint ? ` ${st.error.hint}` : ""} `, el("code", { text: st.error.code })) : null,
+          progress,
+          el("div", { class: "sx-btns" }, getBtn, busy ? button("Cancel download", () => cancelDownload(id)) : null, busy ? null : pickBtn,
+            installed || (have && !busy) ? button(installed ? "Remove" : "Discard partial file", () => remove(id)) : null),
           input));
       }
-      wrap.append(el("p", { class: "xw-note", text: `Models are stored on this device only (${kind === "opfs" ? "Origin Private File System" : "IndexedDB"}) and survive reloads.` }), msg);
+      if (my !== seq) return;
+      cards.replaceChildren(...nodes);
+      foot.textContent = `Models are stored on this device only (${kind === "opfs" ? "Origin Private File System" : "IndexedDB"}), survive reloads, and then work offline.`;
+    }
+    function paint(id) {
+      const st = downloadState(id), b = bars.get(id);
+      if (!st || !b) return;
+      b.bar.style.width = `${Math.min(100, (st.loaded / st.total) * 100)}%`;
+      b.text.textContent = st.checking ? "Checking the SHA-256…" : `${(st.loaded / 1e6).toFixed(1)} of ${mbOf(st.total)}`;
+    }
+    async function remove(id) {
+      const m = MODELS[id];
+      downloads.delete(id);
+      for (const f of m.files) { await modelStore.remove(f.path); await modelStore.removePart(f.path); }
+      if (clientP) {
+        try {
+          const { client } = await clientP;
+          if (typeof client.removeModel === "function") for (const f of m.files) await client.removeModel(f.path).catch(() => {});
+        } catch { /* engine not running */ }
+      }
+      await draw();
+      onChange();
     }
     async function addFiles(id, fs) {
       const m = MODELS[id];
@@ -2232,54 +2542,348 @@
       let added = 0;
       for (const file of fs) {
         const buf = await file.arrayBuffer();
-        const target = m.files.find((f) => f.bytes === buf.byteLength);
-        const hash = target ? await sha256Hex(buf) : null;
-        if (!target || hash !== target.sha256) {
+        const sized = m.files.filter((f) => sizesOf(f).includes(buf.byteLength));
+        const hash = sized.length ? await sha256Hex(buf) : null;
+        const target = sized.find((f) => hashesOf(f).includes(hash));
+        if (!target) {
           showErr("E-ML-MODEL-HASH", `${file.name} is not one of the ${m.title} files (its size or SHA-256 differs).`, `Expected ${m.files.map((f) => `${f.path.split("/").pop()} (${f.bytes} bytes)`).join(" or ")}.`);
           continue;
         }
         try {
           await modelStore.put(target.path, buf);
+          await modelStore.removePart(target.path);
           added++;
         } catch (e) {
           showErr("E-ML-STORE", `Could not store ${file.name}: ${e && e.message ? e.message : e}.`, "Private windows may block site storage.");
         }
       }
-      const errNode = msg.firstChild;
       if (added) ctx.toast(`Stored ${added} model file${added === 1 ? "" : "s"}`);
       await draw();
-      if (errNode) msg.append(errNode);
       onChange();
     }
-    async function download(id) {
-      const m = MODELS[id];
-      msg.textContent = "Downloading…";
-      try {
-        const fs = [];
-        for (const f of m.files) {
-          const r = await fetch(f.url, { mode: "cors", credentials: "omit" });
-          if (!r.ok) throw new Error(`${f.url}: HTTP ${r.status}`);
-          fs.push(new File([await r.arrayBuffer()], f.path.split("/").pop()));
-        }
-        await addFiles(id, fs);
-      } catch (e) {
-        showErr("E-ML-DOWNLOAD", `The browser could not download it: ${e && e.message ? e.message : e}.`, "Save the file with the link and choose it here.");
-      }
-    }
+    // Follow downloads started here or elsewhere; unhook when the panel has left the page.
+    let wasBusy = new Set();
+    let attached = false;
+    const watch = (id) => {
+      if (wrap.isConnected) attached = true;
+      else if (attached) { downloadListeners.delete(watch); return; }
+      if (!shown.includes(id)) return;
+      const st = downloadState(id);
+      const busy = Boolean(st && st.done);
+      if (busy && wasBusy.has(id) && bars.get(id)) { paint(id); return; }
+      if (busy) wasBusy.add(id); else wasBusy.delete(id);
+      draw().then(onChange);
+    };
+    downloadListeners.add(watch);
     draw();
-    return { node: wrap, refresh: draw };
+    return { node: wrap, refresh: draw, setIds(next) { if (next.join() === shown.join()) return false; shown = next.slice(); msg.textContent = ""; draw(); return true; } };
+  }
+
+  /* ------------------------------------------------ private ML workers
+   * Speech and upscaling get their own workers: Cancel ends them at once (terminate), and ending them after a
+   * run returns the hundreds of megabytes a model takes. */
+  async function mlWorker(ids, signal) {
+    const mod = await import(engineUrl("js/client.js"));
+    const client = new mod.OxiClient({
+      baseUrl: engineUrl(""), keepModels: false, sharedCancel: false,
+      createWorker: () => {
+        const w = new Worker(new URL("engine-worker.js", document.baseURI), { type: "module", name: "oxi-ml" });
+        w.addEventListener("message", (e) => { const d = e.data; if (d && d.oxi_fetch) for (const fn of fetchListeners) fn(d.oxi_fetch); });
+        return w;
+      },
+    });
+    const stop = () => client.terminate();
+    signal.addEventListener("abort", stop, { once: true });
+    const close = () => { signal.removeEventListener("abort", stop); client.terminate(); };
+    try {
+      await client.init();
+      for (const id of ids) for (const f of MODELS[id].files) await client.installModel(f.path, await modelStore.get(f.path));
+      if (signal.aborted) throw new Error("cancelled");
+    } catch (e) { close(); throw signal.aborted ? mlErr("E-CANCELLED", "Cancelled.") : e; }
+    return { client, close };
+  }
+  async function needModel(id) {
+    if (!(await modelInstalled(id))) throw mlErr("E-ML-MODEL-MISSING", `The ${MODELS[id].title} model is not on this device yet.`, "Download it first.");
+  }
+  const failureOf = (r) => r && r.summary && (r.summary.failures || [])[0];
+  function clock(sec) {
+    const t = Math.max(0, Math.round(sec));
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60);
+    return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(t % 60).padStart(2, "0")}`;
+  }
+  const about = (sec) => (sec < 90 ? `about ${Math.max(1, Math.round(sec / 5) * 5)} seconds` : `about ${Math.round(sec / 60)} minutes`);
+
+  /* ------------------------------------------------ speech to text */
+  const LANGUAGES = [["auto", "Detect automatically"], ["en", "English"], ["ar", "Arabic"], ["bn", "Bengali"], ["zh", "Chinese"], ["cs", "Czech"], ["da", "Danish"], ["nl", "Dutch"], ["fi", "Finnish"], ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"], ["hi", "Hindi"], ["hu", "Hungarian"], ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["ms", "Malay"], ["no", "Norwegian"], ["fa", "Persian"], ["pl", "Polish"], ["pt", "Portuguese"], ["ro", "Romanian"], ["ru", "Russian"], ["es", "Spanish"], ["sw", "Swahili"], ["sv", "Swedish"], ["ta", "Tamil"], ["th", "Thai"], ["tr", "Turkish"], ["uk", "Ukrainian"], ["ur", "Urdu"], ["vi", "Vietnamese"]];
+  const SPEECH_MAX_SECONDS = 3600;
+  const SPEECH_MAX_BYTES = 2e9;
+
+  /** 16 kHz mono WAV, the input Whisper wants, decoded by the browser (audio and the sound of videos). Null when
+   *  this browser cannot decode the file; the engine then reads it itself. */
+  async function wav16k(blob) {
+    if (typeof OfflineAudioContext === "undefined") return null;
+    let audio;
+    try { audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer()); } catch { return null; }
+    const n = audio.length;
+    const out = new ArrayBuffer(44 + n * 2);
+    const v = new DataView(out);
+    const tag = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
+    tag(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); tag(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); tag(36, "data"); v.setUint32(40, n * 2, true);
+    const pcm = new Int16Array(out, 44, n);
+    for (let c = 0; c < audio.numberOfChannels; c++) {
+      const ch = audio.getChannelData(c);
+      for (let i = 0; i < n; i++) pcm[i] += Math.max(-1, Math.min(1, ch[i])) * (32767 / audio.numberOfChannels);
+    }
+    return { data: out, duration: n / 16000 };
+  }
+
+  /** Speech to text on this device.
+   *  blob: an audio or video File/Blob. model: "tiny" | "base" (must be installed, see ensureModel).
+   *  language: "auto" or a code such as "en". onProgress({ stage: "decode" | "load" | "transcribe", done, total,
+   *  duration, elapsed }). signal: AbortSignal.
+   *  Resolves { segments: [{ start, end, text }], text, language, duration } (seconds; duration null if unknown). */
+  async function transcribe(blob, { model = "tiny", language = "auto", onProgress = () => {}, signal = new AbortController().signal } = {}) {
+    const id = `whisper-${model === "base" ? "base" : "tiny"}`;
+    await needModel(id);
+    const cancelled = () => mlErr("E-CANCELLED", "Cancelled.");
+    if (signal.aborted) throw cancelled();
+    if (blob.size > SPEECH_MAX_BYTES) throw mlErr("E-SITE-SIZE", "This file is too large to read in a browser tab (over 2 GB).", "Extract its sound first (Extract audio), then transcribe that.");
+    onProgress({ stage: "decode" });
+    const wav = await wav16k(blob);
+    if (signal.aborted) throw cancelled();
+    const tooLong = () => mlErr("E-SITE-DURATION", `This recording is longer than ${SPEECH_MAX_SECONDS / 60} minutes, more than a browser tab handles well.`, "Cut it into parts with Trim audio and transcribe each.");
+    if (wav && wav.duration > SPEECH_MAX_SECONDS) throw tooLong();
+    const duration = wav ? wav.duration : null;
+    const data = wav ? wav.data : await blob.arrayBuffer();
+    onProgress({ stage: "load", duration });
+    const session = await mlWorker([id], signal);
+    const t0 = performance.now();
+    let done = 0, total = 0;
+    const tell = () => onProgress({ stage: "transcribe", done, total, duration, elapsed: (performance.now() - t0) / 1000 });
+    const ticker = setInterval(tell, 1000);
+    try {
+      tell();
+      const name = wav ? "speech.wav" : blob.name || "speech";
+      const r = await session.client.run(
+        { timeout: 0, pipeline: { steps: [{ tool: "ml.transcribe", opts: { model: id.slice(8), lang: language, max_seconds: SPEECH_MAX_SECONDS } }] } },
+        [{ name, data }],
+        { module: "ml", onEvent: (ev) => { if (ev.event === "progress" && ev.unit === "window") { done = Number(ev.done) || 0; total = Number(ev.total) || 0; tell(); } } },
+      ).result;
+      const failed = failureOf(r);
+      if (failed) throw failed.code === "E-LIMIT-DURATION" ? tooLong() : failed;
+      const res = (((r.summary && r.summary.inspect) || [])[0] || {}).result;
+      if (!res) throw mlErr("E-SITE-EMPTY", "The engine returned no transcript.");
+      const segments = [];
+      for (const g of res.segments || []) {
+        const text = String(g.text || "").trim();
+        if (!text) continue;
+        const start = Math.max(0, Number(g.start) || 0);
+        let end = Math.max(start + 0.2, Number(g.end) || 0);
+        if (duration) end = Math.min(end, Math.max(duration, start + 0.2));
+        segments.push({ start, end, text });
+      }
+      return { segments, text: segments.map((g) => g.text).join(" "), language: res.language || language, duration };
+    } catch (e) {
+      throw signal.aborted ? cancelled() : e;
+    } finally {
+      clearInterval(ticker);
+      session.close();
+    }
+  }
+
+  const stamp = (sec, sep) => {
+    const ms = Math.max(0, Math.round(sec * 1000));
+    const p = (n, w = 2) => String(n).padStart(w, "0");
+    return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)}${sep}${p(ms % 1000, 3)}`;
+  };
+  const toSrt = (segments) => segments.map((g, i) => `${i + 1}\n${stamp(g.start, ",")} --> ${stamp(g.end, ",")}\n${g.text.replace(/-->/g, "→")}\n`).join("\n");
+  const toVtt = (segments) => `WEBVTT\n\n${segments.map((g) => `${stamp(g.start, ".")} --> ${stamp(g.end, ".")}\n${g.text.replace(/-->/g, "→").replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n")}`;
+
+  async function transcribeTool(file, values, { ctx, setBusy, signal, showView }) {
+    const { el } = ctx;
+    const t0 = performance.now();
+    const r = await transcribe(file, {
+      model: values.model, language: values.language, signal,
+      onProgress: (p) => {
+        if (p.stage === "decode") setBusy("Reading the sound…");
+        else if (p.stage === "load") setBusy(`Loading the model${p.duration ? ` · ${clock(p.duration)} of sound` : ""}…`);
+        else {
+          const frac = p.total > 1 && p.done > 0 ? p.done / p.total : null;
+          const left = frac ? (p.elapsed / frac) * (1 - frac) : null;
+          setBusy(`Transcribing${p.duration ? ` ${clock(p.duration)} of sound` : ""}: ${clock(p.elapsed)} so far${left ? `, ${about(left)} left` : ""}…`, frac);
+        }
+      },
+    });
+    const took = (performance.now() - t0) / 1000;
+    if (!r.segments.length) return { message: "No speech was found in this file.", warn: "E-ML-NO-SPEECH" };
+    const stem = stemOf(file.name);
+    const lang = (LANGUAGES.find(([c]) => c === r.language) || [null, r.language])[1];
+    const plain = `${r.segments.map((g) => g.text).join("\n")}\n`;
+    const srt = toSrt(r.segments), vtt = toVtt(r.segments);
+    const bytes = (t) => new TextEncoder().encode(t);
+    const list = el("ol", { class: "xw-segs", "aria-label": "Transcript" }, ...r.segments.map((g) => el("li", {}, el("time", { text: clock(g.start) }), el("span", { text: g.text }))));
+    showView(`Transcript · ${lang}`,
+      list,
+      el("div", { class: "sx-btns" },
+        ...[["Copy text", plain, "text"], ["Copy SRT", srt, "subtitles"], ["Copy VTT", vtt, "subtitles"]].map(([label, text, what]) =>
+          el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: label, onClick: () => ctx.copy(text, what) }))));
+    ctx.results([
+      { name: `${stem}.txt`, bytes: bytes(plain), mime: "text/plain" },
+      { name: `${stem}.srt`, bytes: bytes(srt), mime: "application/x-subrip" },
+      { name: `${stem}.vtt`, bytes: bytes(vtt), mime: "text/vtt" },
+    ], { zipName: `${stem}-transcript.zip`, title: "Transcript is ready" });
+    return { message: `Done in ${clock(took)}${r.duration ? ` for ${clock(r.duration)} of sound` : ""}. Language: ${lang}.` };
+  }
+
+  /* ------------------------------------------------ AI upscaling
+   * The image is cut into tiles that several workers upscale at once (each tile with a margin of context that is
+   * cut off again, so no seams), which is what makes this usable in a browser. */
+  const UPSCALE_MAX_IN = 2e6;
+  const TILE_CORE = 192, TILE_PAD = 32;
+  const upscaleWorkers = () => {
+    const cores = navigator.hardwareConcurrency || 4;
+    const small = matchMedia("(pointer: coarse)").matches || (navigator.deviceMemory || 8) < 4;
+    return Math.max(1, Math.min(small ? 2 : 6, cores - 2));
+  };
+  const canvasBlob = (canvas, type, quality) => new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(mlErr("E-ML-CANVAS", "This browser could not write an image that large.", "Use 2× or a smaller image."))), type, quality));
+  function canvasOf(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const g = c.getContext("2d");
+    if (!g || c.width !== w) throw mlErr("E-ML-CANVAS", "This browser cannot hold an image that large.", "Use 2× or a smaller image.");
+    return [c, g];
+  }
+
+  /** Upscale an image 2× or 4× with Real-ESRGAN on this device (model "realesr-general" must be installed).
+   *  onProgress({ done, total, elapsed }) counts tiles. Resolves { blob, width, height, inWidth, inHeight, seconds }. */
+  async function upscaleImage(blob, { scale = 4, type = "image/png", quality = 0.92, onProgress = () => {}, signal = new AbortController().signal } = {}) {
+    await needModel("realesr-general");
+    let bitmap;
+    try { bitmap = await createImageBitmap(blob); } catch { throw mlErr("E-SITE-IMAGE", "This browser cannot read that file as an image: it looks damaged, or it is a format it does not know.", "Convert it to PNG or JPEG first."); }
+    const w = bitmap.width, h = bitmap.height;
+    try {
+      if (w * h > UPSCALE_MAX_IN) throw mlErr("E-SITE-PIXELS", `This image is ${(w * h / 1e6).toFixed(1)} megapixels; the AI upscaler takes up to ${UPSCALE_MAX_IN / 1e6} here (it would take very long and may run out of memory).`, "Resize it smaller first, or crop the part you need.");
+      const [out, og] = canvasOf(w * scale, h * scale);
+      const tiles = [];
+      for (let y = 0; y < h; y += TILE_CORE) for (let x = 0; x < w; x += TILE_CORE) tiles.push([x, y]);
+      const sessions = [];
+      let next = 0, done = 0, failed = null;
+      const t0 = performance.now();
+      const stopAll = new AbortController();
+      signal.addEventListener("abort", () => stopAll.abort(), { once: true });
+      if (signal.aborted) stopAll.abort();
+      const worker = async () => {
+        const session = await mlWorker(["realesr-general"], stopAll.signal);
+        sessions.push(session);
+        while (next < tiles.length && !stopAll.signal.aborted) {
+          const [x, y] = tiles[next++];
+          const x0 = Math.max(0, x - TILE_PAD), y0 = Math.max(0, y - TILE_PAD);
+          const tw = Math.min(w, x + TILE_CORE + TILE_PAD) - x0, th = Math.min(h, y + TILE_CORE + TILE_PAD) - y0;
+          const [tile, tg] = canvasOf(tw, th);
+          tg.drawImage(bitmap, x0, y0, tw, th, 0, 0, tw, th);
+          const png = await (await canvasBlob(tile, "image/png")).arrayBuffer();
+          const r = await session.client.run({ format: "png", timeout: 0, pipeline: { steps: [{ tool: "ml.upscale", opts: { scale, tile: 256 } }] } }, [{ name: "tile.png", data: png }], { module: "ml" }).result;
+          const bad = failureOf(r);
+          if (bad) throw bad;
+          const made = (r.outputs || []).find((o) => o.data);
+          if (!made) throw mlErr("E-SITE-EMPTY", "The engine made no image.");
+          const part = await createImageBitmap(new Blob([made.data], { type: "image/png" }));
+          const cw = Math.min(TILE_CORE, w - x), ch = Math.min(TILE_CORE, h - y);
+          og.drawImage(part, (x - x0) * scale, (y - y0) * scale, cw * scale, ch * scale, x * scale, y * scale, cw * scale, ch * scale);
+          part.close();
+          onProgress({ done: ++done, total: tiles.length, elapsed: (performance.now() - t0) / 1000 });
+        }
+      };
+      onProgress({ done: 0, total: tiles.length, elapsed: 0 });
+      // The first failure stops the others.
+      await Promise.all(Array.from({ length: Math.min(upscaleWorkers(), tiles.length) }, () => worker().catch((e) => { failed = failed || e; stopAll.abort(); })));
+      for (const s of sessions) s.close();
+      if (signal.aborted) throw mlErr("E-CANCELLED", "Cancelled.");
+      if (failed) throw failed;
+      if (type === "image/jpeg") { og.globalCompositeOperation = "destination-over"; og.fillStyle = "#fff"; og.fillRect(0, 0, out.width, out.height); }
+      const result = await canvasBlob(out, type, quality);
+      return { blob: result, width: out.width, height: out.height, inWidth: w, inHeight: h, seconds: (performance.now() - t0) / 1000 };
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  /** Before and after, one over the other, with a divider the slider (or a drag on the picture) moves. */
+  function compareView(ctx, beforeUrl, afterUrl, width, height) {
+    const { el } = ctx;
+    const line = el("div", { class: "xw-cmp__line" });
+    const after = el("img", { class: "xw-cmp__after", src: afterUrl, alt: "Upscaled by AI" });
+    const inner = el("div", { class: "xw-cmp__in" }, el("img", { src: beforeUrl, alt: "Original, enlarged by the browser" }), after, line);
+    const box = el("div", { class: "xw-cmp" }, inner);
+    const slider = el("input", { type: "range", min: "0", max: "100", value: "50", "aria-label": "Compare: original on the left, upscaled on the right" });
+    const set = (pc) => { after.style.clipPath = `inset(0 0 0 ${pc}%)`; line.style.left = `${pc}%`; };
+    slider.addEventListener("input", () => set(Number(slider.value)));
+    set(50);
+    let full = false;
+    const fit = () => { inner.style.width = full ? `${width}px` : `min(100%, ${width}px, ${Math.round((480 * width) / height)}px)`; };
+    fit();
+    const zoom = el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Actual pixels", "aria-pressed": "false", onClick: () => {
+      full = !full;
+      zoom.setAttribute("aria-pressed", String(full));
+      zoom.textContent = full ? "Fit to view" : "Actual pixels";
+      fit();
+      if (full) { box.scrollLeft = (width - box.clientWidth) / 2; box.scrollTop = (height - box.clientHeight) / 2; }
+    } });
+    return el("div", { class: "xw-split" }, box, slider, el("div", { class: "sx-btns" }, el("span", { class: "xw-note", text: "Left: original. Right: AI upscaled." }), zoom));
+  }
+
+  async function upscaleTool(file, values, { ctx, setBusy, signal, showView, keepUrl }) {
+    const format = ["jpeg", "webp"].includes(values.format) ? values.format : "png";
+    const rate = ctx.prefs("tile-seconds", 0);
+    const r = await upscaleImage(file, {
+      scale: Number(values.scale) === 2 ? 2 : 4, type: `image/${format}`, signal,
+      onProgress: ({ done, total, elapsed }) => {
+        const per = done ? elapsed / done : Number(rate.get()) || 0;
+        const left = per ? per * (total - done) : 0;
+        setBusy(`Upscaling: ${done} of ${total} tile${total === 1 ? "" : "s"}${left ? `, ${about(left)} left` : ""}…`, total > 1 ? done / total : null);
+      },
+    });
+    rate.set(r.seconds / Math.max(1, Math.ceil(r.inWidth / TILE_CORE) * Math.ceil(r.inHeight / TILE_CORE)));
+    const bytes = new Uint8Array(await r.blob.arrayBuffer());
+    const name = `${stemOf(file.name)}-${values.scale === "2" ? 2 : 4}x.${format === "jpeg" ? "jpg" : format}`;
+    showView(`Compare · ${r.inWidth} × ${r.inHeight} → ${r.width} × ${r.height}`, compareView(ctx, keepUrl(file), keepUrl(r.blob), r.width, r.height));
+    ctx.results([{ name, bytes, mime: r.blob.type }]);
+    return { message: `Done in ${clock(r.seconds)}: ${r.width} × ${r.height} pixels.` };
   }
 
   /* ------------------------------------------------ E.ml (local ML tools) */
+  const OCR_LANG = "Reads English and other text in plain Latin letters. Other scripts (Cyrillic, Arabic, Bangla, Chinese…) and most accented letters are not read correctly.";
   const ML_SPECS = {
+    "transcribe": {
+      accept: "audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.mp4,.m4v,.mov,.webm,.mkv",
+      models: (v) => [`whisper-${v.model === "base" ? "base" : "tiny"}`], tools: ["ml.transcribe"], label: "Transcribe", noSample: true, manual: true,
+      opts: [
+        { key: "model", label: "Model", type: "select", def: "tiny", choices: [["tiny", "Tiny: faster (154 MB)"], ["base", "Base: more accurate (293 MB)"]] },
+        { key: "language", label: "Spoken language", type: "select", def: "auto", choices: LANGUAGES },
+      ],
+      help: "On a recent laptop, a 1-minute clip takes about 30 seconds with tiny and about 1 minute with base; slower computers and phones take longer. It needs about 2 GB of free memory. Files up to 1 hour. Check the text: the models mishear names and unclear speech.",
+      custom: transcribeTool,
+    },
+    "upscale": {
+      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.bmp,.gif,image/bmp,image/gif",
+      models: () => ["realesr-general"], tools: ["ml.upscale"], label: "Upscale", sample: "text-png", manual: true,
+      opts: [
+        { key: "scale", label: "Enlarge", type: "select", def: "4", choices: [["2", "2× (width and height doubled)"], ["4", "4×"]] },
+        { key: "format", label: "Save as", type: "select", def: "png", choices: [["png", "PNG (lossless)"], ["jpeg", "JPEG (smaller)"], ["webp", "WebP (smaller)"]] },
+      ],
+      help: `Real-ESRGAN redraws edges and texture; it invents detail, so it is not for evidence or small text you must read exactly. Images up to ${UPSCALE_MAX_IN / 1e6} megapixels; on a recent laptop each megapixel takes 2 to 3 minutes.`,
+      custom: upscaleTool,
+    },
     "ocr-pdf": {
-      accept: PDF_IN, models: ["ocrs-en"], tools: ["pdf.ocr", "ml.ocr"], fonts: true, label: "Make searchable", outFmt: "pdf",
+      accept: PDF_IN, models: ["ocrs-en"], tools: ["pdf.ocr", "ml.ocr"], fonts: true, label: "Make searchable", outFmt: "pdf", help: OCR_LANG,
       opts: [{ key: "dpi", label: "Recognition resolution", type: "select", def: "300", choices: [["200", "200 DPI (faster)"], ["300", "300 DPI"], ["400", "400 DPI (small print)"]] },
         { key: "force", label: "Also re-read pages that already have text", type: "check" }],
       job: (v) => ({ pipeline: { steps: [{ tool: "pdf.ocr", opts: Object.assign({ engine: "ml", dpi: Number(v.dpi) }, v.force ? { force: true } : {}) }] } }),
     },
     "ocr-doc": {
-      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", models: ["ocrs-en"], tools: ["ml.ocr"], label: "Recognize text", render: "ocr-text", sample: "text-png",
+      accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", models: ["ocrs-en"], tools: ["ml.ocr"], label: "Recognize text", render: "ocr-text", sample: "text-png", help: OCR_LANG,
       job: () => ({ pipeline: { steps: [{ tool: "ml.ocr", opts: { lang: "eng" } }] } }),
     },
     "lift": {
@@ -2319,5 +2923,7 @@
   }
 
   // For tests and the console: the pieces above, without the DOM.
-  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, zipStore };
+  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, zipStore,
+    // Local AI for editors (docs/overhaul/ai-tools.md): check, download (only on a user's press), run.
+    modelInstalled, ensureModel, cancelDownload, modelsPanel, transcribe, toSrt, toVtt, upscaleImage };
 })();

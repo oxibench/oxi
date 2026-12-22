@@ -383,15 +383,21 @@ const CASES = [
     const corner = g.getImageData(0, 0, 1, 1).data[3]; const mid = g.getImageData(400, 100, 1, 1).data;
     return { ok: r.kind === 'ok' && im.w === 800 && im.h === 200 && corner === 0 && mid[0] > 200 && mid[1] < 60, info: im.w + '×' + im.h + ', corner alpha ' + corner + ', centre ' + [...mid].join(',') };`),
   // ---------------- local ML (models are added by the user; this machine may not have them)
+  C('ai-transcribe', `
+    return { ok: (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()) && /Download model|Replace file/.test(T.root().textContent), info: 'models panel shown; action ' + (T.act().disabled ? 'waits' : 'ready') };`),
+  C('ai-upscale', `
+    const s = await T.sample();
+    return { ok: s[0] === 'sample-text.png' && (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()), info: 'sample ' + s[0] };`),
   C('apple-lift', `
+    for (let i = 0; i < 100 && !/Not installed|Installed/.test(T.root().textContent); i++) await new Promise((r) => setTimeout(r, 100));
     const m = T.root().textContent;
     return { ok: /Not installed|Installed/.test(m) && (/Installed/.test(m) && !/Not installed/.test(m) || T.act().disabled), info: 'models panel shown; action ' + (T.act().disabled ? 'waits for the model' : 'ready') };`),
   C('apple-ocr-doc', `
     const s = await T.sample();
-    return { ok: s[0] === 'sample-text.png' && /Not installed|Installed/.test(T.root().textContent), info: 'sample ' + s[0] + '; action ' + (T.act().disabled ? 'waits for the model' : 'ready') };`),
+    return { ok: s[0] === 'sample-text.png' && (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()), info: 'sample ' + s[0] + '; action ' + (T.act().disabled ? 'waits for the model' : 'ready') };`),
   C('apple-ocr-pdf', `
     const s = await T.sample();
-    return { ok: /\\.pdf$/.test(s[0]) && /Not installed|Installed/.test(T.root().textContent), info: 'sample ' + s[0] };`),
+    return { ok: /\\.pdf$/.test(s[0]) && (await (async () => { for (let i = 0; i < 100; i++) { if (/Not installed|Installed/.test(T.root().textContent)) return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()), info: 'sample ' + s[0] };`),
 ];
 
 /* ------------------------------------------------------------ edge cases */

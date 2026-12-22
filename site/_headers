@@ -5,10 +5,9 @@
 # COOP + COEP make the page cross-origin isolated, so the engine can cancel a run
 # through a SharedArrayBuffer. The CSP keeps everything on this origin: scripts,
 # workers and the WebAssembly engine ('wasm-unsafe-eval' allows compiling wasm,
-# not JS eval). connect-src lists the hosts of the ML model files in MODELS.md;
-# today none of them send CORS headers, so the page offers a file picker instead,
-# but a host that adds CORS works without a deploy. Styles allow 'unsafe-inline'
-# because index.html uses style="" attributes (no script can run through it).
+# not JS eval). connect-src allows huggingface.co and its CDN (*.hf.co, where /resolve/ redirects),
+# the only other hosts the page ever asks: for an ML model file, after the user presses Download. Styles allow
+# 'unsafe-inline' because index.html uses style="" attributes (no script can run through it).
 #
 # Caching. Everything is revalidated by default (Cloudflare serves an ETag, so a repeat request is a 304), which can
 # never leave anyone on old code; the service worker (coi-sw.js) is what makes repeat visits instant, and it updates
@@ -22,7 +21,7 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
   Cross-Origin-Resource-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://ocrs-models.s3-accelerate.amazonaws.com https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com https://huggingface.co https://cdn-lfs.huggingface.co https://cas-bridge.xethub.hf.co; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.hf.co; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(self), geolocation=()
