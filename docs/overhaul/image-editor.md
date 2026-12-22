@@ -45,3 +45,12 @@ New suite `site/scripts/dev/image-editor-design.mjs` (sections: effects text wra
 - `image-editor-design` (new): 172/172, 74–163 s depending on machine load.
 - `image-editor-pro` 163/163, `image-editor-features` 127/127, `image-editor-touch` 34/34, `image-editor-e2e` all passed, `image-editor-shell` 26/26.
 - `image-editor-large` 30/30 (6 of them new: effects on a 24 MP photo). On this shared, heavily loaded machine its older SwiftShader slider checks (Vignette, Grain, Levels, < 200 ms) sometimes miss. The editor from before this round misses them the same way (Vignette 622 ms in one run), so the misses are load, not a regression.
+
+## Round 2 (2026-12-22): several layers, align, groups
+
+- Select several layers with Shift-click, ⌘-click, a marquee or ⌥⌘A; move, nudge, resize and turn them as one.
+- Align to each other or to the canvas; distribute evenly.
+- Layer groups: a click picks the group, ⌘-click one member; collapse, hide, arrange, drag in and out, export a group.
+- Undo gives back the selection the undone edit acted on.
+- Suite: `image-editor-r2.mjs` (multi 23, align 8, groups 20).
+- Not built: ready-made templates, history thumbnails, export to several sizes at once, batch edits.

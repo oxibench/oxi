@@ -69,7 +69,7 @@
     eraser: ["M7 21l-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21", "M22 21H7", "M5 11l9 9"],
     highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"],
     shape: ["M3 3h10v10H3z", "M21 16a5 5 0 1 1-10 0 5 5 0 0 1 10 0z"],
-    redact: ["M4 4h7v7H4z", "M13 13h7v7h-7z", "M13 4h7v7h-7z", "M4 13h7v7H4z"],
+    redact: ["M4 5h16", "M4 19h11", "M4 9.5h16v5H4z", "M7 12h10"],
     eyedropper: ["M2 22l1-1h3l9-9", "M3 21v-3l9-9", "M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4z"],
     hand: ["M18 11V6a2 2 0 0 0-4 0v5", "M14 10V4a2 2 0 0 0-4 0v2", "M10 10.5V6a2 2 0 0 0-4 0v8", "M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"],
     zoom: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M21 21l-4.3-4.3", "M11 8v6", "M8 11h6"],
@@ -82,7 +82,7 @@
     minus: ["M5 12h14"],
     trash: ["M3 6h18", "M8 6V4h8v2", "M6 6l1 14h10l1-14"],
     duplicate: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
-    mergeDown: ["M12 3v12", "M7 10l5 5 5-5", "M5 21h14"],
+    mergeDown: ["M5 3h14v5H5z", "M12 8v7", "M9 12l3 3 3-3", "M5 17h14v4H5z"],
     flatten: ["M12 2l10 5-10 5L2 7z", "M2 17l10 5 10-5", "M2 12l10 5 10-5"],
     image: ["M3 3h18v18H3z", "M8.5 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z", "M21 15l-5-5L5 21"],
     rotateR: ["M21 12a9 9 0 1 1-3-6.7L21 8", "M21 3v5h-5"],
@@ -122,6 +122,15 @@
     history: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5", "M12 7v5l3 3"],
     wand: ["M15 4V2", "M15 16v-2", "M8 9h2", "M20 9h2", "M17.8 11.8L19 13", "M15 9h.01", "M17.8 6.2L19 5", "M3 21l9-9", "M12.2 6.2L11 5"],
     chevronDown: ["M6 9l6 6 6-6"],
+    chevronRight: ["M9 6l6 6-6 6"],
+    folder: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
+    ungroup: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M9 13h6"],
+    distH: ["M4 3v18", "M20 3v18", "M9.5 7h5v10h-5z"],
+    distV: ["M3 4h18", "M3 20h18", "M7 9.5h10v5H7z"],
+    template: ["M4 4h16v16H4z", "M4 9h16", "M9 9v11"],
+    replace: ["M4 7h11", "M12 4l3 3-3 3", "M20 17H9", "M12 14l-3 3 3 3"],
+    sizes: ["M3 9h8v12H3z", "M13 5h8v16h-8z", "M7 3v3", "M17 2v1"],
+    batch: ["M7 3h12a2 2 0 0 1 2 2v12", "M4 7h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z", "M6 17l3-4 2 2 2-3 2 5"],
     chevronUp: ["M18 15l-6-6-6 6"],
     help: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6", "M12 17h.01"],
     sun: ["M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M12 2v2", "M12 20v2", "M4.9 4.9l1.4 1.4", "M17.7 17.7l1.4 1.4", "M2 12h2", "M20 12h2", "M4.9 19.1l1.4-1.4", "M17.7 6.3l1.4-1.4"],
@@ -135,7 +144,7 @@
     select: ["M4 7V4h3", "M10 4h4", "M17 4h3v3", "M20 10v4", "M20 17v3h-3", "M14 20h-4", "M7 20H4v-3", "M4 14v-4"],
     lasso: ["M7.5 16.2C4.8 15.2 3 13.2 3 11c0-3.9 4-7 9-7s9 3.1 9 7-4 7-9 7c-.9 0-1.8-.1-2.6-.3", "M7 15.5a2 2 0 1 0 1.4 3.4c.5.6.6 1.4.1 2.1"],
     fill: ["M19 11l-8-8-8.5 8.5a2.1 2.1 0 0 0 0 3l5 5a2.1 2.1 0 0 0 3 0z", "M5 2l5 5", "M2.5 13H18", "M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z"],
-    gradient: ["M4 4h16v16H4z", "M8 4v16", "M12 4v16", "M16 4v16"],
+    gradient: ["M4 4h16v16H4z", "M4 14L14 4", "M4 20L20 4", "M10 20L20 10"],
     stamp: ["M5 22h14", "M19.3 13.7A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.7-.3-1.3-.7-1.8z", "M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"],
     heal: ["M2 8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z", "M6 6v12", "M18 6v12", "M10 10h.01", "M14 10h.01", "M10 14h.01", "M14 14h.01"],
     mask: ["M3 3h18v18H3z", "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"],
@@ -2125,6 +2134,7 @@ void main() {
     retouch: { mode: "spot", size: 40, hard: 0.5, amt: 0.5 },
     mask: { hide: true },
     bgTol: 40,
+    align: "selection", // several layers: align to their own box, or to the canvas
     cut: { size: 24, mode: "keep" }, // background refine strokes: screen pixels, and keep / remove / box
     recent: ["#ffffff", "#000000", "#f27842", "#ffd166", "#06d6a0", "#118ab2", "#ef476f", "#8338ec"],
     exp: { fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, long: 2048, limit: false, maxKB: 500, trim: false },
@@ -2159,12 +2169,19 @@ void main() {
     const phoneMq = matchMedia("(max-width: 760px)");
     let alive = true;
 
+    // The selection: one primary layer (S.sel, whose settings the panels show) and any number of others (Shift-click,
+    // a marquee, a group). Setting S.sel directly selects that layer alone.
+    let selId = null, selMore = [];
     const S = {
-      doc: null, sel: null, tool: "move", prevTool: "move", tab: "tool", fit: true, hist: [], hi: -1, crop: null,
+      get sel() { return selId; },
+      set sel(v) { selId = v || null; selMore = []; },
+      doc: null, tool: "move", prevTool: "move", tab: "tool", fit: true, hist: [], hi: -1, crop: null,
       compare: false, compareHold: false, editing: null, editBefore: "", live: null, sheet: false, busy: false,
       pickFor: null, guides: [], hover: null, pointer: null,
       maskEdit: null, cloneSrc: null, cloneOff: null, pickSrc: false, distort: false,
       cut: null, // the layer id whose background cut is being refined (Keep / Remove strokes, a box)
+      closed: new Set(), // groups folded up in the Layers panel
+      pick: false,       // touch: row taps add to the selection
     };
     const V = { z: 1, x: 0, y: 0 };
     const sources = new Map();
@@ -2907,13 +2924,25 @@ void main() {
       const D = S.doc;
       x.save();
       if (S.crop) { drawCrop(x); x.restore(); return; }
-      if (S.hover && S.hover !== S.sel && !act && (S.tool === "move" || S.tool === "text")) {
+      if (S.hover && !isSelected(S.hover) && !act && (S.tool === "move" || S.tool === "text")) {
         const H = layerById(S.hover);
         if (H) { x.strokeStyle = accent; x.globalAlpha = 0.7; x.lineWidth = 1; outlinePath(x, H); x.stroke(); x.globalAlpha = 1; }
       }
       drawSelectionOverlay(x);
       if (S.cut) { drawCutOverlay(x); if (S.pointer && set.cut.mode !== "box" && !(act && act.type === "pan")) { const r = Math.max(1, set.cut.size / 2); x.beginPath(); x.arc(S.pointer[0], S.pointer[1], r, 0, Math.PI * 2); x.strokeStyle = "rgba(0,0,0,0.7)"; x.lineWidth = 3; x.stroke(); x.strokeStyle = "rgba(255,255,255,0.95)"; x.lineWidth = 1.25; x.stroke(); } x.restore(); return; }
-      const L = selLayer();
+      if (act && act.type === "marq" && act.moved) {
+        const [ax, ay] = toS(...act.a), [bx, by] = toS(...act.b);
+        x.fillStyle = rgba(accent.startsWith("#") ? accent : "#f27842", 0.1);
+        x.fillRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+        x.strokeStyle = accent; x.lineWidth = 1;
+        x.strokeRect(Math.round(Math.min(ax, bx)) + 0.5, Math.round(Math.min(ay, by)) + 0.5, Math.round(Math.abs(bx - ax)), Math.round(Math.abs(by - ay)));
+        x.globalAlpha = 0.8;
+        for (const id of act.hits || []) { const H = layerById(id); if (H) { outlinePath(x, H); x.stroke(); } }
+        x.globalAlpha = 1;
+      }
+      const multi = isMulti();
+      if (multi && !S.editing && !["hand", "zoom", "picker", "select", "retouch", "fill"].includes(S.tool)) drawMultiOverlay(x);
+      const L = multi ? null : selLayer();
       if (L && L.visible && L.type !== "adjust" && !S.editing && !["hand", "zoom", "picker", "select", "retouch", "fill"].includes(S.tool)) {
         x.strokeStyle = accent;
         x.lineWidth = 1.5;
@@ -2952,6 +2981,41 @@ void main() {
       }
       x.restore();
       void D;
+    }
+    function drawMultiOverlay(x) {
+      x.save();
+      x.strokeStyle = accent; x.lineWidth = 1; x.globalAlpha = 0.85;
+      for (const L of selLayers()) { if (!L.visible) continue; if (isLine(L)) { const [a, b] = handlesOf(L).map((q) => q.p); x.beginPath(); x.moveTo(...a); x.lineTo(...b); } else outlinePath(x, L); x.stroke(); }
+      x.globalAlpha = 1;
+      if (act && act.type === "mrot") {
+        // While turning, the box turns with the layers.
+        const B = act.box0, c = [B.cx, B.cy];
+        const P = [[B.l, B.t], [B.r, B.t], [B.r, B.b], [B.l, B.b]].map(([a, b]) => toS(...rotAbout(a, b, c[0], c[1], act.ang || 0)));
+        x.setLineDash([5, 4]); x.lineWidth = 1.5; x.beginPath(); P.forEach((q, i) => (i ? x.lineTo(...q) : x.moveTo(...q))); x.closePath(); x.stroke(); x.setLineDash([]);
+        x.restore();
+        return;
+      }
+      const B = selBox();
+      if (!B) { x.restore(); return; }
+      const [ax, ay] = toS(B.l, B.t), [bx, by] = toS(B.r, B.b);
+      x.lineWidth = 1.5; x.setLineDash([5, 4]);
+      x.strokeRect(Math.round(ax) + 0.5, Math.round(ay) + 0.5, Math.round(bx - ax), Math.round(by - ay));
+      x.setLineDash([]);
+      if (S.tool === "move" && !selLayers().some((l) => l.locked)) {
+        const q = coarse ? 1.6 : 1;
+        for (const hd of multiHandles()) {
+          x.fillStyle = "#ffffff";
+          if (hd.k === "mrot") { x.beginPath(); x.moveTo(...hd.base); x.lineTo(...hd.p); x.stroke(); x.beginPath(); x.arc(hd.p[0], hd.p[1], 5.5 * q, 0, Math.PI * 2); x.fill(); x.stroke(); }
+          else { x.beginPath(); x.rect(hd.p[0] - 4.5 * q, hd.p[1] - 4.5 * q, 9 * q, 9 * q); x.fill(); x.stroke(); }
+        }
+      }
+      // How many are selected, under the box.
+      const label = `${selIds().length} layers`;
+      x.font = "600 11px system-ui, sans-serif";
+      const tw = x.measureText(label).width + 12, lx = clamp((ax + bx) / 2 - tw / 2, 2, stageW - tw - 2), ly = clamp(by + 8, 2, stageH - 22);
+      x.fillStyle = accent; roundRectPath(x, lx, ly, tw, 20, 5); x.fill();
+      x.fillStyle = "#ffffff"; x.textBaseline = "middle"; x.fillText(label, lx + 6, ly + 10);
+      x.restore();
     }
     /** Marching ants around the selection, the shape being dragged, the gradient line and the clone source. */
     function drawSelectionOverlay(x) {
@@ -3091,12 +3155,103 @@ void main() {
       S.sel = L.id;
     }
     function select(id) {
-      if (S.sel === id) return;
+      if (S.sel === id && !selMore.length) return;
       endTextEdit();
       S.sel = id;
       if (S.maskEdit && S.maskEdit !== id) setMaskEdit(null, true);
       requestDraw();
       renderPanel();
+    }
+    /* ---------------------------------------------------------- several layers at once, and groups
+       Groups live in the document: D.groups = [{ id, name, open }], and each member layer has L.group = its id. A group's
+       members are always next to each other in D.layers (normGroups keeps it so); one level, no groups inside groups. */
+    /** Every selected layer id, in stacking order (bottom first). */
+    function selIds() {
+      if (!S.doc || !selId) return [];
+      const want = new Set([selId, ...selMore]);
+      return S.doc.layers.filter((l) => want.has(l.id)).map((l) => l.id);
+    }
+    const selLayers = () => selIds().map(layerById).filter(Boolean);
+    const isMulti = () => selMore.length > 0 && selIds().length > 1;
+    const isSelected = (id) => id === selId || selMore.includes(id);
+    /** Select exactly these layers; primary (or the topmost) is the one the panels show. */
+    function setSels(ids, primary, quiet) {
+      const have = new Set(S.doc ? S.doc.layers.map((l) => l.id) : []);
+      const list = [...new Set(ids)].filter((id) => have.has(id));
+      endTextEdit();
+      const p = list.includes(primary) ? primary : list[list.length - 1] || null;
+      selId = p;
+      selMore = list.filter((id) => id !== p);
+      if (S.maskEdit && S.maskEdit !== p) setMaskEdit(null, true);
+      if (quiet) return;
+      requestDraw();
+      renderPanel();
+    }
+    const groupsOf = (D = S.doc) => (D && Array.isArray(D.groups) ? D.groups : []);
+    const groupById = (gid, D = S.doc) => (gid ? groupsOf(D).find((g) => g.id === gid) || null : null);
+    const membersOf = (gid, D = S.doc) => (D && gid ? D.layers.filter((l) => l.group === gid) : []);
+    /** What a click on the canvas picks: the layer's whole group, or the layer alone. */
+    const unitOf = (L) => (L.group && groupById(L.group) ? membersOf(L.group).map((l) => l.id) : [L.id]);
+    /** The group whose members are exactly the selection (or null). */
+    function selGroup() {
+      const ids = selIds();
+      if (!ids.length) return null;
+      const L = layerById(ids[0]);
+      const g = L && groupById(L.group);
+      if (!g) return null;
+      const m = membersOf(g.id);
+      return m.length === ids.length && m.every((l) => isSelected(l.id)) ? g : null;
+    }
+    /** Keep each group's members together (at the place of its topmost member) and drop empty or unknown groups. */
+    function normGroups(D) {
+      if (!D || !Array.isArray(D.groups)) { if (D) for (const L of D.layers) if (L.group) delete L.group; return; }
+      const known = new Set(D.groups.map((g) => g.id));
+      for (const L of D.layers) if (L.group && !known.has(L.group)) delete L.group;
+      D.groups = D.groups.filter((g) => D.layers.some((l) => l.group === g.id));
+      for (const g of D.groups) {
+        const idx = [];
+        D.layers.forEach((l, i) => { if (l.group === g.id) idx.push(i); });
+        if (idx[idx.length - 1] - idx[0] === idx.length - 1) continue;
+        // Gather the members just under where the topmost one was.
+        const members = idx.map((i) => D.layers[i]);
+        const below = D.layers.slice(0, idx[idx.length - 1]).filter((l) => l.group !== g.id).length;
+        const rest = D.layers.filter((l) => l.group !== g.id);
+        rest.splice(below, 0, ...members);
+        D.layers = rest;
+      }
+      if (!D.groups.length) delete D.groups;
+    }
+    /** Units for arranging (bottom first): the selected layers as one block where the topmost of them is, other groups
+     *  as blocks, every other layer alone. */
+    function arrangeUnits(D, sel) {
+      const rest = D.layers.filter((l) => !sel.has(l.id));
+      const units = [];
+      for (const L of rest) {
+        const last = units[units.length - 1];
+        if (L.group && last && last.group === L.group) last.layers.push(L);
+        else units.push({ group: L.group || null, layers: [L] });
+      }
+      const selUnit = { sel: true, layers: D.layers.filter((l) => sel.has(l.id)) };
+      if (!selUnit.layers.length) return { units, selUnit: null };
+      const topIdx = D.layers.findIndex((l) => l.id === selUnit.layers[selUnit.layers.length - 1].id);
+      const below = D.layers.slice(0, topIdx).filter((l) => !sel.has(l.id)).length;
+      let n = 0, ui = 0;
+      while (ui < units.length && n + units[ui].layers.length <= below) { n += units[ui].layers.length; ui++; }
+      if (n < below) ui++; // the topmost selected layer was inside another group: the block goes above that group
+      units.splice(ui, 0, selUnit);
+      return { units, selUnit };
+    }
+    /** Union of the selected layers' boxes (document pixels). */
+    function selBox(ids = selIds()) {
+      let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+      for (const id of ids) {
+        const L = layerById(id);
+        if (!L) continue;
+        const q = bboxOf(L);
+        l = Math.min(l, q.l); t = Math.min(t, q.t); r = Math.max(r, q.r); b = Math.max(b, q.b);
+      }
+      if (!Number.isFinite(l)) return null;
+      return { l, t, r, b, cx: (l + r) / 2, cy: (t + b) / 2, w: r - l, h: b - t };
     }
     function adjTarget() {
       const L = selLayer();
@@ -3165,12 +3320,13 @@ void main() {
     }
     function commit(label, o = {}) {
       if (!S.doc) return;
+      normGroups(S.doc);
       const last = S.hist[S.hi];
       const snap = structuredClone(S.doc);
       if (last && JSON.stringify(last.doc) === JSON.stringify(snap)) { if (o.panel !== false) renderPanel(); return; }
       S.hist.length = S.hi + 1;
-      if (o.merge && last && last.label === label && Date.now() - last.t < 1200 && S.hi > 0) S.hist[S.hi] = { label, doc: snap, sel: S.sel, t: Date.now() };
-      else S.hist.push({ label, doc: snap, sel: S.sel, t: Date.now() });
+      if (o.merge && last && last.label === label && Date.now() - last.t < 1200 && S.hi > 0) S.hist[S.hi] = { label, doc: snap, sel: S.sel, more: selMore.slice(), t: Date.now() };
+      else S.hist.push({ label, doc: snap, sel: S.sel, more: selMore.slice(), t: Date.now() });
       while (S.hist.length > HIST_MAX) S.hist.shift();
       S.hi = S.hist.length - 1;
       updateUndo();
@@ -3188,6 +3344,7 @@ void main() {
       S.hi = i;
       S.doc = structuredClone(e.doc);
       S.sel = layerById(e.sel) ? e.sel : null;
+      if (S.sel && e.more) selMore = e.more.filter((id) => id !== S.sel && layerById(id));
       if (S.maskEdit && !(layerById(S.maskEdit) || {}).lmask) setMaskEdit(null, true);
       if (S.cut && !cutOpOf(layerById(S.cut))) setCut(null, true);
       if (S.crop) initCrop();
@@ -3199,6 +3356,16 @@ void main() {
       requestDraw(true);
       renderPanel();
     }
+    /** Keep the current history step's selection up to date, so undoing the next edit selects what that edit acted on
+     *  (a selection change alone is not a step). Skipped while a layer that is not in that step yet is selected. */
+    function noteSel() {
+      const e = S.hist[S.hi];
+      if (!e || !S.doc) return;
+      const ids = selIds();
+      if (!ids.every((id) => e.doc.layers.some((l) => l.id === id))) return;
+      e.sel = S.sel; e.more = selMore.slice();
+    }
+    for (const type of ["pointerdown", "pointermove", "keydown", "click"]) on(window, type, (e) => { if (type !== "pointermove" || e.buttons) noteSel(); }, true);
     const undo = () => goHist(S.hi - 1);
     const redo = () => goHist(S.hi + 1);
     function updateUndo() {
@@ -3321,7 +3488,8 @@ void main() {
       if (!S.doc || S.tool !== "move") return;
       const [dx, dy] = toD(...stagePt(e));
       const L = hitLayer(dx, dy);
-      if (L && L.type === "text") startTextEdit(L);
+      if (L && L.type === "text") { if (selMore.length) setSels([L.id], L.id); startTextEdit(L); }
+      else if (L && L.group) setSels([L.id], L.id); // a double-click goes into the group: just this layer
     });
     on(canvas, "wheel", (e) => {
       if (!S.doc) return;
@@ -3346,6 +3514,9 @@ void main() {
       if (S.crop) {
         const c = cropZone(p);
         cur = c.kind === "h" ? (c.hx && c.hy ? (c.hx === c.hy ? "nwse-resize" : "nesw-resize") : c.hx ? "ew-resize" : "ns-resize") : c.kind === "move" ? "move" : "alias";
+      } else if (isMulti() && S.tool === "move") {
+        const hd = hitMultiHandle(p);
+        if (hd) cur = hd.k === "mrot" ? "alias" : hd.i % 2 ? "nesw-resize" : "nwse-resize";
       } else if (L && handlesShown(L) && !L.locked) {
         const hd = hitHandle(L, p);
         if (hd) cur = hd.k === "rot" ? "alias" : hd.k === "end" ? "pointer" : hd.k === "persp" ? "crosshair" : resizeCursor(hd, L);
@@ -3385,7 +3556,10 @@ void main() {
       if (tool === "select") { selectDown(e, dx, dy, p); return; }
       if (tool === "fill") { fillDown(e, dx, dy, p); return; }
       if (tool === "retouch") { retouchDown(e, dx, dy); return; }
-      if (L && handlesShown(L) && !L.locked) {
+      if (isMulti() && tool === "move") {
+        const hd = hitMultiHandle(p);
+        if (hd) { multiDown(hd, p); return; }
+      } else if (L && handlesShown(L) && !L.locked) {
         const hd = hitHandle(L, p);
         if (hd) { transformDown(L, hd, p, e); return; }
       }
@@ -3403,16 +3577,37 @@ void main() {
         return;
       }
       const hit = hitLayer(dx, dy);
-      if (!hit) { select(null); return; }
-      select(hit.id);
+      const plus = e.shiftKey, deep = e.metaKey || e.ctrlKey;
+      if (!hit && isMulti() && !plus && !deep) {
+        // Inside the box around several layers, a drag moves them all.
+        const B = selBox();
+        if (B && dx >= B.l && dx <= B.r && dy >= B.t && dy <= B.b && layerById(S.sel)) { moveDown(layerById(S.sel), p); return; }
+      }
+      if (!hit) {
+        // A drag on an empty spot selects every layer it touches (Shift or ⌘ adds to the selection).
+        if (!plus && !deep && S.sel) select(null);
+        act = { type: "marq", p0: p, a: [dx, dy], b: [dx, dy], add: plus || deep, base: selIds(), moved: false };
+        return;
+      }
+      // A click picks the layer's whole group; ⌘/Ctrl-click picks the layer inside it; Shift-click adds or removes.
+      const unit = deep && hit.group ? [hit.id] : unitOf(hit);
+      if (plus) {
+        const ids = selIds(), allIn = unit.every(isSelected);
+        setSels(allIn ? ids.filter((id) => !unit.includes(id)) : [...ids, ...unit], allIn ? (S.sel && !unit.includes(S.sel) ? S.sel : undefined) : hit.id);
+        return;
+      }
+      const keep = isMulti() && !(deep && hit.group) && unit.every(isSelected);
+      if (keep) { if (S.sel !== hit.id) setSels(selIds(), hit.id); }
+      else if (unit.length > 1 || S.sel !== hit.id || selMore.length) setSels(unit, hit.id);
       moveDown(hit, p);
     }
     function snapTargets(L) {
       const D = S.doc;
+      const skip = L instanceof Set ? L : new Set([L.id]);
       const xs = [0, D.w / 2, D.w], ys = [0, D.h / 2, D.h];
       if (guidesOn()) { const G = docGuides(); xs.push(...G.x); ys.push(...G.y); }
       for (const o of D.layers) {
-        if (o.id === L.id || !o.visible) continue;
+        if (skip.has(o.id) || !o.visible) continue;
         const b = bboxOf(o);
         xs.push(b.l, b.cx, b.r);
         ys.push(b.t, b.cy, b.b);
@@ -3427,7 +3622,75 @@ void main() {
     }
     function moveDown(L, p, editOnClick) {
       if (L.locked) { toast("This layer is locked. Unlock it in Layers to move it."); return; }
+      const ids = isMulti() && isSelected(L.id) ? selIds().filter((id) => !layerById(id).locked) : [L.id];
+      if (ids.length > 1) {
+        act = { type: "move", id: L.id, ids, L0s: new Map(ids.map((id) => [id, structuredClone(layerById(id))])), p0: p, moved: false, snaps: snapTargets(new Set(ids)), bb0: selBox(ids) };
+        return;
+      }
       act = { type: "move", id: L.id, p0: p, L0: structuredClone(L), moved: false, snaps: snapTargets(L), bb0: bboxOf(L), editOnClick };
+    }
+    /* The selection box of several layers: corners scale them together (keeping their shapes), the round handle turns
+       them about its centre. */
+    function multiHandles() {
+      const B = selBox();
+      if (!B) return [];
+      const C = [[B.l, B.t], [B.r, B.t], [B.r, B.b], [B.l, B.b]].map(([a, b]) => toS(a, b));
+      const out = C.map((p, i) => ({ k: "mscale", i, p }));
+      const top = mid(C[0], C[1]);
+      out.push({ k: "mrot", p: [top[0], top[1] - (coarse ? 40 : 26)], base: top });
+      return out;
+    }
+    function hitMultiHandle(p) {
+      if (selLayers().some((l) => l.locked)) return null;
+      const tol = coarse ? 24 : 9;
+      let best = null, bd = Infinity;
+      for (const hd of multiHandles()) { const d = dist(hd.p, p); if (d <= tol && d < bd) { best = hd; bd = d; } }
+      return best;
+    }
+    function multiDown(hd, p) {
+      const ids = selIds();
+      act = { type: hd.k, hd, ids, L0s: new Map(ids.map((id) => [id, structuredClone(layerById(id))])), box0: selBox(ids), p0: p, moved: false };
+    }
+    /** Layer L (whose state before the drag is L0) scaled by f about document point A, with its text size, outlines,
+     *  corners and effects. */
+    function scaleLayerFrom(L, L0, A, f) {
+      L.x = A[0] + (L0.x - A[0]) * f;
+      L.y = A[1] + (L0.y - A[1]) * f;
+      if (L0.type === "text") {
+        L.size = Math.max(1, L0.size * f);
+        if (L0.wrap > 0) L.wrap = L0.wrap * f;
+        L.stroke = { ...L0.stroke, width: L0.stroke.width * f };
+        L.shadow = { ...L0.shadow, blur: L0.shadow.blur * f, x: L0.shadow.x * f, y: L0.shadow.y * f };
+        fitText(L);
+      } else {
+        L.w = Math.max(1, L0.w * f);
+        L.h = Math.max(1, L0.h * f);
+        if (L0.type === "shape") {
+          L.stroke = { ...L0.stroke, width: L0.stroke.width * f };
+          L.radius = (L0.radius || 0) * f;
+          if (isLine(L)) L.h = Math.max(2, L.stroke.width);
+        }
+        if (L0.type === "redact" && L0.strength) L.strength = L0.strength * f;
+      }
+      if (L0.fx) {
+        L.fx = structuredClone(L0.fx);
+        const { shadow: sh, glow: gl, stroke: st } = L.fx;
+        if (sh) { sh.blur *= f; sh.x *= f; sh.y *= f; }
+        if (gl) gl.size *= f;
+        if (st) st.width *= f;
+      }
+    }
+    /** Layers whose boxes touch the document rectangle a–b (the marquee), with their groups. */
+    function layersInBox(a, b) {
+      const l = Math.min(a[0], b[0]), r = Math.max(a[0], b[0]), t = Math.min(a[1], b[1]), bt = Math.max(a[1], b[1]);
+      const out = [];
+      for (const L of S.doc.layers) {
+        if (!L.visible || L.locked || L.type === "adjust") continue;
+        const q = bboxOf(L);
+        if (q.r < l || q.l > r || q.b < t || q.t > bt) continue;
+        for (const id of unitOf(L)) if (!out.includes(id)) out.push(id);
+      }
+      return out;
     }
     function transformDown(L, hd, p, e) {
       let type = hd.k === "rot" ? "rotate" : hd.k === "end" ? "end" : hd.k === "persp" ? "persp" : "scale";
@@ -3467,6 +3730,14 @@ void main() {
     }
     const fullSel = () => ({ ops: [{ mode: "add", kind: "poly", pts: rectPts(0, 0, S.doc.w, S.doc.h) }], inv: false, feather: 0 });
     function selectAll() { if (S.doc) setSelection(fullSel(), "Select all"); }
+    /** ⌥⌘A: every visible, unlocked layer (adjustment layers are not on the canvas, so not these). */
+    function selectAllLayers() {
+      if (!S.doc) return;
+      const ids = S.doc.layers.filter((l) => l.visible && !l.locked && l.type !== "adjust").map((l) => l.id);
+      if (!ids.length) { toast("There are no unlocked layers to select.", "info"); return; }
+      if (S.tool !== "move") setTool("move");
+      setSels(ids, ids.includes(S.sel) ? S.sel : undefined);
+    }
     function deselect() { if (S.doc && S.doc.selection) setSelection(null, "Deselect"); }
     function invertSel() {
       if (!S.doc) return;
@@ -3704,7 +3975,44 @@ void main() {
             if (sx) { ddx += sx.d; S.guides.push({ x: sx.v }); }
             if (sy) { ddy += sy.d; S.guides.push({ y: sy.v }); }
           }
-          L.x = act.L0.x + ddx; L.y = act.L0.y + ddy;
+          if (act.L0s) {
+            for (const [id, L0] of act.L0s) { const X = layerById(id); if (X) { X.x = L0.x + ddx; X.y = L0.y + ddy; } }
+          } else { L.x = act.L0.x + ddx; L.y = act.L0.y + ddy; }
+          requestDraw(true);
+          return;
+        }
+        case "marq": {
+          if (!act.moved && dist(p, act.p0) < 3) return;
+          act.moved = true;
+          act.b = toD(...p);
+          const ids = layersInBox(act.a, act.b);
+          act.hits = ids;
+          requestDraw();
+          return;
+        }
+        case "mscale": {
+          const B = act.box0, C = [[B.l, B.t], [B.r, B.t], [B.r, B.b], [B.l, B.b]];
+          const i = act.hd.i, A = e.altKey ? [B.cx, B.cy] : C[(i + 2) % 4], Q = C[i];
+          const [px, py] = toD(...p);
+          const vx = Q[0] - A[0], vy = Q[1] - A[1];
+          const f = clamp(((px - A[0]) * vx + (py - A[1]) * vy) / (vx * vx + vy * vy || 1), 0.02, 50);
+          for (const [id, L0] of act.L0s) { const X = layerById(id); if (X) scaleLayerFrom(X, L0, A, f); }
+          act.moved = true;
+          requestDraw(true);
+          return;
+        }
+        case "mrot": {
+          const B = act.box0, c = toS(B.cx, B.cy);
+          let da = deg(Math.atan2(p[1] - c[1], p[0] - c[0]) - Math.atan2(act.p0[1] - c[1], act.p0[0] - c[0]));
+          if (e.shiftKey) da = Math.round(da / 15) * 15;
+          for (const [id, L0] of act.L0s) {
+            const X = layerById(id);
+            if (!X) continue;
+            [X.x, X.y] = rotAbout(L0.x, L0.y, B.cx, B.cy, da);
+            X.rot = normAngle((L0.rot || 0) + da);
+          }
+          act.ang = da;
+          act.moved = true;
           requestDraw(true);
           return;
         }
@@ -3890,8 +4198,21 @@ void main() {
         case "guide": guideUp(a); return;
         case "cut": cutUp(a); requestDraw(); return;
         case "pan": setCursor(); requestDraw(); return;
+        case "marq": {
+          if (a.moved) {
+            const ids = layersInBox(a.a, a.b);
+            setSels(a.add ? [...a.base, ...ids] : ids, a.add && S.sel ? S.sel : undefined);
+          }
+          requestDraw();
+          return;
+        }
+        case "mscale": case "mrot":
+          if (a.moved) commit(a.type === "mrot" ? "Rotate layers" : "Resize layers", { panel: false });
+          requestDraw();
+          syncPanelSoft();
+          return;
         case "move":
-          if (a.moved) commit("Move layer", { panel: false });
+          if (a.moved) commit(a.L0s ? "Move layers" : "Move layer", { panel: false });
           else if (a.editOnClick && L) startTextEdit(L);
           requestDraw();
           syncPanelSoft();
@@ -3974,6 +4295,8 @@ void main() {
         const i = idxOf(a.id);
         if (i >= 0) S.doc.layers.splice(i, 1);
         S.sel = null;
+      } else if (a.L0s) {
+        for (const [id, L0] of a.L0s) { const X = layerById(id); if (X) Object.assign(X, structuredClone(L0)); }
       } else if (a.L0) {
         const L = layerById(a.id);
         if (L) Object.assign(L, structuredClone(a.L0));
@@ -4535,7 +4858,113 @@ void main() {
         tbtn("Shape", () => addShapeCentred(), { icon: "shape" }),
         tbtn("Drawing", () => addDrawLayer(), { icon: "drawLayer" }));
     }
+    /** Units to align or distribute: a group that is selected whole moves as one (unless it is the whole selection). */
+    function alignUnits() {
+      const ids = selIds(), g = selGroup(), out = [], seen = new Set();
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        const L = layerById(id);
+        if (!L || L.locked) continue;
+        const grp = !g && L.group ? membersOf(L.group) : null;
+        const whole = grp && grp.every((m) => isSelected(m.id));
+        const members = whole ? grp.filter((m) => !m.locked) : [L];
+        for (const m of members) seen.add(m.id);
+        out.push({ layers: members, box: selBox(members.map((m) => m.id)) });
+      }
+      return out;
+    }
+    /** Align the selected layers' edges or centres to the selection's box, or to the canvas. */
+    function alignLayers(how, toCanvas) {
+      const D = S.doc, U = alignUnits();
+      if (!U.length) return;
+      const T = toCanvas || U.length < 2 ? { l: 0, t: 0, r: D.w, b: D.h, cx: D.w / 2, cy: D.h / 2 } : selBox();
+      for (const u of U) {
+        const b = u.box;
+        let dx = 0, dy = 0;
+        if (how === "l") dx = T.l - b.l; if (how === "r") dx = T.r - b.r; if (how === "ch") dx = T.cx - b.cx;
+        if (how === "t") dy = T.t - b.t; if (how === "b") dy = T.b - b.b; if (how === "cv") dy = T.cy - b.cy;
+        for (const L of u.layers) { L.x += dx; L.y += dy; }
+      }
+      commit(U.length > 1 ? "Align layers" : "Align layer", { panel: false });
+      syncPanelSoft();
+    }
+    /** Even gaps between three or more layers, from the first to the last along the axis (they stay inside that span). */
+    function distributeLayers(axis) {
+      const U = alignUnits();
+      if (U.length < 3) { toast("Select three or more layers to space them evenly.", "info"); return; }
+      const lo = axis === "h" ? "l" : "t", hi = axis === "h" ? "r" : "b", c = axis === "h" ? "cx" : "cy";
+      U.sort((p, q) => p.box[c] - q.box[c]);
+      const span = U[U.length - 1].box[hi] - U[0].box[lo];
+      const sizes = U.reduce((n, u) => n + (u.box[hi] - u.box[lo]), 0);
+      const gap = (span - sizes) / (U.length - 1);
+      let at = U[0].box[lo];
+      for (const u of U) {
+        const d = at - u.box[lo];
+        for (const L of u.layers) { if (axis === "h") L.x += d; else L.y += d; }
+        at += u.box[hi] - u.box[lo] + gap;
+      }
+      commit(axis === "h" ? "Distribute horizontally" : "Distribute vertically", { panel: false });
+      syncPanelSoft();
+    }
+    async function mergeSelected() {
+      const D = S.doc, ids = selIds();
+      if (ids.length < 2) return;
+      const sel = new Set(ids);
+      const { units, selUnit } = arrangeUnits(D, sel);
+      D.layers = units.flatMap((u) => u.layers);
+      const at = D.layers.indexOf(selUnit.layers[0]);
+      const normal = selUnit.layers.every((l) => !l.blend || l.blend === "source-over");
+      const bottom = at === 0;
+      await rasterizeInto(selUnit.layers, at, selUnit.layers.length, selUnit.layers[selUnit.layers.length - 1].name, `Merge ${ids.length} layers`, false, {
+        bakeBg: bottom, blend: "source-over", note: normal || bottom ? null : "Merged. A blend mode was involved, so the merged layer can look a little different.",
+      });
+    }
+    /** Save some layers on their own as a PNG, cut to their pixels (a group, or the selected layers). */
+    async function exportLayersPng(ids, name) {
+      if (S.busy || !ids.length) return;
+      setBusy("Exporting…");
+      try {
+        const D = S.doc, want = new Set(ids);
+        const c = trimCanvas(await renderDocAt({ ...D, bg: null, selection: null, layers: D.layers.filter((l) => want.has(l.id)) }, D.w, D.h));
+        const blob = await canvasBlob(c, "image/png");
+        const fname = `${String(name || "layers").replace(/[\\/:*?"<>|]+/g, "-").trim() || "layers"}.png`;
+        if (typeof ctx.download === "function") ctx.download(blob, fname, "image/png");
+        toast(`Exported ${fname} · ${c.width} × ${c.height} · ${fmtBytes(blob.size)}`);
+      } catch (e) {
+        toast(`Could not export: ${e && e.message ? e.message : e}`, "err");
+      } finally { setBusy(null); }
+    }
+    function multiPanel() {
+      const Ls = selLayers(), g = selGroup(), n = Ls.length;
+      const locked = Ls.some((l) => l.locked);
+      const dis = locked ? { disabled: true } : {};
+      const anyGrouped = Ls.some((l) => l.group);
+      const toCanvas = set.align === "canvas";
+      const units = alignUnits().length;
+      return [
+        h("div", { class: "ed-image-head" }, h("span", { class: "ed-image-headico" }, icon(g ? "folder" : "layers", 16)), h("b", { text: g ? g.name : `${n} layers selected` }), g ? h("small", { text: `Group of ${n}` }) : null, locked ? h("small", { class: "ed-image-tag", text: "Some locked" }) : null),
+        h("div", { class: "ed-image-grid2" },
+          g || anyGrouped ? tbtn("Ungroup", () => ungroupSelected(), { icon: "ungroup", title: `Ungroup (⇧${MOD}G)` }) : tbtn("Group", () => groupSelected(), { icon: "folder", title: `Group (${MOD}G)` }),
+          tbtn("Duplicate", () => duplicateLayers(), { icon: "duplicate", title: `Duplicate (${MOD}J)` }),
+          tbtn("Merge", () => mergeSelected(), { icon: "mergeDown", title: "Merge the selected layers into one", attrs: dis }),
+          tbtn("Delete", () => deleteLayer(), { icon: "trash", title: "Delete (Delete)" })),
+        section("Align", [
+          seg([["selection", "To selection"], ["canvas", "To canvas"]], toCanvas ? "canvas" : "selection", (v) => { set.align = v; saveSettings(); }, "Align to"),
+          h("div", { class: "ed-image-btnrow" },
+            ibtn("alignL", "Align left edges", () => alignLayers("l", set.align === "canvas"), { attrs: dis }), ibtn("alignCH", "Align horizontal centres", () => alignLayers("ch", set.align === "canvas"), { attrs: dis }), ibtn("alignR", "Align right edges", () => alignLayers("r", set.align === "canvas"), { attrs: dis }),
+            ibtn("alignT", "Align top edges", () => alignLayers("t", set.align === "canvas"), { attrs: dis }), ibtn("alignCV", "Align vertical centres", () => alignLayers("cv", set.align === "canvas"), { attrs: dis }), ibtn("alignB", "Align bottom edges", () => alignLayers("b", set.align === "canvas"), { attrs: dis })),
+          h("div", { class: "ed-image-grid2" },
+            tbtn("Space horizontally", () => distributeLayers("h"), { icon: "distH", title: "Even gaps from left to right", attrs: units >= 3 ? {} : { disabled: true } }),
+            tbtn("Space vertically", () => distributeLayers("v"), { icon: "distV", title: "Even gaps from top to bottom", attrs: units >= 3 ? {} : { disabled: true } })),
+          units < 3 ? note("Select three or more layers to space them evenly.") : null,
+        ]),
+        section("Opacity", [multiOpacity()]),
+        section("Export", [tbtn(g ? "Export group as PNG" : "Export these layers as PNG", () => exportLayersPng(selIds(), g ? g.name : "layers"), { icon: "download" }), note("Just these layers, without the background, cut to their edges.")], { open: false }),
+        note(coarse ? "Drag inside the box to move them, its corners to resize them together, the round handle to turn them." : `Drag inside the box to move them, a corner to resize them together, the round handle to turn them. Shift-click adds or removes a layer; a drag on an empty spot selects all it touches; ${MOD}-click picks one layer inside a group.`),
+      ];
+    }
     function movePanel() {
+      if (isMulti()) return multiPanel();
       const L = selLayer();
       if (!L) {
         return [note(coarse ? "Tap a layer on the image to select it. Drag to move. Corner handles resize it and keep its shape, side handles stretch it, and the round handle rotates it." : "Click a layer on the image to select it. Drag to move, use the handles to resize and rotate. Shift keeps proportions and snaps angles to 15°."),
@@ -5560,14 +5989,25 @@ void main() {
     /* ---------------------------------------------------------- Layers */
     function layersPanel() {
       const D = S.doc;
-      const L = selLayer();
+      const multi = isMulti();
+      const L = multi ? null : selLayer();
       const out = [];
       if (L) out.push(...layerBlendControls(L));
-      const list = h("ul", { class: "ed-image-layers", role: "listbox", "aria-label": "Layers" });
+      else if (multi) out.push(multiOpacity());
+      const list = h("ul", { class: "ed-image-layers", role: "listbox", "aria-label": "Layers", "aria-multiselectable": "true" });
       const rows = [...D.layers].reverse();
-      for (const Ly of rows) list.append(layerRow(Ly, list));
+      let lastGroup = null;
+      for (const Ly of rows) {
+        const g = groupById(Ly.group);
+        if (g && g.id !== lastGroup) list.append(groupRow(g, list));
+        lastGroup = g ? g.id : null;
+        if (g && S.closed.has(g.id)) continue;
+        list.append(layerRow(Ly, list, Boolean(g)));
+      }
       if (!rows.length) list.append(h("li", { class: "ed-image-note", text: "No layers yet. Add a photo, text or a shape." }));
+      const ids = selIds();
       const i = L ? idxOf(L.id) : -1;
+      const sg = selGroup(), anyGrouped = selLayers().some((l) => l.group);
       out.push(list,
         h("div", { class: "ed-image-btnrow ed-image-layerbar" },
           ibtn("plus", "Add a layer", (e) => openMenu(e.currentTarget, [
@@ -5577,67 +6017,104 @@ void main() {
             { label: "Drawing layer", icon: "drawLayer", onClick: () => addDrawLayer() },
             { label: "Adjustment layer", icon: "adjLayer", onClick: () => addAdjustLayer(true) },
           ]), { attrs: { "aria-haspopup": "menu" } }),
-          ibtn("duplicate", "Duplicate layer", () => duplicateLayer(), { title: `Duplicate (${MOD}J)`, attrs: L ? {} : { disabled: true } }),
-          ibtn("arrowUp", "Move layer up", () => moveLayer(1), { attrs: L && i < D.layers.length - 1 ? {} : { disabled: true } }),
-          ibtn("arrowDown", "Move layer down", () => moveLayer(-1), { attrs: L && i > 0 ? {} : { disabled: true } }),
-          ibtn("mergeDown", "Merge down", () => mergeDown(), { attrs: L && i > 0 ? {} : { disabled: true } }),
-          ibtn("trash", "Delete layer", () => deleteLayer(), { title: "Delete layer (Delete)", attrs: L ? {} : { disabled: true } })),
+          sg || (anyGrouped && !multi)
+            ? ibtn("ungroup", "Ungroup", () => ungroupSelected(), { title: `Ungroup (⇧${MOD}G)` })
+            : ibtn("folder", "Group the selected layers", () => groupSelected(), { title: `Group (${MOD}G)`, attrs: ids.length ? {} : { disabled: true } }),
+          ibtn("duplicate", ids.length > 1 ? "Duplicate layers" : "Duplicate layer", () => duplicateLayer(), { title: `Duplicate (${MOD}J)`, attrs: ids.length ? {} : { disabled: true } }),
+          ibtn("arrowUp", "Move up", () => moveLayer(1), { title: `Bring forward (${MOD}])`, attrs: ids.length && D.layers.length > 1 && (multi || i < D.layers.length - 1) ? {} : { disabled: true } }),
+          ibtn("arrowDown", "Move down", () => moveLayer(-1), { title: `Send backward (${MOD}[)`, attrs: ids.length && D.layers.length > 1 && (multi || i > 0) ? {} : { disabled: true } }),
+          ibtn("mergeDown", multi ? "Merge the selected layers" : "Merge down", () => (multi ? mergeSelected() : mergeDown()), { attrs: (multi && ids.length > 1) || (L && i > 0) ? {} : { disabled: true } }),
+          ibtn("trash", ids.length > 1 ? "Delete layers" : "Delete layer", () => deleteLayer(), { title: "Delete (Delete)", attrs: ids.length ? {} : { disabled: true } })),
         tbtn("Flatten image", () => flattenDoc(), { icon: "flatten", attrs: D.layers.length > 1 ? {} : { disabled: true } }),
+        note(coarse ? "Tap to pick a layer. Turn on Select several to pick more than one." : `Shift-click picks a run of layers, ${MOD}-click adds one. ${MOD}G groups them.`),
+        coarse ? check("Select several", S.pick, (v) => { S.pick = v; }) : null,
         L && L.type !== "redact" ? maskSection(L) : null,
         historySection());
       return out.filter(Boolean);
     }
-    function maskSection(L) {
-      const dis = L.locked ? { disabled: true } : {};
-      if (!L.lmask) {
-        return section("Layer mask", [
-          h("div", { class: "ed-image-grid2" },
-            tbtn("Add mask", () => newMask(L, false), { icon: "mask", attrs: dis }),
-            tbtn("From selection", () => newMask(L, true), { icon: "select", attrs: !L.locked && !selEmpty(S.doc.selection) ? {} : { disabled: true } })),
-          note("A mask hides parts of a layer without erasing them. Paint it with the brush, eraser or gradient."),
-        ]);
-      }
-      const lm = L.lmask, editing = S.maskEdit === L.id;
-      return section("Layer mask", [
-        h("div", { class: "ed-image-grid2" },
-          tbtn(editing ? "Done editing" : "Edit mask", () => setMaskEdit(editing ? null : L.id), { icon: editing ? "check" : "brush", attrs: { ...dis, "aria-pressed": String(editing) } }),
-          tbtn("Invert mask", () => { lm.inv = !lm.inv; commit("Invert mask"); }, { icon: "invert", attrs: dis }),
-          tbtn(lm.on === false ? "Turn on" : "Turn off", () => { lm.on = lm.on === false; commit(lm.on ? "Turn mask on" : "Turn mask off"); }, { attrs: dis }),
-          tbtn("Delete mask", () => { delete L.lmask; if (editing) setMaskEdit(null, true); commit("Delete mask"); }, { icon: "trash", attrs: dis })),
-      ]);
+    /** One slider for the opacity of several layers (each keeps its own value until it is moved). */
+    function multiOpacity() {
+      const Ls = selLayers().filter((l) => !l.locked);
+      const v0 = Math.round(((Ls[0] && Ls[0].opacity != null ? Ls[0].opacity : 1)) * 100);
+      return slider({ label: "Opacity", min: 0, max: 100, value: v0, def: 100, unit: "%", onInput: (v) => { for (const L of Ls) L.opacity = v / 100; requestDraw(true); }, onCommit: () => commit("Layer opacity", { panel: false }) });
     }
-    function layerRow(L, list) {
-      const sel = L.id === S.sel;
-      const nameS = h("span", { class: "ed-image-lname", text: lname(L), title: coarse ? "Double-tap to rename" : "Double-click to rename" });
-      const grip = h("span", { class: "ed-image-lgrip", title: "Drag to reorder" }, icon("grip", 16));
+    /** Click on a row: the layer alone; Shift: everything between it and the primary layer; ⌘/Ctrl (or Select several on touch): add or remove it. */
+    function rowPick(ids, e, primary) {
+      const toggle = e.metaKey || e.ctrlKey || (coarse && S.pick);
+      if (e.shiftKey && S.sel) {
+        const order = [...S.doc.layers].reverse().map((l) => l.id);
+        const a = order.indexOf(S.sel), b = Math.max(...ids.map((id) => order.indexOf(id)));
+        const c = Math.min(...ids.map((id) => order.indexOf(id)));
+        const lo = Math.min(a, c), hi = Math.max(a, b);
+        setSels([...selIds(), ...order.slice(lo, hi + 1)], S.sel);
+        return;
+      }
+      if (toggle) {
+        const allIn = ids.every(isSelected);
+        const cur = selIds();
+        setSels(allIn ? cur.filter((id) => !ids.includes(id)) : [...cur, ...ids], allIn ? undefined : primary);
+        return;
+      }
+      setSels(ids, primary);
+    }
+    function groupRow(g, list) {
+      const m = membersOf(g.id);
+      const allSel = m.length > 0 && m.every((l) => isSelected(l.id));
+      const open = !S.closed.has(g.id);
+      const nameS = h("span", { class: "ed-image-lname", text: g.name, title: coarse ? "Double-tap to rename" : "Double-click to rename" });
+      const allHidden = m.every((l) => !l.visible), allLocked = m.every((l) => l.locked);
+      const grip = h("span", { class: "ed-image-lgrip", title: "Drag to move the group" }, icon("grip", 16));
+      const caret = ibtn(open ? "chevronDown" : "chevronRight", open ? `Collapse ${g.name}` : `Expand ${g.name}`, () => { if (open) S.closed.add(g.id); else S.closed.delete(g.id); renderPanel(); focusRow(g.id); }, { cls: "ed-image-ib--sm ed-image-caret", attrs: { "aria-expanded": String(open) } });
       const row = h("li", {
-        class: `ed-image-lrow${sel ? " is-sel" : ""}${L.visible ? "" : " is-hidden"}`, role: "option", "aria-selected": String(sel), tabindex: sel || (!S.sel && L === S.doc.layers[S.doc.layers.length - 1]) ? "0" : "-1", dataset: { id: L.id },
+        class: `ed-image-lrow ed-image-grow${allSel ? " is-sel" : ""}${allHidden ? " is-hidden" : ""}`, role: "option", "aria-selected": String(allSel), "aria-expanded": String(open),
+        "aria-label": `Group ${g.name}, ${m.length} layers`, tabindex: allSel && m.some((l) => l.id === S.sel) ? "0" : "-1", dataset: { gid: g.id, id: g.id },
       },
-        grip,
-        h("span", { class: "ed-image-lthumbs" },
-          h("canvas", { class: "ed-image-lthumb", width: 80, height: 80, dataset: { id: L.id }, "aria-hidden": "true" }),
-          L.lmask ? h("button", {
-            type: "button", class: `ed-image-mthumb${S.maskEdit === L.id ? " is-on" : ""}${L.lmask.on === false ? " is-off" : ""}`, "aria-label": `${S.maskEdit === L.id ? "Stop editing" : "Edit"} the mask of ${lname(L)}`, "aria-pressed": String(S.maskEdit === L.id),
-            title: "Layer mask: click to paint it", onClick: () => { select(L.id); setMaskEdit(S.maskEdit === L.id ? null : L.id); },
-          }, h("canvas", { class: "ed-image-mcanvas", width: 80, height: 80, dataset: { id: L.id } })) : null),
+        grip, caret,
+        h("span", { class: "ed-image-gicon" }, icon("folder", 18)),
         nameS,
-        ibtn(L.visible ? "eye" : "eyeOff", L.visible ? `Hide ${lname(L)}` : `Show ${lname(L)}`, () => { L.visible = !L.visible; commit(L.visible ? "Show layer" : "Hide layer"); }, { cls: "ed-image-ib--sm", attrs: { "aria-pressed": String(!L.visible) } }),
-        ibtn(L.locked ? "lock" : "unlock", L.locked ? `Unlock ${lname(L)}` : `Lock ${lname(L)}`, () => { L.locked = !L.locked; commit(L.locked ? "Lock layer" : "Unlock layer"); }, { cls: `ed-image-ib--sm${L.locked ? " is-on" : ""}`, attrs: { "aria-pressed": String(L.locked) } }));
-      row.addEventListener("click", (e) => { if (e.target.closest("button,input")) return; select(L.id); });
-      onDouble(nameS, () => rename(nameS, L));
+        h("small", { class: "ed-image-gcount", text: String(m.length) }),
+        ibtn("more", `More for ${g.name}`, (e) => openMenu(e.currentTarget, [
+          { label: "Export group as PNG", icon: "download", onClick: () => exportLayersPng(m.map((l) => l.id), g.name) },
+          { label: "Rename", icon: "text", onClick: () => rename(nameS, null, g) },
+          { label: "Ungroup", icon: "ungroup", onClick: () => { setSels(m.map((l) => l.id), null, true); ungroupSelected(); } },
+          { label: "Delete group and layers", icon: "trash", onClick: () => deleteLayers(m.map((l) => l.id)) },
+        ]), { cls: "ed-image-ib--sm", attrs: { "aria-haspopup": "menu" } }),
+        ibtn(allHidden ? "eyeOff" : "eye", allHidden ? `Show ${g.name}` : `Hide ${g.name}`, () => { for (const l of m) l.visible = allHidden; commit(allHidden ? "Show group" : "Hide group"); }, { cls: "ed-image-ib--sm", attrs: { "aria-pressed": String(allHidden) } }),
+        ibtn(allLocked ? "lock" : "unlock", allLocked ? `Unlock ${g.name}` : `Lock ${g.name}`, () => { for (const l of m) l.locked = !allLocked; commit(allLocked ? "Unlock group" : "Lock group"); }, { cls: `ed-image-ib--sm${allLocked ? " is-on" : ""}`, attrs: { "aria-pressed": String(allLocked) } }));
+      row.addEventListener("click", (e) => { if (e.target.closest("button,input")) return; rowPick(m.map((l) => l.id), e, (m[m.length - 1] || {}).id); focusRow(g.id); });
+      onDouble(nameS, () => rename(nameS, null, g));
       row.addEventListener("keydown", (e) => {
         if (e.target !== row) return;
-        const items = [...list.querySelectorAll(".ed-image-lrow")];
-        const k = items.indexOf(row);
-        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-          e.preventDefault();
-          if (e.altKey) { select(L.id); moveLayer(e.key === "ArrowUp" ? 1 : -1); focusRow(L.id); return; }
-          const n = items[clamp(k + (e.key === "ArrowUp" ? -1 : 1), 0, items.length - 1)];
-          if (n) { select(n.dataset.id); focusRow(n.dataset.id); }
-        } else if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); rename(nameS, L); }
-        else if (e.key === " ") { e.preventDefault(); select(L.id); focusRow(L.id); }
-        else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteLayer(L.id); }
+        if (e.key === "ArrowLeft" && open) { e.preventDefault(); caret.click(); return; }
+        if (e.key === "ArrowRight" && !open) { e.preventDefault(); caret.click(); return; }
+        if (rowKeys(e, row, list, () => rename(nameS, null, g), () => deleteLayers(m.map((l) => l.id)), m.map((l) => l.id))) return;
       });
+      dragRows(grip, row, list, m.map((l) => l.id));
+      return row;
+    }
+    /** Keys shared by layer and group rows. Returns true when it handled the key. */
+    function rowKeys(e, row, list, doRename, doDelete, ids) {
+      const items = [...list.querySelectorAll(".ed-image-lrow")];
+      const k = items.indexOf(row);
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        if (e.altKey) { setSels(ids, ids[ids.length - 1], true); moveLayer(e.key === "ArrowUp" ? 1 : -1); focusRow(row.dataset.id); return true; }
+        const n = items[clamp(k + (e.key === "ArrowUp" ? -1 : 1), 0, items.length - 1)];
+        if (n) {
+          const nid2 = n.dataset.gid ? membersOf(n.dataset.gid).map((l) => l.id) : [n.dataset.id];
+          if (e.shiftKey) setSels([...selIds(), ...nid2], S.sel); else setSels(nid2, nid2[nid2.length - 1]);
+          focusRow(n.dataset.id);
+        }
+        return true;
+      }
+      if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); doRename(); return true; }
+      if (e.key === " ") { e.preventDefault(); rowPick(ids, e, ids[ids.length - 1]); focusRow(row.dataset.id); return true; }
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); doDelete(); return true; }
+      return false;
+    }
+    /** Drag a row (a layer, or a whole group by its header) by its grip to a new place in the stack. Dropped on a
+     *  member of a group, a layer joins that group; dropped on a group's header or an ungrouped layer, it leaves its group. */
+    function dragRows(grip, row, list, ids) {
       grip.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         grip.setPointerCapture(e.pointerId);
@@ -5661,23 +6138,93 @@ void main() {
           row.style.transform = "";
           row.classList.remove("is-drag");
           items.forEach((r) => r.classList.remove("is-above", "is-below"));
-          if (target !== i0) {
-            const n = S.doc.layers.length;
-            const [m] = S.doc.layers.splice(n - 1 - i0, 1);
-            S.doc.layers.splice(n - 1 - target, 0, m);
-            S.sel = m.id;
-            commit("Reorder layers");
-          }
+          if (target !== i0) dropRows(ids, items[target], target < i0, Boolean(row.dataset.gid));
         };
         grip.addEventListener("pointermove", mv);
         grip.addEventListener("pointerup", done);
         grip.addEventListener("pointercancel", done);
       });
+    }
+    function dropRows(ids, onto, upward, isGroup) {
+      const D = S.doc;
+      if (!onto || ids.includes(onto.dataset.id)) return;
+      const ontoGroup = onto.dataset.gid || null;
+      const ontoL = ontoGroup ? null : layerById(onto.dataset.id);
+      const sel = new Set(ids);
+      if (!isGroup && ids.length === 1 && ontoL) {
+        // One layer takes the place of the one it was dropped on, and joins (or leaves) that one's group.
+        const m = layerById(ids[0]);
+        const src = idxOf(m.id), dst = idxOf(ontoL.id);
+        D.layers.splice(src, 1);
+        D.layers.splice(dst, 0, m);
+        if (ontoL.group) m.group = ontoL.group; else delete m.group;
+        setSels([m.id], m.id, true);
+        commit("Reorder layers");
+        return;
+      }
+      // A group (or a layer dropped on a group's header): move the block above or below the unit it was dropped on.
+      if (!isGroup) for (const id of ids) { const L = layerById(id); if (L) delete L.group; }
+      const { units, selUnit } = arrangeUnits(D, sel);
+      units.splice(units.indexOf(selUnit), 1);
+      const anchorId = ontoGroup ? (membersOf(ontoGroup)[0] || {}).id : ontoL.id;
+      let ui = units.findIndex((u) => u.layers.some((l) => l.id === anchorId));
+      if (ui < 0) return;
+      // Moving up the panel puts the block above the unit; moving down puts it below.
+      if (upward) ui++;
+      units.splice(ui, 0, selUnit);
+      D.layers = units.flatMap((u) => u.layers);
+      setSels(ids, ids[ids.length - 1], true);
+      commit(isGroup ? "Move group" : "Reorder layers");
+    }
+    function maskSection(L) {
+      const dis = L.locked ? { disabled: true } : {};
+      if (!L.lmask) {
+        return section("Layer mask", [
+          h("div", { class: "ed-image-grid2" },
+            tbtn("Add mask", () => newMask(L, false), { icon: "mask", attrs: dis }),
+            tbtn("From selection", () => newMask(L, true), { icon: "select", attrs: !L.locked && !selEmpty(S.doc.selection) ? {} : { disabled: true } })),
+          note("A mask hides parts of a layer without erasing them. Paint it with the brush, eraser or gradient."),
+        ]);
+      }
+      const lm = L.lmask, editing = S.maskEdit === L.id;
+      return section("Layer mask", [
+        h("div", { class: "ed-image-grid2" },
+          tbtn(editing ? "Done editing" : "Edit mask", () => setMaskEdit(editing ? null : L.id), { icon: editing ? "check" : "brush", attrs: { ...dis, "aria-pressed": String(editing) } }),
+          tbtn("Invert mask", () => { lm.inv = !lm.inv; commit("Invert mask"); }, { icon: "invert", attrs: dis }),
+          tbtn(lm.on === false ? "Turn on" : "Turn off", () => { lm.on = lm.on === false; commit(lm.on ? "Turn mask on" : "Turn mask off"); }, { attrs: dis }),
+          tbtn("Delete mask", () => { delete L.lmask; if (editing) setMaskEdit(null, true); commit("Delete mask"); }, { icon: "trash", attrs: dis })),
+      ]);
+    }
+    function layerRow(L, list, child) {
+      const sel = isSelected(L.id);
+      const nameS = h("span", { class: "ed-image-lname", text: lname(L), title: coarse ? "Double-tap to rename" : "Double-click to rename" });
+      const grip = h("span", { class: "ed-image-lgrip", title: "Drag to reorder" }, icon("grip", 16));
+      const row = h("li", {
+        class: `ed-image-lrow${child ? " is-child" : ""}${sel ? " is-sel" : ""}${L.visible ? "" : " is-hidden"}`, role: "option", "aria-selected": String(sel), tabindex: L.id === S.sel || (!S.sel && L === S.doc.layers[S.doc.layers.length - 1]) ? "0" : "-1", dataset: { id: L.id },
+      },
+        grip,
+        h("span", { class: "ed-image-lthumbs" },
+          h("canvas", { class: "ed-image-lthumb", width: 80, height: 80, dataset: { id: L.id }, "aria-hidden": "true" }),
+          L.lmask ? h("button", {
+            type: "button", class: `ed-image-mthumb${S.maskEdit === L.id ? " is-on" : ""}${L.lmask.on === false ? " is-off" : ""}`, "aria-label": `${S.maskEdit === L.id ? "Stop editing" : "Edit"} the mask of ${lname(L)}`, "aria-pressed": String(S.maskEdit === L.id),
+            title: "Layer mask: click to paint it", onClick: () => { select(L.id); setMaskEdit(S.maskEdit === L.id ? null : L.id); },
+          }, h("canvas", { class: "ed-image-mcanvas", width: 80, height: 80, dataset: { id: L.id } })) : null),
+        nameS,
+        ibtn(L.visible ? "eye" : "eyeOff", L.visible ? `Hide ${lname(L)}` : `Show ${lname(L)}`, () => { L.visible = !L.visible; commit(L.visible ? "Show layer" : "Hide layer"); }, { cls: "ed-image-ib--sm", attrs: { "aria-pressed": String(!L.visible) } }),
+        ibtn(L.locked ? "lock" : "unlock", L.locked ? `Unlock ${lname(L)}` : `Lock ${lname(L)}`, () => { L.locked = !L.locked; commit(L.locked ? "Lock layer" : "Unlock layer"); }, { cls: `ed-image-ib--sm${L.locked ? " is-on" : ""}`, attrs: { "aria-pressed": String(L.locked) } }));
+      row.addEventListener("click", (e) => { if (e.target.closest("button,input")) return; rowPick([L.id], e, L.id); focusRow(L.id); });
+      onDouble(nameS, () => rename(nameS, L));
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row) return;
+        rowKeys(e, row, list, () => rename(nameS, L), () => deleteLayer(isMulti() && isSelected(L.id) ? undefined : L.id), [L.id]);
+      });
+      dragRows(grip, row, list, [L.id]);
       return row;
     }
     function focusRow(id) { const r = panel.querySelector(`.ed-image-lrow[data-id="${id}"]`); if (r) r.focus(); }
-    function rename(span, L) {
-      const inp = h("input", { type: "text", class: "ed-image-in ed-image-rename", value: lname(L), "aria-label": "Layer name", maxlength: "60" });
+    function rename(span, L, G) {
+      const cur = G ? G.name : lname(L);
+      const inp = h("input", { type: "text", class: "ed-image-in ed-image-rename", value: cur, "aria-label": G ? "Group name" : "Layer name", maxlength: "60" });
       span.replaceWith(inp);
       inp.focus();
       inp.select();
@@ -5686,7 +6233,7 @@ void main() {
         if (done) return;
         done = true;
         const v = inp.value.trim();
-        if (ok && v && v !== lname(L)) { L.name = v; commit("Rename layer"); } else renderPanel();
+        if (ok && v && v !== cur) { if (G) G.name = v; else L.name = v; commit(G ? "Rename group" : "Rename layer"); } else renderPanel();
       };
       inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
       inp.addEventListener("blur", () => finish(true));
@@ -5748,7 +6295,9 @@ void main() {
       setTimeout(() => { const cur = ol.querySelector(".is-cur"); if (cur && ol.scrollHeight > ol.clientHeight) ol.scrollTop = cur.offsetTop - ol.clientHeight / 2; }, 0);
       return section(`History (${S.hist.length})`, [ol, note(`${MOD}Z undoes, ⇧${MOD}Z redoes. Click a step to go back to it.`)]);
     }
-    function deleteLayer(id = S.sel) {
+    function deleteLayer(id) {
+      if (id == null && isMulti()) { deleteLayers(selIds()); return; }
+      if (id == null) id = S.sel;
       const i = idxOf(id);
       if (i < 0) return;
       const L = S.doc.layers[i];
@@ -5757,7 +6306,46 @@ void main() {
       S.sel = (S.doc.layers[i - 1] || S.doc.layers[i] || {}).id || null;
       commit(`Delete ${lname(L)}`);
     }
+    function deleteLayers(ids) {
+      const D = S.doc, set0 = new Set(ids);
+      if (!set0.size) return;
+      if (S.editing && set0.has(S.editing)) { S.editing = null; textEd.hidden = true; }
+      const low = D.layers.findIndex((l) => set0.has(l.id));
+      D.layers = D.layers.filter((l) => !set0.has(l.id));
+      S.sel = (D.layers[low - 1] || D.layers[low] || {}).id || null;
+      commit(set0.size > 1 ? `Delete ${set0.size} layers` : "Delete layer");
+    }
+    /** Copies of every selected layer, just above the topmost of them, offset a little; a whole group copies as a new group. */
+    function duplicateLayers() {
+      const D = S.doc, ids = selIds();
+      if (!ids.length) return;
+      const off = Math.round(16 * docK());
+      const newGroup = new Map();
+      const copies = ids.map((id) => {
+        const L = layerById(id), c = structuredClone(L);
+        c.id = uid();
+        c.name = `${L.name} copy`;
+        c.x += off; c.y += off;
+        if (L.group) {
+          const g = groupById(L.group);
+          if (g && membersOf(g.id).every((m) => isSelected(m.id))) {
+            if (!newGroup.has(g.id)) { const ng = { id: uid(), name: `${g.name} copy`, open: g.open !== false }; newGroup.set(g.id, ng); D.groups.push(ng); }
+            c.group = newGroup.get(g.id).id;
+          } else delete c.group;
+        }
+        return c;
+      });
+      const top = Math.max(...ids.map(idxOf));
+      // Above a whole group, not inside it.
+      let at = top + 1;
+      const topL = D.layers[top];
+      if (topL.group && newGroup.size) while (at < D.layers.length && D.layers[at].group === topL.group) at++;
+      D.layers.splice(at, 0, ...copies);
+      setSels(copies.map((c) => c.id), copies[copies.length - 1].id, true);
+      commit(copies.length > 1 ? `Duplicate ${copies.length} layers` : "Duplicate layer");
+    }
     function duplicateLayer() {
+      if (isMulti()) { duplicateLayers(); return; }
       const L = selLayer();
       if (!L) return;
       const c = structuredClone(L);
@@ -5768,21 +6356,93 @@ void main() {
       insertLayer(c);
       commit("Duplicate layer");
     }
+    /** The one selected layer when it is part of a bigger group (arranging then stays inside the group), else null. */
+    function loneMember() {
+      const ids = selIds();
+      const L = ids.length === 1 ? layerById(ids[0]) : null;
+      return L && L.group && membersOf(L.group).length > 1 ? L : null;
+    }
+    /** Selected layers whose group is only partly selected leave it when they are arranged as a block. */
+    function freeFromGroups(ids) {
+      for (const id of ids) {
+        const L = layerById(id);
+        if (L && L.group && !membersOf(L.group).every((m) => isSelected(m.id))) delete L.group;
+      }
+    }
     function moveLayerToEnd(top) {
-      const i = idxOf(S.sel);
-      if (i < 0) return;
-      const j = top ? S.doc.layers.length - 1 : 0;
-      if (i === j) return;
-      const [m] = S.doc.layers.splice(i, 1);
-      S.doc.layers.splice(j, 0, m);
+      const D = S.doc, one = loneMember();
+      if (one) {
+        const m = membersOf(one.group), i = idxOf(one.id), j = idxOf((top ? m[m.length - 1] : m[0]).id);
+        if (i === j) return;
+        D.layers.splice(i, 1);
+        D.layers.splice(j, 0, one);
+        commit(top ? "Bring to front of group" : "Send to back of group");
+        return;
+      }
+      const ids = selIds();
+      if (!ids.length) return;
+      freeFromGroups(ids);
+      const { units, selUnit } = arrangeUnits(D, new Set(ids));
+      const k = units.indexOf(selUnit), j = top ? units.length - 1 : 0;
+      if (k === j) { normGroups(D); return; }
+      units.splice(k, 1);
+      units.splice(j, 0, selUnit);
+      D.layers = units.flatMap((u) => u.layers);
       commit(top ? "Bring to front" : "Send to back");
     }
     function moveLayer(dir) {
-      const i = idxOf(S.sel), j = i + dir;
-      if (i < 0 || j < 0 || j >= S.doc.layers.length) return;
-      const [m] = S.doc.layers.splice(i, 1);
-      S.doc.layers.splice(j, 0, m);
-      commit(dir > 0 ? "Move layer up" : "Move layer down");
+      const D = S.doc, one = loneMember();
+      if (one) {
+        const i = idxOf(one.id), j = i + dir, N = D.layers[j];
+        if (N && N.group === one.group) {
+          D.layers.splice(i, 1);
+          D.layers.splice(j, 0, one);
+          commit(dir > 0 ? "Move layer up" : "Move layer down");
+        } else {
+          // At the edge of its group: one more step takes it out (it stays where it is in the picture).
+          delete one.group;
+          commit("Move out of group");
+        }
+        return;
+      }
+      const ids = selIds();
+      if (!ids.length) return;
+      freeFromGroups(ids);
+      const { units, selUnit } = arrangeUnits(D, new Set(ids));
+      const k = units.indexOf(selUnit), j = k + dir;
+      if (j < 0 || j >= units.length) { normGroups(D); return; }
+      [units[k], units[j]] = [units[j], units[k]];
+      D.layers = units.flatMap((u) => u.layers);
+      commit(dir > 0 ? (ids.length > 1 ? "Move layers up" : "Move layer up") : (ids.length > 1 ? "Move layers down" : "Move layer down"));
+    }
+    /** ⌘G: put the selected layers in a new group (they leave any group they were in). */
+    function groupSelected() {
+      const D = S.doc, ids = selIds();
+      if (!ids.length) { toast("Select the layers to group first.", "info"); return; }
+      const n = groupsOf().length + 1;
+      let name = `Group ${n}`;
+      for (let k = n; groupsOf().some((g) => g.name === name); k++) name = `Group ${k + 1}`;
+      const g = { id: uid(), name, open: true };
+      if (!Array.isArray(D.groups)) D.groups = [];
+      D.groups.push(g);
+      // Gather them where the topmost one is.
+      const sel = new Set(ids);
+      const { units, selUnit } = arrangeUnits(D, sel);
+      D.layers = units.flatMap((u) => u.layers);
+      for (const L of selUnit.layers) L.group = g.id;
+      setSels(ids, S.sel, true);
+      commit("Group layers");
+    }
+    /** ⇧⌘G: dissolve the groups of the selected layers; their layers stay selected and in place. */
+    function ungroupSelected() {
+      const D = S.doc;
+      const gids = new Set(selLayers().map((l) => l.group).filter(Boolean));
+      if (!gids.size) { toast("The selection is not in a group.", "info"); return; }
+      const ids = [];
+      for (const L of D.layers) if (gids.has(L.group)) { delete L.group; ids.push(L.id); }
+      D.groups = groupsOf().filter((g) => !gids.has(g.id));
+      setSels(ids, S.sel, true);
+      commit("Ungroup");
     }
     function addShapeCentred() {
       const D = S.doc, d = set.shape, k = docK(), m = Math.min(D.w, D.h);
@@ -6194,7 +6854,7 @@ void main() {
       const presets = h("div", { class: "ed-image-expresets", role: "group", "aria-label": "Presets" }, EXP_PRESETS.map(([id, label, sub, o]) => h("button", {
         type: "button", class: "ed-image-exppre", dataset: { preset: id }, title: sub,
         onClick: () => { Object.assign(X, o); if (o.trim == null) X.trim = false; D.expFmt = X.fmt; for (const b of fmtGrid.children) b.setAttribute("aria-checked", String(b.dataset.f === X.fmt)); if (stripBox) stripBox.checked = X.strip; trimRow.querySelector("input").checked = Boolean(X.trim); paint(); },
-      }, h("b", { text: label }), h("small", { text: sub }))));
+      }, h("b", { text: label }), sub.split(" · ").map((t) => h("small", { text: t })))));
       const fmtGrid = h("div", { class: "ed-image-fmts", role: "radiogroup", "aria-label": "Format" });
       const noteEl = h("p", { class: "ed-image-fmtnote" });
       const qWrap = h("div", {});
@@ -6649,7 +7309,9 @@ void main() {
         if (e.shiftKey) moveLayerToEnd(up); else moveLayer(up ? 1 : -1);
         return;
       }
-      if (mod && (k === "j" || k === "J")) { e.preventDefault(); copySelToLayer(); return; }
+      if (mod && (k === "j" || k === "J")) { e.preventDefault(); if (isMulti()) duplicateLayers(); else copySelToLayer(); return; }
+      if (mod && e.altKey && e.code === "KeyA") { e.preventDefault(); selectAllLayers(); return; }
+      if (mod && (e.code === "KeyG" || k === "g" || k === "G")) { e.preventDefault(); if (e.shiftKey) ungroupSelected(); else groupSelected(); return; }
       if (mod && (k === "a" || k === "A")) { e.preventDefault(); selectAll(); return; }
       if (mod && (k === "d" || k === "D")) { e.preventDefault(); deselect(); return; }
       if (mod && e.shiftKey && (k === "i" || k === "I")) { e.preventDefault(); invertSel(); return; }
@@ -6667,10 +7329,10 @@ void main() {
         const v = two ? Number(numKey.first + k) || 100 : k === "0" ? 100 : Number(k) * 10;
         numKey = { t: now, first: two ? null : k };
         if (S.tool === "brush") { set.brush.opacity = v / 100; saveSettings(); if (S.tab === "tool") renderPanel(); toast(`Brush opacity ${v} %`, "info"); return; }
-        const L = selLayer();
-        if (!L) { toast("Select a layer to set its opacity.", "info"); return; }
-        if (L.locked) return;
-        L.opacity = v / 100;
+        const Ls = selLayers().filter((l) => !l.locked);
+        if (!selLayers().length) { toast("Select a layer to set its opacity.", "info"); return; }
+        if (!Ls.length) return;
+        for (const L of Ls) L.opacity = v / 100;
         commit("Layer opacity", { merge: two, panel: false });
         renderPanel();
         return;
@@ -6684,16 +7346,16 @@ void main() {
         return;
       }
       if (k === "Enter" && S.crop) { e.preventDefault(); applyCrop(); return; }
-      if (k === "Enter" && S.sel && selLayer().type === "text" && S.tool !== "crop") { e.preventDefault(); startTextEdit(selLayer(), true); return; }
+      if (k === "Enter" && S.sel && !isMulti() && selLayer().type === "text" && S.tool !== "crop") { e.preventDefault(); startTextEdit(selLayer(), true); return; }
       if ((k === "Delete" || k === "Backspace") && !S.crop && !selEmpty(S.doc.selection)) { e.preventDefault(); deleteInSel(); return; }
       if ((k === "Delete" || k === "Backspace") && S.sel && !S.crop) { e.preventDefault(); deleteLayer(); return; }
       if (k.startsWith("Arrow") && S.sel && !S.crop) {
-        const L = selLayer();
-        if (!L || L.locked) return;
+        const Ls = selLayers().filter((l) => !l.locked);
+        if (!Ls.length) return;
         e.preventDefault();
         const d = e.shiftKey ? 10 : 1;
-        if (k === "ArrowLeft") L.x -= d; if (k === "ArrowRight") L.x += d; if (k === "ArrowUp") L.y -= d; if (k === "ArrowDown") L.y += d;
-        commit("Nudge layer", { panel: false, merge: true });
+        for (const L of Ls) { if (k === "ArrowLeft") L.x -= d; if (k === "ArrowRight") L.x += d; if (k === "ArrowUp") L.y -= d; if (k === "ArrowDown") L.y += d; }
+        commit(Ls.length > 1 ? "Nudge layers" : "Nudge layer", { panel: false, merge: true });
         syncPanelSoft();
         return;
       }
@@ -6763,7 +7425,7 @@ void main() {
     })();
 
     /* Test hook (dev scripts only read it). */
-    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), fxState: () => ({ draft: fxDraft, cache: fxCache }), zoomTo, commit, setTool, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
+    root.__oxiImageEditor = { S, V, sources, get docCanvas() { return docCanvas; }, exportBlob: (X) => exportBlob({ fmt: "png", q: 85, mode: "scale", scale: 100, strip: true, ...X }, null, null), detailInfo: () => ({ ready: Boolean(detail.canvas && !detail.stale), stale: detail.stale, running: detail.running, s: detail.s, rect: [detail.x, detail.y, detail.w, detail.h], ps, wanted: detailEligible() }), fxState: () => ({ draft: fxDraft, cache: fxCache }), zoomTo, commit, setTool, selIds, setSels, groupSelected, ungroupSelected, alignLayers, distributeLayers, applyCrop, setStraighten, setAspect, fitView, renderPanel, toS, toD, undo, redo, goHist, set: () => set, renderDocAt, srcRefs: () => srcRefs(S.doc), docToLayer, layerToDoc };
 
     return () => {
       alive = false;
