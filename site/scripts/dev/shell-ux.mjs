@@ -43,8 +43,10 @@ const glyphs = await p.ev(`(() => {
 })()`);
 ok('spreadsheet and document editors have their own glyphs', glyphs.sheet !== glyphs.doc && glyphs.sheet !== glyphs.cat && glyphs.doc !== glyphs.cat);
 
+ok('home Popular has no "New" badges', !(await p.ev('!!document.querySelector("#sx-popular .sx-badge")')));
+await p.go(base + '#/tools', 1200);
 const badge = await p.ev(`(() => {
-  const card = document.querySelector('#sx-popular [data-tool="img-to-svg"]') || [...document.querySelectorAll('.sx-card__main')].find((a) => a.querySelector('.sx-badge'));
+  const card = [...document.querySelectorAll('.sx-card__main')].find((a) => a.querySelector('.sx-badge'));
   if (!card) return null;
   // The first line of the name (a Range over its text, so it works whatever wraps it).
   const t = card.querySelector('.sx-card__t');
@@ -56,6 +58,8 @@ const badge = await p.ev(`(() => {
   return { dy: Math.round(Math.abs(bd.top - n.top)), right: bd.left >= n.right - 1 };
 })()`);
 ok('"New" badge sits beside the first line of the name', badge && badge.dy <= 4 && badge.right, JSON.stringify(badge));
+
+await p.go(base + '#/', 1200);
 
 // Disabled primary button: neutral, not a faded accent.
 const dis = await p.ev(`(() => {
@@ -111,7 +115,7 @@ await p.key('Escape', { code: 27 }); await p.sleep(250);
 ok('Esc clears the filter and stays on the page', (await p.ev('document.querySelectorAll("#sx-grid .sx-card").length')) === total && (await p.ev('location.hash')) === '#/tools');
 await p.ev('document.querySelector("#sx-list-tools .sx-chip[data-cat=pdf]").click()'); await p.sleep(250);
 const pdfOnly = await p.ev(`(() => { const ids = [...document.querySelectorAll("#sx-grid .sx-card__main")].map((a) => a.dataset.tool); return { n: ids.length, all: ids.every((id) => window.OXI_SHELL.byId.get(id).cat === "pdf") }; })()`);
-ok('category chip narrows to that category', pdfOnly.all && pdfOnly.n === 15, JSON.stringify(pdfOnly));
+ok('category chip narrows to that category', pdfOnly.all && pdfOnly.n === 16, JSON.stringify(pdfOnly));
 await p.ev('document.querySelector("#sx-filter").focus()');
 await p.type('zzqxv'); await p.sleep(250);
 const empty = await p.ev(`({ shown: !document.querySelector("#sx-empty").hidden, clear: [...document.querySelectorAll("#sx-empty button")].some((b) => /clear filters/i.test(b.textContent)), searchAll: !!document.querySelector('#sx-empty a[href^="#/search/"]') })`);

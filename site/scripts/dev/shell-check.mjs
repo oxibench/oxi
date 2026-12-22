@@ -26,7 +26,9 @@ ok('back → tool', (await title()).includes('Merge'), await title());
 await p.ev('history.forward()'); await p.sleep(700);
 ok('forward → category', (await hash()) === '#/c/pdf');
 await p.go(base + '?mode=simple#/t/nope-nope', 1200);
-ok('unknown tool → all tools', (await hash()) === '#/tools');
+ok('unknown tool with no close match → all tools', (await hash()) === '#/tools');
+await p.go(base + '?mode=simple#/t/pdf-compres', 1200);
+ok('mistyped tool link → search for its words, closest tool first', (await hash()) === '#/search/pdf%20compres' && (await p.ev('document.querySelector("#sx-grid .sx-card__main")?.dataset.tool')) === 'pdf-compress');
 await p.go(base + '?mode=simple#/search/compress', 1200);
 ok('search route lists results', (await p.ev('document.querySelectorAll("#sx-grid .sx-card").length')) > 2);
 

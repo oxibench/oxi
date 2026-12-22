@@ -768,8 +768,17 @@
     if (!inSimple()) return;
     if (route.name === "shared") { receiveShared(); return; }
     if (route.name === "tool" && !byId.has(route.arg)) {
-      toast("That tool does not exist. Here is everything else.", "warn");
-      go("#/tools", { replace: true });
+      // A mistyped or old link (#/t/pdf-compres): search for its words, so the closest tool is one click away.
+      const words = String(route.arg || "").replace(/[-_.+/]+/g, " ").replace(/[^\p{L}\p{N} ]+/gu, "").trim().slice(0, 60);
+      const hits = words ? F.search(words, {}) : [];
+      // A real typo matches a name or tag (8 and up); 2 or 3 is a word somewhere in a description.
+      if (hits.length && hits[0].score >= 8) {
+        toast(`No tool is called “${route.arg}”. Here are the closest matches.`, "warn");
+        go(`#/search/${encodeURIComponent(words)}`, { replace: true });
+      } else {
+        toast("That tool does not exist. Here is everything else.", "warn");
+        go("#/tools", { replace: true });
+      }
       return;
     }
     root.removeAttribute("data-route");
@@ -791,7 +800,42 @@
       if (!opts.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
     };
     withTransition(doRender, opts);
+    if (booted && !opts.keepFocus) focusViewSoon();
   }
+
+  /* After an in-app navigation, keyboard and screen-reader users land on the new page's heading (the clicked link
+   * is gone, so focus would otherwise fall back to <body> at the top of the document). Not on the first load, and
+   * not when the new view already put focus somewhere inside itself (a tool focusing its editor). */
+  let booted = false;
+  let focusTimer = 0;
+  function viewHeading() {
+    if (!current) return null;
+    if (current.view === "home") return $("#sx-title");
+    if (current.view === "tool") return sxRoot && sxRoot.classList.contains("is-editor") ? null : $("#sx-tool .sx-th h1");
+    return $("#sx-list-title");
+  }
+  function focusViewSoon() {
+    cancelAnimationFrame(focusTimer);
+    focusTimer = requestAnimationFrame(() => requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (document.querySelector("dialog[open], .sx-menu:not([hidden])")) return;
+      if (a && a !== document.body && a.isConnected && mainEl && mainEl.contains(a) && a.getClientRects().length) return;
+      const h = viewHeading();
+      if (!h || !h.getClientRects().length) return;
+      h.setAttribute("tabindex", "-1");
+      h.focus({ preventScroll: true });
+    }));
+  }
+  // "Skip to content" jumps over the nav and the sidebar to the page's own heading.
+  const skipLink = $(".skip");
+  if (skipLink) skipLink.addEventListener("click", (e) => {
+    if (!inSimple()) return;
+    const h = viewHeading();
+    if (!h || !h.getClientRects().length) return;
+    e.preventDefault();
+    h.setAttribute("tabindex", "-1");
+    h.focus();
+  });
 
   function openTool(id, files, params) {
     if (!byId.has(id)) return;
@@ -851,7 +895,7 @@
     return el("span", { class: `sx-badge sx-badge--${kind}`, text: b.toUpperCase() === "NEW" ? "New" : b });
   }
 
-  function makeCard(tool, idx, hits, params) {
+  function makeCard(tool, idx, hits, params, opts = {}) {
     const cat = catOf(tool);
     return el("article", { class: `sx-card ${cat.cls}`, style: { "--i": String(Math.min(idx || 0, 16)) } },
       el("a", {
@@ -866,7 +910,7 @@
         },
       },
         toolIcon(tool, "md"),
-        el("span", { class: "sx-card__t" }, el("span", { class: "sx-card__n" }, ...(hits ? marked(tool.name, hits) : [tool.name])), badgeOf(tool)),
+        el("span", { class: "sx-card__t" }, el("span", { class: "sx-card__n" }, ...(hits ? marked(tool.name, hits) : [tool.name])), opts.noBadge ? null : badgeOf(tool)),
         el("span", { class: "sx-card__d", text: tool.desc }),
         // "pdf to jpg": say that the converter opens with the target already picked.
         params && params.format ? el("span", { class: "sx-card__via" }, svgUse("i-arrow"), `Opens with ${String(params.format).toUpperCase()} picked`) : null,
@@ -978,7 +1022,7 @@
     const popEl = $("#sx-popular");
     if (popEl) {
       popEl.textContent = "";
-      TOOLS.filter((t) => t.popular && t.cat !== "studio").slice(0, 12).forEach((t, i) => popEl.append(makeCard(t, i)));
+      TOOLS.filter((t) => t.popular && t.cat !== "studio").slice(0, 12).forEach((t, i) => popEl.append(makeCard(t, i, null, undefined, { noBadge: true })));
     }
     const catsEl = $("#sx-cats");
     if (catsEl) {
@@ -1031,13 +1075,13 @@
     let filterable = false;
 
     if (route.name === "search") {
-      const res = F.search(route.arg, { recent });
+      const res = route.arg.trim() ? F.search(route.arg, { recent }) : [];
       items = res.map((r) => r.tool);
       const hm = new Map(res.map((r) => [r.tool.id, r.hits]));
       hitsFor = (t) => hm.get(t.id);
-      title = `“${route.arg.trim()}”`;
+      title = route.arg.trim() ? `“${route.arg.trim()}”` : "Search";
       sub = items.length ? `${items.length} matching ${items.length === 1 ? "tool" : "tools"}` : "";
-      document.title = `Search: ${route.arg} · Oxibench`;
+      document.title = route.arg.trim() ? `Search: ${route.arg.trim()} · Oxibench` : "Search · Oxibench";
     } else if (route.name === "all") {
       items = TOOLS;
       grouped = true;
@@ -1076,12 +1120,47 @@
     if (toolsEl && opts.gridOnly) {
       // Typing in the filter: keep the bar (and the caret, and any IME composition) as it is.
       const clr = $(".sx-filter__clear", toolsEl);
-      if (clr) clr.hidden = !listState.q;
+      if (clr && filterable) clr.hidden = !listState.q;
     } else if (toolsEl) {
       const keepFocus = document.activeElement && document.activeElement.id === "sx-filter";
       const caret = keepFocus ? document.activeElement.selectionStart : null;
       toolsEl.textContent = "";
       toolsEl.hidden = !filterable;
+      if (route.name === "search") {
+        // The query stays editable on its own page: results follow as you type (the URL follows too, without
+        // adding history entries), ↓ or Enter go to the first result, Esc clears.
+        toolsEl.hidden = false;
+        let t = 0;
+        const input = el("input", {
+          type: "search", id: "sx-filter", class: "sx-filter__input", value: route.arg, autocomplete: "off", spellcheck: "false",
+          enterkeyhint: "search", placeholder: `Search ${TOOLS.length} tools`, "aria-label": "Search tools", "aria-controls": "sx-grid",
+          onInput: (e) => {
+            clearTimeout(t);
+            const v = e.target.value;
+            clrBtn.hidden = !v;
+            t = setTimeout(() => {
+              route.arg = v;
+              try { history.replaceState(history.state, "", `${location.pathname}${location.search}#/search/${encodeURIComponent(v.trim())}`); } catch { /* ignore */ }
+              renderList(route, { gridOnly: true });
+              announceSoon(v.trim() ? (gridEl.querySelector(".sx-card") ? sub0() : "No tool matches") : "");
+            }, 90);
+          },
+          onKeydown: (e) => {
+            if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ""; e.target.dispatchEvent(new Event("input")); }
+            else if (e.key === "ArrowDown" || e.key === "Enter") {
+              const firstCard = gridEl.querySelector(".sx-card__main");
+              if (!firstCard) return;
+              e.preventDefault();
+              if (e.key === "Enter") firstCard.click(); else firstCard.focus();
+            }
+          },
+        });
+        const sub0 = () => (subEl ? subEl.textContent : "");
+        const clrBtn = el("button", { type: "button", class: "sx-filter__clear", hidden: !route.arg, "aria-label": "Clear search", title: "Clear (Esc)", onClick: () => {
+          input.value = ""; input.dispatchEvent(new Event("input")); input.focus();
+        } }, svgUse("i-close"));
+        toolsEl.append(el("div", { class: "sx-filterbar" }, el("label", { class: "sx-filter" }, svgUse("i-search"), input, clrBtn)));
+      }
       if (filterable) {
         const counts = new Map();
         for (const t of items) {
@@ -1218,7 +1297,7 @@
       if (!shown.length) {
         emptyEl.textContent = "";
         const [head, text, btn] = route.name === "search"
-          ? ["No tool matches that", "Try a format or a task: pdf, heic, compress, qr, json, password.", null]
+          ? (route.arg.trim() ? ["No tool matches that", "Try a format or a task: pdf, heic, compress, qr, json, password.", null] : ["Search every tool", "Type a format or a task, such as pdf to word, heic, compress or qr.", null])
           : route.name === "fav"
             ? ["No favorites yet", TOUCH ? "Tap the star on any tool to pin it here." : "Press the star on any tool, or F on a tool page, to pin it here.", ["Browse all tools", "#/tools"]]
             : route.name === "recent"
@@ -2343,7 +2422,15 @@
   /* ------------------------------------------------ home: the universal file flow */
   const dropEl = $("#sx-drop");
   // Nothing can be dropped on a phone: name what the buttons below do instead.
-  if (TOUCH && $("#sx-drop-h")) $("#sx-drop-h").textContent = "Open any file";
+  const dropTitle = $("#sx-drop-h");
+  if (TOUCH && dropTitle) dropTitle.textContent = "Open any file";
+  const dropTitleText = dropTitle ? dropTitle.textContent : "";
+  /* Once a file is in, the drop zone shrinks to one line ("Open another file") so the file card is the hero. */
+  function setDropHasFile(on) {
+    if (!dropEl) return;
+    dropEl.classList.toggle("has-file", on);
+    if (dropTitle) dropTitle.textContent = on ? "Open another file" : dropTitleText;
+  }
   const pickBtn = $("#sx-pick");
   const pasteBtn = $("#sx-paste");
   const sampleBtn = $("#sx-sample");
@@ -2356,7 +2443,7 @@
     resultEl.hidden = true;
     resultEl.textContent = "";
     if (homeThumbUrl) { URL.revokeObjectURL(homeThumbUrl); homeThumbUrl = null; }
-    if (dropEl) dropEl.classList.remove("has-file");
+    setDropHasFile(false);
   }
 
   /* A "Convert to" chip: the format tag, plus the label only when it says more than the tag
@@ -2390,7 +2477,9 @@
     resultEl.append(el("div", { class: "sx-result__skel", "aria-hidden": "true" },
       el("span", { class: "sx-skel sx-skel--thumb" }), el("span", { class: "sx-skel sx-skel--line" }), el("span", { class: "sx-skel sx-skel--line short" })),
     el("span", { class: "sx-vh", role: "status", text: `Reading ${file.name}…` }));
-    if (dropEl) dropEl.classList.add("has-file");
+    // Where focus was when the file came in: from the drop zone's own buttons (or nowhere), it moves to the card.
+    const fromDrop = !document.activeElement || document.activeElement === document.body || (dropEl && dropEl.contains(document.activeElement));
+    setDropHasFile(true);
     requestAnimationFrame(() => resultEl.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" }));
 
     let info;
@@ -2468,7 +2557,7 @@
       el("div", { class: "sx-result__head" },
         thumb,
         el("div", { class: "sx-result__id" },
-          el("span", { class: "sx-result__name", title: file.name, text: file.name }),
+          el("span", { class: "sx-result__name", role: "heading", "aria-level": "2", tabindex: "-1", title: file.name, text: file.name }),
           el("span", { class: "sx-result__meta" },
             el("span", { class: info.badgeClass || "fmt", text: info.format || "FILE" }),
             el("span", { text: fmtBytes(file.size) }),
@@ -2495,6 +2584,10 @@
         el("summary", {}, el("span", { text: "File details" }), svgUse("i-chevron")),
         el("dl", { class: "sx-facts" }, ...facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v }))))),
     ].filter(Boolean));
+    // One line for screen readers instead of reading every chip of the card.
+    const nTools = actions.childElementCount + multi.length;
+    announce(`${file.name}, ${info.format || "file"}, ${fmtBytes(file.size)}. ${nTools ? `${nTools} suggested ${nTools === 1 ? "tool" : "tools"}` : "No tool suggestions"}${editors.length ? `, or open it in the ${editors[0].name.toLowerCase()}` : ""}.`);
+    if (fromDrop) { const nm = $(".sx-result__name", resultEl); if (nm) nm.focus({ preventScroll: true }); }
     playSound("success");
   }
 
@@ -2781,6 +2874,20 @@
     }
   });
 
+  // Home search (phones and tablets): Search goes to the results page, where the query stays editable.
+  const homeSearch = $("#sx-hsearch");
+  if (homeSearch) {
+    const q = $("#sx-hsearch-q", homeSearch);
+    if (q) q.placeholder = `Search ${TOOLS.length} tools: compress, pdf to word…`;
+    homeSearch.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = q ? q.value.trim() : "";
+      if (!v) { if (q) q.focus(); return; }
+      if (q) { q.value = ""; q.blur(); }
+      go(`#/search/${encodeURIComponent(v)}`);
+    });
+  }
+
   const navSearch = $("#nav-search");
   const sideSearch = $("#sx-side-search");
   const openPalette = () => { if (!inSimple()) setMode("simple"); setDrawer(false); if (window.OXI_PALETTE) window.OXI_PALETTE.open(); };
@@ -2848,5 +2955,6 @@
     const r = parseHash(location.hash);
     renderRoute(r || { name: "home" }, { noAnim: true });
   }
+  booted = true;
   requestAnimationFrame(() => root.classList.add("sx-ready"));
 })();

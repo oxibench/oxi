@@ -45,6 +45,7 @@
       <path class="mark-bar" d="M3 13H13V15H3Z"/>
     </symbol>
     <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3.05 3.05l1.06 1.06M11.89 11.89l1.06 1.06M3.05 12.95l1.06-1.06M11.89 4.11l1.06-1.06" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-auto" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor"/></symbol>
     <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
     <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path class="wave" d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.9a5.8 5.8 0 0 1 0 8.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="mute" d="M10.5 6l4 4M14.5 6l-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
     <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 3.2V3a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 2 3v6a1.5 1.5 0 0 0 1.5 1.5h.2" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
@@ -145,6 +146,11 @@
       <div class="sx-hero">
         <h1 class="sx-hero__title" id="sx-title">Every file tool you need, right on your&nbsp;device.</h1>
         <p class="sx-hero__lede">Convert, compress, edit and protect files right in this tab. No uploads, no sign-up.</p>
+        <form class="sx-hsearch" id="sx-hsearch" role="search" aria-label="Search tools">
+          <svg aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="sx-hsearch-q" name="q" placeholder="Search tools: compress, pdf to word…" aria-label="Search tools" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button class="sx-hsearch__go" type="submit" aria-label="Search"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        </form>
 
         <div class="sx-drop" id="sx-drop" tabindex="0" role="button" aria-labelledby="sx-drop-h" aria-describedby="sx-drop-d">
           <div class="sx-drop__icon" aria-hidden="true"><svg><use href="#i-upload"/></svg></div>
@@ -158,7 +164,7 @@
           <p class="sx-drop__safe"><span class="dot dot--ok"></span>Your files never leave this device</p>
           <input type="file" id="sx-file" multiple hidden>
         </div>
-        <div class="sx-result" id="sx-result" aria-live="polite" hidden></div>
+        <div class="sx-result" id="sx-result" hidden></div>
       </div>
 
       <div class="sx-block" id="sx-quick-block" hidden>

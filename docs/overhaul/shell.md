@@ -107,3 +107,56 @@ needed.
 
 Verified by the new suite `site/scripts/dev/shell-ux.mjs` (34 checks, about 25 s): every check that covers the items
 above failed on the code before the change (run against a copy of HEAD) and passes now. shell-check 31/31 still passes.
+
+---
+
+# Round 2 (overhaul round 2, 2026-12-21): the first five minutes
+
+Audit as a first-time visitor at 1440×900 and 390×844, light and dark (home, All tools, a category, search, a process
+tool, a live tool, Recent, Favorites, the home file card, the drop overlay, the palette, error state of a broken PDF),
+plus CDP probes (focus after navigation, tab order, landmarks, live regions, card sizes) and `perf-check` (baseline:
+cold LCP 412 ms, TBT 37 ms, CLS 0.006, all within budget). Ranked by how much each one hurts a first visit:
+
+1. **Keyboard / screen reader: opening a card leaves focus on `<body>`** and nothing announces the new page (probe:
+   Enter on a Popular card → `document.activeElement` is BODY). Keyboard users start over from the top of the page.
+2. **"Skip to content" lands before the 18-link sidebar** (`#main` wraps the sidebar), so it skips nothing.
+3. **After a file is dropped on home, the full-size drop zone stays above the file card**: on a phone the card starts
+   1.3 screens down, under a box that still says "Open any file". The file is the hero once it is in.
+4. **No search field on the phone home page** (the nav has only a 36 px icon). (request)
+5. **The search results page has no field to refine the query** (any width): to change "jpg" to "jpg to pdf" you start
+   over from the palette.
+6. **47 catalog descriptions are stale or wrong** (Watermark image, Crop image, Watermark PDF, Compress PDF, Images to
+   PDF and 42 more: `json-format` promised minify, `image-filters` brightness/contrast, `image-pixelate` faces,
+   `date-diff` "date + N days", none of which exist; two editors' blurbs ran to 150–170 characters). (request)
+7. **Theme is a two-way toggle**; "match my system" is only in the palette. (request: light / dark / system menu)
+8. **A mistyped tool link (`#/t/pdf-compres`) dumps you on All tools** with a toast; the closest tool is not offered.
+9. **No type or spacing tokens**: `simple.css` uses 21 font sizes (12.5, 13.5, 14.5, 15.5, 10.5, 17, 19, 22, 26 px…),
+   about 30 hard-coded radii (6, 7, 10, 14 px) and hard-coded transition times, against DESIGN.md §2.
+10. **Layout shift on every load**: the sidebar's "For developers" button moves down when the nav fills
+    (perf-check: shift 0.0058 on `.sx-side__dev`, every run, cold and warm).
+11. **Simple-mode footer is the developer site's footer**: three columns of Architecture / Engine API / CLI links,
+    587 px tall on a phone, on every page.
+12. **Installable but never offered**: the PWA manifest and service worker are there, but nothing says "Install".
+13. **Phone Popular tools: 12 cards of 126 px that show only a name** (796 px of mostly empty boxes).
+14. **Recent cards squeeze the description to 131 of 269 px** (space reserved for the star and × even when hidden).
+15. **The home file card's whole content is an `aria-live` region**: a screen reader reads 30+ chips and tools on a drop
+    instead of one summary line.
+16. **⌘S wording differs between the frame and the image editor** ("Saved in this browser. Export to get a file." vs
+    "Your work is saved in this browser as you go. Export makes a file."). (request)
+17. **Home Popular shows "New" on 6 of 12 cards** for a first-time visitor (a badge on everything marks nothing).
+18. **Search with no match is a dead end** on phones (check below).
+19. **Theme change has no visible state in the nav for "system"**: the icon shows sun/moon only.
+20. **No landmark for the page content**: the view (`#sx-view`) is a plain `div` inside `main` with the sidebar, so
+    "jump to main" in a screen reader lands on the sidebar too.
+
+## Work log (round 2)
+
+Done (2026-12-22): 1, 2, 3, 4, 5, 7, 8 (a mistyped link searches only when a name or tag really matches, score 8 and up),
+13, 14, 15, 17, 19. Checks: `shell-ux`, `shell-check`, `shell-ctx`, `shell-editor`.
+
+- 6, partly: the descriptions the audit named were compared with what the tools do. Where the promise was good and
+  small, the tool gained it (Date calculator adds days, Photo filters has brighter / darker / more contrast); the others
+  were reworded. "Blur a face" now leads to the Image editor (Pixelate works on the whole picture only). The rest of the
+  47 were read once more, but not tried one by one.
+- 9, partly: font, radius and spacing tokens exist and `simple.css` uses them for most sizes; some one-off values remain.
+- Left: 10 (sidebar shift), 11 (developer footer on phones), 12 (offer to install), 16 (⌘S wording), 18, 20 (landmark).
