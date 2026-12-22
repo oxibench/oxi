@@ -911,6 +911,17 @@ impl<'a> Converter<'a> {
                 if let Some(bg) = background_from(&decls) {
                     util::paint_highlight(&mut inl, bg);
                 }
+                // The heading's ids (its own, and `<a name>` or `id` inside it, as Word's HTML
+                // writes) for links to it; see `util::resolve_anchors`.
+                for el in std::iter::once(e).chain(e.descendants()) {
+                    for key in ["id", "name"] {
+                        if (key == "id" || el.name == "a")
+                            && let Some(id) = el.attr(key).map(str::trim).filter(|v| !v.is_empty())
+                        {
+                            inl.push(util::anchor_marker(id));
+                        }
+                    }
+                }
                 out.push(Block::Heading {
                     level,
                     inlines: inl,
@@ -1731,6 +1742,8 @@ fn list_style(e: &Element, decls: &[(String, String)], ordered: bool) -> oxi_cor
         }
     } else {
         let bullet = match kind.to_ascii_lowercase().as_str() {
+            // Explicit, so a filled bullet on a nested list (whose own default is ◦) stays filled.
+            "disc" => "\u{2022}",
             "circle" => "\u{25E6}",
             "square" => "\u{25AA}",
             "none" => "\u{200B}",
@@ -1921,6 +1934,7 @@ pub fn page(
         opts: *opts,
         notes: Vec::new(),
         out: String::new(),
+        anchors: util::HeadingAnchors::new(doc),
     };
     let m = &doc.meta;
     if opts.xhtml {
@@ -2019,6 +2033,7 @@ struct HtmlOut<'a> {
     opts: WriteOpts<'a>,
     notes: Vec<Vec<Block>>,
     out: String,
+    anchors: util::HeadingAnchors,
 }
 
 impl HtmlOut<'_> {
@@ -2059,7 +2074,10 @@ impl HtmlOut<'_> {
             }
             Block::Heading { level, inlines } => {
                 let l = level.clamp(&1, &6);
-                self.out.push_str(&format!("<h{l}>"));
+                match self.anchors.get(b) {
+                    Some(id) => self.out.push_str(&format!("<h{l} id=\"{}\">", esc(id))),
+                    None => self.out.push_str(&format!("<h{l}>")),
+                }
                 self.inlines(inlines);
                 self.out.push_str(&format!("</h{l}>\n"));
             }
@@ -2089,6 +2107,7 @@ impl HtmlOut<'_> {
                     self.out.push_str(&format!("<ol{attrs}>\n"));
                 } else {
                     match style.bullet.as_str() {
+                        "\u{2022}" => self.out.push_str("<ul style=\"list-style-type: disc\">\n"),
                         "\u{25E6}" => self.out.push_str("<ul style=\"list-style-type: circle\">\n"),
                         "\u{25AA}" => self.out.push_str("<ul style=\"list-style-type: square\">\n"),
                         _ => self.out.push_str("<ul>\n"),

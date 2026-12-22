@@ -75,6 +75,9 @@ struct State<'a> {
     drawing_id: u32,
     /// Number formats of the lists being written, outermost first.
     list_formats: Vec<NumberFormat>,
+    /// Each heading's anchor, written as a bookmark so `#anchor` links jump to it.
+    anchors: util::HeadingAnchors,
+    bookmark_id: u32,
 }
 
 /// Encode a `Doc` as DOCX bytes.
@@ -87,6 +90,8 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
         nums: Vec::new(),
         drawing_id: 0,
         list_formats: Vec::new(),
+        anchors: util::HeadingAnchors::new(doc),
+        bookmark_id: 0,
     };
     let image_names: Vec<String> = unique_names(&doc.resources);
 
@@ -435,7 +440,17 @@ impl State<'_> {
                 w.open("w:p", &[]);
                 let fill = util::shared_highlight(inlines);
                 self.ppr(w, Some(&st), None, None, false, fill.as_ref());
+                let mark = self.anchors.get(b).map(util::docx_bookmark);
+                if let Some(name) = &mark {
+                    let id = self.bookmark_id.to_string();
+                    w.empty("w:bookmarkStart", &[("w:id", &id), ("w:name", name)]);
+                }
                 self.inlines(w, inlines, fill.as_ref())?;
+                if mark.is_some() {
+                    let id = self.bookmark_id.to_string();
+                    w.empty("w:bookmarkEnd", &[("w:id", &id)]);
+                    self.bookmark_id = self.bookmark_id.saturating_add(1);
+                }
                 w.close("w:p");
             }
             Block::List { .. } => self.list(w, b, 0, cell_align)?,
@@ -686,7 +701,13 @@ impl State<'_> {
             }
             Inline::Link { url, inlines } => {
                 if let Some(anchor) = url.strip_prefix('#') {
-                    w.open("w:hyperlink", &[("w:anchor", anchor)]);
+                    // A heading's slug names its bookmark; other anchors stay as written.
+                    let name = if self.anchors.is_heading(anchor) {
+                        util::docx_bookmark(anchor)
+                    } else {
+                        anchor.to_string()
+                    };
+                    w.open("w:hyperlink", &[("w:anchor", &name), ("w:history", "1")]);
                 } else {
                     let next = format!("rIdLink{}", self.links.len() + 1);
                     let id = self.links.entry(url.clone()).or_insert(next).clone();

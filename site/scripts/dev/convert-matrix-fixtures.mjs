@@ -358,12 +358,13 @@ export function makeFixtures(dir) {
   ff('photo.tga', ['-i', 'photo.ppm', '-frames:v', '1']);
   w('photo.psd', psd());
   const soffice = ['/opt/homebrew/bin/soffice', '/usr/local/bin/soffice', '/usr/bin/soffice', '/Applications/LibreOffice.app/Contents/MacOS/soffice'].find((p) => fs.existsSync(p));
-  if (!soffice) skipped.push('book.xls: no LibreOffice (soffice)');
-  else {
+  // Word 97-2003 too, from the same DOCX the other document checks read.
+  for (const [src, fmt, out] of [['book.xlsx', 'xls', 'book.xls'], ['report.docx', 'doc:MS Word 97', 'report.doc']]) {
+    if (!soffice) { skipped.push(`${out}: no LibreOffice (soffice)`); continue; }
     const profile = fs.mkdtempSync(path.join(dir, 'lo-'));
-    const r = spawnSync(soffice, [`-env:UserInstallation=file://${profile}`, '--headless', '--convert-to', 'xls', 'book.xlsx'], { cwd: dir, encoding: 'utf8', timeout: 180000 });
+    const r = spawnSync(soffice, [`-env:UserInstallation=file://${profile}`, '--headless', '--convert-to', fmt, src], { cwd: dir, encoding: 'utf8', timeout: 180000 });
     fs.rmSync(profile, { recursive: true, force: true });
-    if (r.status !== 0 || !fs.existsSync(path.join(dir, 'book.xls'))) skipped.push(`book.xls: soffice failed ${String(r.stderr).slice(0, 160)}`);
+    if (r.status !== 0 || !fs.existsSync(path.join(dir, out))) skipped.push(`${out}: soffice failed ${String(r.stderr).slice(0, 160)}`);
   }
 
   const py = spawnSync('python3', ['-I', '-c', `

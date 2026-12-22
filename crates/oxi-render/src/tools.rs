@@ -75,8 +75,8 @@ struct RasterizeOpts {
     /// Resolution in dots per inch (points are 1/72 inch)
     #[opt(default = 96.0, range = 1.0..=2400.0)]
     dpi: f32,
-    /// Pages to render, 1-based; all pages when empty
-    pages: Vec<u32>,
+    /// Pages to render, 1-based, such as `1-3, 7, 9-`; all pages when absent
+    pages: Option<String>,
     /// Leave the background transparent instead of white
     transparent: bool,
 }
@@ -115,7 +115,11 @@ impl Tool for Rasterize {
                 "the document has no pages to render",
             ));
         }
-        let selected = select_pages(ctx, pages, &o.pages)?;
+        let wanted = match o.pages.as_deref().map(str::trim) {
+            Some(spec) if !spec.is_empty() => parse_page_list(spec, pages.pages.len())?,
+            _ => Vec::new(),
+        };
+        let selected = select_pages(ctx, pages, &wanted)?;
         let ropts = raster_opts(&DpiOpts {
             dpi: o.dpi,
             transparent: o.transparent,

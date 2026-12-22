@@ -1697,6 +1697,13 @@ impl Walker<'_> {
 
         let mut pb = ParaBuilder::default();
         self.inline_children(p, &base_r, &mut pb)?;
+        // Only a heading can be a link target in the IR: bookmarks elsewhere go.
+        if heading.is_none() {
+            pb.cur.retain(|i| !util::is_anchor_marker(i));
+            for seg in &mut pb.segments {
+                seg.retain(|i| !util::is_anchor_marker(i));
+            }
+        }
         // Flush any hyperlink field still collecting its result at paragraph end.
         for f in self.fields.iter_mut() {
             if f.kind == FieldKind::Hyperlink && !f.result.is_empty() {
@@ -1949,6 +1956,16 @@ impl Walker<'_> {
                     }
                 }
                 "m:oMath" | "m:oMathPara" => self.math(e, pb),
+                // A bookmark: links to it (`w:anchor`) reach a heading through its slug
+                // (`util::resolve_anchors`); markers outside headings are dropped there.
+                "w:bookmarkStart" => {
+                    if let Some(name) = e
+                        .attr("w:name")
+                        .filter(|n| !n.is_empty() && *n != "_GoBack")
+                    {
+                        pb.cur.push(util::anchor_marker(name));
+                    }
+                }
                 // Deleted content and comments are dropped (changes read as accepted).
                 _ => {}
             }

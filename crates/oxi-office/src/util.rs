@@ -5,7 +5,9 @@ use oxi_core::ir::{Align, Block, Cell, Color, Doc, Inline, TextStyle};
 
 /// Merge adjacent text runs with equal style and drop empty ones, recursively.
 /// Every decoder runs this so that equal documents compare equal.
+/// It also resolves links to headings (`resolve_anchors`).
 pub fn normalize_doc(doc: &mut Doc) {
+    resolve_anchors(doc);
     normalize_blocks(&mut doc.blocks);
     normalize_blocks(&mut doc.header);
     normalize_blocks(&mut doc.footer);
@@ -718,6 +720,242 @@ pub fn fnv64(data: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+// ---------------------------------------------------------------- heading anchors
+//
+// The IR has no anchor field, so a link to a heading (`#intro` from a table of contents) is
+// carried as a link to the heading's *slug*: the GitHub and pandoc style id made from its
+// text (`2. Getting started` → `2-getting-started`), numbered when it repeats. Readers note
+// the ids a heading had in the source with a marker link (`anchor_marker`) and call
+// `resolve_anchors` at the end, which removes the markers and rewrites `#id` links to the
+// heading's slug. Writers ask `HeadingAnchors` for each heading's slug and write it as the
+// format's bookmark, so the links jump in Word, LibreOffice, browsers and on GitHub.
+
+/// Prefix of the marker link a reader puts in a heading for each id it had in the source.
+const ANCHOR_MARK: &str = "\u{1}oxi-anchor:";
+
+/// A marker that the enclosing heading had the id `id` in the source.
+pub fn anchor_marker(id: &str) -> Inline {
+    Inline::Link {
+        url: format!("{ANCHOR_MARK}{id}"),
+        inlines: Vec::new(),
+    }
+}
+
+/// Whether an inline is a marker from `anchor_marker`.
+pub fn is_anchor_marker(i: &Inline) -> bool {
+    matches!(i, Inline::Link { url, .. } if url.starts_with(ANCHOR_MARK))
+}
+
+/// The slug of a heading's text: lower case, letters, digits, `_` and `-` kept, runs of
+/// white space made one `-`, at most 60 characters; `section` when nothing is left.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in text.trim().chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if !(c.is_alphanumeric() || c == '_' || c == '-') {
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push('-');
+        }
+        space = false;
+        out.extend(c.to_lowercase());
+    }
+    let cut: String = out.chars().take(60).collect();
+    let cut = cut.trim_matches(|c| c == '-' || c == '_');
+    if cut.is_empty() {
+        "section".to_string()
+    } else {
+        cut.to_string()
+    }
+}
+
+/// Every heading of a document with its slug, in document order (body, then headers and
+/// footers), numbered `-1`, `-2` … when a slug repeats.
+pub struct HeadingAnchors {
+    by_addr: std::collections::HashMap<usize, String>,
+    slugs: std::collections::HashSet<String>,
+}
+
+impl HeadingAnchors {
+    /// The slugs of every heading in `doc`.
+    pub fn new(doc: &Doc) -> Self {
+        let mut list: Vec<(usize, String)> = Vec::new();
+        each_heading(doc, &mut |b, inlines| {
+            list.push((addr(b), inline_text(inlines)));
+        });
+        let mut taken = std::collections::HashSet::new();
+        let mut by_addr = std::collections::HashMap::new();
+        for (a, text) in list {
+            let base = slug(&text);
+            let mut id = base.clone();
+            let mut k = 1u32;
+            while !taken.insert(id.clone()) {
+                id = format!("{base}-{k}");
+                k = k.saturating_add(1);
+            }
+            by_addr.insert(a, id);
+        }
+        HeadingAnchors {
+            by_addr,
+            slugs: taken,
+        }
+    }
+
+    /// Whether `anchor` is one of the headings' slugs.
+    pub fn is_heading(&self, anchor: &str) -> bool {
+        self.slugs.contains(anchor)
+    }
+
+    /// The slug of `heading`, a block of the document these anchors were made from.
+    pub fn get(&self, heading: &Block) -> Option<&str> {
+        self.by_addr.get(&addr(heading)).map(String::as_str)
+    }
+}
+
+fn addr(b: &Block) -> usize {
+    std::ptr::from_ref(b).addr()
+}
+
+/// A Word bookmark name for an anchor: hidden (leading `_`, like Word's own `_Toc`
+/// bookmarks), within Word's 40 characters, letters, digits and `_` only.
+pub fn docx_bookmark(anchor: &str) -> String {
+    format!("_Toc_{:012x}", fnv64(anchor.as_bytes()) & 0xffff_ffff_ffff)
+}
+
+fn each_heading(doc: &Doc, f: &mut dyn FnMut(&Block, &[Inline])) {
+    fn inl(list: &[Inline], f: &mut dyn FnMut(&Block, &[Inline])) {
+        for i in list {
+            match i {
+                Inline::Link { inlines, .. } => inl(inlines, f),
+                Inline::Footnote(b) => blocks(b, f),
+                _ => {}
+            }
+        }
+    }
+    fn blocks(list: &[Block], f: &mut dyn FnMut(&Block, &[Inline])) {
+        for b in list {
+            match b {
+                Block::Heading { inlines, .. } => {
+                    f(b, inlines);
+                    inl(inlines, f);
+                }
+                Block::Para { inlines, .. } => inl(inlines, f),
+                Block::List { items, .. } => items.iter().for_each(|i| blocks(i, f)),
+                Block::Table(t) => {
+                    for row in &t.rows {
+                        for cell in row {
+                            blocks(&cell.blocks, f);
+                        }
+                    }
+                }
+                Block::Quote(inner) => blocks(inner, f),
+                Block::Code { .. } | Block::Rule | Block::PageBreak => {}
+            }
+        }
+    }
+    blocks(&doc.blocks, f);
+    for part in [&doc.header, &doc.footer] {
+        blocks(part, f);
+    }
+    for part in [
+        &doc.header_first,
+        &doc.footer_first,
+        &doc.header_even,
+        &doc.footer_even,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        blocks(part, f);
+    }
+}
+
+fn doc_parts_mut(doc: &mut Doc) -> Vec<&mut Vec<Block>> {
+    let mut parts = vec![&mut doc.blocks, &mut doc.header, &mut doc.footer];
+    for p in [
+        &mut doc.header_first,
+        &mut doc.footer_first,
+        &mut doc.header_even,
+        &mut doc.footer_even,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        parts.push(p);
+    }
+    parts
+}
+
+/// Remove the readers' anchor markers and point every `#id` link whose id was a heading's
+/// at that heading's slug. LibreOffice's `#Heading text|outline` links are resolved by the
+/// heading's text.
+pub fn resolve_anchors(doc: &mut Doc) {
+    fn markers(list: &[Inline], out: &mut Vec<String>) {
+        for i in list {
+            if let Inline::Link { url, inlines } = i {
+                match url.strip_prefix(ANCHOR_MARK) {
+                    Some(id) => out.push(id.to_string()),
+                    None => markers(inlines, out),
+                }
+            }
+        }
+    }
+    let anchors = HeadingAnchors::new(doc);
+    let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut any_marker = false;
+    each_heading(doc, &mut |b, inlines| {
+        let Some(slug) = anchors.get(b) else { return };
+        let mut ids = Vec::new();
+        markers(inlines, &mut ids);
+        any_marker |= !ids.is_empty();
+        for id in ids {
+            map.entry(id).or_insert_with(|| slug.to_string());
+        }
+        map.entry(format!("{}|outline", inline_text(inlines).trim()))
+            .or_insert_with(|| slug.to_string());
+    });
+    for part in doc_parts_mut(doc) {
+        walk_inlines_mut(part, &mut |list| {
+            if any_marker {
+                list.retain(|i| !is_anchor_marker(i));
+            }
+            for i in list.iter_mut() {
+                if let Inline::Link { url, .. } = i
+                    && let Some(id) = url.strip_prefix('#')
+                    && let Some(slug) = map.get(id).or_else(|| map.get(&percent_decode(id)))
+                {
+                    *url = format!("#{slug}");
+                }
+            }
+        });
+    }
+}
+
+/// `%20`-style escapes decoded (an anchor in a URL); invalid escapes are kept as they are.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(h) = b.get(i + 1..i + 3)
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(h).unwrap_or("zz"), 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]

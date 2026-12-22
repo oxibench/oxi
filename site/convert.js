@@ -29,6 +29,7 @@
     markdown: ["Markdown", "Documents", "doc"],
     txt: ["Plain text", "Documents", "doc"],
     epub: ["E-book (EPUB)", "Documents", "doc"],
+    doc: ["Word 97-2003 (DOC)", "Documents", "doc"],
     typst: ["Typst source", "Documents", "doc"],
     pptx: ["PowerPoint (PPTX)", "Documents", "slides"],
     odp: ["OpenDocument slides (ODP)", "Documents", "slides"],
@@ -43,6 +44,9 @@
     ico: ["Icon (ICO)", "Images", "image"],
     qoi: ["QOI", "Images", "image"],
     heic: ["HEIC", "Images", "image"],
+    psd: ["Photoshop (PSD)", "Images", "image"],
+    tga: ["TGA (Targa)", "Images", "image"],
+    pnm: ["Netpbm (PPM, PGM, PBM)", "Images", "image"],
     wav: ["WAV", "Audio", "audio"],
     flac: ["FLAC", "Audio", "audio"],
     ogg: ["Ogg Vorbis", "Audio", "audio"],
@@ -59,6 +63,7 @@
     tsv: ["TSV", "Spreadsheets & data", "sheet"],
     xlsx: ["Excel (XLSX)", "Spreadsheets & data", "sheet"],
     ods: ["OpenDocument sheet (ODS)", "Spreadsheets & data", "sheet"],
+    xls: ["Excel 97-2003 (XLS)", "Spreadsheets & data", "sheet"],
     parquet: ["Parquet", "Spreadsheets & data", "sheet"],
     json: ["JSON", "Spreadsheets & data", "data"],
     ndjson: ["NDJSON (JSON lines)", "Spreadsheets & data", "data"],
@@ -86,7 +91,8 @@
   const MIME = {
     pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     odt: "application/vnd.oasis.opendocument.text", rtf: "application/rtf", html: "text/html", markdown: "text/markdown",
-    txt: "text/plain", epub: "application/epub+zip", typst: "text/plain",
+    txt: "text/plain", epub: "application/epub+zip", typst: "text/plain", doc: "application/msword",
+    psd: "image/vnd.adobe.photoshop", tga: "image/x-tga", pnm: "image/x-portable-anymap", xls: "application/vnd.ms-excel",
     pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", odp: "application/vnd.oasis.opendocument.presentation",
     png: "image/png", jpeg: "image/jpeg", webp: "image/webp", avif: "image/avif", gif: "image/gif", svg: "image/svg+xml",
     tiff: "image/tiff", bmp: "image/bmp", ico: "image/x-icon", qoi: "image/qoi", heic: "image/heic",
@@ -101,7 +107,7 @@
     ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2",
   };
   const RASTER = new Set(["png", "jpeg", "webp", "avif", "gif", "tiff", "bmp", "ico", "qoi"]);
-  const PAGED = new Set(["pdf", "doc", "slides"]);
+  const PAGED = new Set(["pdf", "doc", "slides", "sheet"]);
   const VIDEO = ["mp4", "mov", "mkv", "webm"];
 
   /** Which target kinds make sense for a source kind. The planner reaches more (a CSV to
@@ -109,8 +115,9 @@
   const POLICY = {
     pdf: (t) => ["doc"].includes(kindOf(t)) || ["png", "jpeg", "webp", "svg"].includes(t),
     doc: (t) => ["doc", "pdf"].includes(kindOf(t)) || ["png", "jpeg", "webp", "svg"].includes(t),
-    slides: (t) => ["pdf", "svg", "png", "jpeg"].includes(t),
-    sheet: (t) => ["sheet", "data"].includes(kindOf(t)) || ["pdf", "html", "markdown"].includes(t),
+    slides: (t) => ["pdf", "svg", "png", "jpeg", "webp"].includes(t),
+    // A workbook as pictures of its printed pages (PNG, JPEG, SVG), like a document; not Parquet (data, not a sheet to look at).
+    sheet: (t, from) => ["sheet", "data"].includes(kindOf(t)) || ["pdf", "html", "markdown"].includes(t) || (from !== "parquet" && ["png", "jpeg", "svg"].includes(t)),
     data: (t) => ["sheet", "data"].includes(kindOf(t)),
     image: (t, from) => kindOf(t) === "image" || t === "pdf" || (from === "gif" && kindOf(t) === "video"),
     audio: (t) => kindOf(t) === "audio",
@@ -223,16 +230,45 @@
     if (ascii(b, 0, "OTTO")) return "otf";
     if (b[0] === 0 && b[1] === 1 && b[2] === 0 && b[3] === 0) return "ttf";
     if (ascii(b, 0, "{\\rtf")) return "rtf";
+    if (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return "ole2"; // Word, Excel, PowerPoint 97-2003
+    if (ascii(b, 0, "8BPS") && b[4] === 0 && (b[5] === 1 || b[5] === 2)) return "psd";
+    // Binary Netpbm (P4-P7) only: the text forms start like ordinary text ("P1 ...").
+    if (b[0] === 0x50 && b[1] >= 0x34 && b[1] <= 0x37 && (b[2] === 0x0a || b[2] === 0x20 || b[2] === 0x0d || b[2] === 0x09)) return "pnm";
     if (b.length > 262 && ascii(b, 257, "ustar")) return "tar";
     return null;
   }
   /** Containers whose name is the only way to tell them apart (a DOCX is a ZIP). */
-  const NAME_WINS = { zip: ["docx", "pptx", "xlsx", "odt", "odp", "ods", "epub", "zip"], mp4: ["m4a", "mov", "mp4", "aac"], mkv: ["mkv", "webm"], gz: ["tgz", "gz"], bz2: ["tbz2", "bz2"], xz: ["txz", "xz"], zstd: ["tzst", "zstd"], ogg: ["ogg", "opus"], opus: ["ogg", "opus"] };
+  const NAME_WINS = { ole2: ["doc", "xls", "ppt"], zip: ["docx", "pptx", "xlsx", "odt", "odp", "ods", "epub", "zip"], mp4: ["m4a", "mov", "mp4", "aac"], mkv: ["mkv", "webm"], gz: ["tgz", "gz"], bz2: ["tbz2", "bz2"], xz: ["txz", "xz"], zstd: ["tzst", "zstd"], ogg: ["ogg", "opus"], opus: ["ogg", "opus"] };
+  /** Which Office 97-2003 program wrote a compound file: the stream names in its first directory sector. */
+  async function ole2Kind(file, head) {
+    try {
+      if (head.length < 0x34) return null;
+      const shift = head[0x1e] | (head[0x1f] << 8);
+      if (shift !== 9 && shift !== 12) return null;
+      const size = 1 << shift;
+      const dir = (head[0x30] | (head[0x31] << 8) | (head[0x32] << 16) | (head[0x33] << 24)) >>> 0;
+      if (dir >= 0xfffffffa) return null;
+      const at = (dir + 1) * size;
+      const sec = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
+      const names = [];
+      for (let e = 0; e + 128 <= sec.length; e += 128) {
+        const len = Math.min(64, sec[e + 64] | (sec[e + 65] << 8));
+        let n = "";
+        for (let i = 0; i + 1 < len - 1; i += 2) n += String.fromCharCode(sec[e + i] | (sec[e + i + 1] << 8));
+        names.push(n);
+      }
+      if (names.includes("WordDocument")) return "doc";
+      if (names.includes("Workbook") || names.includes("Book")) return "xls";
+      if (names.includes("PowerPoint Document")) return "ppt";
+    } catch { /* unreadable: the name decides */ }
+    return null;
+  }
   async function detect(file, manifest) {
     const byName = formatFromName(manifest, file && file.name);
     let head = null;
     try { head = new Uint8Array(await file.slice(0, 300).arrayBuffer()); } catch { /* unreadable */ }
-    const byBytes = head ? sniff(head) : null;
+    let byBytes = head ? sniff(head) : null;
+    if (byBytes === "ole2") byBytes = (await ole2Kind(file, head)) || (["doc", "xls", "ppt"].includes(byName) ? byName : null);
     if (!byBytes) return byName;
     if (!byName) return byBytes;
     if (byName === byBytes) return byName;
@@ -410,15 +446,19 @@
         if (!/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
         ro.pages = pages.replace(/\s+/g, "");
       }
-      steps.push({ tool: "pdf.render", opts: ro });
-      tools.push("pdf.render");
+      // Slides render from their own vector pages (the slides module has no PDF renderer); documents
+      // and PDFs through PDF pages.
+      const tool = kindOf(from) === "slides" ? "render.rasterize" : "pdf.render";
+      steps.push({ tool, opts: ro });
+      tools.push(tool);
       many = true;
     }
     // Pages to SVG: one file per page (or the chosen ones). The planner's own route keeps only page 1.
     if (PAGED.has(kindOf(from)) && to === "svg") {
       const pages = String(o.pages || "").trim();
       if (pages && !/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
-      const tool = from === "pdf" ? "pdf.to-svg" : "render.to-svg";
+      // Slides keep their own vector pages; documents are laid out as PDF first (office-pdf has pdf.to-svg).
+      const tool = kindOf(from) === "slides" ? "render.to-svg" : "pdf.to-svg";
       steps.push({ tool, opts: pages ? { pages: pages.replace(/\s+/g, "") } : {} });
       tools.push(tool);
       many = true;

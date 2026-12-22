@@ -18,7 +18,7 @@ window.__cm = (() => {
 
   const KIND = {};
   for (const [k, list] of Object.entries({
-    doc: ["docx", "odt", "rtf", "html", "markdown", "txt", "epub", "typst"], pdf: ["pdf"], slides: ["pptx", "odp"],
+    doc: ["docx", "odt", "rtf", "html", "markdown", "txt", "epub", "typst", "doc"], pdf: ["pdf"], slides: ["pptx", "odp"],
     raster: ["png", "jpeg", "webp", "avif", "gif", "tiff", "bmp", "ico", "qoi", "heic", "psd", "tga", "pnm"], svg: ["svg"],
     audio: ["wav", "flac", "ogg", "opus", "mp3", "aac", "m4a", "audio-track"], video: ["mp4", "mov", "mkv", "webm"],
     sheet: ["csv", "tsv", "xlsx", "ods", "parquet", "xls"], data: ["json", "ndjson", "yaml", "toml", "xml"],
@@ -28,7 +28,7 @@ window.__cm = (() => {
   const TEXTUAL = new Set(["txt", "markdown", "html", "csv", "tsv", "json", "ndjson", "yaml", "toml", "xml", "svg", "typst", "rtf"]);
   const BROWSER_IMG = new Set(["png", "jpeg", "webp", "avif", "gif", "bmp", "ico"]);
   /** Formats whose probe reports a document title and author. */
-  const META_HOLDS = new Set(["docx", "odt", "epub", "pdf", "html", "markdown", "rtf", "xlsx", "ods", "pptx", "odp"]);
+  const META_HOLDS = new Set(["doc", "docx", "odt", "epub", "pdf", "html", "markdown", "rtf", "xlsx", "ods", "pptx", "odp"]);
   /** Audio containers that carry title/artist tags. */
   const TAG_HOLDS = new Set(["wav", "flac", "ogg", "opus", "mp3", "m4a"]);
   const WORDS = ["Harbour", "Survey", "quokka", "4417", "apple", "pear", "plum"];
@@ -164,7 +164,7 @@ window.__cm = (() => {
     if (TEXTUAL.has(fmt)) return plain(await file.text(), fmt);
     if (fmt === "pdf") return (await (await engine(tool("pdf.extract-text"), file))[0].text());
     if (fmt === "pptx" || fmt === "odp") return (await (await engine(tool("slides.extract-text"), file))[0].text());
-    if (["docx", "odt", "epub"].includes(fmt)) return (await (await engine({ format: "txt" }, file))[0].text());
+    if (["docx", "odt", "epub", "doc"].includes(fmt)) return (await (await engine({ format: "txt" }, file))[0].text());
     if (["xlsx", "ods", "parquet", "xls"].includes(fmt)) return (await (await engine({ format: "csv" }, file))[0].text());
     return null;
   }

@@ -122,3 +122,10 @@ tools it now needs, so those conversions no longer fall back to the 15.9 MB `all
 - office-pdf (10.3 MB) and ml (4.1 MB) stay over the 3 MB budget: Typst's built-in data and plugin runtime cannot be
   switched off without patching Typst; ml is model runtime code.
 - Spreadsheet title/author: blocked by the frozen `Table` IR.
+
+## 2026-12-22
+
+- `oxi-office`: heading bookmarks in DOCX (`w:bookmarkStart`) and ODT (`text:bookmark`), so contents links jump; ODT number
+  formats and bullets come from the document; nested bullet shapes survive DOCX. Tests: `tests/anchors_lists.rs`.
+- `site/convert.js` now offers XLS, DOC, PSD, TGA and PNM (told apart by content) and uses `render.rasterize`,
+  `render.to-svg` and `pdf.to-svg`. `convert-matrix`: 540/540 pairs, 320/320 chains, 183/183 invalid inputs, 9 known gaps.

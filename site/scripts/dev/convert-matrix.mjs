@@ -73,15 +73,9 @@ function triage(r, from) {
 // Offered pairs that may download the `all` module (15.9 MB): each needs two families no smaller module holds
 // together (Typst output from PDF; AVIF with the SVG tracer or renderer). Any other pair in `all` is a failure.
 const ALL_OK = new Set(['pdf>typst', 'avif>svg', 'svg>avif']);
-// Pairs that reach `all` only because of the tool step site/convert.js adds: slides to images use `pdf.render`
-// (the slides module has `render.rasterize` and no PDF renderer), documents and sheets to SVG use `render.to-svg`
-// (the office-pdf module has `pdf.to-svg`, no vector pages). Reported as gaps until convert.js picks those tools.
-const SLIDES = new Set(['pptx', 'odp']);
-const SITE_STEP = (from, to) => (SLIDES.has(from) && ['png', 'jpeg', 'webp'].includes(to)) || (!SLIDES.has(from) && from !== 'pdf' && to === 'svg' && !['png', 'jpeg', 'webp', 'gif', 'tiff', 'bmp', 'ico', 'qoi', 'avif', 'heic', 'svg'].includes(from));
 function weigh(r, from, to) {
   if (!r.ok || r.module !== 'all' || ALL_OK.has(`${from}>${to}`)) return r;
   const problem = 'ran in the 15.9 MB `all` module; a family module should hold this route';
-  if (SITE_STEP(from, to)) return { ...r, ok: true, gap: 'runs in the 15.9 MB `all` module until site/convert.js uses render.rasterize for slides and pdf.to-svg for documents and sheets', problems: [problem] };
   return { ...r, ok: false, problems: [...(r.problems || []), problem] };
 }
 const J = JSON.stringify;

@@ -1244,7 +1244,19 @@ fn rasterize_tool_renders_selected_pages_with_progress() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].as_raster().unwrap().width, 306);
 
-    for bad in ["3", "0"] {
+    // Ranges, open ranges and lists, as the site's page field sends them.
+    for (spec, n) in [("1-2", 2), ("2-", 1), ("2, 1", 2), (" ", 2)] {
+        let out = run_tool(
+            &ctx,
+            "render.rasterize",
+            sample_pages().into(),
+            serde_json::json!({"dpi": 36, "pages": spec}),
+        )
+        .unwrap();
+        assert_eq!(out.len(), n, "{spec}");
+    }
+
+    for bad in ["3", "0", "2-1", "x"] {
         let e = run_tool(
             &ctx,
             "render.rasterize",

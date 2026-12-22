@@ -214,6 +214,7 @@ fn parse_list_style(e: &Element) -> BTreeMap<u32, ListLevel> {
         let mut style = ListStyle::default();
         if ordered {
             style.format = match format {
+                "01, 02, 03, ..." | "01" => NumberFormat::DecimalZero,
                 "a" => NumberFormat::LowerLetter,
                 "A" => NumberFormat::UpperLetter,
                 "i" => NumberFormat::LowerRoman,
@@ -246,8 +247,14 @@ fn parse_list_style(e: &Element) -> BTreeMap<u32, ListLevel> {
         } else if let Some(b) = l.attr("text:bullet-char") {
             // The renderer's own bullets stay default; symbol-font private
             // use characters have no glyph outside that font.
+            // The renderer's own bullet for this depth (• ◦ ▪) is the default.
             let private = b.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
-            if !private && !matches!(b, "" | "\u{2022}" | "\u{25E6}" | "\u{25AA}" | "\u{25CF}") {
+            let default = ["\u{2022}", "\u{25E6}", "\u{25AA}"]
+                .get(((level - 1) % 3) as usize)
+                .copied()
+                .unwrap_or("\u{2022}");
+            let b = if b == "\u{25CF}" { "\u{2022}" } else { b };
+            if !private && !b.is_empty() && b != default {
                 style.bullet = b.chars().take(4).collect();
             }
         }
@@ -756,6 +763,16 @@ impl OdtReader<'_> {
             None
         };
         let empty = inlines.is_empty();
+        // A heading's bookmarks, for links to it (`util::resolve_anchors`).
+        if level.is_some() {
+            for b in e.descendants() {
+                if matches!(b.name.as_str(), "text:bookmark" | "text:bookmark-start")
+                    && let Some(name) = b.attr("text:name").filter(|n| !n.is_empty())
+                {
+                    inlines.push(util::anchor_marker(name));
+                }
+            }
+        }
         let item = match (level, semantic) {
             (Some(level), _) => Item::Block(Block::Heading { level, inlines }),
             (None, Semantic::Code) => Item::Block(Block::Code {
@@ -1320,6 +1337,12 @@ struct OdtWriter<'a> {
     note_n: u32,
     table_n: u32,
     col_styles: String,
+    /// List styles written so far (their XML to name), so equal lists share one.
+    list_styles: BTreeMap<String, String>,
+    /// Writing headers and footers (styles.xml): lists use the shared LBul and LNum.
+    furniture: bool,
+    /// Each heading's anchor, written as a `text:bookmark`.
+    anchors: util::HeadingAnchors,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1360,15 +1383,13 @@ impl OdtWriter<'_> {
                     "text:h",
                     &[("text:style-name", &st), ("text:outline-level", &l)],
                 );
+                if let Some(id) = self.anchors.get(b) {
+                    w.empty("text:bookmark", &[("text:name", id)]);
+                }
                 self.inlines(w, inlines);
                 w.close("text:h");
             }
-            Block::List {
-                ordered,
-                start,
-                items,
-                ..
-            } => self.list(w, *ordered, *start, items, cell),
+            Block::List { .. } => self.list(w, b, &[], cell),
             Block::Table(t) => self.table(w, t),
             Block::Code { text, .. } => {
                 w.open("text:p", &[("text:style-name", "Preformatted_20_Text")]);
@@ -1389,16 +1410,26 @@ impl OdtWriter<'_> {
         }
     }
 
-    fn list(
-        &mut self,
-        w: &mut Writer,
-        ordered: bool,
-        start: u32,
-        items: &[Vec<Block>],
-        cell: Option<Align>,
-    ) {
-        let style = if ordered { "LNum" } else { "LBul" };
-        w.open("text:list", &[("text:style-name", style)]);
+    /// A list and the lists nested in it. `outer` are the enclosing lists, outermost first.
+    fn list(&mut self, w: &mut Writer, list: &Block, outer: &[&Block], cell: Option<Align>) {
+        let Block::List {
+            ordered,
+            start,
+            items,
+            ..
+        } = list
+        else {
+            return;
+        };
+        let (ordered, start) = (*ordered, *start);
+        let style = if self.furniture {
+            (if ordered { "LNum" } else { "LBul" }).to_string()
+        } else {
+            self.list_style(list, outer)
+        };
+        let mut chain: Vec<&Block> = outer.to_vec();
+        chain.push(list);
+        w.open("text:list", &[("text:style-name", &style)]);
         for (n, item) in items.iter().enumerate() {
             if n == 0 && ordered && start != 1 {
                 w.open(
@@ -1410,18 +1441,57 @@ impl OdtWriter<'_> {
             }
             for b in item {
                 match b {
-                    Block::List {
-                        ordered,
-                        start,
-                        items,
-                        ..
-                    } => self.list(w, *ordered, *start, items, cell),
+                    Block::List { .. } => self.list(w, b, &chain, cell),
                     other => self.block(w, other, Wcx::Body, cell),
                 }
             }
             w.close("text:list-item");
         }
         w.close("text:list");
+    }
+
+    /// The name of a list style for `list` nested in `outer`: the enclosing lists' levels, this
+    /// list's own level, and deeper levels from the first list nested at each depth, so the
+    /// list looks right whether a reader takes the outermost list's style or each list's own.
+    fn list_style(&mut self, list: &Block, outer: &[&Block]) -> String {
+        const MAX: usize = 10;
+        let mut levels: Vec<Option<&Block>> = vec![None; MAX];
+        for (d, b) in outer.iter().enumerate().take(MAX) {
+            levels[d] = Some(b);
+        }
+        fn deeper<'b>(b: &'b Block, depth: usize, levels: &mut [Option<&'b Block>]) {
+            if depth >= levels.len() {
+                return;
+            }
+            if levels[depth].is_none() {
+                levels[depth] = Some(b);
+            }
+            if let Block::List { items, .. } = b {
+                for item in items {
+                    for inner in item {
+                        if matches!(inner, Block::List { .. }) {
+                            deeper(inner, depth + 1, levels);
+                        }
+                    }
+                }
+            }
+        }
+        let depth = outer.len().min(MAX - 1);
+        levels[depth] = None;
+        deeper(list, depth, &mut levels);
+        let mut xml = String::new();
+        for (d, slot) in levels.iter().enumerate() {
+            xml.push_str(&list_level_xml(d + 1, *slot));
+        }
+        if let Some(name) = self.list_styles.get(&xml) {
+            return name.clone();
+        }
+        let name = format!("L{}", self.list_styles.len() + 1);
+        self.col_styles.push_str(&format!(
+            "<text:list-style style:name=\"{name}\">{xml}</text:list-style>"
+        ));
+        self.list_styles.insert(xml, name.clone());
+        name
     }
 
     fn table(&mut self, w: &mut Writer, t: &DocTable) {
@@ -1739,6 +1809,9 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
         note_n: 0,
         table_n: 0,
         col_styles: String::new(),
+        list_styles: BTreeMap::new(),
+        furniture: false,
+        anchors: util::HeadingAnchors::new(doc),
     };
     let mut body = Writer::default();
     wr.blocks(&mut body, &doc.blocks, Wcx::Body, None);
@@ -1750,6 +1823,7 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
             ..Autos::default()
         },
     );
+    wr.furniture = true;
     let mut header = Writer::default();
     wr.blocks(&mut header, &doc.header, Wcx::Body, None);
     let mut footer = Writer::default();
@@ -1887,6 +1961,92 @@ pub fn encode(ctx: &Ctx, doc: &Doc) -> Result<Vec<u8>> {
     z.finish()
 }
 
+/// One level of a list style: the list at that depth (`None`: the default bullet).
+fn list_level_xml(level: usize, list: Option<&Block>) -> String {
+    use oxi_core::ir::NumberFormat;
+    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+    let props = format!(
+        "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" fo:text-indent=\"-18pt\" fo:margin-left=\"{}pt\"/></style:list-level-properties>",
+        18 + 18 * level
+    );
+    match list {
+        Some(Block::List {
+            ordered: true,
+            style,
+            ..
+        }) => {
+            let format = match style.format {
+                NumberFormat::Decimal => "1",
+                NumberFormat::DecimalZero => "01, 02, 03, ...",
+                NumberFormat::LowerRoman => "i",
+                NumberFormat::UpperRoman => "I",
+                NumberFormat::LowerLetter => "a",
+                NumberFormat::UpperLetter => "A",
+                NumberFormat::None => "",
+            };
+            // A label template `(%1)` or `%1.%2.`: text before the first counter, text after
+            // the last, and how many levels it shows.
+            let (prefix, suffix, shown) = label_parts(&style.label);
+            let mut attrs = format!(
+                "text:level=\"{level}\" style:num-format=\"{}\"",
+                xml_attr(format)
+            );
+            if !prefix.is_empty() {
+                attrs.push_str(&format!(" style:num-prefix=\"{}\"", xml_attr(&prefix)));
+            }
+            if !suffix.is_empty() {
+                attrs.push_str(&format!(" style:num-suffix=\"{}\"", xml_attr(&suffix)));
+            }
+            if shown > 1 {
+                attrs.push_str(&format!(" text:display-levels=\"{shown}\""));
+            }
+            format!("<text:list-level-style-number {attrs}>{props}</text:list-level-style-number>")
+        }
+        other => {
+            let bullet = match other {
+                Some(Block::List { style, .. }) if !style.bullet.is_empty() => {
+                    style.bullet.as_str()
+                }
+                _ => BULLETS[(level - 1) % 3],
+            };
+            format!(
+                "<text:list-level-style-bullet text:level=\"{level}\" text:bullet-char=\"{}\">{props}</text:list-level-style-bullet>",
+                xml_attr(bullet)
+            )
+        }
+    }
+}
+
+/// Prefix, suffix and number of counters of a label template; `.` and 1 for the default.
+fn label_parts(label: &str) -> (String, String, usize) {
+    if label.is_empty() {
+        return (String::new(), ".".to_string(), 1);
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let is_counter = |i: usize| {
+        chars.get(i) == Some(&'%') && chars.get(i + 1).is_some_and(|d| ('1'..='9').contains(d))
+    };
+    let first = (0..chars.len()).find(|&i| is_counter(i));
+    let last = (0..chars.len()).rev().find(|&i| is_counter(i));
+    match (first, last) {
+        (Some(a), Some(b)) => {
+            let shown = (0..chars.len()).filter(|&i| is_counter(i)).count();
+            let prefix: String = chars.get(..a).unwrap_or(&[]).iter().collect();
+            let suffix: String = chars.get(b + 2..).unwrap_or(&[]).iter().collect();
+            (
+                prefix.replace("%%", "%"),
+                suffix.replace("%%", "%"),
+                shown.min(10),
+            )
+        }
+        _ => (label.replace("%%", "%"), String::new(), 1),
+    }
+}
+
+fn xml_attr(s: &str) -> String {
+    util::xml_escape(s)
+}
+
 const LIST_STYLES: &str = concat!(
     "<text:list-style style:name=\"LBul\">",
     "<text:list-level-style-bullet text:level=\"1\" text:bullet-char=\"\u{2022}\"><style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" fo:text-indent=\"-18pt\" fo:margin-left=\"36pt\"/></style:list-level-properties></text:list-level-style-bullet>",
@@ -1960,9 +2120,20 @@ mod tests {
         assert_eq!(l[&3].style, oxi_core::ir::ListStyle::default());
         assert!(!l[&4].ordered);
         assert_eq!(l[&4].style.bullet, "–");
-        // Symbol-font bullets and the default bullet stay default.
+        // Symbol-font bullets stay default; a bullet is default only at its own depth
+        // (• ◦ ▪ by level), so • at level 6 (default ▪) is kept.
         assert!(l[&5].style.bullet.is_empty());
-        assert!(l[&6].style.bullet.is_empty());
+        assert_eq!(l[&6].style.bullet, "•");
+        let d = levels(&format!(
+            r#"<text:list-style {NS} style:name="L2">
+<text:list-level-style-bullet text:level="1" text:bullet-char="●"/>
+<text:list-level-style-bullet text:level="2" text:bullet-char="◦"/>
+<text:list-level-style-bullet text:level="3" text:bullet-char="•"/>
+</text:list-style>"#
+        ));
+        assert!(d[&1].style.bullet.is_empty());
+        assert!(d[&2].style.bullet.is_empty());
+        assert_eq!(d[&3].style.bullet, "•");
     }
 
     #[test]
