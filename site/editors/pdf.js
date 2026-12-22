@@ -1933,7 +1933,7 @@
     };
     const iconBtn = (icon, label, onClick, extra) => h("button", { type: "button", class: `ed-pdf-btn ed-pdf-btn--icon${extra && extra.class ? " " + extra.class : ""}`, title: label, "aria-label": label, onClick }, ico(icon));
 
-    ui.name = h("input", { class: "ed-pdf-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); ui.frame.touch(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "document"; ui.name.value = S.name; } } });
+    ui.name = h("input", { class: "ed-pdf-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); ui.name.style.width = `${clamp(S.name.length + 1, 8, 26)}ch`; ui.frame.touch(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "document"; ui.name.value = S.name; } } });
     ui.meta = h("span", { class: "ed-pdf-meta" });
     ui.segPages = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => setView("organize") }, ico("grid", 16), h("span", { text: "Pages" }));
     ui.segEdit = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => { const id = S.cur || [...S.sel][0] || S.focusId || S.pages[0]?.id; if (id) openPage(id); } }, ico("pencil", 16), h("span", { text: "Edit page" }));
@@ -1953,7 +1953,7 @@
       newDoc: { run: () => newDocument(), label: "New document", title: "New document", cls: "ed-pdf-newbtn" },
       help: { run: () => openShortcuts() },
       exportBtn: { run: () => openExport() },
-      doc: { docs, name: () => (S.pages.length ? S.name : null), save: saveSession, restore: restoreSession, reset: clearDocument },
+      doc: { docs, name: () => (S.pages.length ? S.name : null), save: saveSession, restore: restoreSession, reset: clearDocument, file: { best: () => "pdf", why: fileLoss, write: async () => new Blob([await buildVector(S.pages, {})], { type: "application/pdf" }) } },
     });
     ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
     ui.top = ui.frame.header;
@@ -2495,7 +2495,8 @@
       setBusy(`Reading ${plural(files.length, "file")}…`);
       try {
         const wasEmpty = !S.pages.length;
-        const pages = await readFiles(files, { password: askPassword });
+        let unlockedNow = false;
+        const pages = await readFiles(files, { password: async (...a) => { const u = await askPassword(...a); unlockedNow = unlockedNow || Boolean(u); return u; } });
         if (!pages.length) return;
         if (wasEmpty) {
           S.name = stemOf(files[0].name);
@@ -2504,7 +2505,7 @@
           histReset();
           S.view = "organize";
           afterChange();
-          if (files.length === 1) ui.frame.pristine(); // several files made into one are already the person's work
+          if (files.length === 1) ui.frame.pristine(files[0], unlockedNow ? `${files[0].name} has a password that saving would remove, so this is saved as a new file.` : ""); // several files made into one are already the person's work
           // A form is there to be filled: open its first page with fields.
           const sc = S.sources.get(pages[0].src);
           const fp = sc && sc.form && formsIn(pages).length === 1 ? firstFieldPage(sc) : null;
@@ -4668,6 +4669,19 @@
       return new Set(pages.map((p) => p.idx)).size === pages.length;
     }
     const buildOpts = (o) => ({ cancelled: () => false, setCancel: () => {}, onProgress: () => {}, onRedact: () => {}, ...o });
+    /** Why saving over the file these pages came from would lose something ("" when it keeps everything). */
+    async function fileLoss(ext) {
+      if (ext !== "pdf") return "The pages are saved as a new PDF.";
+      if (S.pages.some(pageHasRedact)) return "Redacting removes content for good, so this is saved as a new file.";
+      if (catalogKept(S.pages, null)) return "";
+      for (const sc of S.sources.values()) {
+        if (sc.kind !== "pdf" || !S.pages.some((p) => p.src === sc.id)) continue;
+        const cat = (await window.OXI_PDF_CORE._internal.openDoc(sc.bytes)).catalog();
+        const what = [["AcroForm", "form fields"], ["Outlines", "bookmarks"], ["Names", "links and attachments"], ["StructTreeRoot", "accessibility tags"]].find(([k]) => cat.has(k));
+        if (what) return `Pages were added or combined, which drops the ${what[1]} of ${sc.name}, so this is saved as a new file.`;
+      }
+      return "";
+    }
     async function buildVector(pages, opts) {
       const o = buildOpts(opts);
       // A form only stays fillable when the file keeps its catalog; otherwise its values are burned into the page.
@@ -4760,9 +4774,9 @@
 
     function download(bytes, name) {
       const blob = new Blob([bytes], { type: name.endsWith(".zip") ? "application/zip" : "application/pdf" });
-      if (typeof ctx.download === "function") ctx.download(blob, name, blob.type);
+      if (typeof ctx.download === "function") return ctx.download(blob, name, blob.type);
       else { const a = h("a", { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); }
-      return blob;
+      return true;
     }
     const exportName = () => `${S.name.trim() || "document"}`.replace(/\.pdf$/i, "");
     async function extractSelection() {
@@ -4885,10 +4899,10 @@
         }
         qFld.hidden = !o.compress;
         const pages = o.range === "sel" ? selCount : allCount;
+        const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
         note.textContent = o.flatten
           ? `${plural(pages, "page")} become pictures. The text can no longer be selected or searched.`
-          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}${teditCount ? ` · ${plural(teditCount, "line")} of the PDF’s text changed in place` : ""}${picCount ? ` · ${plural(picCount, "picture")} replaced or removed` : ""}. Text stays selectable.`;
-        const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
+          : `${plural(pages, "page")}${annCount ? ` · ${plural(annCount, "mark")} saved as real text and shapes` : ""}${teditCount ? ` · ${plural(teditCount, "line")} of the PDF’s text changed in place` : ""}${picCount ? ` · ${plural(picCount, "picture")} replaced or removed` : ""}.${!redPages ? " Text stays selectable." : redPages < pages ? " Text on the other pages stays selectable." : ""}`;
         redNote.hidden = !redPages;
         if (redPages) redNote.textContent = o.flatten
           ? `${plural(redPages, "page")} with a redaction: what is under the boxes is removed for good.`
@@ -4965,7 +4979,7 @@
           resultBytes = bytes; resultName = `${name}.pdf`;
           setProg(1, "");
           running = false;
-          download(bytes, resultName);
+          if ((await download(bytes, resultName)) === false) { dlg.close(); return; }
           if (o.range !== "sel") ui.frame.exported();
           dlg.body.textContent = "";
           dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${formDone}${o.numbers ? " · numbered" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }),

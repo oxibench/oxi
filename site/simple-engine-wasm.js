@@ -21,6 +21,7 @@
 (function () {
   const E = (window.OXI_ENGINES = window.OXI_ENGINES || {});
   const ENGINE_DIR = "engine/";
+  const NATIVE = window.OXI_NATIVE || null; // the desktop app runs its own engine (docs/desktop.md)
   const engineUrl = (p) => new URL(ENGINE_DIR + p, document.baseURI).href;
 
   /* ------------------------------------------------ manifest & module choice */
@@ -34,7 +35,7 @@
         })
         .then((m) => {
           if (!m || !Array.isArray(m.modules)) throw new Error("engine/manifest.json is not an engine manifest");
-          return m;
+          return NATIVE ? NATIVE.manifest(m) : m;
         });
       manifestP.catch(() => { manifestP = null; });
     }
@@ -86,15 +87,20 @@
    * by restarting its worker, which works the same, only slower. */
   function registerIsolation() {
     try {
-      if (window.crossOriginIsolated || !window.isSecureContext || !("serviceWorker" in navigator)) return;
+      if (NATIVE || window.crossOriginIsolated || !window.isSecureContext || !("serviceWorker" in navigator)) return;
       navigator.serviceWorker.register(new URL("coi-sw.js", document.baseURI), { scope: "./" }).catch(() => {});
     } catch { /* not available */ }
   }
 
   /* ------------------------------------------------ the client (one per page) */
-  let clientP = null;
+  let clientP = null, nativeP = null;
   const fetchListeners = new Set();
   function getClient() {
+    if (!NATIVE) return wasmClient();
+    if (!nativeP) { nativeP = NATIVE.client(wasmClient); nativeP.catch(() => { nativeP = null; }); }
+    return nativeP;
+  }
+  function wasmClient() {
     if (!clientP) {
       clientP = (async () => {
         const mod = await import(engineUrl("js/client.js"));
@@ -942,11 +948,13 @@
   async function fileInstalled(f) { return sizesOf(f).includes(await modelStore.size(f.path)); }
   async function modelInstalled(id) {
     if (!MODELS[id]) return false;
+    if (NATIVE) return NATIVE.models.installed(MODELS[id]);
     for (const f of MODELS[id].files) if (!(await fileInstalled(f))) return false;
     return true;
   }
   /** Bytes of a model already on this device, finished files and partial ones. */
   async function modelHave(id) {
+    if (NATIVE) return NATIVE.models.have(MODELS[id]);
     let n = 0;
     for (const f of MODELS[id].files) n += (await fileInstalled(f)) ? f.bytes : Math.min(f.bytes, await modelStore.partSize(f.path));
     return n;
@@ -1058,6 +1066,7 @@
           else if (!later) later = setTimeout(send, 150); // the last number is never left stale when the stream stalls
         };
         report(await modelHave(id), true);
+        if (NATIVE) return NATIVE.models.download(MODELS[id], { signal: st.ctl.signal, report: (n, total) => { st.total = total; st.checking = n >= total; report(n); } });
         const missing = [];
         for (const f of files) if (!(await fileInstalled(f))) missing.push(f);
         const rest = st.total - st.loaded;
@@ -1335,7 +1344,7 @@
   const labelOf = (spec, values) => (typeof spec.label === "function" ? spec.label(values) : spec.label || "Run");
 
   function sizeNote(manifest, mod, { fonts }) {
-    if (!mod) return "";
+    if (!mod || !mod.bytes) return ""; // the desktop app's own engine is already there
     const wire = mod.gzip_bytes || mod.bytes;
     if (loadedThisSession.has(mod.name)) return "";
     const seen = fetchedBefore().has(mod.name);
@@ -1663,6 +1672,49 @@
     return { node, hook, destroy() { dead = true; cancelAnimationFrame(raf); } };
   }
 
+  /** One option of a tool as a labelled control that keeps values[o.key] up to date (tool pages, Batch). */
+  function optionField(o, { el, prefs, values, inputsByKey = {}, changed, typed = () => {}, enter = () => {} }) {
+    const remember = o.remember !== false && ["select", "range", "check", "color"].includes(o.type);
+    const pref = remember && prefs ? prefs(o.key, o.def) : null;
+    let start = pref ? pref.get() : o.def;
+    if (o.type === "select" && !o.choices.some(([v]) => v === String(start))) start = o.def;
+    if (o.type === "range" && !(Number(start) >= o.min && Number(start) <= o.max)) start = o.def;
+    const save = (v) => { if (pref) pref.set(v); };
+    let node;
+    if (o.type === "check") {
+      const input = el("input", { type: "checkbox", name: o.key, checked: Boolean(start) });
+      values[o.key] = Boolean(start);
+      input.addEventListener("change", () => { values[o.key] = input.checked; save(input.checked); changed(); });
+      node = el("label", { class: "sx-check" }, input, el("span", { text: o.label }));
+    } else if (o.type === "range") {
+      const fmt = o.fmt || String;
+      const out = el("output", { text: fmt(start) });
+      const input = el("input", { type: "range", name: o.key, min: String(o.min), max: String(o.max), step: String(o.step || 1), value: String(start), "aria-label": o.label });
+      values[o.key] = String(start);
+      input.addEventListener("input", () => { values[o.key] = input.value; out.textContent = fmt(input.value); save(input.value); changed(); });
+      node = el("label", { class: "sx-field" }, el("span", {}, `${o.label} `, out), input);
+    } else if (o.type === "select") {
+      const sel = el("select", { name: o.key }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
+      sel.value = String(start);
+      values[o.key] = sel.value;
+      sel.addEventListener("change", () => { values[o.key] = sel.value; save(sel.value); changed(); });
+      node = el("label", { class: "sx-field" }, el("span", { text: o.label }), sel);
+    } else if (o.type === "color") {
+      const input = el("input", { type: "color", name: o.key, value: String(start) });
+      values[o.key] = String(start);
+      input.addEventListener("input", () => { values[o.key] = input.value; save(input.value); changed(); });
+      node = el("label", { class: "sx-field xw-field-color" }, el("span", { text: o.label }), input);
+    } else {
+      const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, autocomplete: "off", spellcheck: "false" });
+      values[o.key] = o.def || "";
+      input.addEventListener("input", () => { values[o.key] = input.value; typed(o.key); changed(); });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); enter(); } });
+      inputsByKey[o.key] = input;
+      node = el("label", { class: "sx-field" }, el("span", { text: o.label }), input);
+    }
+    return node;
+  }
+
   /** Build the tool page for one spec. models: MODELS ids the tool needs (E.ml). */
   function mountTool(mount, ctx, spec, { models: modelIds = null } = {}) {
     const { el } = ctx;
@@ -1685,49 +1737,12 @@
     /* ---------------- options */
     const fieldNodes = [];
     const inputsByKey = {};
-    function optField(o) {
-      const remember = o.remember !== false && ["select", "range", "check", "color"].includes(o.type);
-      const pref = remember ? ctx.prefs(o.key, o.def) : null;
-      let start = pref ? pref.get() : o.def;
-      if (o.type === "select" && !o.choices.some(([v]) => v === String(start))) start = o.def;
-      if (o.type === "range" && !(Number(start) >= o.min && Number(start) <= o.max)) start = o.def;
-      const save = (v) => { if (pref) pref.set(v); };
-      let node;
-      if (o.type === "check") {
-        const input = el("input", { type: "checkbox", name: o.key, checked: Boolean(start) });
-        values[o.key] = Boolean(start);
-        input.addEventListener("change", () => { values[o.key] = input.checked; save(input.checked); changed(); });
-        node = el("label", { class: "sx-check" }, input, el("span", { text: o.label }));
-      } else if (o.type === "range") {
-        const fmt = o.fmt || String;
-        const out = el("output", { text: fmt(start) });
-        const input = el("input", { type: "range", name: o.key, min: String(o.min), max: String(o.max), step: String(o.step || 1), value: String(start), "aria-label": o.label });
-        values[o.key] = String(start);
-        input.addEventListener("input", () => { values[o.key] = input.value; out.textContent = fmt(input.value); save(input.value); changed(); });
-        node = el("label", { class: "sx-field" }, el("span", {}, `${o.label} `, out), input);
-      } else if (o.type === "select") {
-        const sel = el("select", { name: o.key }, ...o.choices.map(([v, t]) => el("option", { value: v, text: t })));
-        sel.value = String(start);
-        values[o.key] = sel.value;
-        sel.addEventListener("change", () => { values[o.key] = sel.value; save(sel.value); changed(); });
-        node = el("label", { class: "sx-field" }, el("span", { text: o.label }), sel);
-      } else if (o.type === "color") {
-        const input = el("input", { type: "color", name: o.key, value: String(start) });
-        values[o.key] = String(start);
-        input.addEventListener("input", () => { values[o.key] = input.value; save(input.value); changed(); });
-        node = el("label", { class: "sx-field xw-field-color" }, el("span", { text: o.label }), input);
-      } else {
-        const input = el("input", { type: "text", name: o.key, value: o.def || "", placeholder: o.placeholder || "", inputmode: o.inputmode || null, autocomplete: "off", spellcheck: "false" });
-        values[o.key] = o.def || "";
-        input.addEventListener("input", () => { values[o.key] = input.value; for (const h of fieldHooks) h(o.key); changed(); });
-        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act.run(); } });
-        inputsByKey[o.key] = input;
-        node = el("label", { class: "sx-field" }, el("span", { text: o.label }), input);
-      }
+    const fieldHooks = new Set();
+    const optField = (o) => {
+      const node = optionField(o, { el, prefs: ctx.prefs, values, inputsByKey, changed: () => changed(), typed: (key) => { for (const h of fieldHooks) h(key); }, enter: () => act.run() });
       fieldNodes.push([o, node]);
       return node;
-    }
-    const fieldHooks = new Set();
+    };
     const setField = (key, v, from) => {
       values[key] = v;
       if (inputsByKey[key]) inputsByKey[key].value = v;
@@ -2088,7 +2103,7 @@
     /** Run the job(s), with download progress in bytes, per-file progress and Cancel. */
     async function execute(job, extraJobs, moduleName) {
       const inputs = files.slice();
-      const state = { cancelled: false, handle: null, cancel() { this.cancelled = true; cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…"; if (this.handle) this.handle.cancel(); } };
+      const state = { cancelled: false, handle: null, cancel() { this.cancelled = true; cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…"; if (this.handle) this.handle.cancel(); this.abort?.(); } };
       running = state;
       const checkCancel = () => { if (state.cancelled) throw { code: "E-CANCELLED", message: "Cancelled." }; };
       ctx.results(null);
@@ -2137,7 +2152,10 @@
       };
       const t0 = performance.now();
       try {
-        const { client } = await getClient();
+        // Cancel answers at once, even while the engine is still on its way.
+        const stopped = new Promise((_, no) => { state.abort = () => no({ code: "E-CANCELLED", message: "Cancelled." }); });
+        stopped.catch(() => {});
+        const { client } = await Promise.race([getClient(), stopped]);
         checkCancel();
         if (modelIds) {
           if (typeof client.installModel !== "function") throw siteErr("E-WASM-ML", "This build of the in-browser engine cannot load models.", "Use the command line in About.");
@@ -2154,7 +2172,7 @@
           checkCancel();
           started = 0;
           state.handle = client.run(j, data, module ? { onEvent, module } : { onEvent });
-          const r = await state.handle.result;
+          const r = await Promise.race([state.handle.result, stopped]);
           state.handle = null;
           if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
           return r;
@@ -2267,7 +2285,7 @@
         showCancel(false);
         const outs = (res.outputs || []).filter((o) => o.data);
         let postNote = "";
-        if (typeof spec.post === "function" && outs.length) {
+        if (typeof spec.post === "function" && outs.length && !(NATIVE && mod.name === "native")) { // the app's engine does all of it
           const pr = await spec.post(outs, values, { setBusy, cancelled: () => state.cancelled });
           checkCancel();
           if (pr) {
@@ -2478,8 +2496,8 @@
         const busy = Boolean(st && st.done);
         const total = modelBytes(id);
         const many = m.files.length > 1;
-        const input = el("input", { type: "file", accept: ".onnx,.json", multiple: many, hidden: true });
-        input.addEventListener("change", async () => {
+        const input = NATIVE ? "" : el("input", { type: "file", accept: ".onnx,.json", multiple: many, hidden: true });
+        if (input) input.addEventListener("change", async () => {
           const fs = Array.from(input.files || []);
           input.value = "";
           await addFiles(id, fs);
@@ -2507,19 +2525,19 @@
             el("div", {}, el("dt", { text: "Size" }), el("dd", { class: "is-small", text: mbOf(total) })),
             el("div", {}, el("dt", { text: "Licence" }), el("dd", { class: "is-small", text: m.licence })),
             el("div", {}, el("dt", { text: "From" }), el("dd", { class: "is-small" }, link(`https://huggingface.co/${m.repo}`, "huggingface.co")))),
-          installed ? null : el("p", { class: "xw-note" }, "Downloads from huggingface.co; your files are not sent. Or save the file", many ? "s" : "", " yourself (",
+          installed ? null : NATIVE ? el("p", { class: "xw-note", text: "Downloads from huggingface.co; your files are not sent." }) : el("p", { class: "xw-note" }, "Downloads from huggingface.co; your files are not sent. Or save the file", many ? "s" : "", " yourself (",
             ...m.files.flatMap((f, i) => [i ? ", " : "", link(f.url, f.path.split("/").pop())]), ") and choose ", many ? "them" : "it", " here."),
           m.needsAccept && !installed ? el("label", { class: "sx-check" }, accept,
             el("span", {}, "I accept the ", link("https://creativecommons.org/licenses/by-sa/4.0/", m.licence), " licence of these weights")) : null,
           fail ? el("div", { class: "sx-msg sx-msg--err", role: "alert" }, `${st.error.message}${st.error.hint ? ` ${st.error.hint}` : ""} `, el("code", { text: st.error.code })) : null,
           progress,
-          el("div", { class: "sx-btns" }, getBtn, busy ? button("Cancel download", () => cancelDownload(id)) : null, busy ? null : pickBtn,
+          el("div", { class: "sx-btns" }, getBtn, busy ? button("Cancel download", () => cancelDownload(id)) : null, busy || NATIVE ? null : pickBtn,
             installed || (have && !busy) ? button(installed ? "Remove" : "Discard partial file", () => remove(id)) : null),
           input));
       }
       if (my !== seq) return;
       cards.replaceChildren(...nodes);
-      foot.textContent = "Models are kept on this device and work offline.";
+      foot.textContent = NATIVE ? "Models are kept on this computer, work offline and are shared with the oxi command line." : "Models are kept on this device and work offline.";
     }
     function paint(id) {
       const st = downloadState(id), b = bars.get(id);
@@ -2530,7 +2548,8 @@
     async function remove(id) {
       const m = MODELS[id];
       downloads.delete(id);
-      for (const f of m.files) { await modelStore.remove(f.path); await modelStore.removePart(f.path); }
+      if (NATIVE) await NATIVE.models.remove(m).catch((e) => showErr(e.code, e.message, e.hint));
+      else for (const f of m.files) { await modelStore.remove(f.path); await modelStore.removePart(f.path); }
       if (clientP) {
         try {
           const { client } = await clientP;
@@ -2587,6 +2606,13 @@
    * Speech and upscaling get their own workers: Cancel ends them at once (terminate), and ending them after a
    * run returns the hundreds of megabytes a model takes. */
   async function mlWorker(ids, signal) {
+    if (NATIVE) {
+      const client = (await getClient()).client.session();
+      const stop = () => client.terminate();
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) throw mlErr("E-CANCELLED", "Cancelled.");
+      return { client, close() { signal.removeEventListener("abort", stop); stop(); } };
+    }
     const mod = await import(engineUrl("js/client.js"));
     const client = new mod.OxiClient({
       baseUrl: engineUrl(""), keepModels: false, sharedCancel: false,
@@ -2862,7 +2888,9 @@
    * first; the parts come back as 16-bit WAV files that add up to that sound. */
   const SEPARATE_MAX_SECONDS = 600;
   const STEM_TITLES = { vocals: "Vocals", drums: "Drums", bass: "Bass", other: "Other", instrumental: "Instrumental" };
-  const stemModels = (stems) => (stems === "vocals" ? ["umx-vocals"] : ["umx-vocals", "umx-backing"]);
+  // The app's store has all four parts as one model.
+  if (NATIVE) MODELS.umxhq = { ...MODELS["umx-vocals"], title: "Open-Unmix", files: [...MODELS["umx-vocals"].files, ...MODELS["umx-backing"].files] };
+  const stemModels = (stems) => (NATIVE ? ["umxhq"] : stems === "vocals" ? ["umx-vocals"] : ["umx-vocals", "umx-backing"]);
 
   /** 16-bit WAV of float channels (all the same length). */
   function wav16(channels, rate) {
@@ -3033,6 +3061,7 @@
       try { await work(); } catch (e) { const info = errInfo(e); ctx.status("err", sentences(info), { code: info.code }); } finally { button.disabled = false; button.textContent = label; }
     };
     const save = (bytes, name, type) => {
+      if (NATIVE) return ctx.download(new Blob([bytes], { type }), name, type);
       const url = URL.createObjectURL(new Blob([bytes], { type }));
       const a = el("a", { href: url, download: name });
       document.body.append(a);
@@ -3182,8 +3211,12 @@
     },
   };
 
+  if (NATIVE) ML_SPECS.stems.opts[0].choices = [["all", "Vocals, drums, bass, other"], ["vocals", "Vocals + instrumental"]];
+
   E.ml = function runMl(mount, ctx) {
     const mode = (ctx.tool.kind || "").split(":")[1];
+    const vision = NATIVE && NATIVE.visionSpec(mode); // Apple Vision, on a Mac: no model to download
+    if (vision) { mountTool(mount, ctx, vision); return; }
     const spec = ML_SPECS[mode];
     if (!spec) {
       ctx.status("err", `No in-browser recipe for ${ctx.tool.id}. Use the command line in About.`, { code: "E-SITE" });
@@ -3212,7 +3245,7 @@
   }
 
   // For tests and the console: the pieces above, without the DOM.
-  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, webHint, damagedInfo,
+  window.OXI_WASM_BRIDGE = { optionField, toolsOf, loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, webHint, damagedInfo,
     // Local AI for editors (docs/overhaul/ai-tools.md): check, download (only on a user's press), run.
     modelInstalled, ensureModel, cancelDownload, modelsPanel, transcribe, toSrt, toVtt, upscaleImage, separate };
 })();

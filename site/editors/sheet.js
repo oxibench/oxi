@@ -5625,7 +5625,7 @@
       if (history.length > 1) history.back();
     };
     const iconBtn = (icon, label, onClick, cls) => h("button", { type: "button", class: `ed-sheet-btn ed-sheet-btn--icon${cls ? " " + cls : ""}`, title: label, "aria-label": label.replace(/\s*\(.*\)$/, ""), onClick }, ico(icon));
-    ui.name = h("input", { class: "ed-sheet-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); markDirty(null, "meta"); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "spreadsheet"; ui.name.value = S.name; } } });
+    ui.name = h("input", { class: "ed-sheet-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); ui.name.style.width = `${clamp(S.name.length + 1, 8, 28)}ch`; markDirty(null, "meta"); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "spreadsheet"; ui.name.value = S.name; } } });
     ui.meta = h("span", { class: "ed-sheet-meta" });
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · open new · help · more · export.
     const FR = window.OXI_EDFRAME;
@@ -5642,6 +5642,7 @@
       doc: {
         docs, delay: 700, name: () => (book.sheets.length ? S.name : null), save: saveSession, restore: restoreSession, reset: clearAll,
         blank: () => totalCells() === 0 && book.sheets.length === 1,
+        file: { best: () => "xlsx", why: fileLoss, write: async (ext, how) => (await buildExport(ext, { guard: false, bom: false, visibleOnly: false, ...how }, null)).blob },
       },
     });
     ui.frame.slots.history.classList.add("ed-sheet-histgroup");
@@ -6577,6 +6578,25 @@
       return { r0, c0, r1, c1 };
     }
     const CHART_KINDS = [["col", "Column"], ["bar", "Bar"], ["line", "Line"], ["area", "Area"], ["pie", "Pie"], ["scatter", "Scatter (x, y)"]];
+    /** What a new chart reads from the block `g`: a column of labels and the number columns beside it that share one number
+     *  format (the run holding column `at`, else the first). Units, prices and percentages on one axis cannot be read. */
+    function chartRange(sh, g, at) {
+      const kind = (c) => {
+        let n = 0, other = 0, fmt = "";
+        for (let r = g.r0 + 1; r <= Math.min(g.r1, g.r0 + 50); r++) {
+          const v = sh.get(r, c), f = (sh.styleAt(r, c) || {}).fmt || "";
+          if (typeof v === "number" && !isDateFmt(f)) { n++; fmt = f; } else if (v !== null && v !== undefined && v !== "") other++;
+        }
+        return n > other ? `n${fmt}` : "";
+      };
+      const kinds = [];
+      for (let c = g.c0; c <= g.c1; c++) kinds.push(kind(c));
+      const runs = [];
+      kinds.forEach((k, i) => { if (!k) return; const last = runs[runs.length - 1]; if (last && last.b === i - 1 && kinds[i - 1] === k) last.b = i; else runs.push({ a: i, b: i }); });
+      const labelled = runs.filter((x) => x.a > 0 && !kinds[x.a - 1]), from = labelled.length ? labelled : runs;
+      const run = from.find((x) => at - g.c0 >= (labelled.length ? x.a - 1 : x.a) && at - g.c0 <= x.b) || from[0];
+      return run ? { r0: g.r0, c0: g.c0 + run.a - (labelled.length ? 1 : 0), r1: g.r1, c1: g.c0 + run.b } : g;
+    }
     function openChartDialog(id) {
       const sh = S.cur;
       if (!sh) return;
@@ -6586,7 +6606,7 @@
       if (!old && sh.charts.length >= CHART_MAX) { toast(`A sheet holds at most ${CHART_MAX} charts.`, "warn"); return; }
       const sel = selRange();
       const u = sh.used();
-      let src0 = old ? old.src : isSingleSel(sel) ? currentRegion(S.ar, S.ac) : { r0: sel.r0, c0: sel.c0, r1: Math.min(sel.r1, Math.max(sel.r0, u.rows - 1)), c1: Math.min(sel.c1, Math.max(sel.c0, u.cols - 1)) };
+      let src0 = old ? old.src : isSingleSel(sel) ? chartRange(sh, currentRegion(S.ar, S.ac), S.ac) : { r0: sel.r0, c0: sel.c0, r1: Math.min(sel.r1, Math.max(sel.r0, u.rows - 1)), c1: Math.min(sel.c1, Math.max(sel.c0, u.cols - 1)) };
       const range = h("input", { type: "text", class: "ed-sheet-input", value: rangesText([src0]), "aria-label": "Data range", spellcheck: "false" });
       const kind = h("select", { class: "ed-sheet-input", "aria-label": "Chart type" }, CHART_KINDS.map(([v, t]) => h("option", { value: v, text: t })));
       kind.value = old ? old.t : "col";
@@ -10899,12 +10919,13 @@
       if (kind !== "xlsx" && kind !== "ods" && file.size > LIMIT.csvBytes) throw Object.assign(new Error(`${file.name} is ${fmtBytes(file.size)}. This editor opens text files up to ${fmtBytes(LIMIT.csvBytes)} in a browser tab; split it first (the Split tool can).`), { code: "E-SHEET-LIMIT" });
       if (kind === "csv" || kind === "tsv") {
         L.setText(`Reading ${file.name}…`, 0);
-        const text = decodeText(await file.arrayBuffer());
+        const raw = await file.arrayBuffer();
+        const text = decodeText(raw);
         if (L.cancelled) throw new Cancelled();
         const delim = kind === "tsv" ? "\t" : sniffDelimiter(text);
         const res = await parseDelimited(text, delim, book.uniqueName(stem), (f) => { if (L.cancelled) throw new Cancelled(); L.progress(f); }, { used: totalCells() });
         for (const w of res.warnings) warnings.push(CSV_WARN[w]);
-        return { sheets: [res.sheet], warnings, stem };
+        return { sheets: [res.sheet], warnings, stem, shape: () => textShape(text, delim, raw, res.sheet) };
       }
       if (kind === "json") {
         L.setText(`Reading ${file.name}…`, null);
@@ -11066,6 +11087,7 @@
       const added = [];
       const notes = [];
       const addedNames = [];
+      let shape = null;
       ui.emptyErr.hidden = true;
       for (const file of files) {
         const L = showLoading(`Opening ${file.name}…`);
@@ -11077,6 +11099,7 @@
             added.push(sh);
           }
           notes.push(...res.warnings);
+          shape = res.shape || null;
           for (const nr of res.names || []) addedNames.push(nr);
         } catch (e) {
           L.done();
@@ -11126,7 +11149,10 @@
         toast(`Added ${plural(added.length, "sheet")}: ${added.map((s) => s.name).join(", ")}.`, "ok");
       }
       afterChange();
-      if (fresh) ui.frame.pristine();
+      if (fresh && files.length === 1) {
+        const w = window.OXI_NATIVE && shape ? shape() : null;
+        ui.frame.pristine(files[0], notes.length || (w && !w.same) ? `${files[0].name} has parts this editor would write differently, so this is saved as a new file.` : "", w && w.how);
+      } else if (fresh) ui.frame.pristine();
       for (const n of notes) toast(n, "warn");
       focusGrid();
     }
@@ -11182,6 +11208,26 @@
       { id: "json", label: "JSON", ext: "json", mime: "application/json", note: "Values only. One sheet becomes an array; several, an object keyed by sheet name." },
       { id: "pdf", label: "PDF", ext: "pdf", mime: "application/pdf", note: `Values and formatting as shown, without hidden rows (up to ${LIMIT.pdfRows.toLocaleString("en-US")} rows a sheet).` },
     ];
+    /** Why saving as this file type would lose something of the workbook ("" when it keeps everything). */
+    function fileLoss(ext) {
+      if (ext === "xlsx") return "";
+      const has = (f) => book.sheets.some(f);
+      const F = EXPORTS.find((x) => x.id === ext);
+      if (!F || ext === "pdf" || ext === "json") return `This editor does not save workbooks as .${ext}, so this is saved as a new file.`;
+      const lost = ext === "ods" ? (has((s) => s.charts.length) ? "charts" : "")
+        : book.sheets.length > 1 ? "more than one sheet" : has((s) => s.fx.size) ? "formulas" : has((s) => s.charts.length) ? "charts"
+          : has((s) => s.st.size || s.rowSt.size || s.colSt.size || s.merges.length || s.merges.size) ? "formatting" : has((s) => s.notes.size) ? "notes" : "";
+      return lost ? `${F.label} does not keep ${lost}, so this is saved as a new file.` : "";
+    }
+    /** How a CSV file was written (separator, byte order mark), so saving it again keeps that (desktop app). */
+    function textShape(text, delim, bytes, sh) {
+      const u = new Uint8Array(bytes);
+      const how = { delim, bom: u[0] === 0xef && u[1] === 0xbb && u[2] === 0xbf };
+      const flat = (s) => s.replace(/\r\n?/g, "\n").replace(/["\ufeff]/g, "").replace(new RegExp(`\\${delim}+$`, "gm"), "").trimEnd();
+      let utf = true;
+      try { new TextDecoder("utf-8", { fatal: true }).decode(u); } catch { utf = false; }
+      return { how, same: utf && flat(toDelimited(sh, { delim, guard: false })) === flat(text) };
+    }
     async function buildExport(fmt, o, P) {
       const sh = S.cur;
       const prog = P || (() => {});
@@ -11348,7 +11394,7 @@
                 if (cancelled) return;
                 const x = EXPORTS.find((e) => e.id === fmt);
                 const name = `${stemOf(nameIn.value || S.name)}.${x.ext}`;
-                download(res.blob, name, x.mime);
+                if ((await download(res.blob, name, x.mime)) === false) { status.textContent = "Not saved."; c.btns.go.disabled = false; c.btns.go.textContent = "Export"; return; }
                 if (/^(xlsx|ods|pdf|json)$/.test(fmt) || book.sheets.length === 1) ui.frame.exported(); // CSV and TSV hold one sheet
                 c.close();
                 toast(`Saved ${name} (${fmtBytes(res.blob.size)})${res.verified ? ", checked by the engine" : ""}.${res.note ? ` ${res.note}` : ""}`, res.note ? "warn" : "ok");

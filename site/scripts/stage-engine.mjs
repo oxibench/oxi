@@ -150,9 +150,9 @@ const files = [];
 })(siteDir, '');
 
 // What the worker caches on install: everything the first screen and every tool page need.
-// Editors (editors/*) are cached the first time they are opened; they still count towards BUILD.
+// desktop/* is for the desktop app, which has no worker. Editors (editors/*) are cached the first time they are opened; they still count towards BUILD.
 const isEngineBinary = (f) => f.startsWith('engine/modules/') || f.startsWith('engine/fonts/');
-const precache = files.filter((f) => !isEngineBinary(f) && (!f.startsWith('editors/') || f === 'editors/loader.js'));
+const precache = files.filter((f) => !isEngineBinary(f) && (!f.startsWith('editors/') || f === 'editors/loader.js') && !f.startsWith('desktop/'));
 // Engine binaries with a hash in their name are covered by the name; plain names (--no-hash) are hashed by content.
 const named = (f) => /\.[0-9a-f]{10}\.(?:wasm|wasm\.gz|js)$/.test(f) || /-[0-9a-f]{12,}\.pack$/.test(f);
 const h = crypto.createHash('sha256');

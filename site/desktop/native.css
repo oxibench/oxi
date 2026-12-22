@@ -1,0 +1,42 @@
+/* Oxibench · styles for the desktop app only: what the website offers and the app already is, and the Batch page. */
+.is-native :is(#app, #sx-install, .footer__links a[href="#app"], .install-notes__app) { display: none; }
+
+.nb-mode { margin-top: 20px; }
+.nb-wb .sx-wb__rail { min-width: 0; }
+.nb-wb:not(.is-rail) :is(.sx-wb__main, .sx-wb__rail) { display: grid; gap: 16px; min-width: 0; }
+.nb-wb select { width: 100%; }
+.nb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.nb-head .sx-sec__h { margin: 0; }
+.nb-wb .sx-drop { width: 100%; max-width: none; margin: 0; justify-items: center; text-align: center; }
+.nb-wb .sx-sec__b > .btn { justify-self: start; }
+.nb-files { margin: 0; }
+.nb-files .btn { min-height: 28px; padding-block: 3px; }
+.nb-files li { flex-wrap: wrap; }
+.nb-files li > p { flex: 1 0 100%; }
+.nb-note { margin: 0; font-size: var(--fs-13); line-height: 18px; color: var(--text-tertiary); overflow-wrap: anywhere; }
+.nb-err { margin: 0; font-size: var(--fs-13); line-height: 18px; color: var(--danger); overflow-wrap: anywhere; }
+.nb-state { flex: none; font-size: var(--fs-13); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.nb-files li[data-state="done"] .nb-state { color: var(--success); }
+.nb-files li[data-state="failed"] .nb-state { color: var(--danger); }
+.nb-step { display: grid; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border-subtle); }
+.nb-step__h { display: flex; align-items: center; gap: 12px; margin-bottom: -4px; font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); }
+.nb-step__h > span { margin-right: auto; }
+.nb-folder { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.nb-folder__t { display: grid; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-14); }
+.nb-folder__t small { font-size: var(--fs-13); color: var(--text-tertiary); }
+.nb-folder .btn { flex: none; }
+.nb-act { display: grid; gap: 8px; }
+.nb-wb.is-rail .nb-act { position: sticky; bottom: 0; z-index: 3; margin-block: -8px; padding: 8px 0 16px; background: var(--bg-canvas); } /* Run stays in view under long options */
+.nb-act .sx-msg + * { margin-top: 0; }
+.nb-act .sx-msg { margin: 0; }
+.nb-act .btn:not(.sx-act) { justify-content: center; }
+.nb-result { display: grid; gap: 8px; }
+.nb-cli { font-size: var(--fs-13); color: var(--text-secondary); min-width: 0; }
+.nb-cli summary { cursor: pointer; }
+.nb-cli pre { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); font: 400 var(--fs-12)/18px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nb-cli pre:has(code:empty) { display: none; }
+.nb-cli .sx-btns { margin-top: 8px; }
+.nb-ask { width: 420px; padding: 20px; }
+.nb-ask h2 { font-size: var(--fs-18); }
+.nb-ask p { margin: 8px 0 20px; font-size: var(--fs-14); line-height: 21px; color: var(--text-secondary); }
+.nb-ask .sx-btns { justify-content: flex-end; }

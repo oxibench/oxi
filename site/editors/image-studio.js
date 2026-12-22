@@ -217,7 +217,7 @@
         }
         cancelled(t);
         const blob = zip.blob();
-        A.download(blob, `${base}-sizes.zip`, "application/zip");
+        if ((await A.download(blob, `${base}-sizes.zip`, "application/zip")) === false) { tok = null; prog.hide(); goB.disabled = !chosen.size; return; }
         A.exported();
         A.toast(`Exported ${list.length} ${list.length === 1 ? "size" : "sizes"} · ${A.fmtBytes(blob.size)}`);
         tok = null;
@@ -340,7 +340,7 @@
       h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Format" }),
         A.seg([["same", "Same"], ...OUT_FORMATS], opt.fmt, (v) => { opt.fmt = v; paintQ(); changed(); }, "Format", { bare: true }), h("p", { class: "ed-image-note", text: "“Same” keeps PNG and WebP files as they are and writes every other kind as JPEG." }), qWrap),
       h("p", { class: "ed-image-note ed-image-notcarried", text: `Not carried over: ${[...R.dropped, "selections, guides and the file's camera data"].join("; ")}.` }));
-    const body = [h("div", { class: "ed-image-two" }, settings, h("div", { class: "ed-image-col" }, dropZone, summary, list)), prog.el, err];
+    const body = [h("div", { class: "ed-image-two" }, settings, h("div", { class: "ed-image-col ed-image-pickcol" }, dropZone, summary, list)), prog.el, err];
     const dlg = A.dialog("Batch edit pictures", body, [h("span", { class: "ed-image-sp" }), cancelB, goB, saveB], { cls: "ed-image-dlg--tpl", modalOnly: true, onClose: () => { if (tok) tok.cancelled = true; } });
     for (const type of ["dragenter", "dragover", "drop"]) {
       dlg.addEventListener(type, (e) => {

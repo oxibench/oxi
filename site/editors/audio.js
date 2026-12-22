@@ -3154,7 +3154,7 @@
       newDoc: { run: () => newProject(), label: "New project", title: "New project", attrs: { "data-id": "new" } },
       help: { run: () => openDlg(shortcutsDlg), attrs: { "data-id": "help" } },
       exportBtn: { run: () => openExport(), label: "Export audio", attrs: { "data-id": "export" } },
-      doc: { docs, delay: 600, name: () => (hasClips() ? S.name : null), save: saveSession, restore: restoreSession, reset: resetProject, live: () => !!rec, finish: () => stopRecording() },
+      doc: { docs, delay: 600, name: () => (hasClips() ? S.name : null), save: saveSession, restore: restoreSession, reset: resetProject, live: () => !!rec, finish: () => stopRecording(), file: { best: () => "wav", why: fileLoss, write: writeFile } },
     });
     Object.assign(btns, { back: fr.back, undo: fr.undo, redo: fr.redo, add: fr.open, new: fr.newDoc, help: fr.help, export: fr.exportBtn });
     const topbar = fr.header;
@@ -5822,7 +5822,12 @@
         for (const f of list) {
           if (!alive) return;
           const only = list.length === 1 && !hasClips();
-          try { await importOne(f, opts); if (only) fr.pristine(); }
+          try {
+            const shape = only && window.OXI_NATIVE ? await soundShape(f) : null;
+            if (shape && shape.rate === 44100 && !Object.keys(S.sources).length) await setProjectRate(44100, true); // the file is written again at its own rate
+            await importOne(f, opts);
+            if (only) fr.pristine(f, shape && shape.note, shape && { bits: shape.bits });
+          }
           catch (e) { toast(`Could not open ${f.name}: ${e && e.message ? e.message : e}`, "err"); }
         }
         setBusy(null);
@@ -5887,7 +5892,7 @@
     }
 
     /** Switch the project between 44.1 and 48 kHz: every source is decoded again at the new rate. */
-    async function setProjectRate(r) {
+    async function setProjectRate(r, quiet) {
       if (r === SR || (r !== 44100 && r !== 48000)) return;
       const prev = SR;
       if (playing) pause();
@@ -5904,7 +5909,7 @@
         for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } }
         stretchJobs.clear(); refreshPrep();
         changed("structure");
-        toast(`The project now runs at ${r / 1000} kHz.`);
+        if (!quiet) toast(`The project now runs at ${r / 1000} kHz.`);
       } catch (e) {
         SR = prev;
         toast(`Could not change the rate: ${e && e.message ? e.message : e}`, "err");
@@ -6287,8 +6292,8 @@
       const n = Math.min(Math.round(sec * sr), Math.floor(chans[0].length / 2));
       for (const d of chans) for (let i = 0; i < n; i++) { const g = Math.sin(((i / n) * Math.PI) / 2); d[i] *= g; d[d.length - 1 - i] *= g; }
     }
-    async function encodePart(chans, orate, fmt, setProg, p0, p1) {
-      const bits = fmt.id === "wav" || fmt.id === "flac" ? EXP.bits : 16;
+    async function encodePart(chans, orate, fmt, setProg, p0, p1, depth) {
+      const bits = fmt.id === "wav" || fmt.id === "flac" ? depth || EXP.bits : 16;
       const wav = encodeWav(chans, orate, bits);
       if (fmt.id === "wav") return wav;
       if (fmt.id === "m4a") return encodeM4a(chans, orate, EXP.bitrate, (q) => setProg(p0 + (p1 - p0) * q, "Encoding AAC…"));
@@ -6302,6 +6307,51 @@
         onEvent: (ev) => { if (ev && ev.event === "progress" && Number(ev.total)) setProg(p0 + (p1 - p0) * (Number(ev.done) / Number(ev.total)), `Encoding ${fmt.label}…`); },
       });
       return out.data;
+    }
+    /* The desktop app's Save: a WAV or FLAC file at the project's rate and the file's own bit depth. */
+    /** The rate, bit depth and tags of a WAV or FLAC file. note: why this editor cannot write it again without loss. */
+    async function soundShape(file) {
+      const u = new Uint8Array(await file.slice(0, 1 << 20).arrayBuffer()), v = new DataView(u.buffer);
+      const id = (p) => String.fromCharCode(u[p], u[p + 1], u[p + 2], u[p + 3]);
+      const out = { rate: 0, bits: 0, ch: 0, note: "" };
+      const no = (what) => { out.note = `${file.name} has ${what} that this editor does not keep, so this is saved as a new file.`; };
+      if (id(0) === "RIFF" && id(8) === "WAVE") {
+        for (let p = 12; p + 8 <= file.size;) {
+          const h8 = p + 8 <= u.length ? u : new Uint8Array(await file.slice(p, p + 8).arrayBuffer()), o = h8 === u ? p : 0;
+          const name = String.fromCharCode(h8[o], h8[o + 1], h8[o + 2], h8[o + 3]), size = new DataView(h8.buffer).getUint32(o + 4, true);
+          if (name === "fmt " && p + 24 <= u.length) { out.ch = v.getUint16(p + 10, true); out.rate = v.getUint32(p + 12, true); out.bits = v.getUint16(p + 22, true); }
+          else if (!["data", "fact", "JUNK", "PAD ", "FLLR"].includes(name) && !(name === "LIST" && size <= 40)) no("tags or markers");
+          p += 8 + size + (size & 1);
+        }
+      } else if (id(0) === "fLaC") {
+        out.rate = (u[18] << 12) | (u[19] << 4) | (u[20] >> 4); out.ch = ((u[20] >> 1) & 7) + 1; out.bits = (((u[20] & 1) << 4) | (u[21] >> 4)) + 1;
+        for (let p = 4, last = false; !last && p + 8 < u.length;) {
+          const type = u[p] & 127, size = (u[p + 1] << 16) | (u[p + 2] << 8) | u[p + 3];
+          last = u[p] > 127;
+          if (type === 6) no("a cover picture");
+          else if (type === 4 && p + 12 < u.length) { const vendor = v.getUint32(p + 4, true); if (p + 12 + vendor < u.length && v.getUint32(p + 8 + vendor, true)) no("tags"); }
+          p += 4 + size;
+        }
+      } else return null;
+      if (out.ch > 2) no("more than two channels");
+      else if (out.rate !== 44100 && out.rate !== 48000) out.note = `${file.name} runs at ${out.rate / 1000} kHz and this project at 48 kHz, so this is saved as a new file.`;
+      else if (![16, 24, 32].includes(out.bits)) out.note = `${file.name} has a bit depth this editor does not write, so this is saved as a new file.`;
+      return out;
+    }
+    /** Why saving as this file type would lose something of the sound ("" when it keeps everything). */
+    function fileLoss(ext) {
+      if (ext === "wav" || ext === "flac") return "";
+      const F = FORMATS.find((x) => x.ext === ext);
+      return F ? `${F.label} loses a little quality every time it is saved, so this is saved as a new file. Export writes ${F.label}.` : `This editor cannot write .${ext} files, so this is saved as a new file.`;
+    }
+    async function writeFile(ext, how) {
+      if (exporting) throw new Error("An export is running.");
+      const end = projectDur();
+      if (anyUnready(0, end)) await ensureStretched(0, end);
+      const chans = chansOf(await renderMaster(0, end, autoMono() ? 1 : 2, SR));
+      const fmt = FORMATS.find((f) => f.id === ext);
+      const bits = ext === "flac" ? Math.min(24, how.bits || 24) : how.bits || 24;
+      return new Blob([await encodePart(chans, SR, fmt, () => {}, 0, 1, bits)], { type: fmt.mime });
     }
     async function runExport() {
       if (exporting) return;
@@ -6362,7 +6412,7 @@
         const meta = `${files.length > 1 ? `${files.length} files · ` : ""}${fmtDur(total)} · ${fmtBytes(blob.size)} · ${nch === 1 ? "mono" : "stereo"} · ${orate / 1000} kHz`;
         lastExport = { blob, name: outName, mime, meta, note: loudNote, files: files.map((f) => f.name) };
         // One action: Export makes the file and saves it, like the image, video and PDF editors.
-        ctx.download(blob, outName, mime);
+        if ((await ctx.download(blob, outName, mime)) === false) return;
         if (!EXP.ring && EXP.scope !== "sel" && EXP.scope !== "regions") fr.exported();
         toast(`Exported ${outName} · ${fmtBytes(blob.size)}${loudNote ? `. ${loudNote}` : ""}`);
         announce("Export ready. The file was downloaded.");

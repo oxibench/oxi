@@ -5,6 +5,8 @@
  * Kept out of index.html so the Content-Security-Policy needs no 'unsafe-inline' for scripts. */
 (function () {
   var d = document.documentElement;
+  /* Only the desktop app defines OXI_NATIVE (docs/desktop.md). Written here so it runs before the deferred scripts. */
+  if (window.OXI_NATIVE) document.write('<script src="desktop/native.js"><\/script><script src="desktop/batch.js" defer><\/script>');
   /* Keep the install offer for the footer's "Install app" (offline.js); preventDefault stops the browser's own bar. */
   window.addEventListener("beforeinstallprompt", function (e) {
     e.preventDefault();
@@ -65,7 +67,7 @@
   } catch (e) { /* storage blocked: the row appears when it is ready */ }
 
   /* Install as an app, work offline, and update safely: coi-sw.js caches the app per build. */
-  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  if (window.OXI_NATIVE || !("serviceWorker" in navigator) || !window.isSecureContext) return;
 
   var hadController = !!navigator.serviceWorker.controller; // false on the very first visit
   var touched = false; // has the visitor done anything yet? (an update may then reload the page without asking)

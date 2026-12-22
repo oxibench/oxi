@@ -2269,7 +2269,7 @@ void main() {
       help: { run: () => openHelp() },
       exportBtn: { run: () => openExport(), cls: "ed-image-exportb" },
       menu: () => fileItems(), moreLabel: "File and more", moreCls: "ed-image-ib",
-      doc: { docs, name: () => (S.doc ? S.doc.name || "Untitled" : null), save: saveSession, restore: restoreSession, reset: closeImage, blank: () => !S.doc.layers.length },
+      doc: { docs, name: () => (S.doc ? S.doc.name || "Untitled" : null), save: saveSession, restore: restoreSession, reset: closeImage, blank: () => !S.doc.layers.length, file: { best: () => "png", why: fileLoss, write: (ext) => exportBlob({ fmt: ext, q: 100, mode: "scale", scale: 100, strip: false }, null, null) } },
     });
     topEl.replaceWith(fr.header);
     const emptyEl = FR.home({
@@ -4942,7 +4942,7 @@ void main() {
         const c = trimCanvas(await renderDocAt({ ...D, bg: null, selection: null, layers: D.layers.filter((l) => want.has(l.id)) }, D.w, D.h));
         const blob = await canvasBlob(c, "image/png");
         const fname = `${String(name || "layers").replace(/[\\/:*?"<>|]+/g, "-").trim() || "layers"}.png`;
-        if (typeof ctx.download === "function") ctx.download(blob, fname, "image/png");
+        if (typeof ctx.download === "function" && (await ctx.download(blob, fname, "image/png")) === false) return;
         toast(`Exported ${fname} · ${c.width} × ${c.height} · ${fmtBytes(blob.size)}`);
       } catch (e) {
         toast(`Could not export: ${e && e.message ? e.message : e}`, "err");
@@ -6631,8 +6631,7 @@ void main() {
         { label: "Export several sizes…", icon: "sizes", onClick: () => openStudio("openSizes"), disabled: !S.doc },
         { label: "Batch edit pictures…", icon: "batch", onClick: () => openStudio("openBatch"), disabled: !S.doc },
         { label: "Copy image", icon: "copy", onClick: () => copyImage(), disabled: !S.doc },
-        { label: "New image", icon: "plus", onClick: () => newImage(), disabled: !S.doc },
-      ].map((it) => (it.sep ? it : { ...it, cls: "ed-image-menui" }));
+      ].map((it) => (it.sep ? it : { ...it, icon: icon(it.icon, 16), cls: "ed-image-menui" }));
     }
     function zoomItems() {
       return [
@@ -6878,6 +6877,14 @@ void main() {
       const out = await engineRun(job, [{ name: "image.png", blob: png }], F.module || "image", (hd) => { if (tok) tok.handle = hd; });
       return new Blob([out.data], { type: F.mime });
     }
+    /** Why saving as this file type would lose something of the picture ("" when it keeps every pixel). */
+    function fileLoss(ext) {
+      if (ext === "png" || ext === "qoi") return "";
+      if (ext === "bmp") return S.doc.bg || S.doc.layers.length === 1 ? "" : "BMP has no transparency, so this is saved as a new file.";
+      const F = EXPORTS.find((x) => x.ext === ext || (x.id === "jpeg" && /^(jpe?g|jfif)$/.test(ext)));
+      if (F && F.lossy) return `${F.label} loses a little quality every time it is saved, so this is saved as a new file. Export writes ${F.label}.`;
+      return `Saving as .${ext} would not keep this picture exactly, so this is saved as a new file.`;
+    }
     /** Export the document as X describes. With X.limit and a lossy format, the quality is lowered (never raised past X.q)
      *  until the file fits X.maxKB; the blob then carries .quality and, when even the lowest quality is too big, .over. */
     async function exportBlob(X, tok, onProg) {
@@ -7048,7 +7055,7 @@ void main() {
           const blob = await exportBlob(X, tok, setProg);
           const F = EXPORT_BY_ID[X.fmt];
           const fname = `${X.name}.${F.ext}`;
-          if (typeof ctx.download === "function") ctx.download(blob, fname, F.mime);
+          if (typeof ctx.download === "function" && (await ctx.download(blob, fname, F.mime)) === false) { prog.hidden = true; return; }
           fr.exported();
           if (blob.over) toast(`Exported ${fname} · ${fmtBytes(blob.size)}: even at the lowest quality it is over ${fmtBytes(X.maxKB * 1024)}. Try a smaller size.`, "warn");
           else toast(`Exported ${fname} · ${fmtBytes(blob.size)}${blob.quality != null && X.limit ? ` at quality ${blob.quality} %` : ""}`);
@@ -7192,7 +7199,7 @@ void main() {
             added++;
           }
         }
-        if (newDoc) afterOpen(`Open ${S.doc.name}`, added);
+        if (newDoc) afterOpen(`Open ${S.doc.name}`, files.length === 1 ? files[0] : null);
         else if (framed && !added) { commit(framed > 1 ? `Add ${framed} photos` : "Add your photo"); }
         else { commit(added > 1 ? `Add ${added} photos` : "Add photo"); toast(added > 1 ? `Added ${added} layers` : "Added as a new layer"); }
       } catch (e) {
@@ -7200,7 +7207,7 @@ void main() {
         if (S.doc) toast(msg, "err"); else { emptyErr.hidden = false; emptyErr.textContent = msg; }
       } finally { setBusy(null); }
     }
-    function afterOpen(label) {
+    function afterOpen(label, file) {
       S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; S.distort = false;
       setMaskEdit(null, true);
       pcache.clear(); mcache.clear(); dcache.clear(); rcache.clear(); lmcache.clear(); acache.clear(); cache.clear(); tcache.clear(); thumbSrc.clear();
@@ -7215,7 +7222,7 @@ void main() {
       requestDraw(true);
       renderTabs();
       renderPanel();
-      fr.pristine();
+      fr.pristine(file);
     }
     async function openSample() {
       setBusy("Painting a sample photo…");
@@ -7285,7 +7292,7 @@ void main() {
       h, ibtn, tbtn, check, selectEl, seg, numIn, slider, dialog, toast, clamp, uid, stem, fmtBytes, newCanvas, sizeProblem,
       CROP_SIZES, EXPORTS, accept: ACCEPT, sources, renderDocAt, encodeCanvas, normaliseBlob, resizeLayers, lname, kit: templateKit,
       doc: () => S.doc,
-      download: (blob, name, mime) => { if (typeof ctx.download === "function") ctx.download(blob, name, mime); },
+      download: (blob, name, mime) => (typeof ctx.download === "function" ? ctx.download(blob, name, mime) : false),
       useTemplate, exported: () => fr.exported(),
     };
     async function openStudio(which) {

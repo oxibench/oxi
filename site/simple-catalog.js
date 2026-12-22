@@ -32,7 +32,7 @@ window.OXI_CATS = [
     icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
   { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
     icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
-  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "Speech to text, stem splitting, AI upscaling, OCR and background removal in your browser with local models",
+  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "Transcribe, split stems, upscale, OCR and remove backgrounds",
     icon: ["M8 1.5 9.4 5.6 13.5 7 9.4 8.4 8 12.5 6.6 8.4 2.5 7 6.6 5.6Z", "M12.5 11v3M11 12.5h3"] },
 ];
 
@@ -226,7 +226,7 @@ window.OXI_CATS = [
 
   /* ---------------- Local ML in the browser & Apple Vision (9) ---------------- */
   const A = { badge: "Mac" };
-  const ML = (cmds) => ({ badge: "In browser", cmds });
+  const ML = (cmds) => ({ badge: window.OXI_NATIVE ? "On device" : "In browser", cmds });
   add("ai-transcribe", "apple", "Transcribe audio or video", "Speech to text, as plain text or SRT and VTT subtitles.", "transcribe transcription speech to text subtitles captions srt vtt voice recording interview lecture meeting notes video audio mp3 mp4 whisper dictation", "ml:transcribe", "oxi -X ml transcribe talk.mp3",
     ML([["Windows · Linux · macOS — local ML (Whisper)", "oxi -X ml transcribe talk.mp3"]]));
   add("ai-upscale", "apple", "Upscale image (AI)", "Enlarge a photo or drawing 2× or 4× with sharper edges.", "upscale upscaler enlarge enhance increase resolution bigger sharpen super resolution photo picture esrgan 4x 2x", "ml:upscale", "oxi -X ml upscale photo.jpg -o big.png --scale 4",
@@ -246,6 +246,10 @@ window.OXI_CATS = [
   /* Command-line-only tools (kind "apple:*": the page can only show a Terminal command) are not tools of the web app:
    * they stay out of search, categories, Popular and the palette. They are kept in OXI_CLI_ONLY for developer listings. */
   const cliOnly = (t) => String(t.kind || "").startsWith("apple:");
+  // The desktop app on a Mac runs these two itself (docs/desktop.md, desktop/native.js).
+  if (window.OXI_NATIVE && window.OXI_NATIVE.vision) {
+    for (const t of T) if (t.kind === "apple:deskew" || t.kind === "apple:barcode") { t.kind = t.kind.replace("apple:", "ml:"); t.desc = t.desc.replace(/ \(macOS:.*\)/, ""); }
+  }
   window.OXI_CLI_ONLY = T.filter(cliOnly);
   window.OXI_TOOLS = T.filter((t) => !cliOnly(t));
 })();

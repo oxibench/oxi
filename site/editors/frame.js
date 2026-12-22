@@ -168,7 +168,7 @@
       }
     };
     const onDown = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target)) close(false); };
-    const onScroll = (e) => { if (!el.contains(e.target)) close(false); };
+    const onScroll = (e) => { if (!(e.target instanceof Node && el.contains(e.target))) close(false); }; // a resize targets the window
     document.addEventListener("pointerdown", onDown, true);
     window.addEventListener("resize", onScroll);
     document.addEventListener("scroll", onScroll, true);
@@ -333,6 +333,7 @@
   const STATUS = { saved: "Saved on this device", saving: "Saving…", error: "Couldn’t save", working: "Working…" };
   const RECENT_ROWS = 6;
   const ROOTS = new Set();
+  const NATIVE = window.OXI_NATIVE || null; // the desktop app only
 
   function create(o) {
     const ed = o.editor;
@@ -354,6 +355,10 @@
     B.exportBtn = button({ icon: "download", text: "Export", label: o.exportBtn.label || "Export", title: o.exportBtn.title || "Export: choose a format", kbd: `${MOD}E`, primary: true, cls: `ed-fr-export ed-hd-btn ed-hd-btn--primary ${o.exportBtn.cls || ""}`, attrs: { "aria-haspopup": "dialog", ...(o.exportBtn.attrs || {}) }, run: (e) => o.exportBtn.run(e) });
 
     const name = o.name;
+    // a long name shows its start once the field is left, not the end the caret was at
+    name.addEventListener("blur", () => { name.setSelectionRange?.(0, 0); name.scrollLeft = 0; });
+    // a canvas that cancels the pointer press would otherwise leave the name field focused after a click away
+    o.root.addEventListener("pointerdown", (e) => { if (document.activeElement === name && e.target !== name) name.blur(); }, true);
     name.classList.add("ed-fr-name");
     if (!name.getAttribute("aria-label")) name.setAttribute("aria-label", "File name");
     const stDot = h("i", { class: "ed-fr-dot", "aria-hidden": "true" });
@@ -390,7 +395,7 @@
       B.redo, B.undo, // only in the narrowest windows (320 px)
     ].filter((n) => n && shown(n));
     const menuItems = () => {
-      const extraItems = typeof o.menu === "function" ? o.menu() : (o.menu || []);
+      const extraItems = [...fileItems(), ...(typeof o.menu === "function" ? o.menu() : (o.menu || []))];
       const items = proxyItems(ovf.filter((n) => n.isConnected), B.more);
       if (items.length && extraItems.length) items.push({ sep: true });
       for (const it of extraItems) items.push(it);
@@ -415,7 +420,7 @@
       S.extra.classList.toggle("is-empty", ![...S.extra.children].some((n) => shown(n)));
       S.file.classList.toggle("is-empty", ![...S.file.children].some((n) => shown(n)));
       S.help.classList.toggle("is-empty", !B.help || !shown(B.help));
-      const hasMenu = ovf.length > 0 || (typeof o.menu === "function" ? o.menu().length > 0 : (o.menu || []).length > 0);
+      const hasMenu = ovf.length > 0 || fileItems().length > 0 || (typeof o.menu === "function" ? o.menu().length > 0 : (o.menu || []).length > 0);
       B.more.hidden = !hasMenu;
     }
     // One layout per frame; a forced request (content changed) is never lost to a plain one (a resize) already waiting.
@@ -472,6 +477,7 @@
     const toast = (...a) => { const say = (typeof ctx.toast === "function" && ctx.toast) || (window.OXI_SHELL && window.OXI_SHELL.toast); if (say) say.call(ctx, ...a); };
     // An editor without a shelf keeps one project; whether it has changes that are not in a file survives a reload here.
     const DIRTY_KEY = `oxi.dirty.${ed}`;
+    let edits = 0, writing = false;
     let dirty = false, timer = 0, waiting = 0, seq = 0, gone = false, told = false, loading = false, saved = Promise.resolve(true);
     if (!docs) { try { dirty = localStorage.getItem(DIRTY_KEY) === "1"; } catch { /* storage blocked */ } }
     function setDirty(on) {
@@ -487,7 +493,7 @@
       if (gone || loading) return;
       const open = D.name() != null, now = Date.now();
       seq++;
-      if (edited && open) { setDirty(true); if (docs) { void docs.kv; docs.meta.t = now; } }
+      if (edited && open) { edits++; setDirty(true); if (docs) { void docs.kv; docs.meta.t = now; } }
       setStatus(open ? "saving" : "");
       clearTimeout(timer);
       if (!waiting) waiting = now;
@@ -518,8 +524,9 @@
     }
     /** The document was just written to a file. */
     fr.exported = () => { setDirty(false); if (docs && docs.id) docs.note({ dirty }).catch(() => {}); };
-    /** What is open came from a file, a sample or a template: closing it loses nothing yet. */
-    fr.pristine = () => { clearTimeout(timer); setDirty(false); waiting = 0; fr.touch(false); };
+    /** What is open came from a file, a sample or a template: closing it loses nothing yet. file: the File it was read
+     *  from; note: why it cannot be written again without loss, in a sentence; how: for D.file.write. The desktop app saves back to it (docs/desktop.md). */
+    fr.pristine = (file, note, how) => { if (fr.saveAsNow) linkFile(file, note, how); clearTimeout(timer); setDirty(false); waiting = 0; fr.touch(false); };
     /** Before the document goes away. Resolves true when it may. verb: "Leave" (the editor) or "Close" (for another document). */
     fr.leave = async (verb = "Close") => {
       if (D.live && D.live()) {
@@ -532,10 +539,11 @@
       if (!atRisk()) return true;
       const pick = await ask(o.root, {
         title: `${verb} “${D.name() || "Untitled"}”?`,
-        text: safe && saveState !== "error" ? `It has changes you haven’t exported to a file. A copy stays on this device${docs ? ", under Recent" : ""}.` : `It couldn’t be saved on this device. ${verb === "Leave" ? "Leaving" : "Closing it"} loses your changes. Export it first to keep them.`,
-        actions: [{ id: "stay", label: "Keep editing" }, { id: "export", label: "Export…" }, { id: "go", label: verb, kind: safe ? "primary" : "danger" }],
-        focus: safe ? "go" : "export",
+        text: safe && saveState !== "error" ? `It has changes ${fr.saveAsNow ? "that are not saved to a file" : "you haven’t exported to a file"}. A copy stays on this device${docs ? ", under Recent" : ""}.` : `It couldn’t be saved on this device. ${verb === "Leave" ? "Leaving" : "Closing it"} loses your changes. Export it first to keep them.`,
+        actions: [{ id: "stay", label: "Keep editing" }, fr.saveAsNow ? { id: "save", label: "Save" } : { id: "export", label: "Export…" }, { id: "go", label: verb, kind: safe ? "primary" : "danger" }],
+        focus: safe ? "go" : fr.saveAsNow ? "save" : "export",
       });
+      if (pick === "save") return fr.saveNow();
       if (pick === "export") o.exportBtn.run();
       return pick === "go";
     };
@@ -632,11 +640,11 @@
       if (e.defaultPrevented || !live() || !(e.metaKey || e.ctrlKey) || e.altKey) return;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (k !== "s" && k !== "o" && k !== "e") return;
-      if (e.shiftKey) return;
+      if (e.shiftKey && !(k === "s" && fr.saveAsNow)) return;
       e.preventDefault(); // never the browser's "Save page" or "Open file" inside an editor
       const modal = document.querySelector("dialog[open]");
       if (modal) return;
-      if (k === "s") fr.saveNow();
+      if (k === "s") (e.shiftKey ? fr.saveAsNow : fr.saveNow)();
       else if (k === "o" && o.open) o.open.run(e);
       else if (k === "e" && !B.exportBtn.disabled) o.exportBtn.run(e);
     }
@@ -645,6 +653,78 @@
       if (await fr.flush(true)) toast("Saved on this device. Export to get a file.", { kind: "ok", action: B.exportBtn.disabled ? undefined : { label: "Export", run: () => o.exportBtn.run() } });
       else toast(`Couldn’t save on this device. ${why}`, "warn");
     };
+    /* The desktop app: ⌘S writes the file the document came from (docs/desktop.md). An editor describes its files in
+     * D.file: { best() → extension that keeps everything, why(ext) → "" or one sentence on what ext would lose (or a
+     * promise of it), write(ext, how) → Blob }. The file is kept with the document, so Recent and a restart know it too. */
+    const FILE_KEY = `oxi.file.${ed}`;
+    function fileOf() {
+      if (docs) return docs.id ? docs.meta.file || null : null;
+      try { return JSON.parse(localStorage.getItem(FILE_KEY) || "null"); } catch { return null; }
+    }
+    function setFile(f) { // { grant, note, how, ok: a loss the person has already accepted for this file }
+      if (docs) { void docs.kv; docs.note({ file: f }).catch(() => {}); return; }
+      try { localStorage.setItem(FILE_KEY, JSON.stringify(f)); } catch { /* storage blocked */ }
+    }
+    let linking = Promise.resolve();
+    function linkFile(file, note, how) {
+      const grant = file ? NATIVE.grantOf(file) : null;
+      setFile(grant ? { grant, note: note || "", how } : null);
+      if (!grant || note) return;
+      const id = docs && docs.id;
+      linking = NATIVE.lossOf(file).then((n) => { if (n && (!docs || docs.id === id)) setFile({ grant, note: n, how }); });
+    }
+    function fileItems() {
+      if (!fr.saveAsNow || D.name() == null) return [];
+      return [{ label: "Save", kbd: `${MOD}S`, run: () => fr.saveNow() }, { label: "Save as…", kbd: `${SHIFT}${MOD}S`, run: () => fr.saveAsNow() }];
+    }
+    async function writeFile(asNew) {
+      if (D.name() == null || writing) return false;
+      writing = true;
+      try {
+        await linking;
+        await fr.flush(true);
+        const f = fileOf(), grant = f && f.grant;
+        const had = grant ? (/\.([a-z0-9]+)$/i.exec(grant.name) || ["", ""])[1].toLowerCase() : "";
+        const loss = async (ext) => { const w = await D.file.why(ext); return f && w === f.ok ? "" : w; };
+        let why = grant && !asNew ? f.note || (await loss(had)) : "";
+        const mark = edits;
+        const make = async (ext) => { fr.busy("Saving…"); try { return await D.file.write(ext, (f && f.how) || {}); } finally { fr.busy(null); } };
+        let now = null;
+        if (grant && !asNew && !why) {
+          const data = await make(had);
+          try { now = await NATIVE.saveTo(grant, data); } catch (e) {
+            if (e.code === "E-DESKTOP-CHANGED") {
+              const pick = await ask(o.root, { title: `Replace “${grant.name}”?`, text: "Another app changed this file after you opened it. Replacing it loses those changes.",
+                actions: [{ id: "stay", label: "Cancel" }, { id: "copy", label: "Save as…" }, { id: "go", label: "Replace", kind: "danger" }], focus: "copy" });
+              if (pick === "go") now = await NATIVE.saveTo(grant, data, true);
+              else if (pick !== "copy") return false;
+            } else if (/^E-DESKTOP-(GONE|NO-GRANT|READ-ONLY)$/.test(e.code)) {
+              why = e.code === "E-DESKTOP-READ-ONLY" ? `${grant.name} is read-only, so this is saved as a new file.` : `${grant.name} was moved or deleted, so this is saved as a new file.`;
+            } else throw e;
+          }
+        }
+        if (!now) {
+          const ext = grant && had && !f.note && !(await loss(had)) ? had : D.file.best();
+          const data = await make(ext);
+          if (why) toast(why, { kind: "info", duration: 9000 });
+          now = await NATIVE.saveCopy(data, `${(D.name() || "Untitled").replace(/\.(png|jpe?g|webp|gif|bmp|avif|hei[cf]|tiff?|qoi|ico|svg|pdf)$/i, "").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Untitled"}.${ext}`, grant && grant.id);
+          if (!now) return false;
+        }
+        if (gone) return true;
+        setFile({ grant: now, note: "", how: f && f.how, ok: await D.file.why((/\.([a-z0-9]+)$/i.exec(now.name) || ["", ""])[1].toLowerCase()) });
+        if (mark === edits) fr.exported(); // typed on while it was written: still not in the file
+        return mark === edits;
+      } catch (e) {
+        if (!/cancel/i.test(`${e && e.code} ${e && e.message}`)) toast(`Not saved. ${e && e.message ? e.message : e}`, "err");
+        return false;
+      } finally { writing = false; }
+    }
+    if (NATIVE && D.file) {
+      fr.saveNow = () => writeFile(false);
+      fr.saveAsNow = () => writeFile(true);
+      fr.forgetFile = () => setFile(null);
+      fr.relink = linkFile;
+    }
     window.addEventListener("keydown", onKey);
     if (ctx && typeof ctx.onCleanup === "function") ctx.onCleanup(() => fr.destroy());
     ROOTS.add(fr);
@@ -652,5 +732,8 @@
     return fr;
   }
 
-  window.OXI_EDFRAME = { create, home, ask, fit, menu, closeMenus, button, icon, MOD, SHIFT, STATUS, get open() { return openMenu ? openMenu.el : null; } };
+  window.OXI_EDFRAME = {
+    /** The frame of the editor on screen, if any (the desktop app's menu). */
+    current: () => [...ROOTS].find((f) => f.header.isConnected && f.header.offsetParent !== null) || null,
+    create, home, ask, fit, menu, closeMenus, button, icon, MOD, SHIFT, STATUS, get open() { return openMenu ? openMenu.el : null; } };
 })();

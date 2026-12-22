@@ -1254,7 +1254,7 @@
       newDoc: { run: () => newDocument(), label: "New document", title: "New or recent document" },
       help: { run: () => openShortcuts(), cls: "ed-doc-helpbtn", touchLabel: "Tips", kbd: `${MOD}/` },
       exportBtn: { run: () => openExport() },
-      doc: { docs, delay: 700, name: () => (S.open ? S.name : null), save: saveSession, restore: restoreSession, reset: closeDocument, blank: () => isEmptyDoc() },
+      doc: { docs, delay: 700, name: () => (S.open ? S.name : null), save: saveSession, restore: restoreSession, reset: closeDocument, blank: () => isEmptyDoc(), file: { best: () => "docx", why: fileLoss, write: async (ext) => new Blob([await exportBytes(ENGINE_FMT[ext])]) } },
       keepFocus: true,
     });
     ui.frame.slots.history.classList.add("ed-doc-histgroup");
@@ -1732,7 +1732,7 @@
       caretAtStart(ed.firstElementChild || ed);
       histReset(opt.label || "Open");
       changed(true, true);
-      ui.frame.pristine(); // nothing here is the person's own work yet
+      ui.frame.pristine(opt.file, opt.note); // nothing here is the person's own work yet
       reportStats(res.stats);
       return res;
     }
@@ -1796,7 +1796,7 @@
       const fmt = ENGINE_FMT[ext];
       const fail = (msg, code) => {
         if (S.open) toast(msg, "err");
-        else { ui.emptyErr.hidden = false; ui.emptyErr.textContent = ""; ui.emptyErr.append(h("p", { text: msg }), code ? h("code", { class: "ed-doc-code", text: code }) : null); }
+        else { ui.emptyErr.hidden = false; ui.emptyErr.textContent = ""; ui.emptyErr.append(h("p", { text: msg }), code ? h("code", { class: "ed-doc-code", text: code }) : ""); }
       };
       if (ext === "doc") return fail("Old Word files (.doc) cannot be opened here. Open it in Word or LibreOffice, save it as .docx, then open that.", "E-DOC-OLD-WORD");
       if (ext === "pdf" || file.type === "application/pdf") {
@@ -1820,7 +1820,8 @@
         if (disposed) return;
         clearImages(true);
         const res = sanitize(html, { keepEmpty: true });
-        load(res, { name: stemOf(file.name), label: "Open" });
+        load(res, { name: stemOf(file.name), label: "Open", file });
+        if (window.OXI_NATIVE && (fmt === "txt" || fmt === "markdown")) checkText(file, fmt, bytes, html);
         say(`${file.name} opened.`);
       } catch (e) {
         const info = errInfo(e);
@@ -4889,6 +4890,26 @@
       }
       return out;
     }
+    /** Why saving as this file type would lose something of the document ("" when it keeps everything). */
+    function fileLoss(ext) {
+      const F = FORMATS.find((x) => x.id === ENGINE_FMT[ext]);
+      if (!F) return `This editor cannot write .${ext} files, so this is saved as a new file.`;
+      const lost = lossNotes(F.id);
+      return lost.length ? `${F.label} does not keep ${lost[0].replace(/ \(.*|:.*/, "").replace(/^./, (c) => c.toLowerCase())}, so this is saved as a new file.` : "";
+    }
+    /** A text file just opened (desktop app): would saving it again change more than the edits do? Writes it once to see. */
+    async function checkText(file, fmt, bytes, html) {
+      const id = docs.id;
+      let same = false;
+      try {
+        const was = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const out = await exportBytes(fmt);
+        const flat = (s) => s.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+        if (fmt === "txt") same = flat(new TextDecoder().decode(out)) === flat(was);
+        else same = !/^---\r?\n|<!--/.test(was) && flat(new TextDecoder().decode(await engineConvert(out, "in.md", "html"))) === flat(html);
+      } catch { /* not UTF-8, or not writable: treated as changed */ }
+      if (!same && !disposed && docs.id === id && !docs.meta.dirty) ui.frame.relink(file, `${file.name} would not keep its exact layout, so this is saved as a new file.`);
+    }
     async function exportHtml(o) {
       const opt = o || {};
       const res = sanitize(ed, { keepSpaces: false, keepEmpty: true });
@@ -4950,13 +4971,14 @@
     }
     function download(bytes, name, mime) {
       const blob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mime || "application/octet-stream" });
-      if (typeof ctx.download === "function") { ctx.download(blob, name, mime); return; }
+      if (typeof ctx.download === "function") return ctx.download(blob, name, mime);
       const url = URL.createObjectURL(blob);
       const a = h("a", { href: url, download: name, hidden: true });
       document.body.append(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
+      return true;
     }
     async function exportBytes(fmt, o) {
       const opt = o || {};
@@ -5038,11 +5060,11 @@
           setProg(1, "");
           running = false;
           result = { bytes, name: `${name}.${fmt.ext}`, mime: fmt.mime };
-          download(bytes, result.name, fmt.mime);
+          if ((await download(bytes, result.name, fmt.mime)) === false) { dlg.close(); return; }
           ui.frame.exported();
           dlg.body.textContent = "";
           dlg.body.append(h("div", { class: "ed-doc-done" }, h("span", { class: "ed-doc-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: result.name }), h("p", { class: "ed-doc-hint", text: `${fmt.label} · ${fmtBytes(bytes.length)} · downloaded` }))),
-            warnings.length ? h("div", { class: "ed-doc-note is-loss" }, h("b", { text: "The engine noted:" }), h("ul", {}, [...new Set(warnings)].slice(0, 6).map((w) => h("li", { text: w })))) : null);
+            warnings.length ? h("div", { class: "ed-doc-note is-loss" }, h("b", { text: "The engine noted:" }), h("ul", {}, [...new Set(warnings)].slice(0, 6).map((w) => h("li", { text: w })))) : "");
           dlg.foot.textContent = "";
           dlg.foot.append(
             h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost", onClick: () => dlg.close() }, "Close"),

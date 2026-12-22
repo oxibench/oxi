@@ -122,3 +122,12 @@ Measured 2026-12-22 on macOS 27.2 with `crates/oxi-desktop/scripts/window-check.
 - `navigator.storage.persist()` answers false.
 - A window that is fully covered or hidden gets no animation frames. The self-test replaces `requestAnimationFrame` with a timer.
 - Quitting from the Dock or by logging out does not ask about unsaved work (tao has no hook for it). The editors' own autosave covers that.
+
+## The page's side (`site/desktop/`)
+
+`site/boot.js` loads these files only when `window.OXI_NATIVE` exists; the website never requests them, and `stage-engine.mjs` keeps them out of its offline worker.
+
+- `native.js`: the bridge client, grants for every opened `File`, the native dialogs behind file inputs and downloads, menu events, unsaved work, the engine and model store behind `OXI_WASM_BRIDGE`, Apple Vision tools, and the words (the app says "Save…" where the site says "Download").
+- `batch.js`: Batch and Watch folder (`#/batch`). `native.css`: its styles, and what the app hides.
+- **Saving in the editors** (`site/editors/frame.js`, `doc.file` of each editor): ⌘S writes back only when nothing in the file is lost. Otherwise it saves a new file and says why in one sentence. `lossOf` in `native.js` and `fileLoss` in each editor hold the rules. The video editor saves projects (`.oxivideo`).
+- **Test**: `node site/scripts/qa-all.mjs --only desktop-page`, with `target/debug/oxi-desktop` built.

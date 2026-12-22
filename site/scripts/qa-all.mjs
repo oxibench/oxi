@@ -88,6 +88,8 @@ const SUITES = [
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
   ['used-states', dev('used-states.mjs'), [], {}, 20],
   ['editor-save', dev('editor-save.mjs'), [], {}, 20],
+  // The page in the desktop app (site/desktop/) on the app's real bridge, and none of it on the website. Needs target/debug/oxi-desktop.
+  ['desktop-page', dev('desktop-page.mjs'), [], {}, 5],
   // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],
   ['audio-editor-e2e', dev('audio-editor-e2e.mjs'), [], {}, 5],

@@ -152,6 +152,7 @@
     all: ["M2.5 2.5h4.5v4.5H2.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5H2.5ZM9 9h4.5v4.5H9Z"],
     recent: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z", "M8 4.5V8l2.5 1.5"],
     fav: ["M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z"],
+    batch: ["M2.5 4.5h7M2.5 8h7M2.5 11.5h4", "M10.5 11.2l1.6 1.6 2.6-3.4"],
     search: ["M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z", "M10.5 10.5 14 14"],
     theme: ["M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z"],
     keys: ["M1.5 4h13v8h-13Z", "M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"],
@@ -301,6 +302,7 @@
   const TOAST_ICON = { ok: "i-check", info: "i-info", warn: "i-alert", err: "i-alert" };
   function toast(msg, kindOrOpts) {
     const o = kindOrOpts && typeof kindOrOpts === "object" ? kindOrOpts : { kind: kindOrOpts };
+    if (window.OXI_NATIVE) msg = window.OXI_NATIVE.dress(msg, o);
     const KIND_ALIAS = { error: "err", danger: "err", warning: "warn", success: "ok", done: "ok" };
     const k0 = KIND_ALIAS[o.kind] || o.kind;
     const kind = ["ok", "info", "warn", "err"].includes(k0) ? k0 : "ok";
@@ -359,9 +361,16 @@
   }
 
   /** Save a file. opts.button: confirm on that button ("Saved") instead of a toast, so nothing
-   *  covers the result the user is looking at. */
+   *  covers the result the user is looking at. Returns true; in the desktop app a promise, false when the person
+   *  cancelled the Save dialog: `if (!(await download(…))) return;` before saying that something was saved. */
   function downloadFile(data, filename, mime = "application/octet-stream", opts) {
     const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+    if (window.OXI_NATIVE) {
+      return window.OXI_NATIVE.saveAs(blob, filename).then((ok) => {
+        if (ok) { playSound("save"); if (opts && opts.button && opts.button.isConnected) savedFeedback(opts.button, `Saved ${filename}`); }
+        return ok;
+      });
+    }
     const url = URL.createObjectURL(blob);
     const a = el("a", { href: url, download: filename });
     document.body.appendChild(a);
@@ -372,6 +381,7 @@
     const btn = opts && opts.button;
     if (btn && btn.isConnected) savedFeedback(btn, `Saved ${filename}`);
     else toast(`Saved ${filename} · ${fmtBytes(blob.size)}`);
+    return true;
   }
   /** A button says "Saved" with a check for a moment; screen readers hear it through a live region. */
   function savedFeedback(btn, spoken) {
@@ -656,6 +666,7 @@
       makeItem("recent", "Recent", NAV_ICONS.recent, "c-recent", recent.length || null),
       makeItem("fav", "Favorites", NAV_ICONS.fav, "c-fav", favorites.size || null),
     );
+    if (window.OXI_NATIVE) navEl.append(makeItem("batch", "Batch", NAV_ICONS.batch, "c-all", null));
     // Pinned: the favourite tools themselves, one click from every page (up to 8; the rest are on Favorites).
     const pinned = [...favorites].map((id) => byId.get(id)).filter(Boolean);
     if (pinned.length) {
@@ -679,6 +690,7 @@
     if (viewId === "all") return "#/tools";
     if (viewId === "recent") return "#/recent";
     if (viewId === "fav") return "#/favorites";
+    if (viewId === "batch") return "#/batch";
     if (viewId === "search") return `#/search/${encodeURIComponent(arg || "")}`;
     if (viewId.startsWith("cat:")) return `#/c/${encodeURIComponent(viewId.slice(4))}`;
     if (viewId.startsWith("tool:")) return `#/t/${encodeURIComponent(viewId.slice(5))}`;
@@ -701,6 +713,7 @@
       case "recent": return { name: "recent" };
       case "favorites": return { name: "fav" };
       case "open": return { name: "home" };
+      case "batch": return { name: "batch", unknown: !window.OXI_NATIVE }; // desktop app only
       case "shared": return { name: "shared" };
       default: return { name: "home", unknown: true };
     }
@@ -817,9 +830,10 @@
       current = { view: route.name === "cat" ? "cat" : route.name, key, route };
       if (homeSec) homeSec.hidden = route.name !== "home";
       if (listSec) listSec.hidden = !["all", "cat", "search", "recent", "fav"].includes(route.name);
-      if (toolSec) toolSec.hidden = route.name !== "tool";
+      if (toolSec) toolSec.hidden = !["tool", "batch"].includes(route.name);
       if (route.name === "home") { renderHome(); document.title = "Oxibench · Every file tool, on your device"; }
       else if (route.name === "tool") renderTool(byId.get(route.arg), opts.files || null, opts.params || null);
+      else if (route.name === "batch") { window.OXI_NATIVE.batch.page(toolSec, current); document.title = "Batch · Oxibench"; }
       else renderList(route);
       renderSidebar();
       if (!opts.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
@@ -836,6 +850,7 @@
   function viewHeading() {
     if (!current) return null;
     if (current.view === "home") return $("#sx-title");
+    if (current.view === "batch") return $("#sx-tool h1");
     if (current.view === "tool") return sxRoot && sxRoot.classList.contains("is-editor") ? null : $("#sx-tool .sx-th h1");
     return $("#sx-list-title");
   }
@@ -2910,7 +2925,7 @@
   });
 
   /* ------------------------------------------------ links and buttons that navigate */
-  const VIEW_RE = /^(home|all|recent|fav|cat:[a-z0-9-]+)$/;
+  const VIEW_RE = /^(home|all|recent|fav|batch|cat:[a-z0-9-]+)$/;
   document.addEventListener("click", (e) => {
     if (!inSimple()) return;
     const brandLink = e.target.closest(".brand");
@@ -3006,6 +3021,10 @@
     setTheme: (pref) => { if (window.OXI_THEME) window.OXI_THEME.set(pref); },
     showShortcuts,
     openFiles: (files) => handleUniversalFiles(Array.from(files || [])),
+    routeFiles,
+    /** Is there an editor on screen with work that is in no file? beforeLeaving(go) asks its question first and says whether it does. */
+    unsaved: () => Boolean(leaveGuard && leaveGuard.needed()),
+    beforeLeaving: askBeforeLeaving,
     /** The "Use in…" menu of a result, for tools that draw their own result rows (Convert anything). */
     useIn: (anchor, file, fromId) => useInMenu(anchor, file, fromId ? byId.get(fromId) : null),
     setMode,

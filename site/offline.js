@@ -17,6 +17,7 @@
 "use strict";
 
 (function () {
+  if (window.OXI_NATIVE) return; // the desktop app has every file on the disk: nothing to cache, prefetch or install
   var ENGINE_CACHE = "oxibench-engine-v1";
   var MAX_PREFETCH = 8 * 1024 * 1024;
   var root = document.documentElement;

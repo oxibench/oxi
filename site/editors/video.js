@@ -1902,7 +1902,8 @@
       newDoc: { run: () => app.newProject(), label: "New project", title: "New project (deletes this one)", cls: "ed-video-new" },
       help: { run: () => app.openShortcuts() },
       exportBtn: { run: () => app.openExport(), cls: "ed-video-export-btn" },
-      doc: { name: () => (hasWork() ? app.project.name : null), save: saveProject, live: () => Boolean(app.recording), finish: () => app.stopVoice() },
+      doc: { name: () => (hasWork() ? app.project.name : null), save: saveProject, live: () => Boolean(app.recording), finish: () => app.stopVoice(),
+        file: { best: () => "oxivideo", why: (ext) => (ext === "oxivideo" ? "" : "This file type cannot hold the project’s media, so it is saved as a new project file."), write: () => app.packProject() } },
       moreLabel: "Project and more",
       menu: () => [
         { label: "Open project file…", run: () => app.pickProject() },
@@ -2385,6 +2386,7 @@
       for (const r of app.rt.values()) URL.revokeObjectURL(r.url);
       app.rt.clear();
       app.project = V.newProject();
+      if (fr.forgetFile) fr.forgetFile();
       past.length = 0; future.length = 0;
       app.sel.clear(); app.t = 0;
       try { await DB.clear("blobs"); await DB.clear("kv"); } catch { /* storage blocked */ }
@@ -2399,13 +2401,18 @@
     }
     const projectStem = () => (app.project.name || "video").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "video";
     /** Save the project as a file. withMedia: a ZIP with every file the timeline uses; else project JSON only. */
+    app.packProject = (opts = {}) => {
+      const p = JSON.parse(snap()), blobs = new Map();
+      for (const m of p.media) { const r = app.rt.get(m.id); if (r && r.blob && r.status !== "error") blobs.set(m.id, r.blob); }
+      return V.packProject(p, blobs, { onProgress: opts.onProgress, signal: opts.signal });
+    };
     app.saveProjectFile = async (withMedia = true, opts = {}) => {
       const p = JSON.parse(snap());
       if (!withMedia) {
         const blob = new Blob([JSON.stringify({ ...p, app: "oxibench-video", saved: Date.now(), files: {} }, null, 1)], { type: "application/json" });
         const name = `${projectStem()}.oxivideo.json`;
         app.lastProjectFile = { blob, name };
-        ctx.download(blob, name, blob.type);
+        if ((await ctx.download(blob, name, blob.type)) === false) return null;
         toast("Saved the project without media. To open it later, also import the same media files.");
         return blob;
       }
@@ -2417,7 +2424,7 @@
         const blob = await V.packProject(p, blobs, { onProgress: opts.onProgress, signal: opts.signal });
         const name = `${projectStem()}.oxivideo`;
         app.lastProjectFile = { blob, name };
-        ctx.download(blob, name, "application/zip");
+        if ((await ctx.download(blob, name, "application/zip")) === false) return null;
         if (!missing.length) fr.exported();
         toast(missing.length ? `Saved ${name} (${fmtBytes(blob.size)}). ${missing.length} missing file${missing.length === 1 ? " is" : "s are"} not in it.` : `Saved ${name} (${fmtBytes(blob.size)}). Open it here on any device to keep editing.`, missing.length ? "warn" : undefined);
         return blob;
@@ -2454,7 +2461,7 @@
       }
       await Promise.all(loads);
       past.length = 0; future.length = 0; updateTop();
-      fr.pristine();
+      fr.pristine(file);
       toast(got.missing.length ? `Opened ${app.project.name}. ${got.missing.length} file${got.missing.length === 1 ? " is" : "s are"} missing: import ${got.missing.length === 1 ? "it" : "them"} to link ${got.missing.length === 1 ? "it" : "them"} again.` : `Opened ${app.project.name}.`, got.missing.length ? "warn" : undefined);
       timeline.fit();
       return true;

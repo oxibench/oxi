@@ -382,90 +382,18 @@
 <section class="section" id="app">
   <div class="wrap">
     <header class="section__head">
-      <p class="kicker reveal">Desktop workbench</p>
-      <h2 class="reveal">A calm workbench for the same engine.</h2>
-      <p class="section__lede reveal">Drop files, pick a tool, set its options and save. Try the tools on the right of this preview.</p>
+      <p class="kicker reveal">Desktop app</p>
+      <h2 class="reveal">This site in its own window.</h2>
+      <p class="section__lede reveal">The same tools and editors, with your computer's files and the full engine behind them.</p>
     </header>
-
-    <div class="wb-frame reveal" id="wb" data-theme="dark">
-      <div class="wb-top">
-        <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-        <svg class="wb-mark" aria-hidden="true"><use href="#mark"/></svg>
-        <span class="wb-brand">Oxibench</span>
-        <div class="seg" role="tablist" aria-label="Mode">
-          <button role="tab" aria-selected="true" data-mode="Studio">Studio</button>
-          <button role="tab" aria-selected="false" data-mode="Batch">Batch</button>
-          <button role="tab" aria-selected="false" data-mode="Watch">Watch</button>
-        </div>
-        <span class="spacer"></span>
-        <span class="status-pill"><span class="dot dot--ok"></span>Local only</span>
-        <button class="wb-theme" type="button" id="wb-theme" aria-label="Switch preview to light">Light</button>
-      </div>
-      <div class="wb-body">
-        <aside class="wb-rail" aria-label="Pages">
-          <div class="wb-file"><b class="fmt fmt--pdf">PDF</b><span>scan.pdf</span><small class="num">4 pages · 2.1 MB</small></div>
-          <div class="wb-pages" id="wb-pages" role="listbox" aria-label="Page">
-            <button role="option" aria-selected="true" data-page="1"><span class="thumb t1"></span><span class="num">1</span></button>
-            <button role="option" aria-selected="false" data-page="2"><span class="thumb t2"></span><span class="num">2</span></button>
-            <button role="option" aria-selected="false" data-page="3"><span class="thumb t3"></span><span class="num">3</span></button>
-            <button role="option" aria-selected="false" data-page="4"><span class="thumb t4"></span><span class="num">4</span></button>
-          </div>
-        </aside>
-        <div class="wb-canvas" id="wb-canvas">
-          <div class="wb-page" id="wb-page" data-page="1">
-            <div class="wb-doc">
-              <i class="ln ln--h"></i><i class="ln w90"></i><i class="ln w80"></i><i class="ln w95"></i><i class="ln w60"></i>
-              <i class="blk"></i>
-              <i class="ln w85"></i><i class="ln w92"></i><i class="ln w70"></i>
-            </div>
-            <div class="wb-ocr" aria-hidden="true">
-              <span style="top:9%;left:10%;width:52%;height:6%">Quarterly report</span>
-              <span style="top:19%;left:10%;width:78%;height:3.6%">Revenue grew in every region</span>
-              <span style="top:25%;left:10%;width:70%;height:3.6%">compared with the prior quarter.</span>
-              <span style="top:31%;left:10%;width:82%;height:3.6%">Margins held steady at 41 percent.</span>
-            </div>
-            <div class="wb-scan" aria-hidden="true"></div>
-            <div class="wb-photo" aria-hidden="true">
-              <svg viewBox="0 0 200 260" preserveAspectRatio="xMidYMid slice">
-                <rect class="bg" width="200" height="260"/>
-                <g class="subject">
-                  <ellipse cx="100" cy="228" rx="54" ry="10" class="shadow"/>
-                  <path d="M62 222c0-46 10-92 38-92s38 46 38 92z" class="body"/>
-                  <circle cx="100" cy="98" r="30" class="head"/>
-                  <path d="M100 52c-8 10-6 18 0 22 6-4 8-12 0-22z" class="leaf"/>
-                </g>
-              </svg>
-            </div>
-          </div>
-          <div class="wb-toast" id="wb-toast" role="status" aria-live="polite"></div>
-        </div>
-        <aside class="wb-tools" aria-label="Tools">
-          <div class="seg seg--full" role="tablist" aria-label="Tool group">
-            <button role="tab" aria-selected="true">Convert</button>
-            <button role="tab" aria-selected="false">Edit</button>
-            <button role="tab" aria-selected="false">Organize</button>
-            <button role="tab" aria-selected="false">Protect</button>
-          </div>
-          <button class="wb-tool" type="button" data-action="ocr"><span class="wb-tool__t">Apple Vision OCR</span><span class="wb-tool__d">Searchable PDF, on-device</span></button>
-          <button class="wb-tool" type="button" data-action="lift"><span class="wb-tool__t">Lift Subject</span><span class="wb-tool__d">Cut out the subject, macOS 14+</span></button>
-          <button class="wb-tool" type="button" data-action="svg"><span class="wb-tool__t">Export page as SVG</span><span class="wb-tool__d">Vector paths and outlined glyphs</span></button>
-          <div class="wb-save">
-            <button class="btn btn--primary btn--sm" type="button" data-action="save">Save As…</button>
-            <button class="btn btn--ghost btn--sm" type="button" data-action="reveal">Reveal in Finder</button>
-          </div>
-        </aside>
-      </div>
-      <div class="wb-drawer" id="wb-drawer" data-open="true">
-        <button class="wb-drawer__head" type="button" aria-expanded="true" aria-controls="wb-drawer-body" id="wb-drawer-toggle">
-          <span class="label">CLI equivalent</span><span class="chev" aria-hidden="true"></span>
-        </button>
-        <div class="wb-drawer__body" id="wb-drawer-body">
-          <pre><code><span class="prompt">$</span> <span id="wb-cmd">oxi probe scan.pdf --json</span></code></pre>
-          <button class="copy" type="button" data-copy-from="#wb-cmd" aria-label="Copy CLI command"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
-        </div>
-      </div>
-    </div>
-    <p class="fineprint reveal">An HTML preview. Run the real app with <code>cargo run -p oxi-ui --features desktop</code>.</p>
+    <ul class="checks reveal">
+      <li><b>Files stay files.</b> Open from the Finder or a dialog and save back to the same file. When a format cannot hold everything, it saves a new file and says why.</li>
+      <li><b>The native engine.</b> Tools run on it instead of WebAssembly. Nothing is downloaded, except the AI models you choose.</li>
+      <li><b>Batch.</b> Run one tool, or several in a row, on many files or a whole folder.</li>
+      <li><b>Watch a folder.</b> New files in it are processed as they arrive, while the app is open.</li>
+      <li><b>Apple Vision on a Mac.</b> Text recognition and background removal without a model download.</li>
+    </ul>
+    <p class="fineprint reveal">There is no published download yet. Build it from source: see <code>crates/oxi-desktop/packaging/README.md</code>.</p>
   </div>
 </section>
 
@@ -695,7 +623,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
       <p><b>Python</b> <code>maturin develop</code> in <code>crates/oxi-py</code> (CPython 3.9+, import <code>oxi</code>)</p>
       <p><b>Node</b> <code>npm run build</code> in <code>crates/oxi-node</code></p>
       <p><b>WASM</b> <code>npm run build</code> in <code>crates/oxi-wasm</code></p>
-      <p><b>Desktop</b> <code>cargo run -p oxi-ui --features desktop</code></p>
+      <p class="install-notes__app"><b>Desktop</b> from source, in <code>crates/oxi-desktop</code></p>
     </div>
   </div>
 </section>

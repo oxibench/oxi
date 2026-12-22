@@ -715,7 +715,7 @@
   }
   let pendingTarget = null;
 
-  window.OXI_CONVERT = { targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob };
+  window.OXI_CONVERT = { targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT } };
 
   /* ============================================================ UI */
   function injectCss() {
@@ -978,7 +978,7 @@
       const mods = await planFor(items.map((i) => i.from), state.target, state.opts).catch(() => []);
       if (seq !== noteSeq) return;
       const loaded = window.__oxiConvertLoaded || new Set();
-      const fresh = mods.filter((m) => !loaded.has(m.name));
+      const fresh = mods.filter((m) => !loaded.has(m.name) && wire(m)); // the desktop app's own engine has no size
       noteEl.textContent = "";
       if (!mods.length) return;
       if (fresh.length) noteEl.textContent = `Downloads ${(fresh.reduce((n, m) => n + wire(m), 0) / 1e6).toFixed(1)} MB on first use, then works offline.`;

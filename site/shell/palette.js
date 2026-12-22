@@ -23,7 +23,7 @@
   };
 
   const input = el("input", {
-    type: "text", class: "sx-pal__in", placeholder: "Search tools, formats and actions…", autocomplete: "off", spellcheck: "false",
+    type: "text", class: "sx-pal__in", placeholder: "Search tools and formats…", autocomplete: "off", spellcheck: "false",
     role: "combobox", "aria-expanded": "true", "aria-controls": "sx-pal-list", "aria-autocomplete": "list", "aria-label": "Search tools, formats and actions",
   });
   const list = el("div", { class: "sx-pal__list", id: "sx-pal-list", role: "listbox", "aria-label": "Results" });
@@ -49,6 +49,7 @@
       { label: "All tools", hint: "G A", icon: NAV.all, run: () => S.go("#/tools") },
       { label: "Favorites", hint: "G F", icon: NAV.fav, run: () => S.go("#/favorites") },
       { label: "Recent tools", hint: "G R", icon: NAV.recent, run: () => S.go("#/recent") },
+      ...(window.OXI_NATIVE ? [{ label: "Batch and watched folders", icon: ["M2.5 4.5h7M2.5 8h7M2.5 11.5h4", "M10.5 11.2l1.6 1.6 2.6-3.4"], keys: "many files folder watch automatic queue", run: () => S.go("#/batch") }] : []),
       { label: "Open a file…", icon: NAV.file, run: () => { S.go("#/"); setTimeout(() => { const i = document.getElementById("sx-file"); if (i) i.click(); }, 60); } },
       { label: "Switch light / dark theme", icon: NAV.theme, keys: "dark mode night appearance colour color", run: () => S.toggleTheme() },
       { label: "Keyboard shortcuts", hint: "?", icon: NAV.keys, run: () => S.showShortcuts() },

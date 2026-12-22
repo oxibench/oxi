@@ -252,6 +252,12 @@ that work between any formats the engine can reach. Design rules: `DESIGN.md`.
   - UI pass: every screen listed in `docs/overhaul/screens.md`; desktop app compared there, with a recommendation.
   - Kept on purpose: `glyph_outline` and `missing_links` (tests use them), the worker's own CRC (it runs without the page's scripts), separate strip and CFB code per format family (families must not import each other).
 
+- 2026-12-22, desktop app and second UI pass:
+  - Desktop app (`crates/oxi-desktop`, `docs/desktop.md`): the web app in a native window on the native engine, with real files (Save writes back), Batch, watched folders, the model store of the `oxi` command line, and Apple Vision. The page's side is `site/desktop/`; the website never loads it. `desktop-page` 51.
+  - A save never drops something quietly: a file with parts an editor cannot keep (macros, signatures, tags, exact text layout, lossy formats) is saved as a new file, with the reason.
+  - UI pass, second round (`docs/overhaul/screens.md`): screens in their used states, with fixes in every editor; `used-states` joins qa-all.
+  - `editor-save` sometimes stalled after its crash step. Cause: in Chrome a crashed tab takes the service worker's process with it, and the next tab can wait on the dead worker before any page code runs. The test opens the address again, as a person would; the work comes back each time.
+
 ## Known gaps and next priorities
 
 - HEVC video: the engine has no pure-Rust decoder. Grab frame, Extract frames and Make GIF fall back to the browser's own decoder (Safari; Chrome or Edge on macOS and Windows) and say so; elsewhere they explain which browsers can. Stills (Grab frame, Extract frames at times) come straight from the browser's decoder, within ~2 dB PSNR of ffmpeg's own decode against the true test pattern; GIFs get lossless APNG frames and every-Nth-frame extraction takes the browser's stills of those frames; no frame tool goes through a lossy copy any more.
