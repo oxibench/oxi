@@ -40,6 +40,35 @@ pub fn tool_json(tool: &dyn Tool) -> serde_json::Value {
     })
 }
 
+/// The AI models this build can run, as `oxi models` knows them. Empty without `ml`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn model_specs() -> Vec<oxi_io::models::ModelSpec> {
+    #[cfg(feature = "ml")]
+    let specs = oxi_ml::manifest()
+        .iter()
+        .map(|m| oxi_io::models::ModelSpec {
+            name: m.name.to_string(),
+            version: m.version.to_string(),
+            summary: m.summary.to_string(),
+            licence: m.licence.to_string(),
+            runnable: m.runnable,
+            files: m
+                .files
+                .iter()
+                .map(|f| oxi_io::models::FileSpec {
+                    name: f.name.to_string(),
+                    bytes: f.bytes,
+                    sha256: f.sha256.to_string(),
+                    url: f.url.to_string(),
+                })
+                .collect(),
+        })
+        .collect();
+    #[cfg(not(feature = "ml"))]
+    let specs = Vec::new();
+    specs
+}
+
 /// The text of a caught panic.
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {

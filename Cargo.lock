@@ -6372,7 +6372,10 @@ dependencies = [
 name = "oxi-desktop"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
+ "muda",
  "oxi",
+ "percent-encoding",
  "rfd 0.15.4",
  "serde_json",
  "tao",

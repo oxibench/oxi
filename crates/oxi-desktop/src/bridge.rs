@@ -40,6 +40,8 @@ pub struct Error {
     pub message: String,
     /// What to do about it.
     pub hint: Option<String>,
+    /// The engine's exit code for this class of error; 1 when there is none.
+    pub exit_code: i32,
 }
 
 impl Error {
@@ -49,12 +51,30 @@ impl Error {
             code: code.into(),
             message: message.into(),
             hint: None,
+            exit_code: 1,
         }
+    }
+
+    /// Adds what to do about it.
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 
     /// As the page receives it.
     pub fn to_json(&self) -> Value {
-        json!({ "code": self.code, "message": self.message, "hint": self.hint })
+        json!({ "code": self.code, "message": self.message, "hint": self.hint, "exit_code": self.exit_code })
+    }
+}
+
+impl From<oxi::OxiError> for Error {
+    fn from(e: oxi::OxiError) -> Self {
+        Self {
+            code: e.code.clone(),
+            message: e.message.clone(),
+            hint: e.hint.clone(),
+            exit_code: e.exit_code(),
+        }
     }
 }
 

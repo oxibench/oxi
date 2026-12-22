@@ -14,18 +14,24 @@ workspace = true
 [features]
 default = ["window"]
 # The native window. Without it the library, the bridge and `--serve` still build and test.
-window = ["dep:wry", "dep:tao", "dep:rfd"]
+window = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda"]
 # Local AI models on the native engine.
 ml = ["oxi/ml"]
 
 [dependencies]
 serde_json.workspace = true
+getrandom = "0.4.4"
+percent-encoding = "2.3"
 wry = { version = "0.53.5", optional = true }
 tao = { version = "0.34.8", optional = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
+# The engine; its `default` has neither audio nor video.
+oxi = { workspace = true, features = ["audio", "video"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 oxi = { workspace = true, features = ["default"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 oxi = { workspace = true, features = ["default", "apple"] }
+# The menu bar. The same version Dioxus already brings in.
+muda = { version = "0.17.2", default-features = false, optional = true }

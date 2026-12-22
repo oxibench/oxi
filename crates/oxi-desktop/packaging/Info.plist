@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- @VERSION@ is filled in by scripts/package-macos.sh. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Oxibench</string>
+  <key>CFBundleDisplayName</key><string>Oxibench</string>
+  <key>CFBundleIdentifier</key><string>com.oxibench.workbench</string>
+  <key>CFBundleExecutable</key><string>oxi-desktop</string>
+  <key>CFBundleIconFile</key><string>Oxibench</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Oxibench records sound when you press Record. The recording stays on this Mac.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>PDF</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.image</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Audio or video</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.audio</string><string>public.movie</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Document or data</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>docx</string><string>odt</string><string>rtf</string><string>md</string><string>txt</string><string>html</string><string>epub</string>
+        <string>xlsx</string><string>xls</string><string>ods</string><string>csv</string><string>tsv</string><string>pptx</string>
+        <string>json</string><string>yaml</string><string>yml</string><string>toml</string><string>xml</string>
+        <string>zip</string><string>tar</string><string>gz</string><string>7z</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folder</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>
