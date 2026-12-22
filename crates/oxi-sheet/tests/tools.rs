@@ -882,3 +882,112 @@ fn strip_rejects_garbage() {
     .unwrap_err();
     assert!(err.code.starts_with("E-SHEET-"), "{}", err.code);
 }
+
+fn all_parts(data: &[u8]) -> Vec<(String, String)> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            (f.name().unwrap().into_owned(), s)
+        })
+        .collect()
+}
+
+#[test]
+fn strip_removes_thumbnails_and_dates_of_ods_comments() {
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in [
+        ("Thumbnails/thumbnail.png", "PIXELS"),
+        ("docProps/thumbnail.wmf", "PIXELS"),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="officeDocument" Target="word/document.xml"/><Relationship Id="rId9" Type="thumbnail" Target="/docProps/thumbnail.jpeg"/></Relationships>"#,
+        ),
+        (
+            "META-INF/manifest.xml",
+            r#"<manifest:manifest xmlns:manifest="m"><manifest:file-entry manifest:full-path="content.xml"/><manifest:file-entry manifest:full-path="Thumbnails/thumbnail.png" manifest:media-type="image/png"/><manifest:file-entry manifest:full-path="Thumbnails/"><x/></manifest:file-entry></manifest:manifest>"#,
+        ),
+        (
+            "content.xml",
+            r#"<office:document-content xmlns:office="o" xmlns:dc="d" xmlns:text="t"><text:date>Kept date</text:date><office:annotation><dc:creator>Mallory</dc:creator><dc:date>2031-05-06T07:08:09</dc:date><text:p>Note body</text:p></office:annotation><text:author-name>Mallory</text:author-name></office:document-content>"#,
+        ),
+    ] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut w, text.as_bytes()).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let out = run(
+        &ctx(),
+        "sheet.strip",
+        vec![Value::Bytes(Blob::new(bytes, ODS))],
+        json!({}),
+    )
+    .unwrap();
+    let parts = all_parts(&out[0].as_blob().unwrap().data);
+    for (name, text) in &parts {
+        for secret in ["humbnail", "PIXELS", "Mallory", "2031"] {
+            assert!(
+                !name.contains(secret) && !text.contains(secret),
+                "{name}: {text}"
+            );
+        }
+    }
+    let all: String = parts.into_iter().map(|p| p.1).collect();
+    assert!(all.contains("Note body") && all.contains("Kept date"));
+}
+
+#[test]
+fn strip_xlsx_blanks_comment_authors_and_keeps_the_comments() {
+    let sheet = sheet_xml(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Kept</t></is></c></row>"#);
+    let comments = br#"<comments xmlns="x"><authors><author>Mallory &amp; Co</author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>Mallory &amp; Co:</t></r><r><t xml:space="preserve"> Check this</t></r></text></comment></commentList></comments>"#;
+    let persons = br#"<personList xmlns="x"><person displayName="Mallory" id="{P1}" userId="mallory@example.com" providerId="None"/></personList>"#;
+    let threaded = br#"<ThreadedComments xmlns="x"><threadedComment ref="A1" dT="2031-05-06T07:08:09.00" personId="{P1}" id="{C1}"><text>Threaded note</text></threadedComment></ThreadedComments>"#;
+    let custom =
+        br#"<Properties xmlns="x"><property name="Boss"><v>Mallory</v></property></Properties>"#;
+    let bytes = xlsx_with(
+        &sheet,
+        "<sst/>",
+        &[
+            ("xl/comments1.xml", comments),
+            ("xl/persons/person.xml", persons),
+            ("xl/threadedComments/threadedComment1.xml", threaded),
+            ("docProps/custom.xml", custom),
+        ],
+    );
+    let ctx = ctx();
+    let strip = |data: Vec<u8>| {
+        run(
+            &ctx,
+            "sheet.strip",
+            vec![Value::Bytes(Blob::new(data, XLSX))],
+            json!({}),
+        )
+    };
+    let data = strip(bytes).unwrap()[0].as_blob().unwrap().data.to_vec();
+    let parts = all_parts(&data);
+    for (name, text) in &parts {
+        assert!(!text.contains("Mallory"), "{name}: {text}");
+        assert!(!text.contains("mallory@"), "{name}: {text}");
+        assert!(!text.contains("2031"), "{name}: {text}");
+    }
+    let part = |n: &str| &parts.iter().find(|(name, _)| name == n).unwrap().1;
+    assert!(part("xl/comments1.xml").contains("Check this"));
+    assert!(part("xl/comments1.xml").contains(r#"authorId="0""#));
+    assert!(part("xl/persons/person.xml").contains(r#"id="{P1}""#));
+    assert!(part("xl/threadedComments/threadedComment1.xml").contains("Threaded note"));
+    assert!(part("docProps/custom.xml").contains("custom-properties"));
+    let back = decode(&ctx, XLSX, data).unwrap();
+    assert_eq!(back.sheets[0].columns[0].0, "Kept");
+
+    // A part that cannot be read is an error, not a silent copy of the names.
+    let broken = xlsx_with(
+        &sheet,
+        "<sst/>",
+        &[("xl/comments1.xml", b"<comments><authors></oops>")],
+    );
+    assert_eq!(strip(broken).unwrap_err().code, "E-SHEET-STRIP-XML");
+}

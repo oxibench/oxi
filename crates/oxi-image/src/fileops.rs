@@ -228,7 +228,8 @@ impl Tool for Strip {
         "image.strip"
     }
     fn summary(&self) -> &'static str {
-        "Remove EXIF, XMP, ICC and comments; lossless container edit for PNG, JPEG and WebP"
+        "Remove EXIF, XMP, ICC, comments, content credentials (C2PA) and data appended \
+         to a JPEG (motion-photo video, extra pictures); lossless for PNG, JPEG and WebP"
     }
     fn signature(&self) -> Signature {
         file_sig()

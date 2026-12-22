@@ -240,6 +240,19 @@ pub(crate) fn scan_page(
     let data = util::page_content(ctx, doc, page.id)?;
     let ops = parse_ops(&data)?;
     let resources = util::page_resources(doc, page);
+    let mut s = scan(ctx, doc, &ops, resources, forms)?;
+    s.ops = ops;
+    Ok(s)
+}
+
+/// Interpret one content stream with its resources.
+pub(crate) fn scan<'a>(
+    ctx: &Ctx,
+    doc: &'a Document,
+    ops: &[Operation],
+    resources: Option<&'a Dictionary>,
+    forms: bool,
+) -> Result<PageScan> {
     let mut s = Scanner {
         ctx,
         doc,
@@ -248,8 +261,7 @@ pub(crate) fn scan_page(
         form_chain: Vec::new(),
         ops_seen: 0,
     };
-    s.run(&ops, resources, IDENTITY, None, forms, 0)?;
-    s.out.ops = ops;
+    s.run(ops, resources, IDENTITY, None, forms, 0)?;
     Ok(s.out)
 }
 

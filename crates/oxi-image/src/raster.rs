@@ -81,19 +81,19 @@ fn f32s(data: &[u8]) -> Vec<f32> {
 /// One frame as a `DynamicImage`.
 pub(crate) fn to_dynamic(w: u32, h: u32, f: PixelFormat, data: &[u8]) -> Result<DynamicImage> {
     let bad = || OxiError::internal("raster buffer does not match its dimensions");
-    let d = data.to_vec();
+    let d = || data.to_vec();
     Ok(match f {
         PixelFormat::L8 => {
-            DynamicImage::ImageLuma8(ImageBuffer::from_raw(w, h, d).ok_or_else(bad)?)
+            DynamicImage::ImageLuma8(ImageBuffer::from_raw(w, h, d()).ok_or_else(bad)?)
         }
         PixelFormat::La8 => {
-            DynamicImage::ImageLumaA8(ImageBuffer::from_raw(w, h, d).ok_or_else(bad)?)
+            DynamicImage::ImageLumaA8(ImageBuffer::from_raw(w, h, d()).ok_or_else(bad)?)
         }
         PixelFormat::Rgb8 => {
-            DynamicImage::ImageRgb8(ImageBuffer::from_raw(w, h, d).ok_or_else(bad)?)
+            DynamicImage::ImageRgb8(ImageBuffer::from_raw(w, h, d()).ok_or_else(bad)?)
         }
         PixelFormat::Rgba8 => {
-            DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, d).ok_or_else(bad)?)
+            DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, d()).ok_or_else(bad)?)
         }
         PixelFormat::L16 => {
             DynamicImage::ImageLuma16(ImageBuffer::from_raw(w, h, u16s(data)).ok_or_else(bad)?)

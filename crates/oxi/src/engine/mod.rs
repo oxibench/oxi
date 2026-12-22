@@ -543,6 +543,7 @@ impl Engine {
         pipeline: &Pipeline,
         mut kind: Kind,
         target: Option<Kind>,
+        then: Option<Kind>,
         opts: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<()> {
         if opts.is_empty() {
@@ -569,12 +570,14 @@ impl Engine {
                 kind = sig.output;
             }
         }
-        if let Some(target) = target
-            && target != kind
-            && target != Kind::Any
-        {
-            let route = planner::plan(&self.registry, kind, target)?;
-            consume(&mut pending, &route.steps);
+        // `then` is where `--via` goes on to; its options count too. Each codec
+        // on a route ignores the keys it does not have.
+        for target in [target, then].into_iter().flatten() {
+            if target != kind && target != Kind::Any {
+                let route = planner::plan(&self.registry, kind, target)?;
+                consume(&mut pending, &route.steps);
+                kind = target;
+            }
         }
         if let Some(key) = pending.first() {
             return Err(
@@ -883,7 +886,8 @@ impl Engine {
             .is_some_and(|t| t.signature().role == Role::Inspect);
         let last_id = tools.last().map(|t| t.id().to_string());
         let target = if inspect { None } else { p.via.or(p.target) };
-        self.check_convert_opts(&pipeline, start_kind, target, &p.job.convert_opts)?;
+        let then = p.target.filter(|_| p.via.is_some() && !inspect);
+        self.check_convert_opts(&pipeline, start_kind, target, then, &p.job.convert_opts)?;
         let exec = ExecOptions {
             target,
             convert_opts: p.job.convert_opts.clone(),
@@ -1127,7 +1131,8 @@ impl Engine {
             .last()
             .is_some_and(|t| t.signature().role == Role::Inspect);
         let target = if inspect { None } else { p.via.or(p.target) };
-        self.check_convert_opts(pipeline, kind, target, &p.job.convert_opts)?;
+        let then = p.target.filter(|_| p.via.is_some() && !inspect);
+        self.check_convert_opts(pipeline, kind, target, then, &p.job.convert_opts)?;
         let mut lines = pipeline::explain(&self.registry, pipeline, kind, target)?;
         if let (Some(via), Some(t)) = (p.via, p.target)
             && !inspect

@@ -206,33 +206,6 @@ pub fn full_command(reg: &Registry) -> Command {
     cmd
 }
 
-fn role_name(r: Role) -> &'static str {
-    match r {
-        Role::Decode => "decode",
-        Role::Encode => "encode",
-        Role::Convert => "convert",
-        Role::Transform => "transform",
-        Role::Inspect => "inspect",
-    }
-}
-
-/// JSON description of a tool, as `oxi tools --json` prints it.
-pub fn tool_json(tool: &dyn Tool) -> Json {
-    let sig = tool.signature();
-    serde_json::json!({
-        "id": tool.id(),
-        "family": family_of(tool.id()),
-        "summary": tool.summary(),
-        "role": role_name(sig.role),
-        "stability": match tool.stability() { Stability::Stable => "stable", Stability::Experimental => "experimental" },
-        "input": sig.input.to_string(),
-        "output": sig.output.to_string(),
-        "input_arity": if sig.input_arity == oxi::Arity::Many { "many" } else { "one" },
-        "output_arity": if sig.output_arity == oxi::Arity::Many { "many" } else { "one" },
-        "options": tool.options().json_schema(),
-    })
-}
-
 /// Tools selected for `oxi tools`.
 pub fn select<'r>(
     reg: &'r Registry,
@@ -331,7 +304,7 @@ pub fn tool_help(tool: &dyn Tool) -> String {
         } else {
             "one file"
         },
-        role_name(sig.role),
+        oxi::shell::role_name(sig.role),
     );
     let opts = tool.options().options;
     if opts.is_empty() {

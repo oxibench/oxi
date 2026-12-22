@@ -899,6 +899,27 @@ fn strip_removes_info_and_active_content() {
 }
 
 #[test]
+fn strip_removes_comment_authors_and_associated_files() {
+    let mut b = Builder::new();
+    let page = b.page(&["Reviewed"]);
+    let mut doc = b.finish_doc();
+    let note = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Highlight",
+        "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        "T" => Object::string_literal("Mallory"),
+        "Contents" => Object::string_literal("Check this"),
+    });
+    let file = doc.add_object(Stream::new(Dictionary::new(), b"HIDDENFILE".to_vec()));
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set("Annots", vec![note.into()]);
+    page.set("AF", vec![file.into()]);
+    let out = run_pdf(&ctx(), "pdf.strip", common::save(&mut doc), json!({}));
+    assert!(!has(&out, "Mallory"));
+    assert!(!has(&all_stream_text(&out), "HIDDENFILE"));
+    assert!(has(&out, "Check this"));
+}
+
+#[test]
 fn strip_keep_metadata() {
     let c = ctx();
     let titled = run_pdf(
@@ -1994,4 +2015,307 @@ fn images_to_pdf_keep_an_icc_profile() {
         first_image(&doc).dict.get(b"ColorSpace").unwrap(),
         Object::Name(_)
     ));
+}
+
+// ---------------------------------------------------------------- redact leaks
+
+/// A page whose secret is also held by form fields, their appearances, a
+/// comment, hidden text copies, XFA, the structure tree, a bookmark and the
+/// document title.
+fn leaky_doc() -> Vec<u8> {
+    let mut b = Builder::new();
+    let page = b.page_raw(
+        b"/Span /MC0 BDC BT /F1 12 Tf 72 720 Td (HUNTER2) Tj ET EMC\n\
+          BT /F1 12 Tf 72 500 Td (Public heading) Tj ET\n"
+            .to_vec(),
+    );
+    let mut doc = b.finish_doc();
+    let text = |s: &str| Object::string_literal(s);
+    let rect = |y: i64| -> Vec<Object> { vec![60.into(), y.into(), 300.into(), (y + 30).into()] };
+    let props = doc.add_object(dictionary! { "ActualText" => text("HUNTER2"), "MCID" => 0 });
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .get_mut(b"Resources")
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Properties", dictionary! { "MC0" => props });
+    // One value shown by two widgets; only the first is near the secret.
+    let ap = doc.add_object(Stream::new(Dictionary::new(), b"(HUNTER2) Tj".to_vec()));
+    let parent = doc.new_object_id();
+    let widgets: Vec<_> = [700, 300]
+        .iter()
+        .map(|y| {
+            doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Widget", "Parent" => parent,
+                "Rect" => rect(*y), "AP" => dictionary! { "N" => ap },
+            })
+        })
+        .collect();
+    let kids: Vec<Object> = widgets.iter().map(|w| (*w).into()).collect();
+    doc.objects.insert(
+        parent,
+        Object::Dictionary(dictionary! {
+            "FT" => "Tx", "T" => text("pw"), "V" => text("HUNTER2"),
+            "DV" => text("HUNTER2"), "Kids" => kids.clone(),
+        }),
+    );
+    let note = doc.new_object_id();
+    let popup = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Popup", "Parent" => note, "Rect" => rect(100),
+    });
+    doc.objects.insert(
+        note,
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(710),
+            "Contents" => text("the word is HUNTER2"), "Popup" => popup,
+        }),
+    );
+    let mut annots = kids;
+    annots.extend([note.into(), popup.into()]);
+    doc.get_dictionary_mut(page).unwrap().set("Annots", annots);
+    let xfa = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"<data><pw>HUNTER2</pw></data>".to_vec(),
+    ));
+    let form = doc.add_object(dictionary! { "Fields" => vec![parent.into()], "XFA" => xfa });
+    let tree = doc.new_object_id();
+    let element = doc.add_object(dictionary! {
+        "Type" => "StructElem", "S" => "Span", "P" => tree, "Alt" => text("HUNTER2"),
+    });
+    doc.objects.insert(
+        tree,
+        Object::Dictionary(dictionary! { "Type" => "StructTreeRoot", "K" => element }),
+    );
+    let outline = doc.new_object_id();
+    let item = doc.add_object(dictionary! {
+        "Title" => text("Chapter HUNTER2"), "Parent" => outline, "SE" => element,
+    });
+    doc.objects.insert(
+        outline,
+        Object::Dictionary(dictionary! { "First" => item, "Last" => item, "Count" => 1 }),
+    );
+    let xmp = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<x:xmpmeta>HUNTER2</x:xmpmeta>".to_vec(),
+    ));
+    let info = doc.add_object(dictionary! { "Title" => text("Vault HUNTER2 notes") });
+    doc.trailer.set("Info", info);
+    let cat = doc.catalog_mut().unwrap();
+    cat.set("AcroForm", form);
+    cat.set("StructTreeRoot", tree);
+    cat.set("MarkInfo", dictionary! { "Marked" => true });
+    cat.set("Outlines", outline);
+    cat.set("Metadata", xmp);
+    common::save(&mut doc)
+}
+
+fn assert_clean(out: &[u8]) {
+    assert!(!has(out, "HUNTER2"), "raw bytes hold the secret");
+    assert!(
+        !has(&all_stream_text(out), "HUNTER2"),
+        "streams hold the secret"
+    );
+}
+
+#[test]
+fn redact_text_removes_every_copy() {
+    let (c, rep) = ctx_collect();
+    let out = run_pdf(&c, "pdf.redact", leaky_doc(), json!({"text": "HUNTER2"}));
+    assert_clean(&out);
+    assert!(has(&out, "Chapter "), "the bookmark stays, minus the word");
+    assert!(has(&out, "Vault  notes"));
+    assert!(text(&c, &out).contains("Public heading"));
+    let seen = warnings(&rep.take());
+    for code in ["FIELD", "XFA", "TAGS", "META", "UNSEARCHED"] {
+        let code = format!("W-PDF-REDACT-{code}");
+        assert!(seen.contains(&code), "{code}: {seen:?}");
+    }
+    // The widget that matched was covered, the one far from the text too.
+    assert!(has(&all_stream_text(&out), "60 300 240 30 re"));
+}
+
+#[test]
+fn redact_area_removes_a_shared_field_value() {
+    // The title and bookmark are not searched by area, so drop them first.
+    let c = ctx();
+    let mut doc = parse(&leaky_doc());
+    doc.trailer.remove(b"Info");
+    let cat = doc.catalog_mut().unwrap();
+    cat.remove(b"Outlines");
+    cat.remove(b"Metadata");
+    let out = run_pdf(
+        &c,
+        "pdf.redact",
+        common::save(&mut doc),
+        json!({"rect": "50,695,300,50"}),
+    );
+    assert_clean(&out);
+    assert!(!has(&out, "/XFA") && !has(&out, "/StructTreeRoot"));
+    // The second widget is outside the box: it stays, without value or picture.
+    let back = parse(&out);
+    let page = *back.get_pages().get(&1).unwrap();
+    let annots = back.get_dictionary(page).unwrap().get(b"Annots").unwrap();
+    let left: Vec<_> = annots
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| back.get_dictionary(a.as_reference().ok()?).ok())
+        .filter(|d| d.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget".as_slice()))
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(!left[0].has(b"AP"));
+}
+
+#[test]
+fn redact_removes_an_image_other_pages_only_list() {
+    let mut b = Builder::new();
+    let drawn = b.page_raw(b"q 100 0 0 100 72 600 cm /Im1 Do Q".to_vec());
+    let other = b.page(&["Second page"]);
+    let mut doc = b.finish_doc();
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 7, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        b"HUNTER2".to_vec(),
+    ));
+    let shared = doc.add_object(dictionary! { "XObject" => dictionary! { "Im1" => image } });
+    for page in [drawn, other] {
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Resources", shared);
+    }
+    let out = run_pdf(
+        &ctx(),
+        "pdf.redact",
+        common::save(&mut doc),
+        json!({"rect": "70,590,120,120"}),
+    );
+    assert_clean(&out);
+}
+
+#[test]
+fn redact_survives_looping_form_trees() {
+    let mut b = Builder::new();
+    let page = b.page(&["HUNTER2"]);
+    let mut doc = b.finish_doc();
+    let field = doc.new_object_id();
+    doc.objects.insert(
+        field,
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "Parent" => field,
+            "Kids" => vec![field.into()], "V" => Object::string_literal("HUNTER2"),
+            "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        }),
+    );
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", vec![field.into(), field.into(), Object::Null]);
+    let form = doc.add_object(dictionary! { "Fields" => vec![field.into()] });
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    let out = run_pdf(
+        &ctx(),
+        "pdf.redact",
+        common::save(&mut doc),
+        json!({"text": "HUNTER2"}),
+    );
+    assert_clean(&out);
+}
+
+#[test]
+fn redact_searches_stamps_layers_and_scripts() {
+    let mut b = Builder::new();
+    let font = b.font_id;
+    let page = b.page(&["Public heading"]);
+    let mut doc = b.finish_doc();
+    let text = |s: &str| Object::string_literal(s);
+    let form = |doc: &mut lopdf::Document, content: &str| {
+        doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 200.into(), 30.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            },
+            content.as_bytes().to_vec(),
+        ))
+    };
+    // No string of either stamp holds the word, only what they draw.
+    let secret = form(&mut doc, "BT /F1 12 Tf 2 2 Td (HUNTER2) Tj ET");
+    let public = form(&mut doc, "BT /F1 12 Tf 2 2 Td (APPROVED) Tj ET");
+    let broken = form(&mut doc, ") >> (( BT");
+    let stamp = |doc: &mut lopdf::Document, y: i64, ap: Object| {
+        let rect: Vec<Object> = vec![60.into(), y.into(), 260.into(), (y + 30).into()];
+        Object::from(doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Stamp", "Rect" => rect, "AP" => ap,
+        }))
+    };
+    let annots = vec![
+        stamp(&mut doc, 600, dictionary! { "N" => secret }.into()),
+        stamp(
+            &mut doc,
+            500,
+            dictionary! { "N" => public, "D" => dictionary! { "On" => secret } }.into(),
+        ),
+        stamp(&mut doc, 400, dictionary! { "N" => public }.into()),
+        stamp(&mut doc, 300, dictionary! { "N" => broken }.into()),
+        stamp(&mut doc, 200, dictionary! { "N" => Object::Null }.into()),
+    ];
+    doc.get_dictionary_mut(page).unwrap().set("Annots", annots);
+    let layer = doc.add_object(dictionary! { "Type" => "OCG", "Name" => text("HUNTER2 layer") });
+    let script = doc.add_object(dictionary! {
+        "S" => "JavaScript", "JS" => text("app.alert('HUNTER' + '2 / s3cr3t-code')"),
+    });
+    let names = dictionary! {
+        "JavaScript" => dictionary! { "Names" => vec![text("init"), script.into()] },
+    };
+    let cat = doc.catalog_mut().unwrap();
+    cat.set(
+        "OCProperties",
+        dictionary! {
+            "OCGs" => vec![layer.into()],
+            "D" => dictionary! { "Order" => vec![Object::from(vec![text("HUNTER2 group"), layer.into()])] },
+        },
+    );
+    cat.set("Names", names);
+    cat.set("OpenAction", script);
+    let (c, rep) = ctx_collect();
+    let out = run_pdf(
+        &c,
+        "pdf.redact",
+        common::save(&mut doc),
+        json!({"text": "HUNTER2"}),
+    );
+    assert_clean(&out);
+    assert!(!has(&out, "s3cr3t-code") && !has(&all_stream_text(&out), "s3cr3t-code"));
+    assert!(has(&all_stream_text(&out), "APPROVED"), "other stamps stay");
+    assert!(has(&out, " layer"), "the layer stays, minus the word");
+    let doc = parse(&out);
+    let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
+    assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 3);
+    assert!(has(&all_stream_text(&out), "60 600 200 30 re"));
+    assert!(warnings(&rep.take()).contains(&"W-PDF-REDACT-SCRIPTS".to_string()));
+}
+
+#[test]
+fn protect_limits_get_an_owner_password_nobody_has() {
+    let protect = |options| {
+        let (c, rep) = ctx_collect();
+        let locked = run_pdf(&c, "pdf.protect", three_pages(), options);
+        assert!(text(&with_password(Some("u")), &locked).contains("Bravo"));
+        let doc = lopdf::Document::load_mem(&locked).unwrap();
+        assert!(doc.authenticate_user_password("u").is_ok());
+        let random = warnings(&rep.take()).contains(&"W-PDF-OWNER-RANDOM".to_string());
+        (random, doc.authenticate_owner_password("u").is_ok())
+    };
+    // (warned, the open password also lifts the limits)
+    for limit in ["no_print", "no_copy", "no_modify"] {
+        let got = protect(json!({"user_password": "u", limit: true}));
+        assert_eq!(got, (true, false), "{limit}");
+    }
+    assert_eq!(protect(json!({"user_password": "u"})), (false, true));
+    assert_eq!(
+        protect(json!({"user_password": "u", "owner_password": "o", "no_print": true})),
+        (false, false)
+    );
 }

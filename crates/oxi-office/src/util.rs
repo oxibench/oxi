@@ -929,7 +929,9 @@ pub fn resolve_anchors(doc: &mut Doc) {
             for i in list.iter_mut() {
                 if let Inline::Link { url, .. } = i
                     && let Some(id) = url.strip_prefix('#')
-                    && let Some(slug) = map.get(id).or_else(|| map.get(&percent_decode(id)))
+                    && let Some(slug) = map
+                        .get(id)
+                        .or_else(|| map.get(&crate::container::percent_decode(id)))
                 {
                     *url = format!("#{slug}");
                 }
@@ -939,25 +941,6 @@ pub fn resolve_anchors(doc: &mut Doc) {
 }
 
 /// `%20`-style escapes decoded (an anchor in a URL); invalid escapes are kept as they are.
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let Some(h) = b.get(i + 1..i + 3)
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(h).unwrap_or("zz"), 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

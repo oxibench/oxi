@@ -534,6 +534,126 @@ fn strip_png_and_webp_containers() {
     }
 }
 
+fn strip(ctx: &oxi_core::Ctx, data: Vec<u8>) -> oxi_core::Result<Vec<u8>> {
+    let format = match data.get(..4) {
+        Some([0x89, ..]) => oxi_core::format::PNG,
+        Some(b"RIFF") => oxi_core::format::WEBP,
+        _ => oxi_core::format::JPEG,
+    };
+    let out = run1(
+        ctx,
+        "image.strip",
+        Blob::new(data, format).into(),
+        json!({}),
+    )?;
+    Ok(out.into_blob().unwrap().data.to_vec())
+}
+
+fn plain_jpeg() -> Vec<u8> {
+    let r = pattern(32, 24, PixelFormat::Rgb8);
+    encode(&ctx(), &r, "jpeg", json!({})).data.to_vec()
+}
+
+/// A JPEG marker segment.
+fn seg(marker: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xFF, marker];
+    out.extend_from_slice(&u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn strip_jpeg_cuts_motion_video_extra_pictures_and_c2pa() {
+    let clean = plain_jpeg();
+    // MPF index and C2PA block in the header; a video with its own GPS after EOI.
+    let mut dirty = vec![0xFF, 0xD8];
+    dirty.extend(seg(0xE2, b"MPF\0SECRET-INDEX"));
+    dirty.extend(seg(0xEB, b"JP\0\x01c2pa SECRET-AUTHOR"));
+    dirty.extend(seg(0xE0, b"JFXX\0\x10SECRET-THUMB"));
+    dirty.extend_from_slice(&clean[2..]);
+    let mut motion = dirty.clone();
+    motion.extend_from_slice(b"\0\0\0\x18ftypmp42SECRET-GPS");
+
+    let (ctx, events) = ctx_with_events();
+    let out = strip(&ctx, motion).unwrap();
+    assert!(out.ends_with(&[0xFF, 0xD9]));
+    assert!(!contains(&out, b"SECRET") && !contains(&out, b"ftyp"));
+    assert_eq!(scan_data(&out), scan_data(&clean));
+    assert!(
+        events
+            .warnings()
+            .contains(&"W-IMAGE-MOTION-REMOVED".to_string())
+    );
+
+    // A second picture (MPF) is reported as trailing data; zero padding is not.
+    let mut extra = dirty.clone();
+    extra.extend_from_slice(&jpeg_with_exif(&ctx, None).data);
+    let (ctx, events) = ctx_with_events();
+    let out = strip(&ctx, extra).unwrap();
+    assert!(!contains(&out, b"Exif"));
+    assert!(
+        events
+            .warnings()
+            .contains(&"W-IMAGE-TRAILING-REMOVED".to_string())
+    );
+    dirty.extend_from_slice(&[0; 16]);
+    let (ctx, events) = ctx_with_events();
+    strip(&ctx, dirty).unwrap();
+    assert!(events.warnings().is_empty());
+}
+
+#[test]
+fn strip_jpeg_walks_several_scans_and_survives_bad_lengths() {
+    // Stuffed bytes, a restart marker and a metadata segment between two scans.
+    let mut head = vec![0xFF, 0xD8];
+    head.extend(seg(0xC2, &[8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+    head.extend(seg(0xDA, &[1, 1, 0, 0, 0, 0]));
+    head.extend_from_slice(&[0x12, 0xFF, 0x00, 0xFF, 0xD0, 0x34]);
+    let mut scan2 = seg(0xDA, &[1, 1, 0, 1, 63, 0]);
+    scan2.extend_from_slice(&[0x56, 0xFF, 0xD9]);
+    let input = [&head[..], &seg(0xFE, b"SECRET"), &scan2, b"TAIL"].concat();
+    let out = strip(&ctx(), input).unwrap();
+    assert_eq!(out, [&head[..], &scan2].concat());
+
+    for bad in [
+        &[0xFF, 0xC4, 0xFF, 0xFF][..],
+        &[0xFF, 0xFE, 0, 0],
+        &[0xFF, 0xC4],
+    ] {
+        let input = [&head[..], bad].concat();
+        assert!(strip(&ctx(), input).is_err());
+    }
+}
+
+#[test]
+fn strip_removes_c2pa_from_png_and_webp() {
+    for (format, typ) in [("png", *b"caBX"), ("webp", *b"C2PA")] {
+        let ctx = ctx();
+        let r = pattern(16, 16, PixelFormat::Rgba8);
+        let clean = encode(&ctx, &r, format, json!({})).data.to_vec();
+        let body = b"SECRET-MANIFEST!";
+        let mut dirty = clean.clone();
+        if format == "png" {
+            let mut chunk = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+            chunk.extend_from_slice(&typ);
+            chunk.extend_from_slice(body);
+            chunk.extend_from_slice(&crc32(&[&typ[..], body].concat()).to_be_bytes());
+            let at = dirty.len() - 12;
+            dirty.splice(at..at, chunk);
+        } else {
+            dirty.extend_from_slice(&typ);
+            dirty.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+            dirty.extend_from_slice(body);
+            let size = u32::try_from(dirty.len() - 8).unwrap();
+            dirty[4..8].copy_from_slice(&size.to_le_bytes());
+        }
+        let out = strip(&ctx, dirty).unwrap();
+        assert!(!contains(&out, b"SECRET"), "{format}");
+        let back = decode(&ctx, &Blob::unknown(out), format).unwrap();
+        assert_eq!(back.frames[0].data, r.frames[0].data, "{format}");
+    }
+}
+
 #[test]
 fn strip_reencodes_other_formats_and_rejects_garbage() {
     let (ctx, events) = ctx_with_events();

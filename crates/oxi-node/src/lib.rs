@@ -407,20 +407,12 @@ fn to_napi(err: &oxi::OxiError) -> Error {
     Error::new(Status::GenericFailure, text)
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "the native binding panicked".to_string()
-}
-
 fn guard<T>(op: impl FnOnce() -> oxi::Result<T>) -> Result<T> {
     match catch_unwind(AssertUnwindSafe(op)) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(err)) => Err(to_napi(&err)),
-        Err(payload) => Err(to_napi(&oxi::OxiError::internal(panic_message(payload)))),
+        Err(payload) => Err(to_napi(&oxi::OxiError::internal(
+            oxi::shell::panic_message(&*payload),
+        ))),
     }
 }

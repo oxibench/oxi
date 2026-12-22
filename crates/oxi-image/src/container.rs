@@ -3,7 +3,7 @@
 //! byte for byte.
 
 use crate::header::{jpeg_segments, png_chunks, vp8_dims, webp_chunks};
-use crate::util::{crc32, slice, truncated};
+use crate::util::{slice, truncated};
 use oxi_core::format::{JPEG, PNG, WEBP};
 use oxi_core::{Ctx, FormatId, OxiError, Result};
 
@@ -32,7 +32,8 @@ pub(crate) struct MetaEdit {
     pub xmp: Edit,
     /// `Set` is honoured for JPEG and WebP; PNG would need recompression.
     pub icc: Edit,
-    /// Also remove comments, text chunks, timestamps and IPTC blocks.
+    /// Also remove comments, text chunks, timestamps, IPTC and C2PA blocks,
+    /// and (JPEG) extra pictures and video stored after the image.
     pub text: bool,
 }
 
@@ -70,7 +71,7 @@ pub(crate) fn png_chunk(out: &mut Vec<u8>, typ: &[u8; 4], body: &[u8]) -> Result
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(typ);
     out.extend_from_slice(body);
-    out.extend_from_slice(&crc32(&[typ, body]).to_be_bytes());
+    out.extend_from_slice(&oxi_render::crc32(&[typ, body]).to_be_bytes());
     Ok(())
 }
 
@@ -106,7 +107,7 @@ fn rewrite_png(data: &[u8], edit: &MetaEdit) -> Result<Vec<u8>> {
         let drop = match &typ {
             b"eXIf" => edit.exif.touches(),
             b"iCCP" => edit.icc.touches(),
-            b"tIME" => edit.text,
+            b"tIME" | b"caBX" => edit.text,
             _ if is_text && keyword == b"XML:com.adobe.xmp" => edit.xmp.touches(),
             _ if is_text && keyword.starts_with(b"Raw profile type") => {
                 edit.exif.touches() || edit.text
@@ -208,22 +209,95 @@ fn rewrite_jpeg(ctx: &Ctx, data: &[u8], edit: &MetaEdit) -> Result<Vec<u8>> {
         if !(i == 0 && is_jfif) {
             insert(&mut out, &mut inserted);
         }
-        let drop = match marker {
-            0xE1 if body.starts_with(b"Exif\0\0") => edit.exif.touches(),
-            0xE1 if body.starts_with(XMP_STD) || body.starts_with(XMP_EXT) => edit.xmp.touches(),
-            0xE2 if body.starts_with(ICC_SIG) => edit.icc.touches(),
-            0xFE | 0xED | 0xEC => edit.text,
-            _ => false,
-        };
-        if !drop {
+        if !jpeg_drops(marker, body, edit) {
             let raw = slice(data, start - 4, len + 4).ok_or_else(|| truncated(JPEG))?;
             out.extend_from_slice(raw);
         }
     }
     insert(&mut out, &mut inserted);
-    let rest = data.get(sos_start - 4..).ok_or_else(|| truncated(JPEG))?;
-    out.extend_from_slice(rest);
+    if edit.text {
+        copy_scans(ctx, data, sos_start - 4, &mut out, edit)?;
+    } else {
+        let rest = data.get(sos_start - 4..).ok_or_else(|| truncated(JPEG))?;
+        out.extend_from_slice(rest);
+    }
     Ok(out)
+}
+
+/// Whether `edit` removes the segment with this marker and payload.
+fn jpeg_drops(marker: u8, body: &[u8], edit: &MetaEdit) -> bool {
+    match marker {
+        0xE1 if body.starts_with(b"Exif\0\0") => edit.exif.touches(),
+        0xE1 if body.starts_with(XMP_STD) || body.starts_with(XMP_EXT) => edit.xmp.touches(),
+        0xE2 if body.starts_with(ICC_SIG) => edit.icc.touches(),
+        // The index of the extra pictures that are cut off below.
+        0xE2 if body.starts_with(b"MPF\0") => edit.text,
+        // JFIF extension thumbnail.
+        0xE0 if body.starts_with(b"JFXX\0") => edit.text,
+        // APP11 carries JUMBF boxes (C2PA), 0xED IPTC, 0xFE comments.
+        0xEB | 0xFE | 0xED | 0xEC => edit.text,
+        _ => false,
+    }
+}
+
+/// Copy the scans from the first SOS marker at `off` up to the end-of-image
+/// marker. Whatever follows it (motion-photo video, further pictures with
+/// their own EXIF) is left out.
+fn copy_scans(
+    ctx: &Ctx,
+    data: &[u8],
+    mut off: usize,
+    out: &mut Vec<u8>,
+    edit: &MetaEdit,
+) -> Result<()> {
+    loop {
+        // `off` is at a marker that has a length: SOS, DHT, DQT, APPn...
+        let marker = *data.get(off + 1).ok_or_else(|| truncated(JPEG))?;
+        let len = slice(data, off + 2, 2).ok_or_else(|| truncated(JPEG))?;
+        let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+        let seg = slice(data, off, len + 2).ok_or_else(|| truncated(JPEG))?;
+        let body = seg.get(4..).ok_or_else(|| truncated(JPEG))?;
+        if !jpeg_drops(marker, body, edit) {
+            out.extend_from_slice(seg);
+        }
+        off += seg.len();
+        // Entropy-coded data runs to the next marker; FF00 is a stuffed byte,
+        // FFD0..FFD7 are restarts and FFFF is padding.
+        let rest = data.get(off..).ok_or_else(|| truncated(JPEG))?;
+        let Some(next) = rest
+            .windows(2)
+            .position(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0x01 | 0xD0..=0xD7 | 0xFF))
+        else {
+            // No end marker: a cut-off file, kept as it is.
+            out.extend_from_slice(rest);
+            return Ok(());
+        };
+        out.extend_from_slice(&rest[..next]);
+        off += next;
+        if data.get(off + 1) == Some(&0xD9) {
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            warn_trailing(ctx, data.get(off + 2..).unwrap_or_default());
+            return Ok(());
+        }
+    }
+}
+
+fn warn_trailing(ctx: &Ctx, tail: &[u8]) {
+    if tail.iter().all(|b| *b == 0) {
+        return;
+    }
+    if tail.windows(4).any(|w| w == b"ftyp") {
+        ctx.warn(
+            "W-IMAGE-MOTION-REMOVED",
+            "the motion-photo video stored after the picture was removed",
+        );
+    } else {
+        ctx.warn(
+            "W-IMAGE-TRAILING-REMOVED",
+            "data stored after the end of the picture, such as extra images or an \
+             HDR gain map, was removed",
+        );
+    }
 }
 
 // ---------------------------------------------------------------- WebP
@@ -333,7 +407,7 @@ fn rewrite_webp(data: &[u8], edit: &MetaEdit) -> Result<Vec<u8>> {
         }
     }
     for (t, s, l) in &chunks {
-        if matches!(t, b"VP8X" | b"ICCP" | b"EXIF" | b"XMP ") {
+        if matches!(t, b"VP8X" | b"ICCP" | b"EXIF" | b"XMP ") || (t == b"C2PA" && edit.text) {
             continue;
         }
         let payload = slice(data, *s, *l).ok_or_else(|| truncated(WEBP))?;

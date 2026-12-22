@@ -44,8 +44,6 @@ bytes = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
-thiserror = "2"
-memmap2 = "0.9"
 rayon = "1"
 
 [workspace.lints.rust]

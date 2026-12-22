@@ -1191,7 +1191,6 @@ pub fn write(ctx: &Ctx, movie: &Movie) -> Result<Vec<u8>> {
     let mdat_size_at = w.data.len();
     w.u32(0);
     w.fourcc(b"mdat");
-    let data_at = w.data.len();
     let mut layouts = Vec::new();
     for track in &movie.tracks {
         if !writable(track) {
@@ -1209,7 +1208,6 @@ pub fn write(ctx: &Ctx, movie: &Movie) -> Result<Vec<u8>> {
     if let Some(slot) = w.data.get_mut(mdat_size_at..mdat_size_at + 4) {
         slot.copy_from_slice(&mdat_size.to_be_bytes());
     }
-    let _ = data_at;
     w.with_box(b"moov", |w| write_moov(ctx, w, movie, &layouts))?;
     Ok(w.data)
 }

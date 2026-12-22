@@ -1861,3 +1861,106 @@ fn one_chart_part_in_many_frames_is_held_to_a_budget() {
     assert!(drawn < 400 * 50, "every chart was drawn: {drawn}");
     assert!(all_items(&pages, 0).len() <= 20_000 + 2_000);
 }
+
+// ------------------------------------------------------------------ strip
+
+fn zip_of(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut w = ZipWriter::new();
+    for (name, text) in parts {
+        w.add(name, text.as_bytes(), true).unwrap();
+    }
+    w.finish().unwrap()
+}
+
+fn stripped_parts(input: Value) -> Result<Vec<(String, String)>> {
+    let out = run(&ctx(), "slides.strip", vec![input])?;
+    let data = out[0].as_blob().unwrap().data.clone();
+    let z = crate::zip::Zip::open(data, &Limits::default()).unwrap();
+    Ok(z.entries()
+        .iter()
+        .map(|e| {
+            let bytes = z.read(&e.name).unwrap().unwrap();
+            (e.name.clone(), String::from_utf8(bytes).unwrap())
+        })
+        .collect())
+}
+
+#[test]
+fn strip_removes_thumbnails_from_decks() {
+    let deck = zip_of(&[
+        ("docProps/thumbnail.jpeg", "PIXELS"),
+        ("Thumbnails/thumbnail.png", "PIXELS"),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="officeDocument" Target="word/document.xml"/><Relationship Id="rId9" Type="thumbnail" Target="/docProps/thumbnail.jpeg"/></Relationships>"#,
+        ),
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="t"><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/docProps/thumbnail.jpeg" ContentType="image/jpeg"/></Types>"#,
+        ),
+        (
+            "META-INF/manifest.xml",
+            r#"<manifest:manifest xmlns:manifest="m"><manifest:file-entry manifest:full-path="content.xml"/><manifest:file-entry manifest:full-path="Thumbnails/thumbnail.png" manifest:media-type="image/png"/><manifest:file-entry manifest:full-path="Thumbnails/"><x/></manifest:file-entry></manifest:manifest>"#,
+        ),
+    ]);
+    let parts = stripped_parts(pptx_value(deck)).unwrap();
+    assert_eq!(parts.len(), 3);
+    for (name, text) in &parts {
+        assert!(
+            !text.contains("humbnail") && !text.contains("PIXELS"),
+            "{name}: {text}"
+        );
+    }
+    assert!(parts[0].1.contains("word/document.xml"));
+    // A list that cannot be read is an error, not a dangling entry.
+    let broken = zip_of(&[("_rels/.rels", "<Relationships><a></b>")]);
+    assert_eq!(
+        stripped_parts(pptx_value(broken)).unwrap_err().code,
+        "E-SLIDES-STRIP-XML"
+    );
+}
+
+#[test]
+fn strip_blanks_comment_authors_in_pptx_and_odp() {
+    let pptx = zip_of(&[
+        (
+            "ppt/commentAuthors.xml",
+            r#"<p:cmAuthorLst xmlns:p="p"><p:cmAuthor id="0" name="Mallory" initials="MAL" lastIdx="1" clrIdx="0"/></p:cmAuthorLst>"#,
+        ),
+        (
+            "ppt/authors.xml",
+            r#"<p188:authorLst xmlns:p188="p"><p188:author id="{A1}" name="Mallory" initials="MAL" userId="mallory@example.com" providerId="AD"/></p188:authorLst>"#,
+        ),
+        (
+            "ppt/comments/comment1.xml",
+            r#"<p:cmLst xmlns:p="p"><p:cm authorId="0" dt="2031-05-06T07:08:09" idx="1"><p:text>Check this</p:text></p:cm></p:cmLst>"#,
+        ),
+        (
+            "docProps/custom.xml",
+            r#"<Properties><property name="Boss">Mallory</property></Properties>"#,
+        ),
+    ]);
+    let odp = zip_of(&[(
+        "content.xml",
+        r#"<office:document-content xmlns:office="o" xmlns:dc="d" xmlns:meta="m"><office:annotation><dc:creator>Mallory &amp; Co</dc:creator><meta:creator-initials>MAL</meta:creator-initials><text>Check this</text></office:annotation></office:document-content>"#,
+    )]);
+    for input in [pptx_value(pptx), odp_value(odp)] {
+        let parts = stripped_parts(input).unwrap();
+        let all: String = parts.iter().map(|(_, t)| t.as_str()).collect();
+        for secret in ["Mallory", "mallory@", "MAL\"", ">MAL<", "&amp;", "2031"] {
+            assert!(!all.contains(secret), "{secret}: {all}");
+        }
+        assert!(all.contains("Check this"));
+        for (name, text) in &parts {
+            if name == "docProps/custom.xml" {
+                assert!(text.contains("custom-properties"), "{text}");
+            }
+            if name == "ppt/commentAuthors.xml" {
+                assert!(text.contains(r#"id="0""#), "{text}");
+            }
+        }
+    }
+    let broken = zip_of(&[("ppt/authors.xml", "<a name='Mallory'></b>")]);
+    let err = stripped_parts(pptx_value(broken)).unwrap_err();
+    assert_eq!(err.code, "E-SLIDES-STRIP-XML");
+}

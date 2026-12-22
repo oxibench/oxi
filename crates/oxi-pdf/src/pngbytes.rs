@@ -83,10 +83,7 @@ fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(tag);
     out.extend_from_slice(data);
-    let mut crc_data = Vec::with_capacity(4 + data.len());
-    crc_data.extend_from_slice(tag);
-    crc_data.extend_from_slice(data);
-    out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+    out.extend_from_slice(&oxi_render::crc32(&[tag, data]).to_be_bytes());
 }
 
 fn zlib_store(data: &[u8]) -> Vec<u8> {
@@ -119,16 +116,4 @@ fn adler32(data: &[u8]) -> u32 {
         b = (b + a) % 65521;
     }
     (b << 16) | a
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
 }

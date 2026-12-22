@@ -15,7 +15,7 @@ fn text_of(v: &Value) -> String {
 }
 
 macro_rules! toy {
-    ($name:ident, $id:literal, $sig:expr, |$ctx:ident, $inputs:ident, $opts:ident| $body:block) => {
+    ($name:ident, $id:literal, $sig:expr, $(options: $options:ty,)? |$ctx:ident, $inputs:ident, $opts:ident| $body:block) => {
         struct $name;
         impl Tool for $name {
             fn id(&self) -> &'static str {
@@ -27,12 +27,27 @@ macro_rules! toy {
             fn signature(&self) -> Signature {
                 $sig
             }
+            $(fn options(&self) -> &'static OptionSchema {
+                <$options>::schema()
+            })?
             #[allow(unused_variables)]
             fn run(&self, $ctx: &Ctx, $inputs: Vec<Value>, $opts: &Options) -> Result<Vec<Value>> {
                 $body
             }
         }
     };
+}
+
+#[derive(oxi_core::ToolOptions)]
+struct JsonOpts {
+    /// End with a newline
+    newline: bool,
+}
+#[derive(oxi_core::ToolOptions)]
+#[allow(dead_code)]
+struct YamlOpts {
+    /// Flow style
+    flow: bool,
 }
 
 toy!(
@@ -45,9 +60,14 @@ toy!(
     EncJson,
     "data.encode.json",
     Signature::encode(IrKind::Data, JSON),
+    options: JsonOpts,
     |ctx, inputs, opts| {
         let j: serde_json::Value = inputs[0].as_data()?.clone().into();
-        Ok(vec![Blob::new(j.to_string().into_bytes(), JSON).into()])
+        let mut text = j.to_string();
+        if JsonOpts::from_options(opts)?.newline {
+            text.push('\n');
+        }
+        Ok(vec![Blob::new(text.into_bytes(), JSON).into()])
     }
 );
 toy!(
@@ -64,6 +84,7 @@ toy!(
     EncYaml,
     "data.encode.yaml",
     Signature::encode(IrKind::Data, YAML),
+    options: YamlOpts,
     |ctx, inputs, opts| {
         let j: serde_json::Value = inputs[0].as_data()?.clone().into();
         Ok(vec![
@@ -644,6 +665,32 @@ fn via_forces_an_intermediate() {
             .code,
         "E-VIA-TARGET"
     );
+}
+
+#[test]
+fn via_takes_the_options_of_either_leg() {
+    let fx = Fixture::new();
+    let a = fx.file("a.txt", "v");
+    let e = engine();
+    let mut j = job(vec![Input::Path(a)], "", Output::Path(fx.path("a.json")));
+    j.via = Some("yaml".into());
+    j.overwrite = true;
+    // Only the second leg has `newline`, only the first has `flow`.
+    for (keys, newline) in [
+        (&["newline"][..], true),
+        (&["flow"][..], false),
+        (&["flow", "newline"][..], true),
+    ] {
+        j.convert_opts = keys.iter().map(|k| (k.to_string(), true.into())).collect();
+        e.explain(&j).unwrap();
+        assert!(run(&e, &j).0.unwrap().ok(), "{keys:?}");
+        let out = std::fs::read_to_string(fx.path("a.json")).unwrap();
+        assert_eq!(out.ends_with('\n'), newline, "{keys:?}: {out:?}");
+    }
+    j.convert_opts.insert("nonsense".into(), 1.into());
+    assert_eq!(e.explain(&j).unwrap_err().code, "E-OPT-UNKNOWN");
+    let failed = run(&e, &j).0.map(|s| s.ok());
+    assert!(!matches!(failed, Ok(true)), "{failed:?}");
 }
 
 #[test]

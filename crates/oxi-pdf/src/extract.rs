@@ -3,9 +3,7 @@
 use crate::image::{self, Stored};
 use crate::interp;
 use crate::layout::{self, Item};
-use crate::util::{
-    self, PageRef, get, get_array, get_dict, load_input, pages, parse_pages, resolve,
-};
+use crate::util::{self, PageRef, get_array, get_dict, load_input, pages, parse_pages, resolve};
 use lopdf::{Document, Object, ObjectId};
 use oxi_core::format::{JPEG, PDF, PNG, TXT};
 use oxi_core::ir::{Column, Sheet, Table};
@@ -438,6 +436,5 @@ fn extract_attachments(ctx: &Ctx, inputs: Vec<Value>, _: ()) -> Result<Vec<Value
     if out.is_empty() {
         ctx.warn("W-PDF-NO-ATTACHMENTS", "the PDF has no embedded files");
     }
-    let _ = get;
     Ok(out)
 }

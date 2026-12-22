@@ -13,7 +13,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use oxi::{Arity, CancelToken, Engine, Event, NullReporter, OxiError, Reporter, Role, Stability};
+use oxi::{CancelToken, Engine, Event, NullReporter, OxiError, Reporter};
 
 /// ABI version. Matches `OXI_ABI_VERSION` in `include/oxi.h`.
 pub const OXI_ABI_VERSION: u32 = 1;
@@ -69,16 +69,6 @@ impl Reporter for CallbackReporter {
 
 fn version_ptr() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "the native binding panicked".to_string()
 }
 
 fn json_string(value: &serde_json::Value) -> String {
@@ -160,7 +150,10 @@ fn guard_status(slot: *mut *mut c_char, op: impl FnOnce() -> Result<Status, OxiE
             status.code
         }
         Err(payload) => {
-            set_slot(slot, Some(internal_json(&panic_message(&*payload))));
+            set_slot(
+                slot,
+                Some(internal_json(&oxi::shell::panic_message(&*payload))),
+            );
             1
         }
     }
@@ -300,49 +293,10 @@ fn probe_bytes_of(
     })
 }
 
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Decode => "decode",
-        Role::Encode => "encode",
-        Role::Convert => "convert",
-        Role::Transform => "transform",
-        Role::Inspect => "inspect",
-    }
-}
-
-fn arity_name(arity: Arity) -> &'static str {
-    match arity {
-        Arity::One => "one",
-        Arity::Many => "many",
-    }
-}
-
-fn family_of(id: &str) -> &str {
-    match id.split_once('.') {
-        Some((family, _)) => family,
-        None => id,
-    }
-}
-
 fn tools_body(engine: &Engine) -> String {
     let mut tools = Vec::new();
     for tool in engine.registry().tools() {
-        let signature = tool.signature();
-        tools.push(serde_json::json!({
-            "id": tool.id(),
-            "family": family_of(tool.id()),
-            "summary": tool.summary(),
-            "role": role_name(signature.role),
-            "stability": match tool.stability() {
-                Stability::Stable => "stable",
-                Stability::Experimental => "experimental",
-            },
-            "input": signature.input.to_string(),
-            "output": signature.output.to_string(),
-            "input_arity": arity_name(signature.input_arity),
-            "output_arity": arity_name(signature.output_arity),
-            "options": tool.options().json_schema(),
-        }));
+        tools.push(oxi::shell::tool_json(tool));
     }
     json_string(&serde_json::json!({
         "schema_version": oxi::SCHEMA_VERSION,
@@ -408,7 +362,10 @@ pub extern "C" fn oxi_engine_new_ex(
             std::ptr::null_mut()
         }
         Err(payload) => {
-            set_slot(err_json, Some(internal_json(&panic_message(&*payload))));
+            set_slot(
+                err_json,
+                Some(internal_json(&oxi::shell::panic_message(&*payload))),
+            );
             std::ptr::null_mut()
         }
     }

@@ -856,7 +856,7 @@ pub(crate) type EncodeFn = fn(&Ctx, &Raster, &Params) -> Result<Vec<u8>>;
 
 /// `image.encode.<format>`. Each tool holds its own encoder function rather
 /// than going through [`encode`], so a build that registers only some
-/// encoders (see `register_png_jpeg_encoders`) links only those.
+/// encoders (see `register_web_encoders`) links only those.
 #[derive(Clone, Copy)]
 pub(crate) struct EncodeTool {
     pub id: &'static str,

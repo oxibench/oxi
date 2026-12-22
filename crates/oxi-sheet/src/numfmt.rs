@@ -926,7 +926,7 @@ fn format_numeric(sec: &Section, a: f64) -> String {
     for _ in 0..scale.min(10) {
         a /= 1000.0;
     }
-    let (int_digits, frac_digits, exp) = if let Some(e_at) = exp_at {
+    let (int_digits, frac_digits, exp) = if exp_at.is_some() {
         let ni = int_ph.len().max(1);
         let engineering = ni > 1 && int_ph.iter().any(|(_, c)| *c == '#');
         let (mut m, mut e) = if a == 0.0 {
@@ -949,7 +949,6 @@ fn format_numeric(sec: &Section, a: f64) -> String {
             m = a / 10f64.powi(e);
             (i, f) = round_decimal(m, frac_ph.len());
         }
-        let _ = e_at;
         (i, f, Some(e))
     } else {
         let (i, f) = round_decimal(a, frac_ph.len());

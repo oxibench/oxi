@@ -4,6 +4,7 @@
 use crate::fonts::{self, text_width, winansi};
 use crate::interp::{self, Matrix};
 use crate::layout;
+use crate::redact;
 use crate::unifont::{self, Embedded, UnicodeText};
 use crate::util::{
     self, PageRef, Rect, fmt_num, get, get_array, get_dict, get_name, load, load_input, output,
@@ -451,7 +452,7 @@ pdf_tool! {
     }
 }
 
-fn overlaps(a: &Rect, b: &Rect) -> bool {
+pub(crate) fn overlaps(a: &Rect, b: &Rect) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
@@ -485,6 +486,21 @@ fn find_matches(hay: &str, needle: &str, ignore_case: bool) -> Vec<(usize, usize
         }
     }
     out
+}
+
+/// `hay` without `needle`, or `None` when it is not there.
+fn cut_matches(hay: &str, needle: &str, ignore_case: bool) -> Option<String> {
+    let found = find_matches(hay, needle, ignore_case);
+    if found.is_empty() {
+        return None;
+    }
+    Some(
+        hay.chars()
+            .enumerate()
+            .filter(|(i, _)| !found.iter().any(|(a, b)| (*a..*b).contains(i)))
+            .map(|(_, c)| c)
+            .collect(),
+    )
 }
 
 fn rewrite_show(
@@ -550,14 +566,19 @@ fn rewrite_show(
 /// Glyphs removed from one show operator: `(element, code index)` to advance.
 type Removed = BTreeMap<(usize, usize), f32>;
 
-/// Redact one page. Returns the number of glyphs and images removed.
+/// Redact one page. Returns the number of glyphs, images and annotations
+/// removed; XObjects no longer drawn there go into `gone`.
+#[allow(clippy::too_many_arguments)]
 fn redact_page(
     ctx: &Ctx,
     doc: &mut Document,
     page: &PageRef,
     rects: &[Rect],
     text: Option<(&str, bool)>,
+    cut: Option<redact::Cut>,
     color: [f32; 3],
+    gone: &mut BTreeSet<ObjectId>,
+    wipe: &mut BTreeSet<ObjectId>,
 ) -> Result<usize> {
     let scan = interp::scan_page(ctx, doc, page, true)?;
     let mut boxes: Vec<Rect> = rects.to_vec();
@@ -635,11 +656,22 @@ fn redact_page(
             "a form XObject holding redacted content was removed whole",
         );
     }
-    if removed == 0 && boxes.is_empty() {
+    // Annotations and form widgets under a box, or holding the text.
+    removed += redact::annotations(ctx, doc, page, &mut boxes, cut, wipe);
+    let hidden_copy = |o: &Object| {
+        o.as_dict()
+            .is_ok_and(|d| redact::COPIES.iter().any(|k| d.has(k)))
+    };
+    if removed == 0
+        && boxes.is_empty()
+        && !scan
+            .ops
+            .iter()
+            .any(|op| op.operands.iter().any(hidden_copy))
+    {
         return Ok(0);
     }
     let mut new_ops: Vec<Operation> = Vec::with_capacity(scan.ops.len());
-    let touched = removed > 0;
     for (i, op) in scan.ops.iter().enumerate() {
         if drop_ops.contains(&i) {
             continue;
@@ -649,13 +681,13 @@ fn redact_page(
             continue;
         }
         let mut op = op.clone();
-        if touched && (op.operator == "BDC" || op.operator == "DP") {
+        if op.operator == "BDC" || op.operator == "DP" {
             // Marked-content properties can carry a copy of the text.
             for operand in &mut op.operands {
                 if let Object::Dictionary(d) = operand {
-                    d.remove(b"ActualText");
-                    d.remove(b"Alt");
-                    d.remove(b"E");
+                    for key in redact::COPIES {
+                        d.remove(key);
+                    }
                 }
             }
         }
@@ -678,6 +710,13 @@ fn redact_page(
                 .map(<[u8]>::to_vec)
         })
         .collect();
+    gone.extend(
+        scan.images
+            .iter()
+            .chain(&scan.forms)
+            .filter(|x| drop_ops.contains(&x.op))
+            .filter_map(|x| x.id),
+    );
     if !drop_ops.is_empty() {
         util::privatize_resources(doc, page, b"XObject")?;
         if let Ok(Object::Dictionary(res)) = doc
@@ -693,25 +732,6 @@ fn redact_page(
             for n in names {
                 x.remove(&n);
             }
-        }
-    }
-    // Annotations over a redacted area go too (their text may repeat it).
-    let annots: Vec<Object> = doc
-        .get_dictionary(page.id)
-        .ok()
-        .and_then(|d| get_array(doc, d, b"Annots"))
-        .map(<[Object]>::to_vec)
-        .unwrap_or_default();
-    if !annots.is_empty() && !boxes.is_empty() {
-        let keep: Vec<Object> = annots
-            .into_iter()
-            .filter(|a| {
-                let r = util::dict_of(doc, a).and_then(|d| util::rect_of(doc, d.get(b"Rect").ok()));
-                !r.is_some_and(|r| boxes.iter().any(|b| overlaps(b, &r)))
-            })
-            .collect();
-        if let Ok(d) = doc.get_dictionary_mut(page.id) {
-            d.set("Annots", keep);
         }
     }
     let mut cover = format!("{} rg\n", rgb(color));
@@ -746,6 +766,11 @@ fn redact(ctx: &Ctx, inputs: Vec<Value>, o: RedactOpts) -> Result<Vec<Value>> {
     let all = pages(ctx, &doc)?;
     let picks = parse_pages(o.pages.as_deref(), all.len())?;
     let mut total = 0;
+    let ignore_case = o.ignore_case;
+    let cut = text.map(|needle| move |s: &str| cut_matches(s, needle, ignore_case));
+    let cut: Option<redact::Cut> = cut.as_ref().map(|f| f as redact::Cut);
+    let mut gone = BTreeSet::new();
+    let mut wipe = BTreeSet::new();
     for (k, &i) in picks.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress((k + 1) as u64, picks.len() as u64, "page");
@@ -755,11 +780,44 @@ fn redact(ctx: &Ctx, inputs: Vec<Value>, o: RedactOpts) -> Result<Vec<Value>> {
             &mut doc,
             page,
             &rects,
-            text.map(|t| (t, o.ignore_case)),
+            text.map(|t| (t, ignore_case)),
+            cut,
             color,
+            &mut gone,
+            &mut wipe,
         )
         .map_err(|e| e.at_page(i as u64 + 1))?;
     }
+    if let Some(cut) = cut {
+        let found = redact::matching_fields(ctx, &doc, cut)?;
+        total += found.len();
+        wipe.extend(found);
+    }
+    for field in wipe {
+        redact::wipe_field(&mut doc, field);
+    }
+    redact::copies(ctx, &mut doc, cut);
+    // Another page's shared resources can keep a removed image alive.
+    if !gone.is_empty() {
+        for page in &all {
+            ctx.check_cancelled()?;
+            let scan = interp::scan_page(ctx, &doc, page, true)?;
+            for x in scan.images.iter().chain(&scan.forms) {
+                if let Some(id) = x.id {
+                    gone.remove(&id);
+                }
+            }
+        }
+        redact::forget(&mut doc, &gone);
+    }
+    ctx.warn(
+        "W-PDF-REDACT-UNSEARCHED",
+        if text.is_some() {
+            "text inside images, vector drawings and attached files was not searched"
+        } else {
+            "only the given areas were redacted; the title, bookmarks, metadata and attached files were not searched"
+        },
+    );
     if total == 0 {
         ctx.warn(
             "W-PDF-REDACT-NOTHING",
@@ -1082,8 +1140,8 @@ fn sign_visual(ctx: &Ctx, inputs: Vec<Value>, o: SignVisualOpts) -> Result<Vec<V
 // ---------------------------------------------------------------- forms
 
 /// A terminal form field.
-struct Field {
-    id: ObjectId,
+pub(crate) struct Field {
+    pub(crate) id: ObjectId,
     name: String,
     kind: Vec<u8>,
     flags: i64,
@@ -1091,7 +1149,7 @@ struct Field {
 }
 
 /// Every terminal field of the AcroForm, with cycle and depth guards.
-fn fields(ctx: &Ctx, doc: &Document) -> Result<Vec<Field>> {
+pub(crate) fn fields(ctx: &Ctx, doc: &Document) -> Result<Vec<Field>> {
     let Some(roots) = doc
         .catalog()
         .ok()

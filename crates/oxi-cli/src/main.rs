@@ -797,7 +797,7 @@ fn cmd_tools(m: &ArgMatches) -> Result<i32> {
         flag(m, "all"),
     );
     if s.style.json {
-        let list: Vec<Json> = selected.iter().map(|t| tools::tool_json(*t)).collect();
+        let list: Vec<Json> = selected.iter().map(|t| oxi::shell::tool_json(*t)).collect();
         let mut body = serde_json::to_string_pretty(&Json::Array(list)).unwrap_or_default();
         body.push('\n');
         write_stdout(&body)?;

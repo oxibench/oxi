@@ -109,12 +109,6 @@ pub fn font_dirs_with_system(user: Vec<PathBuf>, system: bool) -> Vec<PathBuf> {
     dirs
 }
 
-/// [`font_dirs_with_system`] with the system fallback on unless
-/// `OXI_NO_SYSTEM_FONTS` turns it off. What a shell calls by default.
-pub fn default_font_dirs(user: Vec<PathBuf>) -> Vec<PathBuf> {
-    font_dirs_with_system(user, !system_fonts_disabled_by_env())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

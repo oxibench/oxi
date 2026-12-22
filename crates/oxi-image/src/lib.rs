@@ -80,8 +80,7 @@ pub fn register_encoders(reg: &mut Registry) {
 }
 
 /// PNG, JPEG and WebP decoders and encoders, and the image prober: the
-/// common web formats, as the base of a build that adds one heavy codec
-/// ([`register_avif`]).
+/// common web formats, as the base of a build that adds one heavy codec.
 pub fn register_web_codecs(reg: &mut Registry) {
     register_web_decoders(reg);
     register_web_encoders(reg);
@@ -107,20 +106,6 @@ pub fn register_web_encoders(reg: &mut Registry) {
 /// The image prober alone: header facts for every image format.
 pub fn register_prober(reg: &mut Registry) {
     reg.add_prober(probe::ImageProber);
-}
-
-/// Only the PNG and JPEG encoders: the smallest way to write images rendered
-/// by another family, such as PDF pages.
-pub fn register_png_jpeg_encoders(reg: &mut Registry) {
-    reg.add(encode::PNG_ENCODER);
-    reg.add(encode::JPEG_ENCODER);
-}
-
-/// The AVIF decoder and encoder (the `avif` feature).
-#[cfg(feature = "avif")]
-pub fn register_avif(reg: &mut Registry) {
-    reg.add(decode::AVIF_DECODER);
-    reg.add(encode::AVIF_ENCODER);
 }
 
 /// SVG to raster (the `svg` feature). The SVG-to-vector decoder is left out:

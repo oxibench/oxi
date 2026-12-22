@@ -1,7 +1,7 @@
 //! The engine object Python calls: run a job, probe, list tools, explain.
 
 use crate::error::{self, internal};
-use oxi::{Arity, CancelToken, Event, NullReporter, Reporter, Role, Stability, Tool};
+use oxi::{CancelToken, Event, NullReporter, Reporter, Tool};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::panic::AssertUnwindSafe;
@@ -257,42 +257,9 @@ fn tools_json(registry: &oxi::Registry, all: bool) -> String {
     } else {
         registry.user_tools().collect()
     };
-    let rows: Vec<serde_json::Value> = listed.iter().map(|tool| tool_json(*tool)).collect();
+    let rows: Vec<serde_json::Value> = listed
+        .iter()
+        .map(|tool| oxi::shell::tool_json(*tool))
+        .collect();
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string())
-}
-
-fn tool_json(tool: &dyn Tool) -> serde_json::Value {
-    let sig = tool.signature();
-    serde_json::json!({
-        "id": tool.id(),
-        "family": oxi::tool::family_of(tool.id()),
-        "summary": tool.summary(),
-        "role": role_name(sig.role),
-        "stability": match tool.stability() {
-            Stability::Stable => "stable",
-            Stability::Experimental => "experimental",
-        },
-        "input": sig.input.to_string(),
-        "output": sig.output.to_string(),
-        "input_arity": arity_name(sig.input_arity),
-        "output_arity": arity_name(sig.output_arity),
-        "options": tool.options().json_schema(),
-    })
-}
-
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Decode => "decode",
-        Role::Encode => "encode",
-        Role::Convert => "convert",
-        Role::Transform => "transform",
-        Role::Inspect => "inspect",
-    }
-}
-
-fn arity_name(arity: Arity) -> &'static str {
-    match arity {
-        Arity::One => "one",
-        Arity::Many => "many",
-    }
 }

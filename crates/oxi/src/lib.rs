@@ -10,6 +10,7 @@ pub use oxi_io as io;
 use std::sync::Arc;
 
 pub mod engine;
+pub mod shell;
 pub use engine::{
     Config, Engine, Failure, Input, InspectRecord, Job, Output, OutputRecord, Planned, RunSummary,
 };

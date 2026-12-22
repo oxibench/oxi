@@ -361,7 +361,7 @@ impl Zip {
                 entry.name
             )));
         }
-        if crc32(&out) != entry.crc {
+        if oxi_render::crc32(&[&out]) != entry.crc {
             return Err(OxiError::corrupt(
                 "E-SLIDES-ZIP-CRC",
                 format!("entry `{}` fails its CRC check", entry.name),
@@ -374,37 +374,6 @@ impl Zip {
         self.limits.check_decompressed(produced, consumed)?;
         Ok(out)
     }
-}
-
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            k += 1;
-        }
-        table[i] = c;
-        i += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = crc_table();
-
-/// CRC-32 (IEEE) as used by ZIP.
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c = CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8);
-    }
-    c ^ 0xFFFF_FFFF
 }
 
 /// Writes a ZIP with fixed timestamps, so output is byte-identical for identical input.
@@ -428,7 +397,7 @@ impl ZipWriter {
                 "the merged package is larger than 4 GB, which this writer does not support",
             )
         };
-        let crc = crc32(data);
+        let crc = oxi_render::crc32(&[data]);
         let (method, body) = if deflate {
             (8u16, miniz_oxide::deflate::compress_to_vec(data, 6))
         } else {
@@ -502,11 +471,6 @@ impl ZipWriter {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc_known_value() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-    }
 
     #[test]
     fn round_trip_stored_and_deflated() {

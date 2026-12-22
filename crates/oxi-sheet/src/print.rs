@@ -780,7 +780,6 @@ fn parse_shared(ctx: &Ctx, text: &str, what: &str, pal: &Palette) -> Result<Vec<
     let mut run: Option<(String, Option<Font>)> = None;
     let mut in_rpr = false;
     let mut in_t = false;
-    let mut total = 0u64;
     loop {
         match x.next()? {
             X::Start(e) => match local(&e).as_slice() {
@@ -812,7 +811,6 @@ fn parse_shared(ctx: &Ctx, text: &str, what: &str, pal: &Palette) -> Result<Vec<
             }
             X::Text(t) => {
                 if in_t && let Some((s, _)) = cur.as_mut() {
-                    total = total.saturating_add(t.len() as u64);
                     s.text.push_str(&t);
                     if let Some(r) = run.as_mut() {
                         r.0.push_str(&t);
@@ -854,7 +852,6 @@ fn parse_shared(ctx: &Ctx, text: &str, what: &str, pal: &Palette) -> Result<Vec<
             }
             X::Eof => break,
         }
-        let _ = total;
     }
     Ok(out)
 }

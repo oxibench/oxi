@@ -27,8 +27,5 @@ oxi = { workspace = true, features = ["default"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 oxi = { workspace = true, features = ["default", "apple"] }
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [lints]
 workspace = true

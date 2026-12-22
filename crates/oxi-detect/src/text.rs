@@ -6,7 +6,7 @@
 //! and plain text is the fallback.
 
 use crate::Hit;
-use oxi_core::format::{self, FormatId};
+use oxi_core::format;
 
 /// Whether the data starts with a UTF-8, UTF-16 or UTF-32 byte-order mark.
 pub fn has_bom(data: &[u8]) -> bool {
@@ -457,21 +457,3 @@ fn is_typst(lines: &[&str]) -> bool {
             .any(|p| t.starts_with(p))
     })
 }
-
-/// Formats this module can produce.
-pub const TEXT_OUTPUTS: &[FormatId] = &[
-    format::TXT,
-    format::RTF,
-    format::AGE,
-    format::HTML,
-    format::SVG,
-    format::XML,
-    format::JSON,
-    format::NDJSON,
-    format::YAML,
-    format::TOML,
-    format::CSV,
-    format::TSV,
-    format::MARKDOWN,
-    format::TYPST,
-];

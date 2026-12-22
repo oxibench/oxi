@@ -6581,6 +6581,7 @@ dependencies = [
  "oxi-ml",
  "rfd 0.15.4",
  "serde_json",
+ "web-sys",
 ]
 
 [[package]]

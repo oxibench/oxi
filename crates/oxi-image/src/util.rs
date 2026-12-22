@@ -37,39 +37,6 @@ pub(crate) fn slice(d: &[u8], off: usize, len: usize) -> Option<&[u8]> {
     d.get(off..off.checked_add(len)?)
 }
 
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        let mut c = n as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            k += 1;
-        }
-        table[n] = c;
-        n += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = crc_table();
-
-/// CRC-32 (ISO 3309), as used by PNG chunks.
-pub(crate) fn crc32(parts: &[&[u8]]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for part in parts {
-        for &b in *part {
-            c = CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8);
-        }
-    }
-    c ^ 0xFFFF_FFFF
-}
-
 /// The format's codec was left out of this build (a cargo feature of this
 /// crate is off, as in the smaller WebAssembly modules).
 #[cfg_attr(all(feature = "avif", feature = "svg"), allow(dead_code))]
@@ -185,11 +152,6 @@ pub(crate) fn parse_color(s: &str) -> Result<[u8; 4]> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc_matches_png_iend() {
-        assert_eq!(crc32(&[b"IEND"]), 0xAE42_6082);
-    }
 
     #[test]
     fn colors() {

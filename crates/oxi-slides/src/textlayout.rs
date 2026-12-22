@@ -102,8 +102,6 @@ struct Seg {
 
 struct Line {
     segs: Vec<Seg>,
-    #[allow(dead_code)]
-    advance: f32,
     baseline: f32,
     bullet: Option<(TBullet, f32)>,
 }
@@ -373,7 +371,6 @@ fn lay(m: &Measurer<'_>, body: &TBody, width: f32, s: f32, red: f32) -> (Vec<Lin
                 .collect();
             lines.push(Line {
                 segs,
-                advance,
                 baseline: y + advance * 0.8,
                 bullet: if i == 0 {
                     bullet.take().map(|(b, x)| (b, x + body.insets[0]))

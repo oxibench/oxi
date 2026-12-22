@@ -76,6 +76,7 @@ mod pngbytes;
 mod probe;
 #[cfg(feature = "render")]
 mod rasterize;
+mod redact;
 mod render;
 mod security;
 mod standards;

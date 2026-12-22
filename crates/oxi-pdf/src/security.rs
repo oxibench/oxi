@@ -18,7 +18,8 @@ const PDF_KIND: Kind = Kind::Format(PDF);
 pub struct ProtectOpts {
     /// Password needed to open the file (default: the run's --password)
     user_password: Option<String>,
-    /// Password that lifts the restrictions (default: the user password)
+    /// Password that lifts the restrictions (default: the user password; with any
+    /// --no-* limit, a random one that nobody knows)
     owner_password: Option<String>,
     /// Forbid printing
     no_print: bool,
@@ -39,6 +40,18 @@ pdf_tool! {
     }
 }
 
+fn random_bytes() -> Result<[u8; 32]> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        OxiError::internal(format!("the system random number generator failed: {e}"))
+    })?;
+    Ok(bytes)
+}
+
+fn random_password() -> Result<String> {
+    Ok(random_bytes()?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn protect(ctx: &Ctx, inputs: Vec<Value>, o: ProtectOpts) -> Result<Vec<Value>> {
     let user = o
         .user_password
@@ -48,7 +61,6 @@ fn protect(ctx: &Ctx, inputs: Vec<Value>, o: ProtectOpts) -> Result<Vec<Value>> 
             usage("PASSWORD-REQUIRED", "no password to encrypt with")
                 .with_hint("pass --user-password, or --password")
         })?;
-    let owner = o.owner_password.clone().unwrap_or_else(|| user.clone());
     // The input itself may be encrypted with the same password; open it with ctx.password.
     let (mut doc, name) = load_input(ctx, inputs)?;
     let mut perms = Permissions::all();
@@ -66,10 +78,21 @@ fn protect(ctx: &Ctx, inputs: Vec<Value>, o: ProtectOpts) -> Result<Vec<Value>> 
                 | Permissions::ASSEMBLABLE,
         );
     }
-    let mut key = [0u8; 32];
-    getrandom::fill(&mut key).map_err(|e| {
-        OxiError::internal(format!("the system random number generator failed: {e}"))
-    })?;
+    let key = random_bytes()?;
+    let limited = o.no_print || o.no_copy || o.no_modify;
+    let owner = match o.owner_password.clone() {
+        Some(owner) => owner,
+        // Whoever knows the owner password is not bound by the limits, so it
+        // must not be the password handed out to open the file.
+        None if limited => {
+            ctx.warn(
+                "W-PDF-OWNER-RANDOM",
+                "no owner password was given, so a random one was used: nobody can lift the limits later",
+            );
+            random_password()?
+        }
+        None => user.clone(),
+    };
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
     let version = EncryptionVersion::V5 {
         encrypt_metadata: true,
@@ -547,6 +570,26 @@ pub(crate) fn remove_attachments(doc: &mut Document) -> usize {
     removed
 }
 
+fn is_comment(d: &Dictionary) -> bool {
+    matches!(
+        d.get(b"Subtype").and_then(Object::as_name),
+        Ok(b"Text"
+            | b"FreeText"
+            | b"Line"
+            | b"Square"
+            | b"Circle"
+            | b"Polygon"
+            | b"PolyLine"
+            | b"Highlight"
+            | b"Underline"
+            | b"Squiggly"
+            | b"StrikeOut"
+            | b"Stamp"
+            | b"Caret"
+            | b"Ink")
+    ) && d.has(b"Rect")
+}
+
 fn strip(ctx: &Ctx, inputs: Vec<Value>, o: StripOpts) -> Result<Vec<Value>> {
     let (mut doc, name) = load_input(ctx, inputs)?;
     let pages = util::pages(ctx, &doc)?;
@@ -554,10 +597,11 @@ fn strip(ctx: &Ctx, inputs: Vec<Value>, o: StripOpts) -> Result<Vec<Value>> {
     if !o.keep_metadata && doc.trailer.remove(b"Info").is_some() {
         removed += 1;
     }
+    // `AF` on a page or annotation would keep an attached file alive.
     let keys: &[&[u8]] = if o.keep_metadata {
-        &[b"PieceInfo", b"Thumb", b"LastModified"]
+        &[b"AF", b"PieceInfo", b"Thumb", b"LastModified"]
     } else {
-        &[b"Metadata", b"PieceInfo", b"Thumb", b"LastModified"]
+        &[b"AF", b"Metadata", b"PieceInfo", b"Thumb", b"LastModified"]
     };
     let catalog_xmp = if o.keep_metadata {
         doc.catalog()
@@ -580,6 +624,10 @@ fn strip(ctx: &Ctx, inputs: Vec<Value>, o: StripOpts) -> Result<Vec<Value>> {
             if dict.remove(key).is_some() {
                 removed += 1;
             }
+        }
+        // A comment's `T` is its author; on a form widget it is the field name.
+        if !o.keep_metadata && is_comment(dict) && dict.remove(b"T").is_some() {
+            removed += 1;
         }
     }
     if let Some(x) = catalog_xmp

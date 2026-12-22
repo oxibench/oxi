@@ -94,6 +94,16 @@ where
     F: FnOnce(&mut dyn Write) -> Result<()>,
 {
     opts.check(path)?;
+    // In place means the file behind a symlink, not the link: the rename
+    // below would replace the link with a plain file.
+    let real;
+    let path = if opts.in_place && path.is_symlink() && opts.is_input(path) {
+        real = std::fs::canonicalize(path)
+            .map_err(|e| OxiError::io(format!("cannot resolve {}", path.display()), e))?;
+        real.as_path()
+    } else {
+        path
+    };
     let name = path.file_name().ok_or_else(|| {
         OxiError::usage(
             "E-OUTPUT-PATH",
@@ -124,6 +134,14 @@ where
         armed: true,
     };
 
+    // Keep the permissions of the file being replaced, from before the first
+    // byte so private content is never readable by more people.
+    if (opts.overwrite || opts.in_place)
+        && let Ok(meta) = std::fs::metadata(path)
+    {
+        let _ = file.set_permissions(meta.permissions());
+    }
+
     let mut writer = CountingWriter {
         inner: BufWriter::new(file),
         count: 0,
@@ -134,12 +152,6 @@ where
         .inner
         .into_inner()
         .map_err(|e| OxiError::io(format!("cannot write {}", tmp.display()), e.into_error()))?;
-    if opts.overwrite
-        && let Ok(meta) = std::fs::metadata(path)
-    {
-        // Keep the permissions of the file being replaced.
-        let _ = file.set_permissions(meta.permissions());
-    }
     file.sync_all()
         .map_err(|e| OxiError::io(format!("cannot flush {}", tmp.display()), e))?;
     // Close before the rename. (On wasm32 `File` is a stub without `Drop`.)
@@ -280,6 +292,42 @@ mod tests {
         opts.in_place = true;
         write_atomic(&p, b"replaced", &opts).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"replaced");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_place_keeps_permissions_and_follows_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TempDir::new(None).unwrap();
+        let real = dir.path().join("secret.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&real, b"input").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink("secret.txt", &link).unwrap();
+        let opts = WriteOptions {
+            in_place: true,
+            inputs: vec![std::fs::canonicalize(&real).unwrap()],
+            ..WriteOptions::default()
+        };
+        for p in [&real, &link] {
+            write_atomic(p, b"replaced", &opts).unwrap();
+            let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", p.display());
+        }
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"replaced");
+        assert_eq!(entries(dir.path()), vec!["link.txt", "secret.txt"]);
+
+        // A link to a file that is not an input stays refused.
+        let other = dir.path().join("other.txt");
+        std::fs::write(&other, b"keep").unwrap();
+        let stray = dir.path().join("stray.txt");
+        symlink("other.txt", &stray).unwrap();
+        assert_eq!(
+            write_atomic(&stray, b"x", &opts).unwrap_err().code,
+            "E-IO-EXISTS"
+        );
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
     }
 
     #[test]

@@ -9,6 +9,8 @@ use crate::container::{Container, ZipOut};
 use oxi_core::format::{DOCX, EPUB, HTML, MARKDOWN, ODT, RTF, TYPST};
 use oxi_core::ir::Meta;
 use oxi_core::{Blob, Bytes, Ctx, Kind, Options, OxiError, Result, Role, Signature, Tool, Value};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, Writer};
 
 /// `office.strip`.
 pub struct Strip;
@@ -18,7 +20,8 @@ impl Tool for Strip {
         "office.strip"
     }
     fn summary(&self) -> &'static str {
-        "Remove author, title, subject, comments and revision metadata from an office file"
+        "Remove author, title, subject, thumbnail and revision metadata from an office file; \
+         comments in DOCX and ODT lose their author, date and text"
     }
     fn signature(&self) -> Signature {
         Signature::new(Kind::Any, Kind::Any, Role::Transform)
@@ -68,13 +71,19 @@ const EMPTY_APP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"y
 const EMPTY_CUSTOM: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
 <Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\"/>";
 
-const EMPTY_COMMENTS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>";
+/// ODF dates of comments and tracked changes.
+const ODF_DATES: [&str; 2] = ["dc:date", "meta:date-string"];
 
 const EMPTY_META: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
 <office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
 xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"><office:meta>\
 <meta:generator>Oxibench</meta:generator></office:meta></office:document-meta>";
+
+/// Preview pictures of the first page, which keep showing what was there.
+fn is_thumbnail(name: &str) -> bool {
+    let n = name.trim_start_matches('/').to_ascii_lowercase();
+    n.starts_with("docprops/thumbnail.") || n.starts_with("thumbnails/")
+}
 
 fn strip_zip(ctx: &Ctx, data: &Bytes, what: &str) -> Result<Vec<u8>> {
     let mut c = Container::open(ctx, data, what)?;
@@ -85,39 +94,34 @@ fn strip_zip(ctx: &Ctx, data: &Bytes, what: &str) -> Result<Vec<u8>> {
         z.add_stored("mimetype", &bytes)?;
     }
     for name in &names {
-        if name.ends_with('/') || name.eq_ignore_ascii_case("mimetype") {
+        if name.ends_with('/') || name.eq_ignore_ascii_case("mimetype") || is_thumbnail(name) {
             continue;
         }
         ctx.check_cancelled()?;
         let bytes = c.read(ctx, name)?.unwrap_or_default();
-        let rewritten = rewrite_part(name, &bytes);
+        let rewritten = rewrite_part(name, &bytes)?;
         z.add(name, &rewritten)?;
     }
     z.finish()
 }
 
-fn rewrite_part(name: &str, data: &[u8]) -> Vec<u8> {
+fn rewrite_part(name: &str, data: &[u8]) -> Result<Vec<u8>> {
     let n = name.trim_start_matches('/').to_ascii_lowercase();
-    if n == "docprops/core.xml" {
-        return EMPTY_CORE.as_bytes().to_vec();
-    }
-    if n == "docprops/app.xml" {
-        return EMPTY_APP.as_bytes().to_vec();
-    }
-    if n == "docprops/custom.xml" {
-        return EMPTY_CUSTOM.as_bytes().to_vec();
-    }
-    if n == "word/comments.xml" {
-        return EMPTY_COMMENTS.as_bytes().to_vec();
-    }
-    if n == "meta.xml" {
-        return EMPTY_META.as_bytes().to_vec();
+    let fixed = match n.as_str() {
+        "docprops/core.xml" => Some(EMPTY_CORE),
+        "docprops/app.xml" => Some(EMPTY_APP),
+        "docprops/custom.xml" => Some(EMPTY_CUSTOM),
+        "meta.xml" => Some(EMPTY_META),
+        _ => None,
+    };
+    if let Some(part) = fixed {
+        return Ok(part.as_bytes().to_vec());
     }
     if n.ends_with(".opf") {
         let Ok(text) = std::str::from_utf8(data) else {
-            return data.to_vec();
+            return Ok(data.to_vec());
         };
-        return drop_elements(
+        return Ok(drop_elements(
             text,
             &[
                 "creator",
@@ -127,9 +131,145 @@ fn rewrite_part(name: &str, data: &[u8]) -> Vec<u8> {
                 "subject",
             ],
         )
-        .into_bytes();
+        .into_bytes());
     }
-    data.to_vec()
+    let what = match n.as_str() {
+        "_rels/.rels" => Scrub {
+            no_match: Some(("Target", "docprops/thumbnail.")),
+            ..Scrub::default()
+        },
+        "[content_types].xml" => Scrub {
+            no_match: Some(("PartName", "docprops/thumbnail.")),
+            ..Scrub::default()
+        },
+        "meta-inf/manifest.xml" => Scrub {
+            no_match: Some(("full-path", "thumbnails/")),
+            ..Scrub::default()
+        },
+        // ODT comments lose their text, as DOCX comments do.
+        "content.xml" | "styles.xml" => Scrub {
+            texts: &[
+                "creator",
+                "creator-initials",
+                "sender-initials",
+                "initial-creator",
+                "author-name",
+                "author-initials",
+                "annotation",
+            ],
+            no_elems: &ODF_DATES,
+            ..Scrub::default()
+        },
+        _ if n.starts_with("word/") && n.ends_with(".xml") => Scrub {
+            attrs: &["author", "initials", "userId"],
+            // Comment text goes, as before; the comments stay so that the
+            // marks in the body still have something to point at.
+            texts: if n.starts_with("word/comments") {
+                &["t", "delText", "instrText"]
+            } else {
+                &[]
+            },
+            no_attrs: &["date", "dateUtc"],
+            ..Scrub::default()
+        },
+        _ => return Ok(data.to_vec()),
+    };
+    blank(data, &what)
+}
+
+/// What to scrub from one part. Attribute names and `texts` ignore prefixes.
+#[derive(Default)]
+struct Scrub<'a> {
+    /// Attributes to empty.
+    attrs: &'a [&'a str],
+    /// Elements whose text is emptied.
+    texts: &'a [&'a str],
+    /// Attributes to remove, such as dates, which may not be empty.
+    no_attrs: &'a [&'a str],
+    /// Elements to remove, by full name.
+    no_elems: &'a [&'a str],
+    /// Elements to remove when this attribute starts with this (lower case).
+    no_match: Option<(&'a str, &'a str)>,
+}
+
+/// Apply `what` to an XML part. The rest is written back as read, so ids and
+/// the links between parts survive.
+fn blank(data: &[u8], what: &Scrub) -> Result<Vec<u8>> {
+    let bad = |e: &dyn std::fmt::Display| {
+        OxiError::corrupt(
+            "E-OFFICE-STRIP-XML",
+            format!("cannot remove names from a damaged part: {e}"),
+        )
+    };
+    let gone = |e: &BytesStart<'_>| -> Result<bool> {
+        if what.no_elems.contains(&e.name().as_ref()) {
+            return Ok(true);
+        }
+        let Some((key, prefix)) = what.no_match else {
+            return Ok(false);
+        };
+        for a in e.attributes() {
+            let a = a.map_err(|e| bad(&e))?;
+            let value = a.value.trim_start_matches('/').to_ascii_lowercase();
+            if a.key.local_name().as_ref() == key && value.starts_with(prefix) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let scrub = |e: BytesStart<'_>| -> Result<BytesStart<'static>> {
+        let mut new = BytesStart::new(e.name().as_ref().to_string());
+        let mut hit = false;
+        for a in e.attributes() {
+            let a = a.map_err(|e| bad(&e))?;
+            let key = a.key.local_name();
+            if what.no_attrs.contains(&key.as_ref()) {
+                hit = true;
+            } else if what.attrs.contains(&key.as_ref()) {
+                new.push_attribute((a.key.as_ref(), ""));
+                hit = true;
+            } else {
+                new.push_attribute(a);
+            }
+        }
+        Ok(if hit { new } else { e.into_owned() })
+    };
+    let xml = std::str::from_utf8(data).map_err(|e| bad(&e))?;
+    let mut reader = Reader::from_str(xml);
+    let mut out = Writer::new(Vec::new());
+    let mut inside = 0u32;
+    // Depth inside an element that is being removed.
+    let mut skip = 0u32;
+    loop {
+        let event = match reader.read_event().map_err(|e| bad(&e))? {
+            Event::Eof => break,
+            Event::Start(e) if skip > 0 || gone(&e)? => {
+                skip = skip.saturating_add(1);
+                continue;
+            }
+            Event::End(_) if skip > 0 => {
+                skip -= 1;
+                continue;
+            }
+            _ if skip > 0 => continue,
+            Event::Empty(e) if gone(&e)? => continue,
+            Event::Start(e) => {
+                if inside > 0 || what.texts.contains(&e.local_name().as_ref()) {
+                    inside = inside.saturating_add(1);
+                }
+                Event::Start(scrub(e)?)
+            }
+            Event::Empty(e) => Event::Empty(scrub(e)?),
+            Event::End(e) => {
+                inside = inside.saturating_sub(1);
+                Event::End(e)
+            }
+            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_) if inside > 0 => continue,
+            other => other,
+        };
+        out.write_event(event).map_err(|e| bad(&e))?;
+    }
+    Ok(out.into_inner())
 }
 
 fn strip_rtf(ctx: &Ctx, data: &Bytes) -> Result<Vec<u8>> {
@@ -346,6 +486,112 @@ mod tests {
         assert!(doc.meta.title.is_none());
         assert!(doc.plain_text().contains("Hello body"));
         assert!(!String::from_utf8_lossy(&out.data).contains("Secret Author"));
+    }
+
+    fn parts(data: Vec<u8>) -> Vec<(String, String)> {
+        let c = ctx();
+        let mut z = Container::open(&c, &Bytes::from(data), "docx").unwrap();
+        let names = z.names().to_vec();
+        names
+            .into_iter()
+            .map(|n| {
+                let bytes = z.read(&c, &n).unwrap().unwrap();
+                (n, String::from_utf8(bytes).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn docx_strip_blanks_names_on_comments_and_tracked_changes() {
+        let c = ctx();
+        let plain = crate::docx::write::encode(&c, &authored()).unwrap();
+        let mut z = ZipOut::new();
+        for (name, text) in parts(plain) {
+            let text = text.replace(
+                "</w:body>",
+                r#"<w:p><w:ins w:id="7" w:author="Mallory"><w:r><w:t>Added</w:t></w:r></w:ins></w:p></w:body>"#,
+            );
+            z.add(&name, text.as_bytes()).unwrap();
+        }
+        for (name, text) in [
+            (
+                "word/comments.xml",
+                r#"<w:comments xmlns:w="w"><w:comment w:id="0" w:date="2031-05-06T07:08:09Z" w:author="Mallory" w:initials="MAL"><w:p><w:r><w:t>Private note</w:t></w:r></w:p></w:comment></w:comments>"#,
+            ),
+            (
+                "word/people.xml",
+                r#"<w15:people xmlns:w15="w"><w15:person w15:author="Mallory"><w15:presenceInfo w15:providerId="AD" w15:userId="S::mallory@example.com"/></w15:person></w15:people>"#,
+            ),
+            (
+                "word/header9.xml",
+                r#"<w:hdr xmlns:w="w"><w:p><w:del w:id="8" w:author="Mallory"/></w:p></w:hdr>"#,
+            ),
+        ] {
+            z.add(name, text.as_bytes()).unwrap();
+        }
+        let out = run(Blob::new(z.finish().unwrap(), DOCX)).unwrap();
+        let all = parts(out.data.to_vec());
+        for (name, text) in &all {
+            for secret in ["Mallory", "mallory@", "MAL\"", "Private note", "2031"] {
+                assert!(!text.contains(secret), "{name}: {text}");
+            }
+        }
+        let part = |n: &str| &all.iter().find(|(name, _)| name == n).unwrap().1;
+        assert!(part("word/comments.xml").contains(r#"w:id="0""#));
+        assert!(part("word/header9.xml").contains(r#"w:id="8""#));
+        let doc = crate::docx::read::decode(&c, &out.data).unwrap();
+        assert!(doc.plain_text().contains("Added"));
+    }
+
+    #[test]
+    fn strip_removes_thumbnails_and_odt_comment_text() {
+        let mut z = ZipOut::new();
+        for (name, text) in [
+            ("docProps/thumbnail.jpeg", "PIXELS"),
+            ("Thumbnails/thumbnail.png", "PIXELS"),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="officeDocument" Target="word/document.xml"/><Relationship Id="rId9" Type="thumbnail" Target="/docProps/thumbnail.jpeg"/></Relationships>"#,
+            ),
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="t"><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/docProps/thumbnail.jpeg" ContentType="image/jpeg"/></Types>"#,
+            ),
+            (
+                "META-INF/manifest.xml",
+                r#"<manifest:manifest xmlns:manifest="m"><manifest:file-entry manifest:full-path="content.xml"/><manifest:file-entry manifest:full-path="Thumbnails/thumbnail.png" manifest:media-type="image/png"/><manifest:file-entry manifest:full-path="Thumbnails/"><x/></manifest:file-entry></manifest:manifest>"#,
+            ),
+            (
+                "content.xml",
+                r#"<office:document-content xmlns:office="o" xmlns:dc="d" xmlns:text="t"><text:date>Kept date</text:date><office:annotation><dc:creator>Mallory</dc:creator><dc:date>2031-05-06T07:08:09</dc:date><text:p>Note body</text:p></office:annotation><text:author-name>Mallory</text:author-name></office:document-content>"#,
+            ),
+        ] {
+            z.add(name, text.as_bytes()).unwrap();
+        }
+        let out = run(Blob::new(z.finish().unwrap(), ODT)).unwrap();
+        let all = parts(out.data.to_vec());
+        for (name, text) in &all {
+            for secret in ["humbnail", "PIXELS", "Mallory", "2031", "Note body"] {
+                assert!(
+                    !name.contains(secret) && !text.contains(secret),
+                    "{name}: {text}"
+                );
+            }
+        }
+        let part = |n: &str| &all.iter().find(|(name, _)| name == n).unwrap().1;
+        assert!(part("_rels/.rels").contains("word/document.xml"));
+        assert!(part("META-INF/manifest.xml").contains("content.xml"));
+        assert!(part("content.xml").contains("Kept date"));
+        assert!(part("content.xml").contains("<office:annotation>"));
+    }
+
+    #[test]
+    fn strip_refuses_a_part_it_cannot_read() {
+        let mut z = ZipOut::new();
+        z.add("word/people.xml", b"<a w:author='Mallory'></b>")
+            .unwrap();
+        let err = run(Blob::new(z.finish().unwrap(), DOCX)).unwrap_err();
+        assert_eq!(err.code, "E-OFFICE-STRIP-XML");
     }
 
     #[test]
