@@ -3892,7 +3892,7 @@
       cells += c;
       r++;
       if (r > MAXR) throw new LimitError(`This file has more than ${MAXR.toLocaleString("en-US")} rows, the most a sheet can hold. Split it first (the Split tool can do that).`);
-      if (cells > LIMIT.cells) throw new LimitError(`This file has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor holds in a browser tab. Split it first or open fewer columns.`);
+      if (cells > LIMIT.cells) throw new LimitError(`This file has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor can hold. Split it first or open fewer columns.`);
       if ((r & 1023) === 0 && performance.now() - t0 > 14) {
         if (progress) progress(pos / n);
         await tick(0);
@@ -3949,7 +3949,7 @@
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (max && total > max) { try { await reader.cancel(); } catch { /* ignore */ } throw new LimitError(`This workbook unpacks to more than ${fmtBytes(LIMIT.unzipped)} of data, more than this editor opens in a browser tab. Save it as CSV, or split it into smaller workbooks.`); }
+      if (max && total > max) { try { await reader.cancel(); } catch { /* ignore */ } throw new LimitError(`This workbook unpacks to more than ${fmtBytes(LIMIT.unzipped)} of data, more than this editor can open. Save it as CSV, or split it into smaller workbooks.`); }
       chunks.push(value);
     }
     const out = new Uint8Array(total);
@@ -3990,7 +3990,7 @@
         const out = e.method === 0 ? raw.slice() : e.method === 8 ? await inflateRaw(raw, left) : null;
         if (!out) throw new Error("unsupported compression");
         spent += out.length;
-        if (spent > (budget || LIMIT.unzipped)) throw new LimitError(`This workbook unpacks to more than ${fmtBytes(budget || LIMIT.unzipped)} of data, more than this editor opens in a browser tab. Save it as CSV, or split it into smaller workbooks.`);
+        if (spent > (budget || LIMIT.unzipped)) throw new LimitError(`This workbook unpacks to more than ${fmtBytes(budget || LIMIT.unzipped)} of data, more than this editor can open. Save it as CSV, or split it into smaller workbooks.`);
         return out;
       },
     };
@@ -4294,7 +4294,7 @@
         const inh = rowStyle || (colSt.size ? colSt.get(col) : null) || null;
         if (s) { if (s !== inh) out.st.push([row, col, s]); }
         else if (ca.s !== undefined && inh) out.st.push([row, col, PLAIN]);
-        if (++cells > limitCells) throw new LimitError(`This workbook has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor holds in a browser tab.`);
+        if (++cells > limitCells) throw new LimitError(`This workbook has more than ${(LIMIT.cells / 1e6).toFixed(0)} million cells, more than this editor can hold.`);
       }
       // merged cells: <mergeCells><mergeCell ref="A1:C2"/>…
       const rawMerges = [];
@@ -5757,8 +5757,8 @@
       h("div", { class: "ed-sheet-drop", role: "button", tabindex: "0", "aria-label": "Open a spreadsheet", onClick: () => fileIn.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } } },
         h("span", { class: "ed-sheet-drop-ico" }, ico("sheet", 30)),
         h("b", { text: "Open a spreadsheet" }),
-        h("span", { class: "ed-sheet-drop-sub", text: TOUCH ? "Choose a CSV, TSV, Excel (.xlsx), OpenDocument (.ods) or JSON file." : "Drop a CSV, TSV, Excel (.xlsx), OpenDocument (.ods) or JSON file here, choose one, or paste." }),
-        h("span", { class: "ed-sheet-drop-sub ed-sheet-drop-priv", text: "Everything stays in this tab. Nothing is uploaded." })),
+        h("span", { class: "ed-sheet-drop-sub", text: TOUCH ? "Excel, OpenDocument, CSV, TSV or JSON." : "Drop a file here, choose one, or paste. Excel, OpenDocument, CSV, TSV or JSON." }),
+        h("span", { class: "ed-sheet-drop-sub ed-sheet-drop-priv", text: "Files stay on this device." })),
       ui.emptyErr,
       h("div", { class: "ed-sheet-empty-actions" },
         h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--primary", onClick: () => fileIn.click() }, ico("fileIn", 16), h("span", { text: "Choose a file" })),
@@ -6705,7 +6705,7 @@
       actions.push({ label: "Cancel", onClick: (cl) => cl.close() }, { label: "Save", kind: "primary", onClick: save });
       const ctl = dialog({
         title: old ? `Note on ${a1(r, c)}` : `New note on ${a1(r, c)}`, cls: "ed-sheet-dlg--sm",
-        body: h("div", { class: "ed-sheet-form" }, ta, h("p", { class: "ed-sheet-dlg-text", text: `Shown when the cell is selected or pointed at. ${MOD}Enter saves. Kept in XLSX and ODS files, not in CSV.` })),
+        body: h("div", { class: "ed-sheet-form" }, ta, h("p", { class: "ed-sheet-dlg-text", text: `${MOD}Enter saves. Kept in XLSX and ODS files, not in CSV.` })),
         actions,
       });
       ta.setSelectionRange(ta.value.length, ta.value.length);
@@ -9275,7 +9275,7 @@
       const list = h("div", { class: "ed-sheet-cflist", role: "list", "aria-label": "Rules on this sheet" });
       const render = () => {
         list.textContent = "";
-        if (!sh.cf.length) { list.append(h("p", { class: "ed-sheet-dlg-text", text: "No rules on this sheet yet. A rule colours the cells of a range by their values; where rules overlap, the higher one wins." })); return; }
+        if (!sh.cf.length) { list.append(h("p", { class: "ed-sheet-dlg-text", text: "No rules yet. A rule colours cells by their values." })); return; }
         sh.cf.forEach((rule, i) => {
           list.append(h("div", { class: "ed-sheet-cfitem", role: "listitem" }, cfSwatch(rule),
             h("div", { class: "ed-sheet-cfdesc" }, h("strong", { text: cfDescribe(rule) }), h("span", { text: rangesText(rule.ranges) })),
@@ -9494,7 +9494,7 @@
       if (!book.sheets.length) return;
       dialog({
         title: "Start a new workbook?", cls: "ed-sheet-dlg--sm", focusBtn: "Cancel",
-        body: h("p", { class: "ed-sheet-dlg-text", text: "This closes every sheet and clears your undo history. Export first if you want to keep this workbook." }),
+        body: h("p", { class: "ed-sheet-dlg-text", text: "This closes every sheet and clears your undo history. Export first to keep this workbook." }),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Start new", kind: "primary", onClick: (c) => { c.close(); clearAll(); } }],
       });
     }
@@ -9558,7 +9558,7 @@
         body: h("div", { class: "ed-sheet-form" },
           list, addBtn,
           h("label", { class: "ed-sheet-check" }, hdr, "Row 1 is a header (keep it on top)"),
-          h("p", { class: "ed-sheet-dlg-text", text: "Whole rows move together. Rows that tie on the first column are ordered by the next. Empty cells go last." })),
+          h("p", { class: "ed-sheet-dlg-text", text: "Whole rows move together. Empty cells go last." })),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Sort", kind: "primary", onClick: (c) => { c.close(); sortBy(rows.map((k) => ({ c: +k.sel.value, asc: k.ord.value === "a" })), undefined, hdr.checked); } }],
       });
     }
@@ -9887,7 +9887,7 @@
       const render = () => {
         list.textContent = "";
         const all = [...book.names.values()].sort((a, b) => a.name.localeCompare(b.name));
-        if (!all.length) { list.append(h("p", { class: "ed-sheet-dlg-text", text: "No names yet. Name a range (Sales for C2:C25) and formulas can use it: =SUM(Sales). Typing a name into the cell box at the top left also names the selected cells." })); return; }
+        if (!all.length) { list.append(h("p", { class: "ed-sheet-dlg-text", text: "No names yet. Name a range, such as Sales for C2:C25, then use it in formulas: =SUM(Sales)." })); return; }
         for (const N of all) {
           const rg = nameRange(N);
           list.append(h("div", { class: "ed-sheet-cfitem ed-sheet-nameitem", role: "listitem", dataset: { name: N.name } },
@@ -10035,7 +10035,7 @@
       dialog({
         title: "Remove duplicates", cls: "ed-sheet-dlg--sm",
         body: h("div", { class: "ed-sheet-form" },
-          h("p", { class: "ed-sheet-dlg-text", text: `Rows ${s.r0 + 1}–${s.r1 + 1}, columns ${colName(s.c0)}–${colName(s.c1)}. A row whose ticked columns repeat an earlier row is removed; the rows below move up.` }),
+          h("p", { class: "ed-sheet-dlg-text", text: `Rows ${s.r0 + 1}–${s.r1 + 1}, columns ${colName(s.c0)}–${colName(s.c1)}. Rows whose ticked columns repeat an earlier row are removed.` }),
           h("label", { class: "ed-sheet-check" }, hdr, "The first row is a header"),
           h("span", { class: "ed-sheet-field", text: "Columns to compare" }), cols,
           h("label", { class: "ed-sheet-check" }, mc, "Match case (and surrounding spaces count)")),
@@ -10791,7 +10791,7 @@
       if (!sh.cellCount() && !sh.fx.size) { cmd.deleteSheet(sh); return; }
       dialog({
         title: `Delete ${sh.name}?`, cls: "ed-sheet-dlg--sm", focusBtn: "Cancel",
-        body: h("p", { class: "ed-sheet-dlg-text", text: "Its cells go with it, and formulas on other sheets that point at it show #REF!. You can undo this." }),
+        body: h("p", { class: "ed-sheet-dlg-text", text: "Formulas on other sheets that point at it will show #REF!. You can undo this." }),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Delete sheet", kind: "danger", onClick: (c) => { c.close(); cmd.deleteSheet(sh); } }],
       });
     }
@@ -10886,7 +10886,7 @@
     // The engine speaks to the command line too; keep its sentence, drop advice about flags, builds and cargo.
     const friendlyEngine = (e) => {
       const code = (e && e.code) || "";
-      if (code === "E-LIMIT-DEPTH") return "It is nested far deeper than a real workbook (groups or elements inside each other hundreds of times), so it was not opened.";
+      if (code === "E-LIMIT-DEPTH") return "It is nested far deeper than a real workbook, so it was not opened.";
       if (/^E-LIMIT-(PAGES|PIXELS|ENTRIES)/.test(code)) return "It holds more than this editor opens at once, so it was not opened.";
       if (/^E-LIMIT/.test(code)) return "It unpacks to far more data than its size suggests (it looks like a zip bomb), so it was not opened.";
       if (code === "E-NO-ROUTE") return "It is not a workbook this editor can read.";
@@ -10943,7 +10943,7 @@
       if (kind === "xls") throw Object.assign(new Error("Old Excel files (.xls) are not supported. Save the file as .xlsx in Excel, Numbers or LibreOffice, then open it here."), { code: "E-SHEET-XLS" });
       if (kind === "numbers") throw Object.assign(new Error("Numbers files cannot be opened here. In Numbers, choose File › Export To › Excel, then open the .xlsx file."), { code: "E-SHEET-NUMBERS" });
       if (kind === "other") throw Object.assign(new Error(`${file.name} is not a spreadsheet this editor can open. It opens CSV, TSV, Excel (.xlsx), OpenDocument (.ods) and JSON files.`), { code: "E-SHEET-TYPE" });
-      if ((kind === "xlsx" || kind === "ods") && !zip) throw Object.assign(new Error(`${file.name} is named like a${kind === "xlsx" ? "n Excel" : "n OpenDocument"} workbook, but it is not one: a real .${kind} file is a zip package. If it holds comma-separated text, rename it to .csv.`), { code: "E-SHEET-NOT-ZIP" });
+      if ((kind === "xlsx" || kind === "ods") && !zip) throw Object.assign(new Error(`${file.name} is named like a${kind === "xlsx" ? "n Excel" : "n OpenDocument"} workbook, but it is not one. If it holds comma-separated text, rename it to .csv.`), { code: "E-SHEET-NOT-ZIP" });
       if ((kind === "xlsx" || kind === "ods") && file.size > LIMIT.bookBytes) throw Object.assign(new Error(`${file.name} is ${fmtBytes(file.size)}. This editor opens workbooks up to ${fmtBytes(LIMIT.bookBytes)} in a browser tab; save it as CSV or split it first.`), { code: "E-SHEET-LIMIT" });
       if (kind !== "xlsx" && kind !== "ods" && file.size > LIMIT.csvBytes) throw Object.assign(new Error(`${file.name} is ${fmtBytes(file.size)}. This editor opens text files up to ${fmtBytes(LIMIT.csvBytes)} in a browser tab; split it first (the Split tool can).`), { code: "E-SHEET-LIMIT" });
       if (kind === "csv" || kind === "tsv") {
@@ -10999,7 +10999,7 @@
           if (d.af) { applyReadFilter(sh, d.af); if (d.af.skipped) warnings.push(`${sh.name}: ${d.af.skipped} filter${d.af.skipped === 1 ? " was" : "s were"} left out (by date group, percent or colour). Its rows are shown.`); }
           sheets.push(sh);
         }
-        if (eng.status === "rejected") warnings.push("The engine could not check this file (it may not be downloaded yet), so it was read by the editor alone.");
+        if (eng.status === "rejected") warnings.push("The engine could not check this file, so some details may be missing.");
       } else if (eng.status === "fulfilled") {
         for (const d of eng.value) {
           const sh = new Sheet(book.uniqueName(d.name || stem));
@@ -11224,12 +11224,12 @@
 
     /* ------------------------------------------------ export */
     const EXPORTS = [
-      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen, hidden and grouped rows and columns, named ranges, pivot tables, conditional formatting, validation, notes and charts." },
-      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Every sheet, with formulas, fonts and colours, fills, borders, merged cells, alignment, number formats, column widths, frozen, hidden and grouped rows and columns, named ranges, pivot tables, conditional formatting, notes, and validation with dropdown lists. Charts are kept only in the Excel workbook. LibreOffice and Google Sheets open it." },
+      { id: "xlsx", label: "Excel workbook", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", note: "Formulas, formatting, pivot tables and charts." },
+      { id: "ods", label: "OpenDocument", ext: "ods", mime: "application/vnd.oasis.opendocument.spreadsheet", note: "Formulas, formatting and pivot tables. Charts are kept only in the Excel workbook." },
       { id: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", note: "This sheet only, as values: CSV has no formulas, formatting or other sheets." },
       { id: "tsv", label: "TSV", ext: "tsv", mime: "text/tab-separated-values;charset=utf-8", note: "This sheet only, as values, separated by tabs." },
       { id: "json", label: "JSON", ext: "json", mime: "application/json", note: "Values only. One sheet becomes an array; several, an object keyed by sheet name." },
-      { id: "pdf", label: "PDF", ext: "pdf", mime: "application/pdf", note: `Values as shown, with the cells' looks, merged cells and charts; hidden and filtered-out rows are left out (up to ${LIMIT.pdfRows.toLocaleString("en-US")} rows a sheet). Made by the engine.` },
+      { id: "pdf", label: "PDF", ext: "pdf", mime: "application/pdf", note: `Values and formatting as shown, without hidden rows (up to ${LIMIT.pdfRows.toLocaleString("en-US")} rows a sheet).` },
     ];
     async function buildExport(fmt, o, P) {
       const sh = S.cur;
@@ -11325,9 +11325,9 @@
             sel.addEventListener("change", () => { o.delim = sel.value; });
             optsBox.append(h("label", { class: "ed-sheet-field" }, h("span", { text: "Separator" }), sel));
           }
-          optsBox.append(chk("Protect against formula injection", "guard", "Text that starts with = + - or @ gets a leading ' so Excel and Sheets show it as text instead of running it. Turn off only for a program that needs the raw text."));
+          optsBox.append(chk("Protect against formula injection", "guard", "Adds a leading ' to text that starts with = + - or @, so a spreadsheet cannot run it as a formula."));
           if (fmt === "csv") optsBox.append(chk("Add a byte-order mark", "bom", "Excel needs it to read accents and other non-English letters correctly."));
-          optsBox.append(chk("Numbers as shown", "shown", "1,234.50 and $5.00 instead of 1234.5 and 5. Plain numbers are easier for other programs."));
+          optsBox.append(chk("Numbers as shown", "shown", "1,234.50 and $5.00 instead of 1234.5 and 5."));
           if (sh.view) optsBox.append(chk("Only the rows the filter shows", "visibleOnly"));
           if (book.sheets.length > 1) optsBox.append(h("p", { class: "ed-sheet-dlg-text", text: `Exports ${sh.name}. Switch sheets to export another.` }));
         } else if (fmt === "json") {

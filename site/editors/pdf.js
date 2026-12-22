@@ -2026,7 +2026,7 @@
         h("span", { class: "ed-pdf-drop-ico" }, ico("fileIn", 30)),
         h("b", { text: "Open a PDF" }),
         h("span", { class: "ed-pdf-drop-sub", text: `${TOUCH ? "Choose PDFs or pictures, or paste them." : "Drop PDFs or pictures here, choose files, or paste."} PNG, JPEG and WebP become pages.` }),
-        h("span", { class: "ed-pdf-drop-sub ed-pdf-drop-priv", text: "Everything stays in this tab. Nothing is uploaded." })),
+        h("span", { class: "ed-pdf-drop-sub ed-pdf-drop-priv", text: "Files stay on this device." })),
       h("div", { class: "ed-pdf-empty-actions" },
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary", onClick: () => emptyInput.click() }, ico("plus", 16), h("span", { text: "Choose files" })),
         h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
@@ -4023,7 +4023,7 @@
       }
       return out;
     }
-    const REDACT_COPY = `Removes what is under the box for good, but only when you export. Each page with a redaction becomes a ${REDACT_DPI} dpi picture with the black box burned in, so the text, images and marks under it are gone from the file, not just hidden. The rest of that page can then no longer be selected or searched. Other pages keep their text. Until you export, undo still works.`;
+    const REDACT_COPY = `On export, everything under the box is removed for good. The page becomes a ${REDACT_DPI} dpi picture, so its text can no longer be selected or searched.`;
     const MARK_NAMES = { text: "Text", note: "Note", underline: "Underline", strike: "Strike-out", ink: "Drawing", highlight: "Highlight", rect: "Rectangle", ellipse: "Ellipse", line: "Line", arrow: "Arrow", whiteout: "White-out", redact: "Redaction", image: "Image", sig: "Signature", tedit: "Text edit" };
 
     function inspOrganize() {
@@ -4044,7 +4044,7 @@
             actBtn("filePlus", "Pages from file…", () => pickFiles(insertAfterSelection())),
             n === 1 ? actBtn("pencil", "Edit page", () => openPage(ids[0])) : actBtn("close", "Clear selection", () => { S.sel = new Set(); refreshSelection(); }))));
       } else {
-        out.push(section("Pages", h("p", { class: "ed-pdf-hint", text: TOUCH ? "Tap a page to select it. Use the circle on a page to add or remove it from the selection, and drag its grip to reorder pages, even between files. Double-tap a page to write on it." : "Click a page to select it. Shift-click selects a range, ⌘/Ctrl-click adds one. Drag pages to reorder them, even between files. Double-click a page to write on it." }),
+        out.push(section("Pages", h("p", { class: "ed-pdf-hint", text: TOUCH ? "Tap a page to select it, or its circle to select several. Drag the grip to reorder. Double-tap to write on it." : "Click a page to select it; Shift or ⌘/Ctrl selects several. Drag to reorder. Double-click to write on it." }),
           h("div", { class: "ed-pdf-actgrid" },
             actBtn("filePlus", "Add file…", () => pickFiles(S.pages.length)),
             actBtn("plus", "Blank page at end", () => insertBlank(S.pages.length)),
@@ -4076,7 +4076,7 @@
         const ctl = markControls(a.type, acc);
         out.push(section(a.dateFmt ? "Date" : MARK_NAMES[a.type], ...ctl,
           a.dateFmt ? fld("Format", segField(DATE_FORMATS.map(([v]) => [v, fmtDate(v)]), a.dateFmt, (v) => patchAnnot({ text: fmtDate(v), dateFmt: v }, "Change date", undefined, true))) : null,
-          a.type === "whiteout" ? h("p", { class: "ed-pdf-hint", text: "Cosmetic only: it paints white over the page. The text under it stays in the file and can still be selected or copied. Use Redact to remove it for good." }) : null,
+          a.type === "whiteout" ? h("p", { class: "ed-pdf-hint", text: "Only covers the text, which can still be selected and copied. Use Redact to remove it for good." }) : null,
           a.type === "redact" ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: REDACT_COPY }) : null,
           h("div", { class: "ed-pdf-actgrid" },
             a.type === "text" ? actBtn("pencil", "Edit text", () => startEdit(a.id)) : null,
@@ -4089,7 +4089,7 @@
         void TX.none;
         const eds = p.annots.filter((a) => a.type === "tedit");
         out.push(section("Edit text",
-          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. When you export, the old words are taken out of the file and the new ones are written in their place: in the same font when it has every letter you type, otherwise in the closest standard font. ${TOUCH ? "Tap" : "Click"} a picture to replace or remove it.` }),
+          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. Letters missing from its font use the closest standard font. ${TOUCH ? "Tap" : "Click"} a picture to replace or remove it.` }),
           TX.none ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: "This page has no text or pictures that can be changed." }) : null,
           eds.length ? h("ul", { class: "ed-pdf-tedit-list", "aria-label": "Changed on this page" }, ...eds.map((a) => h("li", {},
             h("span", { class: "ed-pdf-tedit-was", text: a.pic ? "Picture" : a.orig }), h("span", { class: "ed-pdf-tedit-now", text: a.pic ? (a.img ? `Replaced${S.assets.get(a.img)?.name ? ` with ${S.assets.get(a.img).name}` : ""}` : "(removed)") : a.text || "(removed)" }),
@@ -4116,7 +4116,7 @@
       }
       out.push(section(`Page ${idx + 1} of ${S.pages.length}`,
         h("p", { class: "ed-pdf-hint", text: `${Math.round(fr.W)} × ${Math.round(fr.H)} pt${hasBox(p) ? ` (${p.box.crop ? "cropped" : "resized"} from ${Math.round(ps.w)} × ${Math.round(ps.h)})` : ""}${p.rot ? ` · turned ${p.rot}°` : ""}${src ? ` · ${src.name}` : p.blank ? " · blank page" : ""}` }),
-        pageHasRedact(p) ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: `${plural(p.annots.filter(isRedact).length, "redaction")} on this page. On export it becomes a ${REDACT_DPI} dpi picture and the covered content is removed.` }) : null,
+        pageHasRedact(p) ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: `${plural(p.annots.filter(isRedact).length, "redaction")} on this page. On export the covered content is removed for good.` }) : null,
         h("div", { class: "ed-pdf-actgrid" },
           actBtn("rotL", "Rotate left", () => rotatePages([p.id], -90)),
           actBtn("rotR", "Rotate right", () => rotatePages([p.id], 90)),
@@ -4133,7 +4133,7 @@
       ui.inspector.textContent = "";
       ui.inspector.classList.toggle("is-open", S.sheet);
       ui.sheetHandle.hidden = !S.sheet;
-      if (!S.pages.length) { ui.inspector.append(section("", h("p", { class: "ed-pdf-hint", text: "Open a PDF to start. Reorder, rotate and delete pages, write on them, sign, then export a real PDF." }))); return; }
+      if (!S.pages.length) { ui.inspector.append(section("", h("p", { class: "ed-pdf-hint", text: "Open a PDF to start." }))); return; }
       ui.inspector.append(...(S.view === "organize" ? inspOrganize() : inspPage()));
     }
 
@@ -4188,7 +4188,7 @@
       if (!S.pages.length) return;
       dialog({
         title: "Start a new document?", cls: "ed-pdf-dlg--sm",
-        body: h("p", { class: "ed-pdf-dlg-text", text: "This closes the open pages and clears your undo history. Your saved signatures stay. Export first if you want to keep your edits." }),
+        body: h("p", { class: "ed-pdf-dlg-text", text: "This closes the open pages and clears your undo history. Export first to keep your edits." }),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Start new", kind: "primary", onClick: (c) => { c.close(); clearSession(); } }],
       });
     }
@@ -4311,7 +4311,7 @@
           fld("Page size", sizeSel, orSeg),
           rangeSeg ? fld("Apply to", rangeSeg) : null,
           result,
-          h("p", { class: "ed-pdf-hint", text: "Cropping hides the edges; they stay in the file. To take them out for good, use Redact, or choose Flatten to images when you export." }))),
+          h("p", { class: "ed-pdf-hint", text: "Cropping hides the edges; they stay in the file. Use Redact to remove them for good." }))),
         onClose: () => { cropPreview = null; window.removeEventListener("resize", refit); },
         actions: [
           { label: "Reset", onClick: () => { crop = [0, 0, 0, 0]; paper = sizeSel.value = ""; orient = "auto"; draw(); } },
@@ -4354,7 +4354,7 @@
         const finish = (v) => { if (!done) { done = true; resolve(v); } };
         const dlg = dialog({
           title: "This PDF is password-protected", cls: "ed-pdf-dlg--sm",
-          body: h("div", {}, h("p", { class: "ed-pdf-dlg-text", text: `${name} needs a password before its pages can be shown. It is checked here, in this tab.` }), input, err, EP.meter({})),
+          body: h("div", {}, h("p", { class: "ed-pdf-dlg-text", text: `${name} needs a password.` }), input, err, EP.meter({})),
           onClose: () => finish(null),
           actions: [
             { label: "Skip file", onClick: (c) => c.close() },
@@ -4371,7 +4371,7 @@
                 } catch (e) {
                   const info = engineErr(e);
                   err.hidden = false;
-                  err.textContent = /password|encrypt/i.test(info.message + info.code) ? "That password did not work. Check it and try again." : `${info.message}`;
+                  err.textContent = /password|encrypt/i.test(info.message + info.code) ? "That password did not work." : `${info.message}`;
                   c.btns.go.disabled = false; c.btns.go.textContent = "Unlock";
                   input.select();
                 }
@@ -4462,7 +4462,7 @@
         canvas = null;
         if (tab === "draw") {
           canvas = h("canvas", { class: "ed-pdf-sig-canvas", "aria-label": "Draw your signature here with the mouse, a pen or your finger", role: "img" });
-          panel.append(canvas, h("div", { class: "ed-pdf-sig-bar" }, inkSwatches(), h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { strokes = []; drawCanvas(); syncTabs(); } }, "Clear")), h("p", { class: "ed-pdf-hint", text: "Sign above the line. It is kept as vector strokes, so it stays sharp at any size." }));
+          panel.append(canvas, h("div", { class: "ed-pdf-sig-bar" }, inkSwatches(), h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-btn--sm", onClick: () => { strokes = []; drawCanvas(); syncTabs(); } }, "Clear")), h("p", { class: "ed-pdf-hint", text: "Sign above the line." }));
           const cvs = canvas;
           requestAnimationFrame(() => {
             if (canvas !== cvs || !cvs.isConnected) return;
@@ -4487,7 +4487,7 @@
             const bad = badChars();
             warn.hidden = !bad.length;
             if (bad.length) warn.textContent = `${bad.join(" ")} ${bad.length === 1 ? "is" : "are"} not in the ${SIG_FONTS[fontIdx].name.toLowerCase()} handwriting font, so ${bad.length === 1 ? "it" : "they"} would look different. Try the other style, or use Draw or Upload.`;
-            note.textContent = fontsOk === null ? "Loading the handwriting fonts…" : fontsOk ? "Typed signatures use two bundled handwriting fonts, so they look the same on every device. They are saved as a sharp picture with a clear background." : "The handwriting fonts could not be loaded, so a typed signature would not look like the preview. Check your connection and reopen this dialog, or use Draw or Upload.";
+            note.textContent = fontsOk === null ? "Loading the handwriting fonts…" : fontsOk ? "" : "The handwriting fonts could not be loaded. Check your connection and reopen this, or use Draw or Upload.";
             syncTabs();
           };
           const input = h("input", { type: "text", class: "ed-pdf-input", "aria-label": "Your name", placeholder: "Type your name", value: typed, maxlength: "40", autocomplete: "off", onInput: () => { typed = input.value; paint(); } });
@@ -4928,8 +4928,8 @@
           formNote.hidden = !forms.length;
           const filled = forms.reduce((n, sc) => n + filledCount(sc), 0), total = forms.reduce((n, sc) => n + sc.form.fields.length, 0);
           formNote.textContent = !forms.length ? "" : o.flatten ? `Form: ${filled} of ${total} fields filled. They become part of the page pictures.`
-            : !kept ? `Form: ${filled} of ${total} fields filled. Pages were added, copied or combined with another file, so the fields are flattened: their values become part of the page and can no longer be edited.`
-            : o.flattenForm ? `Form: ${filled} of ${total} fields filled. Flattened, the values become part of the page and can no longer be edited.`
+            : !kept ? `Form: ${filled} of ${total} fields filled. Because pages were added or combined, the values become part of the page and can no longer be edited.`
+            : o.flattenForm ? `Form: ${filled} of ${total} fields filled. The values become part of the page and can no longer be edited.`
             : `Form: ${filled} of ${total} fields filled. The fields stay fillable in any PDF reader.`;
           for (const b of formSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.v === "flat") === o.flattenForm));
         }
@@ -4941,8 +4941,8 @@
         const redPages = (o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages).filter(pageHasRedact).length;
         redNote.hidden = !redPages;
         if (redPages) redNote.textContent = o.flatten
-          ? `${plural(redPages, "page")} with a redaction: the black boxes are burned into the picture, so what is under them is gone.`
-          : `${plural(redPages, "page")} with a redaction will be rebuilt as ${REDACT_DPI} dpi pictures with the boxes burned in. The text, images and marks under the boxes are removed from the file. Those pages can no longer be selected or searched; your other pages keep their text. Bookmarks and form fields are not kept in a file with redactions.`;
+          ? `${plural(redPages, "page")} with a redaction: what is under the boxes is removed for good.`
+          : `${plural(redPages, "page")} with a redaction will become ${REDACT_DPI} dpi pictures. Everything under the boxes is removed for good, and those pages can no longer be selected or searched. Bookmarks and form fields are not kept.`;
         for (const b of modeSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.textContent === "Flatten to images") === o.flatten));
         if (rangeSeg) for (const b of rangeSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String((o.range === "sel") === /selected/.test(b.textContent)));
         for (const b of dpiSeg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.textContent === `${o.dpi} dpi`));

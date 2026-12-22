@@ -162,7 +162,7 @@
     const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
     return {
       message: `This file could not be read: it looks damaged, or it is not really ${article(what)} ${what}.`,
-      hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
+      hint: `If it opens elsewhere, export it again and retry.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
     };
   }
   // A file whose name promises the format the tool needs but whose bytes are something else
@@ -178,7 +178,7 @@
     const got = { txt: "plain text", bin: "unknown data", unknown: "unknown data" }[m[1].toLowerCase()] || m[1].toUpperCase();
     return {
       message: `${input} is not really a${/^[aeiou]/i.test(ext) ? "n" : ""} ${ext.toUpperCase()} file: its contents read as ${got}. It may be damaged, or renamed from another kind of file.`,
-      hint: "Open it in the app that made it and save or export it again, then try once more.",
+      hint: "Open it in the app that made it, export it again and retry.",
     };
   }
   const errInfo = (e) => {
@@ -196,7 +196,7 @@
       const name = c === "hevc" ? "HEVC (H.265)" : c ? c.toUpperCase() : "a codec this engine cannot decode";
       return {
         message: `This video is ${name}${c === "hevc" ? ", the format iPhones record in by default" : ""}. The in-browser engine decodes only H.264, VP8, VP9 and AV1 pictures, so it cannot make a GIF, a thumbnail or frames from this file.`,
-        hint: `${c === "hevc" ? "This browser cannot decode it either; Safari, or Chrome or Edge on a Mac or Windows PC, can, and then these tools work here. " : ""}Trim video, Convert video container, Extract audio, Remove video metadata and Video info still work on it: they copy the video without decoding it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.`,
+        hint: `${c === "hevc" ? "Open this page in Safari, or in Chrome or Edge on a Mac or Windows PC. " : ""}Trim, Convert container, Extract audio and Remove metadata still work on it. To record H.264 on an iPhone: Settings › Camera › Formats › Most Compatible.`,
       };
     }
     if (code === "E-VIDEO-REMUX-CODEC") {
@@ -212,7 +212,7 @@
       };
     }
     if (code === "E-VIDEO-FORMAT") {
-      return { message: "This file could not be read as a video: it is not an MP4, MOV, WebM or Matroska file, or it is damaged.", hint: "If it plays elsewhere, save or export it again as MP4, then try once more." };
+      return { message: "This file could not be read as a video: it is not an MP4, MOV, WebM or Matroska file, or it is damaged.", hint: "If it plays elsewhere, export it again as MP4 and retry." };
     }
     if (code === "E-VIDEO-REMUX-PAIR") {
       return { hint: "Pick MP4, MOV, MKV or WebM as the target." };
@@ -500,7 +500,7 @@
      * audio edits run on `audio`; the waveform image needs PNG too, which `ml` has. */
     "video-trim": {
       accept: VIDEO_IN, tools: ["video.trim"], preview: true, label: "Trim", manual: true, sample: "video", sampleValues: { start: "1", end: "2.5" }, ready: noCut,
-      help: "Nothing is re-encoded, so the cut starts at the key frame at or before your start time (often up to a second or two early).",
+      help: "The cut can start a second or two early, at the nearest key frame.",
       scrub: { start: "Set start", end: "Set end" }, range: { start: "start", end: "end" },
       opts: [TIME("start", "Start (seconds or m:ss)", "0"), TIME("end", "End (blank = to the end)", "")],
       job: (v) => ({ pipeline: { steps: [{ tool: "video.trim", opts: cutOpts(v) }] } }),
@@ -581,7 +581,7 @@
     },
     "video-compress": {
       accept: VIDEO_IN, tools: ["video.replace-audio"], outFmt: "mp4", preview: true, label: "Compress", sample: "video", compareSize: true,
-      help: "Your browser re-encodes the picture as H.264 MP4 at the size and quality you choose; the sound is copied from the original untouched. iPhone (HEVC) videos work in Safari, and in Chrome or Edge on a Mac or Windows PC.",
+      help: "Makes an H.264 MP4; the sound is not changed. iPhone (HEVC) videos need Safari, or Chrome or Edge on a Mac or Windows PC.",
       opts: [
         { key: "size", label: "Size", type: "select", def: "720", choices: [["0", "Same as the original"], ["1080", "1080p (Full HD)"], ["720", "720p (good for sharing)"], ["480", "480p (smallest)"]] },
         { key: "quality", label: "Quality", type: "select", def: "balanced", choices: [["small", "Smaller file"], ["balanced", "Balanced"], ["high", "High quality"]] },
@@ -979,7 +979,7 @@
             for (;;) {
               const { value, done } = await reader.read();
               if (done) break;
-              if (have + value.length > f.bytes) throw mlErr("E-ML-MODEL-HASH", "The download is larger than the model, so it is not the expected file. It was not kept.", "Try again, or choose the file yourself.", true);
+              if (have + value.length > f.bytes) throw mlErr("E-ML-MODEL-HASH", "The download is not the expected file, so it was not kept.", "Try again, or choose the file yourself.", true);
               chunks.push(value);
               n += value.length;
               have += value.length;
@@ -1173,7 +1173,7 @@
   }
   function sampleZip() {
     return new File([zipStore([
-      ["sample/readme.txt", "This archive was made in your browser by Oxibench.\n"],
+      ["sample/readme.txt", "Made with Oxibench.\n"],
       ["sample/data/fruit.csv", "fruit,qty\napple,3\npear,5\n"],
       ["sample/notes.md", "# Notes\n\n- one\n- two\n"],
     ])], "sample-archive.zip", { type: "application/zip" });
@@ -1352,12 +1352,12 @@
   function sizeNote(manifest, mod, { fonts }) {
     if (!mod) return "";
     const wire = mod.gzip_bytes || mod.bytes;
-    if (loadedThisSession.has(mod.name)) return `Engine module “${mod.name}” is loaded. Files stay in this tab.`;
+    if (loadedThisSession.has(mod.name)) return "";
     const seen = fetchedBefore().has(mod.name);
-    const fontsNote = fonts && mod.fonts && mod.fonts.used && manifest.fonts ? ` Text rendering adds the ${mbs(manifest.fonts.bytes)} font pack once.` : "";
+    const fontsNote = fonts && mod.fonts && mod.fonts.used && manifest.fonts ? ` Plus a ${mbs(manifest.fonts.bytes)} font pack.` : "";
     return seen
-      ? `Uses engine module “${mod.name}” (${mbs(wire)}, downloaded before, usually from your browser cache).${fontsNote} Files stay in this tab.`
-      : `First run downloads the Rust engine module “${mod.name}”: about ${mbs(wire)} (${mbs(mod.bytes)} unpacked), once.${fontsNote} Your files are processed in this tab and never uploaded.`;
+      ? ""
+      : `Downloads ${mbs(wire)} on first use, then works offline.${fontsNote}`;
   }
 
   /** Inspect results (video.metadata, audio.loudness, audio.tags) as key/value rows. */
@@ -1876,7 +1876,7 @@
     const drop = ctx.fileDrop({
       accept: spec.accept || "", multiple: Boolean(spec.multiple),
       label: spec.multiple ? "Drop files here or click to browse" : "Drop a file here or click to browse",
-      hint: modelIds ? "Processed on this device by the Rust engine. Your files are never uploaded." : spec.browserFirst ? "Processed in this tab by your browser and the Rust engine. Nothing is uploaded." : "Processed in this tab by the Rust engine. Nothing is uploaded.",
+
       onFiles: addFiles,
       // Our own sample for kinds the shell cannot make (video, GIF, Office files, archives).
       // spec.sampleValues fills options that make the sample do something (Trim gets a range).
@@ -1943,9 +1943,9 @@
       mod = currentModule();
       const guess = mod || pickModule(manifest, { tools: toolsOf(spec, values), inFmts: [spec.inFmt || formatOf(manifest, `x${String(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
       if (files.length && !mod && toolsOf(spec, values).length + (spec.outFmt ? 1 : 0) > 0) {
-        engineNote.textContent = "This engine build has no module for these files and options. Check the file types, or use the command line in About.";
+        engineNote.textContent = "These files and options do not work together here. Check the file types, or use the command line in About.";
       } else if (modelIds && !modelsReady) {
-        engineNote.textContent = "Add the model first (above). It is stored on this device and reused.";
+        engineNote.textContent = "Add the model first (above).";
       } else {
         engineNote.textContent = sizeNote(manifest, mod || guess, spec) || "";
       }
@@ -1981,7 +1981,7 @@
       if (modelIds) job.timeout = 0;
       mod = currentModule();
       const tools = toolsOf(spec, values);
-      if (!mod) { showErr(siteErr("E-SITE-MODULE", "This engine build has no module for these files and options.", "Check the file types, or use the command line in About.")); return; }
+      if (!mod) { showErr(siteErr("E-SITE-MODULE", "These files and options do not work together here.", "Check the file types, or use the command line in About.")); return; }
       const extraJobs = spec.render === "inspect" ? spec.more || [] : [];
       await execute(job, extraJobs, tools.length ? mod.name : null);
     }
@@ -2174,7 +2174,7 @@
               readable = false;
             }
             checkCancel();
-            if (!readable) throw siteErr("E-SITE-VIDEO-DAMAGED", `${original.name} could not be read as a video: it looks damaged, or it is not really a video file.`, "If it plays elsewhere, save or export it again from the app that made it, then try once more.");
+            if (!readable) throw siteErr("E-SITE-VIDEO-DAMAGED", `${original.name} could not be read as a video: it looks damaged, or it is not really a video file.`, "If it plays elsewhere, export it again and retry.");
             throw siteErr("E-SITE-VIDEO-ENCODE", "This browser cannot re-encode this video.", "Use Safari, or Chrome or Edge on a Mac or Windows PC. iPhone videos (HEVC) need one of those.");
           }
           const asOutput = async () => ({ outputs: [{ name: copy.name, format: "mp4", input: original.name, data: await copy.arrayBuffer() }], summary: {} });
@@ -2210,7 +2210,7 @@
               plan.stills = ft.times.filter((_, i) => i % plan.everyNth === 0).map((t) => t + 1e-4);
               plan.single = false;
               if (ft.width * ft.height * plan.stills.length > 268e6) {
-                throw siteErr("E-VIDEO-FRAMES-TOO-MANY", `${plan.stills.length} frames of ${ft.width}×${ft.height} are too many to keep at once.`, "Take fewer frames: a larger step, fewer times, or a shorter stretch of the video.");
+                throw siteErr("E-VIDEO-FRAMES-TOO-MANY", `${plan.stills.length} frames of ${ft.width}×${ft.height} are too many to keep at once.`, "Use a larger step or a shorter stretch of the video.");
               }
             }
             if (plan.stills) {
@@ -2282,17 +2282,17 @@
         if (spec.render === "inspect") showInspect(inspect);
         else if (spec.render === "ocr-text") showOcrText(res, inputs[0]);
         else if (outs.length) showFiles(outs, inputs);
-        let note = viaBrowser ? " Your browser decoded the video (the engine cannot read HEVC itself)." : "";
+        let note = viaBrowser ? " Decoded by your browser." : "";
         if (spec.compareSize && outs.length === 1 && original && original.size > 0) {
           const after = outs[0].data.byteLength;
           note += after < original.size
             ? ` ${Math.max(1, Math.round((1 - after / original.size) * 100))}% smaller than the original.`
-            : " It is not smaller than the original, which is already well compressed: choose a smaller size or Smaller file.";
+            : " Not smaller than the original. Choose a smaller size or Smaller file.";
         }
         if (postNote && keptOriginal < outs.length) note += postNote;
         if (keptOriginal) note += keptOriginal === outs.length && outs.length === 1
-          ? " This PDF is already as small as this setting can make it, so you get the original back unchanged. Try Strong for a smaller file."
-          : ` ${keptOriginal} of ${outs.length} PDFs were already as small as this setting can make them; those are the originals, unchanged.`;
+          ? " This setting cannot make it smaller, so you get the original back. Try Strong."
+          : ` ${keptOriginal} of ${outs.length} PDFs could not be made smaller; those are the originals.`;
         finish(failures, warnings, elapsed, spec.render ? inspect.length : outs.length, note);
       } catch (e) {
         showCancel(false);
@@ -2464,7 +2464,6 @@
     let seq = 0;
     async function draw() {
       const my = ++seq;
-      const kind = await modelStore.kind();
       const nodes = [];
       for (const id of shown) {
         const m = MODELS[id];
@@ -2503,7 +2502,7 @@
             el("div", {}, el("dt", { text: "Size" }), el("dd", { class: "is-small", text: mbOf(total) })),
             el("div", {}, el("dt", { text: "Licence" }), el("dd", { class: "is-small", text: m.licence })),
             el("div", {}, el("dt", { text: "From" }), el("dd", { class: "is-small" }, link(`https://huggingface.co/${m.repo}`, "huggingface.co")))),
-          installed ? null : el("p", { class: "xw-note" }, "Downloading fetches the model from huggingface.co, which sees that request. Your own files are never sent anywhere. Or save the file", many ? "s" : "", " yourself (",
+          installed ? null : el("p", { class: "xw-note" }, "Downloads from huggingface.co; your files are not sent. Or save the file", many ? "s" : "", " yourself (",
             ...m.files.flatMap((f, i) => [i ? ", " : "", link(f.url, f.path.split("/").pop())]), ") and choose ", many ? "them" : "it", " here."),
           m.needsAccept && !installed ? el("label", { class: "sx-check" }, accept,
             el("span", {}, "I accept the ", link("https://creativecommons.org/licenses/by-sa/4.0/", m.licence), " licence of these weights")) : null,
@@ -2515,7 +2514,7 @@
       }
       if (my !== seq) return;
       cards.replaceChildren(...nodes);
-      foot.textContent = `Models are stored on this device only (${kind === "opfs" ? "Origin Private File System" : "IndexedDB"}), survive reloads, and then work offline.`;
+      foot.textContent = "Models are kept on this device and work offline.";
     }
     function paint(id) {
       const st = downloadState(id), b = bars.get(id);
@@ -2764,7 +2763,7 @@
     try { bitmap = await createImageBitmap(blob); } catch { throw mlErr("E-SITE-IMAGE", "This browser cannot read that file as an image: it looks damaged, or it is a format it does not know.", "Convert it to PNG or JPEG first."); }
     const w = bitmap.width, h = bitmap.height;
     try {
-      if (w * h > UPSCALE_MAX_IN) throw mlErr("E-SITE-PIXELS", `This image is ${(w * h / 1e6).toFixed(1)} megapixels; the AI upscaler takes up to ${UPSCALE_MAX_IN / 1e6} here (it would take very long and may run out of memory).`, "Resize it smaller first, or crop the part you need.");
+      if (w * h > UPSCALE_MAX_IN) throw mlErr("E-SITE-PIXELS", `This image is ${(w * h / 1e6).toFixed(1)} megapixels; the AI upscaler takes up to ${UPSCALE_MAX_IN / 1e6} here .`, "Resize it smaller first, or crop the part you need.");
       const [out, og] = canvasOf(w * scale, h * scale);
       const tiles = [];
       for (let y = 0; y < h; y += TILE_CORE) for (let x = 0; x < w; x += TILE_CORE) tiles.push([x, y]);
@@ -2854,7 +2853,7 @@
   }
 
   /* ------------------------------------------------ E.ml (local ML tools) */
-  const OCR_LANG = "Reads English and other text in plain Latin letters. Other scripts (Cyrillic, Arabic, Bangla, Chinese…) and most accented letters are not read correctly.";
+  const OCR_LANG = "Reads plain Latin letters only. Accented letters and other scripts (Arabic, Bangla, Chinese…) come out wrong.";
   const ML_SPECS = {
     "transcribe": {
       accept: "audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.mp4,.m4v,.mov,.webm,.mkv",
@@ -2863,7 +2862,7 @@
         { key: "model", label: "Model", type: "select", def: "tiny", choices: [["tiny", "Tiny: faster (154 MB)"], ["base", "Base: more accurate (293 MB)"]] },
         { key: "language", label: "Spoken language", type: "select", def: "auto", choices: LANGUAGES },
       ],
-      help: "On a recent laptop, a 1-minute clip takes about 30 seconds with tiny and about 1 minute with base; slower computers and phones take longer. It needs about 2 GB of free memory. Files up to 1 hour. Check the text: the models mishear names and unclear speech.",
+      help: "A 1-minute clip takes about 30 seconds with tiny and 1 minute with base on a recent laptop. Up to 1 hour; needs about 2 GB of free memory. Check names and unclear speech.",
       custom: transcribeTool,
     },
     "upscale": {
@@ -2873,7 +2872,7 @@
         { key: "scale", label: "Enlarge", type: "select", def: "4", choices: [["2", "2× (width and height doubled)"], ["4", "4×"]] },
         { key: "format", label: "Save as", type: "select", def: "png", choices: [["png", "PNG (lossless)"], ["jpeg", "JPEG (smaller)"], ["webp", "WebP (smaller)"]] },
       ],
-      help: `Real-ESRGAN redraws edges and texture; it invents detail, so it is not for evidence or small text you must read exactly. Images up to ${UPSCALE_MAX_IN / 1e6} megapixels; on a recent laptop each megapixel takes 2 to 3 minutes.`,
+      help: `The added detail is invented, so do not rely on it for evidence or small text. Up to ${UPSCALE_MAX_IN / 1e6} megapixels, 2 to 3 minutes each on a recent laptop.`,
       custom: upscaleTool,
     },
     "ocr-pdf": {

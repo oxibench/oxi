@@ -77,7 +77,7 @@ window.OXI_CATS = [
   add("image-compress", "image", "Compress image", "Make photos smaller: set the quality or a target file size, and see the savings.", "smaller jpeg webp reduce optimize", "image:compress", "oxi image compress photo.jpg --quality 75 -o small.jpg", P);
   add("image-convert", "image", "Convert image", "Change between PNG, JPEG, WebP, BMP and ICO.", "png jpg webp bmp ico format", "image:convert", "oxi photo.png photo.webp", P);
   // The id keeps its old name (links, recents and favourites point at it); it now runs in the browser.
-  add("apple-heic", "image", "HEIC to JPEG", "Turn iPhone photos (HEIC) into JPEG, PNG or WebP, decoded by this browser.", "heic heif iphone jpeg jpg convert photo apple", "image:heic", "oxi IMG_0001.heic IMG_0001.jpg", { popular: true, badge: "NEW" });
+  add("apple-heic", "image", "HEIC to JPEG", "Turn iPhone photos (HEIC) into JPEG, PNG or WebP.", "heic heif iphone jpeg jpg convert photo apple", "image:heic", "oxi IMG_0001.heic IMG_0001.jpg", { popular: true, badge: "NEW" });
   add("image-resize", "image", "Resize image", "Resize by pixels, percent or a social media preset, with the aspect ratio locked.", "scale dimensions smaller bigger", "image:resize", "oxi image resize photo.jpg --width 1280 -o photo-1280.jpg", P);
   add("image-crop", "image", "Crop image", "Drag a crop box, free or locked to 1:1, 4:3, 16:9 and more.", "cut trim square aspect", "image:crop", "oxi image crop photo.jpg --x 0 --y 0 --width 1080 --height 1080 -o square.jpg");
   add("image-avatar", "image", "Circle avatar", "Cut a round profile picture with a transparent background.", "profile round circle crop", "image:circle", null);
@@ -100,8 +100,8 @@ window.OXI_CATS = [
    * frame tools decode H.264, VP8, VP9 and AV1 only. The engine reads MP3, M4A, AAC, WAV,
    * FLAC, Ogg and Opus, and writes WAV, MP3, FLAC, Ogg Vorbis and Opus. */
   const M = "wasm:media";
-  add("video-trim", "media", "Trim video", "Cut a video to a start and end time without re-encoding. Works on iPhone HEVC videos.", "cut clip shorten mp4 mov webm mkv hevc iphone screen recording", M, "oxi video trim clip.mp4 --start 5 --end 20 -o short.mp4", { popular: true, badge: "NEW" });
-  add("video-compress", "media", "Compress video", "Make a video smaller to send or share: pick 1080p, 720p or 480p. Works on iPhone videos.", "compress shrink reduce smaller size mb whatsapp email send share mp4 mov hevc iphone 720p 1080p resize video mute remove sound silent no audio", M, null, { popular: true, badge: "NEW" });
+  add("video-trim", "media", "Trim video", "Cut a video to a start and end time without re-encoding.", "cut clip shorten mp4 mov webm mkv hevc iphone screen recording", M, "oxi video trim clip.mp4 --start 5 --end 20 -o short.mp4", { popular: true, badge: "NEW" });
+  add("video-compress", "media", "Compress video", "Make a video smaller: pick 1080p, 720p or 480p.", "compress shrink reduce smaller size mb whatsapp email send share mp4 mov hevc iphone 720p 1080p resize video mute remove sound silent no audio", M, null, { popular: true, badge: "NEW" });
   add("video-convert", "media", "Convert video container", "Switch between MP4, MOV, MKV and WebM in seconds, without re-encoding.", "remux mp4 mov webm mkv convert container quicktime", M, "oxi video remux clip.mov --format mp4 -o clip.mp4");
   add("video-extract-audio", "media", "Extract audio from video", "Save the sound of a video as MP3, WAV or FLAC, or exactly as recorded.", "audio soundtrack mp3 wav flac mp4 mov m4a opus rip demux music song video to mp3 iphone", M, "oxi video extract-audio clip.mp4 -o clip.m4a", P);
   add("video-to-gif", "media", "Video to GIF", "Turn a few seconds of a video into an animated GIF, sized for sharing.", "gif animated meme clip convert", M, "oxi video to-gif clip.mp4 --start 0 --duration 3 -o clip.gif");
@@ -152,7 +152,7 @@ window.OXI_CATS = [
   add("file-inspect", "archive", "What is this file?", "Identify any file from its bytes, with size, type and SHA-256.", "identify magic type detect unknown", "inspect:file", "oxi probe mystery.bin");
   add("hex-viewer", "archive", "Hex viewer", "Look at the raw bytes of any file with ASCII, jump to an offset or search.", "bytes binary dump raw", "hex:view", null);
   add("file-compare", "archive", "Are these files identical?", "Compare two files byte for byte with SHA-256.", "duplicate same compare checksum", "crypto:compare", "oxi crypto hash a.pdf b.pdf --algorithm sha256");
-  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a .tar.gz, .tar.zst or .7z with the Rust engine, in your browser.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/* -o src.tar.gz");
+  add("tar-create", "archive", "Create TAR / TAR.GZ", "Pack files into a .tar.gz, .tar.zst or .7z.", "tar gz tgz tarball", "wasm:archive", "oxi archive create src/* -o src.tar.gz");
   add("7z-extract", "archive", "Open 7z & TAR archives", "Unpack .7z, .zip and .tar.* archives, including .tar.gz and .tar.zst.", "7zip 7z unpack", "wasm:archive", "oxi archive extract pack.7z -o out/");
   add("zstd-compress", "archive", "Zstandard compress", "Compress a file with fast, modern Zstandard.", "zst zstd compress", "wasm:archive", "oxi archive create big.log -o big.log.tar.zst");
 
@@ -163,7 +163,7 @@ window.OXI_CATS = [
   add("secret-key", "privacy", "Secret key generator", "Random API keys and secrets as hex or Base64.", "api token key hex base64", "crypto:key", null);
   add("checksum", "privacy", "Checksum (SHA-256)", "SHA-256, SHA-1, SHA-512, MD5 and CRC-32 of text or files, with verify.", "hash sha256 verify integrity", "crypto:hash", "oxi crypto hash file.zip --algorithm sha256", P);
   add("file-encrypt", "privacy", "Encrypt a file", "Lock any file with a password (AES-256-GCM). Unlock it here with the same password.", "lock password aes secure", "crypto:encrypt", "oxi crypto encrypt secret.pdf -o secret.pdf.age", P);
-  add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file encrypted on this page. For .age files, use the age encryption tool.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
+  add("file-decrypt", "privacy", "Decrypt a file", "Open a .oxenc file made here. For .age files, use age encryption.", "unlock open decrypt", "crypto:decrypt", "oxi crypto decrypt secret.pdf.age -o secret.pdf");
   add("redact-text", "privacy", "Redact personal info", "Hide emails, phone, card and social security numbers, IPs and your own words.", "pii privacy mask hide gdpr", "crypto:redact", "oxi pdf redact in.pdf --text 'jane@example.com' -o redacted.pdf");
   add("strip-exif", "privacy", "Remove photo metadata", "Strip EXIF, GPS location and camera data from photos.", "exif gps location privacy", "image:strip", "oxi image strip photo.jpg -o clean.jpg");
   add("age-encrypt", "privacy", "age encryption", "Encrypt or decrypt files with the open age standard (passphrase or X25519 key).", "age x25519 encrypt", "wasm:age", "oxi crypto encrypt in.txt -o out.age");
@@ -227,15 +227,15 @@ window.OXI_CATS = [
   /* ---------------- Local ML in the browser & Apple Vision (8) ---------------- */
   const A = { badge: "Mac" };
   const ML = (cmds) => ({ badge: "In browser", cmds });
-  add("ai-transcribe", "apple", "Transcribe audio or video", "Speech to text with timestamps: get plain text, SRT or VTT subtitles and captions on this device. The model downloads once.", "transcribe transcription speech to text subtitles captions srt vtt voice recording interview lecture meeting notes video audio mp3 mp4 whisper dictation", "ml:transcribe", "oxi -X ml transcribe talk.mp3",
+  add("ai-transcribe", "apple", "Transcribe audio or video", "Speech to text, as plain text or SRT and VTT subtitles.", "transcribe transcription speech to text subtitles captions srt vtt voice recording interview lecture meeting notes video audio mp3 mp4 whisper dictation", "ml:transcribe", "oxi -X ml transcribe talk.mp3",
     ML([["Windows · Linux · macOS — local ML (Whisper)", "oxi -X ml transcribe talk.mp3"]]));
-  add("ai-upscale", "apple", "Upscale image (AI)", "Enlarge a photo or drawing 2× or 4× with redrawn, sharper edges, on this device. The model downloads once.", "upscale upscaler enlarge enhance increase resolution bigger sharpen super resolution photo picture esrgan 4x 2x", "ml:upscale", "oxi -X ml upscale photo.jpg -o big.png --scale 4",
+  add("ai-upscale", "apple", "Upscale image (AI)", "Enlarge a photo or drawing 2× or 4× with sharper edges.", "upscale upscaler enlarge enhance increase resolution bigger sharpen super resolution photo picture esrgan 4x 2x", "ml:upscale", "oxi -X ml upscale photo.jpg -o big.png --scale 4",
     ML([["Windows · Linux · macOS — local ML (Real-ESRGAN)", "oxi -X ml upscale photo.jpg -o big.png --scale 4"]]));
-  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Make scanned PDFs (English, Latin letters) searchable and selectable with on-device OCR. The model downloads once.", "ocr scan searchable text windows linux ml ocrs browser", "ml:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
+  add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Make scanned PDFs searchable and selectable (English, Latin letters).", "ocr scan searchable text windows linux ml ocrs browser", "ml:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
     ML([["Windows · Linux · macOS — local ML OCR (ocrs models)", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi -X ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
-  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of an English page into editable text, Markdown or DOCX with on-device OCR.", "ocr docx markdown photo windows linux ml browser", "ml:ocr-doc", "oxi -X ml ocr page.jpg",
+  add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of an English page into editable text, Markdown or DOCX.", "ocr docx markdown photo windows linux ml browser", "ml:ocr-doc", "oxi -X ml ocr page.jpg",
     ML([["Windows · Linux · macOS — local ML OCR", "oxi -X ml ocr page.jpg"], ["macOS only — Apple Vision to DOCX", "oxi apple ocr-doc page.jpg -o page.docx"]]));
-  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects with an on-device model. The model downloads once.", "remove background cutout subject windows linux ml u2netp browser", "ml:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
+  add("apple-lift", "apple", "Lift Subject / remove background", "Cut out people, pets and objects from a photo.", "remove background cutout subject windows linux ml u2netp browser", "ml:lift", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp",
     ML([["Windows · Linux · macOS — local ML (u2netp)", "oxi -X ml remove-background photo.jpg -o cutout.png --model u2netp"], ["macOS only — Apple Vision Lift Subject", "oxi apple remove-bg photo.heic -o cutout.png"]]));
 
   add("apple-deskew", "apple", "Auto-deskew scans", "Straighten tilted scans and photos of documents (macOS: oxi CLI or desktop app).", "straighten rotate scan", "apple:deskew", "oxi apple deskew scan.jpg --enhance -o straight.jpg", A);

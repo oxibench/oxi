@@ -4420,7 +4420,7 @@
         choice("Count-in before recording", [["0", "Off"], ["1", "1 bar"], ["2", "2 bars"]], () => String(tp().countIn || 0), (v) => { tp().countIn = Number(v); }),
         choice("Pre-roll before a punch-in", [["0", "None"], ["1", "1 s"], ["2", "2 s"], ["4", "4 s"]], () => String(tp().preroll == null ? 2 : tp().preroll), (v) => { tp().preroll = Number(v); }),
         el("div", { class: "ed-audio-acts" }, act("Make a click track", "metro", makeClickTrack)),
-        note("Punch-in: select a range on a track and choose Punch in. The project plays from the pre-roll and the new take replaces just that range."));
+        note("Punch-in: select a range on a track and choose Punch in to record over just that range."));
     }
 
     /* ---------------------------------------------------------- editing commands */
@@ -4719,7 +4719,7 @@
     const histList = el("ol", { class: "ed-audio-hist", "aria-label": "Steps, oldest first" });
     const histDlg = makeDlg("History",
       el("div", { class: "ed-audio-dlg__b" },
-        el("p", { class: "ed-audio-note", text: "Click a step to go back to how the project was right after it. Later steps stay listed until you make a new change." }),
+        el("p", { class: "ed-audio-note", text: "Click a step to go back to it." }),
         histList));
     /** Rebuild the history list: Start, every undo step, then the redo steps (greyed). */
     function refreshHistory() {
@@ -4817,7 +4817,7 @@
           act("Learn noise", "wand", opLearnNoise), act("Shorten pauses…", null, () => openTruncate(true)), act("Add region", "region", opAddRegion),
           act("Punch in (record over it)", "punch", opPunchIn)),
         note(sel.track && !sel.rangeAll ? (TOUCH ? "Applies to the selected track." : "Applies to the selected track. Shift-drag selects every track.") : "Applies to every track."),
-        note("To clean up or EQ just this part, choose Split into clips: the part becomes its own clip with its own effects."));
+        note("To change just this part, choose Split into clips."));
     }
 
     /* ---- EQ: six bands with a response curve; drag the dots, or pick a band and use the sliders */
@@ -4925,7 +4925,7 @@
         announce(`EQ: ${p[1]}`);
       });
       const sc = sec("EQ", el("div", { class: "ed-audio-eqtop" }, pre, act("Flat", null, () => edit("Flat EQ", () => T.each((c) => { c.eq = { bands: defaultEq() }; }), { kind: "params" }))),
-        cv, note(TOUCH ? "Drag a numbered dot to shape the sound." : "Drag a numbered dot: sideways for frequency, up and down for gain. Scroll on a mid band to change its width."),
+        cv, note(TOUCH ? "Drag a numbered dot to shape the sound." : "Drag a dot: sideways for frequency, up and down for gain. Scroll on a mid band for its width."),
         tabs, fSl, gSl, qSl, onCk);
       refreshBand();
       return sc;
@@ -4944,14 +4944,14 @@
         const v = fxCache.get(k);
         if (!v || !v.info) return "";
         const out = [];
-        if (v.info.noPauses && c.fx.nr.on && !c.fx.nr.profile) out.push("No quiet moments found to learn the noise from, so noise reduction is gentle here. Select a stretch of pure noise and choose Learn noise.");
+        if (v.info.noPauses && c.fx.nr.on && !c.fx.nr.profile) out.push("No quiet moments to learn the noise from. Select a stretch of pure noise and choose Learn noise.");
         if (v.info.clicks != null && c.fx.declick.on) out.push(`De-click repaired ${v.info.clicks} click${v.info.clicks === 1 ? "" : "s"} in this source.`);
         return out.join(" ");
       };
       const refreshStat = () => { const t = statText(); if (statEl.textContent !== t) statEl.textContent = t; statEl.hidden = !t; };
       inspCtl.push({ refresh: refreshStat }); refreshStat();
       return sec("Clean up",
-        check("Cut rumble (low cut)", () => firstClip().fx.lowcut.on, (on) => eachClip((c) => { c.fx.lowcut.on = on; }), "params", "Removes rumble, wind and handling noise below the frequency. It runs first, so noise reduction can find the pauses."),
+        check("Cut rumble (low cut)", () => firstClip().fx.lowcut.on, (on) => eachClip((c) => { c.fx.lowcut.on = on; }), "params", "Removes rumble, wind and handling noise below the frequency."),
         slider({ label: "Low cut below", min: 40, max: 200, step: 5, def: 80, get: () => firstClip().fx.lowcut.f, set: (v) => eachClip((c) => { c.fx.lowcut.f = v; c.fx.lowcut.on = true; }), fmt: (v) => `${v} Hz`, kind: "params", key: `lc:${inspSig}` }),
         check("Reduce noise", () => nr().on, (on) => eachClip((c) => { c.fx.nr.on = on; }), "params", "Takes out steady hiss, hum and room noise."),
         slider({ label: "Noise reduction", min: 3, max: 40, step: 1, def: 15, get: () => nr().amount, set: (v) => eachClip((c) => { c.fx.nr.amount = v; c.fx.nr.on = true; }), fmt: (v) => `${v} dB`, kind: "params", key: `nra:${inspSig}` }),
@@ -4959,7 +4959,7 @@
         choice("Noise profile", [["auto", "Automatic (quietest moments)"], ["adaptive", "Follow changing noise"], ...(prof ? [["learned", `Learned: ${(prof.label || "a selection").slice(0, 40)}`]] : [])],
           () => { const n = nr(); return n.mode === "adaptive" ? "adaptive" : n.profile && S.noise[n.profile] ? "learned" : "auto"; },
           (v) => eachClip((c) => { c.fx.nr.on = true; c.fx.nr.mode = v === "adaptive" ? "adaptive" : "auto"; if (v === "auto") c.fx.nr.profile = null; else if (v === "learned" && prof) c.fx.nr.profile = c0.fx.nr.profile; })),
-        note(prof ? "Learned profiles fit steady noise best. Follow changing noise tracks noise that rises, falls or drifts (traffic, fans that change speed)." : "Automatic learns from the quietest moments. Follow changing noise keeps learning as the noise drifts. For steady noise, select a stretch of pure noise and choose Learn noise."),
+        note(prof ? "For traffic and other noise that changes, use Follow changing noise." : "Best for steady noise: select a stretch of pure noise and choose Learn noise."),
         check("Remove clicks and pops", () => firstClip().fx.declick.on, (on) => eachClip((c) => { c.fx.declick.on = on; }), "params", "Rebuilds short clicks from the sound around them (vinyl, mouth clicks, digital ticks)."),
         slider({ label: "Click sensitivity", min: 1, max: 10, step: 1, def: 5, get: () => firstClip().fx.declick.strength, set: (v) => eachClip((c) => { c.fx.declick.strength = v; c.fx.declick.on = true; }), fmt: (v) => String(v), kind: "params", key: `dcs:${inspSig}` }),
         check("Soften harsh “s” sounds (de-ess)", () => firstClip().fx.deess.on, (on) => eachClip((c) => { c.fx.deess.on = on; }), "params"),
@@ -5031,7 +5031,7 @@
       const count = el("output", { class: "ed-audio-ro" });
       inspCtl.push({ refresh: () => { const c = firstClip(); const n = c && hasEnv(c) ? c.env.length : 0; count.textContent = n ? `${n} point${n === 1 ? "" : "s"}` : "Flat (no points)"; } });
       return sec("Volume line",
-        note(TOUCH ? "Turn up or down over time. With the volume tool, tap a clip to add a point, drag it, double-tap it to remove it." : "Turn up or down over time. With the volume tool (E), click a clip to add a point, drag it up or down (⇧ for fine steps), double-click or ⌥-click it to remove it."),
+        note(TOUCH ? "Turn up or down over time. With the volume tool, tap a clip to add a point; double-tap it to remove it." : "Turn up or down over time. With the volume tool (E), click a clip to add a point; double-click it to remove it."),
         slider({ label: "Level at the playhead", min: ENV_MIN, max: ENV_MAX, step: 0.5, def: 0, key: `envp:${inspSig}`, kind: "params",
           get: () => { const c = firstClip(); return c && inClip(c) ? Math.round(envDbAt(c, playPos - c.start) * 2) / 2 : 0; },
           set: (v) => { let n = 0; eachClip((c) => { if (inClip(c)) { setEnvAt(c, playPos - c.start, v, 0.05); n++; } }); if (!n) toast("Move the playhead over the clip first."); },
@@ -5125,7 +5125,7 @@
       inspCtl.push({ refresh: () => { const id = userIr(v()); irName.textContent = id ? `Recorded room: ${S.sources[id].name}` : "Generated room"; back.hidden = !id; size.hidden = !!id; damp.hidden = !!id; } });
       return sec("Reverb",
         el("div", { class: "ed-audio-eqtop" }, check("Reverb", () => v().on, (x) => T.each((c) => { c.verb.on = x; }), "params"), presetSel("Reverb", VERB_PRESETS, "verb", "Reverb", T)),
-        note("Puts the sound in a room, from a small booth to a cathedral, or in a real room you load as an impulse response (a WAV of a clap or sweep in that room, up to 12 s)."),
+        note("Puts the sound in a room, or in a real one you load as an impulse response (WAV, up to 12 s)."),
         el("div", { class: "ed-audio-acts" }, irName, act("Load a room (impulse response)…", "open", () => pickIr(T)), back),
         size, damp,
         slider({ label: "Pre-delay", min: 0, max: 200, step: 1, def: 20, get: () => v().pre, set: (x) => T.each((c) => { c.verb.pre = x; on(c); }), fmt: (x) => `${x} ms`, kind: "params", key: `rvp:${inspSig}`, hint: "A short gap before the room answers keeps words clear." }),
@@ -5136,8 +5136,8 @@
       const src = S.sources[firstClip().src];
       return sec("Stereo",
         slider({ label: "Width", min: 0, max: 200, step: 5, def: 100, get: () => st().width, set: (v) => eachClip((c) => { c.stereo.width = v; c.stereo.on = true; }), fmt: (v) => (v === 0 ? "Mono" : v === 100 ? "Original" : `${v} %`), kind: "params", key: `stw:${inspSig}`, hint: "0 % folds to mono, above 100 % spreads the sides wider." }),
-        check("Remove vocals (karaoke)", () => st().on && st().karaoke, (on) => eachClip((c) => { c.stereo.karaoke = on; if (on) c.stereo.on = true; }), "params", "Cancels what sits in the middle of a stereo mix, usually the lead voice. Works on stereo songs only."),
-        check("Keep the bass and kick", () => st().bass, (on) => eachClip((c) => { c.stereo.bass = on; }), "params", "With karaoke on, adds back the lows below 150 Hz, which also sit in the middle."),
+        check("Remove vocals (karaoke)", () => st().on && st().karaoke, (on) => eachClip((c) => { c.stereo.karaoke = on; if (on) c.stereo.on = true; }), "params", "Removes the middle of a stereo mix, usually the lead voice."),
+        check("Keep the bass and kick", () => st().bass, (on) => eachClip((c) => { c.stereo.bass = on; }), "params", "Brings back the lows below 150 Hz."),
         src && src.ch < 2 ? note("This source is mono, so width and karaoke have nothing to work with.") : null);
     }
 
@@ -5186,7 +5186,7 @@
         el("div", { class: "ed-audio-acts" }, det),
         el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Change to (BPM)" })), target),
         el("div", { class: "ed-audio-acts" }, apply),
-        c0.bpm ? null : note("Detect the tempo, type the one you want, and the clip speeds up or slows down without changing key."));
+        c0.bpm ? null : note("Changes the tempo without changing the key."));
     }
     function clipPanel() {
       const picked = selectedClips();
@@ -5350,10 +5350,10 @@
     function duckSection(t) {
       const tt = () => trackById(sel.track) || t;
       return sec("Ducking",
-        check("Duck under the other tracks", () => tt().duck.live, (on) => { tt().duck.live = on; }, "params", "Turns this track (the music) down while any other track plays (a voice), and back up in the pauses. It follows your edits: clips you add or move later are ducked too."),
+        check("Duck under the other tracks", () => tt().duck.live, (on) => { tt().duck.live = on; }, "params", "Turns this track down while any other track plays, and back up in the pauses."),
         slider({ label: "Duck by", min: 3, max: 30, step: 1, def: 12, get: () => tt().duck.amt, set: (v) => { tt().duck.amt = v; }, fmt: (v) => `−${v} dB`, kind: "params", key: `dka:${t.id}` }),
         slider({ label: "Counts as playing above", min: -60, max: -15, step: 1, def: -40, get: () => tt().duck.thr, set: (v) => { tt().duck.thr = v; }, fmt: (v) => `${v} dB`, kind: "params", key: `dkt:${t.id}`, hint: "Raise it if background noise on the voice keeps the music down." }),
-        note("Or, from the voice track, write the ducking onto the other tracks' volume lines once, to fine-tune it by hand:"),
+        note("Or write it onto the other tracks' volume lines to adjust by hand:"),
         el("div", { class: "ed-audio-acts" }, act("Duck the other tracks", "duck", () => opDuck(tt().id))));
     }
     /* ---- the track volume line: one line over the whole track, in timeline time (it stays put when clips move) */
@@ -5362,7 +5362,7 @@
       const count = el("output", { class: "ed-audio-ro" });
       inspCtl.push({ refresh: () => { const n = (tt().env || []).length; count.textContent = n ? `${n} point${n === 1 ? "" : "s"}` : "Flat (no points)"; } });
       return sec("Track volume line",
-        note(TOUCH ? "One line for the whole track, across clips. Show it, then with the volume tool tap the lane to add a point, drag it, double-tap it to remove it." : "One line for the whole track, across clips and gaps. Show it, then with the volume tool (E) click the lane to add a point, drag it, double-click or ⌥-click it to remove it."),
+        note(TOUCH ? "One volume line for the whole track. Show it, then tap the lane with the volume tool to add points." : "One volume line for the whole track. Show it, then click the lane with the volume tool (E) to add points."),
         check("Show and edit the track line", () => tt().showEnv, (on) => { tt().showEnv = on; if (on && view.tool !== "env") setTool("env"); }, "params", "While it shows, the volume tool draws on the track line instead of the clips' lines."),
         slider({ label: "Track level at the playhead", min: ENV_MIN, max: ENV_MAX, step: 0.5, def: 0, key: `tenv:${t.id}`, kind: "params",
           get: () => Math.round(tEnvDbAt(tt(), playPos) * 2) / 2,
@@ -5428,7 +5428,7 @@
           act("Add track", "plus", () => edit("Add track", () => { sel.track = addTrack().id; })))),
         trackEnvSection(t),
         duckSection(t),
-        sec("Track effects", note("They run on everything on this track, after each clip's own effects: EQ, then the compressor, echo and reverb.")),
+        sec("Track effects", note("Applied to the whole track, after each clip's own effects.")),
         eqEditor(trackT(t.id)),
         compSection(t),
         echoSection(trackT(t.id)),
@@ -5439,7 +5439,7 @@
       const rs = el("select", { class: "ed-audio-in", "aria-label": "Project sample rate" }, [48000, 44100].map((r) => el("option", { value: String(r), text: `${r / 1000} kHz` })));
       rs.value = String(SR);
       rs.addEventListener("change", () => setProjectRate(Number(rs.value)));
-      return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Project sample rate" })), rs, el("small", { text: "Sources are converted to this rate when you add them. Exports use it unless you pick another." }));
+      return el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Project sample rate" })), rs, el("small", { text: "Exports use this rate unless you pick another." }));
     }
     let lastLoud = null;
     /* ---- quick jobs: three everyday tasks, one button each, each ending in the export preset that fits */
@@ -5554,7 +5554,7 @@
           job("Clean up a voice", "less noise, clearer, even level", jobCleanVoice, "voice"),
           withClips.length >= 2 ? job("Voice over music", "music ducks under the voice", jobVoiceOverMusic, "duck") : null),
         musicSel ? el("label", { class: "ed-audio-fld" }, el("span", { class: "ed-audio-fld__h" }, el("span", { text: "Music track (for Voice over music)" })), musicSel) : null,
-        note(withClips.length >= 2 ? "Each job sets things you can still change in the inspector, then opens Export with the right preset." : "Each job sets things you can still change in the inspector, then opens Export with the right preset. Add a second file (music) for Voice over music."));
+        note(withClips.length >= 2 ? "Each job sets things up and opens Export. You can still change everything." : "Each job sets things up and opens Export. Add a second file for Voice over music."));
     }
     function projectPanel() {
       const list = el("ul", { class: "ed-audio-markers" });
@@ -5596,17 +5596,17 @@
       return [quickJobs(), sec("Project",
         slider({ label: "Master volume", min: -40, max: 12, step: 0.5, def: 0, get: () => S.masterDb, set: (v) => { S.masterDb = v; }, fmt: (v) => `${sign(v)} dB`, kind: "params", key: "master" }),
         rateField(),
-        check("Crossfade overlapping clips", () => S.xfade !== false, (on) => { S.xfade = on; }, "params", "Where two clips on a track overlap, one fades out as the other fades in (equal power, no dip).")),
+        check("Crossfade overlapping clips", () => S.xfade !== false, (on) => { S.xfade = on; }, "params", "Where two clips overlap, one fades out as the other fades in.")),
         tempoSection(),
         recordingSection(),
         sec("Loudness",
-          check("Limit peaks", () => lim().on, (on) => { lim().on = on; }, "params", "A brick-wall limiter on the mix: nothing goes over the ceiling, so you can turn up without clipping."),
+          check("Limit peaks", () => lim().on, (on) => { lim().on = on; }, "params", "Keeps the mix from clipping when you turn it up."),
           slider({ label: "Ceiling", min: -6, max: 0, step: 0.1, def: -1, get: () => lim().ceiling, set: (v) => { lim().ceiling = v; lim().on = true; }, fmt: (v) => `${v.toFixed(1)} dBTP`, kind: "params", key: "limc" }),
           el("div", { class: "ed-audio-acts" }, analyze, act("Shorten pauses…", null, () => openTruncate(false))),
           loudOut,
-          note("Podcasts aim for −16 LUFS and music streaming for −14 LUFS. The export presets get there for you.")),
-        sec("Markers and regions", S.markers.length ? list : note(TOUCH ? "Tap the flag button to drop a marker at the playhead. Select a range and choose Add region to name a part (a chapter, a ringtone)." : "Press M to drop a marker at the playhead. Select a range and press ⇧M to add a region. Regions can be exported as separate files.")),
-        hasClips() ? sec("Tips", note(TOUCH ? "Tap a clip to select it, then drag to move it. Long-press for a menu; keep your finger down and drag to select a span to cut, copy, fade or delete." : "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it.")) : null];
+          note("Podcasts aim for −16 LUFS, music streaming for −14. The export presets do this for you.")),
+        sec("Markers and regions", S.markers.length ? list : note(TOUCH ? "Tap the flag to add a marker at the playhead. Select a range and choose Add region to name a part." : "M adds a marker at the playhead, ⇧M a region from the range. Regions can be exported as separate files.")),
+        hasClips() ? sec("Tips", note(TOUCH ? "Tap a clip to select it, drag to move it, long-press for more. Long-press and drag to select a span." : "Click a clip to edit its effects. Drag on empty space to select a range, then cut, copy or delete it.")) : null];
     }
     function loudAdvice(r) {
       const near = (x, t) => Math.abs(x - t) <= 1;
@@ -5845,7 +5845,7 @@
       buffers.set(id, buf);
       peaksOf.set(id, buildPeaks(buf));
       srcBlobs.set(id, { name, bytes });
-      store.set(`src:${id}`, { name, bytes }).then((ok) => { if (!ok && !storageWarned) { storageWarned = true; toast("The session could not be saved (storage is full or blocked). Your edits still work."); } });
+      store.set(`src:${id}`, { name, bytes }).then((ok) => { if (!ok && !storageWarned) { storageWarned = true; toast("Couldn't save: storage is full or blocked. Export to keep your work."); } });
       return { id, meta: { id, name, frames: buf.length, ch: buf.numberOfChannels } };
     }
     let storageWarned = false;
@@ -5914,10 +5914,10 @@
       emptyEl.append(el("div", { class: "ed-audio-drop" },
         el("div", { class: "ed-audio-drop__ic" }, icon("sample")),
         el("h2", { text: "Open audio" }),
-        el("p", { text: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and MKV work. Add more files to mix them on separate tracks.` }),
+        el("p", { text: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and more.` }),
         el("div", { class: "ed-audio-drop__b" }, browse, recB, pasteB, sample),
-        el("p", { class: "ed-audio-drop__jobs", text: "Then pick a quick job in the inspector: make a ringtone, clean up a voice recording, or put a voice over music." }),
-        el("small", { text: "Everything stays in this tab. Nothing is uploaded." }),
+
+        el("small", { text: "Files stay on this device." }),
         TOUCH ? null : el("small", { class: "ed-audio-drop__k" }, "Press ", el("kbd", { text: "?" }), " for keyboard shortcuts.")));
       emptyEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); emptyEl.classList.add("is-over"); } });
       emptyEl.addEventListener("dragleave", () => emptyEl.classList.remove("is-over"));
@@ -6004,7 +6004,7 @@
       if (!ask || !hasClips()) { go(); return; }
       const ok = el("button", { type: "submit", class: "ed-audio-btn ed-audio-primary", text: "Start new project" });
       const form = el("form", { method: "dialog", class: "ed-audio-dlg__b" },
-        el("p", { text: "This clears the project and the saved session in this browser. Export first if you want to keep the result." }),
+        el("p", { text: "This deletes the project and its saved copy in this browser. Export first to keep the result." }),
         el("div", { class: "ed-audio-dlg__f" }, el("button", { type: "button", class: "ed-audio-btn", text: "Keep editing", onClick: () => d.close() }), ok));
       const d = makeDlg("Start a new project?", form);
       let yes = false;
@@ -6053,7 +6053,7 @@
         el("button", { type: "button", "data-v": "sel", onClick: () => { EXP.scope = "sel"; expRefresh(); } }),
         el("button", { type: "button", "data-v": "regions", onClick: () => { EXP.scope = "regions"; expRefresh(); } }),
         el("button", { type: "button", "data-v": "markers", onClick: () => { EXP.scope = "markers"; expRefresh(); } }),
-        el("button", { type: "button", "data-v": "tracks", title: "One file per track, each as long as the project, so they line up when you load them into another editor", onClick: () => { EXP.scope = "tracks"; EXP.ring = false; if (EXP.preset === "ring") EXP.preset = ""; expRefresh(); } }));
+        el("button", { type: "button", "data-v": "tracks", title: "One file per track, each as long as the project", onClick: () => { EXP.scope = "tracks"; EXP.ring = false; if (EXP.preset === "ring") EXP.preset = ""; expRefresh(); } }));
       const segCh = el("div", { class: "ed-audio-seg", role: "group", "aria-label": "Channels" },
         el("button", { type: "button", "data-v": "0", text: "Auto", title: "Mono when every source is mono and nothing is panned or has reverb, otherwise stereo", onClick: custom(() => { EXP.ch = 0; }) }),
         el("button", { type: "button", "data-v": "2", text: "Stereo", onClick: custom(() => { EXP.ch = 2; }) }),
@@ -6084,14 +6084,14 @@
       const form = el("div", { class: "ed-audio-dlg__b ed-audio-exp" },
         fld("Preset", segPre),
         fld("Format", segFmt),
-        (expUi.mp3Note = el("p", { class: "ed-audio-note ed-audio-mp3", text: "MP3 is not offered: the engine has no MP3 encoder yet. Use FLAC for lossless, Opus or Ogg Vorbis for small files, WAV for the widest support." })),
+        (expUi.mp3Note = el("p", { class: "ed-audio-note ed-audio-mp3", text: "MP3 is not available here. Use Opus or Ogg Vorbis for small files." })),
         fld("Export", segScope),
         el("div", { class: "ed-audio-two" }, fld("Channels", segCh), fld("Sample rate", rate)),
         el("div", { class: "ed-audio-two" },
           (expUi.bitsF = fld("Bit depth", bits)), (expUi.brF = fld("Bitrate", br)), (expUi.abrF = fld("Bitrate", abr)), (expUi.mbrF = fld("Bitrate", mbr)), (expUi.qlF = fld("Quality", ql))),
-        el("label", { class: "ed-audio-chk" }, norm, el("span", {}, "Normalize loudness", el("small", { text: "Measures the mix (ITU-R BS.1770) and sets it to the target. A true-peak limiter keeps peaks at −1 dBTP, so quiet recordings reach the target too." }))),
+        el("label", { class: "ed-audio-chk" }, norm, el("span", {}, "Normalize loudness", el("small", { text: "Sets the loudness of the mix to the target, with peaks kept at −1 dBTP." }))),
         (expUi.tgF = fld("Target", target)),
-        el("label", { class: "ed-audio-chk" }, fade, el("span", {}, "Fade the edges", el("small", { text: "A short fade in and out (0.3 s) so the file never starts or stops with a click." }))),
+        el("label", { class: "ed-audio-chk" }, fade, el("span", {}, "Fade the edges", el("small", { text: "A 0.3 s fade in and out, so there is no click." }))),
         info, note, msg, progWrap,
         el("div", { class: "ed-audio-dlg__f" }, close, go));
       const dlg = makeDlg("Export", form);
@@ -6204,7 +6204,7 @@
       else if (EXP.fmt === "opus" || EXP.fmt === "m4a") bytes = (dur * EXP.bitrate * 1000) / 8 * (nch === 1 && EXP.fmt === "opus" ? 0.6 : 1);
       else bytes = (dur * ({ 3: 110, 4: 130, 5: 160, 6: 190, 8: 256 }[EXP.quality] || 160) * 1000) / 8 * (nch === 1 ? 0.6 : 1);
       u.info.textContent = `${parts.length > 1 ? `${parts.length} files in a .zip · ` : ""}${fmtDur(dur)} · about ${fmtBytes(Math.round(bytes))}${EXP.fmt === "wav" ? "" : " (an estimate)"}`;
-      const stemNote = EXP.scope === "tracks" ? " Each stem has its track's volume, pan and effects, and the master volume; loudness normalisation and the master limiter are left out so the stems add up to the mix." : "";
+      const stemNote = EXP.scope === "tracks" ? " Stems keep their track's volume, pan and effects. Loudness and the master limiter are left out." : "";
       const ringNote = EXP.ring ? ` Ringtones are cut to ${RING_MAX} s from the start of the ${EXP.scope === "sel" ? "selection" : "project"}.${EXP.fmt === "m4a" ? " On an iPhone, add the .m4r file in Finder or iTunes." : " Android takes this file as it is; iPhones need M4R, which this browser cannot encode."}` : "";
       u.note.textContent = (EXP.fmt === "wav" ? "WAV is written in this tab." : EXP.fmt === "m4a" ? "AAC is encoded by your browser." : `${FORMATS.find((f) => f.id === EXP.fmt).label} is encoded by the Rust engine${window.OXI_WASM_BRIDGE ? "" : " (not available on this page)"}. The first time loads the audio module (about 6 MB).`) + ringNote + stemNote;
       u.go.disabled = !!exporting || dur < 0.01;

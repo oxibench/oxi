@@ -790,7 +790,7 @@
     let r;
     try { r = await window.OXI_HEIC.decode(file); } catch (e) {
       if (e && e.code === "E-HEIC-NO-DECODER") {
-        throw fail(`${file.name} is a HEIC photo, and this browser cannot decode HEIC. Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.`, "E-HEIC-NO-DECODER");
+        throw fail(`This browser cannot open ${file.name} (HEIC). Use Safari, or Chrome or Edge on a Mac or Windows PC. To take JPEGs on an iPhone: Settings › Camera › Formats › Most Compatible.`, "E-HEIC-NO-DECODER");
       }
       throw fail(`${file.name}: ${(e && e.message) || "the HEIC photo could not be decoded."}`, (e && e.code) || "E-HEIC-DECODE");
     }
@@ -846,7 +846,7 @@
       const webFmt = /\.(jpe?g|png|webp|gif|bmp|ico|svg)$/i.test(file.name) || /^image\/(jpeg|png|webp|gif|bmp)/.test(t || "");
       const hint = !webFmt && (/tiff|heic|heif|avif|jxl|psd|raw/i.test(`${file.type} ${file.name}`) || !t)
         ? " This browser cannot read this format: try Convert anything, which uses the Rust engine."
-        : " It looks damaged or cut off, or it is not really an image. If it opens elsewhere, save or export it again, then try once more.";
+        : " It looks damaged, or it is not an image. If it opens elsewhere, export it again and retry.";
       throw fail(`${file.name} could not be decoded as an image.${hint}`, "E-IMAGE-DECODE");
     }
     if (bmp.width * bmp.height > MAX_PIXELS) { bmp.close(); throw fail(`${file.name} is too large to edit in a browser tab (over 50 MP).`, "E-IMAGE-TOO-BIG"); }
@@ -1461,7 +1461,7 @@
     compress: { verb: "Compress", ing: "Compressing", multi: true, sizeGoal: true, zip: "compressed-images" },
     convert: { verb: "Convert", ing: "Converting", multi: true, sizeGoal: true, zip: "converted-images" },
     heic: { verb: "Convert", ing: "Converting", multi: true, zip: "converted-photos", accept: ".heic,.heif,image/heic,image/heif", label: "Drop iPhone photos (HEIC) here or click to pick",
-      hint: "Decoded by this browser: Safari, or Chrome and Edge on a Mac or Windows PC. Nothing is uploaded.", sample: makeHeicSampleFile },
+      hint: "Needs Safari, or Chrome or Edge on a Mac or Windows PC.", sample: makeHeicSampleFile },
     resize: { verb: "Resize", ing: "Resizing", multi: true, zip: "resized-images" },
     crop: { verb: "Crop", ing: "Cropping", multi: true, zip: "cropped-images" },
     circle: { verb: "Make avatar", ing: "Cutting", multi: true, zip: "avatars" },
@@ -1472,9 +1472,9 @@
     screenshot: { verb: "Frame screenshot", ing: "Framing", multi: true, zip: "framed-screenshots", sample: makeScreenshotSampleFile },
     watermark: { verb: "Watermark", ing: "Watermarking", multi: true, zip: "watermarked-images" },
     pixelate: { verb: "Pixelate", ing: "Pixelating", multi: true, zip: "pixelated-images" },
-    svgpng: { verb: "Render PNG", ing: "Rendering", multi: true, zip: "rendered-svgs", accept: ".svg,image/svg+xml", sample: makeSampleSvgFile, label: "Drop SVG files here or click to pick", hint: "SVG only. Rendered in this tab; scripts and external links in the SVG never run." },
+    svgpng: { verb: "Render PNG", ing: "Rendering", multi: true, zip: "rendered-svgs", accept: ".svg,image/svg+xml", sample: makeSampleSvgFile, label: "Drop SVG files here or click to pick", hint: "Scripts and external links in the SVG never run." },
     ico: { verb: "Make icon", ing: "Building", multi: true, zip: "icons", sample: makeLogoSampleFile },
-    strip: { verb: "Remove metadata", ing: "Cleaning", multi: true, sizeGoal: true, zip: "clean-images", sample: makeExifSampleFile, accept: "image/*", hint: "JPEG, PNG and WebP are cleaned without re-encoding. Nothing is uploaded." },
+    strip: { verb: "Remove metadata", ing: "Cleaning", multi: true, sizeGoal: true, zip: "clean-images", sample: makeExifSampleFile, accept: "image/*", hint: "JPEG, PNG and WebP are cleaned without re-encoding." },
     palette: { live: true, outTitle: "Colours" },
     base64: { live: true, outTitle: "Data URI" },
   };
@@ -1698,12 +1698,12 @@
       add(groupOf(el, "Sizes in the icon", el("div", { class: "sx-row" }, ...icoBoxes.map((cb) => el("label", { class: "sx-check" }, cb, `${cb.value} px`)))));
     } else if (mode === "strip") {
       keepIcc = check("keepIcc", "Keep the colour profile (recommended)", true);
-      add(keepIcc.node, el("p", { class: "mx-sub", text: "Removes EXIF (camera, date, GPS location), XMP, IPTC, comments and data hidden after the image. JPEG, PNG and WebP keep their exact pixels." }));
+      add(keepIcc.node, el("p", { class: "mx-sub", text: "Removes camera, date, GPS location, captions, comments and hidden data. Pixels stay the same in JPEG, PNG and WebP." }));
     } else if (mode === "palette") {
       palCount = segOf(ctx, "count", [["5", "5"], ["8", "8"], ["12", "12"]], "8", changed);
       add(groupOf(el, "Colours", palCount.node));
     } else if (mode === "base64") {
-      add(el("p", { class: "mx-sub", text: "The original bytes are encoded as they are, so nothing is lost. Large images make very long strings: use a file for anything over a few hundred KB." }));
+      add(el("p", { class: "mx-sub", text: "Best for images under a few hundred KB: larger ones make very long strings." }));
     }
     if (fmtSel) fmtSel.addEventListener("change", () => { syncQuality(); syncGoal(); });
     syncQuality();
@@ -2151,7 +2151,7 @@
       let blob, note;
       if (r && !rotated) {
         blob = new Blob([r.bytes], { type: t });
-        note = r.found.length ? `Removed: ${r.found.join(", ")}. The pixels are untouched.` : "No metadata found. This copy is byte-for-byte the same picture.";
+        note = r.found.length ? `Removed: ${r.found.join(", ")}. The pixels are untouched.` : "No metadata found. The file is unchanged.";
       } else {
         const mime = t === "image/jpeg" || t === "image/webp" ? t : "image/png";
         let c = makeCanvas(s.w, s.h);
@@ -2160,8 +2160,8 @@
         blob = await encodeCanvas(c, mime, 0.92, cancelled);
         freeCanvas(c);
         note = rotated
-          ? `Removed: ${r.found.join(", ")}. The photo was stored sideways with a rotation tag, so it was re-encoded upright at 92% quality.`
-          : `This format cannot be cleaned in place, so it was re-encoded as ${FMT_NAME[mime]} without any metadata.`;
+          ? `Removed: ${r.found.join(", ")}. The photo was stored sideways, so it was re-encoded upright at 92% quality.`
+          : `Re-encoded as ${FMT_NAME[mime]} without metadata.`;
       }
       const rows = r && r.exif ? r.exif.rows.slice() : [];
       const box = el("div", { class: "mx-stack" });
@@ -2268,7 +2268,7 @@
       if (mime === "image/jpeg" || mime === "image/bmp") { const f = flatten(c); freeCanvas(c); c = f; }
       try { blob = await encodeCanvas(c, mime, Number(qIn.value) / 100, cancelled); } finally { freeCanvas(c); }
       if (mode === "compress" && keepCb.cb.checked && s.type !== "image/heic" && blob.size >= file.size && w === s.w && h === s.h) {
-        return { blob: file.slice(0, file.size, file.type || mime), name: file.name, w, h, note: "Kept the original: re-encoding with these settings would not make it smaller. Try a lower quality or a smaller size." };
+        return { blob: file.slice(0, file.size, file.type || mime), name: file.name, w, h, note: "Kept the original: these settings would not make it smaller. Try a lower quality or size." };
       }
       return { blob, name, w, h };
     }
@@ -2807,7 +2807,7 @@
 
     bench = imageBench(ctx, {
       multiple: true, verb: "Vectorize", ing: "Tracing", zipName: "vectorized", outTitle: "Preview",
-      label: "Drop a PNG, JPEG or logo here, or click to pick", hint: "Traced to SVG in this tab. Nothing is uploaded.",
+      label: "Drop a PNG, JPEG or logo here, or click to pick",
       sample: makeLogoSampleFile,
       key: () => [...box.querySelectorAll("input, select")].map((n) => (n.type === "checkbox" ? n.checked : n.value)).join("|"),
       render,
@@ -3212,7 +3212,7 @@
   function makeSampleFiles() {
     const enc = (s) => new TextEncoder().encode(s);
     return Promise.all([
-      Promise.resolve(new File([enc("Oxibench sample notes\nEverything in this archive was made in your browser.\n")], "notes.txt", { type: "text/plain" })),
+      Promise.resolve(new File([enc("Oxibench sample notes\n")], "notes.txt", { type: "text/plain" })),
       Promise.resolve(new File([enc(JSON.stringify({ name: "oxibench", local: true, items: [1, 2, 3] }, null, 2))], "data.json", { type: "application/json" })),
       makeLogoSampleFile(),
     ]);
@@ -3234,7 +3234,7 @@
   function zipCreate(ctx, rh) {
     const { el } = ctx;
     let files = [];
-    const drop = ctx.fileDrop({ sample: makeSampleFiles, multiple: true, label: "Drop files here or click to add", hint: "Builds a standard .zip in this tab. Nothing is uploaded.", onFiles: (fs) => { files = files.concat(fs); draw(); } });
+    const drop = ctx.fileDrop({ sample: makeSampleFiles, multiple: true, label: "Drop files here or click to add", onFiles: (fs) => { files = files.concat(fs); draw(); } });
     const list = fileList(ctx, { min: 1, onPick: () => {}, onRemove: (i) => { files.splice(i, 1); draw(); }, onClear: () => { files = []; draw(); } });
     ctx.input("Files", drop, ...list.nodes);
     const nameIn = remember(ctx, "name", el("input", { type: "text", value: "bundle", maxlength: "120", spellcheck: "false", "aria-label": "ZIP file name" }), "bundle");
@@ -3243,7 +3243,7 @@
     ctx.options("Archive", el("div", { class: "mx-stack" },
       fieldOf(el, "File name", el("span", { class: "mx-color" }, nameIn, el("span", { class: "mx-sub", text: ".zip" }))),
       groupOf(el, "Compression", method.node),
-      el("p", { class: "mx-sub", text: "Store only is faster for photos, videos and archives, which are already compressed. Files with the same name get (2), (3)…" })));
+      el("p", { class: "mx-sub", text: "Store only is faster for photos, videos and archives." })));
     const act = ctx.action({ label: "Create ZIP", run: build });
     function draw() {
       list.draw(files, -1, false);
@@ -3286,13 +3286,13 @@
     let cur = null;
     let gen = 0;
     const out = el("div", { class: "mx-stack" });
-    const drop = ctx.fileDrop({ sample: makeSampleZipFile, accept: ".zip,.docx,.xlsx,.pptx,.odt,.ods,.odp,.epub,.jar,.apk,.cbz,.whl,.xpi", label: "Drop a ZIP here or click to pick", hint: "Also opens DOCX, XLSX, PPTX, ODT and EPUB: they are ZIP files inside.", onFiles: (fs) => load(fs[0]) });
+    const drop = ctx.fileDrop({ sample: makeSampleZipFile, accept: ".zip,.docx,.xlsx,.pptx,.odt,.ods,.odp,.epub,.jar,.apk,.cbz,.whl,.xpi", label: "Drop a ZIP here or click to pick", hint: "Also opens DOCX, XLSX, PPTX, ODT and EPUB.", onFiles: (fs) => load(fs[0]) });
     ctx.input("Archive", drop);
     const keepPaths = remember(ctx, "paths", el("input", { type: "checkbox", checked: true }), true);
     keepPaths.addEventListener("change", () => rh.clear());
     ctx.options("Extract", el("div", { class: "mx-stack" },
       el("label", { class: "sx-check" }, keepPaths, "Keep folder paths in the names"),
-      el("p", { class: "mx-sub", text: "Each entry is checked against its CRC. Password-protected entries and archives over 1 GB need the oxi CLI." })));
+      el("p", { class: "mx-sub", text: "Password-protected entries and archives over 1 GB need the oxi CLI." })));
     ctx.output("Contents", out);
     const act = ctx.action({ label: "Extract all", run: extractAll });
     act.setDisabled(true);
@@ -3399,7 +3399,7 @@
     const page = () => per() * ROWS;
     ctx.options("View", el("div", { class: "mx-stack" }, groupOf(el, "Bytes per row", width.node),
       el("p", { class: "mx-sub", text: "Only the visible bytes are read, so files of any size open instantly." })));
-    const drop = ctx.fileDrop({ sample: () => makeLogoSampleFile(), label: "Drop any file to see its bytes", hint: "Read in this tab, a page at a time. Nothing is uploaded.", onFiles: (fs) => load(fs[0]) });
+    const drop = ctx.fileDrop({ sample: () => makeLogoSampleFile(), label: "Drop any file to see its bytes", onFiles: (fs) => load(fs[0]) });
     ctx.input("File", drop);
     const pre = el("pre", { class: "sx-out mx-hex", tabindex: "0", "aria-label": "Hex dump" });
     const info = el("span", { class: "mx-sub" });
@@ -3549,14 +3549,14 @@
     const drop = ctx.fileDrop({ sample,
       accept: accept || null,
       label: mode === "pdf" ? "Drop a PDF here or click to pick" : mode === "office" ? "Drop a DOCX, XLSX or PPTX here" : "Drop any file to identify it",
-      hint: mode === "file" ? "Identified from its bytes, not its name. Nothing is uploaded." : "Read in this tab. Nothing is uploaded.",
+
       onFiles: (fs) => load(fs[0]),
     });
     ctx.input("File", drop);
     ctx.options("Report", el("div", { class: "mx-stack" }, el("p", { class: "mx-sub", text: mode === "pdf"
-      ? "Version, pages and paper size appear at once; title, fonts, forms, signatures and scripts come from the Rust engine, which loads on first use."
-      : mode === "office" ? "Lists every part of the package, the document properties, and anything risky: macros, embedded files and links to the internet."
-        : "The type comes from the file's bytes, not its name. The SHA-256 lets you check that a download is the file it claims to be." })));
+      ? "Version, pages, title, fonts, forms, signatures and scripts."
+      : mode === "office" ? "Shows properties, contents and risks: macros, embedded files and links to the internet."
+        : "The type comes from the file's contents, not its name." })));
     const out = el("div", { class: "mx-stack" });
     ctx.output("Report", out);
 
@@ -3698,16 +3698,16 @@
     }
     optsBox.addEventListener("change", () => update());
     ctx.input("Your file", el("div", { class: "mx-stack" }, fieldOf(el, "File name", nameIn),
-      el("p", { class: "mx-sub", text: "Type the name of your file, or drop it on this page: only its name is used to build the command." })));
+      el("p", { class: "mx-sub", text: "Type your file's name or drop it here. Only the name is used." })));
     ctx.options("Options", optsBox.childNodes.length ? optsBox : el("p", { class: "mx-sub", text: "No options." }));
     const cmdCode = el("code", { class: "mx-cmdtext" });
     const copyBtn = el("button", { type: "button", class: "btn btn--primary btn--sm mx-touch", text: "Copy", "aria-label": "Copy command", onClick: () => ctx.copy(cmdCode.textContent, "command") });
     ctx.output("Run it on your Mac",
       el("div", { class: `sx-msg ${isMac ? "sx-msg--ok" : "sx-msg--warn"}`, text: isMac
-        ? "This tool uses Apple Vision and ImageIO, which only the oxi command line and desktop app can reach. Paste this into Terminal:"
-        : "This tool needs a Mac: it uses Apple Vision and ImageIO, built into macOS. Run this command on a Mac with the oxi CLI installed." }),
+        ? "This tool runs in the oxi command line or desktop app. Paste this into Terminal:"
+        : "This tool needs a Mac with the oxi CLI installed:" }),
       el("div", { class: "mx-cmd" }, cmdCode, copyBtn),
-      el("p", { class: "mx-sub", text: "Runs on the Mac's own hardware. Nothing is uploaded." }),
+
       el("div", { class: "sx-btns" },
         el("button", { type: "button", class: "btn btn--ghost btn--sm mx-touch", text: "How to install oxi", onClick: () => ctx.gotoAdvanced("apple") })));
     function update() { cmdCode.textContent = build(nameIn.value.trim() || defName); }

@@ -332,7 +332,7 @@
         A.check("Adjustments and filter", opt.look, (v) => { opt.look = v; changed(); }),
         h("p", { class: "ed-image-note", text: lookText() }),
         R.overlays.map((l) => A.check(`${l.type === "text" ? "Text" : l.type === "image" ? "Picture" : "Shape"}: ${A.lname(l)}`, true, (v) => { opt.over.set(l.id, v); changed(); })),
-        R.overlays.length ? h("p", { class: "ed-image-note", text: "Each keeps its place from the nearest edges and its size against the picture's short side, so a watermark stays in its corner." })
+        R.overlays.length ? h("p", { class: "ed-image-note", text: "Each keeps its corner and its relative size." })
           : h("p", { class: "ed-image-note", text: "Add a text or logo layer to this picture to put a watermark on all of them." })),
       A.selectEl("Crop (from the middle)", shapes, opt.crop, (v) => { opt.crop = v; changed(); }),
       h("div", { class: "ed-image-field" }, h("span", { class: "ed-image-lbl", text: "Size" }),

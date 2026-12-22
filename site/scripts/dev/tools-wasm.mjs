@@ -77,7 +77,7 @@ const CASES = [
     T.setFiles([new File([pdf], 'tiny.pdf', { type: 'application/pdf' })]); T.setOpts({ level: 'light' });
     const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob);
     const same = u.length === pdf.length && new TextDecoder().decode(u) === pdf;
-    return { ok: r.kind === 'ok' && same && o.name === 'tiny-compressed.pdf' && /original back unchanged/.test(r.text), info: pdf.length + ' B in, ' + u.length + ' B out; ' + r.text };`, 'pdf-compress (no gain: the original comes back, said plainly)'),
+    return { ok: r.kind === 'ok' && same && o.name === 'tiny-compressed.pdf' && /get the original back/.test(r.text), info: pdf.length + ' B in, ' + u.length + ' B out; ' + r.text };`, 'pdf-compress (no gain: the original comes back, said plainly)'),
   C('pdf-compress', `
     const s = await T.sample(); T.setOpts({ level: 'custom', quality: '40', max_dpi: '96' });
     const r = await T.run(); const o = await T.result(); const u = await T.bytes(o.blob);

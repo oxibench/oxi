@@ -223,7 +223,7 @@ await group('download', async () => {
   await open('apple-lift');
   await waitCard(/Not installed/);
   const before = await p.ev('__a.card()');
-  ok('the card says size, licence and source before the press', /4\.6 MB/.test(before) && /Apache-2\.0/.test(before) && /huggingface\.co/.test(before) && /Download model \(4\.6 MB\)/.test(before) && /never sent/.test(before), before.slice(0, 240));
+  ok('the card says size, licence and source before the press', /4\.6 MB/.test(before) && /Apache-2\.0/.test(before) && /huggingface\.co/.test(before) && /Download model \(4\.6 MB\)/.test(before) && /files are not sent/.test(before), before.slice(0, 240));
   await shot('lift-not-installed');
 
   if (have('matting/u2netp.onnx')) {

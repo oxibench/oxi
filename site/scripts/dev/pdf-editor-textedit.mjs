@@ -90,7 +90,7 @@ try {
   await b.key('e', { code: 'KeyE' });
   await b.until(`document.querySelectorAll('.ed-pdf-tl-line').length >= 6`, 8000, 'line outlines');
   check('E picks Edit text and outlines every line of the page', await ev(`document.querySelector('.ed-pdf').dataset.tool === 'edittext' && document.querySelectorAll('.ed-pdf-tl-line').length === 6`));
-  check('the inspector explains what happens on export', await ev(`/old words are taken out of the file/.test(document.querySelector('.ed-pdf').textContent)`));
+  check('the inspector explains how text is changed', await ev(`/Letters missing from its font use the closest standard font/.test(document.querySelector('.ed-pdf').textContent)`));
   await clickUser(100, 792 - 240 + 4);
   await b.until(`document.querySelector('.ed-pdf-tedit-in')`, 3000, 'line editor');
   check('a click opens the line with its words, in its font and size', await ev(`(() => { const i = document.querySelector('.ed-pdf-tedit-in'); return i.value === 'This is page 2 of 6 of the sample document.' && /Helvetica/.test(i.style.fontFamily) && Math.abs(parseFloat(i.style.fontSize) - 13 * (document.querySelector('.ed-pdf-sheet').getBoundingClientRect().width / 612)) < 0.2; })()`), await ev(`document.querySelector('.ed-pdf-tedit-in').style.cssText`));
@@ -123,7 +123,7 @@ try {
   check('export succeeds and says a line was changed in place', !ex.err, ex.err);
   let pages = await textOf(ex.bytes);
   check('the exported page 2 has the new words', /Page two now says something else – with a dash\./.test(pages[1]) && /Second line replaced/.test(pages[1]), pages[1]);
-  check('…and the old words are gone from the file (not just covered)', !/This is page 2 of 6/.test(pages[1]) && !/It was generated in your browser/.test(pages[1]), pages[1]);
+  check('…and the old words are gone from the file (not just covered)', !/This is page 2 of 6/.test(pages[1]) && !/Try the tools on it/.test(pages[1]), pages[1]);
   check('the line left alone is still there, and other pages are untouched', /Drag pages to reorder/.test(pages[1]) && /This is page 1 of 6/.test(pages[0]) && /This is page 3 of 6/.test(pages[2]));
   const after = await linesOf(ex.bytes, 1);
   const nl = after.find((l) => /something else/.test(l.t));

@@ -1218,7 +1218,7 @@
         "0.38 0.31 0.86 rg 0 712 612 80 re f",
         "1 g", t("F2", 26, 56, 742, "Oxibench Sample Document"),
         "0.15 g", t("F2", 16, 56, 660, "Page one: a quick tour"),
-        t("F1", 12, 56, 630, "This PDF was generated in your browser, with no uploads."),
+        t("F1", 12, 56, 630, "A sample PDF to try the tools on."),
         t("F1", 12, 56, 612, "Try merging, splitting, rotating, watermarking or numbering it."),
         t("F1", 12, 56, 594, "Every byte stays on your device."),
         "0.93 0.94 0.98 rg 56 420 500 140 re f", "0.38 0.31 0.86 RG 1.5 w 56 420 500 140 re S",
@@ -2719,7 +2719,7 @@
       const code = /^E-/.test(raw) ? raw : `E-PDF-${raw.toUpperCase().replace(/[^A-Z0-9]+/g, "-")}`;
       let message = e.message || "Something went wrong.";
       if (raw === "ENCRYPTED") message = "This PDF is password-protected. Remove the password with Unlock PDF first.";
-      else if (raw === "NOT_PDF") message = "This file is not a PDF (it has no %PDF header).";
+      else if (raw === "NOT_PDF") message = "This file is not a PDF.";
       else if (e.hint && raw !== "BAD_INPUT" && !/\boxi\b|CLI/.test(e.hint)) message += ` ${e.hint}`;
       return { code, message, kind: raw };
     }
@@ -2758,7 +2758,7 @@
       if (!B) throw Object.assign(new Error("The in-browser engine is not available on this page."), { code: "E-BROWSER" });
       const [{ client }, manifest] = await Promise.all([B.getClient(), B.loadManifest()]);
       const mod = B.pickModule(manifest, { tools });
-      if (!mod) throw Object.assign(new Error("This copy of the site does not include the engine module for that step."), { code: "E-BROWSER" });
+      if (!mod) throw Object.assign(new Error("This copy of the site cannot do that step."), { code: "E-BROWSER" });
       const handle = client.run(job, inputs.map((i) => ({ name: i.name, data: i.bytes.slice().buffer })), { module: mod.name });
       return { result: handle.result, cancel: () => handle.cancel() };
     }
@@ -3021,7 +3021,7 @@
       const card = el("div", { hidden: true });
       const picker = el("input", { type: "file", accept: PDF_ACCEPT, hidden: true });
       let current = null, token = 0;
-      const drop = ctx.fileDrop({ accept: PDF_ACCEPT, label: "Drop a PDF here or click to browse", hint: "Processed in this tab. Nothing is uploaded.", onFiles: (fs) => load(fs[0]) });
+      const drop = ctx.fileDrop({ accept: PDF_ACCEPT, label: "Drop a PDF here or click to browse", onFiles: (fs) => load(fs[0]) });
       const section = ctx.input(title || "PDF", drop, card, picker, ...(extra || []));
       picker.addEventListener("change", () => { if (picker.files && picker.files[0]) load(picker.files[0]); picker.value = ""; });
       function clear() {
@@ -3044,7 +3044,7 @@
           el("span", { class: "pt-main" }, el("span", { class: "pt-name", title: entry.name, text: entry.name }), el("span", { class: "pt-meta", text: meta })),
           el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Remove", "aria-label": `Remove ${entry.name}`, onClick: clear })));
         if (!ok) card.append(unreadableNotice(entry));
-        else if (entry.info.repaired) card.append(el("div", { class: "sx-msg sx-msg--warn", style: { marginTop: "10px" }, role: "status", text: "This file's structure was damaged. It was repaired to read it, but some pages may be missing. Check the page count." }));
+        else if (entry.info.repaired) card.append(el("div", { class: "sx-msg sx-msg--warn", style: { marginTop: "10px" }, role: "status", text: "This file was damaged and has been repaired. Some pages may be missing: check the page count." }));
         card.hidden = false;
       }
       async function load(file) {
@@ -3069,7 +3069,7 @@
       const info = entry.info;
       const enc = info.code === "ENCRYPTED";
       const text = enc ? "This PDF is password-protected. Remove the password first, then come back."
-        : info.code === "NOT_PDF" ? "This file does not start with a PDF header, so it is not a PDF."
+        : info.code === "NOT_PDF" ? "This file is not a PDF."
           : `${info.message || "This PDF could not be read."}`;
       return el("div", { class: "sx-msg sx-msg--warn", style: { marginTop: "10px" }, role: "status" },
         el("span", { text }),
@@ -3202,7 +3202,7 @@
         : list.length === 1 ? "Add at least one more PDF to merge."
           : bad.length ? "Remove or unlock the PDF marked in red."
             : rangeBad ? "Fix the page range marked in red."
-              : `${kit.plural(pages, "page")} in total. Drag the handle on the left to reorder; type pages like 1-3 to use only some.`;
+              : `${kit.plural(pages, "page")} in total. Drag to reorder; type pages like 1-3 to use only some.`;
     }
     tools.append(
       el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Sort A–Z", onClick: () => { list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })); draw(); } }),
@@ -3229,7 +3229,7 @@
     }
     ctx.input("PDFs to merge",
       ctx.fileDrop({
-        accept: PDF_ACCEPT, multiple: true, label: "Drop PDFs here or click to add", hint: "Processed in this tab. Nothing is uploaded.", onFiles: add,
+        accept: PDF_ACCEPT, multiple: true, label: "Drop PDFs here or click to add", onFiles: add,
         // Merging needs two files: the sample is a pair, so Merge works right after "Try a sample".
         sample: () => [new File([kit.sampleBytes(3)], "sample-report.pdf", { type: "application/pdf" }), new File([kit.sampleBytes(2)], "sample-appendix.pdf", { type: "application/pdf" })],
       }),
@@ -3351,7 +3351,7 @@
         if (!Number.isFinite(n) || n < 1) return { files: null, error: true, msg: "Enter 1 or more pages per file." };
         const files = [];
         for (let i = 1; i <= total; i += n) files.push({ pages: Array.from({ length: Math.min(n, total - i + 1) }, (_, k) => i + k) });
-        if (files.length > MAX_SPLIT_FILES) return { files: null, error: true, msg: `That makes ${files.length} files; the most is ${MAX_SPLIT_FILES}. Use a larger number of pages per file.` };
+        if (files.length > MAX_SPLIT_FILES) return { files: null, error: true, msg: `That makes ${files.length} files; the most is ${MAX_SPLIT_FILES}. Use more pages per file.` };
         return { files, msg: `${kit.plural(files.length, "file")}${files.length > 1 ? ` of ${n} page${n === 1 ? "" : "s"} (the last may be shorter)` : ""}` };
       }
       const parts = groupsIn.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
@@ -3389,8 +3389,8 @@
       extractRow.hidden = mode !== "extract";
       sel.msg.hidden = mode !== "extract";
       help.textContent = mode === "extract" ? "Examples: 1-3, 5 · 4- (to the end) · odd · even · 5-1 (reversed). The order you type is kept."
-        : mode === "every" ? "Every file gets this many pages in order. Download all gives you a .zip."
-          : "Each comma-separated range becomes its own PDF. Ranges may overlap.";
+        : mode === "every" ? "Every file gets this many pages, in order."
+          : "Each range becomes its own PDF. Ranges may overlap.";
       last = plan();
       if (mode === "every") { everyMsg.textContent = last.msg || ""; everyMsg.classList.toggle("is-warn", Boolean(last.error)); }
       if (mode === "ranges") { groupsMsg.textContent = last.msg || ""; groupsMsg.classList.toggle("is-warn", Boolean(last.error)); }
@@ -3633,10 +3633,10 @@
         step = { tool: "pdf.page-numbers", opts };
       }
       const B = root.OXI_WASM_BRIDGE;
-      if (!B) throw Object.assign(new Error("Text outside Latin-1 needs the in-browser engine, which is not available on this page."), { code: "E-BROWSER" });
+      if (!B) throw Object.assign(new Error("These characters need the full engine, which is not available on this page."), { code: "E-BROWSER" });
       const [{ client }, manifest] = await Promise.all([B.getClient(), B.loadManifest()]);
       const mod = B.pickModule(manifest, { tools: [step.tool] });
-      if (!mod) throw Object.assign(new Error("This copy of the site does not include the engine module for that step."), { code: "E-BROWSER" });
+      if (!mod) throw Object.assign(new Error("This copy of the site cannot do that step."), { code: "E-BROWSER" });
       const warnings = [];
       const onEvent = (e) => { if (e && e.event === "warning" && e.code === "W-PDF-GLYPHS-MISSING") warnings.push(e.message); };
       const handle = client.run({ pipeline: { steps: [step] } }, [{ name: "in.pdf", data: bytes.slice().buffer }], { module: mod.name, onEvent });
@@ -3700,7 +3700,7 @@
       const syncWarn = () => {
         const r = kind === "text" && encodeWinAnsi(textIn.value).replaced;
         warn.hidden = !r;
-        warn.textContent = !r ? "" : laySel.value === "tiled" ? "Tiled text outside Latin-1 is drawn as a picture, so it cannot be selected or searched." : "This text is set in an embedded Unicode font by the in-browser engine.";
+        warn.textContent = !r ? "" : laySel.value === "tiled" ? "Tiled text outside Latin-1 is drawn as a picture, so it cannot be selected or searched." : "Uses an embedded Unicode font.";
       };
       textIn.addEventListener("input", syncWarn);
       laySel.addEventListener("change", syncWarn);
@@ -3741,7 +3741,7 @@
         colorField,
         el("label", { class: "sx-field" }, el("span", {}, "Opacity ", opOut), opIn),
         sizeField, scaleField,
-        el("label", { class: "sx-check" }, behindCb, el("span", { text: "Put it behind the page content (hidden under full-page pictures, such as scans)" })),
+        el("label", { class: "sx-check" }, behindCb, el("span", { text: "Put it behind the page (hidden under scans)" })),
         rangeLabel, sel.msg);
       getOpts = () => {
         const base = { opacity: Number(opIn.value) / 100, layout: laySel.value, behind: behindCb.checked, pages: sel.all ? undefined : sel.rangeIn.value.trim() };
@@ -3949,7 +3949,7 @@
             }
             files.push({ name: `${base}-p${im.page}-${String(files.length + 1).padStart(3, "0")}.${ext}`, bytes, note: `page ${im.page} · ${im.w} × ${im.h} px` });
           }
-          const left = r.skipped ? `${kit.plural(r.skipped, "image")} could not be read (an unusual colour or compression format).` : "";
+          const left = r.skipped ? `${kit.plural(r.skipped, "image")} could not be read (unusual format).` : "";
           if (!files.length) {
             ctx.status("err", r.skipped ? `No image could be extracted. ${left}` : `No images${small.checked ? " of 32 px or more" : ""} in ${sel.all || !sel.list.length ? "this PDF" : "these pages"}. Drawings and text are not images: use PDF to SVG or convert the pages to PNG.`);
             return;
@@ -3981,7 +3981,7 @@
     });
     ctx.options("Images", el("label", { class: "sx-check" }, small, "Skip tiny images (under 32 px)"),
       el("div", { style: { marginTop: "12px" } }, kit.field("Pages", sel.rangeIn), sel.msg),
-      el("p", { class: "pt-hint", text: "JPEG photos come out exactly as they are stored. Other images are saved as PNG." }), cancelBtn);
+      el("p", { class: "pt-hint", text: "JPEG photos come out unchanged. Other images are saved as PNG." }), cancelBtn);
     ctx.output("Result");
     refresh();
   };
@@ -4040,7 +4040,7 @@
       nameWrap.hidden = each && list.length > 1;
       hint.textContent = !list.length ? "Add one or more images. Each becomes a page, in this order."
         : list.length === 1 ? "One image makes a one-page PDF. Add more for more pages."
-          : `${list.length} pages. Drag the handle on the left to reorder; the arrow button turns an image.`;
+          : `${list.length} pages. Drag to reorder.`;
     }
     tools.append(
       el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Sort by name", onClick: () => { list.sort((a, b) => a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: "base" })); draw(); } }),
@@ -4154,7 +4154,7 @@
     let format = fmtP.get() === "markdown" && root.OXI_CONVERT ? "markdown" : "plain";
     let size = sizeP.get() === "letter" ? "letter" : "a4";
     const ta = el("textarea", { class: "sx-in pt-textarea", rows: "12", "aria-label": "Text to convert", placeholder: "Type or paste text, or drop a .txt or .md file below.", spellcheck: "false" });
-    ta.value = "Meeting notes\n\n- Everything here becomes a clean, paginated PDF.\n- Long lines wrap automatically.\n- Nothing leaves your browser.\n";
+    ta.value = "Meeting notes\n\n- Everything here becomes a PDF.\n- Long lines wrap automatically.\n";
     const titleIn = el("input", { type: "text", maxlength: "120", placeholder: "Document title (also the file name)", autocomplete: "off", "aria-label": "Document title" });
     const fsSel = el("select", { "aria-label": "Font size" }, ...[9, 10, 11, 12, 14].map((s) => el("option", { value: String(s), text: `${s} pt` })));
     fsSel.value = String(fsP.get()) || "11";
@@ -4196,7 +4196,7 @@
       mdNote.hidden = v !== "markdown";
       updNote();
     }, "Format");
-    const mdNote = el("p", { class: "pt-hint", text: "Markdown is drawn by the full engine: headings, lists, tables and code, with Unicode fonts. The first use downloads it once (then it works offline).", hidden: format !== "markdown" });
+    const mdNote = el("p", { class: "pt-hint", text: "Markdown becomes headings, lists, tables and code. The first use downloads the engine.", hidden: format !== "markdown" });
     plainOnly.append(
       el("div", { style: { marginTop: "12px" } }, kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"]], size, (v) => { size = v; sizeP.set(v); }, "Page size"))),
       el("div", { style: { marginTop: "12px" } }, kit.field("Font size", fsSel)));
@@ -4238,7 +4238,7 @@
       ta, note, noteAct,
       el("div", { class: "pt-tools" }, cancelBtn),
       el("div", { style: { marginTop: "12px" } },
-        ctx.fileDrop({ accept: ".txt,.md,.markdown,.csv,.log,text/plain,text/markdown", label: "Or drop a .txt or .md file", hint: "Read in this tab. Nothing is uploaded.", onFiles: (fs) => loadText(fs[0]) })));
+        ctx.fileDrop({ accept: ".txt,.md,.markdown,.csv,.log,text/plain,text/markdown", label: "Or drop a .txt or .md file", onFiles: (fs) => loadText(fs[0]) })));
     ctx.options("Document", kit.field("Format", fmtSeg), mdNote, el("div", { style: { marginTop: "12px" } }, kit.field("Title", titleIn)), plainOnly);
     ctx.output("Result");
     if (ctx.file) loadText(ctx.file);
@@ -4673,7 +4673,7 @@
         `${r} ${g} ${b} rg 0 ${H - 90} ${W} 90 re f`, "1 g", t("F2", 28, 48, H - 56, `Oxibench sample page ${i + 1}`),
         "0.15 g", t("F2", 64, 48, H - 190, String(i + 1)),
         t("F1", 13, 48, H - 240, `This is page ${i + 1} of ${n} of the sample document.`),
-        t("F1", 13, 48, H - 260, "It was generated in your browser. Nothing was uploaded."),
+        t("F1", 13, 48, H - 260, "Try the tools on it."),
         t("F1", 13, 48, H - 280, "Drag pages to reorder them, rotate them, add text and sign."),
         `${r} ${g} ${b} RG 2 w 48 ${H - 300} m ${W - 48} ${H - 300} l S`,
         `${r} ${g} ${b} rg`,

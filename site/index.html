@@ -136,7 +136,6 @@
       <button class="icon-btn sx-side__close" id="sx-side-close" type="button" aria-label="Close tool list"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <nav class="sx-nav" id="sx-nav" aria-label="Tool views and categories"></nav>
-    <p class="sx-side__foot"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads.</p>
     <button class="sx-side__dev" type="button" data-set-mode="advanced"><svg aria-hidden="true"><use href="#i-keys"/></svg>For developers</button>
   </aside>
 
@@ -144,7 +143,7 @@
     <section class="sx-page sx-home" id="sx-home" aria-labelledby="sx-title">
       <div class="sx-hero">
         <h1 class="sx-hero__title" id="sx-title">Every file tool you need, right on your&nbsp;device.</h1>
-        <p class="sx-hero__lede">Convert, compress, edit and protect files right in this tab. No uploads, no sign-up.</p>
+        <p class="sx-hero__lede">Convert, compress, edit and protect files. No uploads, no sign-up.</p>
         <form class="sx-hsearch" id="sx-hsearch" role="search" aria-label="Search tools">
           <svg aria-hidden="true"><use href="#i-search"/></svg>
           <input type="search" id="sx-hsearch-q" name="q" placeholder="Search tools: compress, pdf to word…" aria-label="Search tools" autocomplete="off" spellcheck="false" enterkeyhint="search">
@@ -154,13 +153,13 @@
         <div class="sx-drop" id="sx-drop" tabindex="0" role="button" aria-labelledby="sx-drop-h" aria-describedby="sx-drop-d">
           <div class="sx-drop__icon" aria-hidden="true"><svg><use href="#i-upload"/></svg></div>
           <h2 class="sx-drop__title" id="sx-drop-h">Drop a file anywhere</h2>
-          <p class="sx-drop__sub" id="sx-drop-d">PDF, photos, video, audio, Word, Excel, ZIP, JSON… We'll show what you can do with it.</p>
+          <p class="sx-drop__sub" id="sx-drop-d">PDF, photos, video, audio, Word, Excel, ZIP, JSON… </p>
           <div class="sx-drop__actions">
             <button class="btn btn--primary" type="button" id="sx-pick"><svg aria-hidden="true"><use href="#i-upload"/></svg>Choose a file</button>
             <button class="btn btn--ghost" type="button" id="sx-paste"><svg aria-hidden="true"><use href="#i-paste"/></svg>Paste</button>
             <button class="btn btn--ghost" type="button" id="sx-sample">Try a sample</button>
           </div>
-          <p class="sx-drop__safe"><span class="dot dot--ok"></span>Your files never leave this device</p>
+          <p class="sx-drop__safe"><span class="dot dot--ok"></span>Files stay on this device</p>
           <input type="file" id="sx-file" multiple hidden>
         </div>
         <div class="sx-result" id="sx-result" hidden></div>
@@ -213,7 +212,7 @@
     <div class="hero__copy">
       <p class="eyebrow reveal"><span class="dot dot--ok"></span>v0.1.0 · MIT OR Apache-2.0 · runs offline</p>
       <h1 class="hero__title reveal">One local engine for every&nbsp;file&nbsp;format.</h1>
-      <p class="hero__lede reveal">Oxibench reads, transforms and writes PDFs, images, Office documents, spreadsheets, archives and data on your own machine. Nothing is uploaded. It is pure Rust under <code>#![forbid(unsafe_code)]</code>, and the CLI, desktop app, MCP server and every language binding call the same engine.</p>
+      <p class="hero__lede reveal">Read, change and write PDFs, images, Office documents, spreadsheets, archives and data on your own machine. Pure Rust, and one engine behind the CLI, desktop app, MCP server and language bindings.</p>
       <div class="hero__cta reveal">
         <a class="btn btn--primary" href="#install">Install the CLI <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <a class="btn btn--ghost" href="#explorer">Explore format routes</a>
@@ -250,7 +249,7 @@
         <p class="bench__note">Default algorithm of <code>oxi crypto hash</code></p>
       </div>
     </div>
-    <p class="fineprint bench__fine reveal">Median wall time from <code>bench/compare.py</code> with the slimmed 30.1 MiB CLI on macOS. The CLI has 206 tools on every platform; the macOS build adds the Apple Vision and ImageIO tools for 214. The browser app runs <span data-web-count>150</span> everyday tools built on the same engine.</p>
+    <p class="fineprint bench__fine reveal">Median wall time from <code>bench/compare.py</code>, 30.1 MiB CLI on macOS. The CLI has 206 tools, 214 on macOS; the browser app has <span data-web-count>150</span>.</p>
 
     <div class="showcase reveal" id="showcase">
       <div class="showcase__tabs" role="tablist" aria-label="Example jobs">
@@ -292,17 +291,17 @@
     <header class="section__head">
       <p class="kicker reveal">Features</p>
       <h2 class="reveal">Fifteen families, one contract.</h2>
-      <p class="section__lede reveal">Format logic lives in family crates that never import each other. A planner picks the cheapest route between formats through shared intermediate representations, and marks every step that loses information. Shells hold no format logic.</p>
+      <p class="section__lede reveal">A planner picks the cheapest route between formats and marks every step that loses information.</p>
     </header>
 
     <div class="pillars">
       <article class="pillar reveal" style="--i:0">
         <h3>Local by construction</h3>
-        <p>Family crates have no file system, network, clock or async code. Inputs arrive as values; the engine never fetches remote resources, runs macros or executes JavaScript.</p>
+        <p>The engine never fetches remote resources, runs macros or executes JavaScript.</p>
       </article>
       <article class="pillar reveal" style="--i:1">
         <h3>Honest routes</h3>
-        <p><code>--explain</code> prints the planner route and whether it is lossless before anything is written. <code>-n</code> plans and writes nothing.</p>
+        <p><code>--explain</code> prints the route and whether it is lossless. <code>-n</code> writes nothing.</p>
       </article>
       <article class="pillar reveal" style="--i:2">
         <h3>Stable errors</h3>
@@ -327,9 +326,9 @@
       <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt fmt--security">crypto</b></span><span role="cell"><code>crypto.hash</code>, age encryption</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
       <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt">render</b></span><span role="cell">shared page rasteriser used by other families</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
       <div class="families__row" role="row" style="--n:6"><span role="cell"><b class="fmt fmt--image">apple</b></span><span role="cell">macOS only: Vision OCR, Lift Subject, deskew, barcodes, ImageIO HEIC</span><span role="cell" class="r num">6</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
-      <div class="families__row families__row--muted" role="row" style="--n:0"><span role="cell"><b class="fmt">audio · video · ml</b></span><span role="cell">opt-in with <code>--features full</code>; formats registered, codecs kept out of the default build. <code>ml.ocr</code> and <code>ml.remove-background</code> run on Windows, Linux and macOS</span><span role="cell" class="r">opt-in</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
+      <div class="families__row families__row--muted" role="row" style="--n:0"><span role="cell"><b class="fmt">audio · video · ml</b></span><span role="cell">opt-in with <code>--features full</code>, on Windows, Linux and macOS</span><span role="cell" class="r">opt-in</span><span role="cell" class="bar" aria-hidden="true"><i></i></span></div>
     </div>
-    <p class="fineprint reveal">Tool counts are from <code>docs/src/tools/index.md</code>, generated from <code>oxi::registry()</code>: 15 families, 206 tools. The apple row counts user tools on a macOS build.</p>
+    <p class="fineprint reveal">15 families, 206 tools. The apple row needs a macOS build.</p>
   </div>
 </section>
 
@@ -339,7 +338,7 @@
     <header class="section__head">
       <p class="kicker reveal">Route explorer</p>
       <h2 class="reveal">Pick a file. See where it can go.</h2>
-      <p class="section__lede reveal">Every route below was produced by the real planner with <code>oxi in.X out.Y --explain -n</code>. When there is no honest route, Oxibench refuses instead of writing an empty file.</p>
+      <p class="section__lede reveal">These are real planner routes. When there is no route, Oxibench refuses instead of writing an empty file.</p>
     </header>
 
     <div class="explorer reveal">
@@ -385,7 +384,7 @@
     <header class="section__head">
       <p class="kicker reveal">Desktop workbench</p>
       <h2 class="reveal">A calm workbench for the same engine.</h2>
-      <p class="section__lede reveal"><code>oxi-ui</code> is a Dioxus desktop and web app in the Graphite and Oxide Copper theme. Drop files, pick a tool, fill a form generated from the tool's options, and save. The preview below is interactive: try the tools on the right.</p>
+      <p class="section__lede reveal">Drop files, pick a tool, set its options and save. Try the tools on the right of this preview.</p>
     </header>
 
     <div class="wb-frame reveal" id="wb" data-theme="dark">
@@ -466,7 +465,7 @@
         </div>
       </div>
     </div>
-    <p class="fineprint reveal">Illustrative preview built in HTML. Run the real app with <code>cargo run -p oxi-ui --features desktop</code>.</p>
+    <p class="fineprint reveal">An HTML preview. Run the real app with <code>cargo run -p oxi-ui --features desktop</code>.</p>
   </div>
 </section>
 
@@ -476,7 +475,7 @@
     <header class="section__head">
       <p class="kicker reveal">macOS native</p>
       <h2 class="reveal">Apple Vision and ImageIO, no model downloads.</h2>
-      <p class="section__lede reveal">On macOS the CLI, desktop app, and Python and Node packages link <code>oxi-apple</code> automatically. It calls the Vision and ImageIO frameworks already on the machine, so there is no model to fetch and no network. On other systems every <code>apple.*</code> tool returns <code>E-APPLE-PLATFORM</code>. Windows and Linux are first-class too: use the cross-platform ML engine instead, e.g. <code>oxi pdf ocr scan.pdf -o out.pdf --engine ml</code>, <code>oxi ml ocr page.png</code> or <code>oxi ml remove-background photo.jpg --model u2netp</code>, and trace PNG to SVG anywhere with <code>oxi logo.png logo.svg</code>.</p>
+      <p class="section__lede reveal">macOS only: these use the frameworks already on the machine. On Windows and Linux, use the ML engine: <code>oxi ml ocr page.png</code>, <code>oxi pdf ocr scan.pdf -o out.pdf --engine ml</code> or <code>oxi ml remove-background photo.jpg --model u2netp</code>.</p>
     </header>
     <div class="apple-grid">
       <article class="tool-card reveal" style="--i:0"><code class="tool-id">apple.ocr</code><h3>Recognize text</h3><p>Text and bounding boxes as JSON. <code>--level accurate|fast</code>, <code>--languages en-US,fr-FR</code>.</p><pre><code>oxi apple ocr scan.png</code></pre></article>
@@ -485,7 +484,7 @@
       <article class="tool-card reveal" style="--i:3"><code class="tool-id">apple.remove-bg</code><h3>Lift Subject</h3><p>Vision subject lifting, macOS 14 or newer. <code>--threshold</code>, <code>--background '#ffffff'</code>.</p><pre><code>oxi apple remove-bg photo.jpg -o cutout.png</code></pre></article>
       <article class="tool-card reveal" style="--i:4"><code class="tool-id">apple.deskew</code><h3>Flatten documents</h3><p>Vision perspective correction for photographed pages. <code>--enhance</code> cleans up contrast.</p><pre><code>oxi apple deskew photo.jpg -o flat.png</code></pre></article>
       <article class="tool-card reveal" style="--i:5"><code class="tool-id">apple.barcode</code><h3>QR and barcodes</h3><p>Detects QR codes and barcodes in an image and returns their payloads.</p><pre><code>oxi apple barcode label.png</code></pre></article>
-      <article class="tool-card tool-card--wide reveal" style="--i:6"><code class="tool-id">ImageIO</code><h3>HEIC, decoded and encoded by the OS</h3><p>On macOS, HEIC goes through ImageIO in both directions. Elsewhere, software HEIC decoding is an opt-in build feature because HEVC is patent-encumbered.</p><pre><code>oxi photo.heic photo.jpg
+      <article class="tool-card tool-card--wide reveal" style="--i:6"><code class="tool-id">ImageIO</code><h3>HEIC, decoded and encoded by the OS</h3><p>Elsewhere, HEIC decoding is an opt-in build feature because HEVC is patented.</p><pre><code>oxi photo.heic photo.jpg
 oxi photo.png photo.heic</code></pre></article>
     </div>
   </div>
@@ -497,7 +496,7 @@ oxi photo.png photo.heic</code></pre></article>
     <header class="section__head">
       <p class="kicker reveal">AI agents</p>
       <h2 class="reveal">An MCP server that respects the context window.</h2>
-      <p class="section__lede reveal"><code>oxi mcp</code> speaks newline-delimited JSON-RPC 2.0 over stdio. Compact mode, the default, lists five tools that can search for and run any of the others, so an agent pays for a handful of schemas instead of every tool.</p>
+      <p class="section__lede reveal"><code>oxi mcp</code> speaks JSON-RPC 2.0 over stdio. By default it lists five tools that can find and run all the others.</p>
     </header>
 
     <div class="mcp">
@@ -516,7 +515,7 @@ oxi photo.png photo.heic</code></pre></article>
           <span class="mcp__pct"><span class="num" data-count="97.1" data-decimals="1">97.1</span>%</span>
           <span class="mcp__pctlabel">smaller <code>tools/list</code> reply</span>
         </div>
-        <p class="fineprint">Bytes of the <code>tools/list</code> reply from <code>oxi mcp</code> on a macOS build with the default families plus apple: 4,718 vs 163,007. Full-mode counts change with the linked families; a test holds compact mode under 8 KB and at least 5× smaller than full.</p>
+        <p class="fineprint">Size of the <code>tools/list</code> reply on a macOS build.</p>
         <ul class="mcp__tools">
           <li><code>oxi_probe</code><span>format, size, hash and flags, never the bytes</span></li>
           <li><code>oxi_convert</code><span>convert, or <code>dry_run</code> to see the plan</span></li>
@@ -563,7 +562,7 @@ oxi mcp --allow-dir . --mode full --families pdf,image</code></pre>
 }</code></pre>
         </div>
         <ul class="checks reveal">
-          <li><b>Allow-dir jail.</b> Every path is canonicalized and checked against <code>--allow-dir</code>. With none, every path is refused with <code>E-MCP-PATH-DENIED</code>.</li>
+          <li><b>Allow-dir jail.</b> Only paths inside <code>--allow-dir</code> are allowed. With none set, every path is refused.</li>
           <li><b>No escape by symlink.</b> A symlink that leaves an allow directory is refused.</li>
           <li><b>Clean protocol stream.</b> <code>-</code> as a path is refused, so output never lands on stdout.</li>
           <li><b>JSON, not bytes.</b> Results are paths, sizes, probe reports and plans.</li>
@@ -579,17 +578,17 @@ oxi mcp --allow-dir . --mode full --families pdf,image</code></pre>
     <header class="section__head">
       <p class="kicker reveal">Hostile input by default</p>
       <h2 class="reveal">Built for the file you should not trust.</h2>
-      <p class="section__lede reveal">Every family treats input as hostile. No <code>unwrap</code> on input, no unchecked arithmetic, and limits enforced before allocation. Probe reports macros, JavaScript, external references and path traversal as flags; it never runs or follows them.</p>
+      <p class="section__lede reveal">Every input is treated as hostile, with limits checked before memory is allocated. Macros, JavaScript and external references are reported, never run or followed.</p>
     </header>
     <div class="sec-grid">
       <article class="sec reveal" style="--i:0"><code class="code-chip">E-ARCHIVE-PATH-TRAVERSAL</code><h3>Zip-slip jail</h3><p>Entries like <code>../../.ssh/config</code> are refused before anything is extracted.</p></article>
-      <article class="sec reveal" style="--i:1"><code class="code-chip">E-LIMIT-RATIO</code><h3>Decompression bombs</h3><p>A 100:1 ratio cap and a 4 GiB decompressed ceiling stop a 42 KB zip from becoming petabytes.</p></article>
+      <article class="sec reveal" style="--i:1"><code class="code-chip">E-LIMIT-RATIO</code><h3>Decompression bombs</h3><p>Stopped by a 100:1 ratio cap and a 4 GiB decompressed ceiling.</p></article>
       <article class="sec reveal" style="--i:2"><code class="code-chip">E-DATA-XML-ENTITY</code><h3>XXE and alias bombs</h3><p>XML external entities are never resolved. YAML alias expansion has a node budget.</p></article>
-      <article class="sec reveal" style="--i:3"><code class="code-chip">E-IO-SYMLINK</code><h3>Symlink exfiltration</h3><p>A symlinked input is refused instead of quietly reading the file it points at.</p></article>
+      <article class="sec reveal" style="--i:3"><code class="code-chip">E-IO-SYMLINK</code><h3>Symlink exfiltration</h3><p>A symlinked input is refused.</p></article>
       <article class="sec reveal" style="--i:4"><code class="code-chip">cargo fuzz</code><h3>14 fuzz targets</h3><p>archive, audio, crypto, data, detect, font, image, office, pdf, pipeline, sheet, slides, text, video.</p></article>
       <article class="sec reveal" style="--i:5"><code class="code-chip">--deterministic</code><h3>Byte-identical output</h3><p>No wall-clock timestamps, random ids or hash-map ordering: same input, same bytes.</p></article>
       <article class="sec reveal" style="--i:6"><code class="code-chip">--strip-metadata</code><h3>Same-format stripping</h3><p><code>oxi in.pdf out.pdf --strip-metadata</code>, or dedicated <code>pdf</code>, <code>office</code>, <code>slides</code>, <code>sheet</code> and <code>archive</code> strip tools.</p></article>
-      <article class="sec reveal" style="--i:7"><code class="code-chip">#![forbid(unsafe_code)]</code><h3>Memory-safe, permissive</h3><p>Set workspace-wide. <code>cargo deny</code> and <code>xtask check-deps</code> reject non-permissive licences and cross-family dependencies.</p></article>
+      <article class="sec reveal" style="--i:7"><code class="code-chip">#![forbid(unsafe_code)]</code><h3>Memory-safe, permissive</h3><p>Workspace-wide. <code>cargo deny</code> rejects non-permissive licences.</p></article>
     </div>
     <div class="limits reveal" aria-label="Default limits">
       <div><span class="label">Input</span><b class="num">2 GiB</b></div>
@@ -608,7 +607,7 @@ oxi mcp --allow-dir . --mode full --families pdf,image</code></pre>
     <header class="section__head">
       <p class="kicker reveal">Bindings</p>
       <h2 class="reveal">The same engine in every language you ship.</h2>
-      <p class="section__lede reveal">Each shell is a thin wrapper over the <code>oxi</code> facade. Job JSON, events and probe JSON are specified once in <code>docs/engine-api.md</code>.</p>
+      <p class="section__lede reveal">Specified once in <code>docs/engine-api.md</code>.</p>
     </header>
     <div class="codetabs codetabs--big reveal" data-codetabs>
       <div class="codetabs__bar" role="tablist" aria-label="Language">
@@ -669,7 +668,7 @@ oxi_engine_free(engine);   <span class="c">/* code is the CLI exit code */</span
     <header class="section__head">
       <p class="kicker reveal">Install</p>
       <h2 class="reveal">One binary. Checksummed. No sudo.</h2>
-      <p class="section__lede reveal">The installers download a release archive from GitHub Releases, verify SHA-256 against <code>SHA256SUMS</code>, and never elevate. They are meant to be read before they run.</p>
+      <p class="section__lede reveal">The installers download a release from GitHub, verify its SHA-256 and never ask for sudo. Read them before you run them.</p>
     </header>
     <div class="codetabs codetabs--big reveal" data-codetabs>
       <div class="codetabs__bar" role="tablist" aria-label="Platform">
@@ -706,7 +705,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
 
 <footer class="footer">
   <div class="wrap footer__simple simple-only">
-    <p class="footer__trust"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads, no watermarks.</p>
+    <p class="footer__trust"><span class="dot dot--ok"></span>No uploads, no ads, no watermarks.</p>
     <div class="footer__install" id="sx-install" hidden>
       <button class="btn btn--ghost btn--sm footer__get" id="sx-install-btn" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg>Install app</button>
       <button class="icon-btn footer__no" id="sx-install-x" type="button" aria-label="Stop offering to install" title="Stop offering to install"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -728,7 +727,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
         <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
         <span class="brand__word">Oxibench</span>
       </a>
-      <p>A precision workbench for every file. Dual-licensed MIT OR Apache-2.0.</p>
+      <p>MIT OR Apache-2.0.</p>
     </div>
     <nav class="footer__cols" aria-label="Footer">
       <div>
@@ -753,7 +752,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
     </nav>
   </div>
   <div class="wrap footer__base adv-only">
-    <span>This page loads no fonts, scripts or trackers from anywhere else.</span>
+    <span>No third-party fonts, scripts or trackers.</span>
     <a href="#top">Back to top ↑</a>
   </div>
 </footer>

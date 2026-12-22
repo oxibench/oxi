@@ -1436,8 +1436,8 @@
       h("div", { class: "ed-doc-drop", role: "button", tabindex: "0", "aria-label": "Open a document", onClick: () => docInput.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); docInput.click(); } } },
         h("span", { class: "ed-doc-drop-ico" }, ico("fileIn", 30)),
         h("b", { text: "Open a document" }),
-        h("span", { class: "ed-doc-drop-sub", text: `${TOUCH ? "Tap to choose a file." : "Drop a file here or click to choose one."} Word (.docx), OpenDocument, RTF, Markdown, HTML, EPUB or text.` }),
-        h("span", { class: "ed-doc-drop-sub ed-doc-drop-priv", text: "Everything stays in this tab. Nothing is uploaded." })),
+        h("span", { class: "ed-doc-drop-sub", text: `${TOUCH ? "Tap to choose a file." : "Drop a file here or click to choose one."} Word, OpenDocument, RTF, Markdown, HTML, EPUB or text.` }),
+        h("span", { class: "ed-doc-drop-sub ed-doc-drop-priv", text: "Files stay on this device." })),
       ui.emptyErr,
       h("div", { class: "ed-doc-empty-actions" },
         h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--primary", onClick: () => newBlank() }, ico("plus", 16), h("span", { text: "New blank document" })),
@@ -1823,11 +1823,11 @@
         if (S.open && !isEmptyDoc()) {
           dialog({
             title: `Open ${f.name}?`, cls: "ed-doc-dlg--sm",
-            body: h("p", { class: "ed-doc-dlg-text", text: "It replaces the document you are editing, and the undo history. Export first if you want to keep the current one." }),
+            body: h("p", { class: "ed-doc-dlg-text", text: "This replaces the open document and its undo history. Export it first to keep it." }),
             actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Open", kind: "primary", onClick: (c) => { c.close(); openFile(f); } }],
           });
         } else openFile(f);
-        if (docs.length > 1) toast("Only the first document was opened. The editor works on one document at a time.", "info");
+        if (docs.length > 1) toast("Only the first document was opened.", "info");
         return;
       }
       if (imgs.length) { if (!S.open) newBlank(); insertImageFiles(imgs); }
@@ -1843,7 +1843,7 @@
       if (ext === "doc") return fail("Old Word files (.doc) cannot be opened here. Open it in Word or LibreOffice, save it as .docx, then open that.", "E-DOC-OLD-WORD");
       if (ext === "pdf" || file.type === "application/pdf") {
         if (typeof ctx.openTool === "function") { toast("PDFs open in the PDF editor.", "info"); ctx.openTool("pdf-editor", [file]); return; }
-        return fail("This editor opens documents, not PDFs. Use the PDF editor for PDFs.", "E-DOC-PDF");
+        return fail("This is a PDF. Open it in the PDF editor.", "E-DOC-PDF");
       }
       if (!fmt) return fail(`“${file.name}” is not a document this editor can open. It opens Word (.docx), OpenDocument (.odt), RTF, Markdown, HTML, EPUB and text files.`, "E-DOC-FORMAT");
       if (file.size > 60 * 1024 * 1024) return fail(`“${file.name}” is ${fmtBytes(file.size)}. Documents up to 60 MB can be opened here.`, "E-LIMIT-INPUT");
@@ -2489,13 +2489,13 @@
       const menu = h("div", { class: "ed-doc-menu", role: "menu" },
         menuItem("Insert table of contents", () => insertToc(), { cls: "ed-doc-mi-toc--insert" }),
         menuItem("Update table of contents", () => updateToc(), { disabled: !has, cls: "ed-doc-mi-toc--update" }),
-        h("p", { class: "ed-doc-menunote", text: "Built from Heading 1, 2 and 3. Each line links to its heading." }));
+        h("p", { class: "ed-doc-menunote", text: "Built from Heading 1, 2 and 3." }));
       menuKeys(menu);
       openPop(TB.toc, menu, { role: "presentation", cls: "ed-doc-pop--menu" });
     }
     function insertToc() {
       if (!S.open) return;
-      if (!ed.querySelector("h1,h2,h3")) { toast("Add some headings first (Heading 1, 2 or 3): the contents are made from them.", "info"); return; }
+      if (!ed.querySelector("h1,h2,h3")) { toast("Add some headings first (Heading 1, 2 or 3).", "info"); return; }
       run("Table of contents", () => {
         const r = ensureRange();
         if (!r) return false;
@@ -3390,7 +3390,7 @@
       ta.value = img.getAttribute("alt") || "";
       dialog({
         title: "Alt text", cls: "ed-doc-dlg--sm",
-        body: h("div", { class: "ed-doc-form" }, h("p", { class: "ed-doc-dlg-text", text: "Describe the picture for people who cannot see it. Screen readers read it aloud, and Word, ODT and EPUB exports keep it." }), ta),
+        body: h("div", { class: "ed-doc-form" }, h("p", { class: "ed-doc-dlg-text", text: "Describe the picture for people who cannot see it." }), ta),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Save", kind: "primary", onClick: (c) => { const v = ta.value.replace(/\s+/g, " ").trim(); c.close(); run("Alt text", () => { img.setAttribute("alt", v); return true; }); selectImage(img); } }],
         onClose: () => { if (img.isConnected) { ed.focus({ preventScroll: true }); selectImage(img); } },
       });
@@ -4282,7 +4282,7 @@
         }));
       const body = h("div", { class: "ed-doc-hfbody" },
         mkArea("head", "Header"), mkArea("foot", "Footer"), presets,
-        h("p", { class: "ed-doc-hint", text: "Headers and footers repeat on every page of the exported Word, OpenDocument, RTF and PDF files. # stands for the page number or the page count." }));
+        h("p", { class: "ed-doc-hint", text: "Shown on every page of exported files. # stands for the page number or the page count." }));
       const read = (area) => {
         const res = sanitize(area, { keepEmpty: false, headerFooter: false });
         for (const n of res.frag.querySelectorAll ? res.frag.querySelectorAll("sup.ed-doc-fn, .ed-doc-pb") : []) n.remove();
@@ -4398,7 +4398,7 @@
       const go = (c) => { c.close(); idb.del(["session"]); if (pick === "blank") newBlank(); else openTemplate(pick); };
       const ctl = dialog({
         title: "Start a new document", cls: "ed-doc-dlg--md",
-        body: h("div", { class: "ed-doc-form" }, grid, empty ? null : h("p", { class: "ed-doc-dlg-text", text: "This clears the document you are editing and its undo history. Export first if you want to keep it." })),
+        body: h("div", { class: "ed-doc-form" }, grid, empty ? null : h("p", { class: "ed-doc-dlg-text", text: "This clears the document you are editing and its undo history. Export first to keep it." })),
         actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: empty ? "Create" : "Clear and start new", kind: empty ? "primary" : "danger", id: "go", onClick: go }],
         focusFirst: false,
       });
@@ -4726,7 +4726,7 @@
       if (S.goal) actions.unshift({ label: "Remove goal", kind: "danger", onClick: (c) => set(c, 0) });
       const ctl = dialog({
         title: "Word goal", cls: "ed-doc-dlg--sm",
-        body: h("div", { class: "ed-doc-form" }, h("p", { class: "ed-doc-dlg-text", text: "How many words do you want to write? The count in the header and the bar in the side panel show how far you are." }), h("label", { class: "ed-doc-fld" }, h("span", { text: "Words" }), inp)),
+        body: h("div", { class: "ed-doc-form" }, h("p", { class: "ed-doc-dlg-text", text: "How many words do you want to write?" }), h("label", { class: "ed-doc-fld" }, h("span", { text: "Words" }), inp)),
         actions,
         onClose: () => focusEditor(),
       });
@@ -5055,7 +5055,7 @@
         note.classList.toggle("is-loss", notes.length > 0);
         if (notes.length) note.append(h("b", { text: `${fmt.label} does not keep:` }), h("ul", {}, notes.map((t) => h("li", { text: t }))));
         else note.append(h("span", { text: fmt.id === "html" ? "Everything in this document is kept." : `Everything in this document is kept in ${fmt.label}.` }));
-        if (fmt.id === "pdf") note.append(h("p", { class: "ed-doc-hint", text: "PDF needs a larger part of the engine (about 10 MB). It downloads once, the first time." }));
+        if (fmt.id === "pdf") note.append(h("p", { class: "ed-doc-hint", text: "PDF downloads about 10 MB the first time." }));
       }
       let running = false, cancelled = false, cancelFn = null, result = null;
       const bar = h("div", { class: "ed-doc-progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Export progress" }, h("span"));

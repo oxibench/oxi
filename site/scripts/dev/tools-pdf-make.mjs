@@ -416,7 +416,7 @@ export async function fromText(T) {
   await run(p);
   let o = (await pdfBlobs(p)).pop();
   let r = o && readPdf(o);
-  T.ok('from-text: default text becomes a one-page A4 PDF', r && r.pages.length === 1 && Math.round(r.pages[0].w) === 595 && /Meeting notes/.test(r.pages[0].text) && /Nothing leaves your browser/.test(r.pages[0].text), r ? JSON.stringify(texts(r)) : await status(p));
+  T.ok('from-text: default text becomes a one-page A4 PDF', r && r.pages.length === 1 && Math.round(r.pages[0].w) === 595 && /Meeting notes/.test(r.pages[0].text) && /Long lines wrap automatically/.test(r.pages[0].text), r ? JSON.stringify(texts(r)) : await status(p));
   T.ok('from-text: the title names the file and the document', (await resultNames(p))[0] === 'My notes.pdf' && /\/Title (\(My notes\)|<FEFF004D0079|<4d79206e6f746573>)/.test(r.raw), JSON.stringify(await resultNames(p)));
   // long text → many pages, unicode warning, Letter
   const long = Array.from({ length: 400 }, (_, i) => `Line ${i + 1} naïve café € — ${'word '.repeat(30)}`).join('\n');

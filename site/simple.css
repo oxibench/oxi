@@ -85,13 +85,11 @@ kbd {
 .sx-item--more { padding-left: 42px; font-size: var(--fs-13); color: var(--accent-text); }
 .sx-item__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sx-count { font: 500 var(--fs-12)/1 var(--font-mono); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-.sx-side__foot { margin-top: auto; padding: 12px 8px 0; display: flex; align-items: center; gap: 8px; font-size: var(--fs-12); line-height: 16px; color: var(--text-tertiary); }
 .sx-side__dev {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; margin-top: auto; padding: 4px 8px;
   border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-tertiary); font-size: var(--fs-13); text-align: left;
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-.sx-side__foot + .sx-side__dev { margin-top: 4px; }
 .sx-side__dev:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .sx-side__dev svg { width: 14px; height: 14px; flex: none; }
 
@@ -420,7 +418,7 @@ kbd {
 }
 @media (pointer: coarse) { .footer__links .sx-link, .footer__get, .footer__no { min-height: 40px; min-width: 40px; } }
 /* The sidebar's foot and "For developers" are painted once the nav above them is filled, so they never jump. */
-html:not(.sx-ready) .sx-side__foot, html:not(.sx-ready) .sx-side__dev { visibility: hidden; }
+html:not(.sx-ready) .sx-side__dev { visibility: hidden; }
 
 /* ---------- Lists: all tools, categories, search, recent, favorites ---------- */
 .sx-list__head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
@@ -1234,6 +1232,5 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
 }
 
 /* The nav "Local only" pill says it from 1280 px; the sidebar line covers narrower windows and the drawer. */
-@media (min-width: 1280px) { .sx:not(.is-editor) .sx-side__foot { display: none; } }
 /* The nav search covers desktop; the sidebar search only shows in the drawer. */
 @media (min-width: 1200px) { #sx-side-search { display: none; } }

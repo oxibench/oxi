@@ -195,8 +195,7 @@ pub(crate) fn models_screen(panel: ModelsSig) -> Element {
             div { class: "ob-models-head",
                 h2 { class: "ob-h3", "Local models" }
                 p { class: "ob-meta",
-                    "OCR, background removal and transcription run on this device with these weights. "
-                    "Downloads use the system curl, then each file's size and SHA-256 are checked before it is kept."
+                    "Used for OCR, background removal and transcription on this device."
                 }
                 p { class: "ob-mono ob-meta", "Folder: {dir} ({source})" }
                 div { class: "ob-actions",
@@ -287,7 +286,7 @@ pub(crate) fn offer_card(session: Session, cancel: CancelSlot, offer: &ModelOffe
             strong { "Model needed" }
             p { "{text}" }
             if consent && !asking {
-                p { class: "ob-meta", "Its licence needs your acceptance; you will see it before anything downloads." }
+                p { class: "ob-meta", "You will be asked to accept its licence first." }
             }
             if let Some(failed) = failed {
                 p { class: "ob-status ob-status--danger", "{failed}" }

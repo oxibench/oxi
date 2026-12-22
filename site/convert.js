@@ -554,7 +554,7 @@
     let r;
     try { r = await window.OXI_HEIC.decode(file, { onProgress }); } catch (e) {
       if (e && e.code === "E-HEIC-NO-DECODER") {
-        throw codeErr("E-HEIC-NO-DECODER", `${file.name} is a HEIC photo, and this browser cannot decode HEIC.`, "Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.");
+        throw codeErr("E-HEIC-NO-DECODER", `This browser cannot open ${file.name} (HEIC).`, "Use Safari, or Chrome or Edge on a Mac or Windows PC. To take JPEGs on an iPhone: Settings › Camera › Formats › Most Compatible.");
       }
       throw codeErr((e && e.code) || "E-HEIC-DECODE", (e && e.message) || "The HEIC photo could not be decoded.");
     }
@@ -690,7 +690,7 @@
     const detail = String((e && e.message) || "").replace(/^\w/, (c) => c.toUpperCase());
     return {
       message: `This file could not be read: it looks damaged, or it is not really ${article(what)} ${what}.`,
-      hint: `If it opens elsewhere, save or export it again from the app that made it, then try once more.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
+      hint: `If it opens elsewhere, export it again and retry.${detail ? ` (Engine: ${detail.replace(/\s*\.$/, "")}.)` : ""}`,
     };
   }
   // Engine hints are written for the CLI; drop the clauses that only make sense there.
@@ -725,12 +725,12 @@
       message = `This file's ${m[2] || "video"} is ${m[1] || "a codec"} that ${(m[3] || "this container").toUpperCase()} cannot hold. Converting copies the streams without re-encoding.`;
       hint = "Pick MKV: it holds every codec. WebM holds only VP8, VP9 and AV1 with Opus or Vorbis.";
     } else if (code === "E-VIDEO-CODEC-UNSUPPORTED") {
-      message = "This video's codec cannot be decoded in the browser engine (it decodes H.264, VP8, VP9 and AV1), so it cannot become a GIF or a picture here.";
-      hint = "Video to GIF and Grab frame can use this browser's own decoder for iPhone (HEVC) videos where the browser supports it. Changing the container (MP4, MOV, MKV) and extracting the audio work here: they copy without decoding.";
+      message = "This video's codec cannot become a GIF or a picture here. H.264, VP8, VP9 and AV1 can.";
+      hint = "For iPhone (HEVC) videos try the Video to GIF or Grab frame tool.";
     } else if (/^E-LIMIT-/.test(code)) {
       // The engine's hint names a CLI flag; on this page, say what to change instead.
       message = code === "E-LIMIT-PIXELS" ? "The picture data is too large to process safely in a browser tab."
-        : code === "E-LIMIT-RATIO" ? "This file expands far more than real files do, which is how decompression bombs work, so it was stopped."
+        : code === "E-LIMIT-RATIO" ? "This file expands far more than real files do, so it was stopped."
         : "This file is too large to process safely in a browser tab.";
       hint = code === "E-LIMIT-PIXELS" ? "For a video to GIF, give a shorter length. For an image, shrink it first (Resize image)." : "Split the file into smaller parts and convert them one at a time.";
     } else if (/password|encrypted/i.test(message) && !hint) {
@@ -828,7 +828,7 @@
     clearBtn.addEventListener("click", () => { if (!state.running) { state.items = []; renderAll(); } });
     const listBar = h("div", { class: "sx-btns cv-listbar" }, clearBtn);
     const drop = typeof ctx.fileDrop === "function"
-      ? ctx.fileDrop({ multiple: true, label: "Drop files here or click to browse", hint: "Any mix of documents, images, audio, video, data, archives and fonts. Nothing is uploaded.", onFiles: addFiles })
+      ? ctx.fileDrop({ multiple: true, label: "Drop files here or click to browse", hint: "Documents, images, audio, video, data, archives and fonts, in any mix.", onFiles: addFiles })
       : ownDrop(addFiles);
     const inputBody = h("div", { class: "cv-input" }, drop, listEl, listBar);
 
@@ -882,7 +882,7 @@
       const input = h("input", { type: "file", multiple: true, hidden: true });
       const box = h("div", { class: "sx-file cv-drop", role: "button", tabindex: "0" },
         h("b", { text: "Drop files here or click to browse" }),
-        h("small", { text: "Any mix of documents, images, audio, video, data, archives and fonts. Nothing is uploaded." }), input);
+        h("small", { text: "Documents, images, audio, video, data, archives and fonts, in any mix." }), input);
       box.addEventListener("click", () => input.click());
       box.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
       box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("is-over"); });
@@ -1008,22 +1008,14 @@
       const items = runnable();
       if (action) { action.setLabel(runLabel()); action.setDisabled(!items.length || state.running); }
       if (runBtn && !state.running) { runBtn.textContent = runLabel(); runBtn.disabled = !items.length; }
-      if (!items.length) { noteEl.textContent = state.items.length && state.target ? "" : "Files stay in this tab and are never uploaded."; return; }
+      if (!items.length) { noteEl.textContent = ""; return; }
       const mods = await planFor(items.map((i) => i.from), state.target, state.opts).catch(() => []);
       if (seq !== noteSeq) return;
       const loaded = window.__oxiConvertLoaded || new Set();
       const fresh = mods.filter((m) => !loaded.has(m.name));
       noteEl.textContent = "";
       if (!mods.length) return;
-      const mb = (m) => `${(wire(m) / 1e6).toFixed(1)} MB`;
-      const what = mods.map((m) => `“${m.name}” (${mb(m)})`).join(" and ");
-      noteEl.append(
-        fresh.length
-          ? `First run downloads engine module${mods.length > 1 ? "s" : ""} ${what}, once; later runs use your browser cache.`
-          : `Uses engine module${mods.length > 1 ? "s" : ""} ${what}, already loaded.`,
-        " Files are converted in this tab and never uploaded.",
-      );
-      if (mods.some((m) => m.name === "all")) noteEl.append(h("span", { class: "cv-muted", text: " This conversion spans several engine families, so it needs the full engine." }));
+      if (fresh.length) noteEl.textContent = `Downloads ${(fresh.reduce((n, m) => n + wire(m), 0) / 1e6).toFixed(1)} MB on first use, then works offline.`;
     }
 
     /* ---- run */

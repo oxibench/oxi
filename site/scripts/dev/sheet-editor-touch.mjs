@@ -17,7 +17,7 @@ const rect = (q) => X(`(() => { const e = document.querySelector(${JSON.stringif
 
 try {
   R.check(await X(`matchMedia('(pointer: coarse)').matches`), 'the phone reports a coarse pointer');
-  R.check(/Choose a CSV/.test(await X(`document.querySelector('.ed-sheet-drop').textContent`)) && !/Drop a/.test(await X(`document.querySelector('.ed-sheet-drop').textContent`)), 'empty state wording fits touch (no "drop")');
+  R.check(/Excel, OpenDocument, CSV, TSV or JSON/.test(await X(`document.querySelector('.ed-sheet-drop').textContent`)) && !/Drop a/.test(await X(`document.querySelector('.ed-sheet-drop').textContent`)), 'empty state wording fits touch (no "drop")');
   const btns = await X(`[...document.querySelectorAll('.ed-sheet-empty-actions button')].map(b => b.getBoundingClientRect().height)`);
   R.check(btns.every((h) => h >= 40), 'empty-state buttons are at least 40 px tall', btns.join());
   const smp = await rect('.ed-sheet-sample');

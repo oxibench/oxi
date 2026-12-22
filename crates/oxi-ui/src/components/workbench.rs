@@ -323,7 +323,7 @@ fn empty_state(
                     ingest_files(session, files, true);
                 },
                 h2 { class: "ob-h3", "Drop any file or folder here" }
-                p { class: "ob-meta", "Nothing is uploaded. Conversion stays on this device." }
+                p { class: "ob-meta", "Files stay on this device." }
                 div { class: "ob-actions",
                     {choose_button(session, true)}
                 }

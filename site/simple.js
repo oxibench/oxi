@@ -776,12 +776,12 @@
         toast(`No tool is called “${route.arg}”. Here are the closest matches.`, "warn");
         go(`#/search/${encodeURIComponent(words)}`, { replace: true });
       } else {
-        toast("That tool does not exist. Here is everything else.", "warn");
+        toast("That tool does not exist.", "warn");
         go("#/tools", { replace: true });
       }
       return;
     }
-    if (route.unknown) { toast("That page does not exist. Here is the home page.", "warn"); go("#/", { replace: true }); return; }
+    if (route.unknown) { toast("That page does not exist.", "warn"); go("#/", { replace: true }); return; }
     root.removeAttribute("data-route");
     setDrawer(false);
     closeMenu(false);
@@ -1302,7 +1302,7 @@
           : route.name === "fav"
             ? ["No favorites yet", TOUCH ? "Tap the star on any tool to pin it here." : "Press the star on any tool, or F on a tool page, to pin it here.", ["Browse all tools", "#/tools"]]
             : route.name === "recent"
-              ? ["Nothing opened yet", "Tools you open appear here so you can get back to them.", ["Browse all tools", "#/tools"]]
+              ? ["Nothing opened yet", "Tools you open appear here.", ["Browse all tools", "#/tools"]]
               : ["No tools match", q ? `Nothing here matches “${q}”. Try another word, or search every tool.` : "Pick another filter above.", null];
         emptyEl.append(
           el("span", { class: "sx-empty__ico" }, route.name === "recent" ? svgPaths(NAV_ICONS.recent) : svgUse(route.name === "search" ? "i-search" : "i-star")),
@@ -1725,7 +1725,7 @@
     const rows = [
       el("div", {}, el("dt", { text: "Takes" }), el("dd", {}, ...insEls)),
       outs ? el("div", {}, el("dt", { text: "Makes" }), el("dd", {}, ...outs.map((o) => el("span", { class: "fmt", text: o })))) : null,
-      el("div", {}, el("dt", { text: "Runs" }), el("dd", { class: "sx-about__plain", text: /^(wasm|ml|convert|editor):/.test(tool.kind) ? "In this tab, with the Rust engine. Offline after first use." : "In this tab. Nothing is uploaded." })),
+      el("div", {}, el("dt", { text: "Runs" }), el("dd", { class: "sx-about__plain", text: /^(wasm|ml|convert|editor):/.test(tool.kind) ? "On this device. Works offline after first use." : "On this device." })),
     ];
     const cli = [];
     const cmds = Array.isArray(tool.cmds) ? tool.cmds : tool.cli ? [[null, tool.cli]] : [];
@@ -1931,7 +1931,7 @@
       try {
         runner(mount, ctx);
       } catch (err) {
-        mount.append(el("div", { class: "sx-msg sx-msg--err", text: `This tool could not start: ${err && err.message ? err.message : err}. Reload the page and try again.` }));
+        mount.append(el("div", { class: "sx-msg sx-msg--err", text: `This tool could not start: ${err && err.message ? err.message : err}. Reload the page.` }));
       }
     } else {
       mount.append(el("div", { class: "sx-msg sx-msg--warn", text: "This tool is still loading. Reload the page if it does not appear." }));
@@ -2434,7 +2434,7 @@
           el("b", { class: "sx-file__full", text: TOUCH ? touchLabel(label || "Drop a file here or click to browse") : label || "Drop a file here or click to browse" }),
           // Shown instead of the full box once a file is in (CSS :has on the file list below).
           el("b", { class: "sx-file__again", text: multiple ? (TOUCH ? "Tap to add more files" : "Add more files") : (TOUCH ? "Tap to choose another file" : "Choose another file") }),
-          el("small", { text: hint || "Processed in this tab. Nothing is uploaded." }),
+          hint ? el("small", { text: hint }) : null,
           el("span", { class: "sx-file__foot" },
             kinds.length ? el("span", { class: "sx-file__kinds" }, ...kinds.map((k) => el("span", { class: "fmt", text: k }))) : null,
             el("span", { class: "sx-file__or", text: `or paste with ${MOD}+V` }),
@@ -2676,7 +2676,7 @@
   /* Phones have no ⌘+V: say what works there. */
   function pasteHelp() {
     return TOUCH
-      ? "Nothing to paste, or the browser did not allow it. Copy a photo or text first, or tap Choose a file."
+      ? "Nothing to paste. Copy a photo or text first, or tap Choose a file."
       : `Press ${MOD}+V anywhere on the page to paste a file or text`;
   }
 
@@ -2699,10 +2699,10 @@
   function dropTarget() {
     if (current && current.view === "tool" && current.tool) {
       const h = current.dropHandler && current.dropHandler(null);
-      if (h) return { kind: "tool", title: `Drop to add to ${current.tool.name}`, sub: current.dropAccept && current.dropAccept() ? `Takes ${acceptLabel(current.dropAccept()).join(", ") || "these files"}` : "Your files stay on this device" };
+      if (h) return { kind: "tool", title: `Drop to add to ${current.tool.name}`, sub: current.dropAccept && current.dropAccept() ? `Takes ${acceptLabel(current.dropAccept()).join(", ") || "these files"}` : "" };
       if (current.isEditor) return null;
     }
-    return { kind: "home", title: "Drop to open", sub: "We'll show what you can do with it" };
+    return { kind: "home", title: "Drop to open", sub: "" };
   }
   function showDropOverlay() {
     const t = dropTarget();

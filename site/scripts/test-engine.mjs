@@ -536,8 +536,8 @@ for (const mode of modes) {
         if (!r.ok) { report(false, `${c.label || c.id}: ${r.error}`); continue; }
         if (c.text) { report(c.text.test(r.text), `${c.label || c.id}: ${r.text.replace(/\s+/g, ' ').slice(0, 140)} (${r.ms} ms)`); continue; }
         const bytes = Buffer.from(r.b64, 'base64');
-        const ok = c.check({ name: r.name, bytes }) && (!c.browser || /Your browser decoded the video/.test(r.status || ''));
-        report(ok, `${c.label || c.id}: ${r.name} (${bytes.length} B, ${r.ms} ms) — ${r.note.replace(/ Your files.*| Files stay.*/, '')}`);
+        const ok = c.check({ name: r.name, bytes }) && (!c.browser || /Decoded by your browser/.test(r.status || ''));
+        report(ok, `${c.label || c.id}: ${r.name} (${bytes.length} B, ${r.ms} ms) — ${r.note}`);
       } catch (e) {
         report(false, `${c.id}: ${e.message}`);
       }
@@ -691,7 +691,7 @@ for (const mode of modes) {
         await shot(c.id);
         if (!r.ok) { report(false, `${c.id}: ${r.error}`); continue; }
         const ok = c.text ? /HELLO/i.test(r.text) : c.check({ name: r.name, bytes: Buffer.from(r.b64, 'base64') });
-        report(ok, `${c.id}: ${c.text ? JSON.stringify(r.text.trim().slice(0, 40)) : r.name} (${r.ms} ms) — ${r.note.replace(/ Your files.*| Files stay.*/, '')}`);
+        report(ok, `${c.id}: ${c.text ? JSON.stringify(r.text.trim().slice(0, 40)) : r.name} (${r.ms} ms) — ${r.note}`);
       } catch (e) {
         report(false, `${c.id}: ${e.message}`);
       }

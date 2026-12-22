@@ -832,7 +832,7 @@ void main() {
     }
     let r;
     try { r = await window.OXI_HEIC.decode(file); } catch (e) {
-      if (e && e.code === "E-HEIC-NO-DECODER") throw new Error("This browser cannot decode HEIC photos. Safari can, and so can Chrome or Edge on a Mac or Windows PC. To save JPEG on an iPhone: Settings › Camera › Formats › Most Compatible.");
+      if (e && e.code === "E-HEIC-NO-DECODER") throw new Error("This browser cannot open HEIC photos. Use Safari, or Chrome or Edge on a Mac or Windows PC. To take JPEGs on an iPhone: Settings › Camera › Formats › Most Compatible.");
       throw new Error((e && e.message) || "The HEIC photo could not be decoded.");
     }
     const blob = await r.canvas.convertToBlob({ type: "image/png" });
@@ -2273,7 +2273,7 @@ void main() {
       },
         h("span", { class: "ed-image-drop-ico" }, icon("image", 30)),
         h("h2", { text: "Open a photo" }),
-        h("p", { text: `${coarse ? "Choose a photo, or paste one." : "Drop an image here, paste one, or choose a file."} JPEG, PNG, WebP, AVIF, GIF, TIFF, BMP, ICO, QOI and SVG.` }),
+        h("p", { text: `${coarse ? "Choose a photo, or paste one." : "Drop an image here, paste one, or choose a file."} JPEG, PNG, WebP, HEIC, SVG and more.` }),
         h("div", { class: "ed-image-row ed-image-row--c" },
           tbtn("Choose image", () => pick("open"), { primary: true, icon: "open" }),
           tbtn("Try a sample", () => openSample(), { icon: "sparkle" })),
@@ -2288,7 +2288,7 @@ void main() {
           NEW_PRESETS.slice(0, 4).map(([n, w, hh]) => h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas(n) }, h("b", { text: n }), h("small", { text: `${w} × ${hh}` }))),
           h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas("custom") }, h("b", { text: "Custom size" }), h("small", { text: "Any size, colour or transparent" })))),
       emptyErr,
-      h("p", { class: "ed-image-private", text: "Your images never leave this device." }),
+      h("p", { class: "ed-image-private", text: "Files stay on this device." }),
     );
     const cropBar = h("div", { class: "ed-image-floatbar", hidden: true },
       tbtn("Reset", () => { initCrop(); syncPanelSoft(); requestDraw(); }),
@@ -5021,14 +5021,14 @@ void main() {
         ]),
         section("Opacity", [multiOpacity()]),
         section("Export", [tbtn(g ? "Export group as PNG" : "Export these layers as PNG", () => exportLayersPng(selIds(), g ? g.name : "layers"), { icon: "download" }), note("Just these layers, without the background, cut to their edges.")], { open: false }),
-        note(coarse ? "Drag inside the box to move them, its corners to resize them together, the round handle to turn them." : `Drag inside the box to move them, a corner to resize them together, the round handle to turn them. Shift-click adds or removes a layer; a drag on an empty spot selects all it touches; ${MOD}-click picks one layer inside a group.`),
+        note(coarse ? "Drag the box to move them, a corner to resize, the round handle to turn." : `Drag the box to move them, a corner to resize, the round handle to turn. Shift-click adds or removes a layer; ${MOD}-click picks one inside a group.`),
       ];
     }
     function movePanel() {
       if (isMulti()) return multiPanel();
       const L = selLayer();
       if (!L) {
-        return [note(coarse ? "Tap a layer on the image to select it. Drag to move. Corner handles resize it and keep its shape, side handles stretch it, and the round handle rotates it." : "Click a layer on the image to select it. Drag to move, use the handles to resize and rotate. Shift keeps proportions and snaps angles to 15°."),
+        return [note(coarse ? "Tap a layer to select it and drag to move it. Corners resize, sides stretch, the round handle rotates." : "Click a layer to select it and drag to move it. Shift keeps proportions and snaps angles to 15°."),
           section("Add a layer", [addButtons()])];
       }
       const fmtN = (v) => String(Math.round(v * 10) / 10);
@@ -5066,7 +5066,7 @@ void main() {
             ibtn("rotateR", "Rotate layer 90° right", () => { L.rot = normAngle((L.rot || 0) + 90); commit("Rotate layer"); }, { attrs: dis }),
             L.type !== "text" && !isLine(L) ? ibtn("persp", "Distort: drag the corners freely", () => { S.distort = !S.distort; requestDraw(); renderPanel(); }, { attrs: { ...dis, "aria-pressed": String(S.distort) }, cls: S.distort ? "is-on" : "" }) : null),
           hasPersp(L) || hasSkew(L) ? tbtn("Reset distortion", () => { L.persp = null; L.skx = 0; L.sky = 0; commit("Reset distortion"); }, { attrs: dis }) : null,
-          L.type !== "text" && !isLine(L) ? note(coarse ? "Turn on Distort to drag each corner for perspective." : `Distort (or ${MOD}-drag a corner) moves corners freely for perspective. ${MOD}-drag the top or bottom edge to skew sideways, the left or right edge to skew up or down.`) : null,
+          L.type !== "text" && !isLine(L) ? note(coarse ? "Turn on Distort to drag each corner for perspective." : `Distort, or ${MOD}-drag a corner, changes the perspective. ${MOD}-drag an edge to skew.`) : null,
         ]),
         section("Align to canvas", [h("div", { class: "ed-image-btnrow" },
           ibtn("alignL", "Align left", () => align("l"), { attrs: dis }), ibtn("alignCH", "Centre horizontally", () => align("ch"), { attrs: dis }), ibtn("alignR", "Align right", () => align("r"), { attrs: dis }),
@@ -5088,7 +5088,7 @@ void main() {
               : slider({ label: "Brush size", min: 4, max: 120, value: set.cut.size, def: 24, unit: "px", onInput: (v) => { set.cut.size = v; requestDraw(); }, onCommit: () => saveSettings() }),
             tbtn("Done refining", () => setCut(null), { icon: "check" })) : null,
           slider({ label: "Plain backdrop tolerance", min: 4, max: 128, value: set.bgTol, def: 40, onInput: (v) => { set.bgTol = v; }, onCommit: () => saveSettings() }),
-          note("A plain backdrop is removed by colour; a busy one by finding the subject. Each stroke or box re-runs the cut. It all lives in the layer mask, so undo and mask painting work."),
+          note("Each stroke or box re-runs the cut. The result is a layer mask, so nothing is lost."),
         ], { open: Boolean(cutOp) }));
       }
       const more = [];
@@ -5154,7 +5154,7 @@ void main() {
         filled ? [pos("Zoom in the frame", "zoom", 100, 400, Math.round((s.zoom || 1) * 100), 100, (v) => v / 100),
           pos("Move left and right", "ox", 0, 100, Math.round(s.ox * 100), 50, (v) => v / 100),
           pos("Move up and down", "oy", 0, 100, Math.round(s.oy * 100), 50, (v) => v / 100)] : null,
-        note(filled ? "The picture is cut to the frame. These move it inside the frame without losing anything." : "Drop a picture on the frame, paste one, or choose a file. It is cut to fit."),
+        note(filled ? "These move the picture inside its frame." : "Drop a picture on the frame, paste one, or choose a file. It is cut to fit."),
       ], { open: true });
     }
     /** Layer effects (shadow, glow, outline) with one-click looks. Text has its own outline and shadow, so it only gets the glow here. */
@@ -5251,7 +5251,7 @@ void main() {
         slider({ label: "Width", min: 0, max: Math.max(60, Math.round(120 * k)), value: Math.round(f.width), def: d.stroke.width, unit: "px", onInput: B.live((v) => { f.width = v; }), onCommit: B.done("Outline width") }),
         slider({ label: "Opacity", min: 0, max: 100, value: Math.round((f.opacity == null ? 1 : f.opacity) * 100), def: 100, unit: "%", onInput: B.live((v) => { f.opacity = v / 100; }), onCommit: B.done("Outline opacity") }),
       ]));
-      out.push(note(text ? "Use Outline and Shadow above for the letters; the glow lights up around them." : "Effects follow the layer's shape, including a removed background, and stay editable."));
+      out.push(note(text ? "Use Outline and Shadow above for the letters; the glow lights up around them." : "Effects follow the layer's shape and stay editable."));
       return section("Effects", out, { open: fxOn(L), extra: fxOn(L) ? h("span", { class: "ed-image-badge", text: "On" }) : null });
     }
     function layerBlendControls(L) {
@@ -5318,7 +5318,7 @@ void main() {
           ibtn("rotateL", "Rotate 90° left", () => rotateDoc(-1)), ibtn("rotateR", "Rotate 90° right", () => rotateDoc(1)),
           ibtn("flipH", "Flip horizontal", () => flipDoc("h")), ibtn("flipV", "Flip vertical", () => flipDoc("v"))),
         h("div", { class: "ed-image-grid2" }, tbtn("Cancel", () => cancelCrop()), tbtn("Apply crop", () => applyCrop(), { primary: true, icon: "check" })),
-        note(coarse ? "Drag the corners to crop, drag inside to move the frame, drag outside it to straighten. Pick an aspect ratio above to keep the shape." : "Drag the corners to crop, drag inside to move the frame, drag outside it to straighten. Shift keeps the shape."),
+        note(coarse ? "Drag the corners to crop, inside to move the frame, outside to straighten." : "Drag the corners to crop, inside to move the frame, outside to straighten. Shift keeps the shape."),
         section("Image size", [
           h("div", { class: "ed-image-sizerow" }, iw, lockB, ih),
           tbtn("Resize image", () => resizeDoc(Math.round(Number(iw.input.value)), Math.round(Number(ih.input.value))), { icon: "check" }),
@@ -5469,7 +5469,7 @@ void main() {
     /** While a layer mask is being painted: what the brush does to it. */
     function maskPaintControls(L, eraser) {
       return h("div", { class: "ed-image-maskbox" },
-        h("p", { class: "ed-image-note", text: `Painting the mask of “${lname(L)}”. ${eraser ? "The eraser does the opposite of the brush." : "Hide paints the layer away, Show paints it back."}` }),
+        h("p", { class: "ed-image-note", text: `Painting the mask of “${lname(L)}”. ${eraser ? "The eraser does the opposite." : "Hide paints the layer away, Show paints it back."}` }),
         seg([["hide", "Hide"], ["show", "Show"]], set.mask.hide ? "hide" : "show", (v) => { set.mask.hide = v === "hide"; saveSettings(); }, "Brush on the mask"),
         tbtn("Done editing the mask", () => setMaskEdit(null), { icon: "check" }));
     }
@@ -5722,7 +5722,7 @@ void main() {
             tbtn("Crop to it", () => cropToSel(), { icon: "crop" })),
         ]));
       }
-      out.push(note(coarse ? "Drag to select. Use Combine to add to or take from the selection. Edits, brushes and filters only change what is selected." : "Drag to select. Shift adds, Alt subtracts, Shift+Alt intersects. Brushes, fills, erasing and deleting only change what is selected. M rectangle, L lasso, W wand."));
+      out.push(note(coarse ? "Drag to select. Edits only change what is selected." : "Drag to select. Shift adds, Alt subtracts, Shift+Alt intersects. Edits only change what is selected."));
       return out;
     }
     function fillPanel() {
@@ -5761,13 +5761,13 @@ void main() {
         out.push(h("div", { class: "ed-image-grid2" }, setB, tbtn("Clear source", () => { S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; renderPanel(); requestDraw(); }, { attrs: S.cloneSrc ? {} : { disabled: true } })));
       }
       const tips = {
-        spot: "Paint over a blemish, dust or a small object. The editor finds matching texture nearby and blends it in.",
-        heal: "Set a source, then paint. It copies the source's texture and keeps the light and colour of where you paint.",
+        spot: "Paint over a blemish, dust or a small object.",
+        heal: "Set a source, then paint. Copies its texture, keeping the light and colour under the brush.",
         clone: "Set a source, then paint to copy it exactly. The source follows your brush.",
         dodge: "Paint to lighten.", burn: "Paint to darken.", sharpen: "Paint to sharpen details.", blur: "Paint to soften.",
       };
       out.push(note(`${tips[b.mode]}${b.mode === "clone" || b.mode === "heal" ? (coarse ? "" : " Alt-click also sets the source.") : ""}`));
-      out.push(note(L && L.type === "image" ? `Retouching “${lname(L)}”${!selEmpty(S.doc.selection) ? ", only inside the selection" : ""}. Every stroke can be undone and the original stays untouched.` : "Select a photo layer to retouch it."));
+      out.push(note(L && L.type === "image" ? `Retouching “${lname(L)}”${!selEmpty(S.doc.selection) ? ", only inside the selection" : ""}. The original stays untouched.` : "Select a photo layer to retouch it."));
       return out;
     }
     function brushPanel() {
@@ -5802,13 +5802,13 @@ void main() {
         T.mode === "box"
           ? colorField({ label: "Colour", value: T.color || "#000000", onInput: B.live((c) => { T.color = c; }), onCommit: B.done("Redaction colour") })
           : slider({ label: "Strength", min: 4, max: 200, value: Math.round(T.strength), def: 18, unit: "px", onInput: B.live((v) => { T.strength = v; }), onCommit: B.done("Redaction strength") }),
-        note("For text you must hide, use Pixelate with a high strength or Black box: light blur can sometimes be reversed."),
+        note("To hide text, use Black box or strong Pixelate: light blur can sometimes be reversed."),
       ];
     }
     function pickerPanel() {
       const c = set.brush.color;
       return [
-        note(S.pickFor ? "Click the image to pick a colour for the field you came from." : "Click the image to pick a colour. It becomes the brush colour and, if a text or shape layer is selected, its colour."),
+        note(S.pickFor ? "Click the image to pick a colour for the field you came from." : "Click the image to pick a colour for the brush or the selected text or shape."),
         h("div", { class: "ed-image-pickedrow" }, h("span", { class: "ed-image-picked", style: { background: c } }), h("code", { text: c })),
         h("div", { class: "ed-image-recents" }, set.recent.map((r) => h("button", { type: "button", class: "ed-image-sw", style: { background: r }, title: r, "aria-label": `Use ${r}`, onClick: () => { set.brush.color = r; addRecent(r); renderPanel(); } }))),
       ];
@@ -5818,7 +5818,7 @@ void main() {
         h("div", { class: "ed-image-grid2" },
           tbtn("Fit on screen", () => fitView(), { title: `${MOD}0` }), tbtn("100 %", () => zoomTo(1), { title: `${MOD}1` }),
           tbtn("Zoom in", () => zoomBy(1.25), { icon: "zoom" }), tbtn("Zoom out", () => zoomBy(1 / 1.25), { icon: "zoomOut" })),
-        note(coarse ? `Drag to pan and pinch to zoom.${S.tool === "zoom" ? " Tap to zoom in. Use Zoom out above to zoom back." : ""}` : `Scroll to pan, ${MOD}-scroll or pinch to zoom. Hold Space and drag, or drag with the middle mouse button, to pan with any tool.${S.tool === "zoom" ? " Click to zoom in, Alt-click to zoom out." : ""}`),
+        note(coarse ? `Drag to pan and pinch to zoom.${S.tool === "zoom" ? " Tap to zoom in. Use Zoom out above to zoom back." : ""}` : `Scroll to pan, ${MOD}-scroll or pinch to zoom. Hold Space and drag to pan with any tool.${S.tool === "zoom" ? " Click to zoom in, Alt-click to zoom out." : ""}`),
       ];
     }
 
@@ -5863,7 +5863,7 @@ void main() {
     let cbTone = "m";
     function adjustPanel() {
       const L = adjTarget();
-      const newAdjB = tbtn("New adjustment layer", () => addAdjustLayer(true), { icon: "adjLayer", title: "Adjust every layer below it, without changing them (limited to the selection if there is one)" });
+      const newAdjB = tbtn("New adjustment layer", () => addAdjustLayer(true), { icon: "adjLayer", title: "Adjust the layers below it without changing them" });
       if (!L) return [note("Adjustments work on photo layers and adjustment layers."), newAdjB, tbtn("Add a photo…", () => pick("layer"), { icon: "image" })];
       const isAdj = L.type === "adjust";
       const multi = S.doc.layers.filter((l) => l.type === "image" || l.type === "adjust").length > 1;
@@ -5907,7 +5907,7 @@ void main() {
         slider({ label: "Posterize (levels)", min: 0, max: 32, value: postOf().posterize || 0, def: 0, onInput: (v) => setPost("posterize", v === 1 ? 2 : v), onCommit: () => commit("Posterize", { panel: false }) }),
         slider({ label: "Threshold", min: 0, max: 255, value: postOf().threshold || 0, def: 0, onInput: (v) => setPost("threshold", v), onCommit: () => commit("Threshold", { panel: false }) }),
       ], { open: hasPost(L.post) }));
-      out.push(note(`${coarse ? "Double-tap a slider's name to reset it." : "Double-click a slider to reset it."} ${isAdj ? "An adjustment layer changes the layers below it; paint its mask to limit where." : "Adjustments never change the original pixels."}`));
+      out.push(note(`${coarse ? "Double-tap a slider's name to reset it." : "Double-click a slider to reset it."} ${isAdj ? "Changes the layers below; paint its mask to limit where." : "Adjustments never change the original pixels."}`));
       return out.filter(Boolean);
     }
     /** Levels: input black/white points, midtone gamma, output range. Runs before the curve. */
@@ -6063,7 +6063,7 @@ void main() {
         });
         grid.append(b);
       }
-      out.push(grid, note("Filters stack on top of your adjustments. Thumbnails show your photo with each filter at full strength."));
+      out.push(grid, note("Filters add to your adjustments."));
       return out;
     }
     let thumbJob = 0;
@@ -6302,7 +6302,7 @@ void main() {
           h("div", { class: "ed-image-grid2" },
             tbtn("Add mask", () => newMask(L, false), { icon: "mask", attrs: dis }),
             tbtn("From selection", () => newMask(L, true), { icon: "select", attrs: !L.locked && !selEmpty(S.doc.selection) ? {} : { disabled: true } })),
-          note("A mask hides parts of a layer without erasing them. Paint it with the brush, eraser or gradient."),
+          note("Hides parts of a layer without erasing them. Paint it with the brush, eraser or gradient."),
         ]);
       }
       const lm = L.lmask, editing = S.maskEdit === L.id;
@@ -6997,7 +6997,7 @@ void main() {
       const paint = () => {
         const F = EXPORT_BY_ID[X.fmt];
         extEl.textContent = `.${F.ext}`;
-        noteEl.textContent = F.note + (X.fmt === "ico" ? " Larger images are scaled down to fit." : "") + (F.via === "engine" ? " Encoded by the Oxibench engine in your browser; it downloads once (about 2.6 MB)." : "") + (X.fmt === "jpeg" && !D.bg ? " Transparent areas become white." : "");
+        noteEl.textContent = F.note + (X.fmt === "ico" ? " Larger images are scaled down to fit." : "") + (F.via === "engine" ? " Downloads about 2.6 MB the first time." : "") + (X.fmt === "jpeg" && !D.bg ? " Transparent areas become white." : "");
         qWrap.textContent = "";
         if (F.lossy) {
           qWrap.append(slider({ label: X.limit ? "Highest quality" : "Quality", min: 1, max: 100, value: X.q, def: 85, unit: "%", onInput: (v) => { X.q = v; estimate(); } }));
@@ -7353,7 +7353,7 @@ void main() {
       if (!S.doc || S.hist.length <= 1) { open(); return; }
       const keep = tbtn("Keep editing", () => dlg.close());
       const go = tbtn("Open template", () => { dlg.close(); open(); }, { primary: true });
-      const dlg = dialog("Replace the open image?", h("p", { text: "Opening a template closes this image and clears your undo history. Export first if you want to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
+      const dlg = dialog("Replace the open image?", h("p", { text: "Opening a template closes this image and clears your undo history. Export first to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
       go.focus();
     }
 
@@ -7428,7 +7428,7 @@ void main() {
       if (S.hist.length <= 1) { newSession(); return; }
       const keep = tbtn("Keep editing", () => dlg.close());
       const go = tbtn("Start new", () => { dlg.close(); newSession(); }, { primary: true });
-      const dlg = dialog("Start a new image?", h("p", { text: "This closes the open image and clears your undo history. Export first if you want to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
+      const dlg = dialog("Start a new image?", h("p", { text: "This closes the open image and clears your undo history. Export first to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
       go.focus();
     }
     async function newSession() {

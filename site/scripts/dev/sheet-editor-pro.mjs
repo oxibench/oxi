@@ -549,7 +549,7 @@ try {
     await X(`X.select('C2', 'C6')`);
     await X(`document.querySelector('.ed-sheet [data-cmd="cf"]').click()`);
     await sleep(100);
-    R.check(/No rules on this sheet yet/.test(await X(`document.querySelector('dialog[open]').textContent`)), 'the dialog says when a sheet has no rules');
+    R.check(/No rules yet/.test(await X(`document.querySelector('dialog[open]').textContent`)), 'the dialog says when a sheet has no rules');
     await X(`[...document.querySelectorAll('dialog[open] button')].find((b) => b.textContent === 'Add rule').click()`);
     await sleep(100);
     R.check((await X(`document.querySelector('dialog[open] input[aria-label="Apply to range"]').value`)) === 'C2:C6', 'a new rule applies to the selection', await X(`document.querySelector('dialog[open] input[aria-label="Apply to range"]').value`));

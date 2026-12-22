@@ -1713,7 +1713,7 @@
     let text, warn = "";
     if (o.sort) {
       text = JSON.stringify(sortKeys(parseJson(a)), null, unit);
-      if (/\d{16,}/.test(a)) warn = "Sorting keys rewrites numbers through JavaScript, so integers longer than 15 digits may lose digits. Turn sorting off to keep them exactly.";
+      if (/\d{16,}/.test(a)) warn = "Sorting keys can lose digits in whole numbers longer than 15 digits. Turn sorting off to keep them exact.";
     } else text = reformatJson(a, unit);
     return { text, ext: "json", warn, note: `Valid JSON · ${/^\s*\[/.test(a) ? "array" : /^\s*\{/.test(a) ? "object" : "value"} · ${kb(utf8Len(a))} → ${kb(utf8Len(text))}` };
   };
@@ -2815,7 +2815,7 @@
       liveTool(ctx, { work: "flatten", code: "JSON", controls: { dir }, inputs: [{ key: "a", label: "JSON input", placeholder: "Paste nested JSON (to flatten) or a flat path → value object (to unflatten).", sample: () => { if (dir.get() === "unflatten") return JSON.stringify({ "project": "Oxibench", "tools[0]": "pdf.merge", "tools[1]": "apple.ocr", "owner.team": "core" }, null, 2); return SAMPLE_JSON; }, accept: ".json,.txt,application/json" }], out: { title: "Result", ext: "json" } });
     } else if (mode === "jsondiff") {
       const arrays = C.seg("arrays", "Arrays are compared", [["position", "By position"], ["set", "As sets"]], "position");
-      ctx.options("Options", arrays.node, fieldNote("Keys are matched by name, so key order never counts as a change. 'As sets' ignores the order of items in lists."));
+      ctx.options("Options", arrays.node, fieldNote("Key order never counts as a change. 'As sets' ignores list order too."));
       liveTool(ctx, {
         work: "jsondiff", code: "JSON", noText: true, noChain: true, controls: { arrays }, inTitle: "Two JSON documents",
         inputs: [{ key: "a", label: "JSON A (before)", rows: 12, placeholder: "Paste the first JSON document.", sample: SAMPLE_JSON, accept: ".json,.txt,application/json" }, { key: "b", label: "JSON B (after)", rows: 12, placeholder: "Paste the second JSON document.", sample: sampleB, accept: ".json,.txt,application/json" }],
@@ -2842,11 +2842,11 @@
     } else if (mode === "jsoncsv") {
       const delim = C.select("delim", "Delimiter", DELIMS_OPT.slice(1), ",");
       const flatten = C.check("flatten", "Spread nested objects into columns (a.b)", true);
-      ctx.options("Options", delim.node, flatten.node, fieldNote("Input is a JSON array of objects (or one object). Lists and nested values that are not spread become JSON text in the cell."));
+      ctx.options("Options", delim.node, flatten.node, fieldNote("Nested values that are not spread become JSON text in the cell."));
       liveTool(ctx, { work: "jsoncsv", code: "JSON", controls: { delim, flatten }, inputs: [{ key: "a", label: "JSON input", placeholder: "Paste a JSON array of objects.", sample: sampleList, accept: ".json,.txt,application/json" }], out: { title: "CSV", ext: "csv" } });
     } else if (mode === "yaml") {
       const dir = C.seg("dir", "Convert", [["auto", "Auto"], ["toyaml", "JSON → YAML"], ["tojson", "YAML → JSON"]], "auto");
-      ctx.options("Options", dir.node, fieldNote("Auto reads the input as JSON first and as YAML otherwise. Anchors, aliases, tags and multiple documents are not supported here; the oxi command line handles them."));
+      ctx.options("Options", dir.node, fieldNote("YAML anchors, aliases, tags and multiple documents need the oxi command line."));
       liveTool(ctx, { work: "yaml", code: "YAML", controls: { dir }, inputs: [{ key: "a", label: "JSON or YAML input", placeholder: "Paste JSON or YAML here.", sample: SAMPLE_JSON, accept: ".json,.yaml,.yml,.txt" }], out: { title: "Result" } });
     } else if (mode === "toml") {
       const dir = C.seg("dir", "Convert", [["auto", "Auto"], ["totoml", "JSON → TOML"], ["tojson", "TOML → JSON"]], "auto");
@@ -2864,7 +2864,7 @@
       liveTool(ctx, { work: "csvclean", code: "CSV", controls: { delim, outDelim, trim, dropEmpty, dedupe, dropEmptyCols, sort }, inputs: [{ key: "a", label: "CSV input", placeholder: "Paste CSV here or drop a .csv file.", sample: `${SAMPLE_CSV}\n\n  office.md , convert,14.6\n`, accept: ".csv,.tsv,.txt,text/csv" }], out: { title: "Clean CSV", ext: "csv" } });
     } else {
       const delim = C.select("delim", "Delimiter", DELIMS_OPT, "auto");
-      ctx.options("Options", delim.node, fieldNote("Numbers are detected per column; min, max and median use numeric order, text columns use alphabetical order."));
+      ctx.options("Options", delim.node, fieldNote("Text columns use alphabetical order for min, max and median."));
       liveTool(ctx, {
         work: "csvstats", code: "CSV", noText: true, noChain: true, controls: { delim }, inputs: [{ key: "a", label: "CSV input", placeholder: "Paste CSV here or drop a .csv file.", sample: SAMPLE_CSV, accept: ".csv,.tsv,.txt,text/csv" }], out: { title: "Column profile", ext: "csv" },
         view(res, host) {
@@ -3035,7 +3035,7 @@
       const hashFiles = async (fs) => {
         const f = fs[0];
         if (!f) return;
-        if (f.size > 1.5 * 1073741824) { ctx.status("err", "This file is over 1.5 GB, which is more than a browser tab can hash at once. Use the oxi command line.", { code: "E-HASH-SIZE" }); return; }
+        if (f.size > 1.5 * 1073741824) { ctx.status("err", "This file is over 1.5 GB, too much for a browser tab. Use the oxi command line.", { code: "E-HASH-SIZE" }); return; }
         ctx.status("busy", `Reading ${f.name}…`, { autoHide: false });
         const bytes = new Uint8Array(await f.arrayBuffer());
         fileState = { name: f.name, size: f.size, bytes };
@@ -3043,8 +3043,8 @@
         fileInfo.hidden = false; fileRow.hidden = false;
         lt.exec();
       };
-      const drop = ctx.fileDrop({ label: "Drop any file to checksum it", hint: "Files are read in this tab and never uploaded.", multiple: false, onFiles: hashFiles, sample: () => new File(["The quick brown fox jumps over the lazy dog"], "fox.txt", { type: "text/plain" }) });
-      ctx.options("Options", upper.node, note("SHA-256 is the one to use today. MD5, SHA-1 and CRC-32 are listed because many download pages still publish them."));
+      const drop = ctx.fileDrop({ label: "Drop any file to checksum it", multiple: false, onFiles: hashFiles, sample: () => new File(["The quick brown fox jumps over the lazy dog"], "fox.txt", { type: "text/plain" }) });
+      ctx.options("Options", upper.node, note("Use SHA-256 when you have the choice."));
       const lt = liveTool(ctx, {
         runEmpty: true, noText: true, noChain: true, code: "HASH", controls: { upper, expected }, after: [drop, fileRow, expected.node], onFiles: hashFiles,
         inputs: [{ key: "a", label: "Text to checksum", rows: 6, placeholder: "Type or paste text, or drop a file below.", sample: "The quick brown fox jumps over the lazy dog", accept: ".txt,text/plain" }], out: { title: "Checksums", ext: "txt" },
@@ -3063,7 +3063,7 @@
         },
         view(res, host) {
           const { rows, want, hit } = res.data;
-          if (want) host.append(el("div", { class: `sx-msg ${hit ? "sx-msg--ok" : "sx-msg--err"}`, role: "status", "data-tx": "verdict", text: hit ? `Match: the checksum you pasted is the ${hit} of this ${fileState ? "file" : "text"}.` : "No match: the checksum you pasted is not any of the checksums below. The file or text is different, or the checksum is incomplete." }));
+          if (want) host.append(el("div", { class: `sx-msg ${hit ? "sx-msg--ok" : "sx-msg--err"}`, role: "status", "data-tx": "verdict", text: hit ? `Match: the checksum you pasted is the ${hit} of this ${fileState ? "file" : "text"}.` : "No match: the file or text is different, or the checksum is incomplete." }));
           host.append(kvView(ctx, rows));
         },
       });
@@ -3073,7 +3073,7 @@
       const info = el("p", { class: "tx-note", "data-tx": "picked", text: "No file chosen yet." });
       const drop = ctx.fileDrop({
         label: enc ? "Drop the file to lock" : "Drop the .oxenc file to open", accept: enc ? "" : ".oxenc", multiple: false,
-        hint: "Everything happens in this tab. Your file and passphrase are never uploaded.",
+
         onFiles: (fs) => setFile(fs[0]),
         sample: enc
           ? () => new File(["Oxibench sample file.\nLock it with any passphrase, then open the .oxenc with Decrypt a file.\n"], "secret-notes.txt", { type: "text/plain" })
@@ -3105,7 +3105,7 @@
       }
       ctx.input(enc ? "File to encrypt" : "File to decrypt", drop, info);
       ctx.options("Passphrase", pass.node, pass2 ? pass2.node : null, show.node, hint,
-        note(enc ? "AES-256-GCM with a key from your passphrase (PBKDF2-SHA-256, 250,000 rounds). Only this page opens .oxenc files; for age files use the oxi command line." : "Only files made by Encrypt a file on this site open here."));
+        note(enc ? "AES-256-GCM. Only this site opens .oxenc files; use age encryption for a standard format." : "Only files made by Encrypt a file on this site open here."));
       ctx.output("Result");
       const act = ctx.action({
         label: enc ? "Encrypt file" : "Decrypt file",
@@ -3144,7 +3144,7 @@
       let A = null, B = null;
       const infoA = el("p", { class: "tx-note", text: "Nothing chosen yet." }), infoB = el("p", { class: "tx-note", text: "Nothing chosen yet." });
       const mkDrop = (which) => ctx.fileDrop({
-        label: `Drop file ${which}`, multiple: true, hint: "Compared in this tab; never uploaded. Drop two files at once to fill both.",
+        label: `Drop file ${which}`, multiple: true, hint: "Drop two files at once to fill both.",
         onFiles: (fs) => { if (fs.length > 1) { set("A", fs[0]); set("B", fs[1]); } else set(which, fs[0]); },
         sample: () => [new File(["Oxibench\nversion 1\nsame line\n"], "notes-a.txt", { type: "text/plain" }), new File(["Oxibench\nversion 2\nsame line\n"], "notes-b.txt", { type: "text/plain" })],
       });
@@ -3264,7 +3264,7 @@
       const diffMode = C.seg("mode", "Compare by", [["lines", "Lines"], ["words", "Words"]], "lines");
       const ic = C.check("ignoreCase", "Ignore upper/lower case", false);
       const is = C.check("ignoreSpace", "Ignore extra spaces", false);
-      ctx.options("Options", diffMode.node, ic.node, is.node, note("Copy and Download give a unified diff (lines) that the patch command understands, or [-removed-]{+added+} marks (words)."));
+      ctx.options("Options", diffMode.node, ic.node, is.node, note("Copy and Download give a unified diff, or [-removed-]{+added+} marks for words."));
       liveTool(ctx, {
         work: "textdiff", code: "DIFF", noText: true, noChain: true, controls: { mode: diffMode, ignoreCase: ic, ignoreSpace: is }, inTitle: "Two texts",
         inputs: [textIn({ key: "a", label: "Text A (before)", rows: 12, placeholder: "The original text.", sample: "Oxibench converts PDFs, images, and documents locally.\nZero uploads. Zero ads.\nRuns offline everywhere." }), textIn({ key: "b", label: "Text B (after)", rows: 12, placeholder: "The changed text.", sample: "Oxibench converts PDFs, images, and documents locally.\nZero uploads. Zero ads. 30.1 MiB binary.\nRuns offline everywhere.\nOpen source." })],
@@ -3314,10 +3314,10 @@
       liveTool(ctx, {
         work: "fancy", code: "FANCY", noText: true, noChain: true, inputs: [textIn({ rows: 4, placeholder: "Type a short text, for example your name or bio.", sample: "Oxibench 2026" })], out: { title: "Styles (copy any)", ext: "txt" },
         view(res, host) {
-          host.append(kvView(ctx, res.data.styles.map((s) => [s.name, s.text, { copy: s.text }])), el("p", { class: "tx-note", text: "These are look-alike Unicode symbols, not real fonts. Screen readers may read them letter by letter, and search may not find them, so use them for decoration only." }));
+          host.append(kvView(ctx, res.data.styles.map((s) => [s.name, s.text, { copy: s.text }])), el("p", { class: "tx-note", text: "For decoration only: screen readers and search often cannot read these symbols." }));
         },
       });
-      ctx.options("Options", note("Letters and digits are styled; everything else stays as typed. Styles that have no glyph for a character leave it unchanged."));
+      ctx.options("Options", note("Only letters and digits are styled."));
     } else if (mode === "lorem") {
       const unit = C.select("unit", "Unit", [["p", "Paragraphs"], ["s", "Sentences"], ["w", "Words"]], "p");
       const count = C.number("count", "How many", 3, { min: 1, max: 500, step: 1 });
@@ -3339,7 +3339,7 @@
     } else if (mode === "md") {
       const viewSeg = C.seg("view", "Show", [["preview", "Preview"], ["html", "HTML code"]], "preview");
       const page = C.check("page", "Wrap as a full HTML page", false);
-      ctx.options("Options", viewSeg.node, page.node, note("Headings, lists, tables, code, quotes, links and emphasis. Raw HTML in the Markdown is shown as text, links are limited to http, https and mailto, and images appear as links."));
+      ctx.options("Options", viewSeg.node, page.node, note("Raw HTML is shown as text, and images appear as links."));
       const PREVIEW_MAX = 200000;
       liveTool(ctx, {
         code: "MARKDOWN", noText: true, noChain: true, controls: { view: viewSeg, page }, inputs: [textIn({ rows: 14, placeholder: "Write or paste Markdown.", sample: "# Oxibench\n\nEvery file format, one **local** workbench.\n\n- Zero uploads\n- Zero ads\n- Pure Rust engine\n\n| Tool | Time |\n| --- | ---: |\n| pdf.merge | 16 ms |\n\nRead the [docs](https://oxibench.dev/docs) or run `oxi --help`.", accept: ".md,.markdown,.txt" })],
@@ -3365,7 +3365,7 @@
         out: { title: toMd ? "Markdown" : "Plain text", ext: toMd ? "md" : "txt" },
         compute: (vals) => { const t = toMd ? htmlToMarkdown(vals.a) : htmlToText(vals.a); return { text: t, ext: toMd ? "md" : "txt", note: `${vals.a.length.toLocaleString("en-US")} → ${t.length.toLocaleString("en-US")} characters` }; },
       });
-      ctx.options("Options", note("The HTML is parsed as an inert document: scripts, styles and embedded content are dropped and nothing is loaded."));
+      ctx.options("Options", note("Scripts, styles and embedded content are dropped."));
     }
   };
 
@@ -3420,7 +3420,7 @@
           try { ok = await hmacCheck(alg, secret, `${parts[0]}.${parts[1]}`, b64ToBytes(parts[2])); } catch { ok = false; }
           sig = ok ? { state: "valid", text: `Signature valid (${alg}). The secret matches.` } : { state: "invalid", text: `Signature does NOT match this secret (${alg}).` };
         }
-      } else sig = { state: "unchecked", text: `Signed with ${alg || "an unknown algorithm"}. Checking needs a public key, which this tool does not take. The contents shown are decoded, not verified.` };
+      } else sig = { state: "unchecked", text: `Signed with ${alg || "an unknown algorithm"}. The contents are decoded, not verified.` };
     }
     return { header, payload, alg, sig, parts };
   }
@@ -3438,14 +3438,14 @@
       const urlsafe = C.check("urlsafe", "URL-safe alphabet (- and _)", false);
       const nopad = C.check("nopad", "Leave out = padding", false);
       const wrap = C.check("wrap", "Wrap lines at 76 characters", false);
-      ctx.options("Options", dir.node, urlsafe.node, nopad.node, wrap.node, note("Decoding accepts both alphabets, with or without padding, and a data:…;base64, prefix. Drop any file here to encode it."));
+      ctx.options("Options", dir.node, urlsafe.node, nopad.node, wrap.node, note("Drop any file here to encode it."));
       let fileState = null;
       let prevUrl = null;
       let lt;
       const clearFile = () => { fileState = null; };
       lt = liveTool(ctx, {
         runEmpty: true, code: "BASE64", noChain: false, controls: { dir, urlsafe, nopad, wrap },
-        inputs: [{ key: "a", label: "Input", rows: 9, placeholder: "Text to encode, or Base64 to decode. You can also drop any file to encode it.", sample: () => (dir.get() === "dec" ? "T3hpYmVuY2ggcnVucyAxMDAlIGxvY2FsbHkh" : "Oxibench runs 100% locally! ✓ héllo"), accept: "" }],
+        inputs: [{ key: "a", label: "Input", rows: 9, placeholder: "Text to encode, or Base64 to decode.", sample: () => (dir.get() === "dec" ? "T3hpYmVuY2ggcnVucyAxMDAlIGxvY2FsbHkh" : "Oxibench runs 100% locally! ✓ héllo"), accept: "" }],
         out: { title: "Result", ext: "txt", rows: 9 },
         onFiles: async (files) => {
           const f = files[0];
@@ -3508,7 +3508,7 @@
     } else if (mode === "utm") {
       const all = C.check("all", "Remove every query parameter", false);
       const extra = C.text("extra", "Also remove these parameters", "", { grow: true, placeholder: "ref, session_id" });
-      ctx.options("Options", all.node, extra.node, note("Removes utm_*, fbclid, gclid, msclkid, mc_eid, igshid, ref_src and other known trackers. One link per line. Nothing is fetched or opened."));
+      ctx.options("Options", all.node, extra.node, note("Removes utm_*, fbclid, gclid and other known trackers. One link per line."));
       liveTool(ctx, { work: "utm", code: "UTM", controls: { all, extra }, inputs: [{ key: "a", label: "Links", rows: 8, placeholder: "Paste one or more links, one per line.", sample: "https://example.com/launch?utm_source=twitter&utm_medium=social&fbclid=abc123&id=42\nhttps://shop.example/p/9?gclid=XYZ&color=red#reviews", accept: ".txt" }], out: { title: "Clean links", rows: 8 } });
     } else if (mode === "entities") {
       const dir = C.seg("dir", "Direction", [["esc", "Escape"], ["unesc", "Unescape"]], "esc");
@@ -3533,7 +3533,7 @@
       });
     } else if (mode === "jwt") {
       const secret = C.text("secret", "HMAC secret (optional, to verify HS256/384/512)", "", { type: "password", remember: false, grow: true, placeholder: "your-256-bit-secret" });
-      ctx.options("Options", secret.node, note("Decoding happens on this device. The token and the secret are never sent anywhere. Only HMAC signatures can be checked here; RS/ES/PS tokens are decoded but not verified."));
+      ctx.options("Options", secret.node, note("Nothing is sent anywhere. Only HMAC signatures can be checked; RS, ES and PS tokens are decoded but not verified."));
       const fmtDate = (s) => {
         const d = new Date(s * 1000);
         if (!Number.isFinite(d.getTime())) return String(s);
@@ -3608,17 +3608,17 @@
       const m = C.seg("mode", "Action", [["format", "Format"], ["minify", "Minify"]], "format");
       const kw = C.select("kw", "Keywords", [["upper", "UPPER CASE"], ["lower", "lower case"], ["keep", "Keep as typed"]], "upper");
       const indent = C.select("indent", "Indent", [["2", "2 spaces"], ["4", "4 spaces"], ["tab", "Tab"]], "2");
-      ctx.options("Options", m.node, kw.node, indent.node, note("Works on standard SQL (SELECT, INSERT, UPDATE, CREATE …). Strings, quoted names and comments are kept as they are. The SQL is never run."));
+      ctx.options("Options", m.node, kw.node, indent.node, note("The SQL is never run."));
       liveTool(ctx, { work: "sql", code: "SQL", controls: { mode: m, kw, indent }, inputs: [{ key: "a", label: "SQL", rows: 10, placeholder: "Paste SQL.", sample: "select u.id, u.name, count(o.id) as orders from users u left join orders o on o.user_id = u.id where u.active = 1 and o.total > 10.5 group by u.id, u.name having count(o.id) > 2 order by orders desc limit 20;", accept: ".sql,.txt" }], out: { title: "Result", ext: "sql", rows: 10 } });
     } else if (mode === "minify") {
       const lang = C.select("lang", "Language", [["auto", "Detect automatically"], ["css", "CSS"], ["html", "HTML"]], "auto");
       const action = C.seg("action", "Action", [["min", "Minify"], ["pretty", "Beautify"]], "min");
-      ctx.options("Options", lang.node, action.node, note("CSS and HTML only. Comments are removed, whitespace is collapsed, and <pre>, <textarea>, <script> and <style> contents are left alone."));
+      ctx.options("Options", lang.node, action.node, note("Removes comments and extra whitespace. <pre>, <textarea>, <script> and <style> are left alone."));
       liveTool(ctx, { work: "minify", code: "MINIFY", controls: { lang, action }, inputs: [{ key: "a", label: "Source", rows: 11, placeholder: "Paste CSS or HTML.", sample: ".card {\n  /* a card */\n  margin: 0 auto;\n  padding: 16px 24px;\n  color: #ff0000;\n}\n\n.card:hover { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2); }", accept: ".css,.html,.htm,.txt" }], out: { title: "Result", ext: "css", rows: 11 } });
     } else if (mode === "cron") {
       const count = C.number("count", "Show next runs", 8, { min: 1, max: 50, step: 1 });
       const tz = C.seg("tz", "Time zone", [["local", "My local time"], ["utc", "UTC"]], "local");
-      ctx.options("Options", count.node, tz.node, note("Standard 5-field cron (minute hour day month weekday) and shortcuts such as @daily. When both day-of-month and day-of-week are set, either may match, as cron does."));
+      ctx.options("Options", count.node, tz.node, note("Five fields: minute, hour, day, month, weekday. If both day and weekday are set, either may match."));
       liveTool(ctx, {
         work: "cron", code: "CRON", noChain: true, noText: true, controls: { count, tz },
         collect: () => ({ count: Math.max(1, Math.min(50, Math.floor(count.get()) || 8)), utc: tz.get() === "utc", now: Date.now() }),
@@ -3713,7 +3713,7 @@
           host.append(kvView(ctx, res.data.rows));
         },
       });
-      ctx.options("Options", note("IPv4 only. Enter an address and prefix (10.0.0.5/16), or an address and mask (10.0.0.5 255.255.0.0). Nothing is looked up online."));
+      ctx.options("Options", note("IPv4 only, as 10.0.0.5/16 or 10.0.0.5 255.255.0.0."));
     } else if (mode === "http") {
       injectStyles();
       const q = el("input", { type: "search", "aria-label": "Search status codes", placeholder: "Search a code or name (404, timeout)…", spellcheck: "false", autocomplete: "off", "data-tx": "q" });
@@ -3743,7 +3743,7 @@
     } else {
       // number base
       const base = C.select("base", "Input base", [["10", "Decimal (10)"], ["16", "Hexadecimal (16)"], ["2", "Binary (2)"], ["8", "Octal (8)"], ["36", "Base 36"]], "10");
-      ctx.options("Options", base.node, note("Any size: values are exact BigInts, not rounded floating-point numbers. Prefixes 0x, 0b and 0o and a leading minus are accepted."));
+      ctx.options("Options", base.node, note("Any size, never rounded. Accepts 0x, 0b, 0o and a leading minus."));
       liveTool(ctx, {
         work: "base", code: "BASE", noChain: true, noText: true, controls: { base },
         inputs: [{ key: "a", label: "Number", rows: 2, placeholder: "255", sample: () => ({ 10: "18446744073709551615", 16: "0xDEADBEEF", 2: "0b1011", 8: "0o755", 36: "zz" })[base.get()], accept: ".txt" }],
@@ -3952,7 +3952,7 @@
     const C = controls(ctx);
     const note = (t) => el("p", { class: "tx-note", text: t });
     const swatch = (rgb, a = 1, label) => el("span", { class: "tx-sw", style: { background: rgbToHex(rgb, a) }, role: "img", "aria-label": label || rgbToHex(rgb, a) });
-    const needColor = (text, what) => { const p = parseColor(text); if (!p) fail(`"${String(text).slice(0, 40)}" is not a colour I can read${what ? ` (${what})` : ""}. Try #1a73e8, rgb(26 115 232), hsl(217 80% 51%) or oklch(0.6 0.19 260).`, "E-COLOR-PARSE"); return p; };
+    const needColor = (text, what) => { const p = parseColor(text); if (!p) fail(`"${String(text).slice(0, 40)}" is not a colour${what ? ` (${what})` : ""}. Try #1a73e8, rgb(26 115 232), hsl(217 80% 51%) or oklch(0.6 0.19 260).`, "E-COLOR-PARSE"); return p; };
     // Colour control: text box plus the system picker, kept in sync.
     const colorCtl = (key, label, def) => {
       const t = C.text(key, label, def, { placeholder: "#1a73e8" });
@@ -3977,7 +3977,7 @@
     if (mode === "color") {
       const input = colorCtl("color", "Colour", "#1a73e8");
       const eye = typeof window !== "undefined" && window.EyeDropper ? el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Pick from screen", onClick: async () => { try { const r = await new window.EyeDropper().open(); input.setText(r.sRGBHex); } catch { /* cancelled */ } } }) : null;
-      ctx.options("Options", note("Reads HEX (3, 4, 6 or 8 digits), rgb(), hsl(), hwb(), oklch(), oklab() and colour names such as rebeccapurple. Out-of-range OKLCH colours are brought into the sRGB range."));
+      ctx.options("Options", note("Reads HEX (3, 4, 6 or 8 digits), rgb(), hsl(), hwb(), oklch(), oklab() and colour names such as rebeccapurple."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "COLOR", controls: { color: input }, inTitle: "Pick a colour",
         before: [input.node, el("div", { class: "tx-bar" }, eye, el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Try a sample", onClick: () => input.setText("oklch(0.7 0.19 40)") }))],
@@ -3996,7 +3996,7 @@
     } else if (mode === "contrast") {
       const fg = colorCtl("fg", "Text colour", "#767676");
       const bg = colorCtl("bg", "Background colour", "#ffffff");
-      ctx.options("Options", el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Swap colours", onClick: () => { const a = fg.get(), b = bg.get(); fg.setText(b); bg.setText(a); } }), note("WCAG 2.2 ratios. AA needs 4.5:1 for normal text and 3:1 for large text (24 px, or 19 px bold) and interface parts. AAA needs 7:1 and 4.5:1. A translucent text colour is blended over the background first."));
+      ctx.options("Options", el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Swap colours", onClick: () => { const a = fg.get(), b = bg.get(); fg.setText(b); bg.setText(a); } }), note("WCAG 2.2: AA needs 4.5:1, or 3:1 for large text (24 px, or 19 px bold) and interface parts. AAA needs 7:1 and 4.5:1."));
       const sample = el("div", { class: "tx-contrast", "data-tx": "sample" }, el("strong", { text: "Large text, 24 px" }), el("span", { text: "Normal text at 16 px: the quick brown fox jumps over the lazy dog." }));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "CONTRAST", controls: { fg, bg }, inTitle: "Colours", before: [fg.node, bg.node, sample], inputs: [], out: { title: "Result", ext: "txt", rows: 8 },
@@ -4041,7 +4041,7 @@
     } else if (mode === "shades") {
       const base = colorCtl("base", "Base colour", "#1a73e8");
       const ex = exportCtls();
-      ctx.options("Options", ex.fmt.node, ex.kind.node, ex.name.node, note("Eleven steps from 50 (lightest) to 950 (darkest), spaced evenly in OKLCH so each step looks like the same distance. The step closest to your colour is replaced by your exact colour."));
+      ctx.options("Options", ex.fmt.node, ex.kind.node, ex.name.node, note("Eleven steps, evenly spaced to the eye. The closest step is your exact colour."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "SHADES", controls: { base, ...ex }, inTitle: "Base colour", before: [base.node], inputs: [], out: { title: "Scale", ext: "css", rows: 12 },
         compute(_, o) {
@@ -4077,7 +4077,7 @@
       const stopCtl = { node: el("div", { class: "sx-field" }, el("span", { text: "Colour stops" }), stopBox, el("div", { class: "tx-bar" }, addBtn)), get: () => stops.map((s) => ({ ...s })), listen: (f) => { subs.push(f); }, fire };
       drawStops();
       const prev = el("div", { class: "tx-preview", "data-tx": "preview", role: "img", "aria-label": "Gradient preview" });
-      ctx.options("Options", type.node, angle.node, note("Position is a percentage along the gradient line. Stops are sorted by position in the CSS."));
+      ctx.options("Options", type.node, angle.node, note("Position is a percentage along the gradient."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "GRADIENT", controls: { type, angle, stops: stopCtl }, inTitle: "Gradient", preview: [prev], before: [presetRow, stopCtl.node], inputs: [], out: { title: "CSS", ext: "css", rows: 5 },
         compute(_, o) {
@@ -4129,7 +4129,7 @@
       const border = C.range("border", "Border opacity", 30, { min: 0, max: 100, step: 1, fmt: (v) => `${v}%` });
       const radius = C.range("radius", "Corner radius", 16, { min: 0, max: 60, step: 1, fmt: (v) => `${v}px` });
       const shadow = C.check("shadow", "Soft outer shadow", true);
-      ctx.options("Options", tint.node, alpha.node, blur.node, sat.node, border.node, radius.node, shadow.node, note("Glass needs something colourful behind it. backdrop-filter works in all current browsers; the -webkit- line covers older Safari."));
+      ctx.options("Options", tint.node, alpha.node, blur.node, sat.node, border.node, radius.node, shadow.node, note("Glass needs something colourful behind it."));
       const card = el("div", { class: "tx-glass", "data-tx": "glass" }, el("strong", { text: "Frosted glass" }), el("span", { text: "Blurs what is behind it." }));
       const stage = el("div", { class: "tx-stage tx-stage--art", "data-tx": "preview" }, el("i", { class: "tx-blob tx-blob--a" }), el("i", { class: "tx-blob tx-blob--b" }), card);
       liveTool(ctx, {
@@ -4152,7 +4152,7 @@
       const vmax = C.number("vmax", "To screen width (px)", 1440, { min: 1, step: 1 });
       const root = C.number("root", "Root font size (px)", 16, { min: 1, step: 1 });
       const vw = C.range("vw", "Preview screen width", 800, { min: 280, max: 1920, step: 5, fmt: (v) => `${v}px` });
-      ctx.options("Options", min.node, max.node, unit.node, vmin.node, vmax.node, root.node, note("The size grows in a straight line between the two widths and stays fixed outside them. The result is always written in rem, so it respects the reader's font size setting, plus a vw part."));
+      ctx.options("Options", min.node, max.node, unit.node, vmin.node, vmax.node, root.node, note("The size grows between the two widths and stays fixed outside them. Uses rem, so it follows the reader's font size setting."));
       const sample = el("div", { class: "tx-clampbox", "data-tx": "preview" }, el("span", { class: "tx-clampbox__t", text: "The quick brown fox" }), el("span", { class: "tx-note", "data-tx": "at" }));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "CLAMP", controls: { min, max, unit, vmin, vmax, root, vw }, preview: [sample, vw.node], inputs: [], out: { title: "CSS", ext: "css", rows: 3 },
@@ -4167,7 +4167,7 @@
       const value = C.number("value", "Value", 24, { step: "any" });
       const from = C.seg("from", "From", [["px", "px"], ["rem", "rem"], ["em", "em"], ["pt", "pt"]], "px");
       const root = C.number("root", "Root font size (px)", 16, { min: 1, step: 1 });
-      ctx.options("Options", from.node, root.node, note("1 rem = the root font size (16 px by default). em is computed against the same size. 1 pt = 4/3 px."));
+      ctx.options("Options", from.node, root.node, note("1 rem is the root font size, 16 px by default."));
       const TOPX = { px: 1, rem: 1, em: 1, pt: 4 / 3 };
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "PXREM", controls: { value, from, root }, inTitle: "Convert", before: [value.node], inputs: [], out: { title: "Result", rows: 6 },
@@ -4188,7 +4188,7 @@
       const title = C.check("title", "Remove <title> and <desc>", false);
       const ws = C.check("ws", "Remove extra whitespace", true);
       const ids = C.check("ids", "Remove unused id attributes", true);
-      ctx.options("Options", prec.node, meta.node, title.node, ws.node, ids.node, note("Scripts, event handlers (onclick…), javascript: links and <foreignObject> are always removed. Nothing is fetched. The previews are drawn in an image, which cannot run scripts."));
+      ctx.options("Options", prec.node, meta.node, title.node, ws.node, ids.node, note("Scripts, event handlers, javascript: links and <foreignObject> are always removed."));
       let urlA = null, urlB = null;
       const revoke = () => { if (urlA) URL.revokeObjectURL(urlA); if (urlB) URL.revokeObjectURL(urlB); urlA = urlB = null; };
       ctx.onCleanup(revoke);
@@ -4286,7 +4286,7 @@
     const v = Number(m[1].replace(/[,_ ]/g, ""));
     const u = m[2];
     const um = /^([kmgtp]?)(i?)(bits?|bytes?|b)?$/i.exec(u);
-    if (!Number.isFinite(v) || !um || (um[2] && !um[1])) fail(`"${u}" is not a size unit I know. Use B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB or bit.`, "E-BYTES-UNIT");
+    if (!Number.isFinite(v) || !um || (um[2] && !um[1])) fail(`"${u}" is not a size unit. Use B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB or bit.`, "E-BYTES-UNIT");
     const word = um[3] || "B";
     const isBit = /^bits?$/i.test(word) || (word === "b" && (um[1] === "" || um[1] !== um[1].toLowerCase()));
     const power = um[1] ? "kmgtp".indexOf(um[1].toLowerCase()) + 1 : 0;
@@ -4365,7 +4365,7 @@
       fill(false);
       const swap = el("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Swap units", onClick: () => { const a = from.get(); from.set(to.get()); to.set(a); from.fire(); } });
       cat.listen(() => { fill(false); });
-      ctx.options("Options", dp.node, note("Temperatures use the exact formulas (°F = °C × 1.8 + 32). Month and year are averages (30.44 and 365.24 days). Results are rounded for display only."));
+      ctx.options("Options", dp.node, note("Month and year are averages (30.44 and 365.24 days)."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "UNITS", controls: { cat, value, from, to, dp }, inTitle: "Convert",
         before: [el("div", { class: "tx-grid" }, cat.node, value.node, from.node, to.node), el("div", { class: "tx-bar" }, swap)], inputs: [], out: { title: "Result", rows: 6 },
@@ -4382,7 +4382,7 @@
         },
       });
     } else if (mode === "bytes") {
-      ctx.options("Options", note("KB, MB, GB use 1000 (SI, as disks and networks count). KiB, MiB, GiB use 1024 (as memory and many operating systems count). 8 bits = 1 byte."));
+      ctx.options("Options", note("KB, MB and GB count in 1000s, as disks do. KiB, MiB and GiB count in 1024s, as memory does."));
       const human = (b, base, units) => { let i = 0, v = b; while (Math.abs(v) >= base && i < units.length - 1) { v /= base; i++; } return `${fmtNum(v, i ? 2 : 0)} ${units[i]}`; };
       liveTool(ctx, {
         code: "BYTES", noChain: true, noText: false,
@@ -4402,7 +4402,7 @@
       let zones = ["UTC"];
       try { zones = ["UTC", ...Intl.supportedValuesOf("timeZone").filter((z) => z !== "UTC")]; } catch { zones = ["UTC", "America/New_York", "America/Los_Angeles", "Europe/London", "Europe/Berlin", "Asia/Dhaka", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney"]; }
       const tz = C.select("tz", "Show time in", [["local", "My time zone"], ...zones.map((z) => [z, z])], "local");
-      ctx.options("Options", tz.node, note("Numbers are read as seconds, milliseconds, microseconds or nanoseconds from their size. Dates such as 2026-12-17T10:30:00Z are read exactly; without a zone they count as your local time. Type now for the current moment."));
+      ctx.options("Options", tz.node, note("Seconds, milliseconds, microseconds or nanoseconds are told apart by size. Dates without a zone count as local time. Type now for this moment."));
       const rel = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
       const relative = (ms) => {
         const s = Math.round((ms - Date.now()) / 1000), a = Math.abs(s);
@@ -4422,7 +4422,7 @@
             const n = Number(t), a = Math.abs(n);
             if (a < 1e11) { ms = n * 1000; unit = "seconds"; } else if (a < 1e14) { ms = n; unit = "milliseconds"; } else if (a < 1e17) { ms = n / 1000; unit = "microseconds"; } else { ms = n / 1e6; unit = "nanoseconds"; }
           } else { ms = Date.parse(t); unit = "date text"; }
-          if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) fail("I could not read that as a timestamp or date. Try 1700000000 or 2026-12-17T10:30:00Z.", "E-TIMESTAMP-PARSE");
+          if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) fail("Not a timestamp or date. Try 1700000000 or 2026-12-17T10:30:00Z.", "E-TIMESTAMP-PARSE");
           const d = new Date(ms);
           const zone = o.tz === "local" ? undefined : o.tz;
           const inZone = (z) => {
@@ -4445,7 +4445,7 @@
       const b = C.text("to", "To", iso(today), { type: "date", remember: false });
       const inc = C.check("inc", "Count the end day too", false);
       const add = C.number("add", "Add days to the first date (optional)", "", { min: -1000000, max: 1000000, step: 1, remember: false });
-      ctx.options("Options", inc.node, add.node, note("Use a minus sign to go back in time."), note("Years, months and days are counted calendar-wise (Jan 31 → Mar 1 is 1 month and 1 day here). Business days are Monday to Friday; public holidays are not known. The order of the two dates does not matter."));
+      ctx.options("Options", inc.node, add.node, note("Use a minus sign to go back in time."), note("Business days are Monday to Friday; public holidays are not left out."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "DATEDIFF", controls: { from: a, to: b, inc, add }, inTitle: "Dates", before: [el("div", { class: "tx-grid" }, a.node, b.node)], inputs: [], out: { title: "Difference", rows: 7 },
         compute(_, o) {
@@ -4469,7 +4469,7 @@
       const h = C.number("h", "Height", 1080, { min: 1, step: 1 });
       const tw = C.number("tw", "New width (optional)", "", { min: 1, step: 1 });
       const th = C.number("th", "New height (optional)", "", { min: 1, step: 1 });
-      ctx.options("Options", tw.node, th.node, note("Enter a new width or a new height and the other side follows, keeping the ratio. If both are filled the width wins."));
+      ctx.options("Options", tw.node, th.node, note("Enter a new width or height; the other side follows."));
       const CHIPS = [[16, 9], [4, 3], [3, 2], [1, 1], [21, 9], [9, 16], [4, 5], [2, 1]];
       const chips = el("div", { class: "tx-chips", role: "group", "aria-label": "Common ratios" }, ...CHIPS.map(([a, b]) => el("button", { type: "button", class: "tx-chip", "data-ratio": `${a}:${b}`, text: `${a}:${b}`, onClick: () => { const cw = w.get() > 0 ? w.get() : 1920; w.set(cw); h.set(Math.round((cw * b) / a)); w.fire(); } })));
       liveTool(ctx, {
@@ -4495,7 +4495,7 @@
       const relabelAll = () => { relabel(x, LABELS[kind.get()][0]); relabel(y, LABELS[kind.get()][1]); };
       kind.listen(relabelAll);
       relabelAll();
-      ctx.options("Options", note("Type any two numbers. Negative numbers and decimals work. The formula is shown with the result."));
+      ctx.options("Options", note("Type any two numbers."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "PERCENT", controls: { kind, x, y }, inTitle: "Question", before: [kind.node, el("div", { class: "tx-grid" }, x.node, y.node)], inputs: [], out: { title: "Answer", rows: 4 },
         compute(_, o) {
@@ -4523,7 +4523,7 @@
       const sync = () => { const sv = kind.get() === "save"; relabel(amount, sv ? "Starting balance" : "Loan amount"); relabel(extra, sv ? "Monthly deposit" : "Extra payment per month"); };
       kind.listen(sync);
       sync();
-      ctx.options("Options", kind.node, extra.node, sym.node, note("Payments are monthly, interest compounds monthly, fixed rate. This is an estimate for planning, not a quote: fees, taxes and insurance are not included."));
+      ctx.options("Options", kind.node, extra.node, sym.node, note("An estimate for a fixed rate with monthly payments. Fees, taxes and insurance are not included."));
       liveTool(ctx, {
         runEmpty: true, noChain: true, code: "LOAN", controls: { kind, amount, rate, years, extra, sym }, inTitle: "Details", before: [el("div", { class: "tx-grid" }, amount.node, rate.node, years.node)], inputs: [], out: { title: "Schedule (CSV)", ext: "csv", rows: 8 },
         compute(_, o) {
@@ -4563,7 +4563,7 @@
       const cdSec = C.number("cdSec", "Countdown seconds", 0, { min: 0, max: 59, step: 1 });
       const focus = C.number("focus", "Focus minutes", 25, { min: 1, max: 180, step: 1 });
       const rest = C.number("rest", "Break minutes", 5, { min: 1, max: 60, step: 1 });
-      ctx.options("Options", kind.node, cdMin.node, cdSec.node, focus.node, rest.node, note("The time is taken from the system clock, so it stays right even if the tab is in the background. Keep this tab open for the end sound."));
+      ctx.options("Options", kind.node, cdMin.node, cdSec.node, focus.node, rest.node, note("Keep this tab open for the end sound."));
       const disp = el("div", { class: "tx-clock", role: "timer", "aria-live": "off", "data-tx": "clock", text: "00:00.0" });
       const phaseEl = el("p", { class: "tx-note", "data-tx": "phase", style: { textAlign: "center" } });
       const lapList = el("ol", { class: "tx-laps", "data-tx": "laps" });
@@ -4617,7 +4617,7 @@
       const count = C.number("count", "How many to pick / dice to roll", 1, { min: 1, max: 100, step: 1 });
       const sides = C.number("sides", "Sides per die", 6, { min: 2, max: 1000, step: 1 });
       const unique = C.check("unique", "Never pick the same entry twice", true);
-      ctx.options("Options", kind.node, count.node, sides.node, unique.node, note("Uses your device's secure random generator, with no bias. Nothing is stored except the list in this tab."));
+      ctx.options("Options", kind.node, count.node, sides.node, unique.node, note("Uses your device's secure random generator."));
       const editor = makeEditor(ctx, { key: "a", label: "Choices", rows: 8, placeholder: "One choice per line.", sample: "Ada\nGrace\nLinus\nMargaret\nAlan", accept: ".txt,.csv" });
       const big = el("div", { class: "tx-ratio", "data-tx": "pick", "aria-live": "polite", text: "—" });
       const hist = el("ol", { class: "tx-laps", "data-tx": "history" });
