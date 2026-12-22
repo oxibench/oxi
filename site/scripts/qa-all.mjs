@@ -36,6 +36,8 @@ const SUITES = [
   ['tools-media', dev('tools-media.mjs'), [], {}, 25],
   ['tools-wasm', dev('tools-wasm.mjs'), [], {}, 40],
   ['audio-editor-shell', dev('editors-shell-check.mjs'), ['audio-editor'], {}, 10],
+  // Track names over scrolled clips, last frame at the end, sample length (found by the owner).
+  ['video-editor-view', dev('video-editor-view.mjs'), [], {}, 4],
   ['video-editor-shell', dev('editors-shell-check.mjs'), ['video-editor'], {}, 10],
   ['image-editor-shell', dev('image-editor-shell.mjs'), [], {}, 10],
   // Selections, layer masks, adjustment layers, retouching, gradient and bucket, distort, background removal, hostile files, phone.
@@ -43,6 +45,8 @@ const SUITES = [
   // Layer effects, text styles and wrapping, own fonts, shapes, crop sizes, guides, export presets, shortcuts.
   ['image-editor-design', dev('image-editor-design.mjs'), [], {}, 8],
   ['image-editor-r2', dev('image-editor-r2.mjs'), [], {}, 5],
+  // Templates and photo frames, history thumbnails, export to several sizes, batch edits.
+  ['image-editor-r3', dev('image-editor-r3.mjs'), [], {}, 8],
   ['pdf-editor-shell', dev('pdf-editor-shell.mjs'), [], {}, 10],
   // Fillable forms (fill, flatten, hostile forms), find, notes, underline and strike-out, page numbers on export.
   ['pdf-editor-forms', dev('pdf-editor-forms.mjs'), [], {}, 5],
@@ -52,6 +56,7 @@ const SUITES = [
   ['pdf-editor-pictures', dev('pdf-editor-pictures.mjs'), [], {}, 4],
   ['pdf-editor-crop', dev('pdf-editor-crop.mjs'), [], {}, 5],
   ['real-clicks', dev('real-clicks.mjs'), [], {}, 10],
+  ['ai-tools', dev('ai-tools.mjs'), ['--offline-models'], { PORT: '8310', BASE: '' }, 12],
   ['editors-early-drop', dev('editors-early-drop.mjs'), [], {}, 5],
   ['sheet-editor-shell', dev('editors-shell-check.mjs'), ['sheet-editor'], {}, 10],
   ['sheet-editor-e2e', dev('sheet-editor-e2e.mjs'), [], {}, 15],
@@ -79,6 +84,7 @@ const SUITES = [
   // The shared editor header and toolbars (editors/frame.js, DESIGN.md §4.1) in all six editors, desktop and phone.
   // Home, lists with filters and arrow keys, pinned tools, synonym search, theme following the system.
   ['shell-ux', dev('shell-ux.mjs'), [], {}, 5],
+  ['shell-r3', dev('shell-r3.mjs'), [], {}, 5],
   ['editor-frame', dev('editor-frame.mjs'), [], {}, 20],
   // The audio and video editors end to end (the scripts make their own ffmpeg fixtures in TMPDIR). Each takes 3 to 40 s.
   ['audio-editor-smoke', dev('audio-editor-smoke.mjs'), [], {}, 3],

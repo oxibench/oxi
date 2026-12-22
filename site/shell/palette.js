@@ -51,7 +51,6 @@
       { label: "Recent tools", hint: "G R", icon: NAV.recent, run: () => S.go("#/recent") },
       { label: "Open a file…", icon: NAV.file, run: () => { S.go("#/"); setTimeout(() => { const i = document.getElementById("sx-file"); if (i) i.click(); }, 60); } },
       { label: "Switch light / dark theme", icon: NAV.theme, keys: "dark mode night appearance colour color", run: () => S.toggleTheme() },
-      ...(window.OXI_THEME && window.OXI_THEME.pref !== "system" && S.setTheme ? [{ label: "Theme: match my system", icon: NAV.theme, keys: "auto automatic os device dark light mode appearance", run: () => S.setTheme("system") }] : []),
       { label: "Keyboard shortcuts", hint: "?", icon: NAV.keys, run: () => S.showShortcuts() },
       { label: "Advanced mode (developers)", icon: NAV.adv, run: () => S.setMode("advanced") },
     ];
@@ -97,7 +96,16 @@
     const cats = S.cats.filter((c) => toks.some((t) => F.norm(c.name).split(/\W+/).some((w) => w.startsWith(t))) || F.norm(c.name).includes(nq));
     if (cats.length) groups.push(["Categories", cats.map((c) => ({ kind: "cat", label: c.name, hits: F.hitsIn(c.name, toks), sub: c.desc, iconNode: () => iconBox(c.icon, c.cls, "sm"), run: () => S.go(S.hashForView(`cat:${c.id}`)) }))]);
     if (actGroup && !actsFirst) groups.push(actGroup);
-    groups.push(["", [{ kind: "search", label: `See all results for “${query}”`, iconNode: () => iconBox(NAV.search, "c-all", "sm"), run: () => S.go(`#/search/${encodeURIComponent(query)}`) }]]);
+    if (res.length) groups.push(["", [{ kind: "search", label: `See all results for “${query}”`, iconNode: () => iconBox(NAV.search, "c-all", "sm"), run: () => S.go(`#/search/${encodeURIComponent(query)}`) }]]);
+    else if (!cats.length && !actGroup) {
+      // Nothing matches: the closest tools, then a way to start over or to see everything.
+      const near = F.nearest(query, 4, S.tools);
+      groups.push([near.close ? "Did you mean" : "No match. Popular tools", near.tools.map((t) => toolItem(t, null))]);
+      groups.push(["", [
+        { kind: "action", label: "Clear search", keep: true, iconNode: () => iconBox(NAV.search, "c-all", "sm"), run: () => { input.value = ""; render(); input.focus(); } },
+        { kind: "action", label: `Browse all ${S.tools.length} tools`, iconNode: () => iconBox(NAV.all, "c-all", "sm"), run: () => S.go("#/tools") },
+      ]]);
+    }
     return groups;
   }
 
@@ -145,6 +153,7 @@
   function choose(i) {
     const it = items[i];
     if (!it) return;
+    if (it.keep) { it.run(); return; }
     close();
     S.playSound("click");
     it.run();

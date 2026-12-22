@@ -507,7 +507,7 @@ flow('keyboard-only use of 5 tools (Tab order, visible focus, ⌘↵ runs)', asy
       if (!c.text && !c.sample && f.inTool && f.tag === 'button' && /Generate|New|Regenerate/i.test(f.txt)) { reached = 'btn'; break; }
     }
     if (!reached && (c.text || c.sample)) { bad.push(`${c.id}: Tab never reached the ${c.sample ? 'sample button' : 'text input'} (${seen.slice(-8).join(' › ')})`); continue; }
-    if (c.sample) { await p.key('Enter', { code: 13, text: '\r' }); await sleep(1500); }
+    if (c.sample) { await p.key('Enter', { code: 13, text: '\r' }); await p.waitFor('!!document.querySelector("#sx-tool .sx-files li, #sx-tool .sx-file.is-loaded")', 15000, 100); await sleep(400); }
     if (c.text) { await p.ev('(() => { const e = document.activeElement; e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); })()'); await p.type(c.text); await sleep(500); }
     await p.key('Enter', { meta: true, code: 13 });
     const ok = await p.waitFor(c.done, 30000, 250);

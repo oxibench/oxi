@@ -101,7 +101,7 @@ needed.
   (one scrolling row on phones), a "Takes …" select instead of 25 format chips, and the sort. The state is kept per
   list, so Back returns to the narrowed list. Empty result: Clear filters and "Search all tools for …".
 - **Theme follows the system** until the user picks one, live when the OS switches; the button still toggles and saves;
-  "Theme: match my system" in the palette goes back to following the OS; a 260 ms cross-fade where View Transitions
+  a 260 ms cross-fade where View Transitions
   exist (none with reduced motion). `app.js` (`window.OXI_THEME`), `styles.css`.
 - **Palette:** an action whose words all match ("match system", "dark mode") ranks above tools that match only some.
 
@@ -150,6 +150,29 @@ cold LCP 412 ms, TBT 37 ms, CLS 0.006, all within budget). Ranked by how much ea
     "jump to main" in a screen reader lands on the sidebar too.
 
 ## Work log (round 2)
+
+### Round 3 (2026-12-22): the rest of the list
+
+- **6, done.** All 150-odd tools were opened in headless Chrome, their controls and results dumped (samples run where
+  there is one; editors: toolbar), and compared with their blurbs; doubtful ones checked in the code. Reworded (22):
+  image, video, audio, PDF, spreadsheet and document editors; Compress image; Resize image; Remove solid background;
+  Excel to CSV; Open ZIP; Hex viewer; Open 7z; Checksum; Redact personal info; Compare text; Extract emails & links;
+  JWT decoder; Unit converter; Aspect ratio & DPI; Percent, discount & tip; Stopwatch & Pomodoro. No card outside the
+  `apple` category is cut off at 1440 px. The `apple` category was another builder's and was not reviewed.
+  Still wrong, and not a blurb: the *name* "Aspect ratio & DPI" (the tool has no DPI), and "Open 7z / RAR-free
+  archives" reads oddly.
+- **9, done.** The last literal radii and durations in `simple.css` are tokens (`--radius-2xs`, `--dur-spin`, …,
+  `--fs-7`), same values.
+- **10, done.** The sidebar foot and "For developers" are invisible until `html.sx-ready`, so they are first painted
+  in place. CLS 0.000 cold and warm (was 0.006).
+- **11, done.** Short Simple-mode footer (93 px at 1440, about 180–230 px on a phone, was 587). `index.html`, `simple.css`.
+- **12, done.** Install offer in the footer (`boot.js`, `offline.js`). See DESIGN.md.
+- **16, done** (nothing to change): all six editors answer ⌘S with "Saved in this browser. Export to get a file."
+  The image editor also opens Export on ⌘S, which the others do not.
+- **18, done.** No match leads to the closest or popular tools, Clear search and All tools (page and palette).
+- **20, done.** `#sx-view` is the `<main>`; the sidebar is outside it.
+
+Checks: `shell-r3.mjs` (37 checks, about 1 min).
 
 Done (2026-12-22): 1, 2, 3, 4, 5, 7, 8 (a mistyped link searches only when a name or tag really matches, score 8 and up),
 13, 14, 15, 17, 19. Checks: `shell-ux`, `shell-check`, `shell-ctx`, `shell-editor`.

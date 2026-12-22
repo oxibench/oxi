@@ -67,9 +67,8 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
   })();
 
   /* ---------------------------------------------------------------- theme */
-  // Preference: "light", "dark" or "system" (no saved value). With "system" the page follows the OS live.
-  // The nav button opens a menu: Light, Dark, Match system (also in the command palette). A scripted
-  // `#theme-toggle.click()` (not a person: isTrusted false) still toggles light / dark, as tests rely on it.
+  // The nav button switches between light and dark and saves the choice. Until it is pressed, the page follows
+  // the system, live.
   const root = document.documentElement;
   const themeBtn = $("#theme-toggle");
   const sysDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -78,13 +77,10 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
   function applyThemeLabel() {
     const dark = root.getAttribute("data-theme") !== "light";
     const pref = themePref();
-    const sys = pref === "system" ? ", matching your system" : "";
     root.setAttribute("data-theme-pref", pref);
-    themeBtn.setAttribute("aria-label", `Theme: ${dark ? "dark" : "light"}${sys}`);
-    themeBtn.setAttribute("aria-haspopup", "menu");
-    if (!themeMenu || themeMenu.hidden) themeBtn.setAttribute("aria-expanded", "false");
-    themeBtn.title = `${dark ? "Dark" : "Light"} theme${sys}`;
-    if (themeMenu) for (const it of themeMenu.querySelectorAll("[data-pref]")) it.setAttribute("aria-checked", String(it.dataset.pref === pref));
+    const label = `Switch to ${dark ? "light" : "dark"} theme`;
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.title = label;
     const meta = document.querySelectorAll('meta[name="theme-color"]');
     meta.forEach((m) => m.setAttribute("content", dark ? "#0b0c0f" : "#f6f7f8"));
   }
@@ -103,72 +99,8 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
     else { try { window.localStorage.removeItem("oxi-theme"); } catch (e) { /* storage blocked */ } }
     paintTheme(pref === "light" || pref === "dark" ? pref : systemTheme());
   }
-  // The menu: three radio items, arrow keys, Home / End, Esc and Tab close it, a click outside closes it.
-  let themeMenu = null;
-  const THEME_ITEMS = [
-    ["light", "Light", "i-sun"],
-    ["dark", "Dark", "i-moon"],
-    ["system", "Match system", "i-auto"],
-  ];
-  function closeThemeMenu(focusBtn) {
-    if (!themeMenu || themeMenu.hidden) return;
-    themeMenu.hidden = true;
-    themeBtn.setAttribute("aria-expanded", "false");
-    document.removeEventListener("pointerdown", onThemeOutside, true);
-    if (focusBtn) themeBtn.focus();
-  }
-  function onThemeOutside(e) { if (!themeMenu.contains(e.target) && !themeBtn.contains(e.target)) closeThemeMenu(false); }
-  function openThemeMenu(viaKeyboard) {
-    if (!themeMenu) {
-      themeMenu = document.createElement("div");
-      themeMenu.className = "theme-menu";
-      themeMenu.id = "theme-menu";
-      themeMenu.setAttribute("role", "menu");
-      themeMenu.setAttribute("aria-label", "Theme");
-      themeMenu.hidden = true;
-      for (const [pref, label, icon] of THEME_ITEMS) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "theme-menu__item";
-        b.setAttribute("role", "menuitemradio");
-        b.dataset.pref = pref;
-        b.innerHTML = `<svg aria-hidden="true"><use href="#${icon}"/></svg><span>${label}</span><svg class="theme-menu__on" aria-hidden="true"><use href="#i-check"/></svg>`;
-        b.addEventListener("click", () => { setTheme(pref); Sound.tick(); closeThemeMenu(true); });
-        themeMenu.append(b);
-      }
-      themeMenu.addEventListener("keydown", (e) => {
-        const items = [...themeMenu.querySelectorAll(".theme-menu__item")];
-        const i = items.indexOf(document.activeElement);
-        if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
-        else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
-        else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
-        else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
-        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeThemeMenu(true); }
-        else if (e.key === "Tab") closeThemeMenu(false);
-      });
-      themeBtn.setAttribute("aria-controls", "theme-menu");
-      themeBtn.insertAdjacentElement("afterend", themeMenu);
-      applyThemeLabel();
-    }
-    themeMenu.hidden = false;
-    themeBtn.setAttribute("aria-expanded", "true");
-    const r = themeBtn.getBoundingClientRect();
-    themeMenu.style.top = `${Math.round(r.bottom + 6)}px`;
-    themeMenu.style.right = `${Math.max(8, Math.round(document.documentElement.clientWidth - r.right))}px`;
-    document.addEventListener("pointerdown", onThemeOutside, true);
-    const on = themeMenu.querySelector('[aria-checked="true"]') || themeMenu.querySelector(".theme-menu__item");
-    if (on) on.focus({ preventScroll: true });
-    if (!viaKeyboard) themeMenu.classList.add("is-pointer"); else themeMenu.classList.remove("is-pointer");
-  }
-  themeBtn.addEventListener("click", (e) => {
-    if (!e.isTrusted) { setTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light"); return; }
-    if (themeMenu && !themeMenu.hidden) { closeThemeMenu(true); return; }
-    openThemeMenu(e.detail === 0);
-  });
-  themeBtn.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openThemeMenu(true); }
-  });
-  window.addEventListener("resize", () => closeThemeMenu(false));
+  const toggleTheme = () => setTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light");
+  themeBtn.addEventListener("click", () => { toggleTheme(); Sound.tick(); });
   if (sysDark) {
     const onSys = () => { if (themePref() === "system") paintTheme(systemTheme()); };
     if (sysDark.addEventListener) sysDark.addEventListener("change", onSys); else if (sysDark.addListener) sysDark.addListener(onSys);
@@ -177,8 +109,7 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
     get pref() { return themePref(); },
     get current() { return root.getAttribute("data-theme") === "light" ? "light" : "dark"; },
     set: setTheme,
-    toggle: () => setTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light"),
-    openMenu: () => openThemeMenu(true),
+    toggle: toggleTheme,
   };
   applyThemeLabel();
 

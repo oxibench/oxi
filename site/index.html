@@ -45,7 +45,6 @@
       <path class="mark-bar" d="M3 13H13V15H3Z"/>
     </symbol>
     <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3.05 3.05l1.06 1.06M11.89 11.89l1.06 1.06M3.05 12.95l1.06-1.06M11.89 4.11l1.06-1.06" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
-    <symbol id="i-auto" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor"/></symbol>
     <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
     <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path class="wave" d="M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.4 3.9a5.8 5.8 0 0 1 0 8.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="mute" d="M10.5 6l4 4M14.5 6l-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
     <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 3.2V3a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 2 3v6a1.5 1.5 0 0 0 1.5 1.5h.2" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
@@ -124,7 +123,7 @@
   </nav>
 </header>
 
-<main id="main">
+<div id="main">
 
 <!-- ============ SIMPLE MODE (default) · built by simple.js ============ -->
 <div class="sx simple-only" id="sx">
@@ -141,7 +140,7 @@
     <button class="sx-side__dev" type="button" data-set-mode="advanced"><svg aria-hidden="true"><use href="#i-keys"/></svg>For developers</button>
   </aside>
 
-  <div class="sx-main" id="sx-view">
+  <main class="sx-main" id="sx-view">
     <section class="sx-page sx-home" id="sx-home" aria-labelledby="sx-title">
       <div class="sx-hero">
         <h1 class="sx-hero__title" id="sx-title">Every file tool you need, right on your&nbsp;device.</h1>
@@ -203,10 +202,10 @@
     </section>
 
     <section class="sx-page sx-page--tool" id="sx-tool" hidden></section>
-  </div>
+  </main>
 </div>
 
-<div class="adv-only" id="advanced">
+<main class="adv-only" id="advanced">
 <!-- ============ HERO ============ -->
 <section class="hero">
   <div class="hero__glow" aria-hidden="true"></div>
@@ -701,20 +700,35 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
     </div>
   </div>
 </section>
-</div>
-
 </main>
 
+</div>
+
 <footer class="footer">
-  <div class="wrap footer__inner">
+  <div class="wrap footer__simple simple-only">
+    <p class="footer__trust"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads, no watermarks.</p>
+    <div class="footer__install" id="sx-install" hidden>
+      <button class="btn btn--ghost btn--sm footer__get" id="sx-install-btn" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg>Install app</button>
+      <button class="icon-btn footer__no" id="sx-install-x" type="button" aria-label="Stop offering to install" title="Stop offering to install"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      <p class="footer__how" id="sx-install-help" hidden>In Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>
+    </div>
+    <nav class="footer__links" aria-label="Footer">
+      <button class="sx-link" type="button" data-set-mode="advanced">For developers</button>
+      <a class="sx-link" href="#app" data-goto-advanced="app">Desktop app</a>
+      <a class="sx-link" href="https://github.com/oxibench/oxi">Source</a>
+      <a class="sx-link" href="https://github.com/oxibench/oxi/blob/main/SECURITY.md">Security</a>
+      <a class="sx-link" href="https://github.com/oxibench/oxi/blob/main/LICENSE-MIT">MIT</a>
+      <a class="sx-link" href="https://github.com/oxibench/oxi/blob/main/LICENSE-APACHE">Apache-2.0</a>
+      <a class="sx-link" href="#top">Back to top</a>
+    </nav>
+  </div>
+  <div class="wrap footer__inner adv-only">
     <div class="footer__brand">
       <a class="brand" href="#top" aria-label="Oxibench, back to top">
         <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
         <span class="brand__word">Oxibench</span>
       </a>
       <p>A precision workbench for every file. Dual-licensed MIT OR Apache-2.0.</p>
-      <p class="footer__trust simple-only"><span class="dot dot--ok"></span>Runs in this tab. No uploads, no ads, no watermarks.</p>
-      <p class="footer__dev simple-only"><button class="sx-link" type="button" data-set-mode="advanced">For developers: command line &amp; API</button><a class="sx-link" href="#app" data-goto-advanced="app">Desktop app</a></p>
     </div>
     <nav class="footer__cols" aria-label="Footer">
       <div>
@@ -738,7 +752,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
       </div>
     </nav>
   </div>
-  <div class="wrap footer__base">
+  <div class="wrap footer__base adv-only">
     <span>This page loads no fonts, scripts or trackers from anywhere else.</span>
     <a href="#top">Back to top ↑</a>
   </div>

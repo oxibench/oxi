@@ -32,7 +32,7 @@ const LIST = `(() => { let i = 0; const at = [];
     if (/record|microphone|fullscreen|full screen|^(image|video|audio|text) clip|^transition /i.test(t) || e.closest('.sx-side')) continue; // asks the system for something, or a timeline clip; the closed drawer's links are off screen
     at.push(t + '|' + String(e.className).slice(0, 40)); } return at; })()`;
 
-const CSS_OFF = process.env.BREAK; // BREAK=theme-menu removes those rules, to prove the check notices
+const CSS_OFF = process.env.BREAK; // BREAK=sx-menu removes the rules of that class, to prove the check notices
 async function run(name, mobile) {
   const b = await launch(); // its own profile: pages that share one clear each other's storage
   try { await press(b, name, mobile); } finally { b.close(); }

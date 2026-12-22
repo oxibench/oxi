@@ -46,6 +46,45 @@
   window.addEventListener("online", function () { setState(true); });
   setState(false);
 
+  /* ------------------------------------------------ "Install app": one quiet button in the footer, never a pop-up */
+  // Shown when the browser offers an install (beforeinstallprompt), or on iPhone / iPad Safari, which has no such
+  // event and gets the two taps instead. Never when already installed; a "no" is remembered.
+  (function () {
+    var box = document.getElementById("sx-install");
+    if (!box) return;
+    var btn = document.getElementById("sx-install-btn");
+    var no = document.getElementById("sx-install-x");
+    var help = document.getElementById("sx-install-help");
+    var KEY = "oxi-install";
+    var ua = navigator.userAgent;
+    var ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var iosSafari = ios && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA/.test(ua);
+    function dismissed() { try { return localStorage.getItem(KEY) === "no"; } catch (e) { return false; } }
+    function installed() {
+      return navigator.standalone === true || ["standalone", "minimal-ui", "window-controls-overlay"].some(function (m) { return window.matchMedia("(display-mode: " + m + ")").matches; });
+    }
+    function update() {
+      box.hidden = dismissed() || installed() || !(window.OXI_INSTALL_EVENT || iosSafari);
+      if (iosSafari && !window.OXI_INSTALL_EVENT) btn.setAttribute("aria-expanded", String(!help.hidden));
+    }
+    function remember() {
+      try { localStorage.setItem(KEY, "no"); } catch (e) { /* private mode: hidden for this page only */ }
+      box.hidden = true;
+    }
+    btn.addEventListener("click", function () {
+      var ev = window.OXI_INSTALL_EVENT;
+      if (!ev) { help.hidden = !help.hidden; update(); return; }
+      window.OXI_INSTALL_EVENT = null; // a prompt can be shown once
+      Promise.resolve(ev.prompt()).then(function () { return ev.userChoice; }).then(function (r) {
+        if (r && r.outcome === "dismissed") remember(); else update();
+      }, update);
+    });
+    no.addEventListener("click", function () { remember(); var next = document.querySelector(".footer__links .sx-link"); if (next) next.focus(); });
+    window.addEventListener("oxi-install", update);
+    window.addEventListener("appinstalled", function () { window.OXI_INSTALL_EVENT = null; box.hidden = true; });
+    update();
+  })();
+
   /* ------------------------------------------------ which module does a tool need? */
   var manifestP = null;
   function manifest() {

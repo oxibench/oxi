@@ -5,6 +5,12 @@
  * Kept out of index.html so the Content-Security-Policy needs no 'unsafe-inline' for scripts. */
 (function () {
   var d = document.documentElement;
+  /* Keep the install offer for the footer's "Install app" (offline.js); preventDefault stops the browser's own bar. */
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    window.OXI_INSTALL_EVENT = e;
+    window.dispatchEvent(new Event("oxi-install"));
+  });
   var t = null;
   try { t = localStorage.getItem("oxi-theme"); } catch (e) { t = null; }
   if (t !== "light" && t !== "dark") {

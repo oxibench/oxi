@@ -1318,11 +1318,28 @@
           if (q) emptyEl.append(el("a", { class: "btn btn--ghost btn--sm", href: `#/search/${encodeURIComponent(q)}` }, svgUse("i-search"), `Search all tools for “${q}”`));
         }
         if (route.name === "search") {
-          const sugg = el("div", { class: "sx-empty__sugg" });
-          for (const q of ["pdf", "heic", "compress", "qr", "json", "video"]) {
-            sugg.append(el("a", { class: "sx-chip", href: `#/search/${q}`, text: q }));
+          const typed = route.arg.trim();
+          if (typed) {
+            const near = F.nearest(typed, 4, TOOLS);
+            const list = el("div", { class: "sx-empty__sugg", role: "group", "aria-label": near.close ? "Closest tools" : "Popular tools" });
+            for (const t of near.tools) {
+              list.append(el("a", { class: "sx-chip sx-chip--tool", href: toolHash(t.id), onClick: (e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault(); playSound("click"); openTool(t.id);
+              } }, toolIcon(t), el("span", { text: t.name })));
+            }
+            emptyEl.append(el("span", { class: "sx-empty__lead", text: near.close ? "Did you mean" : "Popular tools" }), list,
+              el("div", { class: "sx-empty__acts" },
+                el("button", { type: "button", class: "btn btn--ghost btn--sm", onClick: () => {
+                  const i = $("#sx-filter");
+                  if (i) { i.value = ""; i.dispatchEvent(new Event("input")); i.focus(); }
+                } }, svgUse("i-close"), "Clear search"),
+                el("a", { class: "btn btn--ghost btn--sm", href: "#/tools", dataset: { view: "all" } }, svgUse("i-grid"), `All ${TOOLS.length} tools`)));
+          } else {
+            const sugg = el("div", { class: "sx-empty__sugg" });
+            for (const q of ["pdf", "heic", "compress", "qr", "json", "video"]) sugg.append(el("a", { class: "sx-chip", href: `#/search/${q}`, text: q }));
+            emptyEl.append(sugg);
           }
-          emptyEl.append(sugg);
         }
       }
     }
@@ -2290,6 +2307,8 @@
         );
         s.hidden = false;
         if (kind === "err") playSound("error");
+        // A run that ended without a result says so where the user can see it: on a phone the banner is far below the button.
+        if ((kind === "err" || kind === "warn") && current && current.runAt && Date.now() - current.runAt < 15 * 60e3) { current.runAt = 0; revealResult(s); }
         if (kind === "ok" && o.autoHide !== false) statusTimer = setTimeout(() => { s.hidden = true; }, o.autoHide || 6000);
       },
 

@@ -22,8 +22,9 @@ the same change.
   `--border-strong`, `--border-control`, `--text-primary|secondary|tertiary`, `--accent-primary`,
   `--accent-hover`, `--accent-text`, `--on-accent`, `--accent-surface`, `--accent-border`,
   `--success|warning|danger|info` and their `-surface` variants. Category colours: `.c-<cat>`.
-- Radius: `--radius-xs 3`, `--radius-sm 5`, `--radius-md 8`, `--radius-lg 12`, `--radius-xl 16`.
+- Radius: `--radius-2xs 2` (hairline bars only), `--radius-xs 3`, `--radius-sm 5`, `--radius-md 8`, `--radius-lg 12`, `--radius-xl 16`.
 - Motion: `--dur-instant 80ms`, `--dur-fast 140ms`, `--dur-base 200ms`, `--dur-slow 320ms`;
+  looping and staged animation: `--dur-stagger`, `--dur-spin`, `--dur-blink`, `--dur-shimmer`, `--dur-draw`;
   `--ease-standard`, `--ease-emphasized`, `--ease-spring`.
 - Spacing: multiples of 4 px only. Panel padding 16 (mobile) / 20 (desktop). Gap between panels 16.
 - Type: `--font-sans`, `--font-mono`. Sizes: 12 (meta), 13 (labels, controls), 14 (body in tools),
@@ -353,11 +354,24 @@ home's Popular block keeps equal rows. **Recent**: each card has a remove (×) b
 the tool back in its place; "Clear history" empties the list, also with Undo. A status line's icon sits on the
 first line of a message that wraps.
 
+**No match** (results page and palette): the closest tools by name and tags (`OXI_FORMATS.nearest`), or the popular
+ones when nothing is alike, then Clear search and All tools. Never a dead end.
+
+**Landmarks**: the page content is the one `<main>` (`#sx-view`; in Advanced mode `#advanced`), beside the sidebar
+`aside`, never around it. Every `nav` has its own label.
+
+**Footer** (Simple mode): one short block: the privacy line, the install offer, and For developers, Desktop app,
+Source, Security, the licences, Back to top. The column footer is Advanced mode's.
+
+**Install app**: one quiet footer button, shown when the browser sends `beforeinstallprompt` (captured in `boot.js`)
+or on iPhone / iPad Safari (it then says "Share, then Add to Home Screen"). Never a pop-up, hidden once installed,
+and a "no" (the prompt's or the ×) is remembered in `oxi-install`.
+
 **Sidebar**: Home, All tools, Recent, Favorites, then **Pinned** (up to 8 favourite tools, the open one marked
 current, one click from any page), then the categories.
 
 **Theme**: follows the system until the user picks one with the nav button (then saved), and follows OS changes
-live. "Theme: match my system" in the palette returns to following the OS. The change cross-fades in 260 ms with
+live. One press switches light and dark: no menu (the owner asked for this on 2026-12-22). The change cross-fades in 260 ms with
 View Transitions (instant with reduced motion). `window.OXI_THEME = { pref, current, set(pref), toggle() }`.
 
 **Command palette** (`⌘K`/`Ctrl+K`, `/`, the nav search box): fuzzy search over names, descriptions,
