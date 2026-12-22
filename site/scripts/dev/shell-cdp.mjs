@@ -20,6 +20,8 @@ export function findChrome() {
 export async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oxi-shell-'));
   const browser = spawn(findChrome(), ['--headless=new', '--mute-audio', '--remote-debugging-port=0', `--user-data-dir=${seedProfile(profile)}`, '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // A check that throws never reaches close(): stop Chrome and remove its profile when the script ends, however it ends.
+  process.once('exit', () => { try { browser.kill('SIGKILL'); } catch { /* gone */ } try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch { /* in use */ } });
   const wsUrl = await new Promise((res) => { let b = ''; browser.stderr.on('data', (d) => { b += d; const m = b.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); }); });
   const ws = new WebSocket(wsUrl);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
