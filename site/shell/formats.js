@@ -100,7 +100,7 @@
   };
 
   const BY_ID = {
-    "ai-transcribe": ["audio", "video"], "ai-upscale": ["image"],
+    "ai-transcribe": ["audio", "video"], "ai-upscale": ["image"], "ai-stems": ["audio", "video"],
     "convert-any": ["any"], "image-editor": ["image"], "video-editor": ["video"], "pdf-editor": ["pdf"], "audio-editor": ["audio"], "sheet-editor": ["xlsx", "ods", "csv"], "doc-editor": ["docx", "odt", "epub", "md", "html"],
     "images-to-pdf": ["image"], "text-to-pdf": ["text", "md"], "svg-to-png": ["svg"], "gif-to-video": ["gif"],
     "office-inspect": ["docx", "xlsx", "pptx"], "md-preview": ["md", "text"], "html-to-md": ["html"], "html-to-text": ["html"],
@@ -545,5 +545,12 @@
     if (!d || GROUP_OF[d[1]]) return null;
     return { jpg: "jpeg", md: "markdown" }[d[1]] || d[1];
   };
-  window.OXI_FORMATS = { GROUPS, SYNONYMS, extOf, groupsOfName, inputsOf, acceptsFile, toolsForFile, search, hitsIn, words, norm, targetOf, nearest };
+  /** Does a file fit an input's accept list (".pdf,image/*")? */
+  function acceptMatches(accept, file) {
+    if (!accept) return true;
+    const name = String(file.name || "").toLowerCase(), type = String(file.type || "").toLowerCase();
+    return accept.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean)
+      .some((a) => (a.startsWith(".") ? name.endsWith(a) : a.endsWith("/*") ? type.startsWith(a.slice(0, -1)) : type === a));
+  }
+  window.OXI_FORMATS = { GROUPS, SYNONYMS, extOf, groupsOfName, inputsOf, acceptsFile, acceptMatches, toolsForFile, search, hitsIn, words, norm, targetOf, nearest };
 })();

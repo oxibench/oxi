@@ -1,10 +1,12 @@
 //! The `ml.*` tools. `ml.remove-background`, `ml.ocr`, `ml.upscale` and
-//! `ml.transcribe` run ONNX / `.rten` models through `rten`.
+//! `ml.transcribe` and `ml.separate` run ONNX / `.rten` models through `rten`.
 
 use crate::manifest::{manifest, model};
 use crate::store::{self, FileSpec};
+use crate::whisper::mel::Resampler;
 use crate::whisper::{Lang, Whisper};
-use crate::{infer, preprocess, upscale};
+use crate::{infer, preprocess, separate, upscale};
+use oxi_core::format::WAV;
 use oxi_core::ir::{Audio, Data, PixelFormat, Raster};
 use oxi_core::{
     Cost, Ctx, IrKind, Kind, Options, OxiError, Registry, Result, Role, Signature, Stability, Tool,
@@ -19,6 +21,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(RemoveBackgroundTool);
     reg.add(UpscaleTool);
     reg.add(TranscribeTool);
+    reg.add(SeparateTool);
 }
 
 #[derive(ToolOptions, Debug)]
@@ -88,11 +91,25 @@ struct TranscribeOpts {
     subtitle: String,
 }
 
+#[derive(ToolOptions, Debug)]
+struct SeparateOpts {
+    /// Directory of model files listed in MODELS.md.
+    model_dir: Option<PathBuf>,
+    /// `all`: vocals, drums, bass and other. `vocals`: vocals and instrumental,
+    /// which needs only the vocals model and is about four times faster.
+    #[opt(default = "all", choices = ["all", "vocals"])]
+    stems: String,
+    /// Longest audio accepted, in seconds. Longer input is `E-LIMIT-DURATION`.
+    #[opt(default = 900, range = 1..=7200)]
+    max_seconds: u32,
+}
+
 struct ModelsTool;
 struct OcrTool;
 struct RemoveBackgroundTool;
 struct UpscaleTool;
 struct TranscribeTool;
+struct SeparateTool;
 
 impl Tool for ModelsTool {
     fn id(&self) -> &'static str {
@@ -464,6 +481,127 @@ impl Tool for TranscribeTool {
     }
 }
 
+impl Tool for SeparateTool {
+    fn id(&self) -> &'static str {
+        "ml.separate"
+    }
+    fn summary(&self) -> &'static str {
+        "Split music into vocals, drums, bass and other (or vocals and instrumental) with Open-Unmix run locally; WAV files at 44.1 kHz that add up to the original"
+    }
+    fn signature(&self) -> Signature {
+        Signature::new(Kind::Ir(IrKind::Audio), Kind::Format(WAV), Role::Transform).many_out()
+    }
+    fn options(&self) -> &'static oxi_core::OptionSchema {
+        SeparateOpts::schema()
+    }
+    fn stability(&self) -> Stability {
+        Stability::Experimental
+    }
+    fn estimate(&self, _: Option<&oxi_core::ProbeReport>) -> Cost {
+        Cost {
+            lossy: true,
+            time: 90,
+            memory: 1 << 30,
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        ctx.check_cancelled()?;
+        let opts = SeparateOpts::from_options(opts)?;
+        let names: &[&str] = match opts.stems.as_str() {
+            "all" => &SEPARATE_STEMS,
+            "vocals" => &["vocals", "instrumental"],
+            other => {
+                return Err(OxiError::usage(
+                    "E-ML-STEMS",
+                    format!("stems `{other}` is not all or vocals"),
+                ));
+            }
+        };
+        let audio = audio_from(inputs)?;
+        check_duration(&audio, opts.max_seconds)?;
+        validate_audio(ctx, &audio)?;
+        if audio.channels > 2 {
+            return Err(OxiError::unsupported(
+                "E-ML-CHANNELS",
+                format!(
+                    "the audio has {} channels; separation takes mono or stereo",
+                    audio.channels
+                ),
+            )
+            .with_hint("convert it to stereo first"));
+        }
+        let entry = model("umxhq").ok_or_else(|| OxiError::internal("manifest has no `umxhq`"))?;
+        let wanted = if opts.stems == "vocals" {
+            1
+        } else {
+            SEPARATE_STEMS.len()
+        };
+        let mut models = Vec::with_capacity(wanted);
+        for spec in entry.spec().take(wanted) {
+            let bytes = store::read_manifest(ctx, "ml.separate", opts.model_dir.as_deref(), &spec)?;
+            models.push(infer::load_model(spec.name, bytes)?);
+        }
+        write_stems(ctx, &models, &audio, names)
+    }
+}
+
+/// Separate and encode one WAV file per name.
+pub(crate) fn write_stems(
+    ctx: &Ctx,
+    models: &[rten::Model],
+    audio: &Audio,
+    names: &[&str],
+) -> Result<Vec<Value>> {
+    let parts = separate_audio(ctx, models, audio)?;
+    let channels = usize::from(audio.channels);
+    let mut out = Vec::with_capacity(parts.len());
+    for (name, part) in names.iter().zip(parts) {
+        ctx.check_cancelled()?;
+        let samples = if channels == 1 {
+            part.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[l, r]| 0.5 * (l + r))
+                .collect()
+        } else {
+            part
+        };
+        let stem = Value::from(Audio {
+            sample_rate: separate::SAMPLE_RATE,
+            channels: audio.channels,
+            samples,
+            tags: audio.tags.clone(),
+            source_bits: audio.source_bits,
+        });
+        let blob = ctx.to_format(stem, WAV)?.named(format!("{name}.wav"));
+        out.push(Value::Bytes(blob));
+    }
+    Ok(out)
+}
+
+/// The order of the files of model `umxhq` and of `ml.separate`'s outputs.
+const SEPARATE_STEMS: [&str; 4] = ["vocals", "drums", "bass", "other"];
+
+/// Resample to 44.1 kHz stereo (mono is doubled) and separate.
+fn separate_audio(ctx: &Ctx, models: &[rten::Model], audio: &Audio) -> Result<Vec<Vec<f32>>> {
+    let channels = usize::from(audio.channels);
+    let side = |ch: usize| -> Result<Vec<f32>> {
+        let r = Resampler::new(&audio.samples, channels, audio.sample_rate)?
+            .channel_at(ch, separate::SAMPLE_RATE)?;
+        r.window(ctx, 0, r.len)
+    };
+    let left = side(0)?;
+    let right = if channels > 1 { side(1)? } else { left.clone() };
+    let mix = [left, right];
+    if mix[0].is_empty() {
+        return Err(OxiError::corrupt(
+            "E-ML-AUDIO-EMPTY",
+            "the audio is shorter than one sample at 44.1 kHz",
+        ));
+    }
+    separate::separate(ctx, models, &mix)
+}
+
 /// `E-LIMIT-DURATION` when the audio is longer than `max_seconds`.
 fn check_duration(audio: &Audio, max_seconds: u32) -> Result<()> {
     if audio.sample_rate == 0 || audio.channels == 0 {
@@ -826,13 +964,14 @@ mod tests {
     }
 
     #[test]
-    fn five_experimental_tools_are_registered() {
+    fn six_experimental_tools_are_registered() {
         let c = ctx();
         for id in [
             "ml.models",
             "ml.ocr",
             "ml.remove-background",
             "ml.upscale",
+            "ml.separate",
             "ml.transcribe",
         ] {
             let tool = c.registry.get(id).unwrap();

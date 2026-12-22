@@ -97,38 +97,9 @@ pub(crate) fn read_verified(ctx: &Ctx, dir: &Path, file: &FileSpec<'_>) -> Resul
         return Err(size_mismatch(file.name, len, file.bytes));
     }
 
-    let cap = usize::try_from(file.bytes).map_err(|_| {
-        OxiError::limit("input", "model file does not fit in memory")
-            .with_hint("raise --limit-input, or use a smaller model")
-    })?;
-    let mut got = Vec::new();
-    got.try_reserve(cap).map_err(|_| {
-        OxiError::limit("input", "model file does not fit in memory")
-            .with_hint("raise --limit-input, or use a smaller model")
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65_536];
-    let mut read_n = 0u64;
-    loop {
-        ctx.check_cancelled()?;
-        let n = handle
-            .read(&mut buf)
-            .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
-        if n == 0 {
-            break;
-        }
-        read_n = read_n.saturating_add(n as u64);
-        if read_n > file.bytes {
-            return Err(size_mismatch(file.name, read_n, file.bytes));
-        }
-        hasher.update(&buf[..n]);
-        got.extend_from_slice(&buf[..n]);
-        ctx.progress(read_n, file.bytes, "byte");
-    }
-    if read_n != file.bytes {
-        return Err(size_mismatch(file.name, read_n, file.bytes));
-    }
-    let digest = hasher.finalize();
+    let changed = |n| size_mismatch(file.name, n, file.bytes);
+    let got = read_exactly(ctx, &mut handle, &canon_file, file.bytes, &changed)?;
+    let digest = Sha256::digest(&got);
     if !digest_eq(digest.as_slice(), &expected) {
         return Err(hash_mismatch(file.name));
     }
@@ -189,32 +160,45 @@ pub(crate) fn read_jailed(ctx: &Ctx, dir: &Path, name: &str) -> Result<Vec<u8>> 
         ));
     }
     ctx.limits.check_input(len)?;
-    let cap = usize::try_from(len).map_err(|_| {
+    // A file that grew after it was measured is refused, not read past the limit.
+    let changed = |_| {
+        OxiError::corrupt(
+            "E-ML-MODEL-SIZE",
+            format!("model file `{name}` changed size while it was read"),
+        )
+    };
+    read_exactly(ctx, &mut handle, &canon_file, len, &changed)
+}
+
+/// Read the `len` bytes `handle` had when it was measured. `changed` builds the
+/// error for a file that turns out to hold `n` bytes instead.
+fn read_exactly(
+    ctx: &Ctx,
+    handle: &mut File,
+    path: &Path,
+    len: u64,
+    changed: &dyn Fn(u64) -> OxiError,
+) -> Result<Vec<u8>> {
+    let too_big = || {
         OxiError::limit("input", "model file does not fit in memory")
             .with_hint("raise --limit-input, or use a smaller model")
-    })?;
+    };
     let mut got = Vec::new();
-    got.try_reserve(cap).map_err(|_| {
-        OxiError::limit("input", "model file does not fit in memory")
-            .with_hint("raise --limit-input, or use a smaller model")
-    })?;
+    got.try_reserve(usize::try_from(len).map_err(|_| too_big())?)
+        .map_err(|_| too_big())?;
     let mut buf = [0u8; 65_536];
     let mut read_n = 0u64;
     loop {
         ctx.check_cancelled()?;
         let n = handle
             .read(&mut buf)
-            .map_err(|err| OxiError::io(format!("model file {}", canon_file.display()), err))?;
+            .map_err(|err| OxiError::io(format!("model file {}", path.display()), err))?;
         if n == 0 {
             break;
         }
         read_n = read_n.saturating_add(n as u64);
-        // The file grew after it was measured: refuse rather than read past the limit.
         if read_n > len {
-            return Err(OxiError::corrupt(
-                "E-ML-MODEL-SIZE",
-                format!("model file `{name}` changed size while it was read"),
-            ));
+            return Err(changed(read_n));
         }
         let chunk = buf
             .get(..n)
@@ -223,10 +207,7 @@ pub(crate) fn read_jailed(ctx: &Ctx, dir: &Path, name: &str) -> Result<Vec<u8>> 
         ctx.progress(read_n, len, "byte");
     }
     if read_n != len {
-        return Err(OxiError::corrupt(
-            "E-ML-MODEL-SIZE",
-            format!("model file `{name}` changed size while it was read"),
-        ));
+        return Err(changed(read_n));
     }
     Ok(got)
 }
@@ -569,11 +550,6 @@ pub fn remove_model(path: &str) -> bool {
 /// Names in the in-memory store, sorted.
 pub fn installed_models() -> Vec<String> {
     memory().keys().cloned().collect()
-}
-
-/// Empty the in-memory store.
-pub fn clear_models() {
-    memory().clear();
 }
 
 /// Installed bytes and their SHA-256.

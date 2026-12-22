@@ -7,9 +7,8 @@ mod audio;
 mod decode;
 mod image;
 
-pub use audio::{MelSpec, log_mel_spectrogram, mix_mono, resample_linear, slaney_weight};
-pub use decode::{
-    CharBox, Segment, WordBox, ctc_collapse, ctc_greedy, group_words, ocr_data, subtitle_text,
-    to_srt, to_vtt, transcript_data,
-};
+pub use audio::slaney_weight;
+#[cfg(test)]
+pub use audio::{MelSpec, log_mel_spectrogram};
+pub use decode::{Segment, WordBox, ocr_data, to_srt, to_vtt, transcript_data};
 pub use image::{normalize_nchw, resize_bilinear};

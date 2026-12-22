@@ -15,16 +15,18 @@
 //! ONNX / `.rten` detection and recognition models (the `ocrs` architecture)
 //! through `ocrs`. `ml.upscale` runs Real-ESRGAN ONNX exports
 //! (`realesr-general-x4v3` or `realesrgan-x4plus`, or a user-supplied model)
-//! tile by tile. `ml.transcribe` runs Whisper ONNX exports. User-supplied
+//! tile by tile. `ml.transcribe` runs Whisper ONNX exports. `ml.separate`
+//! splits music into parts with Open-Unmix. User-supplied
 //! files are jailed inside `model_dir` like manifest files, but have no
 //! manifest hash.
-//! [`preprocess`] is the resampling, spectrogram, CTC and box code.
+//! [`preprocess`] is the image resampling, mel filter and caption code.
 
 mod error;
 mod infer;
 mod manifest;
 #[cfg(test)]
 mod onnx_fixture;
+mod separate;
 mod store;
 mod tools;
 mod upscale;
@@ -33,12 +35,12 @@ mod whisper;
 pub mod preprocess;
 
 pub use manifest::{Model, ModelFile, manifest};
-pub use store::{InstalledModel, clear_models, install_model, installed_models, remove_model};
+pub use store::{InstalledModel, install_model, installed_models, remove_model};
 
 use oxi_core::Registry;
 
-/// Register `ml.models`, `ml.ocr`, `ml.remove-background`, `ml.upscale` and
-/// `ml.transcribe`.
+/// Register `ml.models`, `ml.ocr`, `ml.remove-background`, `ml.upscale`,
+/// `ml.transcribe` and `ml.separate`.
 pub fn register(reg: &mut Registry) {
     tools::register(reg);
 }

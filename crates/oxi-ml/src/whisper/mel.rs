@@ -214,14 +214,17 @@ impl MelFrontEnd {
     }
 }
 
-/// Mono, 16 kHz view of interleaved audio. Each window is resampled on
+/// Mono, 16 kHz view of interleaved audio (or one channel at another rate). Each window is resampled on
 /// demand with a windowed-sinc low-pass, so memory stays at one window.
 pub(crate) struct Resampler<'a> {
     samples: &'a [f32],
     channels: usize,
     frames: usize,
     from: u32,
-    /// Output samples at 16 kHz.
+    to: u32,
+    /// Only this channel, instead of the mean of all of them.
+    channel: Option<usize>,
+    /// Output samples at the target rate.
     pub(crate) len: usize,
 }
 
@@ -254,12 +257,30 @@ impl<'a> Resampler<'a> {
             channels,
             frames,
             from,
+            to: SAMPLE_RATE,
+            channel: None,
             len,
         })
     }
 
+    /// Channel `ch` at `to` Hz instead of the 16 kHz mono mix.
+    pub(crate) fn channel_at(mut self, ch: usize, to: u32) -> Result<Self> {
+        let len = (self.frames as u64)
+            .checked_mul(u64::from(to))
+            .ok_or_else(|| OxiError::limit("input", "resampled audio is too long"))?
+            / u64::from(self.from);
+        self.len = usize::try_from(len)
+            .map_err(|_| OxiError::limit("input", "resampled audio is too long"))?;
+        self.to = to;
+        self.channel = Some(ch.min(self.channels - 1));
+        Ok(self)
+    }
+
     fn mono(&self, frame: usize) -> f32 {
         let base = frame * self.channels;
+        if let Some(ch) = self.channel {
+            return self.samples.get(base + ch).copied().unwrap_or(0.0);
+        }
         let Some(chunk) = self.samples.get(base..base + self.channels) else {
             return 0.0;
         };
@@ -271,13 +292,13 @@ impl<'a> Resampler<'a> {
         let end = start.saturating_add(count).min(self.len);
         let start = start.min(end);
         let mut out = Vec::with_capacity(end - start);
-        if self.from == SAMPLE_RATE {
+        if self.from == self.to {
             for i in start..end {
                 out.push(self.mono(i));
             }
             return Ok(out);
         }
-        let ratio = f64::from(SAMPLE_RATE) / f64::from(self.from);
+        let ratio = f64::from(self.to) / f64::from(self.from);
         // Low-pass at the lower Nyquist frequency.
         let cutoff = ratio.min(1.0);
         let half = (SINC_ZEROS / cutoff).ceil() as i64;

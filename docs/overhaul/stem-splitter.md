@@ -1,6 +1,30 @@
-# Stem splitter: plan (2026-12-22, not built)
+# Stem splitter (2026-12-22)
 
-Split a song into vocals, drums, bass and other, on the user's device. Status: plan; waits for the owner's choice of model.
+Split a song into vocals, drums, bass and other, on the user's device. The owner chose Open-Unmix `umxhq`. **Steps 1 to 3 are built. Steps 4 and 5 (audio and video editor) are not.**
+
+## Built
+
+- **Engine** `ml.separate` (`crates/oxi-ml/src/separate.rs`): 44.1 kHz, STFT 4096/1024, chunks of 512 frames with 64 of overlap, power-ratio masks that add up to 1. Own FFT, no new crate. `stems=all` or `vocals` (vocals and instrumental, one model).
+- **Page** "Split vocals and instruments" (`ai-stems`): two model cards (36 MB and 107 MB), mixer with one transport, mute, solo, volume, waveforms, Karaoke / Vocals only / Original mix, WAV and MP3 per part and for the current mix, ZIP.
+- **API** for the editors: `OXI_WASM_BRIDGE.separate`, in [ai-tools.md](ai-tools.md).
+
+## Measured (headless Chrome, 11-core Apple laptop, other work running)
+
+| Clip | Time | Whole browser at peak |
+| --- | --- | --- |
+| 1 min | 50 s | 2.1 GB |
+| 4 min | 3 min 7 s | 2.4 GB |
+| 10 min | 7 min 48 s | 2.8 GB |
+
+The page's limit is 10 minutes, the longest clip timed. One worker is enough, so no parallel workers. A phone may run out of memory; none was tried.
+
+Isolation on a test song built in code (speech over synthetic drums, bass and chords; SDR in dB, the untouched song in brackets): vocals 10.2 (-2.7), drums 7.2 (-5.2), bass 7.4 (-5.2), other 6.5 (-6.4). The vocals model alone: vocals 9.8, instrumental 12.5, so it is nearly as good and much smaller. These parts are far easier to tell apart than real music; the published score for the model is about 5.3. Nobody has listened to the output.
+
+## Checked
+
+`node site/scripts/dev/stems.mjs` (own server on `PORT`, default 8340; needs the four models in `OXI_MODEL_DIR/separate`, `say`, `ffmpeg`; `--shots dir`, `--time 60,240`): real mouse and keyboard input, 40 checks with `--shots`, 35 without. `cargo test -p oxi-ml` runs the real models too when `OXI_MODEL_DIR` holds them. A one-off Playwright run of split, play, Karaoke and downloads passed in WebKit and Firefox. The CLI split an 8 s MP3 (`oxi -X ml separate song.mp3 -o out/`). The model download from huggingface.co itself was not run.
+
+## The plan (kept for steps 4 and 5)
 
 ## Models checked
 

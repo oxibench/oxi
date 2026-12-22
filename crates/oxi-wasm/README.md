@@ -140,7 +140,7 @@ the next candidate, ending with `all`.
 builds its own registry (`shell::registry`) per module and
 `Engine::with_registry` takes it; LTO then drops the families a module does not
 register. `oxi-image` and `oxi-pdf` also register in parts (`register_codecs`,
-`register_web_codecs`, `register_avif`, `register_svg`, `register_trace`,
+`register_web_codecs`, `register_svg`, `register_trace`,
 `register_tools`; `register_structure`, `register_render`), and each image
 codec tool holds its own codec function, so a module links only the codecs it
 registers. The split was checked by building each module and measuring it, not

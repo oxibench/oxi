@@ -1,6 +1,6 @@
 /* Oxibench Simple mode · tool catalog (data only, no DOM).
  * OXI_CATS: the 12 categories. icon = stroke path data on a 16×16 grid.
- * OXI_TOOLS: the tools that run in the browser (150; OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
+ * OXI_TOOLS: the tools that run in the browser (OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
  *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only: they are left out of OXI_TOOLS.
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
@@ -32,7 +32,7 @@ window.OXI_CATS = [
     icon: ["M8 1.5a6.5 6.5 0 1 0 0 13c1 0 1.5-.6 1.5-1.4 0-1-.9-1.3-.9-2.1 0-.8.6-1.3 1.4-1.3h1.6c1.6 0 2.9-1.3 2.9-2.9C14.5 4.2 11.6 1.5 8 1.5Z", "M4.8 7.2h.01M6.5 4.5h.01M9.8 4.5h.01"] },
   { id: "util", name: "QR & Utilities", cls: "c-util", desc: "QR codes, unit converters, timers and calculators",
     icon: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"] },
-  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "Speech to text, AI upscaling, OCR and background removal in your browser with local models",
+  { id: "apple", name: "AI, OCR & Vision", cls: "c-apple", desc: "Speech to text, stem splitting, AI upscaling, OCR and background removal in your browser with local models",
     icon: ["M8 1.5 9.4 5.6 13.5 7 9.4 8.4 8 12.5 6.6 8.4 2.5 7 6.6 5.6Z", "M12.5 11v3M11 12.5h3"] },
 ];
 
@@ -224,13 +224,15 @@ window.OXI_CATS = [
   add("timer", "util", "Stopwatch & Pomodoro", "A stopwatch with laps, a countdown and a 25/5 focus timer.", "timer stopwatch focus pomodoro", "calc:timer", null);
   add("random-picker", "util", "Random picker & dice", "Pick names from a list, roll dice or flip a coin.", "random dice coin raffle", "calc:random", null);
 
-  /* ---------------- Local ML in the browser & Apple Vision (8) ---------------- */
+  /* ---------------- Local ML in the browser & Apple Vision (9) ---------------- */
   const A = { badge: "Mac" };
   const ML = (cmds) => ({ badge: "In browser", cmds });
   add("ai-transcribe", "apple", "Transcribe audio or video", "Speech to text, as plain text or SRT and VTT subtitles.", "transcribe transcription speech to text subtitles captions srt vtt voice recording interview lecture meeting notes video audio mp3 mp4 whisper dictation", "ml:transcribe", "oxi -X ml transcribe talk.mp3",
     ML([["Windows · Linux · macOS — local ML (Whisper)", "oxi -X ml transcribe talk.mp3"]]));
   add("ai-upscale", "apple", "Upscale image (AI)", "Enlarge a photo or drawing 2× or 4× with sharper edges.", "upscale upscaler enlarge enhance increase resolution bigger sharpen super resolution photo picture esrgan 4x 2x", "ml:upscale", "oxi -X ml upscale photo.jpg -o big.png --scale 4",
     ML([["Windows · Linux · macOS — local ML (Real-ESRGAN)", "oxi -X ml upscale photo.jpg -o big.png --scale 4"]]));
+  add("ai-stems", "apple", "Split vocals and instruments", "Take a song apart into vocals, drums, bass and other, or make a karaoke track.", "stem stems splitter separate separation vocal remover karaoke instrumental acapella drums bass isolate voice music song unmix mp3 wav", "ml:stems", "oxi -X ml separate song.mp3 -o out/",
+    ML([["Windows · Linux · macOS — local ML (Open-Unmix)", "oxi -X ml separate song.mp3 -o out/"]]));
   add("apple-ocr-pdf", "apple", "Scan to searchable PDF", "Make scanned PDFs searchable and selectable (English, Latin letters).", "ocr scan searchable text windows linux ml ocrs browser", "ml:ocr-pdf", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml",
     ML([["Windows · Linux · macOS — local ML OCR (ocrs models)", "oxi -X pdf ocr scan.pdf -o out.pdf --engine ml"], ["Any OS — plain-text OCR of an image", "oxi -X ml ocr page.png"], ["macOS only — Apple Vision", "oxi apple ocr-pdf scan.pdf -o searchable.pdf"]]));
   add("apple-ocr-doc", "apple", "Scan to Word or Markdown", "Turn a photo of an English page into editable text, Markdown or DOCX.", "ocr docx markdown photo windows linux ml browser", "ml:ocr-doc", "oxi -X ml ocr page.jpg",

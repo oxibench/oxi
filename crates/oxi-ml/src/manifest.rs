@@ -206,6 +206,39 @@ const MODELS: &[Model] = &[
             url: "https://huggingface.co/julienkay/Real-ESRGAN-onnx/resolve/1ce5efdac214aba21df96f678ccbb8f823c4ab56/onnx/RealESRGAN_x4plus.onnx",
         }],
     },
+    Model {
+        name: "umxhq",
+        version: "Zenodo 3370489 onnx@MixDirective",
+        summary: "Open-Unmix UMX-HQ music source separation (vocals, drums, bass, other): ONNX export of the official weights",
+        licence: "MIT",
+        runnable: true,
+        files: &[
+            ModelFile {
+                name: "separate/umxhq-vocals.onnx",
+                bytes: 35_623_512,
+                sha256: "f27742bb52b24cb039614dc76d0764e279df3eb2a9d6daa82c6daee3369ec747",
+                url: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/e06097d3193a4c3168b5ddd2a479a680b1176c16/model.onnx",
+            },
+            ModelFile {
+                name: "separate/umxhq-drums.onnx",
+                bytes: 35_623_507,
+                sha256: "471628e1e48138a634f962a89f622929980cf5485ed0a4e6e648e9dfcd1145d9",
+                url: "https://huggingface.co/MixDirective/open-unmix-umxhq-drums-onnx/resolve/47785d6b58acbda9a4db7f37f63703ac512e45aa/model.onnx",
+            },
+            ModelFile {
+                name: "separate/umxhq-bass.onnx",
+                bytes: 35_623_502,
+                sha256: "8931033f04666fdcf300d610579351d74275a6c55dd4346009290c844033726f",
+                url: "https://huggingface.co/MixDirective/open-unmix-umxhq-bass-onnx/resolve/1e980d2915fe2c822925b2608d6d8e815d8d90e2/model.onnx",
+            },
+            ModelFile {
+                name: "separate/umxhq-other.onnx",
+                bytes: 35_623_507,
+                sha256: "fe62c1d8fb8326c7e68540a675dfa186a2b131f763fb41050ea5e9a9859eb76e",
+                url: "https://huggingface.co/MixDirective/open-unmix-umxhq-other-onnx/resolve/5b743f7c74e1949ab43ba12077b357850bc75754/model.onnx",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]
@@ -283,7 +316,8 @@ mod tests {
                 "whisper-base",
                 "u2netp",
                 "realesr-general-x4v3",
-                "realesrgan-x4plus"
+                "realesrgan-x4plus",
+                "umxhq"
             ]
         );
     }

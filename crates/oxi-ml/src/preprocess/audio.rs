@@ -1,12 +1,15 @@
-//! Mono mix, linear resample, and a Slaney log-mel.
+//! Slaney mel weights, and a reference log-mel that the tests compare against.
 //!
 //! The spectrum is a direct DFT, so [`log_mel_spectrogram`] accepts at most
 //! 32_000 samples. It does not reflect-pad the way `torch.stft(..., center=True)`
 //! does. With [`MelSpec::drop_last_frame`] it does drop the last frame, which
 //! is the `stft[..., :-1]` step in OpenAI Whisper.
 
-use oxi_core::{Ctx, OxiError, Result};
+#[cfg(test)]
+use oxi_core::Ctx;
+use oxi_core::{OxiError, Result};
 
+#[cfg(test)]
 /// Log-mel settings. [`MelSpec::WHISPER`] is the unpadded Whisper front end.
 #[derive(Debug, Clone, Copy)]
 pub struct MelSpec {
@@ -22,6 +25,7 @@ pub struct MelSpec {
     pub drop_last_frame: bool,
 }
 
+#[cfg(test)]
 impl MelSpec {
     /// Whisper's 16 kHz, 400-point, hop-160, 80-band front end, without center padding.
     pub const WHISPER: Self = Self {
@@ -121,94 +125,7 @@ fn mel_to_hz(mel: f64) -> f64 {
     }
 }
 
-/// Channels averaged into one. `samples` is interleaved.
-pub fn mix_mono(samples: &[f32], channels: usize) -> Result<Vec<f32>> {
-    if channels == 0 {
-        return Err(OxiError::corrupt(
-            "E-ML-AUDIO-EMPTY",
-            "audio has no channels",
-        ));
-    }
-    if !samples.len().is_multiple_of(channels) {
-        return Err(OxiError::corrupt(
-            "E-ML-AUDIO-SHAPE",
-            "the sample count is not a multiple of the channel count",
-        ));
-    }
-    if channels == 1 {
-        return Ok(samples.to_vec());
-    }
-    let frames = samples.len() / channels;
-    let mut out = Vec::with_capacity(frames);
-    for frame in 0..frames {
-        let mut acc = 0.0f32;
-        for ch in 0..channels {
-            let sample = samples.get(frame * channels + ch).copied().ok_or_else(|| {
-                OxiError::corrupt("E-ML-AUDIO-SHAPE", "mix read past the sample buffer")
-            })?;
-            if !sample.is_finite() {
-                return Err(OxiError::corrupt(
-                    "E-ML-AUDIO-SAMPLE",
-                    "a sample is not finite",
-                ));
-            }
-            acc += sample;
-        }
-        out.push(acc / channels as f32);
-    }
-    Ok(out)
-}
-
-/// Linear resample. An equal rate returns a copy.
-pub fn resample_linear(
-    ctx: &Ctx,
-    samples: &[f32],
-    from_rate: u32,
-    to_rate: u32,
-) -> Result<Vec<f32>> {
-    if from_rate == 0 || to_rate == 0 {
-        return Err(OxiError::corrupt("E-ML-AUDIO-EMPTY", "sample rate is 0"));
-    }
-    if samples.is_empty() || from_rate == to_rate {
-        return Ok(samples.to_vec());
-    }
-    let out_len_u = (samples.len() as u64)
-        .checked_mul(u64::from(to_rate))
-        .ok_or_else(|| OxiError::limit("input", "resampled audio does not fit in memory"))?
-        / u64::from(from_rate);
-    let out_len = usize::try_from(out_len_u)
-        .map_err(|_| OxiError::limit("input", "resampled audio does not fit in memory"))?;
-    let mut out = Vec::new();
-    out.try_reserve(out_len).map_err(|_| {
-        OxiError::limit("input", "resampled audio does not fit in memory")
-            .with_hint("raise --limit-input")
-    })?;
-    let last = samples.len().saturating_sub(1);
-    let from = f64::from(from_rate);
-    let to = f64::from(to_rate);
-    for i in 0..out_len {
-        if i.is_multiple_of(4_096) {
-            ctx.check_cancelled()?;
-            ctx.progress(i as u64, out_len as u64, "frame");
-        }
-        let pos = i as f64 * from / to;
-        let i0 = (pos.floor().max(0.0) as usize).min(last);
-        let i1 = i0.saturating_add(1).min(last);
-        let frac = (pos - i0 as f64).clamp(0.0, 1.0) as f32;
-        let a = *samples.get(i0).ok_or_else(|| {
-            OxiError::corrupt("E-ML-AUDIO-SHAPE", "resample read past the buffer")
-        })?;
-        let b = *samples.get(i1).ok_or_else(|| {
-            OxiError::corrupt("E-ML-AUDIO-SHAPE", "resample read past the buffer")
-        })?;
-        out.push(a + (b - a) * frac);
-    }
-    if out_len > 0 {
-        ctx.progress(out_len as u64, out_len as u64, "frame");
-    }
-    Ok(out)
-}
-
+#[cfg(test)]
 /// Log-mel in row-major `frame * n_mels + band` order, after Whisper's
 /// `log10` clamp, the `max - 8` floor, and `(x + 4) / 4`.
 pub fn log_mel_spectrogram(ctx: &Ctx, samples: &[f32], spec: MelSpec) -> Result<Vec<f32>> {
@@ -293,6 +210,7 @@ pub fn log_mel_spectrogram(ctx: &Ctx, samples: &[f32], spec: MelSpec) -> Result<
     Ok(logs.iter().map(|v| *v as f32).collect())
 }
 
+#[cfg(test)]
 fn rfft_power(frame: &[f64]) -> Vec<f64> {
     let n = frame.len();
     let mut out = vec![0.0; n / 2 + 1];
@@ -400,30 +318,6 @@ mod tests {
                 .unwrap_err()
                 .code,
             "E-ML-PREPROCESS"
-        );
-    }
-
-    #[test]
-    fn stereo_averages_and_eight_khz_doubles() {
-        let mono = mix_mono(&[1.0, 3.0, 5.0, 7.0], 2).unwrap();
-        assert_eq!(mono, vec![2.0, 6.0]);
-        let up = resample_linear(&ctx(), &[0.0, 1.0], 8_000, 16_000).unwrap();
-        assert_eq!(up.len(), 4);
-        assert!((up[0] - 0.0).abs() < 1e-6);
-        assert!((up[1] - 0.5).abs() < 1e-6);
-        assert!((up[2] - 1.0).abs() < 1e-6);
-        assert!((up[3] - 1.0).abs() < 1e-6);
-        assert_eq!(
-            resample_linear(&ctx(), &[0.25], 16_000, 16_000).unwrap(),
-            vec![0.25]
-        );
-    }
-
-    #[test]
-    fn a_ragged_channel_buffer_is_an_error() {
-        assert_eq!(
-            mix_mono(&[1.0, 2.0, 3.0], 2).unwrap_err().code,
-            "E-ML-AUDIO-SHAPE"
         );
     }
 }

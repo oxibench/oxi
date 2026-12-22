@@ -145,7 +145,7 @@
   const DAMAGED_CODE = /-(NOT-[A-Z]+|DECODE|CORRUPT|TRUNCATED|PARSE|MALFORMED|INVALID|BAD-[A-Z-]+|HEADER|ZIP|XML|EOF)$/;
   const DAMAGED_MSG = /invalid zip|EOCD|unexpected (end|eof)|truncated|malformed|not a valid|corrupt/i;
   const KIND_WORD = { PDF: "PDF", IMAGE: "image", AUDIO: "audio", VIDEO: "video", OFFICE: "document", ARCHIVE: "archive", FONT: "font", SHEET: "spreadsheet", SLIDES: "presentation", TEXT: "text", DATA: "data" };
-  /** "a" or "an" as the word is said: abbreviations letter by letter (an MKV, an SVG, a PDF), words by their first sound (a FLAC, an image). Same as convert.js. */
+  /** "a" or "an" as the word is said: abbreviations letter by letter (an MKV, an SVG, a PDF), words by their first sound (a FLAC, an image). */
   function article(w) {
     const first = String(w).split(/\s/)[0];
     if (/^[A-Z0-9.]{2,}$/.test(first) && !/^(FLAC|HEIC|RAR|WOFF2?|JSON|YAML|TOML|ZIP|GIF|WAV|OPUS|OGG)$/.test(first)) return /^[AEFHILMNORSX8]/.test(first) ? "an" : "a";
@@ -154,8 +154,10 @@
   function damagedInfo(e, input) {
     const code = (e && e.code) || "";
     if (/^E-SITE-/.test(code)) return null; // the site's own messages are already plain
-    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4 || (e.kind == null && e.exit_code == null));
-    if (!corrupt || !(DAMAGED_CODE.test(code) || DAMAGED_MSG.test((e && e.message) || ""))) return null;
+    // The engine says "corrupt" (exit code 4) for any input it cannot parse; errors without a kind are judged by their code and words.
+    const corrupt = e && (e.kind === "corrupt" || e.exit_code === 4);
+    const unknown = e && e.kind == null && e.exit_code == null;
+    if (!corrupt && !(unknown && (DAMAGED_CODE.test(code) || DAMAGED_MSG.test(e.message || "")))) return null;
     const ext = String(input || (e && e.input) || "").split(".").pop();
     const fam = (/^E-([A-Z]+)-/.exec(code) || [])[1];
     const what = input && ext && ext !== input ? `${ext.toUpperCase()} file` : `${KIND_WORD[fam] || "file"}${KIND_WORD[fam] ? " file" : ""}`;
@@ -315,7 +317,7 @@
   const TIME = (key, label, def, extra) => Object.assign({ key, label, type: "text", def, placeholder: "e.g. 1:23.5", inputmode: "decimal", remember: false }, extra || {});
   const IMG_OUT = { key: "img", label: "Image format", type: "select", def: "png", choices: [["png", "PNG (sharp)"], ["jpeg", "JPEG (smaller)"]] };
   // The engine writes WAV, FLAC, Ogg Vorbis, Opus and MP3; M4A and AAC can be read but not written.
-  const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (WAV for M4A, AAC)"], ["wav", "WAV"], ["mp3", "MP3"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
+  const AUDIO_OUT = { key: "out", label: "Save as", type: "select", def: "auto", choices: [["auto", "Same as input (M4A → WAV)"], ["wav", "WAV"], ["mp3", "MP3"], ["flac", "FLAC"], ["ogg", "Ogg Vorbis"], ["opus", "Opus"]] };
   const AUDIO_WRITES = new Set(["wav", "flac", "ogg", "oga", "opus", "mp3"]);
   /** Encoder settings for the audio formats that have them (passed to the implicit encode step). */
   const AUDIO_QUALITY = [
@@ -390,6 +392,7 @@
       },
       // The browser's pdf module has no JPEG codec, so photos are re-encoded here, with the browser's own.
       post: async (outs, v, { setBusy, cancelled }) => {
+        await window.OXI_TOOL_CODE("pdf");
         const C = window.OXI_PDF_CORE;
         if (!C || typeof C.recompressImages !== "function") return null;
         const [quality, maxDpi] = pdfLevel(v);
@@ -404,6 +407,7 @@
     },
     "pdf-protect": {
       accept: PDF_IN, multiple: true, tools: ["pdf.protect"], password: "new", label: "Protect", manual: true,
+      help: "If you forbid printing, copying or editing, nobody can lift those limits later.",
       opts: [
         { key: "no_print", label: "Forbid printing", type: "check" },
         { key: "no_copy", label: "Forbid copying text", type: "check" },
@@ -507,7 +511,7 @@
     },
     "video-convert": {
       accept: VIDEO_IN, multiple: true, tools: ["video.remux"], preview: true, label: "Convert", sample: "video",
-      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Automatic: MP4 ↔ MOV, WebM ↔ MKV"], ["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"]] }],
+      opts: [{ key: "format", label: "Convert to", type: "select", def: "auto", choices: [["auto", "Swap (MP4 ↔ MOV, WebM ↔ MKV)"], ["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"]] }],
       job: (v, files) => {
         // The engine copies the streams without re-encoding into any of the four
         // containers. When the target cannot hold a codec (H.264 or HEVC in WebM, VP9 in
@@ -532,7 +536,7 @@
     "video-extract-audio": {
       accept: VIDEO_IN, multiple: true, tools: ["video.extract-audio"], preview: true, label: "Extract audio", sample: "video",
       opts: [
-        { key: "to", label: "Save as", type: "select", def: "track", choices: [["track", "As recorded: M4A or Opus, no quality loss"], ["mp3", "MP3 (plays everywhere)"], ["wav", "WAV (lossless, large)"], ["flac", "FLAC (lossless, smaller)"]] },
+        { key: "to", label: "Save as", type: "select", def: "track", choices: [["track", "As recorded (no loss)"], ["mp3", "MP3 (plays everywhere)"], ["wav", "WAV (lossless, large)"], ["flac", "FLAC (lossless, smaller)"]] },
         ...AUDIO_QUALITY,
       ],
       job: () => ({ pipeline: { steps: [{ tool: "video.extract-audio" }] } }),
@@ -757,6 +761,7 @@
       { path: `whisper/${size}/tokenizer.json`, bytes: 2480466, sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566", url: HF(`onnx-community/whisper-${size}`, rev, "tokenizer.json") },
     ],
   });
+  const umxFile = (stem, rev, bytes, sha256) => ({ path: `separate/umxhq-${stem}.onnx`, bytes, sha256, url: HF(`MixDirective/open-unmix-umxhq-${stem}-onnx`, rev, "model.onnx") });
   const MODELS = {
     "u2netp": {
       title: "U²-Net small (u2netp)", licence: "Apache-2.0", needsAccept: false, repo: "BritishWerewolf/U-2-Netp",
@@ -776,6 +781,18 @@
       title: "Real-ESRGAN general ×4", licence: "BSD-3-Clause", needsAccept: false, repo: "CoderViking/realesr-general-x4v3-onnx",
       files: [{ path: "upscale/realesr-general-x4v3.onnx", bytes: 4866417, sha256: "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112", url: HF("CoderViking/realesr-general-x4v3-onnx", "c6a971706797c7502945a2b4c4274fce4900d4ab", "realesr-general-x4v3.onnx") }],
     },
+    "umx-vocals": {
+      title: "Open-Unmix vocals (UMX-HQ)", licence: "MIT", needsAccept: false, repo: "MixDirective/open-unmix-umxhq-vocals-onnx",
+      files: [umxFile("vocals", "e06097d3193a4c3168b5ddd2a479a680b1176c16", 35623512, "f27742bb52b24cb039614dc76d0764e279df3eb2a9d6daa82c6daee3369ec747")],
+    },
+    "umx-backing": {
+      title: "Open-Unmix drums, bass and other", licence: "MIT", needsAccept: false, repo: "MixDirective/open-unmix-umxhq-drums-onnx",
+      files: [
+        umxFile("drums", "47785d6b58acbda9a4db7f37f63703ac512e45aa", 35623507, "471628e1e48138a634f962a89f622929980cf5485ed0a4e6e648e9dfcd1145d9"),
+        umxFile("bass", "1e980d2915fe2c822925b2608d6d8e815d8d90e2", 35623502, "8931033f04666fdcf300d610579351d74275a6c55dd4346009290c844033726f"),
+        umxFile("other", "5b743f7c74e1949ab43ba12077b357850bc75754", 35623507, "fe62c1d8fb8326c7e68540a675dfa186a2b131f763fb41050ea5e9a9859eb76e"),
+      ],
+    },
   };
   const modelBytes = (id) => MODELS[id].files.reduce((n, f) => n + f.bytes, 0);
   const sizesOf = (f) => [f.bytes, ...(f.also || []).map((a) => a.bytes)];
@@ -783,6 +800,10 @@
 
   /* Model bytes live in the Origin Private File System, or IndexedDB where OPFS
    * cannot be written from a page (no createWritable). Keys are the MODELS.md paths. */
+  // Never awaited: Firefox answers only once its permission prompt is answered, and storing must not wait for that.
+  function askPersist() {
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch { /* best effort */ }
+  }
   const modelStore = (() => {
     const flat = (p) => p.replace(/\//g, "__");
     let backend = null;
@@ -899,7 +920,7 @@
         return v;
       },
       async put(path, buf) {
-        try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch { /* best effort */ }
+        askPersist();
         if ((await pick()) === "opfs") {
           const fh = await (await opfsDir()).getFileHandle(flat(path), { create: true });
           const w = await fh.createWritable();
@@ -948,7 +969,7 @@
 
   async function checkSpace(need) {
     try {
-      if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+      askPersist();
       const e = await navigator.storage.estimate();
       const free = (e.quota || 0) - (e.usage || 0);
       if (e.quota && free < need) throw mlErr("E-ML-SPACE", `There is not enough storage for this model: it needs ${mbOf(need)}, and this browser allows ${mbOf(Math.max(0, free))} more.`, "Free some disk space, remove a model you no longer use, or leave private browsing.");
@@ -1089,35 +1110,9 @@
   }
 
   /* ------------------------------------------------ samples, made in this tab
-   * For the kinds the shell has no sample for. Office files are stored ZIPs written here;
+   * For the kinds the shell has no sample for. Office files are stored ZIPs;
    * the GIF has its own LZW encoder; the video is H.264 + AAC from WebCodecs, muxed by the
    * video editor's OXI_VIDEO.Mp4Muxer (editors/video-mux.js, loaded on demand). */
-  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
-  function zipStore(entries) {
-    const te = new TextEncoder();
-    const parts = [];
-    const central = [];
-    let off = 0;
-    for (const [name, content] of entries) {
-      const n = te.encode(name);
-      const d = typeof content === "string" ? te.encode(content) : content;
-      const c = crc32(d);
-      const h = new DataView(new ArrayBuffer(30));
-      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, 0, true);
-      h.setUint32(14, c, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
-      const ch = new DataView(new ArrayBuffer(46));
-      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
-      ch.setUint32(16, c, true); ch.setUint32(20, d.length, true); ch.setUint32(24, d.length, true); ch.setUint16(28, n.length, true); ch.setUint32(42, off, true);
-      parts.push(new Uint8Array(h.buffer), n, d);
-      central.push(new Uint8Array(ch.buffer), n);
-      off += 30 + n.length + d.length;
-    }
-    const cdLen = central.reduce((s, p) => s + p.length, 0);
-    const e = new DataView(new ArrayBuffer(22));
-    e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true); e.setUint32(12, cdLen, true); e.setUint32(16, off, true);
-    return new Blob([...parts, ...central, new Uint8Array(e.buffer)]);
-  }
   const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   const RELS = (...r) => `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${r.map(([id, t, tg]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${t}" Target="${tg}"/>`).join("")}</Relationships>`;
   const CT = (over) => `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${over.map(([p, t]) => `<Override PartName="${p}" ContentType="${t}"/>`).join("")}</Types>`;
@@ -1126,7 +1121,7 @@
     const p = (text, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
     const doc = `${XML}<w:document xmlns:w="${W}"><w:body>${p("Quarterly report", "Heading1")}${p("This Word document was made in your browser by Oxibench.")}${p("Sales grew 12% and costs fell 3%.")}${p("Next steps", "Heading2")}${p("Ship the new tools, then measure.")}<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Quarter</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Sales</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>120</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>`;
     const styles = `${XML}<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>`;
-    const blob = zipStore([
+    const blob = window.OXI_ZIP.store([
       ["[Content_Types].xml", CT([["/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"], ["/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"]])],
       ["_rels/.rels", RELS(["rId1", "officeDocument", "word/document.xml"])],
       ["word/_rels/document.xml.rels", RELS(["rId1", "styles", "styles.xml"])],
@@ -1141,7 +1136,7 @@
     const tree = (inner = "") => `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${inner}</p:spTree></p:cSld>`;
     const box = (id, y, size, text) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="T${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="${y}"/><a:ext cx="8229600" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="${size}"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
     const ct = "application/vnd.openxmlformats-officedocument.presentationml.";
-    const blob = zipStore([
+    const blob = window.OXI_ZIP.store([
       ["[Content_Types].xml", CT([["/ppt/presentation.xml", `${ct}presentation.main+xml`], ["/ppt/slides/slide1.xml", `${ct}slide+xml`], ["/ppt/slideLayouts/slideLayout1.xml", `${ct}slideLayout+xml`], ["/ppt/slideMasters/slideMaster1.xml", `${ct}slideMaster+xml`]])],
       ["_rels/.rels", RELS(["rId1", "officeDocument", "ppt/presentation.xml"])],
       ["ppt/presentation.xml", `${XML}<p:presentation ${ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`],
@@ -1162,7 +1157,7 @@
     const cell = (v, r, c) => (typeof v === "number" ? `<c r="${col(c)}${r}"><v>${v}</v></c>` : `<c r="${col(c)}${r}" t="inlineStr"><is><t>${v}</t></is></c>`);
     const sheet = `${XML}<worksheet xmlns="${S}"><sheetData>${rows.map((row, i) => `<row r="${i + 1}">${row.map((v, c) => cell(v, i + 1, c)).join("")}</row>`).join("")}</sheetData></worksheet>`;
     const ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
-    const blob = zipStore([
+    const blob = window.OXI_ZIP.store([
       ["[Content_Types].xml", CT([["/xl/workbook.xml", `${ct}sheet.main+xml`], ["/xl/worksheets/sheet1.xml", `${ct}worksheet+xml`]])],
       ["_rels/.rels", RELS(["rId1", "officeDocument", "xl/workbook.xml"])],
       ["xl/workbook.xml", `${XML}<workbook xmlns="${S}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Fruit" sheetId="1" r:id="rId1"/></sheets></workbook>`],
@@ -1172,7 +1167,7 @@
     return new File([blob], "sample-book.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   }
   function sampleZip() {
-    return new File([zipStore([
+    return new File([window.OXI_ZIP.store([
       ["sample/readme.txt", "Made with Oxibench.\n"],
       ["sample/data/fruit.csv", "fruit,qty\napple,3\npear,5\n"],
       ["sample/notes.md", "# Notes\n\n- one\n- two\n"],
@@ -1321,16 +1316,6 @@
    * Input: one drop zone and the chosen files. Options in the rail, with the engine note.
    * The primary action runs the job; the status line shows the engine download in bytes,
    * then per-file progress; Cancel sits under it. Files come back through ctx.results. */
-  function acceptMatches(accept, file) {
-    if (!accept) return true;
-    const name = String(file.name || "").toLowerCase();
-    const type = String(file.type || "").toLowerCase();
-    return accept.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).some((a) => {
-      if (a.startsWith(".")) return name.endsWith(a);
-      if (a.endsWith("/*")) return type.startsWith(a.slice(0, -1));
-      return type === a;
-    });
-  }
   const acceptWords = (accept) => [...new Set(String(accept || "").split(",").map((a) => a.trim()).filter((a) => a.startsWith(".")).map((a) => a.slice(1).toUpperCase()))].slice(0, 6).join(", ");
   const mbs = (n) => `${(n / 1e6).toFixed(1)} MB`;
   /** An error as plain sentences: "file.pdf: The password does not open this PDF. Check the password field." */
@@ -1453,6 +1438,22 @@
       ".xw-text{width:100%;min-height:180px;resize:vertical;font:400 14px/21px var(--font-sans)}",
       ".xw-colors{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end}",
       ".xw-field-color input[type=color]{width:56px;height:40px;padding:2px;border-radius:var(--radius-md);border:1px solid var(--border-control);background:var(--bg-elevated)}",
+      ".xw-mix{display:grid;gap:12px;min-width:0}",
+      ".xw-mix__bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}",
+      ".xw-mix__bar input,.xw-stem__vol input{width:100%;min-width:0;accent-color:var(--accent-primary)}",
+      ".xw-mix__time{font:500 12.5px/18px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}",
+      ".xw-mix__play{min-width:76px}",
+      ".xw-mix [aria-pressed=true]{background:var(--accent-surface);border-color:var(--accent-border);color:var(--accent-text)}",
+      ".xw-stems{list-style:none;margin:0;padding:0;border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--bg-canvas)}",
+      ".xw-stem{display:grid;gap:8px;padding:12px;min-width:0}",
+      ".xw-stem+.xw-stem{border-top:1px solid var(--border-subtle)}",
+      ".xw-stem__top{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
+      ".xw-stem__top b{flex:1 1 90px;font-size:14px}",
+      ".xw-stem__vol{display:flex;gap:8px;align-items:center;flex:1 1 120px;max-width:220px;font-size:12.5px;color:var(--text-tertiary)}",
+      ".xw-stem__wave{position:relative;height:40px;cursor:pointer;color:var(--accent-primary);background:var(--bg-sunken);border-radius:var(--radius-sm);overflow:hidden}",
+      ".xw-stem__wave svg{display:block;width:100%;height:100%}",
+      ".xw-stem.is-off .xw-stem__wave{color:var(--text-tertiary);opacity:.55}",
+      ".xw-stem__head{position:absolute;top:0;bottom:0;left:0;width:2px;margin-left:-1px;background:var(--text-primary);pointer-events:none}",
       "@media (pointer: coarse){.xw-tap{min-height:40px;min-width:40px}}",
     ].join("\n");
     document.head.append(s);
@@ -1781,7 +1782,7 @@
       const fs = Array.from(incoming || []).filter(Boolean);
       if (!fs.length) return;
       if (running) { ctx.toast("Wait for this run to finish, or cancel it, before adding files.", "info"); return; }
-      const ok = fs.filter((f) => acceptMatches(spec.accept, f));
+      const ok = fs.filter((f) => window.OXI_FORMATS.acceptMatches(spec.accept, f));
       const wrong = fs.filter((f) => !ok.includes(f));
       const empty = ok.filter((f) => f.size === 0);
       const take = ok.filter((f) => f.size > 0);
@@ -1918,7 +1919,11 @@
       cancelBtn.disabled = false;
       cancelBtn.textContent = "Cancel";
     };
-    function clearView() { unload(viewBody); viewBody.textContent = ""; viewSec.hidden = true; dropUrls(); }
+    let viewStop = null; // stops what a custom result is playing
+    const onClear = (fn) => { viewStop = fn; };
+    const stopView = () => { if (viewStop) viewStop(); viewStop = null; };
+    ctx.onCleanup(stopView);
+    function clearView() { stopView(); unload(viewBody); viewBody.textContent = ""; viewSec.hidden = true; dropUrls(); }
     function showView(title, ...nodes) {
       unload(viewBody);
       viewBody.textContent = "";
@@ -2066,7 +2071,7 @@
       };
       setBusy("Starting the engine…");
       try {
-        const done = await spec.custom(files[0], values, { ctx, setBusy, signal: stop.signal, showView, keepUrl });
+        const done = await spec.custom(files[0], values, { ctx, setBusy, signal: stop.signal, showView, keepUrl, onClear });
         showCancel(false);
         ctx.status(done && done.warn ? "warn" : "ok", done.message, done.warn ? { code: done.warn } : { autoHide: 8000 });
       } catch (e) {
@@ -2763,7 +2768,7 @@
     try { bitmap = await createImageBitmap(blob); } catch { throw mlErr("E-SITE-IMAGE", "This browser cannot read that file as an image: it looks damaged, or it is a format it does not know.", "Convert it to PNG or JPEG first."); }
     const w = bitmap.width, h = bitmap.height;
     try {
-      if (w * h > UPSCALE_MAX_IN) throw mlErr("E-SITE-PIXELS", `This image is ${(w * h / 1e6).toFixed(1)} megapixels; the AI upscaler takes up to ${UPSCALE_MAX_IN / 1e6} here .`, "Resize it smaller first, or crop the part you need.");
+      if (w * h > UPSCALE_MAX_IN) throw mlErr("E-SITE-PIXELS", `This image is ${(w * h / 1e6).toFixed(1)} megapixels; the AI upscaler takes up to ${UPSCALE_MAX_IN / 1e6} megapixels.`, "Resize it smaller first, or crop the part you need.");
       const [out, og] = canvasOf(w * scale, h * scale);
       const tiles = [];
       for (let y = 0; y < h; y += TILE_CORE) for (let x = 0; x < w; x += TILE_CORE) tiles.push([x, y]);
@@ -2852,6 +2857,284 @@
     return { message: `Done in ${clock(r.seconds)}: ${r.width} × ${r.height} pixels.` };
   }
 
+  /* ------------------------------------------------ AI stem splitting
+   * Open-Unmix through the engine's ml.separate in a private worker. The browser decodes the file to 44.1 kHz
+   * first; the parts come back as 16-bit WAV files that add up to that sound. */
+  const SEPARATE_MAX_SECONDS = 600;
+  const STEM_TITLES = { vocals: "Vocals", drums: "Drums", bass: "Bass", other: "Other", instrumental: "Instrumental" };
+  const stemModels = (stems) => (stems === "vocals" ? ["umx-vocals"] : ["umx-vocals", "umx-backing"]);
+
+  /** 16-bit WAV of float channels (all the same length). */
+  function wav16(channels, rate) {
+    const ch = channels.length, n = channels[0].length;
+    const out = new ArrayBuffer(44 + n * ch * 2);
+    const v = new DataView(out);
+    const tag = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
+    tag(0, "RIFF"); v.setUint32(4, 36 + n * ch * 2, true); tag(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, rate, true); v.setUint32(28, rate * ch * 2, true);
+    v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); tag(36, "data"); v.setUint32(40, n * ch * 2, true);
+    const pcm = new Int16Array(out, 44, n * ch);
+    channels.forEach((data, c) => { for (let i = 0; i < n; i++) pcm[i * ch + c] = Math.max(-32768, Math.min(32767, Math.round(data[i] * 32768))); });
+    return out;
+  }
+  const decode44k = async (buf) => new OfflineAudioContext(2, 1, 44100).decodeAudioData(buf);
+
+  /** Split music into parts on this device (models of stemModels(stems) must be installed).
+   *  blob: an audio or video File/Blob. stems: "all" (vocals, drums, bass, other) or "vocals" (vocals,
+   *  instrumental). onProgress({ stage: "decode" | "load" | "separate", done, total, duration, elapsed }).
+   *  Resolves { stems: [{ name, blob }], sampleRate: 44100, duration, seconds }; each blob is a WAV file. */
+  async function separate(blob, { stems = "all", onProgress = () => {}, signal = new AbortController().signal } = {}) {
+    const want = stems === "vocals" ? "vocals" : "all";
+    const ids = stemModels(want);
+    for (const id of ids) await needModel(id);
+    const cancelled = () => mlErr("E-CANCELLED", "Cancelled.");
+    if (signal.aborted) throw cancelled();
+    const tooLong = () => mlErr("E-SITE-DURATION", `This recording is longer than ${SEPARATE_MAX_SECONDS / 60} minutes, more than a browser tab handles well.`, "Cut it into parts with Trim audio and split each.");
+    if (blob.size > SPEECH_MAX_BYTES) throw mlErr("E-SITE-SIZE", "This file is too large to read in a browser tab (over 2 GB).", "Extract its sound first (Extract audio), then split that.");
+    onProgress({ stage: "decode" });
+    let data = null, duration = null;
+    try {
+      const audio = await decode44k(await blob.arrayBuffer());
+      duration = audio.duration;
+      if (duration > SEPARATE_MAX_SECONDS) throw tooLong();
+      data = wav16(Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, c) => audio.getChannelData(c)), 44100);
+    } catch (e) {
+      if (e && e.code) throw e;
+      data = await blob.arrayBuffer(); // this browser cannot decode it: the engine reads the file itself
+    }
+    if (signal.aborted) throw cancelled();
+    onProgress({ stage: "load", duration });
+    const session = await mlWorker(ids, signal);
+    const t0 = performance.now();
+    let done = 0, total = 0;
+    const tell = () => onProgress({ stage: "separate", done, total, duration, elapsed: (performance.now() - t0) / 1000 });
+    const ticker = setInterval(tell, 1000);
+    try {
+      tell();
+      const name = duration ? "song.wav" : blob.name || "song";
+      const r = await session.client.run(
+        { timeout: 0, pipeline: { steps: [{ tool: "ml.separate", opts: { stems: want, max_seconds: SEPARATE_MAX_SECONDS } }] } },
+        [{ name, data }],
+        { module: "ml", onEvent: (ev) => { if (ev.event === "progress" && ev.unit === "chunk") { done = Number(ev.done) || 0; total = Number(ev.total) || 0; tell(); } } },
+      ).result;
+      const failed = failureOf(r);
+      if (failed) throw failed.code === "E-LIMIT-DURATION" ? tooLong() : failed;
+      const parts = (r.outputs || []).filter((o) => o.data).map((o) => ({ name: String(o.name).replace(/^.*\//, "").replace(/\.wav$/i, ""), blob: new Blob([o.data], { type: "audio/wav" }) }));
+      if (!parts.length) throw mlErr("E-SITE-EMPTY", "The engine returned no parts.");
+      return { stems: parts, sampleRate: 44100, duration, seconds: (performance.now() - t0) / 1000 };
+    } catch (e) {
+      throw signal.aborted ? cancelled() : e;
+    } finally {
+      clearInterval(ticker);
+      session.close();
+    }
+  }
+
+  /** An MP3 (192 kbit/s) of a WAV file, made by the engine. */
+  async function mp3Of(wav) {
+    const manifest = await loadManifest();
+    const mod = pickModule(manifest, { tools: ["audio.encode.mp3"], inFmts: ["wav"], outFmt: "mp3" });
+    if (!mod) throw mlErr("E-SITE-MODULE", "This build has no MP3 encoder.");
+    const { client } = await getClient();
+    const r = await client.run({ format: "mp3", timeout: 0, convert_opts: { bitrate: 192 } }, [{ name: "part.wav", data: wav }], { module: mod.name }).result;
+    const bad = failureOf(r);
+    if (bad) throw bad;
+    const out = (r.outputs || []).find((o) => o.data);
+    if (!out) throw mlErr("E-SITE-EMPTY", "The engine made no MP3.");
+    return out.data;
+  }
+
+  /** Play the parts together: one transport, mute, solo and volume for each, and downloads of parts and mix.
+   *  parts: [{ name, blob, buffer }]. Returns { node, stop }. */
+  function stemMixer(ctx, parts, stem) {
+    const { el } = ctx;
+    const duration = Math.max(...parts.map((p) => p.buffer.duration));
+    const tracks = parts.map((p) => ({ ...p, title: STEM_TITLES[p.name] || p.name, mute: false, solo: false, volume: 1, gain: null }));
+    let audio = null, sources = [], playing = false, at = 0, startedAt = 0, raf = 0, dead = false;
+
+    const level = (t) => (tracks.some((o) => o.solo) ? (t.solo ? t.volume : 0) : t.mute ? 0 : t.volume);
+    const now = () => (playing ? Math.min(duration, at + Math.max(0, audio.currentTime - startedAt)) : at);
+    const btn = (text, onClick, attrs = {}) => el("button", Object.assign({ type: "button", class: "btn btn--ghost btn--sm xw-tap", text, onClick }, attrs));
+
+    const play = btn("Play", () => (playing ? pause() : start()), { class: "btn btn--primary btn--sm xw-tap xw-mix__play" });
+    const seek = el("input", { type: "range", min: "0", max: String(duration), step: "0.1", value: "0", "aria-label": "Position" });
+    const time = el("span", { class: "xw-mix__time" });
+    seek.addEventListener("input", () => go(Number(seek.value)));
+
+    function paint() {
+      const t = now();
+      seek.value = String(t);
+      seek.setAttribute("aria-valuetext", `${clock(t)} of ${clock(duration)}`);
+      time.textContent = `${clock(t)} / ${clock(duration)}`;
+      for (const k of tracks) k.head.style.left = `${(t / duration) * 100}%`;
+    }
+    function tick() {
+      if (!playing) return;
+      if (now() >= duration) { halt(); at = 0; paint(); return; }
+      paint();
+      raf = requestAnimationFrame(tick);
+    }
+    function halt() {
+      for (const s of sources) { try { s.stop(); } catch { /* already stopped */ } s.disconnect(); }
+      sources = [];
+      playing = false;
+      cancelAnimationFrame(raf);
+      play.textContent = "Play";
+    }
+    function start() {
+      if (dead || playing) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!audio) {
+        audio = new AC();
+        for (const t of tracks) { t.gain = audio.createGain(); t.gain.connect(audio.destination); }
+        apply();
+      }
+      audio.resume();
+      if (at >= duration) at = 0;
+      startedAt = audio.currentTime + 0.05; // one start time for every part keeps them in step
+      sources = tracks.map((t) => {
+        const s = audio.createBufferSource();
+        s.buffer = t.buffer;
+        s.connect(t.gain);
+        s.start(startedAt, at);
+        return s;
+      });
+      playing = true;
+      play.textContent = "Pause";
+      raf = requestAnimationFrame(tick);
+    }
+    function pause() { at = now(); halt(); paint(); }
+    function go(t) {
+      const was = playing;
+      if (was) halt();
+      at = Math.max(0, Math.min(duration, t));
+      paint();
+      if (was && at < duration) start();
+    }
+    function apply() {
+      for (const t of tracks) {
+        if (t.gain) t.gain.gain.value = level(t);
+        t.muteBtn.setAttribute("aria-pressed", String(t.mute));
+        t.soloBtn.setAttribute("aria-pressed", String(t.solo));
+        t.row.classList.toggle("is-off", level(t) === 0);
+      }
+      const flat = tracks.every((t) => !t.solo && t.volume === 1);
+      for (const p of presets) p.node.setAttribute("aria-pressed", String(flat && tracks.every((t) => t.mute === p.muted(t.name))));
+    }
+    const presets = [
+      ["Original mix", () => false],
+      ["Karaoke (no vocals)", (n) => n === "vocals"],
+      ["Vocals only", (n) => n !== "vocals"],
+    ].map(([label, muted]) => ({ muted, node: btn(label, () => { for (const t of tracks) { t.mute = muted(t.name); t.solo = false; t.volume = 1; t.slider.value = "100"; } apply(); }) }));
+
+    const busy = async (button, label, work) => {
+      button.disabled = true;
+      button.textContent = "Working…";
+      try { await work(); } catch (e) { const info = errInfo(e); ctx.status("err", sentences(info), { code: info.code }); } finally { button.disabled = false; button.textContent = label; }
+    };
+    const save = (bytes, name, type) => {
+      const url = URL.createObjectURL(new Blob([bytes], { type }));
+      const a = el("a", { href: url, download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    };
+    const dl = (label, aria, work) => { const b = btn(label, () => busy(b, label, work), { "aria-label": aria }); return b; };
+
+    /** The parts as they sound now, added up. */
+    function mixdown() {
+      const chans = Math.max(...tracks.map((t) => t.buffer.numberOfChannels));
+      const n = Math.max(...tracks.map((t) => t.buffer.length));
+      const out = Array.from({ length: chans }, () => new Float32Array(n));
+      for (const t of tracks) {
+        const g = level(t);
+        if (!g) continue;
+        out.forEach((o, c) => { const d = t.buffer.getChannelData(Math.min(c, t.buffer.numberOfChannels - 1)); for (let i = 0; i < d.length; i++) o[i] += d[i] * g; });
+      }
+      return wav16(out, tracks[0].buffer.sampleRate);
+    }
+
+    const rows = tracks.map((t) => {
+      t.muteBtn = btn("Mute", () => { t.mute = !t.mute; apply(); }, { "aria-label": `Mute ${t.title}` });
+      t.soloBtn = btn("Solo", () => { t.solo = !t.solo; apply(); }, { "aria-label": `Solo ${t.title}` });
+      t.slider = el("input", { type: "range", min: "0", max: "100", value: "100", "aria-label": `${t.title} volume` });
+      t.slider.addEventListener("input", () => { t.volume = Number(t.slider.value) / 100; apply(); });
+      // The waveform: the loudest sample in each of 400 slices, mirrored about the middle.
+      const d = t.buffer.getChannelData(0), per = Math.max(1, Math.floor(d.length / 400));
+      let path = "";
+      for (let x = 0; x < 400; x++) {
+        let peak = 0;
+        for (let i = x * per, end = Math.min(d.length, i + per); i < end; i += 4) peak = Math.max(peak, Math.abs(d[i]));
+        const h = Math.max(0.3, Math.min(19, peak * 24));
+        path += `M${x} ${(20 - h).toFixed(1)}h.8v${(2 * h).toFixed(1)}h-.8z`;
+      }
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("viewBox", "0 0 400 40");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      const shape = document.createElementNS(NS, "path");
+      shape.setAttribute("d", path);
+      shape.setAttribute("fill", "currentColor");
+      svg.append(shape);
+      t.head = el("div", { class: "xw-stem__head" });
+      const wave = el("div", { class: "xw-stem__wave" }, svg, t.head);
+      wave.addEventListener("click", (e) => { const r = wave.getBoundingClientRect(); go(((e.clientX - r.left) / r.width) * duration); });
+      t.row = el("li", { class: "xw-stem", dataset: { stem: t.name } },
+        el("div", { class: "xw-stem__top" }, el("b", { text: t.title }), t.muteBtn, t.soloBtn,
+          el("label", { class: "xw-stem__vol" }, el("span", { text: "Vol" }), t.slider),
+          dl("WAV", `Download ${t.title} as WAV`, async () => save(t.blob, `${stem}-${t.name}.wav`, "audio/wav")),
+          dl("MP3", `Download ${t.title} as MP3`, async () => save(await mp3Of(await t.blob.arrayBuffer()), `${stem}-${t.name}.mp3`, "audio/mpeg"))),
+        wave);
+      return t.row;
+    });
+
+    const node = el("div", { class: "xw-mix" },
+      el("div", { class: "xw-mix__bar" }, play, seek, time),
+      el("div", { class: "sx-btns", role: "group", "aria-label": "Quick mixes" }, ...presets.map((p) => p.node)),
+      el("ul", { class: "xw-stems" }, ...rows),
+      el("div", { class: "sx-btns" }, el("span", { class: "xw-note", text: "Current mix (what you hear):" }),
+        dl("Mix WAV", "Download the current mix as WAV", async () => save(mixdown(), `${stem}-mix.wav`, "audio/wav")),
+        dl("Mix MP3", "Download the current mix as MP3", async () => save(await mp3Of(mixdown()), `${stem}-mix.mp3`, "audio/mpeg"))));
+    // Listening is not an edit: keep the shell's "Download all" bar while the sliders move.
+    for (const type of ["input", "change"]) node.addEventListener(type, (e) => e.stopPropagation());
+    apply();
+    paint();
+    const stop = () => { dead = true; halt(); if (audio) audio.close().catch(() => {}); audio = null; };
+    return { node, stop };
+  }
+
+  async function stemsTool(file, values, { ctx, setBusy, signal, showView, onClear }) {
+    const rate = ctx.prefs(`seconds-per-second-${values.stems}`, 0);
+    const r = await separate(file, {
+      stems: values.stems, signal,
+      onProgress: (p) => {
+        if (p.stage === "decode") setBusy("Reading the sound…");
+        else if (p.stage === "load") setBusy(`Loading the model${p.duration ? ` · ${clock(p.duration)} of sound` : ""}…`);
+        else {
+          const frac = p.total > 1 && p.done > 0 ? p.done / p.total : null;
+          const left = frac ? (p.elapsed / frac) * (1 - frac) : (Number(rate.get()) || 0) * (p.duration || 0);
+          setBusy(`Splitting${p.duration ? ` ${clock(p.duration)} of sound` : ""}: ${clock(p.elapsed)} so far${left ? `, ${about(left)} left` : ""}…`, frac);
+        }
+      },
+    });
+    setBusy("Preparing the player…");
+    const parts = [];
+    for (const p of r.stems) parts.push({ ...p, buffer: await decode44k(await p.blob.arrayBuffer()) });
+    if (signal.aborted) throw mlErr("E-CANCELLED", "Cancelled.");
+    const length = parts[0].buffer.duration;
+    rate.set(r.seconds / Math.max(1, length));
+    const stem = stemOf(file.name);
+    const mixer = stemMixer(ctx, parts, stem);
+    onClear(mixer.stop);
+    showView("Stem mixer", mixer.node);
+    const list = [];
+    for (const p of parts) list.push({ name: `${stem}-${p.name}.wav`, bytes: new Uint8Array(await p.blob.arrayBuffer()), mime: "audio/wav" });
+    ctx.results(list, { zipName: `${stem}-stems.zip`, title: "The parts are ready" });
+    return { message: `Done in ${clock(r.seconds)} for ${clock(length)} of sound.` };
+  }
+
   /* ------------------------------------------------ E.ml (local ML tools) */
   const OCR_LANG = "Reads plain Latin letters only. Accented letters and other scripts (Arabic, Bangla, Chinese…) come out wrong.";
   const ML_SPECS = {
@@ -2864,6 +3147,13 @@
       ],
       help: "A 1-minute clip takes about 30 seconds with tiny and 1 minute with base on a recent laptop. Up to 1 hour; needs about 2 GB of free memory. Check names and unclear speech.",
       custom: transcribeTool,
+    },
+    "stems": {
+      accept: "audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.mp4,.m4v,.mov,.webm,.mkv",
+      models: (v) => stemModels(v.stems), tools: ["ml.separate"], label: "Split", noSample: true, manual: true,
+      opts: [{ key: "stems", label: "Split into", type: "select", def: "all", choices: [["all", "Vocals, drums, bass, other (143 MB)"], ["vocals", "Vocals + instrumental (36 MB)"]] }],
+      help: `This is a basic-quality model (Open-Unmix): some of each part bleeds into the others, and it works best on ordinary pop and rock. The parts come out at 44.1 kHz and add up to your file. Up to ${SEPARATE_MAX_SECONDS / 60} minutes.`,
+      custom: stemsTool,
     },
     "upscale": {
       accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.bmp,.gif,image/bmp,image/gif",
@@ -2922,7 +3212,7 @@
   }
 
   // For tests and the console: the pieces above, without the DOM.
-  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, zipStore,
+  window.OXI_WASM_BRIDGE = { loadManifest, pickModule, formatOf, getClient, SPECS, ML_SPECS, MODELS, modelStore, onDownloadProgress, SAMPLES, encodeGif, webHint, damagedInfo,
     // Local AI for editors (docs/overhaul/ai-tools.md): check, download (only on a user's press), run.
-    modelInstalled, ensureModel, cancelDownload, modelsPanel, transcribe, toSrt, toVtt, upscaleImage };
+    modelInstalled, ensureModel, cancelDownload, modelsPanel, transcribe, toSrt, toVtt, upscaleImage, separate };
 })();

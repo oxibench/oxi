@@ -358,6 +358,28 @@ pub(crate) fn nearest_upscaler(f: i64, side: Option<i64>, then: Option<&'static 
     )
 }
 
+/// Open-Unmix-shaped separator stand-in: `[1, 2, 2049, frames]` magnitudes
+/// times `gain`. `bins` other than 2049 makes a wrong-shaped model.
+pub(crate) fn scaled_magnitude(gain: f32, bins: i64) -> Vec<u8> {
+    let dims = [
+        Dim::Fixed(1),
+        Dim::Fixed(2),
+        Dim::Fixed(bins),
+        Dim::Sym("frames"),
+    ];
+    model(
+        ("magnitude", &dims),
+        ("estimate", &dims),
+        &[Node {
+            op: "Mul",
+            inputs: vec!["magnitude", "gain"],
+            output: "estimate",
+            attrs: vec![],
+        }],
+        &[Init::F32("gain", vec![], vec![gain])],
+    )
+}
+
 /// `[1, 3, H, W]` → `Identity` → `[1, 3, H, W]`: a 1× "upscaler".
 pub(crate) fn identity_image() -> Vec<u8> {
     model(

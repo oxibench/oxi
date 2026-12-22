@@ -68,3 +68,22 @@ const srt = B.toSrt(segments), vtt = B.toVtt(segments);
 `ensureModel(id, { signal, onProgress })` downloads without any UI. Call it only from a user's press, after showing size, licence and host; it does not ask for licence acceptance, and aborting `signal` stops the download for every listener. `cancelDownload(id)` does the same.
 
 `upscaleImage(blob, { scale, type, quality, onProgress, signal })` returns `{ blob, width, height, inWidth, inHeight, seconds }` and needs `realesr-general`.
+
+## Stems (`ai-stems`, 2026-12-22)
+
+Details and numbers: [stem-splitter.md](stem-splitter.md). Models `umx-vocals` (36 MB) and `umx-backing` (drums, bass, other, 107 MB), both MIT.
+
+Model storage no longer waits for `navigator.storage.persist()`. Firefox answers it only after a permission prompt, so storing a model stalled until the prompt was answered.
+
+```js
+const B = window.OXI_WASM_BRIDGE;
+// "all" needs umx-vocals and umx-backing; "vocals" needs umx-vocals only.
+const { stems, sampleRate, duration, seconds } = await B.separate(blob, {
+  stems: "all",          // "all" -> vocals, drums, bass, other; "vocals" -> vocals, instrumental
+  signal,                // AbortSignal; rejects with code "E-CANCELLED"
+  onProgress: (p) => {}, // p.stage: "decode" | "load" | "separate" (p.done, p.total chunks while separating)
+});
+// stems: [{ name, blob }], 16-bit WAV at 44.1 kHz; the parts add up to the input.
+```
+
+`blob` is any audio or video `Blob` or `File`, up to 10 minutes (`E-SITE-DURATION` beyond that). A missing model is `E-ML-MODEL-MISSING`; show `modelsPanel` as above and never download without a press.

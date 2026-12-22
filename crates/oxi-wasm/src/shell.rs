@@ -3,8 +3,7 @@
 //! is unit-tested natively; `bindings` only moves values across the JS boundary.
 
 use oxi::{
-    Arity, CancelToken, Engine, Input, Job, Kind, OxiError, Registry, Reporter, Result, Role,
-    RunSummary, Stability, Tool,
+    CancelToken, Engine, Input, Job, Kind, OxiError, Registry, Reporter, Result, RunSummary, Tool,
 };
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
@@ -269,45 +268,11 @@ pub fn families() -> Vec<&'static str> {
     f
 }
 
-fn role_name(r: Role) -> &'static str {
-    match r {
-        Role::Decode => "decode",
-        Role::Encode => "encode",
-        Role::Convert => "convert",
-        Role::Transform => "transform",
-        Role::Inspect => "inspect",
-    }
-}
-
-fn arity_name(a: Arity) -> &'static str {
-    if a == Arity::Many { "many" } else { "one" }
-}
-
-/// One tool as JSON, in the shape `oxi tools --json` prints.
-pub fn tool_json(tool: &dyn Tool) -> Json {
-    let sig = tool.signature();
-    json!({
-        "id": tool.id(),
-        "family": oxi::tool::family_of(tool.id()),
-        "summary": tool.summary(),
-        "role": role_name(sig.role),
-        "stability": match tool.stability() {
-            Stability::Stable => "stable",
-            Stability::Experimental => "experimental",
-        },
-        "input": sig.input.to_string(),
-        "output": sig.output.to_string(),
-        "input_arity": arity_name(sig.input_arity),
-        "output_arity": arity_name(sig.output_arity),
-        "options": tool.options().json_schema(),
-    })
-}
-
 /// Every tool in the registry (codecs included), sorted by id.
 pub fn tools_json(reg: &Registry) -> Json {
     let mut tools: Vec<&dyn Tool> = reg.tools().collect();
     tools.sort_by_key(|t| t.id());
-    Json::Array(tools.into_iter().map(tool_json).collect())
+    Json::Array(tools.into_iter().map(oxi::shell::tool_json).collect())
 }
 
 /// What this module can do, for the manifest: its name, families, tool ids and
@@ -831,6 +796,7 @@ mod tests {
             "ml.remove-background",
             "ml.upscale",
             "ml.transcribe",
+            "ml.separate",
             "pdf.ocr",
         ] {
             assert!(reg.get(id).is_some(), "{id} missing");
