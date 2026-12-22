@@ -367,8 +367,10 @@ fn app_commands() {
         "E-DESKTOP-ARGS"
     );
     b.call("app.dirty", json!({ "dirty": true }), b"");
+    b.call("app.drag", json!({}), b"");
+    b.call("app.zoom", json!({}), b"");
     b.call("app.close", json!({}), b"");
-    assert_eq!(b.logged(), ["Dirty(true)", "Close"]);
+    assert_eq!(b.logged(), ["Dirty(true)", "Drag", "Zoom", "Close"]);
     assert_eq!(
         b.code("app.dirty", json!({ "dirty": "yes" })),
         "E-DESKTOP-ARGS"

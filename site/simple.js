@@ -666,7 +666,6 @@
       makeItem("recent", "Recent", NAV_ICONS.recent, "c-recent", recent.length || null),
       makeItem("fav", "Favorites", NAV_ICONS.fav, "c-fav", favorites.size || null),
     );
-    if (window.OXI_NATIVE) navEl.append(makeItem("batch", "Batch", NAV_ICONS.batch, "c-all", null));
     // Pinned: the favourite tools themselves, one click from every page (up to 8; the rest are on Favorites).
     const pinned = [...favorites].map((id) => byId.get(id)).filter(Boolean);
     if (pinned.length) {
@@ -690,7 +689,6 @@
     if (viewId === "all") return "#/tools";
     if (viewId === "recent") return "#/recent";
     if (viewId === "fav") return "#/favorites";
-    if (viewId === "batch") return "#/batch";
     if (viewId === "search") return `#/search/${encodeURIComponent(arg || "")}`;
     if (viewId.startsWith("cat:")) return `#/c/${encodeURIComponent(viewId.slice(4))}`;
     if (viewId.startsWith("tool:")) return `#/t/${encodeURIComponent(viewId.slice(5))}`;
@@ -713,7 +711,7 @@
       case "recent": return { name: "recent" };
       case "favorites": return { name: "fav" };
       case "open": return { name: "home" };
-      case "batch": return { name: "batch", unknown: !window.OXI_NATIVE }; // desktop app only
+      case "studio": case "batch": case "watch": case "models": return { name: parts[0], station: true, unknown: !window.OXI_NATIVE }; // desktop app only
       case "shared": return { name: "shared" };
       default: return { name: "home", unknown: true };
     }
@@ -830,11 +828,12 @@
       current = { view: route.name === "cat" ? "cat" : route.name, key, route };
       if (homeSec) homeSec.hidden = route.name !== "home";
       if (listSec) listSec.hidden = !["all", "cat", "search", "recent", "fav"].includes(route.name);
-      if (toolSec) toolSec.hidden = !["tool", "batch"].includes(route.name);
+      if (toolSec) toolSec.hidden = route.name !== "tool" && !route.station;
       if (route.name === "home") { renderHome(); document.title = "Oxibench · Every file tool, on your device"; }
       else if (route.name === "tool") renderTool(byId.get(route.arg), opts.files || null, opts.params || null);
-      else if (route.name === "batch") { window.OXI_NATIVE.batch.page(toolSec, current); document.title = "Batch · Oxibench"; }
+      else if (route.station) { window.OXI_NATIVE.wb.show(route.name, toolSec); document.title = `${route.name[0].toUpperCase()}${route.name.slice(1)} · Oxibench`; }
       else renderList(route);
+      if (window.OXI_NATIVE) window.OXI_NATIVE.wb.paintTabs();
       renderSidebar();
       if (!opts.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
     };
@@ -850,7 +849,7 @@
   function viewHeading() {
     if (!current) return null;
     if (current.view === "home") return $("#sx-title");
-    if (current.view === "batch") return $("#sx-tool h1");
+    if (current.route.station) return $("#sx-tool h1");
     if (current.view === "tool") return sxRoot && sxRoot.classList.contains("is-editor") ? null : $("#sx-tool .sx-th h1");
     return $("#sx-list-title");
   }

@@ -6,7 +6,7 @@
 (function () {
   var d = document.documentElement;
   /* Only the desktop app defines OXI_NATIVE (docs/desktop.md). Written here so it runs before the deferred scripts. */
-  if (window.OXI_NATIVE) document.write('<script src="desktop/native.js"><\/script><script src="desktop/batch.js" defer><\/script>');
+  if (window.OXI_NATIVE) document.write(`<script src="desktop/native.js"><\/script>${["chain", "studio", "batch", "models"].map((f) => `<script src="desktop/${f}.js" defer><\/script>`).join("")}`);
   /* Keep the install offer for the footer's "Install app" (offline.js); preventDefault stops the browser's own bar. */
   window.addEventListener("beforeinstallprompt", function (e) {
     e.preventDefault();

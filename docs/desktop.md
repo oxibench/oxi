@@ -1,6 +1,6 @@
 # Desktop app
 
-One window that shows the web app (`site/`) and gives it native powers. No second interface: every screen is the site's. Crate: `crates/oxi-desktop`. It replaces the Studio window of `crates/oxi-ui` (kept in the tree until the owner agrees to delete it).
+One window with a workbench (Studio, Batch, Watch, Models, a developer panel) in front of the web app (`site/`), whose tools and editors sit behind the last tab, All tools. One code base: the workbench is `site/desktop/`, drawn with the site's own parts. Crate: `crates/oxi-desktop`. It replaces the Studio window of `crates/oxi-ui` (kept in the tree until the owner agrees to delete it).
 
 ## Shape
 
@@ -27,6 +27,7 @@ The page never sends a path it made up. Files are **grants**: `{id, name, size, 
 | `app.dirty` | `{dirty:bool}`: the window asks before closing | shell |
 | `app.close` | close now (the page answered its own question) | shell |
 | `app.theme` | `{theme:"light"\|"dark"}`: the window frame follows; the boot script sends it, the page does nothing | shell |
+| `app.drag` / `app.zoom` | the header is the title bar: a press on an empty part moves the window, a double click fills the screen | shell |
 | `app.external` | `{url}` https only, opens the browser | shell |
 | `file.pick` | `{multiple, extensions, folder}` → `[grant]` | shell |
 | `file.read` | `{id}` → bytes | shell |
@@ -128,6 +129,9 @@ Measured 2026-12-22 on macOS 27.2 with `crates/oxi-desktop/scripts/window-check.
 `site/boot.js` loads these files only when `window.OXI_NATIVE` exists; the website never requests them, and `stage-engine.mjs` keeps them out of its offline worker.
 
 - `native.js`: the bridge client, grants for every opened `File`, the native dialogs behind file inputs and downloads, menu events, unsaved work, the engine and model store behind `OXI_WASM_BRIDGE`, Apple Vision tools, and the words (the app says "Save…" where the site says "Download").
-- `batch.js`: Batch and Watch folder (`#/batch`). `native.css`: its styles, and what the app hides.
+- `chain.js`: the one chain of steps every station shares: a hand-picked set of tools and formats for each kind of file, their controls, and the same chain as a job, a command line and a recipe. A tool that needs a file after one that hands on pixels gets an encoder in between.
+- `studio.js`: the title bar tabs, the tool list, the developer panel (⌘J: command, recipe, job, plan, log, file) and Studio (`#/studio`). Files up to 12 MB run as a setting changes; AI, video and encryption wait for the button. Steps are kept per kind of file.
+- `batch.js`: Batch and Watch (`#/batch`, `#/watch`). `models.js`: Models (`#/models`). `native.css`: their styles, and what the app hides.
+- The app opens on the station used last. Files opened with the app go to Studio. ⌘1 to ⌘5 change station, ⌘↩ runs, ⌘S saves, `\` switches between original and result, the arrow keys turn pages and change files.
 - **Saving in the editors** (`site/editors/frame.js`, `doc.file` of each editor): ⌘S writes back only when nothing in the file is lost. Otherwise it saves a new file and says why in one sentence. `lossOf` in `native.js` and `fileLoss` in each editor hold the rules. The video editor saves projects (`.oxivideo`).
 - **Test**: `node site/scripts/qa-all.mjs --only desktop-page`, with `target/debug/oxi-desktop` built.

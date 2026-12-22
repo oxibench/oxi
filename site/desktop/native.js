@@ -23,6 +23,11 @@
   if (!N || N.call) return;
   const root = document.documentElement;
   root.classList.add("is-native");
+  if (N.os === "macos" || /Mac/.test(navigator.platform)) root.classList.add("is-mac");
+  // Full screen hides the window's three buttons, so the header needs no room for them.
+  const full = () => root.classList.toggle("is-full", window.innerHeight >= screen.height);
+  full(); window.addEventListener("resize", full);
+  try { localStorage.setItem("oxi-mode", "simple"); } catch { /* storage blocked */ } // the website's developer page is not part of the app
   const css = document.createElement("link");
   css.rel = "stylesheet";
   css.href = "desktop/native.css";
@@ -164,15 +169,15 @@
 
   /* ------------------------------------------------------------------ dropped, opened */
   let folderDrop = null;
-  const inBatch = () => { const S = shell(), c = S && S.current(); return Boolean(c && c.view === "batch" && root.dataset.mode === "simple"); };
+  const station = () => (N.wb && root.dataset.mode === "simple" ? N.wb.station() : null); // Studio, Batch, Watch or Models on screen
   on("drop", (d) => {
     remember(d.files || []);
-    if (inBatch()) { folderDrop = null; if ((d.files || []).length) N.batch.takeFiles(d.files); return; }
+    if (station()) { folderDrop = null; if ((d.files || []).length) station().take(d.files); return; }
     folderDrop = (d.files || []).filter((g) => g.dir);
     if (folderDrop.length) setTimeout(() => { if (folderDrop.length) { const f = folderDrop; folderDrop = []; openFolder(f[0]); } }, 400); // no DOM drop came
   });
   window.addEventListener("drop", (e) => {
-    if (inBatch()) { e.preventDefault(); return; } // taken above, with its grants
+    if (station()) { e.preventDefault(); return; } // taken above, with its grants
     if (!folderDrop || !folderDrop.length) return;
     // The browser cannot read a folder: it goes to Batch, which can. (The shell leaves a prevented drop alone.)
     e.preventDefault();
@@ -181,16 +186,15 @@
     openFolder(f[0]);
   }, true);
   function openFolder(grant) {
-    if (N.batch) N.batch.takeFolder(grant);
-    const S = shell();
-    if (S) S.go("#/batch");
+    N.wb.goTo("batch");
+    N.batch.takeFolder(grant);
   }
   on("open", async (d) => {
     const list = d.files || [];
     const dir = list.find((g) => g.dir);
-    const files = await filesFrom(list);
-    const S = shell();
-    if (files.length && S) { S.setMode("simple", { silent: true }); S.openFiles(files); } else if (dir) openFolder(dir);
+    const files = list.filter((g) => !g.dir);
+    remember(files);
+    if (files.length) { N.wb.goTo("studio"); N.wb.stations.studio.take(files); } else if (dir) openFolder(dir);
   });
 
   /* ------------------------------------------------------------------ saving */
@@ -246,7 +250,7 @@
   const BUTTONS = [[/^Download again$/, "Save again…"], [/^Export and download$/, "Export…"], [/^Split and download$/, "Split and save…"], [/^Download$/, "Save…"], [/^Download (?!model)(.+)$/, "Save $1…"]];
   const SENTENCES = [[/\bCopy and Download\b/, "Copy and Save"], [/ · downloaded$/, " · saved"], [/ ?(PDF downloads|The first use downloads|Downloads) (about [\d.]+ MB the first time|the engine)\./, ""], [/\bThe file was downloaded\./, "The file was saved."], [/Download it as a file\./, "Save it as a file."], [/Download all saves/, "Save all writes"], [/copy or download\./, "copy or save."], [/Works offline after first use\./, "Works offline."], [/ in this tab\b/, " in the app"], [/ by your browser\b/, " by the app"]];
   const HINT = /ownload|after first use|in this tab|your browser/;
-  const OWN_TEXT = "[contenteditable], textarea, pre, code, svg, table, .ed-sheet, .sx-files, script, style"; // the person's words stay as they are
+  const OWN_TEXT = ".wk, [contenteditable], textarea, pre, code, svg, table, .ed-sheet, .sx-files, script, style"; // the person's words stay as they are
   function reword(node) {
     const t = node.nodeValue;
     if (!HINT.test(t)) return;
@@ -364,17 +368,20 @@
     if (b) b.click(); else say("There is nothing to save yet.", "info");
   };
   const MENU = {
+    ...Object.fromEntries(["studio", "batch", "watch", "models", "tools"].map((id) => [id, () => N.wb.goTo(id)])),
+    dev: () => N.wb.toggleDev(),
+    run: () => N.wb.run(),
     open: async () => {
+      if (station()) { if (station().open) station().open(); return; }
       const f = frame();
       if (f && f.open) { f.open.click(); return; }
       const files = await filesFrom(await N.pick({ multiple: true }));
       if (files.length) { shell().setMode("simple", { silent: true }); shell().routeFiles(files); }
     },
-    save: () => { const f = frame(); if (f) f.saveNow(); else saveResult(); },
-    "save-as": () => { const f = frame(); if (f) f.saveAsNow(); else saveResult(); },
-    export: () => { const f = frame(); if (!f) saveResult(); else if (!f.exportBtn.disabled) f.exportBtn.click(); },
-    new: () => { const f = frame(); if (f && f.newDoc && !f.newDoc.disabled) f.newDoc.click(); else if (!f) shell().go("#/"); },
-    home: () => { shell().setMode("simple", { silent: true }); shell().go("#/"); },
+    save: () => { const f = frame(), w = station(); if (w) { if (w.save) w.save(); } else if (f) f.saveNow(); else saveResult(); },
+    "save-as": () => { const f = frame(); if (station()) MENU.save(); else if (f) f.saveAsNow(); else saveResult(); },
+    export: () => { const f = frame(); if (station()) MENU.save(); else if (!f) saveResult(); else if (!f.exportBtn.disabled) f.exportBtn.click(); },
+    new: () => { const f = frame(); if (f && f.newDoc && !f.newDoc.disabled) f.newDoc.click(); else if (!f) N.wb.goTo("studio"); },
     theme: () => shell().toggleTheme(),
     shortcuts: () => { const f = frame(); if (f && f.help) f.help.click(); else shell().showShortcuts(); },
     find: () => (frame() || root.dataset.mode !== "simple" ? false : (window.OXI_PALETTE && window.OXI_PALETTE.open(), true)), // an editor has its own Find: the app sends it the key
@@ -458,6 +465,8 @@
     work.catch(() => {});
     return { id, result, cancel() { stop = true; r.onEvent = null; giveUp(cancelled()); call("engine.cancel", { run: id }).catch(() => {}); } };
   }
+  N.run = run;
+  N.explain = (job, files) => { const { list, body } = pack(files); return call("engine.explain", { job, files: list }, concat(body)); };
   const stepsOf = (job) => ((job && job.pipeline && job.pipeline.steps) || []).map((s) => s.tool);
   /** The web client's interface on the native engine. web(): the wasm client, for a tool the app does not have. */
   class NativeClient {
@@ -485,7 +494,7 @@
       return { ...r, data: file.data };
     }
     tools() { return call("engine.tools"); }
-    explain(job, files) { const { list, body } = pack(files); return call("engine.explain", { job, files: list }, concat(body)); }
+    explain(job, files) { return N.explain(job, files); }
     // The engine finds the installed models by itself.
     async installModel(path) { return { path }; }
     async removeModel() { return { removed: false }; }
@@ -603,10 +612,13 @@
   N.VISION = VISION;
 
   /* ------------------------------------------------------------------ start */
+  // The app opens on the station used last; the website's home page is its tool list.
+  if (!location.hash) { let last = null; try { last = localStorage.getItem("oxi.station"); } catch { /* storage blocked */ } history.replaceState(null, "", last === "tools" ? "#/tools" : `#/${/^(batch|watch|models)$/.test(last) ? last : "studio"}`); }
   // The page is up when the shell is: files opened with the app follow as events.
   window.addEventListener("DOMContentLoaded", () => {
     const tab = document.querySelector(".nav-local");
     if (tab) tab.title = "Every tool runs on this computer. Nothing is uploaded.";
+    N.wb.header();
     const ready = () => (shell() ? call("app.ready").catch(() => {}) : setTimeout(ready, 50));
     ready();
   });

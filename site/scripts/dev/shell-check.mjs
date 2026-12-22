@@ -11,6 +11,7 @@ const title = () => p.ev('document.querySelector("#sx-tool:not([hidden]) h1, #sx
 
 // Deep link
 await p.go(base + '?mode=simple#/t/pdf-merge', 1500);
+for (let i = 0; i < 100 && !(await title()).includes('Merge'); i++) await p.sleep(100); // a busy computer needs longer
 ok('deep link renders tool', (await title()).includes('Merge'), await title());
 ok('?mode kept', (await p.ev('location.search')) === '?mode=simple');
 

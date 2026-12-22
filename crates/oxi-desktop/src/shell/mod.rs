@@ -42,6 +42,10 @@ pub enum WindowOp {
     Close,
     /// The page can take events.
     Ready,
+    /// Move with the pointer: the button went down on the page's title bar.
+    Drag,
+    /// Fill the screen, or go back: a double click on the title bar.
+    Zoom,
 }
 
 /// A fixed colour scheme.
@@ -313,6 +317,14 @@ impl App {
             }
             "app.close" => {
                 self.front.window(WindowOp::Close);
+                done()
+            }
+            "app.drag" => {
+                self.front.window(WindowOp::Drag);
+                done()
+            }
+            "app.zoom" => {
+                self.front.window(WindowOp::Zoom);
                 done()
             }
             "app.external" => {

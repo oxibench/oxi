@@ -30,7 +30,7 @@ const ORIGIN: &str = if cfg!(windows) {
 /// The window shows after this long even when the page has not painted.
 const SHOW_AFTER: Duration = Duration::from_secs(3);
 /// Smallest window the site is laid out for.
-const MIN_SIZE: (f64, f64) = (480.0, 480.0);
+const MIN_SIZE: (f64, f64) = (760.0, 520.0);
 
 /// What to run.
 pub struct Start {
@@ -348,6 +348,16 @@ pub fn run(start: Start) -> Result<(), String> {
         .with_min_inner_size(LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
         .with_maximized(place.maximized && !testing)
         .with_visible(false);
+    // The page's header is the title bar; the system's three buttons sit on it.
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder = builder
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true)
+            .with_traffic_light_inset(LogicalPosition::new(18.0, 25.5));
+    }
     if let Some((x, y)) = place.at {
         builder = builder.with_position(LogicalPosition::new(x, y));
     }
@@ -455,6 +465,11 @@ pub fn run(start: Start) -> Result<(), String> {
                     WindowOp::Ready => {
                         eprintln!("page ready after {} ms", began.elapsed().as_millis());
                     }
+                    // Refused when the button is already up again.
+                    WindowOp::Drag => {
+                        let _ = window.drag_window();
+                    }
+                    WindowOp::Zoom => window.set_maximized(!window.is_maximized()),
                     WindowOp::Close => *flow = ControlFlow::Exit,
                 },
                 #[cfg(target_os = "macos")]
@@ -637,7 +652,7 @@ mod tests {
             None
         );
         let odd = at(json!({ "x": "a", "y": 1e300, "w": 1, "h": 1e99 }));
-        assert_eq!((odd.at, odd.size), (None, (480.0, 860.0)));
+        assert_eq!((odd.at, odd.size), (None, (760.0, 860.0)));
         assert_eq!(restore(None, &[]).size, (1280.0, 860.0));
     }
 }
