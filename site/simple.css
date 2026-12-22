@@ -417,7 +417,9 @@ kbd {
   .footer__simple { flex-direction: column; align-items: flex-start; }
   .footer__links { margin-left: 0; }
 }
-@media (pointer: coarse) { .footer__links .sx-link, .footer__get, .footer__no { min-height: 40px; min-width: 40px; } }
+@media (pointer: coarse) { .footer__links .sx-link, .footer__get, .footer__no { min-height: 40px; min-width: 40px; justify-content: center; } }
+/* wrapped on a phone: start each row at the left, with even gaps */
+@media (max-width: 480px) { .footer__links { margin-left: 0; gap: 4px 20px; } .footer__links .sx-link { min-width: 0; } }
 /* The sidebar's foot and "For developers" are painted once the nav above them is filled, so they never jump. */
 html:not(.sx-ready) .sx-side__dev { visibility: hidden; }
 
@@ -705,6 +707,7 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-panel > .label:first-child { display: block; margin-bottom: 12px; }
 .sx-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 @container (max-width: 700px) { .sx-split, .sx-previews { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .sx-split { grid-template-columns: minmax(0, 1fr); } }
 .sx-row { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; }
 .sx-row + .sx-row { margin-top: 12px; }
 .sx-field { display: grid; gap: 6px; min-width: 0; }
@@ -732,6 +735,9 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-w-num { width: 110px !important; }
 .sx-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); max-width: 100%; }
 .sx-seg button { height: 30px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: transparent; font-size: var(--fs-13); font-weight: 500; color: var(--text-secondary); transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
+/* three choices stay on one row in a narrow options column */
+.sx-seg:has(button:nth-child(3)) button { padding-inline: 8px; }
+@media (max-width: 360px) { .sx-seg:has(button:nth-child(3)) button { padding-inline: 5px; font-size: var(--fs-12); } }
 .sx-seg button:hover { color: var(--text-primary); }
 .sx-seg button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--highlight-top), 0 0 0 1px var(--border-subtle); }
 .sx-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -795,6 +801,7 @@ html.sx-barpad .footer { padding-bottom: calc(96px + env(safe-area-inset-bottom)
 .sx-meter i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--danger); transition: width var(--dur-slow) var(--ease-emphasized), background-color var(--dur-slow) var(--ease-standard); }
 .sx-table { width: 100%; border-collapse: collapse; font-size: var(--fs-13); }
 .sx-table th, .sx-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.sx-table--data th, .sx-table--data td { overflow-wrap: break-word; }
 .sx-table th { font: 600 var(--fs-11)/14px var(--font-sans); letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-tertiary); }
 .sx-table td.num, .sx-table th.num { text-align: right; font-family: var(--font-mono); }
 .sx-table-wrap { overflow: auto; max-height: 460px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }

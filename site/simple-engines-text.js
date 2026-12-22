@@ -2101,6 +2101,7 @@
     return { text, ext: words ? "txt" : "diff", data: { rows: words ? (rows.length > 40000 ? null : rows) : foldDiff(rows), add, del, words }, note: add || del ? `${plural(add, unit)} added, ${plural(del, unit)} removed` : "The texts are identical" };
   };
   PURE.jsondiff = (a, o, b) => {
+    if (!a.trim() || !b.trim()) return { empty: true }; // one side only is not an error yet
     const list = jsonDiff(parseJson(a, "JSON in A"), parseJson(b, "JSON in B"), { arrays: o.arrays });
     const rows = list.map((d) => ({ t: d.t, path: d.path, a: d.a === undefined ? "" : brief(d.a), b: d.b === undefined ? "" : brief(d.b) }));
     const text = rows.map((r) => (r.t === "add" ? `+ ${r.path}: ${r.b}` : r.t === "del" ? `- ${r.path}: ${r.a}` : `~ ${r.path}: ${r.a} → ${r.b}`)).join("\n");
@@ -2782,7 +2783,7 @@
   }
   function tableView(ctx, head, rows, numFrom = 99) {
     const { el } = ctx;
-    return el("div", { class: "sx-table-wrap" }, el("table", { class: "sx-table" },
+    return el("div", { class: "sx-table-wrap" }, el("table", { class: "sx-table sx-table--data" },
       el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", { class: i >= numFrom ? "num" : null, text: h })))),
       el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c, i) => el("td", { class: i >= numFrom ? "num" : null, text: String(c) })))))));
   }

@@ -191,6 +191,7 @@
 
 /* header and footer dialog, page setup dialog */
 .ed-doc-dlg--hf .ed-doc-dlg-body { gap: 16px; }
+.ed-doc-hfbody { display: grid; gap: 14px; }
 .ed-doc-hfsec { display: grid; gap: 6px; }
 .ed-doc-hfhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .ed-doc-hfhead h3 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -207,7 +208,7 @@
 .ed-doc-hfpresets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ed-doc-dlg--ps { width: min(620px, calc(100vw - 32px)); }
 .ed-doc-psbody { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 20px; align-items: start; }
-.ed-doc-psm { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.ed-doc-psm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .ed-doc-psmf { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 4px; align-items: center; color: var(--text-secondary); font-size: 12px; }
 .ed-doc-psmf > span:first-child { grid-column: 1 / -1; }
 .ed-doc-num { height: 32px; padding: 0 6px; font-variant-numeric: tabular-nums; }
@@ -487,7 +488,8 @@
   .ed-doc-notes { padding: 0 18px 16px; margin-top: -96px; }
   .ed-doc-psbody { grid-template-columns: minmax(0, 1fr); }
   .ed-doc-pspv { display: none; }
-  .ed-doc-psm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ed-doc-hftools { gap: 0; }
+  .ed-doc-hftools .ed-doc-btn--sm { margin-left: 0; padding: 0 6px; }
   .ed-doc-swgrid { grid-template-columns: repeat(10, 26px); }
   .ed-doc-side {
     position: absolute; top: auto; left: 0; right: 0; bottom: 0; z-index: 30; width: 100%; max-height: 72%;

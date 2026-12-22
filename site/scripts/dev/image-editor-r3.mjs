@@ -159,7 +159,7 @@ if (want('templates')) {
   await press(q('.ed-fr-dlg [data-id=stay]'), 'Keep editing');
   check('"Keep editing" keeps the picture and its history', (await b.ev(`${E}.S.doc.name`)) === 'Weekend sale.png' && /Nudge/.test(await histLabel()));
   await b.ev(`document.querySelector('dialog[open]')?.close()`);
-  await menu('New canvas');
+  await menu('New blank canvas');
   await shot('new-canvas');
   await press(btn('Templates'), 'Templates in New canvas');
   await b.until(q('.ed-image-tpl'), 10000);

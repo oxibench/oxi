@@ -3669,7 +3669,7 @@
         if (p.forms && p.forms.xfa) flags.push("Uses XFA forms, which most viewers other than Acrobat cannot show.");
         if (p.xref_recovered) flags.push("The cross-reference table was damaged and had to be rebuilt.");
         box.append(el("p", { class: "mx-sub", text: "From the Rust engine" }), kv(rows),
-          flags.length ? el("div", { class: "sx-msg sx-msg--warn", text: flags.join(" ") }) : null);
+          ...(flags.length ? [el("div", { class: "sx-msg sx-msg--warn", text: flags.join(" ") })] : []));
         if (p.fonts && p.fonts.length) box.append(el("p", { class: "mx-sub", text: `Fonts: ${p.fonts.slice(0, 12).map((f) => (typeof f === "string" ? f : f.name || "")).filter(Boolean).join(", ")}${p.fonts.length > 12 ? " …" : ""}` }));
       } catch (err) {
         if (my !== gen) return;

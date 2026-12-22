@@ -1185,11 +1185,11 @@
     ];
     const helpTitle = TOUCH ? "Touch gestures" : "Keyboard shortcuts";
     const kbdDlg = h("dialog", { class: "ed-video-dialog ed-video-kbd", "aria-label": helpTitle });
-    kbdDlg.append(
+    kbdDlg.append(...[
       h("div", { class: "ed-video-dlg-head" }, h("h2", { text: helpTitle }), iconBtn("close", "Close", () => kbdDlg.close())),
       TOUCH ? h("dl", { class: "ed-video-kbdlist" }, ...GESTURES.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]))
         : h("dl", { class: "ed-video-kbdlist" }, ...SHORTCUTS.flatMap(([k, v]) => [h("dt", {}, h("kbd", { text: k })), h("dd", { text: v })])),
-      TOUCH ? null : h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl for ⌘." }));
+      TOUCH ? null : h("p", { class: "ed-video-hint", text: "On Windows and Linux use Ctrl for ⌘." })].filter(Boolean));
     app.root.append(kbdDlg);
     app.openShortcuts = () => { if (!kbdDlg.open) kbdDlg.showModal(); };
 
@@ -1613,8 +1613,8 @@
         app.lastExport = { blob, name, seconds: secsTaken, duration: dur, format: fmt };
         status.textContent = "";
         status.append(h("b", { text: `${name} · ${fmtBytes(blob.size)}` }), h("span", { text: ` Done in ${secsTaken.toFixed(1)} s${dur > 0 && !["png", "srt", "vtt"].includes(fmt) ? ` (${(secsTaken / dur).toFixed(2)} s per second of video)` : ""}${extra ? ` · ${extra}` : ""}.` }));
-        app.ctx.download(blob, name, blob.type);
-        if (!["png", "srt", "vtt"].includes(fmt)) app.frame.exported();
+        const kept = (await app.ctx.download(blob, name, blob.type)) !== false;
+        if (kept && !["png", "srt", "vtt"].includes(fmt)) app.frame.exported();
         goBtn.disabled = false;
         goBtn.replaceChildren(icon("download", 16), h("span", { text: "Download again" }));
         goBtn.onclick = (e) => { e.stopImmediatePropagation(); app.ctx.download(blob, name, blob.type); };

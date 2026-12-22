@@ -43,7 +43,10 @@ async function run(id) {
     p.ev = (x) => answer(x, ev(x));
     p.go = (...a) => answer('opening it', go(...a));
     p.key = (k, o) => answer(`key ${k}`, key(k, o));
-    await p.go(url, 300);
+    // After a crash Chrome can leave the next navigation waiting on the dead service worker, before any of our
+    // code runs. Opening the address again gets through, so do what a person would.
+    const opened = await Promise.race([go(url, 300).then(() => true), sleep(4000).then(() => false)]);
+    if (!opened) { console.log(`  note  ${id}: the tab hung on opening, opened it again`); await p.go(url, 300); }
     return p;
   };
   const reopen = async () => { const p = await visit(); await saved(p); await sleep(300); return p; };

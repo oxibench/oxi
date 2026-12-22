@@ -149,6 +149,7 @@ select.ed-audio-in { padding-right: 6px; }
 .ed-audio-dlg__f { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .ed-audio-dlg__f .ed-audio-btn { height: 36px; padding: 0 14px; border-color: var(--border-strong); }
 .ed-audio-dlg__f .ed-audio-primary { border-color: transparent; }
+.ed-audio-exp > .ed-audio-dlg__f { position: sticky; bottom: -20px; margin: 12px -20px -20px; padding: 12px 20px; border-top: 1px solid var(--border-subtle); background: var(--bg-elevated); }
 .ed-audio-exp .ed-audio-mp3 { margin: -4px 0 12px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--bg-sunken); }
 .ed-audio-exp-info { margin: 4px 0 4px; font: 500 13px var(--font-mono); color: var(--text-primary); }
 .ed-audio-exp-prog { display: grid; gap: 8px; margin: 12px 0 4px; }
@@ -220,6 +221,7 @@ select.ed-audio-in { padding-right: 6px; }
   .ed-audio-vol .ed-audio-range { width: 72px; }
   .ed-audio-masterdb, .ed-audio-meter { display: none; }
   .ed-audio-dlg { width: calc(100vw - 16px); }
+  .ed-audio-exp .ed-audio-two { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 380px) {
   .ed-audio { --ed-head: 104px; }
@@ -285,7 +287,7 @@ select.ed-audio-in { padding-right: 6px; }
 
 /* ---------- recording */
 .ed-audio-recb .ed-audio-ico { fill: var(--danger); stroke: none; }
-.ed-audio-recb[aria-pressed="true"] { background: var(--danger); border-color: transparent; }
+.ed-audio-recb[aria-pressed="true"], .ed-audio-recb[aria-pressed="true"]:hover:not(:disabled) { background: var(--danger); border-color: transparent; }
 .ed-audio-recb[aria-pressed="true"] .ed-audio-ico { fill: var(--on-accent); }
 .ed-audio-rec { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--danger); white-space: nowrap; }
 .ed-audio-rec__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: ed-audio-blink 1s steps(2, start) infinite; }
@@ -387,3 +389,4 @@ select.ed-audio-in { padding-right: 6px; }
 .ed-audio-job:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 @media (pointer: coarse) { .ed-audio-job { min-height: 48px; } }
 .ed-audio-jobs + .ed-audio-fld { margin-top: 6px; }
+.ed-audio-dlg__b > p + .ed-audio-fld, .ed-audio-dlg__b > p + label { margin-top: 10px; }

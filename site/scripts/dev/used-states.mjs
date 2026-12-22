@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Faults that only show once an editor has been used: scrolled, zoomed, at the end, with long names, with many items or
 // in a small window. Each one was found by using the editors in Firefox on 2026-12-22; every check fails without its fix.
-//   BASE=http://localhost:8350/ node site/scripts/dev/used-states.mjs [sheet pdf doc image audio …]      SHOTS=dir saves images
+//   BASE=http://localhost:8350/ node site/scripts/dev/used-states.mjs [sheet pdf doc image audio video tools]      SHOTS=dir saves images
 import { launch } from './shell-cdp.mjs';
 
 const base = process.env.BASE || `http://localhost:${process.env.PORT || 8350}/`;
@@ -57,6 +57,13 @@ const suites = {
     const over = await p.ev(`[...document.querySelectorAll('.ed-sheet-keys kbd')].filter((k) => k.scrollHeight > k.clientHeight + 1).map((k) => k.textContent)`);
     ok('sheet: no words run out of their key box', !over.length, JSON.stringify(over));
     await p.snap('sheet-keys');
+    // the default range is the label column and the figures beside it, not every column of the table
+    await p.setSize(1880, 975, false); await p.sleep(600);
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
+    await p.ev(`${byText('.ed-sheet', 'Insert a chart')}.click()`); await p.sleep(600);
+    const range = await p.ev(`document.querySelector('[aria-label="Data range"]')?.value`);
+    ok('sheet: a new chart starts from labels and one kind of figure', range === 'C1:D25', String(range));
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
     ok('sheet: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
   },
 
@@ -81,6 +88,10 @@ const suites = {
     const count = await p.ev(`(() => { const c = document.querySelector('.ed-pdf-find-count'); return { text: c.textContent, scroll: c.scrollWidth, width: c.clientWidth }; })()`);
     ok('pdf: the find bar shows the whole match count', count.scroll <= count.width + 1 && /\d{3}/.test(count.text), JSON.stringify(count));
     await p.snap('pdf-find');
+    await p.key('Escape', { code: 27 }); await p.sleep(400);
+    await p.click('.ed-pdf-name'); await p.click([600, 450]); await p.sleep(300);
+    const nm = await p.ev(`(() => { const n = document.querySelector('.ed-pdf-name'); return { focused: document.activeElement === n, scroll: n.scrollLeft }; })()`);
+    ok('pdf: a long name shows its start after clicking away', !nm.focused && nm.scroll === 0, JSON.stringify(nm));
     ok('pdf: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
   },
 
@@ -108,6 +119,11 @@ const suites = {
     const items = await p.ev(`document.querySelectorAll('[role=menu] [role^=menuitem]').length`);
     const long = await p.ev(`[...document.querySelectorAll('[role=menu] [role^=menuitem]')].map((e) => e.textContent).filter((t) => t.length > 34)`);
     ok('doc: the toolbar More menu uses short names', items > 10 && !long.length, `${items} items ${JSON.stringify(long)}`);
+    await p.setSize(1880, 975, false); await p.sleep(800);
+    await p.ev(`document.querySelector('[data-cmd=pagesetup]').click()`); await p.sleep(600);
+    const margins = await p.ev(`[...document.querySelectorAll('.ed-doc-psmf input')].map((e) => e.clientWidth)`);
+    ok('doc: the page margin fields are wide enough to show their numbers', margins.length === 4 && margins.every((w) => w >= 50), JSON.stringify(margins));
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
     ok('doc: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
   },
 
@@ -138,6 +154,16 @@ const suites = {
     const n = await p.ev(`document.querySelectorAll('.ed-image-exppre small').length`);
     ok('image: no export preset text is cut off', n > 5 && !cut.length, `${n} lines ${JSON.stringify(cut)}`);
     await p.snap('image-export');
+    await p.key('Escape', { code: 27 }); await p.sleep(400);
+    await p.setSize(390, 844, false); await p.sleep(900);
+    await p.click('.ed-image [data-fr-slot=more] button, .ed-image [data-fr-slot=more]');
+    const news = await p.ev(`[...document.querySelectorAll('[role=menu] [role^=menuitem]')].map((e) => e.textContent.trim()).filter((t) => /^New/.test(t))`);
+    const head = await p.ev(`[...document.querySelectorAll('.ed-image .ed-fr button')].filter((e) => e.getBoundingClientRect().width && !e.closest('[role=menu]') && /^New( image)?$/.test(e.getAttribute('aria-label') || e.textContent.trim())).length`);
+    ok('image: New image is offered once, apart from New blank canvas', head + news.filter((t) => t === 'New image').length === 1 && news.includes('New blank canvas…'), JSON.stringify({ head, news }));
+    await p.ev(`[...document.querySelectorAll('[role=menu] [role^=menuitem]')].find((e) => /blank canvas/.test(e.textContent)).click()`); await p.sleep(600);
+    const presets = await p.ev(`[...document.querySelectorAll('.ed-image-preset b')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)`);
+    ok('image: no canvas preset name is cut off', !presets.length && await p.ev(`document.querySelectorAll('.ed-image-preset').length > 3`), JSON.stringify(presets));
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
     ok('image: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
   },
 
@@ -174,7 +200,45 @@ const suites = {
     const items = await p.ev(`document.querySelectorAll('[role=menu] [role^=menuitem]').length`);
     ok('audio: no name in the header More menu is cut off', items > 0 && !cut.length, `${items} items ${JSON.stringify(cut)}`);
     await p.snap('audio-phone-menu');
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
+    await p.key('e', { code: 69, meta: true }); await p.sleep(700);
+    const exp = await p.ev(`(() => { const b = document.querySelector('.ed-audio-exp > .ed-audio-dlg__f button:last-child'); if (!b) return null; const r = b.getBoundingClientRect(); return { bottom: Math.round(r.bottom), h: innerHeight }; })()`);
+    ok('audio: the Export button is on screen on a phone', !!exp && exp.bottom <= exp.h, JSON.stringify(exp));
+    await p.key('Escape', { code: 27 }); await p.sleep(300);
     ok('audio: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
+  },
+
+  async video() {
+    const p = await editor('video', { width: 390, height: 844, mobile: true, ready: `!!document.querySelector('.ed-video-kbd') && document.body.textContent.includes('sample-city')` });
+    await p.ev(`document.querySelector('.ed-video-kbd').showModal()`); await p.sleep(300);
+    const help = await p.ev(`(() => { const d = document.querySelector('.ed-video-kbd'); return { nul: [...d.childNodes].some((c) => c.textContent === 'null'), rows: d.querySelectorAll('dt').length }; })()`);
+    ok('video: the gestures list has no stray "null"', !help.nul && help.rows > 3, JSON.stringify(help));
+    await p.ev(`document.querySelector('.ed-video-kbd').close()`);
+    await p.setSize(1280, 800, false); await p.go(`${base}?mode=simple#/t/video-editor`, 2000);
+    await p.waitFor(`document.body.textContent.includes('sample-city')`); await p.sleep(800);
+    await p.ev(`[...document.querySelectorAll('button')].find((e) => e.getBoundingClientRect().width && e.textContent.trim() === 'Project').click()`); await p.sleep(600);
+    const segs = await p.ev(`[...document.querySelectorAll('.ed-video-seg')].filter((e) => e.getBoundingClientRect().width).map((e) => new Set([...e.children].map((c) => c.offsetTop)).size)`);
+    ok('video: the Project panel choices stay on one row', segs.length > 0 && segs.every((r) => r === 1), JSON.stringify(segs));
+    await p.snap('video-project');
+    ok('video: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
+  },
+
+  async tools() {
+    const p = await b.page({ width: 1280, height: 800, theme: 'light' });
+    const open = async (id) => { await p.go(`${base}?mode=simple#/t/${id}`, 1500); };
+    const sample = async () => { await p.ev(`[...document.querySelectorAll('.sx-wb button, .sx-wb a')].find((e) => e.getBoundingClientRect().width && /sample/i.test(e.textContent)).click()`); await p.sleep(2500); };
+    await open('pdf-info'); await sample();
+    const stray = await p.ev(`(() => { const w = document.createTreeWalker(document.querySelector('.sx-wb'), NodeFilter.SHOW_TEXT); let n, c = 0; while ((n = w.nextNode())) if (n.data.trim() === 'null') c++; return { c, rows: document.querySelectorAll('.sx-wb .sx-kv').length }; })()`);
+    ok('tools: the PDF report has no stray "null"', stray.c === 0 && stray.rows >= 1, JSON.stringify(stray));
+    await open('json-diff'); await sample();
+    ok('tools: Compare JSON waits for the second document before reporting', await p.ev(`![...document.querySelectorAll('.sx-msg--err')].some((e) => e.getBoundingClientRect().width)`));
+    await p.setSize(320, 700, false); await open('json-yaml');
+    const rows = await p.ev(`[...document.querySelectorAll('.sx-wb .sx-seg')].filter((e) => e.getBoundingClientRect().width).map((e) => new Set([...e.children].map((c) => c.offsetTop)).size)`);
+    ok('tools: a three-way switch stays on one row at 320 px', rows.length > 0 && rows.every((r) => r === 1), JSON.stringify(rows));
+    await p.setSize(390, 844, false); await open('json-diff');
+    const tops = await p.ev(`[...document.querySelectorAll('.sx-split > *')].map((e) => Math.round(e.getBoundingClientRect().top))`);
+    ok('tools: two text boxes stack on a phone', tops.length === 2 && tops[0] !== tops[1], JSON.stringify(tops));
+    ok('tools: no console errors', !p.errors.length, p.errors.join(' | ').slice(0, 300));
   },
 };
 
