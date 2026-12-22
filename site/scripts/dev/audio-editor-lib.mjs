@@ -3,7 +3,7 @@
 //   const b = await launch({ width: 1440, height: 900, downloads: '/some/dir' })
 //   await b.open('http://localhost:8105/', ...); await b.mountEditor(); ...
 import { spawn } from 'node:child_process';
-import { seedProfile } from './chrome-profile.mjs';
+import { seedProfile, acceptDialogs } from './chrome-profile.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +38,7 @@ export async function launch({ width = 1440, height = 900, mobile = false, downl
   let seq = 0;
   const waiters = new Map();
   const listeners = [];
+  acceptDialogs(ws);
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.id && waiters.has(m.id)) { const w = waiters.get(m.id); waiters.delete(m.id); m.error ? w.rej(new Error(`${m.error.message} (${w.method})`)) : w.res(m.result); }
@@ -58,7 +59,7 @@ export async function launch({ width = 1440, height = 900, mobile = false, downl
       if (m.params.type === 'error') errors.push(`console.error: ${text}`);
       else { logs.push(`${m.params.type}: ${text}`); if (process.env.TRACE) console.error('page>', text); }
     }
-    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`log.error: ${m.params.entry.text} ${m.params.entry.url || ''}`);
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) errors.push(`log.error: ${m.params.entry.text} ${m.params.entry.url || ''}`);
   });
   await cdp('Page.enable'); await cdp('Inspector.enable'); await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('DOM.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });

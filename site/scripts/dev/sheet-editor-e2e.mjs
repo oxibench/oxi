@@ -318,13 +318,13 @@ try {
   R.check(JSON.stringify(snap) === JSON.stringify(snap2), 'reload restores sheets, formulas, values, bold, widths and freeze', JSON.stringify(snap2));
   R.check((await t2.X(`X.S.cur.name`)) === 'Summary' && (await t2.X(`[X.S.ar, X.S.ac].join()`)) === '2,1', 'reload restores the active sheet and cell');
 
-  /* ---------------- New asks first, then clears */
+  /* ---------------- New asks about unexported changes, then puts the workbook under Recent */
   await t2.X(`document.querySelector('.ed-sheet-newbtn').click()`);
-  R.check(await t2.X(`!!document.querySelector('dialog[open]') && /Start a new workbook/.test(document.querySelector('dialog[open]').textContent)`), 'New asks in a dialog (no window.confirm)');
-  await t2.X(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Start new').click()`);
+  R.check(await t2.X(`!!document.querySelector('dialog[open]') && /haven’t exported/.test(document.querySelector('dialog[open]').textContent)`), 'New asks in a dialog (no window.confirm)');
+  await t2.X(`document.querySelector('.ed-fr-dlg [data-id=go]').click()`);
   await t2.waitFor(`document.querySelector('.ed-sheet').dataset.empty === 'true'`, 4000, 'empty after New');
   const left = await t2.b.ev(`new Promise((res) => { const r = indexedDB.open('oxibench-sheet-editor'); r.onsuccess = () => { const db = r.result; const tx = db.transaction('kv'); const q = tx.objectStore('kv').count(); q.onsuccess = () => res(q.result); q.onerror = () => res(-1); }; r.onerror = () => res(-2); })`);
-  R.check(left === 0, 'New clears the saved session', String(left));
+  R.check(left > 0 && await t2.X(`document.querySelectorAll('.ed-fr-ritem').length === 1`), 'New keeps the workbook under Recent', String(left));
 
   /* ---------------- Esc: collapse the selection, then leave */
   await t2.X(`X.newBlank()`);

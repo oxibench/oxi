@@ -1153,10 +1153,14 @@
       scrim.hidden = !isPhone();
       for (const [k, b] of phoneBtns) b.setAttribute("aria-pressed", String(which === "right" ? k === "edit" : k === tab));
     }
+    app.closeSheets = closeSheets;
+    /** True when a sheet was open (so Escape closes it before it leaves the editor). */
     function closeSheets() {
+      const open = !scrim.hidden;
       L.left.classList.remove("is-open"); L.right.classList.remove("is-open");
       scrim.hidden = true;
       for (const b of phoneBtns.values()) b.setAttribute("aria-pressed", "false");
+      return open;
     }
 
     /* ---------------- shortcuts overlay */
@@ -1610,6 +1614,7 @@
         status.textContent = "";
         status.append(h("b", { text: `${name} · ${fmtBytes(blob.size)}` }), h("span", { text: ` Done in ${secsTaken.toFixed(1)} s${dur > 0 && !["png", "srt", "vtt"].includes(fmt) ? ` (${(secsTaken / dur).toFixed(2)} s per second of video)` : ""}${extra ? ` · ${extra}` : ""}.` }));
         app.ctx.download(blob, name, blob.type);
+        if (!["png", "srt", "vtt"].includes(fmt)) app.frame.exported();
         goBtn.disabled = false;
         goBtn.replaceChildren(icon("download", 16), h("span", { text: "Download again" }));
         goBtn.onclick = (e) => { e.stopImmediatePropagation(); app.ctx.download(blob, name, blob.type); };

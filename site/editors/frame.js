@@ -4,8 +4,18 @@
  *
  *   const fr = OXI_EDFRAME.create({ editor: "sheet", root, ctx, name: inputEl, meta: spanEl,
  *     undo: { run }, redo: { run }, extra: [nodes], open: { run, label }, newDoc: { run },
- *     help: { run }, exportBtn: { run }, menu: () => items, save: () => promise });
- *   root.append(fr.header);  fr.status("saved");  fr.busy("Exporting…");  fr.fit(toolbarEl);
+ *     help: { run }, exportBtn: { run }, menu: () => items, doc: {...} });
+ *   root.append(fr.header);  fr.busy("Exporting…");  fr.fit(toolbarEl);
+ *
+ * Saving is the frame's job, the same in every editor (see "saving" below):
+ *   doc: { name: () => "Report" (null: nothing open), save: () => promise, delay: 500,
+ *          live: () => recording, finish: () => promise (add it to the document),
+ *          docs: OXI_EDSTORE.shelf(...), restore: () => promise<bool>, reset: () => void,
+ *          blank: () => bool (a new document nobody typed in: not worth keeping under Recent) }
+ *   fr.touch()        the document changed: save soon, and it now has changes that are not in a file
+ *   fr.exported()     it was just written to a file
+ *   await fr.leave()  false when the person chose to stay with their unexported changes
+ *   await fr.closeDoc()  save and put the document away; it stays under Recent
  *
  * Loaded by editors/loader.js before any editor. Nothing here knows about a particular editor. */
 "use strict";
@@ -15,6 +25,7 @@
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
   const MOD = MAC ? "⌘" : "Ctrl+";
   const SHIFT = MAC ? "⇧" : "Shift+";
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const coarse = () => matchMedia("(pointer: coarse)").matches;
 
   const P = {
@@ -26,6 +37,8 @@
     help: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M9.6 9.2a2.5 2.5 0 0 1 4.9.8c0 1.7-2.5 2.2-2.5 3.6", "M12 17h.01"],
     download: ["M12 3v12", "M7 10l5 5 5-5", "M5 21h14"],
     check: ["M5 12.5l4.5 4.5L19 7"],
+    doc: ["M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M14 3v5h5"],
+    close: ["M6 6l12 12", "M18 6L6 18"],
   };
   const NS = "http://www.w3.org/2000/svg";
   function icon(name, size = 16) {
@@ -272,8 +285,53 @@
     return { more, layout: () => layout(true), destroy() { if (ro) ro.disconnect(); mo.disconnect(); more.remove(); for (const n of ovf) n.classList.remove("is-fr-ovf"); } };
   }
 
+  /* ------------------------------------------------------------------ dialog, times, home screen */
+  /** Ask a question in the page. Resolves with the id of the button pressed ("" for Esc). actions: [{ id, label, kind }] */
+  function ask(host, o) {
+    return new Promise((resolve) => {
+      // Answered by the button itself: in a tab that is not showing, browsers hold the dialog's close event back.
+      const done = (picked) => { dlg.close(); dlg.remove(); resolve(picked); };
+      const id = `ed-fr-ask-${Date.now().toString(36)}`;
+      const dlg = h("dialog", { class: "ed-fr-dlg", "aria-labelledby": id },
+        h("h2", { id, text: o.title }), h("p", { text: o.text }),
+        h("div", { class: "ed-fr-dlg-foot" }, o.actions.map((a) => h("button", { type: "button", class: `ed-fr-dbtn ${a.kind ? `ed-fr-dbtn--${a.kind}` : ""}`, "data-id": a.id, onClick: () => done(a.id), text: a.label }))));
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(""); });
+      dlg.addEventListener("close", () => done(""));
+      dlg.addEventListener("click", (e) => { if (e.target === dlg) done(""); });
+      host.append(dlg);
+      dlg.showModal();
+      dlg.querySelector(`[data-id="${o.focus || o.actions[0].id}"]`).focus();
+    });
+  }
+
+  /** "Edited 5 minutes ago", "Edited yesterday", "Edited 3 Mar". */
+  function editedAt(t) {
+    if (!t) return "";
+    const min = Math.floor((Date.now() - t) / 60000);
+    if (min < 1) return "Edited just now";
+    const rel = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+    if (min < 60) return `Edited ${rel.format(-min, "minute")}`;
+    const d = new Date(t), now = new Date();
+    const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    if (!days) return `Edited ${rel.format(-Math.floor(min / 60), "hour")}`;
+    if (days < 7) return `Edited ${rel.format(-days, "day")}`;
+    return `Edited ${d.toLocaleDateString("en", { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" })}`;
+  }
+
+  /** The screen an editor shows with nothing open: a drop box, ways to start, Recent, then anything of its own.
+   *  o: { icon, title, sub, cls, open: () => {}, actions: [{ label, icon, primary, cls, run }], error: node, recent: node, more: [nodes] } */
+  function home(o) {
+    return h("div", { class: `ed-fr-home ${o.cls || ""}` },
+      h("div", { class: "ed-fr-drop", role: "button", tabindex: "0", "aria-label": o.title, onClick: () => o.open(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); o.open(); } } },
+        h("span", { class: "ed-fr-drop-ico" }, o.icon), h("b", { text: o.title }), h("span", { text: o.sub }), h("small", { text: "Files stay on this device." })),
+      o.error,
+      h("div", { class: "ed-fr-start" }, o.actions.map((a) => h("button", { type: "button", class: `ed-fr-dbtn ${a.primary ? "ed-fr-dbtn--primary" : ""} ${a.cls || ""}`, onClick: () => a.run() }, a.icon || null, h("span", { text: a.label })))),
+      o.recent, o.more);
+  }
+
   /* ------------------------------------------------------------------ the header */
-  const STATUS = { saved: "Saved in this browser", saving: "Saving…", unsaved: "Not saved yet", error: "Not saved: this browser blocks storage", working: "Working…" };
+  const STATUS = { saved: "Saved on this device", saving: "Saving…", error: "Couldn’t save", working: "Working…" };
+  const RECENT_ROWS = 6;
   const ROOTS = new Set();
 
   function create(o) {
@@ -381,21 +439,19 @@
     });
 
     /* status line */
-    let saveState = "", busyText = "";
+    let saveState = "", busyText = "", why = "";
     function paint() {
       const state = busyText ? "working" : saveState;
-      const text = busyText || (saveState ? (statusText || STATUS[saveState] || "") : "");
+      const text = busyText || STATUS[saveState] || "";
       statusEl.dataset.state = state;
       stText.textContent = text;
-      statusEl.title = text;
+      statusEl.title = state === "error" ? why : text;
       S.status.classList.toggle("is-empty", !text);
     }
-    let statusText = "";
+    const setStatus = (state) => { saveState = state; paint(); };
     const fr = {
       header, ...B, slots: S, icon, menu, fit, button,
       layout: () => layout(true),
-      /** saved | saving | unsaved | error | "" (nothing open). */
-      status(state, text) { saveState = state || ""; statusText = text || ""; paint(); },
       /** A long job is running (text) or finished (null). Shown over the save state. */
       busy(text) { busyText = text || ""; paint(); },
       get state() { return busyText ? "working" : saveState; },
@@ -404,11 +460,170 @@
         header.dataset.empty = on ? "true" : "false";
         if (B.newDoc) B.newDoc.disabled = Boolean(on);
         B.exportBtn.disabled = Boolean(on);
+        if (on) { setStatus(""); paintRecent(); }
         layout(true);
       },
-      destroy() { if (ro) ro.disconnect(); if (nro) nro.disconnect(); mo.disconnect(); closeMenus(false); window.removeEventListener("keydown", onKey); ROOTS.delete(fr); },
+      destroy() { shutDown(); if (ro) ro.disconnect(); if (nro) nro.disconnect(); mo.disconnect(); closeMenus(false); window.removeEventListener("keydown", onKey); ROOTS.delete(fr); },
     };
     paint();
+
+    /* ------------------------------------------------ saving */
+    const D = o.doc, docs = D.docs || null;
+    const toast = (...a) => { const say = (typeof ctx.toast === "function" && ctx.toast) || (window.OXI_SHELL && window.OXI_SHELL.toast); if (say) say.call(ctx, ...a); };
+    // An editor without a shelf keeps one project; whether it has changes that are not in a file survives a reload here.
+    const DIRTY_KEY = `oxi.dirty.${ed}`;
+    let dirty = false, timer = 0, waiting = 0, seq = 0, gone = false, told = false, loading = false, saved = Promise.resolve(true);
+    if (!docs) { try { dirty = localStorage.getItem(DIRTY_KEY) === "1"; } catch { /* storage blocked */ } }
+    function setDirty(on) {
+      if (dirty === on) return;
+      dirty = on;
+      if (!docs) { try { localStorage.setItem(DIRTY_KEY, on ? "1" : ""); } catch { /* storage blocked */ } }
+    }
+    /** Needs asking before it goes away: it has changes that are in no file, or it could not be saved here. */
+    const atRisk = () => Boolean(D.live && D.live()) || (D.name() != null && (dirty || saveState === "error"));
+
+    /** The document changed. edited: false for changes that are not the person's work (a file just opened, a scroll position). */
+    fr.touch = (edited = true) => {
+      if (gone || loading) return;
+      const open = D.name() != null, now = Date.now();
+      seq++;
+      if (edited && open) { setDirty(true); if (docs) { void docs.kv; docs.meta.t = now; } }
+      setStatus(open ? "saving" : "");
+      clearTimeout(timer);
+      if (!waiting) waiting = now;
+      timer = setTimeout(fr.flush, clamp(waiting + 5000 - now, 0, D.delay || 500)); // nonstop typing still saves every 5 seconds
+    };
+    /** Save now what is waiting to be saved. The editor collects its data before this returns, so it works while the page closes.
+     *  Resolves true when everything is stored. */
+    fr.flush = (force) => {
+      if (loading || (!timer && force !== true)) return saved;
+      clearTimeout(timer); timer = 0; waiting = 0;
+      const name = D.name(), mine = seq;
+      if (name == null && docs && !docs.id) return saved;
+      const jobs = [];
+      try {
+        jobs.push(D.save());
+        if (docs) jobs.push(name == null ? docs.shared.del(`meta:${docs.id}`) : docs.note({ name, dirty }));
+      } catch (e) { jobs.push(Promise.reject(e)); }
+      saved = Promise.all(jobs).then(() => true, (e) => { failed(e); return false; }).then((ok) => {
+        if (!gone && mine === seq) setStatus(D.name() == null ? "" : ok ? "saved" : "error"); // a newer change is still "Saving…"
+        if (ok) told = false;
+        return ok;
+      });
+      return saved;
+    };
+    function failed(e) {
+      why = `${e && e.name === "QuotaExceededError" ? "The browser’s storage is full." : "This browser blocks storage here."} Export to keep your work.`;
+      if (!gone && !told) { told = true; toast(`Couldn’t save on this device. ${why}`, "warn"); }
+    }
+    /** The document was just written to a file. */
+    fr.exported = () => { setDirty(false); if (docs && docs.id) docs.note({ dirty }).catch(() => {}); };
+    /** What is open came from a file, a sample or a template: closing it loses nothing yet. */
+    fr.pristine = () => { clearTimeout(timer); setDirty(false); waiting = 0; fr.touch(false); };
+    /** Before the document goes away. Resolves true when it may. verb: "Leave" (the editor) or "Close" (for another document). */
+    fr.leave = async (verb = "Close") => {
+      if (D.live && D.live()) {
+        const stop = await ask(o.root, { title: "Stop recording?", text: "The recording is added to the project.", actions: [{ id: "stay", label: "Keep recording" }, { id: "go", label: "Stop", kind: "primary" }], focus: "stay" });
+        if (stop !== "go") return false;
+        await D.finish();
+      }
+      if (!atRisk()) return true;
+      const safe = await fr.flush();
+      if (!atRisk()) return true;
+      const pick = await ask(o.root, {
+        title: `${verb} “${D.name() || "Untitled"}”?`,
+        text: safe && saveState !== "error" ? `It has changes you haven’t exported to a file. A copy stays on this device${docs ? ", under Recent" : ""}.` : `It couldn’t be saved on this device. ${verb === "Leave" ? "Leaving" : "Closing it"} loses your changes. Export it first to keep them.`,
+        actions: [{ id: "stay", label: "Keep editing" }, { id: "export", label: "Export…" }, { id: "go", label: verb, kind: safe ? "primary" : "danger" }],
+        focus: safe ? "go" : "export",
+      });
+      if (pick === "export") o.exportBtn.run();
+      return pick === "go";
+    };
+    /** Save the open document and put it away. The next change starts a new one. */
+    fr.closeDoc = async () => {
+      const ok = await fr.flush();
+      seq++;
+      if (docs) {
+        const id = docs.id, unused = id && !dirty && D.blank && D.name() != null && D.blank();
+        docs.close();
+        if (unused) await docs.remove(id).catch(() => {});
+      }
+      setDirty(false);
+      setStatus("");
+      return ok;
+    };
+    async function show(meta) {
+      if (!(await docs.open(meta))) return false;
+      loading = true; // an editor half filled is never saved over what is being read
+      let ok = false;
+      try { D.reset(); ok = await D.restore(); } catch { /* a damaged record */ }
+      loading = false;
+      if (gone) return false;
+      clearTimeout(timer); timer = 0; waiting = 0; seq++;
+      if (!ok) { docs.close(); D.reset(); }
+      dirty = ok && Boolean(meta.dirty);
+      setStatus(ok ? "saved" : "");
+      return ok;
+    }
+    /** Open again what was open last time. Resolves false when there was nothing. */
+    fr.start = async () => {
+      const meta = await docs.last();
+      return meta ? show(meta) : false;
+    };
+    async function openRecent(meta) {
+      if (!(await fr.leave())) return;
+      await fr.closeDoc();
+      if (await show(meta)) return;
+      toast(`“${meta.name || "Untitled"}” is open in another tab, or could not be read.`, "warn");
+      paintRecent();
+    }
+
+    /* Recent: the documents of this editor kept on this device */
+    const recentList = h("div", { class: "ed-fr-rlist" });
+    fr.recent = h("section", { class: "ed-fr-recent", "aria-label": "Recent", hidden: true }, h("h2", { text: "Recent" }), recentList);
+    let allRecent = false;
+    async function paintRecent() {
+      if (!docs) return;
+      const list = await docs.list().catch(() => []);
+      if (gone) return;
+      fr.recent.hidden = !list.length;
+      recentList.replaceChildren(...(allRecent ? list : list.slice(0, RECENT_ROWS)).map((m) => {
+        const label = m.name || "Untitled";
+        return h("div", { class: "ed-fr-ritem" },
+          h("button", { type: "button", class: "ed-fr-ropen", onClick: () => openRecent(m) }, icon("doc", 18), h("span", { class: "ed-fr-rname", text: label }), h("span", { class: "ed-fr-rtime", text: editedAt(m.t) })),
+          h("button", { type: "button", class: "ed-fr-rdel", "aria-label": `Delete ${label}`, title: "Delete from this device", onClick: () => removeRecent(m) }, icon("close", 14)));
+      }));
+      if (!allRecent && list.length > RECENT_ROWS) recentList.append(h("button", { type: "button", class: "ed-fr-rall", onClick: () => { allRecent = true; paintRecent(); }, text: `Show all ${list.length}` }));
+    }
+    async function removeRecent(m) {
+      const label = m.name || "Untitled";
+      const pick = await ask(o.root, {
+        title: `Delete “${label}”?`, text: `This deletes the copy on this device. It cannot be undone.${m.dirty ? " It has changes you haven’t exported." : ""}`,
+        actions: [{ id: "keep", label: "Cancel" }, { id: "go", label: "Delete", kind: "danger" }],
+      });
+      if (pick !== "go") return;
+      const ok = await docs.remove(m.id).catch(() => false);
+      if (!ok) toast(`“${label}” is open in another tab, so it was not deleted.`, "warn");
+      paintRecent();
+    }
+
+    const onHide = () => { if (document.visibilityState === "hidden") fr.flush(); };
+    const onPageHide = () => fr.flush();
+    // Tabs only allow the browser's own words here.
+    const onUnload = (e) => { fr.flush(); if (atRisk()) { e.preventDefault(); e.returnValue = ""; } };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", onUnload);
+    if (typeof ctx.guard === "function") ctx.guard({ needed: atRisk, ask: () => fr.leave("Leave") });
+    function shutDown() {
+      if (gone) return;
+      fr.flush();
+      gone = true;
+      if (docs) saved.finally(() => docs.release());
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("beforeunload", onUnload);
+    }
 
     /* ⌘S / ⌘O / ⌘E. Editors that already handle a key call preventDefault, so this runs only for the rest. */
     const root = o.root;
@@ -426,14 +641,9 @@
       else if (k === "e" && !B.exportBtn.disabled) o.exportBtn.run(e);
     }
     fr.saveNow = async () => {
-      if (typeof o.save !== "function" || !saveState) return;
-      let ok = true;
-      try { ok = (await o.save()) !== false; } catch { ok = false; }
-      fr.status(ok ? "saved" : "error");
-      const say = (typeof ctx.toast === "function" && ctx.toast) || (window.OXI_SHELL && window.OXI_SHELL.toast);
-      if (typeof say !== "function") return;
-      if (ok) say.call(ctx, "Saved in this browser. Export to get a file.", { kind: "ok", action: B.exportBtn.disabled ? undefined : { label: "Export", run: () => o.exportBtn.run() } });
-      else say.call(ctx, STATUS.error, "warn");
+      if (D.name() == null) return;
+      if (await fr.flush(true)) toast("Saved on this device. Export to get a file.", { kind: "ok", action: B.exportBtn.disabled ? undefined : { label: "Export", run: () => o.exportBtn.run() } });
+      else toast(`Couldn’t save on this device. ${why}`, "warn");
     };
     window.addEventListener("keydown", onKey);
     if (ctx && typeof ctx.onCleanup === "function") ctx.onCleanup(() => fr.destroy());
@@ -442,5 +652,5 @@
     return fr;
   }
 
-  window.OXI_EDFRAME = { create, fit, menu, closeMenus, button, icon, MOD, SHIFT, STATUS, get open() { return openMenu ? openMenu.el : null; } };
+  window.OXI_EDFRAME = { create, home, ask, fit, menu, closeMenus, button, icon, MOD, SHIFT, STATUS, get open() { return openMenu ? openMenu.el : null; } };
 })();

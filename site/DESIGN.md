@@ -226,11 +226,13 @@ collapses the sidebar. Anatomy, the same in every editor:
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Empty state: a large centred drop zone ("Open a photo", "Open a video") plus "Try a sample".
+- Home (nothing open): `OXI_EDFRAME.home({...})`, the same in every editor: a drop box with the ways to start, then
+  Recent, then anything the editor adds (templates, a blank canvas).
 - Undo / redo for every edit (`⌘Z`, `⇧⌘Z`, `Ctrl+Y`), with a bounded history.
 - Keyboard shortcuts shown in tooltips and in a `?` overlay.
-- Sessions persist in IndexedDB (the open file and the edit list) so a reload does not lose work;
-  "New" clears it.
+- Work is saved in IndexedDB as it changes (`editors/store.js`, `editors/frame.js`) and opens again after a reload, a
+  close or a crash. "New" puts the document away; it stays in Recent until the person deletes it. The video editor
+  keeps one project.
 - Export dialog: format, quality, size, with an estimate where cheap; progress and Cancel for long
   exports.
 - Phone: the tool strip becomes a bottom toolbar, the inspector a bottom sheet.
@@ -259,10 +261,12 @@ builds a header by hand.
    fixed (`.pdf`, `.jpg`) sits beside the input, not inside it. Quiet facts such as size or duration
    follow in `meta`, which is hidden below 1100 px.
 3. `status`: a dot and a short line that say whether the work is safe.
-   - The states are `saved` ("Saved in this browser"), `saving`, `unsaved`, `error` ("Not saved: this
-     browser blocks storage") and `working` (a long job is running; `fr.busy(text)` shows it over the
-     save state).
-   - It means session persistence only. A file exists only after Export.
+   - The states are `saving` ("Saving…"), `saved` ("Saved on this device"), `error` ("Couldn't save") and `working`
+     (a long job is running; `fr.busy(text)` shows it over the save state). The frame sets them from the real result
+     of the write; an editor never sets "saved" itself.
+   - It means the copy on this device only. A file exists only after Export.
+   - Leaving, New, opening another document and closing the tab ask first when changes are in no file yet
+     (`fr.exported()` clears that), or when saving failed.
 4. A flexible gap.
 5. `history`: Undo and Redo. They are always present and disabled when there is nothing to undo.
 6. `extra`: the editor's own area, such as zoom, compare, a view switch or a panel toggle. It is a
@@ -270,7 +274,7 @@ builds a header by hand.
 7. `file`: Open and New.
    - Open says "Open" when it replaces the document (image, sheet, doc) and "Add" when it appends
      (PDF pages, audio and video clips).
-   - New asks before discarding edits.
+   - New goes to the editor's home.
 8. `help`: the shortcut sheet, or the gesture sheet on touch screens.
 9. `more` (⋯): only shown when something has collapsed or the editor adds commands of its own
    (the image editor's "File and more").
@@ -281,7 +285,7 @@ the editor area and the status step aside, and New and Export are disabled. Open
 
 **Keys** (the frame handles them unless the editor already did, i.e. called `preventDefault`):
 - `⌘/Ctrl+Z`, `⇧⌘Z` or `Ctrl+Y` undo and redo (editor-owned).
-- `⌘S` saves the session now and says "Saved in this browser. Export to get a file." It never
+- `⌘S` saves the session now and says "Saved on this device. Export to get a file." It never
   triggers the browser's "Save page".
 - `⌘O` runs Open, and `⌘E` opens Export.
 - Esc closes the frame's open menu first. Otherwise the editor gets it, and the shell leaves the editor

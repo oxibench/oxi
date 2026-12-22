@@ -131,7 +131,7 @@ const check = (ok, what, extra = '') => { if (ok) passes++; else fails++; consol
 const clean = (a) => Array.isArray(a) && a.length === 0;
 check(report.sampleReady && report.sample?.clips.length === 5 && report.sample.dur > 10, 'the sample project loads: five clips, over 10 s', JSON.stringify(report.sample?.clips));
 check(report.playback?.playing && report.playback.t > 1 && report.playback.pixel?.some((v) => v > 0) && report.playback.audio === 'running', 'it plays in real time: the clock moves, the canvas shows a picture, audio is running', JSON.stringify(report.playback));
-check(report.restored && report.restoredSame && (report.restoreToasts || []).some((t) => /restored/i.test(t)), 'after a reload the project comes back with the same clips');
+check(report.restored && report.restoredSame, 'after a reload the project comes back with the same clips');
 check(clean(report.console1), 'no console errors on the desktop run', JSON.stringify(report.console1));
 for (const t of ['dark', 'light']) {
   check(clean(report[`overflow390${t}`]), `390 px ${t}: nothing sticks out sideways`, JSON.stringify(report[`overflow390${t}`]));

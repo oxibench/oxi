@@ -16,7 +16,6 @@
   let uidN = 0;
   const uid = (p) => `${p}${(++uidN).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-  const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
   const stemOf = (name) => String(name || "document").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_").trim().slice(0, 80) || "document";
   const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
@@ -119,46 +118,6 @@
     return sv;
   }
 
-  /* ================================================================ persistence (IndexedDB) */
-  const DB_NAME = "oxibench-pdf-editor";
-  let dbP = null;
-  function db() {
-    if (!dbP) {
-      dbP = new Promise((resolve) => {
-        try {
-          const rq = indexedDB.open(DB_NAME, 1);
-          rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
-          rq.onsuccess = () => resolve(rq.result);
-          rq.onerror = () => resolve(null);
-          rq.onblocked = () => resolve(null);
-        } catch { resolve(null); }
-      });
-    }
-    return dbP;
-  }
-  const idb = {
-    async get(key) {
-      const d = await db();
-      if (!d) return undefined;
-      return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").get(key); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); } catch { res(undefined); } });
-    },
-    async set(key, val) {
-      const d = await db();
-      if (!d) return false;
-      return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); t.objectStore("kv").put(val, key); t.oncomplete = () => res(true); t.onerror = () => res(false); t.onabort = () => res(false); } catch { res(false); } });
-    },
-    async del(keys) {
-      const d = await db();
-      if (!d) return;
-      return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); const st = t.objectStore("kv"); for (const k of keys) st.delete(k); t.oncomplete = () => res(); t.onerror = () => res(); t.onabort = () => res(); } catch { res(); } });
-    },
-    async keys() {
-      const d = await db();
-      if (!d) return [];
-      return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").getAllKeys(); r.onsuccess = () => res(r.result.map(String)); r.onerror = () => res([]); } catch { res([]); } });
-    },
-  };
-
   /* ================================================================ images: decode once, embed as JPEG or Flate */
   async function deflate(u8) {
     const stream = new Blob([u8]).stream().pipeThrough(new CompressionStream("deflate"));
@@ -239,7 +198,6 @@
     const LIM = { content: 24 << 20, ops: 600000, runs: 30000, glyphs: 400000, depth: 6, fonts: 200, cmap: 70000, images: 2000, forms: 500 };
     const isNum = (v) => typeof v === "number" && Number.isFinite(v);
     const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
-    const apply = (m, x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
     const WIN_HI = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
     const MAC_HI = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄¤‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
     const winByte = (b) => (b >= 0x20 && b <= 0x7e) || b >= 0xa0 ? String.fromCharCode(b) : b >= 0x80 && b <= 0x9f ? WIN_HI[b - 0x80] : b === 9 ? " " : "";
@@ -1423,44 +1381,44 @@
     }
     const canUndo = () => hist.i > 0;
     const canRedo = () => hist.i < hist.list.length - 1;
-    /** Change one page without a history entry (a drag in progress). */
-    function liveSet(pageId, fn) { S.pages = S.pages.map((p) => (p.id === pageId ? fn(p) : p)); }
     let afterChange = () => {};
 
     /* ------------------------------------------------ session persistence */
-    let saveTimer = 0;
-    let persistOk = true;
-    function scheduleSave() {
-      clearTimeout(saveTimer);
-      if (ui.frame) ui.frame.status(S.pages.length ? "saving" : "");
-      saveTimer = setTimeout(saveSession, 500);
-    }
+    const docs = window.OXI_EDSTORE.shelf("pdf", window.OXI_EDSTORE.database("oxibench-pdf-editor"), {
+      shared: ["signatures"],
+      legacy: async (kv) => { const x = await kv.get("session"); return x && x.pages && x.pages.length ? { name: x.name, t: x.t } : null; },
+    });
+    /** Store the document. Files and pictures are written once, together with the pages that use them. */
     async function saveSession() {
-      if (disposed || !persistOk) return;
-      if (!S.pages.length) { await idb.del(["session"]); if (ui.frame) ui.frame.status(""); return; }
+      const kv = docs.kv, id = docs.id;
+      if (!S.pages.length) { for (const x of [...S.sources.values(), ...S.assets.values()]) x.storedIn = null; return kv.clear(); }
+      const fresh = [...S.sources.values()].filter((x) => x.kind === "pdf" && x.storedIn !== id), pics = [...S.assets.values()].filter((a) => a.storedIn !== id);
       const srcs = [...S.sources.values()].map((x) => ({ id: x.id, name: x.name, kind: x.kind, n: x.n, sizes: x.sizes, color: x.color, size: x.size, asset: x.asset || null }));
       const assets = [...S.assets.values()].map((a) => ({ id: a.id, mime: a.mime, w: a.w, h: a.h, name: a.name || "" }));
-      const ok = await idb.set("session", { v: 1, name: S.name, pages: S.pages, srcs, assets, forms: S.forms, view: S.view, cur: S.cur, t: Date.now() });
-      persistOk = ok || persistOk;
-      if (!disposed && ui.frame) ui.frame.status(!S.pages.length ? "" : ok ? "saved" : "error");
+      for (const x of [...fresh, ...pics]) x.storedIn = id;
+      try {
+        await kv.write([
+          ...fresh.map((x) => [`src:${x.id}`, x.bytes]), ...pics.map((a) => [`asset:${a.id}`, { bytes: a.bytes, mime: a.mime }]),
+          ["session", { v: 1, name: S.name, pages: S.pages, srcs, assets, forms: S.forms, view: S.view, cur: S.cur, t: Date.now() }],
+        ]);
+      } catch (e) { for (const x of [...fresh, ...pics]) x.storedIn = null; throw e; }
     }
-    const persistSource = (src) => (src.kind === "pdf" ? idb.set(`src:${src.id}`, src.bytes) : null);
-    const persistAsset = (a) => idb.set(`asset:${a.id}`, { bytes: a.bytes, mime: a.mime });
     async function restoreSession() {
-      const sess = await idb.get("session");
+      const kv = docs.kv, id = docs.id;
+      const sess = await kv.get("session");
       if (!sess || sess.v !== 1 || !Array.isArray(sess.pages) || !sess.pages.length) return false;
       try {
         for (const a of sess.assets || []) {
-          const rec = await idb.get(`asset:${a.id}`);
+          const rec = await kv.get(`asset:${a.id}`);
           if (!rec) continue;
           const prep = await prepareImage(rec.bytes, rec.mime);
-          S.assets.set(a.id, { id: a.id, bytes: rec.bytes, mime: rec.mime, w: a.w, h: a.h, url: prep.url, pdf: prep.pdf, name: a.name });
+          S.assets.set(a.id, { id: a.id, bytes: rec.bytes, mime: rec.mime, w: a.w, h: a.h, url: prep.url, pdf: prep.pdf, name: a.name, storedIn: id });
         }
         for (const x of sess.srcs || []) {
           if (x.kind === "pdf") {
-            const bytes = await idb.get(`src:${x.id}`);
+            const bytes = await kv.get(`src:${x.id}`);
             if (!(bytes instanceof Uint8Array)) throw new Error("missing source");
-            S.sources.set(x.id, { ...x, bytes, form: await readForm(bytes).catch(() => null) });
+            S.sources.set(x.id, { ...x, bytes, form: await readForm(bytes).catch(() => null), storedIn: id });
           } else S.sources.set(x.id, { ...x });
         }
         const ok = (p) => p.blank || S.sources.has(p.src);
@@ -1470,7 +1428,7 @@
         S.forms = sess.forms && typeof sess.forms === "object" ? sess.forms : {};
         S.focusId = S.pages[0].id;
         histReset();
-        if (ui.frame) ui.frame.status("saved"); // what was restored is what is stored
+        refresh();
         return true;
       } catch {
         S.sources.clear(); S.assets.clear(); S.pages = [];
@@ -1478,7 +1436,7 @@
       }
     }
     async function loadSignatures() {
-      const list = await idb.get("signatures");
+      const list = await docs.shared.get("signatures").catch(() => null);
       if (Array.isArray(list)) {
         for (const g of list) {
           if (g.kind === "img") { try { const prep = await prepareImage(g.bytes, g.mime); g.url = prep.url; g.pdf = prep.pdf; } catch { continue; } }
@@ -1486,7 +1444,7 @@
         }
       }
     }
-    const saveSignatures = () => idb.set("signatures", S.sigs.map((g) => (g.kind === "img" ? { id: g.id, kind: "img", bytes: g.bytes, mime: g.mime, ar: g.ar, ppp: g.ppp, typed: g.typed } : g)));
+    const saveSignatures = () => docs.shared.set("signatures", S.sigs.map((g) => (g.kind === "img" ? { id: g.id, kind: "img", bytes: g.bytes, mime: g.mime, ar: g.ar, ppp: g.ppp, typed: g.typed } : g))).catch(() => toast("The signature couldn’t be saved on this device."));
 
     /* ------------------------------------------------ engine progress: bytes while a module downloads, then "Working…" */
     const EP = {
@@ -1677,14 +1635,12 @@
       const infos = await L.pageInfo(bytes);
       const src = { id: uid("s"), name, kind: "pdf", bytes, n: infos.length, sizes: infos.map((i) => ({ w: i.w, h: i.h })), color: S.sources.size % SRC_CLASSES, size: bytes.length, form: await readForm(bytes).catch(() => null) };
       S.sources.set(src.id, src);
-      persistSource(src);
       return src;
     }
     async function makeAsset(bytes, mime, name, opts) {
       const prep = await prepareImage(bytes, mime, opts);
       const a = { id: uid("a"), bytes: prep.bytes || bytes, mime: prep.mime || mime, w: prep.w, h: prep.h, url: prep.url, pdf: prep.pdf, name: name || "" };
       S.assets.set(a.id, a);
-      persistAsset(a);
       return a;
     }
     async function addImageSource(name, bytes, mime) {
@@ -1977,7 +1933,7 @@
     };
     const iconBtn = (icon, label, onClick, extra) => h("button", { type: "button", class: `ed-pdf-btn ed-pdf-btn--icon${extra && extra.class ? " " + extra.class : ""}`, title: label, "aria-label": label, onClick }, ico(icon));
 
-    ui.name = h("input", { class: "ed-pdf-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); scheduleSave(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "document"; ui.name.value = S.name; } } });
+    ui.name = h("input", { class: "ed-pdf-name", type: "text", "aria-label": "File name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = ui.name.value.replace(/[\\/:*?"<>|]+/g, "_"); ui.frame.touch(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "document"; ui.name.value = S.name; } } });
     ui.meta = h("span", { class: "ed-pdf-meta" });
     ui.segPages = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => setView("organize") }, ico("grid", 16), h("span", { text: "Pages" }));
     ui.segEdit = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => { const id = S.cur || [...S.sel][0] || S.focusId || S.pages[0]?.id; if (id) openPage(id); } }, ico("pencil", 16), h("span", { text: "Edit page" }));
@@ -1994,10 +1950,10 @@
       undo: { run: () => undo() }, redo: { run: () => redo() },
       extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn), ui.findBtn],
       open: { run: () => pickFiles(S.pages.length ? insertAfterSelection() : 0), text: "Add", label: "Add PDFs or pictures as pages" },
-      newDoc: { run: () => confirmNew(), label: "New document", title: "New document (clears this one)", cls: "ed-pdf-newbtn" },
+      newDoc: { run: () => newDocument(), label: "New document", title: "New document", cls: "ed-pdf-newbtn" },
       help: { run: () => openShortcuts() },
       exportBtn: { run: () => openExport() },
-      save: () => { clearTimeout(saveTimer); return saveSession().then(() => persistOk); },
+      doc: { docs, name: () => (S.pages.length ? S.name : null), save: saveSession, restore: restoreSession, reset: clearDocument },
     });
     ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
     ui.top = ui.frame.header;
@@ -2021,15 +1977,12 @@
     const emptyInput = h("input", { type: "file", multiple: true, accept: "application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif", hidden: true });
     emptyInput.addEventListener("change", () => { const fs = [...emptyInput.files]; emptyInput.value = ""; if (fs.length) addFilesAt(fs, S.pages.length); });
     ui.fileInput = emptyInput;
-    ui.empty = h("div", { class: "ed-pdf-empty" },
-      h("div", { class: "ed-pdf-drop", role: "button", tabindex: "0", "aria-label": "Open a PDF or pictures", onClick: () => emptyInput.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); emptyInput.click(); } } },
-        h("span", { class: "ed-pdf-drop-ico" }, ico("fileIn", 30)),
-        h("b", { text: "Open a PDF" }),
-        h("span", { class: "ed-pdf-drop-sub", text: `${TOUCH ? "Choose PDFs or pictures, or paste them." : "Drop PDFs or pictures here, choose files, or paste."} PNG, JPEG and WebP become pages.` }),
-        h("span", { class: "ed-pdf-drop-sub ed-pdf-drop-priv", text: "Files stay on this device." })),
-      h("div", { class: "ed-pdf-empty-actions" },
-        h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary", onClick: () => emptyInput.click() }, ico("plus", 16), h("span", { text: "Choose files" })),
-        h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
+    ui.empty = FR.home({
+      cls: "ed-pdf-empty", icon: ico("fileIn", 30), title: "Open a PDF",
+      sub: `${TOUCH ? "Choose PDFs or pictures, or paste them." : "Drop PDFs or pictures here, choose files, or paste."} PNG, JPEG and WebP become pages.`,
+      open: () => emptyInput.click(), recent: ui.frame.recent,
+      actions: [{ label: "Choose files", primary: true, icon: ico("plus", 16), run: () => emptyInput.click() }, { label: "Try a sample", run: () => openSample() }],
+    });
 
     ui.engMeter = EP.meter({ stage: true, quiet: true });
     ui.find = h("div", { class: "ed-pdf-find", role: "search", hidden: true });
@@ -2551,6 +2504,7 @@
           histReset();
           S.view = "organize";
           afterChange();
+          if (files.length === 1) ui.frame.pristine(); // several files made into one are already the person's work
           // A form is there to be filled: open its first page with fields.
           const sc = S.sources.get(pages[0].src);
           const fp = sc && sc.form && formsIn(pages).length === 1 ? firstFieldPage(sc) : null;
@@ -2569,6 +2523,7 @@
         S.focusId = S.pages[0].id;
         histReset();
         afterChange();
+        ui.frame.pristine();
       } catch (e) { toast(e && e.message ? e.message : "Could not make the sample."); } finally { setBusy(null); }
     }
     let busyEl = null;
@@ -4155,7 +4110,7 @@
     afterChange = () => {
       cleanSelection();
       flipNext = S.view === "organize";
-      scheduleSave();
+      ui.frame.touch();
       refresh();
     };
 
@@ -4184,15 +4139,12 @@
       return ctl;
     }
     const dialogOpen = () => Boolean(root.querySelector("dialog[open]"));
-    function confirmNew() {
-      if (!S.pages.length) return;
-      dialog({
-        title: "Start a new document?", cls: "ed-pdf-dlg--sm",
-        body: h("p", { class: "ed-pdf-dlg-text", text: "This closes the open pages and clears your undo history. Export first to keep your edits." }),
-        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Start new", kind: "primary", onClick: (c) => { c.close(); clearSession(); } }],
-      });
+    async function newDocument() {
+      if (!S.pages.length || !(await ui.frame.leave())) return;
+      await ui.frame.closeDoc();
+      clearDocument();
     }
-    async function clearSession() {
+    function clearDocument() {
       S.pages = []; S.sel = new Set(); S.cur = null; S.view = "organize"; S.annSel = null; S.editing = null; S.name = "document"; S.forms = {};
       for (const src of S.sources.values()) for (const k of [...R.pages.keys()]) if (k.startsWith(`${src.id}:`)) R.pages.delete(k);
       for (const [k, url] of R.cache) { URL.revokeObjectURL(url); R.cache.delete(k); }
@@ -4204,8 +4156,6 @@
       if (ui.form) { ui.form.remove(); ui.form = null; formKey = ""; }
       hist.list = []; hist.i = -1;
       refresh();
-      const keys = await idb.keys();
-      await idb.del(keys.filter((k) => k !== "signatures"));
     }
     function openShortcuts() {
       if (TOUCH) {
@@ -4842,7 +4792,7 @@
       const upd = () => {
         err.hidden = true;
         try { const g = groups(); summary.textContent = g.length ? `${plural(g.length, "file")} will be made.` : "Nothing to split yet."; } catch (e) { summary.textContent = ""; err.hidden = false; err.textContent = e.message; }
-        nIn.disabled = mode !== "every"; rIn.disabled = mode !== "ranges";
+        nIn.parentElement.hidden = mode !== "every"; rIn.parentElement.hidden = mode !== "ranges";
         seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === mode)));
       };
       const seg = segField([["every", "Every N pages"], ["ranges", "Page ranges"], ...(S.sel.size ? [["sel", "Each selected page"]] : [])], mode, (v) => { mode = v; upd(); });
@@ -4859,7 +4809,7 @@
             try {
               const files = [];
               for (let i = 0; i < g.length; i++) { files.push({ name: `${exportName()}-${String(i + 1).padStart(2, "0")}.pdf`, bytes: await buildVector(g[i], { title: `${exportName()} (part ${i + 1})` }) }); await tick(); }
-              if (files.length === 1) download(files[0].bytes, files[0].name); else download(L.zipStore(files), `${exportName()}-split.zip`);
+              if (files.length === 1) download(files[0].bytes, files[0].name); else download(window.OXI_ZIP.store(files.map((f) => [f.name, f.bytes])), `${exportName()}-split.zip`);
               c.close();
             } catch (e) { err.hidden = false; err.textContent = e && e.message ? e.message : "Could not split."; c.btns.go.disabled = false; c.btns.go.textContent = "Split and download"; }
           },
@@ -4961,7 +4911,7 @@
       async function start() {
         const pages = o.range === "sel" ? S.pages.filter((p) => S.sel.has(p.id)) : S.pages;
         const name = (nameIn.value.trim().replace(/[\\/:*?"<>|]+/g, "_").replace(/\.pdf$/i, "") || "document");
-        S.name = name; ui.name.value = name; scheduleSave();
+        S.name = name; ui.name.value = name; ui.frame.touch(false);
         running = true; cancelled = false;
         dlg.body.textContent = "";
         dlg.body.append(status, bar, EP.meter({ dlOnly: true }));
@@ -5016,6 +4966,7 @@
           setProg(1, "");
           running = false;
           download(bytes, resultName);
+          if (o.range !== "sel") ui.frame.exported();
           dlg.body.textContent = "";
           dlg.body.append(h("div", { class: "ed-pdf-done" }, h("span", { class: "ed-pdf-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: resultName }), h("p", { class: "ed-pdf-hint", text: `${plural(before, "page")} · ${fmtBytes(bytes.length)}${o.password ? " · password protected" : ""}${o.flatten ? " · flattened" : ""}${formDone}${o.numbers ? " · numbered" : ""}${redCount ? ` · ${plural(redCount, "page")} redacted${lowDpi ? " (very large: under 200 dpi)" : ""}` : ""}` }),
             squeeze ? h("p", { class: `ed-pdf-squeeze${squeeze.to < squeeze.from ? "" : " is-same"}`, "data-from": String(squeeze.from), "data-to": String(squeeze.to) },
@@ -5140,20 +5091,14 @@
     boot = (async () => {
       refresh();
       await loadSignatures();
-      if (ctx.file) {
-        await idb.del((await idb.keys()).filter((k) => k !== "signatures"));
-        await addFilesAt([ctx.file], 0);
-      } else if (await restoreSession()) {
-        refresh();
-        toast("Restored your last session. New clears it.");
-      }
+      if (ctx.file) await addFilesAt([ctx.file], 0);
+      else await ui.frame.start();
       refresh();
       // a restored session gets keyboard focus, unless the person is already working in the editor (a sample opened meanwhile)
       if (S.pages.length && !root.contains(document.activeElement)) ui.org.focus({ preventScroll: true });
     })().catch((e) => toast(e && e.message ? e.message : "The editor could not start."));
 
     return () => {
-      try { clearTimeout(saveTimer); saveSession(); } catch { /* ignore */ }
       disposed = true;
       cancelGesture();
       for (const fn of cleanups) { try { fn(); } catch { /* ignore */ } }

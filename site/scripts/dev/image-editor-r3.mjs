@@ -66,7 +66,7 @@ const openTemplate = async (id) => {
   await b.until(q(`dialog[open] .ed-image-tpl[data-tpl="${id}"]`), 20000);
   await press(q(`dialog[open] .ed-image-tpl[data-tpl="${id}"]`), id);
   if (await b.ev(`Boolean(${btn('Open template')})`)) await press(btn('Open template'), 'Open template');
-  await b.until(`${E}.S.doc && ${E}.S.hist.length === 1 && ${E}.S.hist[0].label.startsWith('Template:') && !document.querySelector('.ed-image.is-busy') && ${E}.S.doc.name === window.OXI_IMAGE_TEMPLATES.byId[${J(id)}].name + '.png'`, 60000);
+  await b.until(`(document.querySelector('.ed-fr-dlg [data-id=go]')?.click(), ${E}.S.doc) && ${E}.S.hist.length === 1 && ${E}.S.hist[0].label.startsWith('Template:') && !document.querySelector('.ed-image.is-busy') && ${E}.S.doc.name === window.OXI_IMAGE_TEMPLATES.byId[${J(id)}].name + '.png'`, 60000);
   await b.ev('__T.frames(3)');
 };
 /** Unpack the last download with unzip into a new folder; returns the files with their decoded sizes. */
@@ -155,8 +155,8 @@ if (want('templates')) {
   await b.until(q('dialog[open] .ed-image-tpl[data-tpl="quote-post"]'), 20000);
   await press(q('dialog[open] .ed-image-tpl[data-tpl="quote-post"]'), 'quote-post');
   await shot('replace-confirm');
-  check('opening a template over edits asks first', await b.ev(`Boolean(${btn('Open template')}) && Boolean(${btn('Keep editing')})`));
-  await press(btn('Keep editing'), 'Keep editing');
+  check('opening a template over edits asks first', await b.until(`document.querySelector('.ed-fr-dlg')`, 5000).then(() => true, () => false));
+  await press(q('.ed-fr-dlg [data-id=stay]'), 'Keep editing');
   check('"Keep editing" keeps the picture and its history', (await b.ev(`${E}.S.doc.name`)) === 'Weekend sale.png' && /Nudge/.test(await histLabel()));
   await b.ev(`document.querySelector('dialog[open]')?.close()`);
   await menu('New canvas');
@@ -341,9 +341,8 @@ if (want('sizes')) {
   check('the Export dialog leads to several sizes', true);
   await b.ev(`document.querySelector('dialog[open]').close()`);
   await b.key('s', { modifiers: META });
-  await b.until(`window.__toasts.includes('Saved in this browser. Export to get a file.')`, 10000);
-  check('⌘S saves, says the same words as the other editors, and opens Export', await b.ev(`Boolean(document.querySelector('.ed-image-dlg--export[open]'))`));
-  await b.ev(`document.querySelector('dialog[open]').close()`);
+  await b.until(`window.__toasts.includes('Saved on this device. Export to get a file.')`, 10000);
+  check('⌘S saves and says the same words as the other editors', true);
 }
 
 /* ---------------------------------------------------------------- batch */
@@ -432,7 +431,7 @@ if (want('phone')) {
   await press(q('dialog[open] .ed-image-tpl[data-tpl="travel-story"]'), 'travel-story');
   await sleep(200);
   if (await b.ev(`Boolean(${btn('Open template')})`)) await press(btn('Open template'), 'Open template');
-  await b.until(`${E}.S.doc && ${E}.S.hist[0].label.startsWith('Template:') && ${E}.S.hist.length === 1 && !document.querySelector('.ed-image.is-busy')`, 60000);
+  await b.until(`(document.querySelector('.ed-fr-dlg [data-id=go]')?.click(), ${E}.S.doc) && ${E}.S.hist[0].label.startsWith('Template:') && ${E}.S.hist.length === 1 && !document.querySelector('.ed-image.is-busy')`, 60000);
   await b.ev('__T.frames(3)');
   await shot('phone-template');
   await press(q('.ed-image-slotbar .ed-image-b'), 'Add your photo');

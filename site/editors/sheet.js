@@ -26,6 +26,8 @@
 
   /* ================================================================ small helpers */
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  // Not Math.max(...list): a list of 100,000 values is more than a call can take.
+  const maxOf = (list) => list.reduce((a, b) => Math.max(a, b), -Infinity), minOf = (list) => list.reduce((a, b) => Math.min(a, b), Infinity);
   const key = (r, c) => r * KM + c;
   const keyR = (k) => Math.floor(k / KM);
   const keyC = (k) => k % KM;
@@ -1132,7 +1134,7 @@
     let rows = (rd ? t.split(rd) : [t]).map((line) => (cd ? line.split(cd) : [line]));
     if (ign) rows = rows.map((r) => r.filter((x) => x !== "")).filter((r) => r.length);
     if (!rows.length) return ERR.CALC;
-    const w = Math.max(...rows.map((r) => r.length));
+    const w = maxOf(rows.map((r) => r.length));
     if (rows.length * w > ARR_MAX) return ERR.NUM;
     return arrOut(rows.map((r) => r.concat(new Array(w - r.length).fill(ERR.NA))));
   };
@@ -1745,7 +1747,6 @@
   //   bk  names one: border colours, a side letter then six hex digits each ("trff0000b1f6cb0": top red, bottom blue; a side that has no colour follows the text colour).
   //       Sessions saved before border colours have no bk and load as they were. A colour equal to what automatic gives (the text colour, else black) is not kept.
   const STYLE_CACHE = new Map();
-  const BD_ORDER = "trbl";
   const BD_SIDES = "trblud";
   const BD_CODE = "123456789ABCD";
   const BD_LINES = ["", "thin", "medium", "thick", "dashed", "dotted", "double", "dashDot", "dashDotDot", "mediumDashed", "mediumDashDot", "slantDashDot", "mediumDashDotDot", "hair"];
@@ -2019,14 +2020,6 @@
     /** Whether a row or column look could reach the cell. */
     inherits(r, c) { return (this.rowSt.size > 0 && this.rowSt.has(r)) || (this.colSt.size > 0 && this.colSt.has(c)); }
     hasRowCol() { return this.rowSt.size > 0 || this.colSt.size > 0; }
-    /** Set a cell's own look; none puts the plain marker where a row or column look would otherwise show. */
-    setStyle(r, c, s) {
-      const k = key(r, c);
-      if (s) this.st.set(k, s);
-      else if (this.inherits(r, c)) this.st.set(k, PLAIN);
-      else this.st.delete(k);
-      this._used = null;
-    }
     /** Rows and columns that hold anything (values, formulas or styles). */
     used() {
       if (this._used) return this._used;
@@ -2549,7 +2542,7 @@
       });
     } else {
       const horiz = ch.t === "bar", scat = ch.t === "scatter";
-      let lo = Math.min(...vals), hi = Math.max(...vals);
+      let lo = minOf(vals), hi = maxOf(vals);
       if (ch.t === "col" || ch.t === "bar" || ch.t === "area" || (lo > 0 && lo < hi / 2) || (hi < 0 && hi > lo / 2)) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
       const Y = niceTicks(lo, hi, Math.max(2, Math.min(6, Math.floor((horiz ? R - L : B - top) / 48))));
       const n = scat ? 0 : d.cats.length;
@@ -2568,7 +2561,7 @@
         let X = null;
         if (scat) {
           const xsAll = (d.xs || d.cats.map((_, i) => i + 1)).filter(finite);
-          X = niceTicks(Math.min(...xsAll), Math.max(...xsAll), Math.max(2, Math.min(8, Math.floor((x1 - x0) / 70))));
+          X = niceTicks(minOf(xsAll), maxOf(xsAll), Math.max(2, Math.min(8, Math.floor((x1 - x0) / 70))));
           X.ticks.forEach((t) => { const x = x0 + ((t - X.a) / (X.b - X.a)) * (x1 - x0); o.push(`<line x1="${x.toFixed(1)}" y1="${y0}" x2="${x.toFixed(1)}" y2="${y1}" stroke="${P.grid}" stroke-width="1"/>`, T(x, y1 + 14, tickFmt(t), { anchor: "middle" })); });
         }
         // category labels: as many as fit
@@ -3939,8 +3932,6 @@
   }
 
   /* ================================================================ files: ZIP (read for XLSX details, write for XLSX/ODS) */
-  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
   async function streamBytes(stream, max) {
     const reader = stream.getReader();
     const chunks = [];
@@ -4003,7 +3994,7 @@
     for (const e of entries) {
       const name = enc.encode(e.name);
       const data = typeof e.data === "string" ? enc.encode(e.data) : e.data;
-      const crc = crc32(data);
+      const crc = window.OXI_ZIP.crc32(data);
       const comp = e.store ? data : await deflateRaw(data);
       const method = e.store ? 0 : 8;
       const lh = new DataView(new ArrayBuffer(30));
@@ -5434,7 +5425,7 @@
     return parts.join("");
   }
 
-  window.OXI_SHEET_CORE = { FN_SIG, fmtCode, fmtFromCode, fmtFromXlsx, tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, crc32, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES, computePivot, pivotClean, pivotFieldNames, readPivotXlsx, readPivotOds, outGroups, validName, renameRefs, readDefinedNames, PIVOT_LIMIT, OUTLINE_MAX };
+  window.OXI_SHEET_CORE = { FN_SIG, fmtCode, fmtFromCode, fmtFromXlsx, tokenize, parseFormula, evaluate, shiftFormula, mapRefs, parseInput, fmtValue, fmtGeneral, Book, Sheet, makeF, style, ERR, FN_NAMES, colName, colIndex, a1, key, parseDelimited, toDelimited, sniffDelimiter, decodeText, writeXlsx, writeOds, readXlsxDetails, readOdsFormulas, odsFormulaText, openZip, buildZip, sheetJson, bookJson, sheetHtml, formulaFor, dateToSerial, LIMIT, styleKey, cleanMerges, MERGE_LIMIT, SIZES, computePivot, pivotClean, pivotFieldNames, readPivotXlsx, readPivotOds, outGroups, validName, renameRefs, readDefinedNames, PIVOT_LIMIT, OUTLINE_MAX };
 
   /* ================================================================ DOM helpers */
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -5527,30 +5518,8 @@
     return sv;
   }
 
-  /* ================================================================ persistence (IndexedDB) */
-  const DB_NAME = "oxibench-sheet-editor";
-  let dbP = null;
-  function db() {
-    if (!dbP) dbP = new Promise((resolve) => {
-      try {
-        const rq = indexedDB.open(DB_NAME, 1);
-        rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
-        rq.onsuccess = () => resolve(rq.result);
-        rq.onerror = () => resolve(null);
-        rq.onblocked = () => resolve(null);
-      } catch { resolve(null); }
-    });
-    return dbP;
-  }
-  const idb = {
-    async get(k) { const d = await db(); if (!d) return undefined; return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); } catch { res(undefined); } }); },
-    async setMany(pairs, dels) {
-      const d = await db(); if (!d) return false;
-      return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); const st = t.objectStore("kv"); for (const [k, v] of pairs) st.put(v, k); for (const k of dels || []) st.delete(k); t.oncomplete = () => res(true); t.onerror = () => res(false); t.onabort = () => res(false); } catch { res(false); } });
-    },
-    async keys() { const d = await db(); if (!d) return []; return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").getAllKeys(); r.onsuccess = () => res(r.result.map(String)); r.onerror = () => res([]); } catch { res([]); } }); },
-    async clear() { const d = await db(); if (!d) return; return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); t.objectStore("kv").clear(); t.oncomplete = () => res(); t.onerror = () => res(); } catch { res(); } }); },
-  };
+  /* ================================================================ storage on this device (editors/store.js) */
+  const DB = window.OXI_EDSTORE.database("oxibench-sheet-editor");
   const CHUNK = 4096;
 
   /* ================================================================ the sample workbook */
@@ -5661,15 +5630,19 @@
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · open new · help · more · export.
     const FR = window.OXI_EDFRAME;
     const REDO_KEY = MOD === "⌘" ? "⇧⌘Z" : "Ctrl+Y";
+    const docs = window.OXI_EDSTORE.shelf("sheet", DB, { legacy: async (kv) => { const m = await kv.get("meta"); return m && Array.isArray(m.sheets) && m.sheets.length ? { name: m.name, t: m.t } : null; } });
     ui.frame = FR.create({
       editor: "sheet", root, ctx, title: "Spreadsheet editor", name: ui.name, meta: ui.meta,
       back: { run: goBack },
       undo: { run: () => undo() }, redo: { run: () => redo(), kbd: REDO_KEY },
       open: { run: () => fileIn.click(), label: "Open a spreadsheet (its sheets join this workbook)" },
-      newDoc: { run: () => confirmNew(), label: "New workbook", title: "New workbook (clears this one)", cls: "ed-sheet-newbtn" },
+      newDoc: { run: () => newWorkbook(), label: "New workbook", title: "New or recent workbook", cls: "ed-sheet-newbtn" },
       help: { run: () => openHelp(), kbd: `${MOD}/` },
       exportBtn: { run: () => openExport(), cls: "ed-sheet-exportbtn" },
-      save: () => saveNowAll(),
+      doc: {
+        docs, delay: 700, name: () => (book.sheets.length ? S.name : null), save: saveSession, restore: restoreSession, reset: clearAll,
+        blank: () => totalCells() === 0 && book.sheets.length === 1,
+      },
     });
     ui.frame.slots.history.classList.add("ed-sheet-histgroup");
     ui.undo = ui.frame.undo; ui.redo = ui.frame.redo; ui.help = ui.frame.help; ui.newBtn = ui.frame.newDoc; ui.exportBtn = ui.frame.exportBtn;
@@ -5678,6 +5651,8 @@
     // toolbar (desktop) and the same commands in a bottom bar (phones)
     ui.fmtSel = h("select", { class: "ed-sheet-select", "aria-label": "Number format", title: "Number format", onChange: () => { cmd.format(ui.fmtSel.value); focusGrid(); } }, FORMATS.map(([v, l]) => h("option", { value: v, text: l })));
     const tb = (icon, label, run, extra) => h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--icon", title: label, "aria-label": label.replace(/\s*\(.*\)$/, ""), dataset: { cmd: extra || icon }, onClick: (e) => { run(e); } }, ico(icon));
+    // the toolbar's "⋯" menu shows one line per item: a long tooltip needs a short name there
+    const named = (name, el) => { el.dataset.frLabel = name; return el; };
     ui.bBold = tb("bold", `Bold (${MOD}B)`, () => cmd.bold(), "bold");
     ui.bItalic = tb("italic", `Italic (${MOD}I)`, () => cmd.toggle("i", "Italic"), "italic");
     ui.bUnder = tb("underline", `Underline (${MOD}U)`, () => cmd.toggle("u", "Underline"), "underline");
@@ -5699,13 +5674,13 @@
       tb("sortAsc", "Sort A to Z by this column", () => cmd.sortQuick(true)), tb("sortDesc", "Sort Z to A by this column", () => cmd.sortQuick(false)),
       h("button", { type: "button", class: "ed-sheet-btn", title: "Sort with options", onClick: () => openSortDialog() }, h("span", { text: "Sort…" })),
       ui.bFilter,
-      h("button", { type: "button", class: "ed-sheet-btn ed-sheet-databtn", "aria-haspopup": "menu", title: "Data: remove duplicates, trim, split, pivot tables, named ranges, groups", dataset: { cmd: "data" }, onClick: (e) => openMenu(dataItems(), { anchor: e.currentTarget }) }, ico("data", 16), h("span", { text: "Data" }), ico("chevD", 14)),
+      h("button", { type: "button", class: "ed-sheet-btn ed-sheet-databtn", "aria-haspopup": "menu", title: "Data: remove duplicates, trim, split, pivot tables, named ranges, groups", dataset: { cmd: "data", frLabel: "Data" }, onClick: (e) => openMenu(dataItems(), { anchor: e.currentTarget }) }, ico("data", 16), h("span", { text: "Data" }), ico("chevD", 14)),
       h("span", { class: "ed-sheet-sep" }),
       h("button", { type: "button", class: "ed-sheet-btn", "aria-haspopup": "menu", title: "Insert rows or columns", onClick: (e) => openMenu(insertItems(), { anchor: e.currentTarget }) }, ico("rowAdd", 16), h("span", { text: "Insert" }), ico("chevD", 14)),
       h("button", { type: "button", class: "ed-sheet-btn", "aria-haspopup": "menu", title: "Delete rows or columns", onClick: (e) => openMenu(deleteItems(), { anchor: e.currentTarget }) }, ico("trash", 16), h("span", { text: "Delete" }), ico("chevD", 14)),
       tb("fillDown", `Fill down (${MOD}D)`, () => cmd.fill("down"), "fill"), ui.bFreeze, h("span", { class: "ed-sheet-sep" }),
       tb("cf", "Conditional formatting", () => openCfDialog(), "cf"),
-      tb("dv", "Data validation: dropdown lists and allowed values", () => openDvDialog(), "dv"),
+      named("Data validation", tb("dv", "Data validation: dropdown lists and allowed values", () => openDvDialog(), "dv")),
       tb("note", "Insert or edit a note (Shift+F2)", () => openNoteDialog(), "note"),
       tb("chart", "Insert a chart from the selected data", () => openChartDialog(null), "chart"),
       drop("sigma", `AutoSum and other totals (${MOD === "⌘" ? "⌥=" : "Alt+="})`, (e) => openMenu(sumItems(), { anchor: e.currentTarget }), "autosum"),
@@ -5753,17 +5728,15 @@
     const fileIn = h("input", { type: "file", accept: ".csv,.tsv,.tab,.txt,.xlsx,.xlsm,.ods,.json,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet,application/json", hidden: true, multiple: true });
     listen(fileIn, "change", () => { const fs = [...fileIn.files]; fileIn.value = ""; if (fs.length) openFiles(fs); });
     ui.emptyErr = h("p", { class: "ed-sheet-err", role: "alert", hidden: true });
-    ui.empty = h("div", { class: "ed-sheet-empty" },
-      h("div", { class: "ed-sheet-drop", role: "button", tabindex: "0", "aria-label": "Open a spreadsheet", onClick: () => fileIn.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } } },
-        h("span", { class: "ed-sheet-drop-ico" }, ico("sheet", 30)),
-        h("b", { text: "Open a spreadsheet" }),
-        h("span", { class: "ed-sheet-drop-sub", text: TOUCH ? "Excel, OpenDocument, CSV, TSV or JSON." : "Drop a file here, choose one, or paste. Excel, OpenDocument, CSV, TSV or JSON." }),
-        h("span", { class: "ed-sheet-drop-sub ed-sheet-drop-priv", text: "Files stay on this device." })),
-      ui.emptyErr,
-      h("div", { class: "ed-sheet-empty-actions" },
-        h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--primary", onClick: () => fileIn.click() }, ico("fileIn", 16), h("span", { text: "Choose a file" })),
-        h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-newblank", onClick: () => newBlank() }, ico("plus", 16), h("span", { text: "New blank sheet" })),
-        h("button", { type: "button", class: "ed-sheet-btn ed-sheet-btn--ghost ed-sheet-sample", onClick: () => openSample() }, h("span", { text: "Try a sample" }))));
+    ui.empty = FR.home({
+      cls: "ed-sheet-empty", icon: ico("sheet", 28), title: "Open a spreadsheet",
+      sub: `${TOUCH ? "Tap to choose a file." : "Drop a file here, click to choose one, or paste."} Excel, OpenDocument, CSV, TSV or JSON.`,
+      open: () => fileIn.click(), error: ui.emptyErr, recent: ui.frame.recent,
+      actions: [
+        { label: "New blank spreadsheet", icon: ico("plus", 16), primary: true, cls: "ed-sheet-newblank", run: () => newBlank() },
+        { label: "Try a sample", cls: "ed-sheet-sample", run: () => openSample() },
+      ],
+    });
 
     // sheet tabs and status
     ui.tabs = h("div", { class: "ed-sheet-tabs", role: "tablist", "aria-label": "Sheets" });
@@ -5953,7 +5926,6 @@
       ZH = ZR ? rowTop(ZR) : 0; ZW = ZC ? cx[ZC] : 0;
       return ZR;
     }
-    const fz = () => ZR;
     /* Row layout. Rows are RH tall unless the file, wrapped text or a large font made one taller; then tops[i] holds the offset of
        display row i, rebuilt only when heights or the filter change, so a sheet without taller rows pays nothing. */
     function lay() {
@@ -7958,7 +7930,7 @@
       const hc = html && /<table/i.test(html) ? parseHtmlClip(html) : null;
       const m = (hc && hc.rows) || (text ? parseTsv(text) : null);
       if (!m || !m.length) return;
-      const nr = m.length, nc = Math.max(...m.map((r) => r.length));
+      const nr = m.length, nc = maxOf(m.map((r) => r.length));
       if (nr * nc > 2_000_000) { toast("That is too much to paste at once (more than 2 million cells).", "warn"); return; }
       const s = selRange();
       const tile = (s.r1 - s.r0 + 1) % nr === 0 && (s.c1 - s.c0 + 1) % nc === 0 && (s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1) <= 1e6 ? [(s.r1 - s.r0 + 1) / nr, (s.c1 - s.c0 + 1) / nc] : [1, 1];
@@ -8867,10 +8839,6 @@
         if (sh.filter) setFilter(sh, null, "Remove filter");
         else { if (!sh.used().rows) { toast("Type a header row first: row 1 names the columns you filter.", "info"); return; } setFilter(sh, { cols: new Map() }, "Add filter"); toast(TOUCH ? "Tap the arrow in a header cell to filter that column." : "Click the arrow in a header cell to filter that column.", "info"); }
       },
-      toggleFreeze() {
-        const sh = S.cur; if (!sh) return;
-        if (sh.freeze || sh.freezeC) cmd.setFreeze(0, 0); else cmd.setFreeze(1, 0);
-      },
       /** Freeze the top `rows` rows and the left `cols` columns (undefined keeps that part as it is). */
       setFreeze(rows, cols) {
         const sh = S.cur; if (!sh) return;
@@ -9112,18 +9080,6 @@
         { label: `Sort A to Z by ${colName(S.ac)}`, run: () => cmd.sortQuick(true) },
         { label: `Sort Z to A by ${colName(S.ac)}`, run: () => cmd.sortQuick(false) },
         { label: "Sort with options…", run: () => openSortDialog() },
-      ];
-    }
-    function formatItems() {
-      const cur = (S.cur.styleAt(S.ar, S.ac) || {});
-      return [
-        ...FORMATS.map(([v, l]) => ({ label: l, checked: (cur.fmt || "gen") === v, run: () => cmd.format(v) })),
-        { sep: true },
-        { label: "Align left", checked: cur.al === "l", run: () => cmd.align("l") },
-        { label: "Align center", checked: cur.al === "c", run: () => cmd.align("c") },
-        { label: "Align right", checked: cur.al === "r", run: () => cmd.align("r") },
-        { sep: true },
-        { label: "Column width…", run: () => openWidthDialog() },
       ];
     }
     function cellMenuItems(kind) {
@@ -9490,13 +9446,14 @@
         actions, focusBtn: "Save",
       });
     }
-    function confirmNew() {
-      if (!book.sheets.length) return;
-      dialog({
-        title: "Start a new workbook?", cls: "ed-sheet-dlg--sm", focusBtn: "Cancel",
-        body: h("p", { class: "ed-sheet-dlg-text", text: "This closes every sheet and clears your undo history. Export first to keep this workbook." }),
-        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Start new", kind: "primary", onClick: (c) => { c.close(); clearAll(); } }],
-      });
+    /** Put the open workbook away and show the home screen: a blank one, a file, Recent. */
+    async function newWorkbook() {
+      if (S.editing) commitEdit(0, 0);
+      if (!(await ui.frame.leave())) return;
+      await ui.frame.closeDoc();
+      if (disposed) return;
+      clearAll();
+      ui.empty.querySelector(".ed-sheet-newblank").focus({ preventScroll: true });
     }
     function openHelp() {
       if (TOUCH) {
@@ -9554,7 +9511,7 @@
       addKey(Math.min(S.ac, Math.max(0, u.cols - 1)));
       hdr.addEventListener("change", () => rows.forEach((k) => fill(k.sel)));
       dialog({
-        title: "Sort the sheet", cls: "ed-sheet-dlg--sm",
+        title: "Sort the sheet",
         body: h("div", { class: "ed-sheet-form" },
           list, addBtn,
           h("label", { class: "ed-sheet-check" }, hdr, "Row 1 is a header (keep it on top)"),
@@ -10256,7 +10213,7 @@
         const m = text ? parseTsv(text) : null;
         if (!m || !m.length) { toast(TOUCH ? "Nothing to paste yet. Copy cells first." : `Copy cells first, then paste special.`, "info"); return 0; }
         if (mode === "formats") { toast("Formats can be pasted only from cells copied in this editor.", "info"); return 0; }
-        nr = m.length; nc = Math.max(...m.map((r) => r.length));
+        nr = m.length; nc = maxOf(m.map((r) => r.length));
         for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
           const r = mode === "transpose" ? s.r0 + j : s.r0 + i, c = mode === "transpose" ? s.c0 + i : s.c0 + j;
           if (r >= MAXR || c >= MAXC) continue;
@@ -10475,12 +10432,6 @@
         const items = pivotItems(sh, P, L, null);
         P.auto = items.every((it) => { const v = sh.get(it.r, it.c), w = it.a.v; return v === w || (typeof v === "number" && typeof w === "number" && Math.abs(v - w) <= 1e-9 * Math.max(1, Math.abs(w))) || (isErr(v) && isErr(w) && v.code === w.code); });
       }
-    }
-    function setPivots(sh, list, label, extra) {
-      const before = sh.pivots;
-      sh.pivots = list;
-      markDirty(sh, "meta");
-      pushHist({ label, size: 1, sheetId: sh.id, undo: () => { sh.pivots = before; markDirty(sh, "meta"); if (extra) extra.undo(); afterChange(); }, redo: () => { sh.pivots = list; markDirty(sh, "meta"); if (extra) extra.redo(); afterChange(); } });
     }
     function deletePivot(sh, P) {
       const items = [];
@@ -11175,6 +11126,7 @@
         toast(`Added ${plural(added.length, "sheet")}: ${added.map((s) => s.name).join(", ")}.`, "ok");
       }
       afterChange();
+      if (fresh) ui.frame.pristine();
       for (const n of notes) toast(n, "warn");
       focusGrid();
     }
@@ -11191,6 +11143,7 @@
       switchSheet(sh);
       setSel(0, 0);
       afterChange();
+      ui.frame.pristine();
     }
     function openSample() {
       book = sampleBook();
@@ -11203,8 +11156,9 @@
       switchSheet(book.sheets[0]);
       setSel(1, 0);
       afterChange();
+      ui.frame.pristine();
     }
-    async function clearAll() {
+    function clearAll() {
       if (S.editing) cancelEdit();
       closeFind();
       book = new Book();
@@ -11214,9 +11168,6 @@
       hist.list = []; hist.i = -1; hist.cells = 0;
       S.views.clear();
       dirty.sheets.clear(); dirty.meta = false;
-      clearTimeout(saveT);
-      await saveChain;
-      await idb.clear();
       ui.tabs.textContent = "";
       ui.stat.textContent = "";
       refreshTop();
@@ -11398,6 +11349,7 @@
                 const x = EXPORTS.find((e) => e.id === fmt);
                 const name = `${stemOf(nameIn.value || S.name)}.${x.ext}`;
                 download(res.blob, name, x.mime);
+                if (/^(xlsx|ods|pdf|json)$/.test(fmt) || book.sheets.length === 1) ui.frame.exported(); // CSV and TSV hold one sheet
                 c.close();
                 toast(`Saved ${name} (${fmtBytes(res.blob.size)})${res.verified ? ", checked by the engine" : ""}.${res.note ? ` ${res.note}` : ""}`, res.note ? "warn" : "ok");
                 if (typeof ctx.sound === "function") ctx.sound("save");
@@ -11418,50 +11370,54 @@
 
     /* ------------------------------------------------ session (IndexedDB, in row chunks so a big sheet saves in pieces) */
     const dirty = { meta: false, sheets: new Map() };
-    let saveT = 0, saveChain = Promise.resolve();
+    let saveChain = Promise.resolve();
     function markRow(sh, r) { let d = dirty.sheets.get(sh.id); if (!d) dirty.sheets.set(sh.id, (d = { rows: new Set(), all: false })); d.rows.add(Math.floor(r / CHUNK)); }
     function markDirty(sh, what) {
       S.cfSeq++;
       if (what === "allsheets") { for (const s of book.sheets) markDirty(s, "all"); dirty.meta = true; }
       else if (sh) { let d = dirty.sheets.get(sh.id); if (!d) dirty.sheets.set(sh.id, (d = { rows: new Set(), all: false })); if (what === "all") d.all = true; d.meta = true; dirty.meta = true; }
       else dirty.meta = true;
-      clearTimeout(saveT);
-      if (book.sheets.length) ui.frame.status("saving");
-      saveT = setTimeout(() => { saveChain = saveChain.then(saveSession).then(savedOk, savedFail); }, 700);
+      ui.frame.touch();
     }
-    const savedOk = () => { if (!disposed) ui.frame.status(book.sheets.length ? "saved" : ""); };
-    const savedFail = () => { if (!disposed) ui.frame.status("error"); };
-    /** ⌘S: write what is pending now. */
-    function saveNowAll() {
-      clearTimeout(saveT);
+    /** Save what changed. One save after another: each takes its document's storage now, in case another document opens. */
+    function saveSession() {
+      const kv = docs.kv;
       dirty.meta = true;
-      saveChain = saveChain.then(saveSession).then(() => true, () => false);
+      saveChain = saveChain.catch(() => {}).then(() => writeSession(kv));
       return saveChain;
     }
-    async function saveSession() {
-      if (disposed && !book.sheets.length) return;
+    async function writeSession(kv) {
       if (!book.sheets.length) return;
       const todo = new Map(dirty.sheets);
       const doMeta = dirty.meta;
       dirty.sheets.clear(); dirty.meta = false;
+      try { await writeChanges(kv, todo, doMeta); }
+      catch (e) { // not stored: these changes are still waiting
+        for (const [id, d] of todo) { const now = dirty.sheets.get(id); if (now) { now.all = now.all || d.all; for (const r of d.rows) now.rows.add(r); } else dirty.sheets.set(id, d); }
+        dirty.meta = true;
+        throw e;
+      }
+    }
+    async function writeChanges(kv, todo, doMeta) {
       // whole-row and whole-column looks: [index, [look fields]] pairs
       const looksOut = (m) => [...m].slice(0, ROWCOL.rows).map(([i, s]) => [i, [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk, s.gd]]);
       const meta = {
-        v: 2, name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec], names: book.nameList().slice(0, NAMES_MAX),
+        v: 2, t: Date.now(), name: S.name, active: S.cur ? S.cur.id : null, sel: [S.ar, S.ac, S.er, S.ec], names: book.nameList().slice(0, NAMES_MAX),
         sheets: book.sheets.map((s) => ({ id: s.id, name: s.name, freeze: +s.freeze || 0, fc: +s.freezeC || 0, hr: [...s.hiddenR].slice(0, ROWCOL.rows), hc: [...s.hiddenC].slice(0, 2000), or: [...s.outR].slice(0, ROWCOL.rows), oc: [...s.outC].slice(0, 2000), cf: s.cf.map(cfClean).filter(Boolean), dv: s.dv.map(dvClean).filter(Boolean), notes: [...s.notes].slice(0, NOTE_MAX), charts: s.charts.map(chartClean).filter(Boolean), pv: s.pivots.map((P) => { const Q = pivotClean(P); if (Q && P.auto === false) Q.auto = 0; return Q; }).filter(Boolean), colW: s.colW.slice(0, 2000),
           merges: s.merges.map((g) => [g.r0, g.c0, g.r1, g.c1]), rowLooks: looksOut(s.rowSt), colLooks: looksOut(s.colSt), rowBase: [...s.rowBase].slice(0, 20000), filter: s.filter ? [...s.filter.cols].map(([c, set]) => [c, [...set]]) : null, fconds: s.filter && s.filter.conds ? [...s.filter.conds] : null, chunks: Math.ceil(s.rows.length / CHUNK) })),
       };
       const live = new Set(book.sheets.map((s) => s.id));
+      let pairs = [], rows = 0; // a small change is stored in one go, which still works while the tab closes
       for (const [id, d] of todo) {
         const sh = book.sheetById(id);
         if (!sh) continue;
         const n = Math.ceil(sh.rows.length / CHUNK);
         const chunks = d.all ? [...Array(n).keys()] : [...d.rows].filter((i) => i < n);
         // a few chunks per transaction, with a breath between, so typing stays smooth while a big sheet saves
-        for (let i = 0; i < chunks.length; i += 4) {
-          const pairs = chunks.slice(i, i + 4).map((k) => [`rows:${id}:${k}`, sh.rows.slice(k * CHUNK, (k + 1) * CHUNK)]);
-          await idb.setMany(pairs);
-          if (chunks.length > 4) await tick(0);
+        for (const k of chunks) {
+          if (rows === 4) { await kv.write(pairs); pairs = []; rows = 0; await tick(0); }
+          pairs.push([`rows:${id}:${k}`, sh.rows.slice(k * CHUNK, (k + 1) * CHUNK)]);
+          rows++;
         }
         const fx = [];
         for (const F of sh.fx.values()) fx.push([F.r, F.c, F.src, F.keep ? 1 : 0, F.spill ? [F.spill.rows, F.spill.cols] : 0]);
@@ -11473,16 +11429,18 @@
           if (ix === undefined) { ix = table.length; at.set(s, ix); table.push(s === PLAIN ? 0 : [s.b, s.i, s.u, s.sk, s.wr, s.al, s.va, s.fmt, s.fg, s.bg, s.sz, s.bd, s.bk, s.gd]); }
           flat[w++] = keyR(k); flat[w++] = keyC(k); flat[w++] = ix;
         }
-        await idb.setMany([[`fx:${id}`, fx], [`st2:${id}`, { table, flat }]]);
+        pairs.push([`fx:${id}`, fx], [`st2:${id}`, { table, flat }]);
       }
       if (doMeta || todo.size) {
-        const keys = await idb.keys();
+        await kv.write([...pairs, ["meta", meta]]);
+        const keys = await kv.keys();
         const stale = keys.filter((k) => { const m = /^(rows|fx|st|st2):([^:]+)(?::(\d+))?$/.exec(k); if (!m) return false; if (!live.has(m[2])) return true; if (m[1] === "rows") { const s = meta.sheets.find((x) => x.id === m[2]); return +m[3] >= s.chunks; } return false; });
-        await idb.setMany([["meta", meta]], stale);
+        if (stale.length) await kv.del(stale);
       }
     }
     async function restoreSession() {
-      const meta = await idb.get("meta");
+      const kv = docs.kv;
+      const meta = await kv.get("meta");
       if (!meta || (meta.v !== 1 && meta.v !== 2) || !Array.isArray(meta.sheets) || !meta.sheets.length) return false;
       const b = new Book();
       const revive = (v) => (v && typeof v === "object" && typeof v.code === "string" ? errOf(v.code) || v.code : v);
@@ -11500,23 +11458,23 @@
         sh.pivots = (Array.isArray(m.pv) ? m.pv : []).slice(0, PIVOT_LIMIT.pivots).map((x) => { const P = pivotClean(x); if (P && x.auto === 0) P.auto = false; return P; }).filter(Boolean);
         sh.colW = Array.isArray(m.colW) ? m.colW : [];
         for (let k = 0; k < (m.chunks || 0); k++) {
-          const part = await idb.get(`rows:${m.id}:${k}`);
+          const part = await kv.get(`rows:${m.id}:${k}`);
           if (!Array.isArray(part)) continue;
           part.forEach((row, i) => { if (row) { for (let c = 0; c < row.length; c++) { const v = row[c]; if (v && typeof v === "object") row[c] = revive(v); } sh.rows[k * CHUNK + i] = row; } });
         }
         b.sheets.push(sh);
-        const st2 = await idb.get(`st2:${m.id}`);
+        const st2 = await kv.get(`st2:${m.id}`);
         if (st2 && Array.isArray(st2.table) && st2.flat) {
           const looks = st2.table.map((a) => (Array.isArray(a) ? style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12], gd: a[13] }) : a === 0 ? PLAIN : null));
           const f = st2.flat;
           for (let i = 0; i + 2 < f.length; i += 3) { const s = looks[f[i + 2]]; if (s) sh.st.set(key(f[i], f[i + 1]), s); }
-        } else for (const [r, c, s0, al, fmt] of (await idb.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
+        } else for (const [r, c, s0, al, fmt] of (await kv.get(`st:${m.id}`)) || []) { const s = style({ b: s0, al, fmt }); if (s) sh.st.set(key(r, c), s); }
         // whole-row and whole-column looks (sessions saved before them have none)
         const looksIn = (arr, max, into) => { if (Array.isArray(arr)) for (const e of arr.slice(0, ROWCOL.rows)) { if (!Array.isArray(e) || !Array.isArray(e[1]) || !(e[0] >= 0 && e[0] < max)) continue; const a = e[1]; const st = style({ b: a[0], i: a[1], u: a[2], sk: a[3], wr: a[4], al: a[5], va: a[6], fmt: a[7], fg: a[8], bg: a[9], sz: a[10], bd: a[11], bk: a[12], gd: a[13] }); if (st) into.set(e[0] | 0, st); } };
         looksIn(m.rowLooks, MAXR, sh.rowSt); looksIn(m.colLooks, MAXC, sh.colSt);
         if (Array.isArray(m.merges)) sh.setMerges(cleanMerges(m.merges.filter((g) => Array.isArray(g) && g.length === 4).map((g) => ({ r0: +g[0], c0: +g[1], r1: +g[2], c1: +g[3] }))).list);
         if (Array.isArray(m.rowBase)) for (const e of m.rowBase) if (Array.isArray(e) && e[0] >= 0 && e[0] < MAXR && e[1] > 0 && e[1] < 5000) sh.rowBase.set(e[0] | 0, +e[1]);
-        sh._fx = (await idb.get(`fx:${m.id}`)) || [];
+        sh._fx = (await kv.get(`fx:${m.id}`)) || [];
         if (m.filter) sh.filter = { cols: new Map(m.filter.map(([c, arr]) => [c, new Set(arr)])), conds: new Map((Array.isArray(m.fconds) ? m.fconds : []).filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < MAXC).map(([c, x]) => [c, fcondClean(x)]).filter((x) => x[1]).slice(0, 200)) };
       }
       if (Array.isArray(meta.names)) for (const e of meta.names.slice(0, NAMES_MAX)) if (Array.isArray(e) && validName(e[0]) && typeof e[1] === "string" && e[1].length < 4000) b.setName(e[0], e[1]);
@@ -11530,6 +11488,7 @@
       for (const sh of book.sheets) if (sh.filter) applyFilter(sh);
       switchSheet(act, true);
       if (Array.isArray(meta.sel)) setSel(meta.sel[0] || 0, meta.sel[1] || 0, meta.sel[2] || 0, meta.sel[3] || 0);
+      afterChange();
       return true;
     }
 
@@ -12049,11 +12008,6 @@
       listen(root, "drop", (e) => { root.classList.remove("is-drop"); const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])]; if (fs.length) { e.preventDefault(); openFiles(fs); } });
     }
 
-    /* ------------------------------------------------ save when the tab hides */
-    const flush = () => { if (dirty.meta || dirty.sheets.size) { clearTimeout(saveT); saveChain = saveChain.then(saveSession).catch(() => {}); } return saveChain; };
-    listen(document, "visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
-    listen(window, "pagehide", flush);
-
     /* ------------------------------------------------ the test and automation surface */
     const parseRef = (ref) => {
       const m = /^(?:(?:'((?:[^']|'')+)'|([^!]+))!)?\$?([A-Z]{1,3})\$?(\d+)$/i.exec(String(ref).trim());
@@ -12107,7 +12061,7 @@
       engineDecode: (bytes, fmt) => engine.decodeTable(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), fmt),
       openFile: (file) => openFiles([file]),
       sample: openSample, newBlank, clearAll, openExport,
-      saveNow: (all) => { markDirty(null, all ? "allsheets" : "meta"); return flush(); },
+      saveNow: (all) => { markDirty(null, all ? "allsheets" : "meta"); return ui.frame.flush(true); },
       cellCenter(ref) { const { sh, r, c } = parseRef(ref); if (sh !== S.cur) switchSheet(sh, true); const b = cellRect(r, c); const rr = ui.scroll.getBoundingClientRect(); return { x: rr.left + b.x + Math.min(b.w, 60) / 2, y: rr.top + b.y + b.h / 2 }; },
       /** A cell's box in canvas pixels (CSS px), and the colour of the canvas at an offset from its top-left. For tests. */
       cellBox(ref) { const { sh, r, c } = parseRef(ref); if (sh !== S.cur) switchSheet(sh, true); return cellRect(r, c); },
@@ -12138,16 +12092,13 @@
     boot = (async () => {
       if (ctx.file) await openFiles([ctx.file]);
       else {
-        let ok = false;
-        try { ok = await restoreSession(); } catch { ok = false; }
-        if (ok && !disposed) { afterChange(); toast("Restored your last session. New clears it.", "info"); focusGrid(); }
+        if ((await ui.frame.start()) && !disposed) focusGrid();
       }
       refreshTop();
       root.dataset.ready = "true";
     })().catch((e) => { root.dataset.ready = "true"; toast(e && e.message ? e.message : "The editor could not start.", "err"); });
 
     return () => {
-      try { if (book.sheets.length) flush(); } catch { /* ignore */ }
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       if (autoT) cancelAnimationFrame(autoT);

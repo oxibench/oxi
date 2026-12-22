@@ -44,7 +44,6 @@
   const MOD = isMac ? "⌘" : "Ctrl+";
   const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 2 : 1)} MB`);
   const stem = (n) => String(n || "image").replace(/\.[^.]+$/, "") || "image";
-  const raf = (fn) => requestAnimationFrame(fn);
   const deg = (r) => (r * 180) / Math.PI;
   const rad = (d) => (d * Math.PI) / 180;
 
@@ -78,7 +77,6 @@
     underline: ["M6 4v6a6 6 0 0 0 12 0V4", "M4 20h16"],
     strike: ["M16 6.5A4.5 4.5 0 0 0 12 4.5c-2.5 0-4 1.4-4 3.2 0 1.6 1 2.6 3 3.3", "M4 12h16", "M15.4 14.2c.4.5.6 1.1.6 1.8 0 2-1.8 3.5-4 3.5a4.6 4.6 0 0 1-4.5-2.6"],
     caps: ["M2.5 18L7 6l4.5 12", "M4.2 14h5.6", "M13.5 18L17 9l3.5 9", "M14.7 15.2h4.6"],
-    ruler: ["M3 8h18v8H3z", "M7 8v3", "M11 8v4", "M15 8v3", "M19 8v4"],
     guides: ["M8 3v18", "M3 15h18", "M14 3v2", "M14 8v2"],
     triangle: ["M12 4l9 16H3z"],
     polygon: ["M12 3l8.5 6.2-3.3 10H6.8l-3.3-10z"],
@@ -247,7 +245,6 @@
     ["Effects", [["vignette", "Vignette", -100, 100], ["grain", "Grain", 0, 100], ["fade", "Fade", 0, 100], ["pixelate", "Pixelate", 0, 100]]],
   ];
   const ADJ_KEYS = ADJ_GROUPS.flatMap((g) => g[1].map((a) => a[0]));
-  const ADJ_LABEL = Object.fromEntries(ADJ_GROUPS.flatMap((g) => g[1].map((a) => [a[0], a[1]])));
   const SPLIT_KEYS = ["splitSH", "splitSS", "splitHH", "splitHS"];
 
   const FILTERS = [
@@ -273,12 +270,6 @@
     { id: "silver", name: "Silver", p: { saturation: -100, fade: 40, contrast: -10, highlights: 10 } },
   ];
   const FILTER_BY_ID = Object.fromEntries(FILTERS.map((f) => [f.id, f]));
-
-  const CANVAS_PRESETS = [
-    ["Instagram post", 1080, 1080], ["Instagram portrait", 1080, 1350], ["Story / Reel", 1080, 1920],
-    ["YouTube thumbnail", 1280, 720], ["Full HD", 1920, 1080], ["A4 at 150 dpi", 1240, 1754],
-    ["Letter at 150 dpi", 1275, 1650], ["Twitter / X post", 1600, 900], ["Open Graph", 1200, 630],
-  ];
 
   /** Crop presets: the frame keeps the shape and Apply resizes the result to exactly these pixels. */
   const CROP_SIZES = [
@@ -742,39 +733,6 @@ void main() {
       wk.postMessage({ type: "cut", id: 1, w, h: hh, data: data.buffer, tol: o.tol, rect: o.rect || null, strokes: o.strokes || [] }, [data.buffer]);
     });
   }
-
-  /* ================================================================ IndexedDB session store */
-  const DB_NAME = "oxi-image-editor";
-  let dbP = null;
-  function db() {
-    if (!dbP) {
-      dbP = new Promise((res, rej) => {
-        const r = indexedDB.open(DB_NAME, 1);
-        r.onupgradeneeded = () => { r.result.createObjectStore("kv"); r.result.createObjectStore("srcs"); };
-        r.onsuccess = () => res(r.result);
-        r.onerror = () => rej(r.error);
-      });
-      dbP.catch(() => { dbP = null; });
-    }
-    return dbP;
-  }
-  async function idb(store, mode, fn) {
-    const d = await db();
-    return new Promise((res, rej) => {
-      const tx = d.transaction(store, mode);
-      const os = tx.objectStore(store);
-      let out;
-      Promise.resolve(fn(os)).then((r) => { out = r; });
-      tx.oncomplete = () => res(out && typeof out === "object" && "result" in out ? out.result : out);
-      tx.onerror = () => rej(tx.error);
-      tx.onabort = () => rej(tx.error);
-    });
-  }
-  const idbGet = (store, key) => idb(store, "readonly", (os) => os.get(key));
-  const idbKeys = (store) => idb(store, "readonly", (os) => os.getAllKeys());
-  const idbPut = (store, key, val) => idb(store, "readwrite", (os) => { os.put(val, key); });
-  const idbDel = (store, key) => idb(store, "readwrite", (os) => { os.delete(key); });
-  const idbClear = (store) => idb(store, "readwrite", (os) => { os.clear(); });
 
   /* ================================================================ engine (Rust → wasm) */
   async function engineRun(job, files, moduleName, onHandle) {
@@ -2207,6 +2165,10 @@ void main() {
     const V = { z: 1, x: 0, y: 0 };
     const sources = new Map();
     let set = structuredClone(DEFAULTS);
+    const docs = window.OXI_EDSTORE.shelf("image", window.OXI_EDSTORE.database("oxi-image-editor", ["kv", "srcs"]), {
+      shared: ["settings", "fonts"],
+      legacy: async (kv) => { const x = await kv.get("session"); return x && x.doc ? { name: x.doc.name } : null; },
+    });
     let act = null;
 
     /** dblclick for the mouse, a second tap within 400 ms for touch (phones send dblclick unreliably). */
@@ -2247,7 +2209,7 @@ void main() {
       S.doc.name = next;
       for (const e of S.hist) e.doc.name = next;
       updateMeta();
-      saveSoon();
+      fr.touch();
     });
     const zoomLbl = h("button", { type: "button", class: "ed-image-zoomlbl", title: "Zoom options", "aria-haspopup": "menu", onClick: () => openMenu(zoomLbl, zoomItems()) }, "100%");
     const zoomOutB = ibtn("zoomOut", "Zoom out", () => zoomBy(1 / 1.25), { title: `Zoom out (${MOD}−)`, cls: "ed-image-hide-xs" });
@@ -2265,31 +2227,6 @@ void main() {
     const sctx = canvas.getContext("2d");
     const textEd = h("textarea", { class: "ed-image-textedit", spellcheck: "false", "aria-label": "Edit text", rows: "1", hidden: true });
     const emptyErr = h("p", { class: "ed-image-err", role: "alert", hidden: true });
-    const emptyEl = h("div", { class: "ed-image-empty" },
-      h("div", {
-        class: "ed-image-drop", role: "button", tabindex: "0", "aria-label": "Open an image",
-        onClick: (e) => { if (e.target.closest("button")) return; pick("open"); },
-        onKeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick("open"); } },
-      },
-        h("span", { class: "ed-image-drop-ico" }, icon("image", 30)),
-        h("h2", { text: "Open a photo" }),
-        h("p", { text: `${coarse ? "Choose a photo, or paste one." : "Drop an image here, paste one, or choose a file."} JPEG, PNG, WebP, HEIC, SVG and more.` }),
-        h("div", { class: "ed-image-row ed-image-row--c" },
-          tbtn("Choose image", () => pick("open"), { primary: true, icon: "open" }),
-          tbtn("Try a sample", () => openSample(), { icon: "sparkle" })),
-      ),
-      h("div", { class: "ed-image-blank" },
-        h("span", { class: "ed-image-lbl", text: "Or start from a design" }),
-        h("button", { type: "button", class: "ed-image-tplopen", onClick: () => openStudio("openTemplates") },
-          h("span", { class: "ed-image-tplopen-ico" }, icon("template", 22)),
-          h("span", {}, h("b", { text: "Browse templates" }), h("small", { text: "Posts, stories, thumbnails, banners, posters, cards and invitations" }))),
-        h("span", { class: "ed-image-lbl", text: "Or start with a blank canvas" }),
-        h("div", { class: "ed-image-chips" },
-          NEW_PRESETS.slice(0, 4).map(([n, w, hh]) => h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas(n) }, h("b", { text: n }), h("small", { text: `${w} × ${hh}` }))),
-          h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas("custom") }, h("b", { text: "Custom size" }), h("small", { text: "Any size, colour or transparent" })))),
-      emptyErr,
-      h("p", { class: "ed-image-private", text: "Files stay on this device." }),
-    );
     const cropBar = h("div", { class: "ed-image-floatbar", hidden: true },
       tbtn("Reset", () => { initCrop(); syncPanelSoft(); requestDraw(); }),
       tbtn("Cancel", () => cancelCrop()),
@@ -2314,7 +2251,7 @@ void main() {
       h("div", { class: "ed-image-seg", role: "radiogroup", "aria-label": "Refine with" }, cutModeBtns),
       tbtn("Done", () => setCut(null), { primary: true, icon: "check", title: "Stop refining (Esc)" }));
     const dropHint = h("div", { class: "ed-image-drophint", hidden: true }, icon("plus", 20), h("span", { text: "Drop to add as a layer" }));
-    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, emptyEl, cropBar, slotBar, maskBar, cutBar, busyEl, dropHint);
+    const stage = h("main", { class: "ed-image-stage" }, canvas, textEd, cropBar, slotBar, maskBar, cutBar, busyEl, dropHint);
     const tabsEl = h("div", { class: "ed-image-tabs", role: "tablist", "aria-label": "Inspector" });
     const panel = h("div", { class: "ed-image-panel", role: "tabpanel", tabindex: "-1" });
     const sheetGrip = h("button", { type: "button", class: "ed-image-grip", "aria-label": "Show or hide the panel", onClick: () => setSheet(!S.sheet) });
@@ -2325,18 +2262,33 @@ void main() {
     const FR = window.OXI_EDFRAME;
     const fr = FR.create({
       editor: "image", root, ctx, title: "Image editor", name: nameEl, ext: extEl, meta: metaEl,
-      back: { run: () => goBack() },
       undo: { run: () => undo() }, redo: { run: () => redo() },
       extra: [zoomOutB, zoomLbl, zoomInB, compareB], extraLabel: "View",
       open: { run: () => pick("open"), label: "Open an image" },
-      newDoc: { run: () => askNew(), label: "New image", title: "New image (closes this one)", cls: "ed-image-newb" },
+      newDoc: { run: () => newImage(), label: "New image", title: "New image", cls: "ed-image-newb" },
       help: { run: () => openHelp() },
       exportBtn: { run: () => openExport(), cls: "ed-image-exportb" },
       menu: () => fileItems(), moreLabel: "File and more", moreCls: "ed-image-ib",
-      save: () => saveNow(),
+      doc: { docs, name: () => (S.doc ? S.doc.name || "Untitled" : null), save: saveSession, restore: restoreSession, reset: closeImage, blank: () => !S.doc.layers.length },
     });
     topEl.replaceWith(fr.header);
-    const undoB = fr.undo, redoB = fr.redo, newB = fr.newDoc;
+    const emptyEl = FR.home({
+      cls: "ed-image-empty", icon: icon("image", 30), title: "Open a photo",
+      sub: `${coarse ? "Choose a photo, or paste one." : "Drop an image here, paste one, or choose a file."} JPEG, PNG, WebP, HEIC, SVG and more.`,
+      open: () => pick("open"), error: emptyErr, recent: fr.recent,
+      actions: [{ label: "Choose image", primary: true, icon: icon("open", 16), run: () => pick("open") }, { label: "Try a sample", icon: icon("sparkle", 16), run: () => openSample() }],
+      more: h("div", { class: "ed-image-blank" },
+        h("h2", { text: "Start from a design" }),
+        h("button", { type: "button", class: "ed-image-tplopen", onClick: () => openStudio("openTemplates") },
+          h("span", { class: "ed-image-tplopen-ico" }, icon("template", 22)),
+          h("span", {}, h("b", { text: "Browse templates" }), h("small", { text: "Posts, stories, thumbnails, banners, posters, cards and invitations" }))),
+        h("h2", { text: "Start with a blank canvas" }),
+        h("div", { class: "ed-image-chips" },
+          NEW_PRESETS.slice(0, 4).map(([n, w, hh]) => h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas(n) }, h("b", { text: n }), h("small", { text: `${w} × ${hh}` }))),
+          h("button", { type: "button", class: "ed-image-chip", onClick: () => openNewCanvas("custom") }, h("b", { text: "Custom size" }), h("small", { text: "Any size, colour or transparent" })))),
+    });
+    stage.append(emptyEl);
+    const undoB = fr.undo, redoB = fr.redo;
     const toolsFit = FR.fit(toolsEl, { cls: "ed-image-tool", iconSize: 20, label: "More tools" });
     mount.append(root);
 
@@ -2368,7 +2320,7 @@ void main() {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(stageW * dpr); canvas.height = Math.round(stageH * dpr);
       canvas.style.width = `${stageW}px`; canvas.style.height = `${stageH}px`;
-      if (S.fit) fitView(); else requestDraw();
+      if (S.fit) fitView(); else { if (S.doc) keepInView(); requestDraw(); } // a smaller window must not leave the picture outside it
     }
     const ro = new ResizeObserver(() => resizeStage());
     ro.observe(stage);
@@ -2395,6 +2347,12 @@ void main() {
       requestDraw();
     }
     const zoomBy = (f, cx, cy) => zoomTo(V.z * f, cx, cy);
+    /** Panning stops while a strip of the picture is still on screen: a swipe must not leave a blank stage. */
+    function keepInView() {
+      const w = S.doc.w * V.z, h = S.doc.h * V.z, mx = Math.min(80, w), my = Math.min(80, h);
+      V.x = clamp(V.x, mx - w, stageW - mx);
+      V.y = clamp(V.y, my - h, stageH - my);
+    }
     function updateZoom() { zoomLbl.textContent = pctFmt(V.z); if (S.editing) positionTextEd(); }
 
     /* ---------------------------------------------------------- preview pipeline */
@@ -2865,11 +2823,6 @@ void main() {
         if (L.type === "image") { const s = sources.get(L.src); if (!s || s.w * s.h > DETAIL_MAX_PIXELS) return false; }
       }
       return true;
-    }
-    function dropDetail() {
-      detail.gen++;
-      detail.canvas = null; detail.stale = true; detail.layers.clear();
-      if (detail.timer) { clearTimeout(detail.timer); detail.timer = 0; }
     }
     /** The part of the document on screen (document units), padded, clipped to the document. */
     function detailRect() {
@@ -3362,12 +3315,11 @@ void main() {
       else (L.strokes = L.strokes || []).push(op);
     }
     function dropLayer(id) { const i = idxOf(id); if (i >= 0) S.doc.layers.splice(i, 1); if (S.sel === id) S.sel = null; }
-    /** A canvas made into a source (a colour-range mask): kept in memory and with the session. */
+    /** A canvas made into a source (a colour-range mask). */
     async function addCanvasSource(c, name) {
       const blob = await canvasBlob(c, "image/png");
       const src = { id: uid(), blob, name, type: "image/png", w: c.width, h: c.height, prev: c };
       sources.set(src.id, src);
-      try { await idbPut("srcs", src.id, { blob, name }); } catch { /* storage full or blocked */ }
       return src.id;
     }
 
@@ -3390,7 +3342,7 @@ void main() {
       S.hi = S.hist.length - 1;
       updateUndo();
       updateMeta();
-      saveSoon();
+      fr.touch();
       requestDraw(true);
       if (o.panel !== false) renderPanel(); else sideSoon();
     }
@@ -3410,7 +3362,7 @@ void main() {
       pruneCaches();
       updateUndo();
       updateMeta();
-      saveSoon();
+      fr.touch();
       if (sized) fitView();
       requestDraw(true);
       renderPanel();
@@ -3435,7 +3387,7 @@ void main() {
     }
     function updateMeta() {
       fr.empty(!S.doc);
-      if (!S.doc) { nameEl.value = ""; extEl.textContent = ""; metaEl.textContent = ""; fr.status(""); return; }
+      if (!S.doc) { nameEl.value = ""; extEl.textContent = ""; metaEl.textContent = ""; return; }
       const full = S.doc.name || "Untitled";
       const m = /\.[^.]+$/.exec(full);
       if (document.activeElement !== nameEl) nameEl.value = m ? full.slice(0, m.index) : full;
@@ -3562,6 +3514,7 @@ void main() {
         const k = e.deltaMode === 1 ? 16 : 1;
         V.x -= (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k;
         V.y -= (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * k;
+        keepInView();
         S.fit = false;
         requestDraw();
       }
@@ -4020,7 +3973,7 @@ void main() {
           return;
         }
         case "pan":
-          V.x = act.x0 + p[0] - act.p0[0]; V.y = act.y0 + p[1] - act.p0[1]; S.fit = false; requestDraw(); return;
+          V.x = act.x0 + p[0] - act.p0[0]; V.y = act.y0 + p[1] - act.p0[1]; keepInView(); S.fit = false; requestDraw(); return;
         case "move": {
           if (!L) return;
           if (!act.moved && dist(p, act.p0) < 3) return;
@@ -5130,7 +5083,6 @@ void main() {
       const blob = await canvasBlob(c, png ? "image/png" : "image/jpeg", png ? undefined : 0.95);
       const src = await decodeSource(uid(), blob, orig.name);
       sources.set(src.id, src);
-      try { await idbPut("srcs", src.id, { blob, name: src.name }); } catch { /* storage full or blocked */ }
       L.src = src.id;
       L.slot = { ...L.slot, orig: origId, ox: at.ox, oy: at.oy, zoom };
     }
@@ -6434,16 +6386,24 @@ void main() {
       S.sel = (D.layers[low - 1] || D.layers[low] || {}).id || null;
       commit(set0.size > 1 ? `Delete ${set0.size} layers` : "Delete layer");
     }
+    /** "Text copy", then "Text copy 2": a name no other layer has, so a stack of copies can be told apart. */
+    function copyName(name, taken = new Set(S.doc.layers.map((l) => l.name))) {
+      const base = `${name.replace(/ copy( \d+)?$/, "")} copy`;
+      let out = base;
+      for (let n = 2; taken.has(out); n++) out = `${base} ${n}`;
+      taken.add(out);
+      return out;
+    }
     /** Copies of every selected layer, just above the topmost of them, offset a little; a whole group copies as a new group. */
     function duplicateLayers() {
       const D = S.doc, ids = selIds();
       if (!ids.length) return;
       const off = Math.round(16 * docK());
-      const newGroup = new Map();
+      const newGroup = new Map(), taken = new Set(D.layers.map((l) => l.name));
       const copies = ids.map((id) => {
         const L = layerById(id), c = structuredClone(L);
         c.id = uid();
-        c.name = `${L.name} copy`;
+        c.name = copyName(L.name, taken);
         c.x += off; c.y += off;
         if (L.group) {
           const g = groupById(L.group);
@@ -6469,7 +6429,7 @@ void main() {
       if (!L) return;
       const c = structuredClone(L);
       c.id = uid();
-      c.name = `${L.name} copy`;
+      c.name = copyName(L.name);
       const off = Math.round(16 * docK());
       c.x += off; c.y += off;
       insertLayer(c);
@@ -6671,7 +6631,7 @@ void main() {
         { label: "Export several sizes…", icon: "sizes", onClick: () => openStudio("openSizes"), disabled: !S.doc },
         { label: "Batch edit pictures…", icon: "batch", onClick: () => openStudio("openBatch"), disabled: !S.doc },
         { label: "Copy image", icon: "copy", onClick: () => copyImage(), disabled: !S.doc },
-        { label: "New (close this image)", icon: "trash", onClick: () => askNew(), disabled: !S.doc },
+        { label: "New image", icon: "plus", onClick: () => newImage(), disabled: !S.doc },
       ].map((it) => (it.sep ? it : { ...it, cls: "ed-image-menui" }));
     }
     function zoomItems() {
@@ -6755,10 +6715,12 @@ void main() {
       const body = [list, h("div", { class: "ed-image-sizerow" }, wIn, h("span", { class: "ed-image-x", text: "×" }), hIn),
         seg([["color", "Colour"], ["none", "Transparent"]], "color", (v) => { bgOn = v === "color"; paintBg(); }, "Background"), colorWrap, err];
       let dlg = null;
-      const create = () => {
+      const create = async () => {
         const e = checkSize(w, hh);
         if (e) { err.hidden = false; err.textContent = e; return; }
         dlg.close();
+        if (!(await fr.leave())) return;
+        await fr.closeDoc();
         S.doc = { w, h: hh, bg: bgOn ? bg : null, name: `${name}.png`, size: 0, layers: [] };
         S.sel = null;
         afterOpen(`New canvas ${w} × ${hh}`);
@@ -6992,7 +6954,7 @@ void main() {
         fmtGrid.append(h("button", {
           type: "button", role: "radio", class: "ed-image-fmt", "aria-checked": String(F.id === X.fmt), dataset: { f: F.id },
           onClick: () => { X.fmt = F.id; D.expFmt = F.id; for (const b of fmtGrid.children) b.setAttribute("aria-checked", String(b.dataset.f === F.id)); paint(); },
-        }, h("b", { text: F.label }), F.via === "engine" ? h("small", { text: "engine" }) : null));
+        }, h("b", { text: F.label })));
       }
       const paint = () => {
         const F = EXPORT_BY_ID[X.fmt];
@@ -7087,6 +7049,7 @@ void main() {
           const F = EXPORT_BY_ID[X.fmt];
           const fname = `${X.name}.${F.ext}`;
           if (typeof ctx.download === "function") ctx.download(blob, fname, F.mime);
+          fr.exported();
           if (blob.over) toast(`Exported ${fname} · ${fmtBytes(blob.size)}: even at the lowest quality it is over ${fmtBytes(X.maxKB * 1024)}. Try a smaller size.`, "warn");
           else toast(`Exported ${fname} · ${fmtBytes(blob.size)}${blob.quality != null && X.limit ? ` at quality ${blob.quality} %` : ""}`);
           dlg.close();
@@ -7182,7 +7145,6 @@ void main() {
       if (!already) { const n = await normaliseBlob(file); blob = n.blob; converted = n.converted; }
       const src = await decodeSource(uid(), blob, name);
       sources.set(src.id, src);
-      try { await idbPut("srcs", src.id, { blob: src.blob, name: src.name }); } catch { /* storage full or blocked */ }
       if (converted) toast(`Opened ${converted} with the Oxibench engine`);
       return src;
     }
@@ -7198,7 +7160,7 @@ void main() {
       files = files.filter(Boolean);
       const fonts = files.filter(isFontFile);
       if (fonts.length) { files = files.filter((f) => !isFontFile(f)); await addFontFiles(fonts); }
-      if (!files.length) return;
+      if (!files.length || (!asLayers && !(await fr.leave()))) return;
       setBusy(files.length > 1 ? `Opening ${files.length} images…` : `Opening ${files[0].name || "image"}…`);
       emptyErr.hidden = true;
       let added = 0, newDoc = false, framed = 0;
@@ -7217,6 +7179,7 @@ void main() {
             S.sel = frame.id;
             framed++;
           } else if (!asLayers && !newDoc) {
+            await fr.closeDoc();
             sources.forEach((s, id) => { if (id !== src.id) sources.delete(id); });
             S.doc = { w: src.w, h: src.h, bg: null, name, size: f.size || src.blob.size, layers: [] };
             const L = imageLayerFor(src, false);
@@ -7240,7 +7203,6 @@ void main() {
     function afterOpen(label) {
       S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; S.distort = false;
       setMaskEdit(null, true);
-      pruneSources();
       pcache.clear(); mcache.clear(); dcache.clear(); rcache.clear(); lmcache.clear(); acache.clear(); cache.clear(); tcache.clear(); thumbSrc.clear();
       emptyEl.hidden = true;
       root.classList.add("has-doc");
@@ -7253,7 +7215,7 @@ void main() {
       requestDraw(true);
       renderTabs();
       renderPanel();
-      saveSoon();
+      fr.pristine();
     }
     async function openSample() {
       setBusy("Painting a sample photo…");
@@ -7278,41 +7240,42 @@ void main() {
     function busyProgress(f) { if (S.busy && busyBase) busyText.textContent = `${busyBase} ${Math.round(clamp(f, 0, 1) * 100)}%`; }
 
     /* ---------------------------------------------------------- session */
-    let saveT = 0, setT = 0;
-    function saveSoon() { clearTimeout(saveT); if (S.doc) fr.status("saving"); saveT = setTimeout(saveNow, 500); }
-    async function saveNow() {
-      clearTimeout(saveT);
-      if (!S.doc) return true;
-      try { await idbPut("kv", "session", { v: 1, doc: S.doc, sel: S.sel }); fr.status("saved"); return true; } catch { fr.status("error"); return false; /* storage blocked */ }
-    }
-    function saveSettings() { clearTimeout(setT); setT = setTimeout(() => { idbPut("kv", "settings", set).catch(() => {}); }, 400); }
-    async function pruneSources() {
+    /** Store the image. A picture is written once, the first time a saved version uses it. */
+    async function saveSession() {
+      const kv = docs.kv, id = docs.id;
+      const fresh = [...srcRefs(S.doc)].map((x) => sources.get(x)).filter((s) => s && s.storedIn !== id);
+      for (const s of fresh) s.storedIn = id;
       try {
-        const keep = new Set();
-        if (S.doc) srcRefs(S.doc, keep);
-        for (const e of S.hist) srcRefs(e.doc, keep);
-        const keys = await idbKeys("srcs");
-        for (const k of keys || []) if (!keep.has(k) && !sources.has(k)) await idbDel("srcs", k);
-      } catch { /* ignore */ }
+        await Promise.all([
+          ...fresh.map((s) => kv.set(s.id, { blob: s.blob, name: s.name }, "srcs")),
+          kv.set("session", { v: 1, doc: S.doc, sel: S.sel, t: Date.now() }),
+        ]);
+      } catch (e) { for (const s of fresh) s.storedIn = null; throw e; }
     }
-    async function restore() {
-      const sess = await idbGet("kv", "session");
+    let setT = 0;
+    function saveSettings() { clearTimeout(setT); setT = setTimeout(() => { docs.shared.set("settings", set).catch(() => {}); }, 400); }
+    async function restoreSession() {
+      const kv = docs.kv, at = docs.id;
+      const sess = await kv.get("session");
       if (!sess || !sess.doc || !Array.isArray(sess.doc.layers)) return false;
       setBusy("Restoring your last session…");
       try {
         const ids = srcRefs(sess.doc);
+        let lost = 0;
         for (const id of ids) {
-          const rec = await idbGet("srcs", id);
-          if (!rec || !rec.blob) continue;
-          try { sources.set(id, await decodeSource(id, rec.blob, rec.name || "image")); } catch { /* unreadable */ }
+          try {
+            const rec = await kv.get(id, "srcs");
+            sources.set(id, Object.assign(await decodeSource(id, rec.blob, rec.name || "image"), { storedIn: at }));
+          } catch { lost++; }
         }
+        if (lost) toast(`${lost} ${lost === 1 ? "picture" : "pictures"} could not be read back and ${lost === 1 ? "is" : "are"} missing.`, "warn");
         sess.doc.layers = sess.doc.layers.filter((l) => l.type !== "image" || sources.has(l.src));
         if (!sess.doc.w || !sess.doc.h) return false;
         S.doc = sess.doc;
         S.sel = layerById(sess.sel) ? sess.sel : null;
         afterOpen("Restored session");
-        const keys = await idbKeys("srcs");
-        for (const k of keys || []) if (!ids.has(k)) await idbDel("srcs", k);
+        const unused = (await kv.keys("srcs")).filter((k) => !ids.has(k));
+        if (unused.length) await kv.del(unused, "srcs");
         return true;
       } finally { setBusy(null); }
     }
@@ -7323,7 +7286,7 @@ void main() {
       CROP_SIZES, EXPORTS, accept: ACCEPT, sources, renderDocAt, encodeCanvas, normaliseBlob, resizeLayers, lname, kit: templateKit,
       doc: () => S.doc,
       download: (blob, name, mime) => { if (typeof ctx.download === "function") ctx.download(blob, name, mime); },
-      useTemplate,
+      useTemplate, exported: () => fr.exported(),
     };
     async function openStudio(which) {
       try {
@@ -7333,8 +7296,8 @@ void main() {
         window.OXI_IMAGE_STUDIO[which](studioApi);
       } catch (e) { toast(String((e && e.message) || e), "err"); }
     }
-    /** Open a template as a new document, asking first when there are edits to lose. */
-    function useTemplate(tpl, done) {
+    /** Open a template as a new document, asking first when there are unexported edits. */
+    async function useTemplate(tpl, done) {
       const open = async () => {
         done();
         setBusy(`Opening ${tpl.name}…`);
@@ -7342,6 +7305,7 @@ void main() {
           await boot;
           const doc = await window.OXI_IMAGE_TEMPLATES.build(tpl, templateKit);
           if (!alive) return;
+          await fr.closeDoc();
           const used = srcRefs(doc);
           for (const id of [...sources.keys()]) if (!used.has(id)) sources.delete(id);
           S.doc = doc; S.sel = null; exifCache = null;
@@ -7350,11 +7314,7 @@ void main() {
           setTool("move");
         } catch (e) { toast(String((e && e.message) || e), "err"); } finally { setBusy(null); }
       };
-      if (!S.doc || S.hist.length <= 1) { open(); return; }
-      const keep = tbtn("Keep editing", () => dlg.close());
-      const go = tbtn("Open template", () => { dlg.close(); open(); }, { primary: true });
-      const dlg = dialog("Replace the open image?", h("p", { text: "Opening a template closes this image and clears your undo history. Export first to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
-      go.focus();
+      if (await fr.leave()) open();
     }
 
     /* ---------------------------------------------------------- your own fonts */
@@ -7374,7 +7334,7 @@ void main() {
     }
     async function loadFonts() {
       let list = null;
-      try { list = await idbGet("kv", "fonts"); } catch { return; }
+      try { list = await docs.shared.get("fonts"); } catch { return; }
       if (!Array.isArray(list)) return;
       for (const f of list) {
         if (!f || typeof f.name !== "string" || !(f.blob instanceof Blob) || f.blob.size > FONT_MAX) continue;
@@ -7399,10 +7359,10 @@ void main() {
         }
         last = name;
         try {
-          const list = await idbGet("kv", "fonts");
+          const list = await docs.shared.get("fonts");
           const next = (Array.isArray(list) ? list : []).filter((x) => x && x.name !== name);
           next.push({ name, blob: new Blob([data], { type: f.type || "font/ttf" }) });
-          await idbPut("kv", "fonts", next.slice(-24));
+          await docs.shared.set("fonts", next.slice(-24));
         } catch { /* storage blocked: the font still works until the page closes */ }
       }
       if (!alive || !last) return;
@@ -7421,17 +7381,13 @@ void main() {
       renderPanel();
     }
 
-    /** New: close this image and return to "Open a photo". Asks first when there are edits to lose. */
-    function askNew() {
-      if (!S.doc) return;
+    async function newImage() {
       endTextEdit();
-      if (S.hist.length <= 1) { newSession(); return; }
-      const keep = tbtn("Keep editing", () => dlg.close());
-      const go = tbtn("Start new", () => { dlg.close(); newSession(); }, { primary: true });
-      const dlg = dialog("Start a new image?", h("p", { text: "This closes the open image and clears your undo history. Export first to keep your edits." }), [h("span", { class: "ed-image-sp" }), keep, go], { cls: "ed-image-dlg--sm" });
-      go.focus();
+      if (!(await fr.leave())) return;
+      await fr.closeDoc();
+      closeImage();
     }
-    async function newSession() {
+    function closeImage() {
       endTextEdit();
       S.doc = null; S.sel = null; S.hist = []; S.hi = -1; S.crop = null;
       S.cloneSrc = null; S.cloneOff = null; S.pickSrc = false; S.distort = false;
@@ -7440,7 +7396,6 @@ void main() {
       sources.clear();
       pruneCaches();
       tcache.clear(); thumbSrc.clear();
-      try { await idbDel("kv", "session"); await idbClear("srcs"); } catch { /* ignore */ }
       emptyEl.hidden = false;
       emptyErr.hidden = true;
       root.classList.remove("has-doc");
@@ -7449,15 +7404,6 @@ void main() {
       renderPanel();
       requestDraw();
     }
-    function goBack() {
-      saveNow();
-      if (typeof ctx.close === "function") { ctx.close(); return; }
-      if (typeof ctx.back === "function") { ctx.back(); return; }
-      const b = document.querySelector(".sx-back");
-      if (b && !root.contains(b)) { b.click(); return; }
-      history.back();
-    }
-
     /* ---------------------------------------------------------- keyboard, paste, drop */
     const typing = (t) => t && ((t.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "color"].includes(t.type)) || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     const visible = () => alive && root.isConnected && root.offsetParent !== null;
@@ -7479,7 +7425,7 @@ void main() {
       if (mod && !e.shiftKey && (k === "r" || k === "R")) { e.preventDefault(); toggleRulers(); return; }
       if (mod && k === ";") { e.preventDefault(); toggleGuides(); return; }
       if (mod && (k === "e" || k === "E")) { e.preventDefault(); openExport(); return; }
-      if (mod && (k === "s" || k === "S")) { e.preventDefault(); saveNow().then((ok) => toast(ok ? "Saved in this browser. Export to get a file." : FR.STATUS.error, ok ? "ok" : "warn")); openExport(); return; }
+      if (mod && (k === "s" || k === "S")) { e.preventDefault(); fr.saveNow(); return; }
       if (mod && (k === "c" || k === "C")) { e.preventDefault(); copyPixels(e.shiftKey); return; }
       if (mod && (e.code === "BracketLeft" || e.code === "BracketRight" || k === "[" || k === "]" || k === "{" || k === "}")) {
         e.preventDefault();
@@ -7580,8 +7526,6 @@ void main() {
       const files = [...e.dataTransfer.files];
       if (files.length) openFiles(files, Boolean(S.doc), S.doc ? toD(...stagePt(e)) : false);
     });
-    on(window, "pagehide", () => { saveNow(); });
-    on(document, "visibilitychange", () => { if (document.visibilityState === "hidden") saveNow(); });
 
     /* ---------------------------------------------------------- start */
     // Images dropped or pasted anywhere on the page (the shell routes them here): open, or add as layers when a document is open.
@@ -7595,14 +7539,11 @@ void main() {
     updateMeta();
     resizeStage();
     boot = (async () => {
-      try { set = mergeSettings(DEFAULTS, await idbGet("kv", "settings")); } catch { /* defaults */ }
-      if (!alive) return;
-      if (ctx.file) { await openFiles([ctx.file], false); return; }
+      try { set = mergeSettings(DEFAULTS, await docs.shared.get("settings")); } catch { /* defaults */ }
       await loadFonts();
       if (!alive) return;
-      let ok = false;
-      try { ok = await restore(); } catch { ok = false; }
-      if (!ok && alive) { emptyEl.hidden = false; renderPanel(); }
+      if (ctx.file) { await openFiles([ctx.file], false); return; }
+      if (!(await fr.start().catch(() => false)) && alive) { emptyEl.hidden = false; renderPanel(); }
     })();
     boot.then(() => idle(() => { if (alive) loadParts().catch(() => {}); }));
 
@@ -7611,10 +7552,9 @@ void main() {
 
     return () => {
       alive = false;
-      saveNow();
       toolsFit.destroy();
       closeMenu();
-      clearTimeout(sideT); clearTimeout(saveT); clearTimeout(detail.timer); clearTimeout(thumbT);
+      clearTimeout(sideT); clearTimeout(detail.timer); clearTimeout(thumbT);
       stopAnts();
       if (rafId) cancelAnimationFrame(rafId);
       for (const f of offs.splice(0)) { try { f(); } catch { /* already gone */ } }

@@ -50,6 +50,7 @@ for (const [W, H, mobile] of [[1440, 900, false], [390, 844, true]]) {
     check(stayed && sel === '0,0,0,0', `${tag}: Esc with a range selected collapses it and stays in the editor`, sel);
     await esc();
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
     check(!(await b.ev(`location.hash.includes('${tool}')`)), `${tag}: Esc with nothing to dismiss leaves the editor`, await b.ev('location.hash'));
     // coming back restores the session; the back button leaves
     await b.ev(`location.hash = '#/t/${tool}'; 1`);
@@ -57,6 +58,7 @@ for (const [W, H, mobile] of [[1440, 900, false], [390, 844, true]]) {
     check((await X(b, `X.book.sheets.length`).catch(() => 0)) === 2, `${tag}: coming back restores the workbook`);
     const clicked = await b.ev(`(() => { const e = document.querySelector(${JSON.stringify(backSel)}); if (!e) return false; e.click(); return true; })()`);
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
     check(clicked && !(await b.ev(`location.hash.includes('${tool}')`)), `${tag}: the back button leaves the editor`, await b.ev('location.hash'));
     const errs = errors.filter((e) => !/favicon|Failed to load resource|ERR_/.test(e));
     check(errs.length === 0, `${tag}: no console errors`, errs.slice(0, 3).join(' | '));

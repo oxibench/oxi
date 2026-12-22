@@ -43,7 +43,7 @@ const menuPick = async (cmd, label) => { await ev(`T.tb('${cmd}').click()`); awa
 
 try {
   await ev(PAGE_HELPERS);
-  await ev(`[...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/blank/i.test(x.textContent)).click()`);
+  await ev(`[...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/blank/i.test(x.textContent)).click()`);
   await b.until(`${H}.state.open`);
   await b.typeKeys('Colour words here. Marked words here. Serif words here. Large words here.\nSecond paragraph spaced out.\nThird paragraph indented.\nWater H2O and x2 squared.');
   await sleep(200);

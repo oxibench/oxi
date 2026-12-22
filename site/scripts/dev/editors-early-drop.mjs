@@ -6,7 +6,7 @@ import { sleep, reporter, BASE } from './video-editor-helpers.mjs';
 
 // The files are made in the page. `seen` says the dropped file is open in the editor, `count` that it is there once.
 const EDITORS = {
-  'doc-editor': { file: `new File(['Early drop paragraph'], 'early.txt', { type: 'text/plain' })`, seen: `/Early drop paragraph/.test(M.textContent)`, file2: `new File(['Another paragraph entirely'], 'second.txt', { type: 'text/plain' })`, both: `/Early drop paragraph/.test(M.textContent) && /Open second.txt\\?/.test(document.body.innerText)`, says: 'the saved document is kept and it asks before replacing it' },
+  'doc-editor': { file: `new File(['Early drop paragraph'], 'early.txt', { type: 'text/plain' })`, seen: `/Early drop paragraph/.test(M.textContent)`, file2: `new File(['Another paragraph entirely'], 'second.txt', { type: 'text/plain' })`, both: `/Another paragraph entirely/.test(M.textContent) && !document.querySelector('.ed-fr-dlg')`, says: 'the new file opens without a question, as the first one was never changed' },
   'sheet-editor': { file: `new File(['early,drop\\n41,42\\n'], 'early.csv', { type: 'text/csv' })`, seen: `/early/.test(M.innerText) && !!M.oxiSheet`, file2: `new File(['x,y\\n1,2\\n'], 'second.csv', { type: 'text/csv' })`, both: `/second/.test(M.innerText + [...M.querySelectorAll('input')].map((i) => i.value).join())` },
   'image-editor': { file: `png`, seen: `/early/.test(M.innerText + [...M.querySelectorAll('input')].map((i) => i.value).join())`, count: `[...M.querySelectorAll('*')].find((n) => n.__oxiImageEditor).__oxiImageEditor.S.doc.layers.length` },
   'pdf-editor': { file: `pdf`, seen: `/early/.test(M.innerText + [...M.querySelectorAll('input')].map((i) => i.value).join())`, count: `+(/(\\d+) pages?/.exec(M.innerText) || [0, 0])[1]` },
@@ -56,7 +56,8 @@ await Promise.all(Object.entries(EDITORS).filter(([id]) => !only.length || only.
     check(!(await b.ev(`/Restored your last/.test(document.body.innerText)`)), `${id}: a first visit does not claim to restore a session`);
     // Second visit: leave (which saves), reload, drop again while it loads.
     await sleep(1500);
-    await b.ev(`location.hash = '#/'; 1`); await sleep(1500);
+    await b.ev(`location.hash = '#/'; 1`); await sleep(700);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(1000); // changes in no file: it asks first
     await b.send('Page.reload'); await sleep(1500);
     for (let i = 0; i < 100 && !(await b.ev(`!!(window.OXI_ENGINES && window.OXI_ENGINES.editor && document.querySelector('.sx-dropov'))`).catch(() => false)); i++) await sleep(150);
     await sleep(500);

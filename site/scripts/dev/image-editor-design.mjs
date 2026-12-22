@@ -555,9 +555,11 @@ try {
     await b.until(`window.__toasts.filter((t) => /^Copied/.test(t)).length >= 2`, 20000).catch(() => {});
     const clip2 = await b.ev(`(async () => { const items = await navigator.clipboard.read(); const bl = await items[0].getType('image/png'); const bm = await createImageBitmap(bl); const r = [bm.width, bm.height]; bm.close(); return r; })()`).catch((e) => String(e));
     check('⇧⌘C copies the whole merged picture', J(clip2) === J([400, 300]), J(clip2));
-    // ⌘S opens Export instead of the browser's Save page.
-    await key('s', META); await sleep(300);
-    check('⌘S opens the export dialog', await b.ev(`Boolean(document.querySelector('dialog[open] .ed-image-fmts'))`));
+    // ⌘S saves on this device instead of opening the browser's Save page; ⌘E opens Export.
+    await key('s', META); await sleep(600);
+    check('⌘S saves and says so, without a dialog', await b.ev(`document.querySelector('.ed-fr-status').dataset.state === 'saved' && !document.querySelector('dialog[open]')`));
+    await key('e', META); await sleep(300);
+    check('⌘E opens the export dialog', await b.ev(`Boolean(document.querySelector('dialog[open] .ed-image-fmts'))`));
     await b.key('Escape'); await sleep(200);
     await key('?'); await sleep(200);
     check('the shortcut list has a Layers group', await b.ev(`[...document.querySelectorAll('dialog[open] .ed-image-keys h3')].some((h) => h.textContent === 'Layers')`));

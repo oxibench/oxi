@@ -59,20 +59,18 @@ try {
   await ev(PAGE_HELPERS);
 
   /* ------------------------------------------------------------ templates */
-  const tpls = await ev(`[...document.querySelectorAll('.ed-doc-empty .ed-doc-tpl')].map(x => x.dataset.tpl + ':' + x.querySelector('b').textContent)`);
+  const tpls = await ev(`[...document.querySelectorAll('.ed-fr-home .ed-doc-tpl')].map(x => x.dataset.tpl + ':' + x.querySelector('b').textContent)`);
   t.ok('empty page offers three templates: letter, résumé, report', JSON.stringify(tpls) === JSON.stringify(['letter:Letter', 'resume:Résumé', 'report:Report']), tpls);
-  await b.clickSel('.ed-doc-empty .ed-doc-tpl[data-tpl="letter"]');
+  await b.clickSel('.ed-fr-home .ed-doc-tpl[data-tpl="letter"]');
   await b.until(`${H}.state.open`);
   const letter = await html();
   t.ok('Letter template: addresses, a dated line, greeting and sign-off', /Dear Recipient Name,/.test(letter) && /Yours sincerely,/.test(letter) && /\d{1,2} [A-Z][a-z]+ \d{4}/.test(letter) && (letter.match(/<br>/g) || []).length >= 6, letter.slice(0, 300));
   t.ok('Letter template: named "Letter"', (await ev(`${H}.state.name`)) === 'Letter');
-  // New from the header: the dialog offers blank and the three templates
-  await ev(`[...document.querySelectorAll('button')].find(x => /New document/.test(x.getAttribute('aria-label') || x.title || x.textContent)).click()`);
-  await b.until(`T.dialog() && T.dialog().querySelector('.ed-doc-tpl')`, 3000, 'new dialog');
-  const newOpts = await ev(`[...T.dialog().querySelectorAll('.ed-doc-tpl')].map(x => x.dataset.tpl)`);
-  t.ok('New asks first and offers Blank, Letter, Résumé and Report', /Start a new document/.test(await ev('T.dialog().textContent')) && newOpts.join() === 'blank,letter,resume,report' && Boolean(await ev(`T.dialogButton('Clear and start new')`)), newOpts);
-  await ev(`T.dialog().querySelector('.ed-doc-tpl[data-tpl="resume"]').click()`);
-  await ev(`T.dialogButton('Clear and start new').click()`);
+  // New from the header: the home screen offers blank and the three templates; the letter stays under Recent
+  await ev(`T.goHome()`);
+  const newOpts = await ev(`[...document.querySelectorAll('.ed-fr-home .ed-doc-tpl')].map(x => x.dataset.tpl)`);
+  t.ok('New leads to the home screen: blank, Letter, Résumé and Report, and the letter under Recent', newOpts.join() === 'letter,resume,report' && await ev(`Boolean(document.querySelector('.ed-doc-newblank')) && /Letter/.test(document.querySelector('.ed-fr-recent').innerText)`), newOpts);
+  await ev(`document.querySelector('.ed-fr-home .ed-doc-tpl[data-tpl="resume"]').click()`);
   await sleep(300);
   const resume = await html();
   t.ok('Résumé template: name heading, Experience/Education/Skills, bullet points', /<h1[^>]*>Your Name<\/h1>/.test(resume) && /<h2[^>]*>Experience<\/h2>/.test(resume) && /<h2[^>]*>Skills<\/h2>/.test(resume) && (resume.match(/<li>/g) || []).length >= 5, resume.slice(0, 300));
@@ -83,10 +81,8 @@ try {
   }
 
   /* ------------------------------------------------------------ table of contents */
-  await ev(`[...document.querySelectorAll('button')].find(x => /New document/.test(x.getAttribute('aria-label') || x.title || x.textContent)).click()`);
-  await b.until(`T.dialog() && T.dialog().querySelector('.ed-doc-tpl')`, 3000, 'new dialog');
-  await ev(`T.dialog().querySelector('.ed-doc-tpl[data-tpl="report"]').click()`);
-  await ev(`T.dialogButton('Clear and start new').click()`);
+  await ev(`T.goHome()`);
+  await ev(`document.querySelector('.ed-fr-home .ed-doc-tpl[data-tpl="report"]').click()`);
   await sleep(300);
   let rep = await html();
   const tocOk = (src) => parse(src, `(d) => { const links = [...d.querySelectorAll('p > a[href^="#"]')]; return { n: links.length, bad: links.filter(a => { const h = d.getElementById(a.getAttribute('href').slice(1)); return !h || !/^H[1-6]$/.test(h.tagName) || h.textContent.trim() !== a.textContent.trim(); }).map(a => a.getAttribute('href')) }; }`);
@@ -167,9 +163,7 @@ try {
     t.ok('PDF export: contents lines are clickable (link annotations)', (raw.match(/\/Subtype\s*\/Link/g) || []).length >= 8, { links: (raw.match(/\/Subtype\s*\/Link/g) || []).length, objstm: /ObjStm/.test(raw), note: r.note });
   }
   t.ok('no TOC: Insert says to add headings first', await (async () => {
-    await ev(`[...document.querySelectorAll('button')].find(x => /New document/.test(x.getAttribute('aria-label') || x.title || x.textContent)).click()`);
-    await b.until(`T.dialog()`, 3000);
-    await ev(`T.dialogButton('Clear and start new').click()`);
+    await ev(`T.newBlank()`);
     await sleep(200);
     await b.typeKeys('No headings here.');
     await clearToasts();
@@ -255,9 +249,7 @@ try {
   }
   // a nested list left at its default look exports as the page shows it (was 1. again in Word)
   {
-    await ev(`[...document.querySelectorAll('button')].find(x => /New document/.test(x.getAttribute('aria-label') || x.title || x.textContent)).click()`);
-    await b.until(`T.dialog()`, 3000);
-    await ev(`T.dialogButton('Clear and start new').click()`);
+    await ev(`T.newBlank()`);
     await sleep(200);
     await b.typeKeys('Top\nInner');
     await ev(`(() => { T.sel('Top', 0, 'start'); const s = getSelection(); const w = document.createTreeWalker(T.ed(), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data === 'Inner') break; s.extend(n, 5); return true; })()`);
@@ -429,9 +421,9 @@ try {
   await b.reload();
   await b.until(`document.querySelector('.ed-doc') && document.querySelector('.ed-doc').oxiDoc`, 20000);
   await ev(PAGE_HELPERS);
-  const fit = await ev(`(() => { const bs = [...document.querySelectorAll('.ed-doc-empty .ed-doc-tpl')]; const W = innerWidth; return { n: bs.length, inside: bs.every(x => { const r = x.getBoundingClientRect(); return r.left >= 0 && r.right <= W && r.height >= 40; }), sw: document.documentElement.scrollWidth <= W }; })()`);
+  const fit = await ev(`(() => { const bs = [...document.querySelectorAll('.ed-fr-home .ed-doc-tpl')]; const W = innerWidth; return { n: bs.length, inside: bs.every(x => { const r = x.getBoundingClientRect(); return r.left >= 0 && r.right <= W && r.height >= 40; }), sw: document.documentElement.scrollWidth <= W }; })()`);
   t.ok('phone: three template buttons fit, each at least 40 px tall, no sideways scroll', fit.n === 3 && fit.inside && fit.sw, fit);
-  await b.tapSel('.ed-doc-empty .ed-doc-tpl[data-tpl="report"]');
+  await b.tapSel('.ed-fr-home .ed-doc-tpl[data-tpl="report"]');
   await b.until(`${H}.state.open`, 5000);
   await clearToasts();
   await ev(`T.sel('Finding one', 1, 'start')`);

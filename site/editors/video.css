@@ -5,7 +5,6 @@
   --ed-video-head-w: 112px;
   --ed-video-left-w: 264px;
   --ed-video-right-w: 300px;
-  --ed-video-wave: color-mix(in oklab, var(--info, #38bdf8) 80%, white);
   /* Clip colours are mid-tones in both themes so white labels stay readable. */
   --ed-video-clip-video: color-mix(in oklab, var(--accent-primary) 62%, #1f2937);
   --ed-video-clip-image: color-mix(in oklab, #22c55e 55%, #1f2937);

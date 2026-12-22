@@ -69,6 +69,7 @@ try {
 
   /* ---- ← Tools returns to the previous page; a deep link goes home */
   await b.ev(`document.querySelector('.ed-image-back').click()`); await sleep(700);
+  await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
   check('"← Tools" goes back to the page the user came from (#/tools)', (await hash()) === '#/tools', await hash());
   await b.goto('about:blank'); await b.goto(`${BASE}?mode=simple#/t/image-editor`);
   await b.until(`!!document.querySelector('.ed-image')`, 30000); await sleep(500);
@@ -83,6 +84,7 @@ try {
   await b.ev(`${E}.setTool('shape')`).catch(() => {});
   await b.ev(`(() => { const e = ${E}; e.setTool('shape'); })()`);
   await b.key('Escape'); await sleep(300);
+  await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
   check('Esc with nothing to cancel leaves the editor (shell behaviour)', (await hash()) !== '#/t/image-editor', await hash());
   await openEditor();
   await b.ev(`(async () => { __T.open(await __T.file('esc2.png', 400, 300, 'x.fillStyle = "#468"; x.fillRect(0, 0, w, h);')); })()`);

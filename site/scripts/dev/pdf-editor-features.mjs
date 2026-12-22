@@ -124,17 +124,17 @@ check('flatten: one page, no extractable text', info.pages && info.pages.length 
 await sleep(1200);
 const before = await b.ev(`document.querySelectorAll('.ed-pdf-thumb').length`);
 await b.goto(b.base || (await b.ev('location.href')));
-await b.until('window.OXI_PDF_LIB && window.OXI_LOAD_EDITOR', 20000);
+await b.until('(window.OXI_TOOL_CODE && OXI_TOOL_CODE("pdf"), window.OXI_PDF_LIB) && window.OXI_LOAD_EDITOR', 20000);
 await b.ev(`(async()=>{window.__dl=[];window.__toasts=[];const m=document.createElement('div');m.id='ed-test-mount';m.style.cssText='position:fixed;inset:0;z-index:9999;background:var(--bg-canvas);--nav-h:0px';document.body.append(m);const open=await OXI_LOAD_EDITOR('pdf');window.__ed=open(m,{file:null,tool:{kind:'editor:pdf'},toast:t=>window.__toasts.push(t),download:(blob,name)=>window.__dl.push({name,blob}),onCleanup(){},back(){}});})()`);
 await b.until(`document.querySelectorAll('.ed-pdf-thumb').length===${before}`, 15000, 'session restored');
 check(`session restored after reload (${before} pages)`, true);
 await b.until(`[...document.querySelectorAll('.ed-pdf-thumb .ed-pdf-paper-img')].filter(i=>i.getAttribute('src')).length>=${before - 1}`, 30000);
 await b.shot(`${OUT}/feat-restored.png`);
 
-// --- New clears the session
+// --- New puts the document away
 await b.ev(`document.querySelector('.ed-pdf-newbtn').click()`);
-await b.until(`document.querySelector('.ed-pdf-dlg')`, 3000);
-await b.ev(`[...document.querySelectorAll('.ed-pdf-dlg button')].find(x=>/Start new|Discard|New document|Clear/.test(x.textContent)&&!/Cancel/.test(x.textContent)).click()`);
+await b.until(`document.querySelector('.ed-fr-dlg [data-id=go]')`, 3000);
+await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]').click()`);
 await sleep(500);
 check('New empties the editor', (await count()) === 0 && (await b.ev(`document.querySelector('.ed-pdf').dataset.empty`)) === 'true');
 

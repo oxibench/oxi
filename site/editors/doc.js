@@ -21,7 +21,6 @@
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   let uidN = 0;
   const uid = (p) => `${p}${(++uidN).toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-  const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
   const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
   const plural = (n, one, many) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many || one + "s"}`;
   const safeName = (s) => String(s || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").trim().slice(0, 80);
@@ -130,45 +129,8 @@
     return sv;
   }
 
-  /* ================================================================ persistence (IndexedDB) */
-  const DB_NAME = "oxibench-doc-editor";
-  let dbP = null;
-  function db() {
-    if (!dbP) {
-      dbP = new Promise((resolve) => {
-        try {
-          const rq = indexedDB.open(DB_NAME, 1);
-          rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
-          rq.onsuccess = () => resolve(rq.result);
-          rq.onerror = () => resolve(null);
-          rq.onblocked = () => resolve(null);
-        } catch { resolve(null); }
-      });
-    }
-    return dbP;
-  }
-  const idb = {
-    async get(key) {
-      const d = await db();
-      if (!d) return undefined;
-      return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").get(key); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); } catch { res(undefined); } });
-    },
-    async set(key, val) {
-      const d = await db();
-      if (!d) return false;
-      return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); t.objectStore("kv").put(val, key); t.oncomplete = () => res(true); t.onerror = () => res(false); t.onabort = () => res(false); } catch { res(false); } });
-    },
-    async del(keys) {
-      const d = await db();
-      if (!d || !keys.length) return;
-      return new Promise((res) => { try { const t = d.transaction("kv", "readwrite"); const st = t.objectStore("kv"); for (const k of keys) st.delete(k); t.oncomplete = () => res(); t.onerror = () => res(); t.onabort = () => res(); } catch { res(); } });
-    },
-    async keys() {
-      const d = await db();
-      if (!d) return [];
-      return new Promise((res) => { try { const r = d.transaction("kv").objectStore("kv").getAllKeys(); r.onsuccess = () => res(r.result.map(String)); r.onerror = () => res([]); } catch { res([]); } });
-    },
-  };
+  /* ================================================================ storage on this device (editors/store.js) */
+  const DB = window.OXI_EDSTORE.database("oxibench-doc-editor");
 
   /* ================================================================ pictures */
   function sniffImage(b) {
@@ -1155,7 +1117,6 @@
       inCmd: false,
       saved: null,
       imgSel: null,
-      saveState: "",
       find: { q: "", repl: "", cs: false, ww: false, list: [], cur: -1 },
       internalDrag: false,
     };
@@ -1275,7 +1236,7 @@
       if (history.length > 1) history.back();
     };
     const ui = {};
-    ui.name = h("input", { class: "ed-doc-name", type: "text", "aria-label": "Document name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = safeName(ui.name.value) || "Untitled document"; sizeName(); scheduleSave(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "Untitled document"; ui.name.value = S.name; } }, onKeydown: (e) => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); focusEditor(); } } });
+    ui.name = h("input", { class: "ed-doc-name", type: "text", "aria-label": "Document name", autocomplete: "off", spellcheck: "false", maxlength: "80", onInput: () => { S.name = safeName(ui.name.value) || "Untitled document"; sizeName(); ui.frame.touch(); }, onChange: () => { if (!ui.name.value.trim()) { S.name = "Untitled document"; ui.name.value = S.name; } }, onKeydown: (e) => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); focusEditor(); } } });
     const sizeName = () => { ui.name.style.width = `${clamp((ui.name.value || "").length + 2, 10, 34)}ch`; };
     ui.meta = h("span", { class: "ed-doc-meta", "aria-live": "polite" });
     ui.panelBtn = iconBtn("panel", "Outline, find and word count", () => togglePanel(), "ed-doc-panelbtn");
@@ -1283,16 +1244,17 @@
     ui.panelBtn.dataset.frPin = ""; // stays in the header on a phone: it is how the outline and find open there
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · panel · open new · help · more · export.
     const FR = window.OXI_EDFRAME;
+    const docs = window.OXI_EDSTORE.shelf("doc", DB, { legacy: async (kv) => { const s = await kv.get("session"); return s && s.html ? { name: s.name, t: s.t } : null; } });
     ui.frame = FR.create({
       editor: "doc", root, ctx, title: "Document editor", name: ui.name, meta: ui.meta,
       back: { run: goBack },
       undo: { run: () => undo() }, redo: { run: () => redo() },
       extra: [ui.panelBtn], extraLabel: "Panels",
       open: { run: () => pickDocument(), label: "Open a document", cls: "ed-doc-openbtn" },
-      newDoc: { run: () => confirmNew(), label: "New document" },
+      newDoc: { run: () => newDocument(), label: "New document", title: "New or recent document" },
       help: { run: () => openShortcuts(), cls: "ed-doc-helpbtn", touchLabel: "Tips", kbd: `${MOD}/` },
       exportBtn: { run: () => openExport() },
-      save: () => { clearTimeout(saveTimer); return saveSession().then(() => !/^Not saved/.test(S.saveState)); },
+      doc: { docs, delay: 700, name: () => (S.open ? S.name : null), save: saveSession, restore: restoreSession, reset: closeDocument, blank: () => isEmptyDoc() },
       keepFocus: true,
     });
     ui.frame.slots.history.classList.add("ed-doc-histgroup");
@@ -1324,6 +1286,8 @@
     ui.sizeGroup = h("span", { class: "ed-doc-size", role: "group", "aria-label": "Font size" },
       tbBtn("sizeDown", "minus", "Smaller text", `${SHIFT}${MOD},`, () => bumpSize(-1)), ui.sizeIn, tbBtn("sizeUp", "plus", "Bigger text", `${SHIFT}${MOD}.`, () => bumpSize(1)));
     const swatchBtn = (id, icon, label, onClick) => { const b = tbBtn(id, icon, label, "", onClick); b.classList.add("ed-doc-tb--swatch"); b.setAttribute("aria-haspopup", "dialog"); b.append(h("i", { class: "ed-doc-swbar", "aria-hidden": "true" })); return b; };
+    // the "⋯" menu takes one line per button: the tooltip stays long, the name there is short
+    const shortName = (name, b) => { b.dataset.frLabel = name; return b; };
     ui.bar = h("div", { class: "ed-doc-bar", role: "toolbar", "aria-label": "Formatting" },
       ui.styleBtn, sep(),
       tbBtn("bold", "bold", "Bold", `${MOD}B`, () => inlineCmd("bold", "Bold")),
@@ -1343,7 +1307,7 @@
       sep(),
       tbBtn("ul", "ul", "Bulleted list", `${SHIFT}${MOD}8`, () => toggleList("ul")),
       tbBtn("ol", "ol", "Numbered list", `${SHIFT}${MOD}7`, () => toggleList("ol")),
-      tbBtn("liststyle", "listStyle", "List style: numbers, bullets, levels, start", "", () => openListMenu()),
+      shortName("List style", tbBtn("liststyle", "listStyle", "List style: numbers, bullets, levels, start", "", () => openListMenu())),
       tbBtn("outdent", "outdent", "Decrease indent", `${MOD}[`, () => listIndent(-1)),
       tbBtn("indent", "indent", "Increase indent", `${MOD}]`, () => listIndent(1)),
       sep(),
@@ -1432,19 +1396,18 @@
     const imgInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif", multiple: true, hidden: true });
     imgInput.addEventListener("change", () => { const fs = [...(imgInput.files || [])]; imgInput.value = ""; if (fs.length) insertImageFiles(fs); });
     ui.emptyErr = h("div", { class: "ed-doc-emptyerr", role: "alert", hidden: true });
-    ui.empty = h("div", { class: "ed-doc-empty" },
-      h("div", { class: "ed-doc-drop", role: "button", tabindex: "0", "aria-label": "Open a document", onClick: () => docInput.click(), onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); docInput.click(); } } },
-        h("span", { class: "ed-doc-drop-ico" }, ico("fileIn", 30)),
-        h("b", { text: "Open a document" }),
-        h("span", { class: "ed-doc-drop-sub", text: `${TOUCH ? "Tap to choose a file." : "Drop a file here or click to choose one."} Word, OpenDocument, RTF, Markdown, HTML, EPUB or text.` }),
-        h("span", { class: "ed-doc-drop-sub ed-doc-drop-priv", text: "Files stay on this device." })),
-      ui.emptyErr,
-      h("div", { class: "ed-doc-empty-actions" },
-        h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--primary", onClick: () => newBlank() }, ico("plus", 16), h("span", { text: "New blank document" })),
-        h("button", { type: "button", class: "ed-doc-btn ed-doc-btn--ghost", onClick: () => openSample() }, h("span", { text: "Try a sample" }))),
-      h("div", { class: "ed-doc-tpls", role: "group", "aria-label": "Start from a template" },
-        h("span", { class: "ed-doc-tpls-lbl", text: "Or start from a template" }),
-        h("div", { class: "ed-doc-tpls-row" }, TEMPLATES.map((t) => h("button", { type: "button", class: "ed-doc-tpl", "data-tpl": t.id, onClick: () => openTemplate(t.id) }, h("b", { text: t.label }), h("span", { text: t.sub }))))));
+    ui.empty = FR.home({
+      cls: "ed-doc-empty", icon: ico("fileIn", 28), title: "Open a document",
+      sub: `${TOUCH ? "Tap to choose a file." : "Drop a file here or click to choose one."} Word, OpenDocument, RTF, Markdown, HTML, EPUB or text.`,
+      open: () => docInput.click(), error: ui.emptyErr, recent: ui.frame.recent,
+      actions: [
+        { label: "New blank document", icon: ico("plus", 16), primary: true, cls: "ed-doc-newblank", run: () => newBlank() },
+        { label: "Try a sample", cls: "ed-doc-sample", run: () => openSample() },
+      ],
+      more: h("div", { class: "ed-doc-tpls", role: "group", "aria-label": "Start from a template" },
+        h("h2", { text: "Templates" }),
+        h("div", { class: "ed-doc-tpls-row" }, TEMPLATES.map((t) => h("button", { type: "button", class: "ed-doc-tpl", "data-tpl": t.id, onClick: () => openTemplate(t.id) }, h("b", { text: t.label }), h("span", { text: t.sub }))))),
+    });
     ui.busyText = h("span", { class: "ed-doc-busy-txt" });
     ui.busy = h("div", { class: "ed-doc-busy", hidden: true, role: "status" }, h("div", { class: "ed-doc-busy-card" }, h("span", { class: "ed-doc-spin", "aria-hidden": "true" }), h("div", { class: "ed-doc-busy-body" }, ui.busyText, EP.meter(true))));
     ui.live = h("div", { class: "ed-doc-sr", "aria-live": "polite" });
@@ -1769,6 +1732,7 @@
       caretAtStart(ed.firstElementChild || ed);
       histReset(opt.label || "Open");
       changed(true, true);
+      ui.frame.pristine(); // nothing here is the person's own work yet
       reportStats(res.stats);
       return res;
     }
@@ -1820,13 +1784,7 @@
       const imgs = list.filter(isImageFile);
       if (docs.length) {
         const f = docs[0];
-        if (S.open && !isEmptyDoc()) {
-          dialog({
-            title: `Open ${f.name}?`, cls: "ed-doc-dlg--sm",
-            body: h("p", { class: "ed-doc-dlg-text", text: "This replaces the open document and its undo history. Export it first to keep it." }),
-            actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: "Open", kind: "primary", onClick: (c) => { c.close(); openFile(f); } }],
-          });
-        } else openFile(f);
+        ui.frame.leave().then((ok) => { if (ok && !disposed) openFile(f); });
         if (docs.length > 1) toast("Only the first document was opened.", "info");
         return;
       }
@@ -1858,6 +1816,7 @@
           const out = await engineConvert(bytes, `in.${ext}`, "html");
           html = new TextDecoder().decode(out);
         }
+        await ui.frame.closeDoc();
         if (disposed) return;
         clearImages(true);
         const res = sanitize(html, { keepEmpty: true });
@@ -4386,22 +4345,25 @@
       return ctl;
     }
     const dialogOpen = () => Boolean(root.querySelector("dialog[open]"));
-    function confirmNew() {
-      if (!S.open) { newBlank(); return; }
-      const empty = isEmptyDoc();
-      let pick = "blank";
-      const opts = [{ id: "blank", label: "Blank", sub: "An empty page" }, ...TEMPLATES];
-      const grid = h("div", { class: "ed-doc-tpls-row ed-doc-tpls-row--dlg", role: "radiogroup", "aria-label": "Start from" });
-      const sync = () => { for (const b of grid.children) b.setAttribute("aria-checked", String(b.dataset.tpl === pick)); };
-      for (const t of opts) grid.append(h("button", { type: "button", role: "radio", class: "ed-doc-tpl", "data-tpl": t.id, onClick: () => { pick = t.id; sync(); }, onDblclick: () => { pick = t.id; go(ctl); } }, h("b", { text: t.label }), h("span", { text: t.sub })));
-      sync();
-      const go = (c) => { c.close(); idb.del(["session"]); if (pick === "blank") newBlank(); else openTemplate(pick); };
-      const ctl = dialog({
-        title: "Start a new document", cls: "ed-doc-dlg--md",
-        body: h("div", { class: "ed-doc-form" }, grid, empty ? null : h("p", { class: "ed-doc-dlg-text", text: "This clears the document you are editing and its undo history. Export first to keep it." })),
-        actions: [{ label: "Cancel", onClick: (c) => c.close() }, { label: empty ? "Create" : "Clear and start new", kind: empty ? "primary" : "danger", id: "go", onClick: go }],
-        focusFirst: false,
-      });
+    /** Put the open document away and show the home screen: blank, templates, Recent. */
+    async function newDocument() {
+      if (!(await ui.frame.leave())) return;
+      await ui.frame.closeDoc();
+      if (disposed) return;
+      closeDocument();
+      const first = ui.empty.querySelector(".ed-doc-newblank");
+      if (first) first.focus({ preventScroll: true });
+    }
+    function closeDocument() {
+      closePop(); hideImageUi(); clearFindMarks();
+      clearTimeout(changeT); clearTimeout(S.typeTimer); S.typing = false;
+      S.open = false;
+      S.goal = 0; S.goalMet = false;
+      ed.textContent = "";
+      clearImages(true);
+      ui.emptyErr.hidden = true;
+      refreshTop();
+      refreshToolbar();
     }
     function openShortcuts() {
       if (TOUCH) {
@@ -4689,7 +4651,6 @@
         h("div", { class: "ed-doc-stat" }, h("b", { text: (selTxt ? [...selTxt.replace(/\n/g, "")].length : chars).toLocaleString("en-US") }), h("span", { text: selTxt ? ` of ${chars.toLocaleString("en-US")} characters` : chars === 1 ? " character" : " characters" })));
       ui.meta.textContent = S.open ? (S.goal ? `${words.toLocaleString("en-US")} of ${plural(S.goal, "word")}` : plural(words, "word")) : "";
       paintGoal(words);
-      paintSave();
       S.words = words;
       S.chars = chars;
     }
@@ -4715,7 +4676,7 @@
     }
     function askGoal() {
       const inp = h("input", { type: "number", class: "ed-doc-input", min: "1", max: "1000000", step: "50", "aria-label": "Words", placeholder: "For example 1000", value: S.goal ? String(S.goal) : "" });
-      const set = (c, v) => { c.close(); S.goal = v; S.goalMet = (S.words || 0) >= v; S.goalArmed = true; refreshStats(); scheduleSave(); };
+      const set = (c, v) => { c.close(); S.goal = v; S.goalMet = (S.words || 0) >= v; S.goalArmed = true; refreshStats(); ui.frame.touch(); };
       const save = (c) => {
         const n = Math.round(Number(inp.value));
         if (!(n >= 1 && n <= 1e6)) { inp.setCustomValidity("A whole number from 1 to 1,000,000"); inp.reportValidity(); return; }
@@ -4734,7 +4695,7 @@
     }
 
     /* ================================================================ change tracking, autosave */
-    let changeT = 0, saveTimer = 0;
+    let changeT = 0;
     function changed(save, now) {
       clearTimeout(changeT);
       const work = () => {
@@ -4748,18 +4709,7 @@
         showLinkBubble();
       };
       if (now) work(); else changeT = setTimeout(work, 180);
-      if (save) scheduleSave();
-    }
-    function paintSave() {
-      if (!S.open) { ui.frame.status(""); return; }
-      const st = S.saveState;
-      ui.frame.status(!st ? "unsaved" : /^Saving/.test(st) ? "saving" : /^Not saved/.test(st) ? "error" : "saved", st);
-    }
-    function scheduleSave() {
-      clearTimeout(saveTimer);
-      S.saveState = "Saving…";
-      paintSave();
-      saveTimer = setTimeout(saveSession, 700);
+      if (save) ui.frame.touch();
     }
     let saving = Promise.resolve();
     function collectSession() {
@@ -4780,45 +4730,41 @@
     }
     function saveSession() {
       const data = collectSession(); // taken now: the page may be closing
-      saving = saving.then(async () => {
-        if (!data) { await idb.del(["session"]); return; }
-        for (const rec of data.recs) if (!rec.persisted) rec.persisted = await idb.set(`img:${rec.id}`, { blob: rec.blob, mime: rec.mime, w: rec.w, h: rec.h });
-        const ok = await idb.set("session", data.sess);
-        const keys = await idb.keys();
-        const stale = keys.filter((k) => k.startsWith("img:") && !data.ids.has(k.slice(4)));
-        if (stale.length) { await idb.del(stale); for (const k of stale) { const rec = IMGS.get(k.slice(4)); if (rec) rec.persisted = false; } }
-        S.saveState = ok ? "Saved in this browser" : "Not saved: storage is blocked";
-        if (!disposed) refreshStats();
-      }).catch(() => { S.saveState = "Not saved"; paintSave(); });
+      const kv = docs.kv;
+      saving = saving.catch(() => {}).then(async () => {
+        if (!data) return;
+        for (const rec of data.recs) if (!rec.persisted) { await kv.set(`img:${rec.id}`, { blob: rec.blob, mime: rec.mime, w: rec.w, h: rec.h }); rec.persisted = true; }
+        await kv.set("session", data.sess);
+        const stale = (await kv.keys()).filter((k) => k.startsWith("img:") && !data.ids.has(k.slice(4)));
+        if (stale.length) { await kv.del(stale); for (const k of stale) { const rec = IMGS.get(k.slice(4)); if (rec) rec.persisted = false; } }
+      });
       return saving;
     }
     async function restoreSession() {
-      const sess = await idb.get("session");
+      const kv = docs.kv;
+      const sess = await kv.get("session");
       if (!sess || sess.v !== 1 || typeof sess.html !== "string") return false;
-      try {
-        for (const id of sess.images || []) {
-          const rec = await idb.get(`img:${id}`);
-          if (rec && rec.blob instanceof Blob) addImage(rec.blob, rec.mime, rec.w, rec.h, id);
-        }
-        const clean = (html, o2) => {
-          const tmp = new DOMParser().parseFromString(`<!doctype html><body>${String(html || "")}</body>`, "text/html");
-          for (const img of tmp.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
-          return sanitize(tmp.body.innerHTML, o2);
-        };
-        const res = clean(sess.html, { keepSpaces: true, keepEmpty: true, headerFooter: false });
-        if (sess.hf && typeof sess.hf === "object") {
-          res.header = clean(sess.hf.head, { keepEmpty: false, headerFooter: false }).frag;
-          res.footer = clean(sess.hf.foot, { keepEmpty: false, headerFooter: false }).frag;
-        }
-        if (sess.setup && typeof sess.setup === "object") setPage(sess.setup, true);
-        else if (sess.page) setPage(sess.page, true);
-        load(res, { name: sess.name || "Untitled document", label: "Open" });
-        S.goal = Number.isInteger(sess.goal) && sess.goal > 0 && sess.goal <= 1e6 ? sess.goal : 0;
-        S.goalMet = false;
-        S.saveState = "Saved in this browser";
-        refreshStats();
-        return true;
-      } catch { return false; }
+      for (const id of sess.images || []) {
+        const rec = await kv.get(`img:${id}`);
+        if (rec && rec.blob instanceof Blob) addImage(rec.blob, rec.mime, rec.w, rec.h, id);
+      }
+      const clean = (html, o2) => {
+        const tmp = new DOMParser().parseFromString(`<!doctype html><body>${String(html || "")}</body>`, "text/html");
+        for (const img of tmp.querySelectorAll("img")) { const rec = IMGS.get(img.getAttribute("data-id") || ""); if (rec) img.setAttribute("src", rec.url); else img.remove(); }
+        return sanitize(tmp.body.innerHTML, o2);
+      };
+      const res = clean(sess.html, { keepSpaces: true, keepEmpty: true, headerFooter: false });
+      if (sess.hf && typeof sess.hf === "object") {
+        res.header = clean(sess.hf.head, { keepEmpty: false, headerFooter: false }).frag;
+        res.footer = clean(sess.hf.foot, { keepEmpty: false, headerFooter: false }).frag;
+      }
+      if (sess.setup && typeof sess.setup === "object") setPage(sess.setup, true);
+      else if (sess.page) setPage(sess.page, true);
+      load(res, { name: sess.name || "Untitled document", label: "Open" });
+      S.goal = Number.isInteger(sess.goal) && sess.goal > 0 && sess.goal <= 1e6 ? sess.goal : 0;
+      S.goalMet = false;
+      refreshStats();
+      return true;
     }
 
     /* ================================================================ page setup: size, orientation, margins (points) */
@@ -4861,7 +4807,7 @@
       root.style.setProperty("--ed-ml", px(S.margins[3]));
       store.set("oxi.doced.page", S.page);
       store.set("oxi.doced.setup", pageState());
-      if (!quiet) scheduleSave();
+      if (!quiet) ui.frame.touch();
     }
 
     /* ================================================================ export */
@@ -5078,7 +5024,7 @@
       const setProg = (f, text) => { const v = Math.round(clamp(f, 0, 1) * 100); bar.firstChild.style.width = `${v}%`; bar.setAttribute("aria-valuenow", String(v)); if (text) status.textContent = text; };
       async function start() {
         const name = safeName(nameIn.value.replace(new RegExp(`\\.${fmt.ext}$`, "i"), "")) || "document";
-        S.name = name; ui.name.value = name; sizeName(); scheduleSave();
+        S.name = name; ui.name.value = name; sizeName(); ui.frame.touch(false);
         running = true; cancelled = false;
         dlg.body.textContent = "";
         dlg.body.append(status, bar, EP.meter(false));
@@ -5093,6 +5039,7 @@
           running = false;
           result = { bytes, name: `${name}.${fmt.ext}`, mime: fmt.mime };
           download(bytes, result.name, fmt.mime);
+          ui.frame.exported();
           dlg.body.textContent = "";
           dlg.body.append(h("div", { class: "ed-doc-done" }, h("span", { class: "ed-doc-done-ico" }, ico("check", 22)), h("div", {}, h("b", { text: result.name }), h("p", { class: "ed-doc-hint", text: `${fmt.label} · ${fmtBytes(bytes.length)} · downloaded` }))),
             warnings.length ? h("div", { class: "ed-doc-note is-loss" }, h("b", { text: "The engine noted:" }), h("ul", {}, [...new Set(warnings)].slice(0, 6).map((w) => h("li", { text: w })))) : null);
@@ -5124,7 +5071,7 @@
       const nx = H.list[H.i + 1];
       ui.redo.title = nx ? `Redo ${nx.label.toLowerCase()} (${SHIFT}${MOD}Z)` : `Redo (${SHIFT}${MOD}Z)`;
       ui.panelBtn.disabled = !S.open;
-      if (!S.open) { ui.meta.textContent = ""; paintSave(); }
+      if (!S.open) ui.meta.textContent = "";
     }
 
     /* ================================================================ global keys (outside the page too) */
@@ -5161,13 +5108,13 @@
 
     /* ================================================================ test and console hooks */
     const api = {
-      get state() { return { open: S.open, name: S.name, page: S.page, history: H.list.length, index: H.i, typing: S.typing, images: IMGS.size, words: S.words, chars: S.chars, saveState: S.saveState, goal: S.goal || 0 }; },
+      get state() { return { open: S.open, name: S.name, page: S.page, history: H.list.length, index: H.i, typing: S.typing, images: IMGS.size, words: S.words, chars: S.chars, saveState: ui.frame.state, goal: S.goal || 0 }; },
       html: () => { const res = sanitize(ed, { keepSpaces: true, keepEmpty: true }); const d = mk("div"); d.append(res.frag); for (const i of d.querySelectorAll("img")) i.removeAttribute("src"); return d.innerHTML; },
       sanitizeToHtml: (s) => { const res = sanitize(s, { keepEmpty: false }); const d = mk("div"); d.append(res.frag); return { html: d.innerHTML, stats: res.stats }; },
       exportHtml: (standalone) => exportHtml({ standalone }),
       exportBytes: (fmt) => exportBytes(fmt, {}),
       lossNotes,
-      save: () => { clearTimeout(saveTimer); return saveSession(); },
+      save: () => ui.frame.flush(true),
       undo, redo,
       setBlockType, toggleList, setAlign, insertTable, tableOp, insertPageBreak, insertRule,
       openFiles: (files) => openFiles(files),
@@ -5188,15 +5135,12 @@
       const f = ctx.file || (ctx.files && ctx.files[0]) || null;
       if (f) {
         await openFile(f);
-      } else if (await restoreSession()) {
-        toast("Restored your last document. New clears it.", "info");
-      }
+      } else await ui.frame.start();
       refreshTop();
       refreshToolbar();
     })().catch((e) => toast(e && e.message ? e.message : "The editor could not start.", "err"));
 
     return () => {
-      try { if (S.open) { clearTimeout(saveTimer); saveSession(); } } catch { /* ignore */ }
       disposed = true;
       closePop();
       clearFindMarks();

@@ -35,10 +35,10 @@ try {
   /* ---------------------------------------------------------------- light, 390 */
   b = await phone('light');
   t.ok('touch emulation gives a coarse pointer', await b.ev(`matchMedia('(pointer: coarse)').matches`));
-  t.ok('empty state says tap, not click', await b.ev(`/Tap to choose a file/.test(document.querySelector('.ed-doc-drop').textContent) && !/click/i.test(document.querySelector('.ed-doc-drop').textContent)`));
+  t.ok('empty state says tap, not click', await b.ev(`/Tap to choose a file/.test(document.querySelector('.ed-fr-drop').textContent) && !/click/i.test(document.querySelector('.ed-fr-drop').textContent)`));
   t.ok('empty state fits the width', (await overflowX(b)) <= 0, await overflowX(b));
   if (SHOTS) await b.shot(`${SHOTS}/phone-empty.png`);
-  await b.tapSel('.ed-doc-empty-actions .ed-doc-btn--ghost');
+  await b.tapSel('.ed-doc-sample');
   await b.until(`${H}.state.open && T.ed().querySelector('img') && T.ed().querySelector('img').naturalWidth > 0`, 10000, 'sample by tap');
   await sleep(300);
   if (SHOTS) await b.shot(`${SHOTS}/phone-sample.png`);
@@ -155,7 +155,7 @@ try {
 
   /* ---------------------------------------------------------------- dark, 390 */
   b = await phone('dark');
-  await b.tapSel('.ed-doc-empty-actions .ed-doc-btn--ghost');
+  await b.tapSel('.ed-doc-sample');
   await b.until(`${H}.state.open`, 10000);
   await sleep(300);
   if (SHOTS) await b.shot(`${SHOTS}/phone-dark.png`);
@@ -168,7 +168,7 @@ try {
 
   /* ---------------------------------------------------------------- 320 wide */
   b = await phone('light', 320, 640);
-  await b.tapSel('.ed-doc-empty-actions .ed-doc-btn--ghost');
+  await b.tapSel('.ed-doc-sample');
   await b.until(`${H}.state.open`, 10000);
   await sleep(300);
   t.ok('320 px: no sideways scrolling and the header still fits', (await overflowX(b)) <= 0 && await b.ev(`[...document.querySelectorAll('.ed-doc-top > *')].filter(e => getComputedStyle(e).display !== 'none').every(e => e.getBoundingClientRect().right <= innerWidth + 0.5)`));

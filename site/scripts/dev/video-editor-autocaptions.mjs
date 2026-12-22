@@ -238,7 +238,7 @@ try {
   await waitFor(`!!document.querySelector('.ed-video-captions .xw-model')`);
   const card = await E(`document.querySelector('.ed-video-captions .xw-model').textContent`);
   check(/Size.*MB/.test(card) && /Licence.*(MIT|Apache)/.test(card) && /huggingface\.co/.test(card) && /Download model/.test(card), 'model missing: the card says size, licence and host', card.slice(0, 160));
-  check(/on this device/.test(await dialogText()) && /approximate/.test(await dialogText()) && /check names/.test(await dialogText()), 'the dialog says it runs here, times are approximate, check names');
+  check(/names and unclear passages/.test(await dialogText()) && /times can be a little off/.test(await dialogText()), 'the dialog says to check names and that times are approximate');
   check(await E(`[...document.querySelectorAll('.ed-video-captions [data-capgo]')].every((x)=>x.disabled)`), 'model missing: Make captions is off');
   await shot('model-missing');
   const external = await p.ev(`performance.getEntriesByType('resource').map((e)=>e.name).filter((n)=>!n.startsWith(location.origin) && !n.startsWith('blob:'))`);
@@ -368,6 +368,8 @@ try {
   await press('.ed-video-captions [data-capgo]');
   await waitFor(`/Listening|Loading/.test(document.querySelector('.ed-video-capstage')?.textContent)`, 120000, 'running');
   await p.ev(`(window.__old = window.__oxiVideoApp, location.hash = '#/', 1)`);
+  await waitFor(`!!document.querySelector('.ed-fr-dlg[open] [data-id=go]')`, 5000, 'the leave question');
+  await p.ev(`(document.querySelector('.ed-fr-dlg[open] [data-id=go]').click(), 1)`);
   await p.sleep(4000);
   check(await p.ev(`!window.__oxiVideoApp && !window.__old.project.clips.some((c)=>c.caption) && !document.querySelector('.ed-video-captions')`) && await workers() === 0, 'closing the editor during a run stops it');
   await p.ev(`(location.hash = '#/t/video-editor', 1)`);

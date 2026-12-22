@@ -70,6 +70,7 @@ for (const [W, H, mobile] of [[1440, 900, false], [390, 844, true]]) {
     const stayed = await b.ev(`location.hash.includes('${tool}') && !!document.querySelector('${root}')`);
     check(had > 0 && stayed && (await b.ev(sel)) === 0, `${tag}: Esc with a selection deselects and stays in the editor`, `selection ${had} -> ${await b.ev(sel)}`);
     await esc();
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); // changes in no file: it asks first
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
     check(!(await b.ev(`location.hash.includes('${tool}')`)), `${tag}: Esc with nothing to dismiss leaves the editor`, await b.ev('location.hash'));
     // Back button.
@@ -77,6 +78,7 @@ for (const [W, H, mobile] of [[1440, 900, false], [390, 844, true]]) {
     for (let i = 0; i < 100; i++) { if (await b.ev(`!!document.querySelector('${root}')`)) break; await sleep(150); }
     await sleep(700);
     const clicked = await b.ev(`(() => { const e = document.querySelector(${JSON.stringify(backSel)}); if (!e) return false; e.click(); return true; })()`);
+    await sleep(400); await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); // changes in no file: it asks first
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
     check(clicked && !(await b.ev(`location.hash.includes('${tool}')`)), `${tag}: the back button leaves the editor`, await b.ev('location.hash'));
     const errs = errors.filter((e) => !/favicon|Failed to load resource|ERR_/.test(e));

@@ -815,14 +815,13 @@
       const acf = new Float64Array(lagHi + 1);
       for (let L = lagLo; L <= lagHi && L < frames; L++) { let s = 0; for (let f = L; f < frames; f++) s += on[f] * on[f - L]; acf[L] = s / (frames - L); }
       const at = (x) => { const i = Math.floor(x), t = x - i; return i + 1 < acf.length ? acf[i] * (1 - t) + acf[i + 1] * t : 0; };
-      let best = 0, bestP = 0, sum = 0, cnt = 0;
+      let best = 0, bestP = 0;
       for (let p = (60 * fps) / maxBpm; p <= (60 * fps) / minBpm; p += 0.02) {
         const bpm = (60 * fps) / p;
         const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.9, 2));
         let s = 0;
         for (let m = 1; m <= 4; m++) { if (m * p + 1 >= acf.length) break; s += at(m * p) / m; }
         s *= prior;
-        sum += s; cnt++;
         if (s > best) { best = s; bestP = p; }
       }
       onProgress(0.9);
@@ -1116,44 +1115,6 @@
     }
     return out;
   }
-
-  /* ================================================================== IndexedDB session store */
-  const DB_NAME = "oxibench-audio-editor";
-  const store = (() => {
-    let dbP = null;
-    const open = () => {
-      if (!dbP) {
-        dbP = new Promise((resolve, reject) => {
-          try {
-            const rq = indexedDB.open(DB_NAME, 1);
-            rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
-            rq.onsuccess = () => resolve(rq.result);
-            rq.onerror = () => reject(rq.error);
-            rq.onblocked = () => reject(new Error("blocked"));
-          } catch (e) { reject(e); }
-        });
-        dbP.catch(() => { dbP = null; });
-      }
-      return dbP;
-    };
-    const tx = async (mode, fn) => {
-      const db = await open();
-      return new Promise((resolve, reject) => {
-        const t = db.transaction("kv", mode);
-        const r = fn(t.objectStore("kv"));
-        t.oncomplete = () => resolve(r && "result" in r ? r.result : undefined);
-        t.onerror = () => reject(t.error);
-        t.onabort = () => reject(t.error);
-      });
-    };
-    return {
-      get: (k) => tx("readonly", (s) => s.get(k)).catch(() => undefined),
-      set: (k, v) => tx("readwrite", (s) => s.put(v, k)).then(() => true).catch(() => false),
-      del: (k) => tx("readwrite", (s) => s.delete(k)).catch(() => {}),
-      clear: () => tx("readwrite", (s) => s.clear()).catch(() => {}),
-      keys: () => tx("readonly", (s) => s.getAllKeys()).catch(() => []),
-    };
-  })();
 
   /* ================================================================== peaks */
   const PEAK_BASE = 256;
@@ -2514,6 +2475,11 @@
     /** Fade handles sit on the label strip with a mouse; with a finger they move to the lower edge (so they never cover the
      *  clip name) and disappear on clips too narrow to hold two 44 px targets. */
     const fadeHandleY = (coarse) => (coarse ? geom().track - 4 - 18 : 4 + 17);
+    /** Where the two fade dots sit: on the fade's end, kept wholly inside the clip so no half dot shows past its edge. */
+    const fadeXs = (c, x0, x1, coarse) => {
+      const in_ = (coarse ? 8 : 4.5) + 1;
+      return [Math.max(x0 + c.fadeIn * view.pps, x0 + in_), Math.min(x1 - c.fadeOut * view.pps, x1 - in_)];
+    };
     const fadeHandlesFit = (w, coarse) => (coarse ? w >= 110 : w >= 24);
     /** The clip gain handle: a pill at the top middle of a selected clip's waveform, dragged up or down. */
     const gainPill = (x0, x1, coarse) => ({ x: (x0 + x1) / 2, y: 4 + 17 + (coarse ? 16 : 10), w: coarse ? 64 : 52, h: coarse ? 26 : 16 });
@@ -2763,7 +2729,7 @@
         const r = co ? 8 : 4.5;
         g.fillStyle = COL["--text-primary"];
         g.strokeStyle = COL["--bg-canvas"]; g.lineWidth = 1.5;
-        for (const hx of [x0 + c.fadeIn * view.pps, x1 - c.fadeOut * view.pps]) {
+        for (const hx of fadeXs(c, x0, x1, co)) {
           if (hx < -r || hx > laneW + r) continue;
           if (co) { g.save(); g.globalAlpha = 0.5; g.strokeStyle = COL["--text-primary"]; g.beginPath(); g.moveTo(hx, top + lab); g.lineTo(hx, hy); g.stroke(); g.restore(); }
           g.beginPath(); g.arc(hx, hy, r, 0, 6.2832); g.fill(); g.stroke();
@@ -3028,7 +2994,6 @@
       updateHbar();
       drawTimes[drawN++ % drawTimes.length] = performance.now() - t0;
     }
-    let colorsAt = 0;
     let themeKey = "";
     function readColorsIfNeeded() {
       const key = document.documentElement.getAttribute("data-theme") || (window.matchMedia("(prefers-color-scheme: light)").matches ? "l" : "d");
@@ -3151,11 +3116,12 @@
     const announce = (t) => { live.textContent = ""; setTimeout(() => { live.textContent = t; }, 20); };
     const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
     const btns = {};
-    function btn(id, { ic, text, label, key, cls, onClick, toggle }) {
+    function btn(id, { ic, text, label, short, key, cls, onClick, toggle }) {
       const b = el("button", { type: "button", class: `ed-audio-btn ${cls || ""}`, "aria-label": label, title: key ? `${label} (${key})` : label, "data-id": id, onClick });
       if (ic) b.append(icon(ic));
       if (text) b.append(el("span", { text }));
       if (toggle) b.setAttribute("aria-pressed", "false");
+      if (short) b.setAttribute("data-fr-label", short); // the name in a "More" menu, where a sentence would be cut off
       btns[id] = b;
       return b;
     }
@@ -3166,6 +3132,9 @@
     const metaEl = el("span", { class: "ed-audio-meta" });
     const fileInput = el("input", { type: "file", class: "ed-audio-file", multiple: true, hidden: true, "aria-label": "Choose audio or video files", accept: "audio/*,video/*,.m4a,.aac,.opus,.flac,.ogg,.oga,.wav,.mp3,.mp4,.mov,.mkv,.webm" });
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · zoom, snap · add new · help · more · export.
+    const docs = window.OXI_EDSTORE.shelf("audio", window.OXI_EDSTORE.database("oxibench-audio-editor"), {
+      legacy: async (kv) => { const x = await kv.get("session"); return x && x.state && (x.state.tracks || []).some((t) => t.clips.length) ? { name: x.state.name } : null; },
+    });
     const FR = window.OXI_EDFRAME;
     const back = ctx.close || ctx.back;
     const fr = FR.create({
@@ -3176,16 +3145,16 @@
         btn("zout", { ic: "zoomOut", label: "Zoom out", key: "-", cls: "ed-audio-hide-s", onClick: () => zoomStep(-1) }),
         btn("zin", { ic: "zoomIn", label: "Zoom in", key: "+", cls: "ed-audio-hide-s", onClick: () => zoomStep(1) }),
         btn("fit", { ic: "fit", label: "Fit project in view", key: "F", cls: "ed-audio-hide-s", onClick: fitView }),
-        btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
+        btn("snap", { ic: "snap", label: "Snap to edges, markers and playhead", short: "Snapping", key: "N", toggle: true, cls: "ed-audio-hide-s", onClick: () => { view.snap = !view.snap; refreshTransport(); } }),
         btn("spec", { ic: "spectrum", label: "Spectrogram view", key: "G", toggle: true, onClick: () => toggleSpec() }),
-        btn("mixer", { ic: "mixer", label: "Mixer: faders, pan, meters for every track", key: "X", toggle: true, onClick: () => toggleMixer() }),
-        btn("jobs", { ic: "wand", label: "Quick jobs: make a ringtone, clean up a voice, voice over music", onClick: () => showJobs() }),
+        btn("mixer", { ic: "mixer", label: "Mixer: faders, pan, meters for every track", short: "Mixer", key: "X", toggle: true, onClick: () => toggleMixer() }),
+        btn("jobs", { ic: "wand", label: "Quick jobs: make a ringtone, clean up a voice, voice over music", short: "Quick jobs", onClick: () => showJobs() }),
       ],
       open: { run: () => fileInput.click(), text: "Add", label: "Add audio or video files", attrs: { "data-id": "add" } },
-      newDoc: { run: () => newProject(true), label: "New project", title: "New project (clears this session)", attrs: { "data-id": "new" } },
+      newDoc: { run: () => newProject(), label: "New project", title: "New project", attrs: { "data-id": "new" } },
       help: { run: () => openDlg(shortcutsDlg), attrs: { "data-id": "help" } },
       exportBtn: { run: () => openExport(), label: "Export audio", attrs: { "data-id": "export" } },
-      save: () => { if (persistTimer) clearTimeout(persistTimer); return Promise.resolve(persistNow()).then((r) => r !== false); },
+      doc: { docs, delay: 600, name: () => (hasClips() ? S.name : null), save: saveSession, restore: restoreSession, reset: resetProject, live: () => !!rec, finish: () => stopRecording() },
     });
     Object.assign(btns, { back: fr.back, undo: fr.undo, redo: fr.redo, add: fr.open, new: fr.newDoc, help: fr.help, export: fr.exportBtn });
     const topbar = fr.header;
@@ -3195,7 +3164,7 @@
       btn("insp", { ic: "sliders", label: "Inspector", cls: "ed-audio-only-s", onClick: () => toggleSheet() }),
       btn("t-move", { ic: "move", label: "Select and move clips", key: "V", toggle: true, onClick: () => setTool("move") }),
       btn("t-range", { ic: "range", label: "Select a time range", key: "R", toggle: true, onClick: () => setTool("range") }),
-      btn("t-env", { ic: "env", label: "Draw the volume line: click a clip to add a point, drag to move it, double-click to remove it", key: "E", toggle: true, onClick: () => setTool("env") }),
+      btn("t-env", { ic: "env", label: "Draw the volume line: click a clip to add a point, drag to move it, double-click to remove it", short: "Volume line", key: "E", toggle: true, onClick: () => setTool("env") }),
       sep(),
       btn("split", { ic: "split", label: "Split at the playhead", key: "S", onClick: opSplit }),
       btn("delete", { ic: "trash", label: "Delete selection", key: "⌫", onClick: opDelete }),
@@ -3210,7 +3179,7 @@
       btn("marker", { ic: "marker", label: "Add marker at the playhead", key: "M", onClick: opMarker }),
       sep(),
       btn("addtrack", { ic: "plus", label: "Add an empty track", onClick: () => { edit("Add track", () => { const t = addTrack(); sel.track = t.id; }); } }),
-      btn("history", { ic: "history", label: "History: every step, click one to go back to it", key: "⇧H", onClick: () => openHistory() }));
+      btn("history", { ic: "history", label: "History: every step, click one to go back to it", short: "History", key: "⇧H", onClick: () => openHistory() }));
 
     // timeline
     const cornerEl = el("div", { class: "ed-audio-corner" },
@@ -3224,7 +3193,28 @@
     const hbarEl = el("div", { class: "ed-audio-hbar" }, hthumb);
     const playheadEl = el("div", { class: "ed-audio-playhead" }, el("i"));
     const playClip = el("div", { class: "ed-audio-plclip" }, playheadEl);
-    const emptyEl = el("div", { class: "ed-audio-empty" });
+    async function pasteAudio() {
+      try {
+        const items = await navigator.clipboard.read();
+        const files = [];
+        for (const it of items) for (const type of it.types) if (/^(audio|video)\//.test(type)) { const b = await it.getType(type); files.push(new File([b], `pasted.${type.split("/")[1].replace("mpeg", "mp3")}`, { type })); }
+        if (files.length) importFiles(files); else toast("The clipboard has no audio. Copy a file, then press Paste.");
+      } catch { toast("The browser would not let this page read the clipboard. Press " + MOD + "V instead."); }
+    }
+    const emptyEl = FR.home({
+      cls: "ed-audio-empty", icon: icon("sample"), title: "Open audio",
+      sub: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and more.`,
+      open: () => fileInput.click(), recent: fr.recent,
+      actions: [
+        { label: "Choose files", primary: true, icon: icon("open"), run: () => fileInput.click() },
+        { label: "Record", icon: icon("mic"), cls: "ed-audio-drop__rec", run: () => startRecording() },
+        { label: "Paste", icon: icon("paste"), run: () => pasteAudio() },
+        { label: "Try a sample", icon: icon("sample"), run: () => openSample() },
+      ],
+    });
+    emptyEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); emptyEl.classList.add("is-over"); } });
+    emptyEl.addEventListener("dragleave", () => emptyEl.classList.remove("is-over"));
+    emptyEl.addEventListener("drop", (e) => { emptyEl.classList.remove("is-over"); if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); importFiles(Array.from(e.dataTransfer.files)); } });
     const tlEl = el("div", { class: "ed-audio-tl" },
       el("div", { class: "ed-audio-tlhead" }, cornerEl, rulerWrap),
       lanesEl,
@@ -3253,14 +3243,13 @@
         btn("play", { ic: "play", label: "Play", key: "Space", cls: "ed-audio-play", onClick: togglePlay }),
         btn("stop", { ic: "stop", label: "Stop and return to where playing began", onClick: stop }),
         btn("toend", { ic: "end", label: "Go to end", key: "End", onClick: () => { seek(projectDur()); ensureVisible(projectDur()); } }),
-        btn("loop", { ic: "loop", label: "Loop the selection (or the whole project)", key: "⇧L", toggle: true, onClick: toggleLoop }),
+        btn("loop", { ic: "loop", label: "Loop the selection (or the whole project)", short: "Loop", key: "⇧L", toggle: true, onClick: toggleLoop }),
         btn("rec", { ic: "record", label: "Record", key: "⇧R", toggle: true, cls: "ed-audio-recb", onClick: () => toggleRecord() }),
         btn("playsel", { text: "Play selection", label: "Play the selected range once", key: "⇧Space", cls: "ed-audio-btn--text ed-audio-hide-s", onClick: () => play("selection") })),
       el("div", { class: "ed-audio-tp__t" }, clockEl, selReadout, prepEl, recEl),
       el("div", { class: "ed-audio-tp__r" },
         el("label", { class: "ed-audio-vol" }, icon("volume"), masterRange, masterOut),
         meterCv));
-    const liveWrap = root;
     const dlgHost = el("div", { class: "ed-audio-dlgs" });
     // The tool strip never scrolls: what does not fit (a phone's bottom bar, a short window) waits in its More menu.
     const toolsFit = FR.fit(tools, { label: "More tools", cls: "ed-audio-btn" });
@@ -3427,7 +3416,7 @@
         }
         const hy = fadeHandleY(coarse);
         if ((selected || c.fadeIn > 0 || c.fadeOut > 0) && fadeHandlesFit(x1 - x0, coarse)) {
-          const hi = x0 + c.fadeIn * view.pps, ho = x1 - c.fadeOut * view.pps;
+          const [hi, ho] = fadeXs(c, x0, x1, coarse);
           if (Math.hypot(x - hi, y - hy) <= hr && (selected || c.fadeIn > 0)) return { clip: c, zone: "fadeIn" };
           if (Math.hypot(x - ho, y - hy) <= hr && (selected || c.fadeOut > 0)) return { clip: c, zone: "fadeOut" };
         }
@@ -3486,7 +3475,7 @@
     function cancelLongPress() { if (longPress) { clearTimeout(longPress); longPress = 0; } }
 
     /* ---- context menu: long-press with a finger, right-click with a mouse */
-    let menuEl = null, menuAt = 0, pressMenuAt = 0;
+    let menuEl = null, pressMenuAt = 0;
     function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
     function openContextMenu(clientX, clientY, ti, t) {
       closeMenu();
@@ -3516,7 +3505,7 @@
       const rr = root.getBoundingClientRect(), mw = m.offsetWidth || 180, mh = m.offsetHeight || items.length * 44;
       m.style.left = `${clamp(clientX - rr.left - mw / 2, 8, Math.max(8, rr.width - mw - 8))}px`;
       m.style.top = `${clamp(clientY - rr.top - mh - 12 < 8 ? clientY - rr.top + 12 : clientY - rr.top - mh - 12, 8, Math.max(8, rr.height - mh - 8))}px`;
-      menuEl = m; menuAt = performance.now();
+      menuEl = m;
       const first = m.querySelector("button");
       if (first) first.focus({ preventScroll: true });
     }
@@ -3910,14 +3899,16 @@
         zoomAt(clamp(px, 0, laneW), Math.exp(-clamp(dY, -60, 60) * 0.012));
       } else if (e.shiftKey || Math.abs(dX) > Math.abs(dY)) {
         e.preventDefault();
-        view.t0 = Math.max(0, view.t0 + (e.shiftKey && !dX ? dY : dX) / view.pps);
-        markDirty();
+        panTo(view.t0 + (e.shiftKey && !dX ? dY : dX) / view.pps);
       }
     }, { passive: false });
     lanesEl.addEventListener("scroll", () => markDirty(), { passive: true });
 
-    /* horizontal scrollbar */
-    const hTotal = () => Math.max(projectDur() * 1.15 + 10, viewDur() + view.t0);
+    /* horizontal scrollbar: scrolling by hand stops with the end of the project a quarter of the way across, never in
+     * empty time beyond it (zooming and the playhead may already be further; they are not pulled back). */
+    const panMax = () => Math.max(0, projectDur() - viewDur() * 0.25);
+    function panTo(t) { view.t0 = clamp(t, 0, Math.max(panMax(), view.t0)); markDirty(); }
+    const hTotal = () => viewDur() + Math.max(panMax(), view.t0);
     function updateHbar() {
       const total = hTotal(), vd = viewDur();
       hthumb.style.left = `${(view.t0 / total) * 100}%`;
@@ -3927,15 +3918,14 @@
       e.preventDefault();
       hthumb.setPointerCapture(e.pointerId);
       const w = hbarEl.getBoundingClientRect().width, total = hTotal(), sx = e.clientX, t0 = view.t0;
-      const mv = (ev) => { view.t0 = Math.max(0, t0 + ((ev.clientX - sx) / w) * total); markDirty(); };
+      const mv = (ev) => panTo(t0 + ((ev.clientX - sx) / w) * total);
       const up = () => { hthumb.removeEventListener("pointermove", mv); hthumb.removeEventListener("pointerup", up); hthumb.removeEventListener("pointercancel", up); };
       hthumb.addEventListener("pointermove", mv); hthumb.addEventListener("pointerup", up); hthumb.addEventListener("pointercancel", up);
     });
     hbarEl.addEventListener("pointerdown", (e) => {
       if (e.target !== hbarEl) return;
       const r = hbarEl.getBoundingClientRect();
-      view.t0 = Math.max(0, ((e.clientX - r.left) / r.width) * hTotal() - viewDur() / 2);
-      markDirty();
+      panTo(((e.clientX - r.left) / r.width) * hTotal() - viewDur() / 2);
     });
 
     /* resize */
@@ -3977,7 +3967,7 @@
       refreshInfo();
       markDirty();
       syncInspector();
-      persistSoon();
+      fr.touch();
       prefetchStretches();
       if (playing) { if (kind === "params") applyLive(); else restartSoon(); }
       else if (ac && masterGain) masterGain.gain.setTargetAtTime(dbToLin(S.masterDb), ac.currentTime, 0.01);
@@ -4636,8 +4626,7 @@
       e.preventDefault();
       importFiles(Array.from(e.dataTransfer.files));
     });
-    listen(window, "beforeunload", () => { if (persistTimer) { clearTimeout(persistTimer); persistNow(); } });
-    nameInput.addEventListener("input", () => { S.name = nameInput.value.slice(0, 80); persistSoon(); });
+    nameInput.addEventListener("input", () => { S.name = nameInput.value.slice(0, 80); fr.touch(); });
     nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "Escape") nameInput.blur(); });
     nameInput.addEventListener("change", () => edit("Rename project", () => { S.name = nameInput.value.trim().slice(0, 80) || "Untitled project"; }, { kind: "params" }));
     masterRange.addEventListener("input", () => edit("Master volume", () => { S.masterDb = Number(masterRange.value); }, { key: "master", kind: "params" }));
@@ -4645,7 +4634,6 @@
     masterRange.addEventListener("dblclick", resetMaster);
     onDouble(masterRange.parentNode.querySelector("svg") || masterRange, resetMaster);
     fileInput.addEventListener("change", () => { const f = Array.from(fileInput.files || []); fileInput.value = ""; if (f.length) importFiles(f); });
-    listen(document, "visibilitychange", () => { if (document.hidden && persistTimer) { clearTimeout(persistTimer); persistNow(); } });
     // Click on the empty area of the editor to give it keyboard focus without stealing from inputs.
     root.addEventListener("pointerdown", (e) => { if (!inField(e.target) && !e.target.closest("dialog")) { /* focus handled by lane handlers */ } });
 
@@ -5833,7 +5821,8 @@
       importing = importing.then(async () => {
         for (const f of list) {
           if (!alive) return;
-          try { await importOne(f, opts); }
+          const only = list.length === 1 && !hasClips();
+          try { await importOne(f, opts); if (only) fr.pristine(); }
           catch (e) { toast(`Could not open ${f.name}: ${e && e.message ? e.message : e}`, "err"); }
         }
         setBusy(null);
@@ -5845,10 +5834,8 @@
       buffers.set(id, buf);
       peaksOf.set(id, buildPeaks(buf));
       srcBlobs.set(id, { name, bytes });
-      store.set(`src:${id}`, { name, bytes }).then((ok) => { if (!ok && !storageWarned) { storageWarned = true; toast("Couldn't save: storage is full or blocked. Export to keep your work."); } });
       return { id, meta: { id, name, frames: buf.length, ch: buf.numberOfChannels } };
     }
-    let storageWarned = false;
     async function importOne(file, opts = {}) {
       if (file.size > 600e6) throw new Error("this file is larger than 600 MB, which the browser cannot hold decoded");
       setBusy(`Reading ${file.name}…`);
@@ -5896,32 +5883,7 @@
       });
       sel.clips.clear(); sel.track = null;
       fitView(); renderInspector(true);
-    }
-
-    /* ---------------------------------------------------------- empty state */
-    {
-      const browse = el("button", { type: "button", class: "ed-audio-btn ed-audio-primary", onClick: () => fileInput.click() }, icon("open"), el("span", { text: "Choose files" }));
-      const sample = el("button", { type: "button", class: "ed-audio-btn", onClick: openSample }, icon("sample"), el("span", { text: "Try a sample" }));
-      const recB = el("button", { type: "button", class: "ed-audio-btn ed-audio-drop__rec", onClick: () => startRecording() }, icon("mic"), el("span", { text: "Record" }));
-      const pasteB = el("button", { type: "button", class: "ed-audio-btn", onClick: async () => {
-        try {
-          const items = await navigator.clipboard.read();
-          const files = [];
-          for (const it of items) for (const type of it.types) if (/^(audio|video)\//.test(type)) { const b = await it.getType(type); files.push(new File([b], `pasted.${type.split("/")[1].replace("mpeg", "mp3")}`, { type })); }
-          if (files.length) importFiles(files); else toast("The clipboard has no audio. Copy a file, then press Paste.");
-        } catch { toast("The browser would not let this page read the clipboard. Press " + MOD + "V instead."); }
-      } }, icon("paste"), el("span", { text: "Paste" }));
-      emptyEl.append(el("div", { class: "ed-audio-drop" },
-        el("div", { class: "ed-audio-drop__ic" }, icon("sample")),
-        el("h2", { text: "Open audio" }),
-        el("p", { text: `${TOUCH ? "Choose audio or video files." : "Drop audio or video here."} MP3, M4A, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM and more.` }),
-        el("div", { class: "ed-audio-drop__b" }, browse, recB, pasteB, sample),
-
-        el("small", { text: "Files stay on this device." }),
-        TOUCH ? null : el("small", { class: "ed-audio-drop__k" }, "Press ", el("kbd", { text: "?" }), " for keyboard shortcuts.")));
-      emptyEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); emptyEl.classList.add("is-over"); } });
-      emptyEl.addEventListener("dragleave", () => emptyEl.classList.remove("is-over"));
-      emptyEl.addEventListener("drop", (e) => { emptyEl.classList.remove("is-over"); if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); importFiles(Array.from(e.dataTransfer.files)); } });
+      fr.pristine();
     }
 
     /** Switch the project between 44.1 and 48 kHz: every source is decoded again at the new rate. */
@@ -5950,18 +5912,23 @@
     }
 
     /* ---------------------------------------------------------- session persistence */
-    let persistTimer = null;
-    function persistSoon() { if (persistTimer) clearTimeout(persistTimer); fr.status(Object.keys(S.sources || {}).length ? "saving" : ""); persistTimer = setTimeout(persistNow, 600); }
-    function persistNow() {
-      persistTimer = null;
-      const has = Object.keys(S.sources || {}).length > 0;
-      return Promise.resolve(store.set("session", { v: 1, state: S, view: { pps: view.pps, t0: view.t0 }, playPos })).then((r) => {
-        if (alive) fr.status(!has ? "" : r === false ? "error" : "saved");
-        return r;
-      }, () => { if (alive) fr.status("error"); return false; });
+    /** Store the project. A sound is written once, together with the first saved project that uses it. */
+    async function saveSession() {
+      const kv = docs.kv, id = docs.id;
+      if (!hasClips()) { for (const r of srcBlobs.values()) r.storedIn = null; return kv.clear(); }
+      const fresh = Object.keys(S.sources).filter((k) => srcBlobs.has(k) && srcBlobs.get(k).storedIn !== id);
+      const recs = fresh.map((k) => srcBlobs.get(k));
+      for (const r of recs) r.storedIn = id;
+      try {
+        await kv.write([
+          ...fresh.map((k, i) => [`src:${k}`, { name: recs[i].name, bytes: recs[i].bytes }]),
+          ["session", { v: 1, state: S, view: { pps: view.pps, t0: view.t0 }, playPos }],
+        ]);
+      } catch (e) { for (const r of recs) r.storedIn = null; throw e; }
     }
-    async function restore() {
-      const sess = await store.get("session");
+    async function restoreSession() {
+      const kv = docs.kv, at = docs.id;
+      const sess = await kv.get("session");
       if (!sess || !sess.state || !alive) return false;
       const st = sess.state;
       const ids = Object.keys(st.sources || {});
@@ -5970,11 +5937,11 @@
       setBusy("Restoring your last session…");
       const lost = [];
       for (const id of ids) {
-        const rec = await store.get(`src:${id}`);
         try {
+          const rec = await kv.get(`src:${id}`);
           if (!rec || !rec.bytes) throw new Error("missing");
           const buf = await browserDecode(rec.bytes);
-          buffers.set(id, buf); peaksOf.set(id, buildPeaks(buf)); srcBlobs.set(id, rec);
+          buffers.set(id, buf); peaksOf.set(id, buildPeaks(buf)); srcBlobs.set(id, { name: rec.name, bytes: rec.bytes, storedIn: at });
           st.sources[id].frames = buf.length; st.sources[id].ch = buf.numberOfChannels;
         } catch { lost.push(st.sources[id].name || id); delete st.sources[id]; }
       }
@@ -5986,31 +5953,26 @@
       playPos = Math.max(0, sess.playPos || 0);
       setBusy(null);
       if (lost.length) toast(`Could not restore ${lost.join(", ")}. The rest is back.`);
-      else if (hasClips()) toast("Restored your last session. Use New to start over.");
+      const unused = (await kv.keys()).filter((k) => k.startsWith("src:") && !ids.includes(k.slice(4)));
+      if (unused.length) await kv.del(unused);
+      changed("structure"); renderInspector(true); fitView();
       return hasClips();
     }
-    function newProject(ask) {
-      const go = () => {
-        stopNodes(); playing = false; stopGrain();
-        S = newState();
-        buffers.clear(); peaksOf.clear(); srcBlobs.clear(); stretchCache.clear(); clearFx(); for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } } stretchJobs.clear(); refreshPrep();
-        undoStack.length = 0; redoStack.length = 0; lastKey = null; histBase = 0; refreshHistory();
-        sel.clips.clear(); sel.track = null; sel.range = null; sel.marker = null; clipboard = null;
-        playPos = 0; view.t0 = 0; view.pps = 80;
-        store.clear();
-        changed("structure"); renderInspector(true); refreshTransport();
-        toast("Started a new project.");
-      };
-      if (!ask || !hasClips()) { go(); return; }
-      const ok = el("button", { type: "submit", class: "ed-audio-btn ed-audio-primary", text: "Start new project" });
-      const form = el("form", { method: "dialog", class: "ed-audio-dlg__b" },
-        el("p", { text: "This deletes the project and its saved copy in this browser. Export first to keep the result." }),
-        el("div", { class: "ed-audio-dlg__f" }, el("button", { type: "button", class: "ed-audio-btn", text: "Keep editing", onClick: () => d.close() }), ok));
-      const d = makeDlg("Start a new project?", form);
-      let yes = false;
-      form.addEventListener("submit", () => { yes = true; });
-      d.addEventListener("close", () => { d.remove(); if (yes) go(); });
-      openDlg(d);
+    async function newProject() {
+      if (!(await fr.leave())) return;
+      await fr.closeDoc();
+      resetProject();
+    }
+    function resetProject() {
+      stopNodes(); playing = false; stopGrain();
+      S = newState();
+      buffers.clear(); peaksOf.clear(); srcBlobs.clear(); stretchCache.clear(); clearFx();
+      for (const j of stretchJobs.values()) { try { j.job && j.job.cancel(); } catch { /* done */ } }
+      stretchJobs.clear(); refreshPrep();
+      undoStack.length = 0; redoStack.length = 0; lastKey = null; histBase = 0; refreshHistory();
+      sel.clips.clear(); sel.track = null; sel.range = null; sel.marker = null; clipboard = null;
+      playPos = 0; view.t0 = 0; view.pps = 80;
+      changed("structure"); renderInspector(true); refreshTransport();
     }
 
     /* ---------------------------------------------------------- export */
@@ -6140,7 +6102,6 @@
       if (EXP.ring) to = Math.min(to, from + RING_MAX);
       return [{ from, to, name: base }];
     }
-    const exportScope = () => { const ps = exportParts(); return ps.length ? { from: ps[0].from, to: ps[ps.length - 1].to } : { from: 0, to: 0 }; };
     function expRefresh() {
       const u = expUi;
       if (!u.dlg) return;
@@ -6308,25 +6269,6 @@
       return bytes;
     }
 
-    /* ---- a zip (stored, no compression: the audio is compressed already) */
-    const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-    const crc32 = (u) => { let c = 0xffffffff; for (let i = 0; i < u.length; i++) c = CRC_T[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
-    function zipStore(files) {
-      const enc = new TextEncoder(), parts = [], central = [];
-      let off = 0;
-      const u16 = (v) => [v & 255, (v >>> 8) & 255], u32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
-      for (const f of files) {
-        const name = enc.encode(f.name), data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data), crc = crc32(data);
-        const head = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
-        parts.push(new Uint8Array([...u32(0x04034b50), ...head]), name, data);
-        central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...head, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
-        off += 30 + name.length + data.length;
-      }
-      const cdSize = central.reduce((s2, x) => s2 + x.length, 0);
-      const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cdSize), ...u32(off), ...u16(0)]);
-      return new Blob([...parts, ...central, end], { type: "application/zip" });
-    }
-
     /** Loudness to `target` LUFS: gain, then the true-peak limiter at −1 dBTP, measured again and corrected (twice at most). */
     function normalizeTo(chans, sr, target) {
       const before = DSP.lufs(chans, sr);
@@ -6411,7 +6353,7 @@
         else {
           const seen = new Set();
           for (const f of files) { let n = f.name, k = 2; while (seen.has(n)) n = f.name.replace(/(\.[^.]+)$/, ` (${k++})$1`); f.name = n; seen.add(n); }
-          blob = zipStore(files); mime = "application/zip"; outName = `${safeName(S.name)} ${EXP.scope === "regions" ? "regions" : EXP.scope === "tracks" ? "stems" : "parts"}.zip`;
+          blob = window.OXI_ZIP.store(files.map((f) => [f.name, f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data)])); mime = "application/zip"; outName = `${safeName(S.name)} ${EXP.scope === "regions" ? "regions" : EXP.scope === "tracks" ? "stems" : "parts"}.zip`;
         }
         setProg(100, "Done.");
         u.progWrap.hidden = true;
@@ -6421,6 +6363,7 @@
         lastExport = { blob, name: outName, mime, meta, note: loudNote, files: files.map((f) => f.name) };
         // One action: Export makes the file and saves it, like the image, video and PDF editors.
         ctx.download(blob, outName, mime);
+        if (!EXP.ring && EXP.scope !== "sel" && EXP.scope !== "regions") fr.exported();
         toast(`Exported ${outName} · ${fmtBytes(blob.size)}${loudNote ? `. ${loudNote}` : ""}`);
         announce("Export ready. The file was downloaded.");
         u.dlg.close();
@@ -6495,14 +6438,8 @@
     refreshInfo();
     renderInspector(true);
     boot = (async () => {
-      if (ctx.file) {
-        await store.clear();
-        await importFiles([ctx.file]);
-      } else if (await restore()) {
-        changed("structure");
-        renderInspector(true);
-        fitView();
-      }
+      if (ctx.file) await importFiles([ctx.file]);
+      else await fr.start();
       setBusy(null);
       refreshInfo();
     })();
@@ -6564,7 +6501,6 @@
 
     return function cleanup() {
       alive = false;
-      if (persistTimer) { clearTimeout(persistTimer); persistNow(); }
       try { stopNodes(); stopGrain(); } catch { /* closing */ }
       if (rec) { try { rec.stream.getTracks().forEach((t) => t.stop()); } catch { /* stopped */ } rec = null; }
       clearFx();

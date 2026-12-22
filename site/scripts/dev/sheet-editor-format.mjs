@@ -709,7 +709,7 @@ td {mso-number-format:General;}
   await t2.XA(`(async () => {
     const db = await new Promise((res, rej) => { const r = indexedDB.open('oxibench-sheet-editor', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
     const keys = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').getAllKeys(); r.onsuccess = () => res(r.result.map(String)); });
-    const k = keys.find((x) => x === 'st2:' + X.S.cur.id);
+    const k = keys.find((x) => x.endsWith(':st2:' + X.S.cur.id));
     const v = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); });
     const base = v.table.length;
     // the look tables of older sessions: [b, i, u, sk, wr, al, va, fmt, fg, bg, sz, bd]
@@ -1332,7 +1332,7 @@ td {mso-number-format:General;}
   await t2.XA(`(async () => {
     const db = await new Promise((res, rej) => { const r = indexedDB.open('oxibench-sheet-editor', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
     const keys = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').getAllKeys(); r.onsuccess = () => res(r.result.map(String)); });
-    const k = keys.find((x) => x === 'st2:' + X.S.cur.id);
+    const k = keys.find((x) => x.endsWith(':st2:' + X.S.cur.id));
     const v = await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); });
     const base = v.table.length;
     // twelve-field looks (saved before border colours) and looks with garbage colours

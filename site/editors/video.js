@@ -103,37 +103,13 @@
   const isTyping = (e) => { const t = e.target; return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) && !(t.type === "range" || t.type === "checkbox" || t.type === "button"); };
 
   /* ------------------------------------------------------------ IndexedDB autosave */
+  const kv = window.OXI_EDSTORE.database("oxi-video-editor", ["blobs", "kv"]).scope("");
   const DB = {
-    p: null,
-    open() {
-      if (!this.p) {
-        this.p = new Promise((res, rej) => {
-          let req;
-          try { req = indexedDB.open("oxi-video-editor", 1); } catch (e) { rej(e); return; }
-          req.onupgradeneeded = () => { const db = req.result; db.createObjectStore("blobs"); db.createObjectStore("kv"); };
-          req.onsuccess = () => res(req.result);
-          req.onerror = () => rej(req.error);
-          req.onblocked = () => rej(new Error("storage blocked"));
-        });
-        this.p.catch(() => { this.p = null; });
-      }
-      return this.p;
-    },
-    async tx(store, mode, fn) {
-      const db = await this.open();
-      return new Promise((res, rej) => {
-        const t = db.transaction(store, mode);
-        const st = t.objectStore(store);
-        const r = fn(st);
-        t.oncomplete = () => res(r && "result" in r ? r.result : undefined);
-        t.onerror = () => rej(t.error);
-        t.onabort = () => rej(t.error || new Error("aborted"));
-      });
-    },
-    get(store, key) { return this.tx(store, "readonly", (s) => s.get(key)); },
-    put(store, key, val) { return this.tx(store, "readwrite", (s) => s.put(val, key)); },
-    del(store, key) { return this.tx(store, "readwrite", (s) => s.delete(key)); },
-    clear(store) { return this.tx(store, "readwrite", (s) => s.clear()); },
+    get: (store, key) => kv.get(key, store),
+    keys: (store) => kv.keys(store),
+    put: (store, key, val) => kv.set(key, val, store),
+    del: (store, key) => kv.del(key, store),
+    clear: async (store) => kv.del(await kv.keys(store), store),
   };
 
   /* ------------------------------------------------------------ the editor */
@@ -230,7 +206,7 @@
     function changed(opts = {}) {
       app.dirty = true;
       app.emit("change", opts);
-      scheduleSave();
+      touch(!opts.quiet);
       if (app.playing && !opts.live) player.reschedule();
       updateTop();
     }
@@ -254,20 +230,29 @@
     };
 
     /* ---------------- autosave */
-    let saveTimer = 0, saveWarned = false;
     const hasWork = () => app.project.clips.length > 0 || app.project.media.length > 0;
+    const touch = (edited) => { if (app.frame) app.frame.touch(edited); };
     /** Save soon without an undo step (for things that are not edits, such as the export queue). */
-    app.saveSoon = () => scheduleSave();
-    function scheduleSave() {
-      clearTimeout(saveTimer);
-      if (app.frame) app.frame.status(hasWork() ? "saving" : "");
-      saveTimer = setTimeout(saveNow, 500);
+    app.saveSoon = () => touch(false);
+    /** The files of the project, stored as soon as they open: media id -> { p: the write, ok, write() }. */
+    const kept = new Map();
+    function keepMedia(m, blob) {
+      const e = { ok: false, err: null, p: null };
+      e.write = () => (e.p = DB.put("blobs", m.id, { blob, name: m.name, type: blob.type }).then(() => { e.ok = true; e.write = null; }, (x) => { e.err = x; }));
+      kept.set(m.id, e);
+      e.write();
     }
-    async function saveNow() {
-      try { await DB.put("kv", "project", { json: snap(), saved: Date.now() }); if (app.frame) app.frame.status(hasWork() ? "saved" : ""); return true; }
-      catch { if (app.frame) app.frame.status("error"); if (!saveWarned) { saveWarned = true; toast("Autosave is off: this browser does not allow storage here.", "warn"); } return false; }
+    /** Saved means the project and every file it uses are stored. */
+    async function saveProject() {
+      const files = app.project.media.map((m) => kept.get(m.id)).filter((e) => e && !e.ok);
+      const name = (nameEl.value.trim() || app.project.name).slice(0, 200); // what is being typed counts
+      await DB.put("kv", "project", { json: JSON.stringify({ ...app.project, name }), saved: Date.now() });
+      for (const e of files) {
+        await e.p;
+        if (!e.ok) await e.write();
+        if (!e.ok) throw e.err;
+      }
     }
-    cleanups.push(() => { clearTimeout(saveTimer); if (app.project.clips.length || app.project.media.length) saveNow(); });
 
     /* ---------------- audio context */
     let ac = null;
@@ -592,7 +577,7 @@
             setMeta(m, { size: conv.size, converted: target });
             v = await loadVideoEl(r.url).catch(() => null);
             if (!v || !v.videoWidth) throw Object.assign(new Error(`${m.name} uses ${codec ? codec.toUpperCase() : "a codec"} that this browser cannot play, even after the engine repacked it. Convert it to MP4 (H.264) and try again.`), { code: "E-VIDEO-UNPLAYABLE" });
-            DB.put("blobs", m.id, { blob: conv, name: m.name, type: conv.type }).catch(() => {});
+            keepMedia(m, conv);
           }
           if (!(v.duration > 0) || v.duration > LIMITS.videoSeconds) throw Object.assign(new Error(`${m.name} reports a length of ${isFinite(v.duration) ? fmtDur(v.duration) : "unknown"}, which this editor cannot use. The file may be damaged.`), { code: "E-VIDEO-CORRUPT" });
           setMeta(m, { duration: v.duration, width: v.videoWidth, height: v.videoHeight });
@@ -668,16 +653,16 @@
         else {
           ready.push(m);
           // Only files that opened are kept for session restore (a broken 3 GB file is not copied into storage).
-          if (!m.converted) DB.put("blobs", m.id, { blob: r.blob, name: m.name, type: r.blob.type }).catch(() => {});
+          if (!m.converted) keepMedia(m, r.blob);
         }
       }
       for (const [m, p] of relinked) {
         const r = await p;
         if (r.status === "error") toast(`${m.name}: ${r.error}`, "err");
-        else { DB.put("blobs", m.id, { blob: r.blob, name: m.name, type: r.blob.type }).catch(() => {}); toast(`Linked ${m.name} again.`); }
+        else { keepMedia(m, r.blob); toast(`Linked ${m.name} again.`); }
       }
       if (relinked.length) { app.dirty = true; app.emit("change", { media: true }); }
-      scheduleSave();
+      touch();
       const autoAdd = opts.addToTimeline ?? app.project.clips.length === 0;
       if (autoAdd && ready.length) app.edit(() => { for (const m of ready) addMediaClip(m, null, null); });
       else if (ready.length && !opts.quiet) toast(ready.length === 1 ? `Added ${ready[0].name} to your media.` : `Added ${ready.length} files to your media.`);
@@ -1625,7 +1610,7 @@
         for (const [id, f] of feeds) if (!back.has(id) && (nowMs - f.used > 1000 || !keep.has(id))) dropFeed(id);
         // Release elements far from the playhead (keep a few recently used ones).
         const extra = [...els.entries()].filter(([id]) => !keep.has(id)).sort((a, b) => a[1].used - b[1].used);
-        for (const [id, e] of extra) { if (!e.v.paused) e.v.pause(); }
+        for (const [, e] of extra) { if (!e.v.paused) e.v.pause(); }
         while (extra.length > 4) dropEl(extra.shift()[0]);
       }
       function stopAudio() {
@@ -1904,7 +1889,7 @@
 
     // Top bar
     const back = ctx.close || ctx.back || null;
-    const nameEl = h("input", { class: "ed-video-name", "aria-label": "Project name", value: app.project.name, spellcheck: "false",
+    const nameEl = h("input", { class: "ed-video-name", "aria-label": "Project name", value: app.project.name, spellcheck: "false", onInput: () => touch(),
       onChange: () => app.edit((p) => { p.name = nameEl.value.trim() || "Untitled project"; }), onKeydown: (e) => { if (e.key === "Enter") nameEl.blur(); } });
     const metaEl = h("span", { class: "ed-video-meta" });
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · add new · help · more · export.
@@ -1914,10 +1899,10 @@
       back: { run: () => (back ? back() : history.back()), cls: "ed-video-back" },
       undo: { run: () => app.undo() }, redo: { run: () => app.redo() },
       open: { run: () => app.pickFiles(), text: "Add", label: "Add videos, pictures or sound" },
-      newDoc: { run: () => app.newProject(), label: "New project", title: "New project (clears this one)", cls: "ed-video-new" },
+      newDoc: { run: () => app.newProject(), label: "New project", title: "New project (deletes this one)", cls: "ed-video-new" },
       help: { run: () => app.openShortcuts() },
       exportBtn: { run: () => app.openExport(), cls: "ed-video-export-btn" },
-      save: () => { clearTimeout(saveTimer); return saveNow(); },
+      doc: { name: () => (hasWork() ? app.project.name : null), save: saveProject, live: () => Boolean(app.recording), finish: () => app.stopVoice() },
       moreLabel: "Project and more",
       menu: () => [
         { label: "Open project file…", run: () => app.pickProject() },
@@ -1930,7 +1915,7 @@
     app.frame = fr;
     top.replaceWith(fr.header);
     top = fr.header;
-    const undoBtn = fr.undo, redoBtn = fr.redo, exportBtn = fr.exportBtn, newBtn = fr.newDoc;
+    const undoBtn = fr.undo, redoBtn = fr.redo, exportBtn = fr.exportBtn;
     function updateTop() {
       if (document.activeElement !== nameEl) nameEl.value = app.project.name;
       const d = app.duration();
@@ -2167,7 +2152,7 @@
       const rect = frame.getBoundingClientRect();
       const hex = app.sampleClipColour(id, (e.clientX - rect.left) / viewScale, (e.clientY - rect.top) / viewScale);
       if (!hex) { toast("That point is outside the clip. Click on the clip's picture.", "error"); return; }
-      app.edit((p) => { const x = p.clips.find((cc) => cc.id === id); if (x) x.key = { color: hex, sim: 0.4, smooth: 0.08, spill: 0.5, ...(x.key || {}), on: true, color: hex }; });
+      app.edit((p) => { const x = p.clips.find((cc) => cc.id === id); if (x) x.key = { sim: 0.4, smooth: 0.08, spill: 0.5, ...(x.key || {}), on: true, color: hex }; });
       toast(`Key colour ${hex}`);
     }, true);
 
@@ -2234,7 +2219,7 @@
     app.layout = { top, body, strip, left, center, right, tl, phoneBar, stage };
     const timeline = V.Timeline(app);
     tl.append(timeline.el);
-    const panels = V.Panels(app);
+    V.Panels(app);
     app.timeline = timeline;
 
     /* ---------------- main loop */
@@ -2358,6 +2343,7 @@
       else if (k === "-") timeline.zoom(0.8);
       else if (k === "Escape") {
         if (timeline.closeMenu && timeline.closeMenu()) { /* clip menu closed */ }
+        else if (app.closeSheets()) { /* phone panel closed */ }
         else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         else if (app.sel.size) app.select([]);
         else if (app.playing) player.pause();
@@ -2392,7 +2378,7 @@
 
     app.newProject = async (force) => {
       if (!force && (app.project.clips.length || app.project.media.length)
-        && !(await askConfirm("Start a new project?", "The current project is cleared from this browser. Undo cannot bring it back.", "Start new project"))) return;
+        && !(await askConfirm("Start a new project?", "This deletes the current project from this device. Undo cannot bring it back. Save a project file first to keep it.", "Start new project"))) return;
       replaced();
       player.pause();
       player.destroy();
@@ -2403,7 +2389,8 @@
       app.sel.clear(); app.t = 0;
       try { await DB.clear("blobs"); await DB.clear("kv"); } catch { /* storage blocked */ }
       await app.proxyStore.clear(); // the preview copies are copies of the project's media
-      changed({ structural: true });
+      kept.clear();
+      changed({ structural: true, quiet: true });
       app.emit("media"); app.emit("select");
     };
     /* ---------------- project files (.oxivideo: a ZIP of project.json and the media; or the JSON alone) */
@@ -2431,6 +2418,7 @@
         const name = `${projectStem()}.oxivideo`;
         app.lastProjectFile = { blob, name };
         ctx.download(blob, name, "application/zip");
+        if (!missing.length) fr.exported();
         toast(missing.length ? `Saved ${name} (${fmtBytes(blob.size)}). ${missing.length} missing file${missing.length === 1 ? " is" : "s are"} not in it.` : `Saved ${name} (${fmtBytes(blob.size)}). Open it here on any device to keep editing.`, missing.length ? "warn" : undefined);
         return blob;
       } catch (e) {
@@ -2454,17 +2442,19 @@
       app.project = got.project;
       V.layout(app.project);
       for (const m of got.missing) app.rt.set(m.id, missingRt(m, "This file was not saved in the project."));
-      changed({ structural: true });
+      kept.clear();
+      changed({ structural: true, quiet: true });
       app.emit("media"); app.emit("select");
       const loads = [];
       for (const m of app.project.media) {
         const b = got.blobs.get(m.id);
         if (!b) continue;
         const f = new File([b], m.name, { type: m.mime || "" });
-        loads.push(prepareMedia(m, f).then((r) => { if (r.status !== "error") DB.put("blobs", m.id, { blob: f, name: m.name, type: f.type }).catch(() => {}); return r; }));
+        loads.push(prepareMedia(m, f).then((r) => { if (r.status !== "error") keepMedia(m, f); return r; }));
       }
       await Promise.all(loads);
       past.length = 0; future.length = 0; updateTop();
+      fr.pristine();
       toast(got.missing.length ? `Opened ${app.project.name}. ${got.missing.length} file${got.missing.length === 1 ? " is" : "s are"} missing: import ${got.missing.length === 1 ? "it" : "them"} to link ${got.missing.length === 1 ? "it" : "them"} again.` : `Opened ${app.project.name}.`, got.missing.length ? "warn" : undefined);
       timeline.fit();
       return true;
@@ -2501,6 +2491,7 @@
           p.clips.push(title);
           p.name = "Sample project";
         });
+        fr.pristine();
         app.seek(0.8);
       } catch (e) {
         toast(`Could not make the sample: ${e.message || e}`, "err");
@@ -2526,11 +2517,10 @@
               if (rec && rec.blob) loads.push(prepareMedia(m, rec.blob));
               else app.rt.set(m.id, missingRt(m, "This file is missing from browser storage."));
             }
-            changed({ structural: true });
+            changed({ structural: true, quiet: true });
             app.emit("media"); app.emit("select");
-            if (p.clips.length) toast("Restored your last project.");
             // Drop stored files that the project no longer uses (removed from the bin earlier).
-            DB.tx("blobs", "readonly", (s) => s.getAllKeys()).then((keys) => {
+            DB.keys("blobs").then((keys) => {
               for (const k of keys || []) if (!p.media.some((m) => m.id === k)) DB.del("blobs", k).catch(() => {});
             }).catch(() => {});
             await Promise.all(loads);
@@ -2547,6 +2537,13 @@
     app.emit("media");
     app.emit("select");
     boot = restoreSaved();
+    // One project per browser: say so when a second tab has it open too.
+    const oneTab = (again) => navigator.locks.request("oxi-video-project", { ifAvailable: true }, (got) => {
+      if (got) return new Promise((done) => { if (isAlive()) cleanups.push(done); else done(); });
+      if (again) setTimeout(() => { if (isAlive()) oneTab(false); }, 1000); // a reloaded page may not have let go yet
+      else toast("This project is also open in another tab. Close one of them: the last one to save wins.", "warn");
+    }).catch(() => {});
+    if (navigator.locks) oneTab(true);
     setTimeout(() => { if (isAlive()) { sizeCanvas(); timeline.resize(); } }, 50);
   }
 

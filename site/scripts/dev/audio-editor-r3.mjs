@@ -135,7 +135,7 @@ async function fresh() {
     await b.ev(`(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); return true; })()`);
     await b.ev(`document.querySelector('[data-id=new]').click(); true`);
     await sleep(250);
-    if (await b.ev('!!document.querySelector("dialog[open] .ed-audio-primary")')) await b.ev(`document.querySelector('dialog[open] .ed-audio-primary').click(); true`);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click(); true`);
     await sleep(350);
   }
   const s = await st();

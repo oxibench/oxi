@@ -49,8 +49,9 @@ for (const [W, HH, mobile] of [[1440, 900, false], [390, 844, true]]) {
     t.ok(`${tag}: Esc while typing in the page only leaves the text (the shell's rule for typing)`, await b.ev(`location.hash.includes('${tool}') && !document.querySelector('.ed-doc-content').contains(document.activeElement)`));
     await b.key('Escape');
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
     t.ok(`${tag}: Esc with nothing to dismiss leaves the editor`, !(await b.ev(`location.hash.includes('${tool}')`)), await b.ev('location.hash'));
-    t.ok(`${tag}: leaving saved the document for next time`, await b.ev(`new Promise(res => { const q = indexedDB.open('oxibench-doc-editor'); q.onsuccess = () => { const g = q.result.transaction('kv').objectStore('kv').get('session'); g.onsuccess = () => { res(Boolean(g.result) && /Dropped notes/.test(g.result.html)); q.result.close(); }; g.onerror = () => res(false); }; q.onerror = () => res(false); })`));
+    t.ok(`${tag}: leaving saved the document for next time`, await b.ev(`new Promise(res => { const q = indexedDB.open('oxibench-doc-editor'); q.onsuccess = () => { const g = q.result.transaction('kv').objectStore('kv').getAll(); g.onsuccess = () => { res(g.result.some((x) => /Dropped notes/.test(x.html))); q.result.close(); }; g.onerror = () => res(false); }; q.onerror = () => res(false); })`));
 
     // Back button, after coming back (the document is restored).
     await b.ev(`location.hash = '#/t/${tool}'; 1`);
@@ -59,7 +60,9 @@ for (const [W, HH, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await sleep(300);
     await b.ev(`(document.querySelector('.ed-doc-back').click(), 1)`);
     for (let i = 0; i < 20 && (await b.ev(`location.hash.includes('${tool}')`)); i++) await sleep(150);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
     t.ok(`${tag}: the back button leaves the editor`, !(await b.ev(`location.hash.includes('${tool}')`)), await b.ev('location.hash'));
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
     t.ok(`${tag}: leaving removes the editor from the page`, !(await b.ev(`!!document.querySelector('.ed-doc')`)));
     const errs = b.errors.filter((e) => !/favicon/.test(e));
     t.ok(`${tag}: no console errors`, errs.length === 0, errs.slice(0, 3));

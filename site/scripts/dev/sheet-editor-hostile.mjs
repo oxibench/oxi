@@ -54,7 +54,7 @@ try {
 
   /* ---------------- fake and broken workbooks */
   r = await openFresh(`new File(['Name,Amount\\nA,1\\n'], 'report.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })`);
-  R.check(r.sheets === 0 && plain(r.err) && /not one/.test(r.err) && /zip/.test(r.err) && /E-SHEET-NOT-ZIP/.test(r.err), 'an .xlsx that is not a zip: a plain sentence and a code', r.err);
+  R.check(r.sheets === 0 && plain(r.err) && /not one/.test(r.err) && /rename it to \.csv/.test(r.err) && /E-SHEET-NOT-ZIP/.test(r.err), 'an .xlsx that is not a zip: a plain sentence and a code', r.err);
   r = await openFresh(`(async () => new File([await window.OXI_SHEET_CORE.buildZip([{ name: 'readme.txt', data: 'hello' }])], 'notabook.xlsx'))()`);
   R.check(r.sheets === 0 && plain(r.err), 'a zip that is not a workbook: a plain sentence', r.err);
   r = await openFresh(`(async () => { const X0 = document.querySelector('.sx-editor-mount').oxiSheet; X0.sample(); const b = await X0.exportBlob('xlsx', { verify: false }); await X0.clearAll(); const u = new Uint8Array(await b.arrayBuffer()); return new File([u.slice(0, Math.floor(u.length * 0.6))], 'cut.xlsx'); })()`);
@@ -85,7 +85,7 @@ try {
       ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(10, method, true); ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, usize, true); ch.setUint16(28, nb.length, true); ch.setUint32(42, off, true);
       parts.push(new Uint8Array(lh.buffer), nb, data); central.push(new Uint8Array(ch.buffer), nb); off += 30 + nb.length + data.length;
     };
-    for (const [n, d] of files) add(n, d, 0, d.length, C.crc32(d));
+    for (const [n, d] of files) add(n, d, 0, d.length, window.OXI_ZIP.crc32(d));
     add('xl/worksheets/sheet1.xml', comp, 8, N >>> 0, 0);
     const cdSize = central.reduce((s, x) => s + x.length, 0);
     const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length + 1, true); end.setUint16(10, files.length + 1, true); end.setUint32(12, cdSize, true); end.setUint32(16, off, true);

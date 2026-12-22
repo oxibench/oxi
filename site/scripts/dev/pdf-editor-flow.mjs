@@ -12,7 +12,7 @@ const check = (n, ok, x = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${o
 {
   const b = await launch({ width: 1440, height: 900, scheme: 'dark' });
   await b.goto(BASE + '?mode=simple');
-  await b.until('window.OXI_PDF_LIB && window.OXI_LOAD_EDITOR', 20000);
+  await b.until('(window.OXI_TOOL_CODE && OXI_TOOL_CODE("pdf"), window.OXI_PDF_LIB) && window.OXI_LOAD_EDITOR', 20000);
   await b.ev(`(()=>{const bytes=OXI_PDF_LIB.makeSample(3);const f=new File([bytes],'contract.pdf',{type:'application/pdf'});const dt=new DataTransfer();dt.items.add(f);const ev=new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true});window.dispatchEvent(ev)})()`);
   await sleep(1500);
   await b.shot(`${OUT}/flow-1-after-drop.png`);

@@ -6,8 +6,7 @@
   if (window.OXI_IMAGE_STUDIO) return;
 
   /* ================================================================ ZIP (stored entries: the pictures are already compressed) */
-  const CRC = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
-  function crc32(bytes) { let c = -1; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+  const { crc32 } = window.OXI_ZIP;
   const ZIP_LIMIT = 0xfff00000; // the classic format's 4 GB, less room for the directory
   /** Entries are added one at a time and only their Blobs are kept, so memory does not grow with what is inside. */
   function zipWriter() {
@@ -219,6 +218,7 @@
         cancelled(t);
         const blob = zip.blob();
         A.download(blob, `${base}-sizes.zip`, "application/zip");
+        A.exported();
         A.toast(`Exported ${list.length} ${list.length === 1 ? "size" : "sizes"} · ${A.fmtBytes(blob.size)}`);
         tok = null;
         dlg.close();

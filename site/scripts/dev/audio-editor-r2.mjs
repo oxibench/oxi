@@ -99,7 +99,7 @@ async function fresh() {
   if (s.tracks.length || Object.keys(s.sources || {}).length) {
     await b.ev(`document.querySelector('[data-id=new]').click(); true`);
     await sleep(200);
-    if (await b.ev('!!document.querySelector("dialog[open] .ed-audio-primary")')) await b.ev(`document.querySelector('dialog[open] .ed-audio-primary').click(); true`);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click(); true`);
     await sleep(300);
   }
 }

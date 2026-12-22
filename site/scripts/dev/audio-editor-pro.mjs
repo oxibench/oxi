@@ -93,7 +93,7 @@ async function fresh() {
   if (s.tracks.length || Object.keys(s.sources || {}).length) {
     await b.ev(`document.querySelector('[data-id=new]').click(); true`);
     await sleep(200);
-    if (await b.ev('!!document.querySelector("dialog[open] .ed-audio-primary")')) await b.ev(`document.querySelector('dialog[open] .ed-audio-primary').click(); true`);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click(); true`);
     await sleep(300);
   }
 }
@@ -431,10 +431,11 @@ try {
       tracks: [{ id: 't1', name: 'Old', vol: 0, pan: 0, mute: false, solo: false, color: 0, clips: [{ id: 'c1', src: 's1', name: 'old', start: 0, srcIn: 0, srcDur: 1, speed: 1, keepPitch: true, gainDb: 0, fadeIn: 0, fadeOut: 0, reverse: false, norm: 0, eq: { low: -18, mid: 0, high: 0 }, gate: { on: false, thr: -45 } }] }] };
     const rq = indexedDB.open('oxibench-audio-editor', 1);
     rq.onupgradeneeded = () => rq.result.createObjectStore('kv');
-    rq.onsuccess = () => { const tx = rq.result.transaction('kv', 'readwrite'); const kv = tx.objectStore('kv'); kv.put({ v: 1, state, view: { pps: 80, t0: 0 }, playPos: 0 }, 'session'); kv.put({ name: 'old.wav', bytes: buf }, 'src:s1'); tx.oncomplete = () => { rq.result.close(); res(true); }; tx.onerror = () => rej(tx.error); };
+    rq.onsuccess = () => { const tx = rq.result.transaction('kv', 'readwrite'); const kv = tx.objectStore('kv'); kv.clear(); kv.put({ v: 1, state, view: { pps: 80, t0: 0 }, playPos: 0 }, 'session'); kv.put({ name: 'old.wav', bytes: buf }, 'src:s1'); tx.oncomplete = () => { rq.result.close(); res(true); }; tx.onerror = () => rej(tx.error); };
     rq.onerror = () => rej(rq.error);
   })`);
   await b.unmountEditor();
+  await b.ev(`for (const s of [sessionStorage, localStorage]) s.removeItem('oxi.last.audio'); true`); // as before the update: nothing says what was open
   await b.mountEditor();
   await b.waitFor('window.__edMount.oxiAudio.state.tracks.length === 1', 15000, 'old session');
   s = await st();

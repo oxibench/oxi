@@ -103,7 +103,8 @@ export async function start(b, opts = {}) {
 /** Open a generated image as a new document (through the real file input). */
 export async function openImage(b, { w, h, draw = 'x.fillStyle = "#808080"; x.fillRect(0, 0, w, h);', name = 'test.png', type = 'image/png' }) {
   await b.ev(`(async () => { __T.open(await __T.file(${JSON.stringify(name)}, ${w}, ${h}, ${JSON.stringify(draw)}, ${JSON.stringify(type)})); })()`);
-  await b.until(`${E}.S.doc && ${E}.S.doc.name === ${JSON.stringify(name)} && !document.querySelector('.ed-image.is-busy')`, 90000);
+  // The open picture may have changes in no file: answer the leave question.
+  await b.until(`(document.querySelector('.ed-fr-dlg [data-id=go]')?.click(), true) && ${E}.S.doc && ${E}.S.doc.name === ${JSON.stringify(name)} && !document.querySelector('.ed-image.is-busy')`, 90000);
   await b.ev('__T.frames(3)');
   await sleep(150);
 }

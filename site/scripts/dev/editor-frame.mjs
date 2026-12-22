@@ -84,8 +84,8 @@ try {
           await p.ev(`document.activeElement && document.activeElement.blur && document.activeElement.blur(); 1`);
           await p.key('s', { meta: true, codeName: 'KeyS', code: 83 });
           await sleep(900);
-          const saved = await p.ev(`({ st: document.querySelector('${HDR} [role=status]').dataset.state, toast: [...document.querySelectorAll('.sx-toast, [class*=toast]')].some((t) => /saved in this browser/i.test(t.textContent)) })`);
-          check(saved.st === 'saved' && saved.toast, `${tag}: ⌘S saves the session and says "Saved in this browser"`, JSON.stringify(saved));
+          const saved = await p.ev(`({ st: document.querySelector('${HDR} [role=status]').dataset.state, toast: [...document.querySelectorAll('.sx-toast, [class*=toast]')].some((t) => /saved on this device/i.test(t.textContent)) })`);
+          check(saved.st === 'saved' && saved.toast, `${tag}: ⌘S saves the session and says "Saved on this device"`, JSON.stringify(saved));
         }
 
         // Reload: the session comes back, the header still fits and says it is saved.
@@ -145,6 +145,7 @@ try {
         // Back leaves the editor.
         await p.ev(`document.querySelectorAll('dialog[open]').forEach((d) => d.close()); document.querySelector('${HDR} [data-fr-slot=back] button').click(); 1`);
         for (let i = 0; i < 20 && (await p.ev(`location.hash.includes('${ed}-editor')`)); i++) await sleep(150);
+        await p.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
         check(!(await p.ev(`location.hash.includes('${ed}-editor')`)), `${tag}: Back leaves the editor`);
 
         const errs = p.errors.filter((e) => !/favicon|Failed to load resource|ERR_/.test(e));

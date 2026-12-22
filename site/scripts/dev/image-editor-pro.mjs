@@ -632,10 +632,10 @@ try {
   /* ---------------------------------------------------------------- hostile files */
   if (want('hostile')) {
     console.log('-- hostile files');
-    // Close the open image (confirming "Start new"), so the files below land on the empty screen.
+    // Close the open image (closing it when asked), so the files below land on the empty screen.
     const hadDoc = await b.ev(`Boolean(${E}.S.doc)`);
     await b.ev(`document.querySelector('.ed-image-newb').click()`); await sleep(150);
-    await b.ev(`__T.click('.ed-image-dlg .ed-image-b', 'Start new')`); await sleep(300);
+    await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(300);
     check(`New closes the image${hadDoc ? '' : ' (none was open)'}`, await b.ev(`!${E}.S.doc`));
     const before = b.errors.length;
     // A PNG whose header claims 30000 × 30000.

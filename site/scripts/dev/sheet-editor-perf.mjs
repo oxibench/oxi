@@ -109,6 +109,9 @@ try {
   const save = await XA(`(async () => { const t0 = performance.now(); let worst = 0, last = performance.now(); let on = true; (function loop() { const n = performance.now(); worst = Math.max(worst, n - last); last = n; if (on) requestAnimationFrame(loop); })(); await X.saveNow(true); on = false; return { ms: performance.now() - t0, worst }; })()`);
   R.check(save.ms < 20000 && save.worst < 400, 'the whole big sheet saves to the session without freezing the page', `${(save.ms / 1000).toFixed(1)} s, longest frame ${save.worst.toFixed(0)} ms`);
   const t2 = await openSheet({ b: t.b, fresh: false });
+  const tr = Date.now(); console.log('on screen while the big sheet loads:', JSON.stringify(await t2.X(`document.querySelector('.ed-sheet').innerText.replace(/\\s+/g, ' ').slice(0, 200)`)));
+  await t2.waitFor(`X.S.cur && X.S.cur.used().rows > 1`, 20000, 'the big sheet to come back');
+  R.check(Date.now() - tr < 10000, 'the big sheet comes back in under 10 s', `${((Date.now() - tr) / 1000).toFixed(1)} s`);
   const back = await t2.X(`({ rows: X.S.cur.used().rows, f: X.formula('AE${ROWS + 2}'), v: X.value('A50001') })`);
   R.check(back.rows === ROWS + 2 && back.f === `=B${ROWS + 2}*2`, 'reload restores the 100k-row sheet with its formulas', JSON.stringify(back));
   const sty = await t2.X(`({ b: X.style('B77777'), c: X.style('C50'), h: X.cellBox('C5').h })`);

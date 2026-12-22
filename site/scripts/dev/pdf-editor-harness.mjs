@@ -5,7 +5,7 @@ export const BASE = process.env.BASE || 'http://localhost:8104/';
 export async function startEditor(opts = {}) {
   const b = await launch(opts);
   await b.goto(BASE + '?mode=simple');
-  await b.until('window.OXI_PDF_LIB && window.OXI_LOAD_EDITOR && window.OXI_WASM_BRIDGE', 20000);
+  await b.until('(window.OXI_TOOL_CODE && OXI_TOOL_CODE("pdf"), window.OXI_PDF_LIB) && window.OXI_LOAD_EDITOR && window.OXI_WASM_BRIDGE', 20000);
   if (opts.scheme) await b.ev(`document.documentElement.setAttribute('data-theme', ${JSON.stringify(opts.scheme)})`);
   if (opts.clearDb) await b.ev(`new Promise(r=>{const q=indexedDB.deleteDatabase('oxibench-pdf-editor'); q.onsuccess=q.onerror=q.onblocked=()=>r(1)})`);
   await b.ev(`(async()=>{

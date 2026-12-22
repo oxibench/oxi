@@ -127,7 +127,7 @@ try {
   /* ---------------------------------------------------------------- session restore */
   await sleep(1200);
   await b.goto(await b.ev('location.href'));
-  await b.until('window.OXI_PDF_LIB && window.OXI_LOAD_EDITOR', 20000);
+  await b.until('(window.OXI_TOOL_CODE && OXI_TOOL_CODE("pdf"), window.OXI_PDF_LIB) && window.OXI_LOAD_EDITOR', 20000);
   await b.ev(`(async()=>{window.__dl=[];window.__toasts=[];const m=document.createElement('div');m.id='ed-test-mount';m.style.cssText='position:fixed;inset:0;z-index:9999;background:var(--bg-canvas);--nav-h:0px';document.body.append(m);const open=await OXI_LOAD_EDITOR('pdf');window.__ed=open(m,{file:null,tool:{kind:'editor:pdf'},toast:t=>window.__toasts.push(t),download:(blob,name)=>window.__dl.push({name,blob}),onCleanup(){},back(){}});})()`);
   await b.ev(PAGE_HELPERS);
   await b.until(`document.querySelectorAll('.ed-pdf-thumb, .ed-pdf-sheet').length > 0`, 20000, 'restore');
@@ -151,7 +151,7 @@ try {
   await b.ev(`[...document.querySelectorAll('.ed-pdf button')].find(x => /Duplicate/.test(x.textContent) && !x.disabled).click()`);
   await sleep(300);
   r = await exportWith();
-  check('with a page copied the fields are flattened (one field cannot sit on two pages)', !r.formShown && /copied/.test(r.note) && r.out && (!r.out.form.acroform || r.out.form.fields === 0), { note: r.note, form: r.out && r.out.form });
+  check('with a page copied the fields are flattened (one field cannot sit on two pages)', !r.formShown && /can no longer/.test(r.note) && r.out && (!r.out.form.acroform || r.out.form.fields === 0), { note: r.note, form: r.out && r.out.form });
   await b.key('z', { code: 'KeyZ', modifiers: 4 });
   await sleep(200);
 

@@ -123,3 +123,9 @@ Performance with 100,000 rows (round2 `perf`):
 - Not started: saved filter views, sparklines and Excel tables (`ListObject`).
 - Pivot tables have no date grouping, calculated fields, "show values as" or sorting by value. An Excel pivot that uses these is read as plain values with a warning.
 - Conditional formats: inside one LibreOffice conditional format, only the first matching condition applies, while the editor merges the looks of all matching rules, as Excel does. A file whose rules overlap can look slightly different in LibreOffice.
+
+## Used-state fixes (2026-12-22, Firefox)
+
+Found by using the editor (scrolled, zoomed, long names, small window). Checks: `site/scripts/dev/used-states.mjs`.
+
+- The sort order choice, the keys in the shortcuts dialog and two More-menu names are no longer cut off or drawn outside their boxes.

@@ -43,7 +43,7 @@
 .ed-pdf-btn--primary { background: var(--accent-primary); color: var(--on-accent); box-shadow: var(--highlight-top); }
 .ed-pdf-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
 .ed-pdf-btn--sm { height: 28px; padding: 0 10px; font-size: 12px; }
-.ed-pdf button:focus-visible, .ed-pdf input:focus-visible, .ed-pdf select:focus-visible, .ed-pdf textarea:focus-visible, .ed-pdf-drop:focus-visible, .ed-pdf-thumb:focus-visible .ed-pdf-thumb-card {
+.ed-pdf button:focus-visible, .ed-pdf input:focus-visible, .ed-pdf select:focus-visible, .ed-pdf textarea:focus-visible, .ed-pdf-thumb:focus-visible .ed-pdf-thumb-card {
   outline: 2px solid var(--accent-primary); outline-offset: 2px;
 }
 
@@ -190,20 +190,9 @@
 .ed-pdf.is-over .ed-pdf-veil { display: grid; }
 
 /* ------------------------------------------------ empty state */
-.ed-pdf-empty { display: none; position: absolute; inset: 0; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; }
+.ed-pdf .ed-pdf-empty { display: none; position: absolute; inset: 0; }
 .ed-pdf[data-empty="true"] .ed-pdf-empty { display: flex; }
-.ed-pdf-drop {
-  display: grid; justify-items: center; gap: 10px; width: min(560px, 100%); padding: 48px 24px; text-align: center; cursor: pointer;
-  border: 1.5px dashed var(--border-control); border-radius: var(--radius-xl); background: var(--bg-surface);
-  transition: border-color var(--dur-fast), background var(--dur-fast);
-}
-.ed-pdf-drop:hover { border-color: var(--accent-primary); background: var(--accent-surface); }
-.ed-pdf-drop b { font-size: 20px; font-weight: 600; }
-.ed-pdf-drop-ico { display: grid; place-items: center; width: 56px; height: 56px; border-radius: var(--radius-lg); background: var(--accent-surface); color: var(--accent-text); }
-.ed-pdf-drop-sub { max-width: 38ch; color: var(--text-secondary); font-size: 14px; }
-.ed-pdf-drop-priv { color: var(--text-tertiary); font-size: 12px; }
-.ed-pdf-empty-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
-.ed-pdf-empty-actions .ed-pdf-btn { height: 36px; padding: 0 16px; font-size: 14px; }
+
 
 /* ------------------------------------------------ inspector */
 .ed-pdf-inspector { overflow-y: auto; overflow-x: hidden; background: var(--bg-surface); border-left: 1px solid var(--border-subtle); padding: 4px 0 24px; overscroll-behavior: contain; }
@@ -292,6 +281,7 @@
 .ed-pdf-dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 12px 20px; }
 .ed-pdf-dlg-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .ed-pdf-dlg-body { padding: 4px 20px 16px; overflow-y: auto; display: grid; gap: 14px; align-content: start; }
+.ed-pdf-dlg-body > div:not([class]) { display: grid; gap: 14px; } /* a dialog that passes one wrapper keeps the same spacing */
 .ed-pdf-dlg-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; }
 .ed-pdf-dlg-foot .ed-pdf-btn { height: 36px; padding: 0 16px; }
 .ed-pdf-dlg-text { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
@@ -411,7 +401,7 @@
 
 /* QA sweep: 40 px touch targets everywhere on coarse pointers (DESIGN.md section 2). */
 @media (pointer: coarse) {
-  .ed-pdf-empty-actions .ed-pdf-btn, .ed-pdf-dlg-foot .ed-pdf-btn { height: 40px; }
+  .ed-pdf-dlg-foot .ed-pdf-btn { height: 40px; }
 }
 
 /* ---- form fields over the page */
@@ -434,12 +424,12 @@ select.ed-pdf-ff { padding: 0 0.15em; }
 .ed-pdf-formlink:hover { text-decoration: underline; }
 
 /* ---- find text */
-.ed-pdf-find { position: absolute; z-index: 30; top: 10px; right: 12px; width: min(420px, calc(100% - 24px)); display: grid; max-height: calc(100% - 20px); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: var(--shadow-3); overflow: hidden; }
+.ed-pdf-find { position: absolute; z-index: 30; top: 10px; right: 12px; width: min(490px, calc(100% - 24px)); display: grid; max-height: calc(100% - 20px); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: var(--shadow-3); overflow: hidden; }
 .ed-pdf-find[hidden] { display: none; }
 .ed-pdf-find-bar { display: flex; align-items: center; gap: 4px; padding: 6px; }
 .ed-pdf-find-ico { display: grid; place-items: center; width: 24px; color: var(--text-tertiary); }
 .ed-pdf-find-in { flex: 1; min-width: 0; height: 34px; }
-.ed-pdf-find-count { flex: none; max-width: 40%; color: var(--text-secondary); font: 12px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-pdf-find-count { flex: none; max-width: 55%; margin-left: 6px; color: var(--text-secondary); font: 12px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ed-pdf-find-list { margin: 0; padding: 4px; list-style: none; overflow: auto; border-top: 1px solid var(--border-subtle); max-height: 50vh; }
 .ed-pdf-find-list[hidden] { display: none; }
 .ed-pdf-find-hit { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text-primary); font: 13px/1.4 var(--font-sans); text-align: left; cursor: pointer; }

@@ -151,27 +151,11 @@
 }
 
 /* empty state */
-.ed-image-empty {
-  position: absolute; inset: 0; z-index: 1; overflow: auto;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px 16px;
-}
-.ed-image-empty[hidden] { display: none; }
-.ed-image-drop {
-  width: min(560px, 100%); padding: 36px 24px; text-align: center; cursor: pointer;
-  border: 1.5px dashed var(--border-control); border-radius: var(--radius-xl); background: var(--bg-surface);
-  transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
-}
-.ed-image-drop:hover { border-color: var(--accent-primary); background: var(--bg-elevated); }
-.ed-image-drop-ico {
-  display: inline-grid; place-items: center; width: 56px; height: 56px; margin-bottom: 12px;
-  border-radius: var(--radius-lg); background: var(--fmt-image-bg); color: var(--fmt-image-fg);
-}
-.ed-image-drop h2 { margin: 0 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
-.ed-image-drop p { margin: 0 auto 18px; max-width: 44ch; color: var(--text-secondary); font-size: 14px; }
-.ed-image-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.ed-image-row--c { justify-content: center; }
-.ed-image-blank { width: min(560px, 100%); display: grid; gap: 8px; }
-.ed-image-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 8px; }
+.ed-image-empty { position: absolute; inset: 0; z-index: 1; }
+.ed-image-blank { display: grid; gap: 8px; }
+.ed-image-blank h2 { margin: 0; font: 600 var(--fs-13) var(--font-sans); color: var(--text-secondary); }
+.ed-image-blank * + h2 { margin-top: 12px; }
+.ed-image-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
 .ed-image-chip {
   display: grid; gap: 2px; text-align: left; padding: 10px 12px; min-height: 52px;
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); cursor: pointer;
@@ -179,7 +163,6 @@
 .ed-image-chip:hover { border-color: var(--border-control); background: var(--bg-elevated); }
 .ed-image-chip b { font-size: 13px; font-weight: 600; }
 .ed-image-chip small { font-size: 12px; color: var(--text-tertiary); }
-.ed-image-private { margin: 0; font-size: 12px; color: var(--text-tertiary); }
 .ed-image-err { margin: 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--danger-surface); color: var(--danger); font-size: 13px; }
 .ed-image-err[hidden] { display: none; }
 .ed-image-err code { font-family: var(--font-mono); font-size: 12px; opacity: 0.85; }
@@ -429,7 +412,7 @@
 .ed-image-mthumb:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .ed-image-lname { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-image-rename { height: 28px; }
-.ed-image-layerbar { justify-content: space-between; }
+.ed-image-layerbar { justify-content: space-between; gap: 0; } /* seven buttons on one line */
 .ed-image-layerbar .ed-image-ib { border-color: transparent; }
 /* groups: a header row (caret, folder, name, count, more, eye, lock) and its members indented under it */
 .ed-image-grow { grid-template-columns: 18px 28px 22px minmax(0, 1fr) auto auto auto auto; gap: 4px; min-height: 40px; }
@@ -561,7 +544,6 @@
 }
 @media (max-width: 420px) {
   .ed-image-hide-xs { display: none !important; }
-  .ed-image-drop { padding: 28px 16px; }
 }
 @media (pointer: coarse) {
   /* Touch targets are at least 40 px (DESIGN.md section 2). */
@@ -614,7 +596,7 @@
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--text-primary);
 }
 .ed-image-exppre b { font-size: 12px; font-weight: 600; }
-.ed-image-exppre small { font-size: 11px; line-height: 1.3; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-image-exppre small { font-size: 11px; line-height: 1.3; color: var(--text-tertiary); }
 .ed-image-exppre:hover { border-color: var(--border-strong); }
 .ed-image-limitrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 10px; }
 .ed-image-limitrow .ed-image-mini { grid-template-columns: auto 92px auto; }

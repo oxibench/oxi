@@ -285,3 +285,10 @@ Document editor
 - The engine now writes heading bookmarks and list styles, so the DOCX and ODT export dialogs no longer warn about them.
   `doc-editor-writing.mjs` checks that all 8 contents links have a target in both files, and that PDF contents lines are links.
 - The "Requests" above for `oxi-office` are done. Not attempted: track changes, print layout with real page flow.
+
+## Used-state fixes (2026-12-22, Firefox)
+
+Found by using the editor (scrolled, zoomed, long names, small window). Checks: `site/scripts/dev/used-states.mjs`.
+
+- PDF: the match count and the page count are no longer cut off; the split dialog has space between fields and shows only the field of the chosen way.
+- Document: the word goal bar, template focus ring and crop box used a colour that does not exist; text-colour and highlight swatches are visible in dark; "Hollow dots" stays on one line; the More menu says "List style".

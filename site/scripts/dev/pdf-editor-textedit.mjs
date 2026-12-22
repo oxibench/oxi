@@ -176,7 +176,7 @@ try {
   check('closing find clears the marks', await ev(`!document.querySelector('.ed-pdf-find-mark')`));
 
   /* the session keeps edits */
-  await ev(`window.__ed && window.__ed()`);
+  await ev(`(window.__cleanups || []).splice(0).forEach((f) => f()), window.__ed && window.__ed()`);
   await sleep(300);
   await ev(`(async () => { const m = document.getElementById('ed-test-mount'); const open = await OXI_LOAD_EDITOR('pdf'); window.__ed = open(m, { file: null, tool: { kind: 'editor:pdf' }, toast: () => {}, download: (blob, name) => window.__dl.push({ name, blob }), onCleanup: () => {}, back: () => {} }); })()`);
   await b.until(`document.querySelectorAll('.ed-pdf-thumb').length === 7`, 15000, 'restored');
@@ -184,7 +184,7 @@ try {
 
   /* ---------------------------------------------------------------- an embedded subset font */
   const emb = embeddedPdf();
-  await ev(`window.__ed && window.__ed()`);
+  await ev(`(window.__cleanups || []).splice(0).forEach((f) => f()), window.__ed && window.__ed()`);
   await sleep(300);
   await ev(`new Promise((r) => { const q = indexedDB.deleteDatabase('oxibench-pdf-editor'); q.onsuccess = q.onerror = q.onblocked = () => r(1); })`);
   await ev(`(async () => { const m = document.getElementById('ed-test-mount'); const open = await OXI_LOAD_EDITOR('pdf'); window.__ed = open(m, { file: new File([new Uint8Array(${JSON.stringify([...emb])})], 'embedded.pdf', { type: 'application/pdf' }), tool: { kind: 'editor:pdf' }, toast: (t) => window.__toasts.push(t), download: (blob, name) => window.__dl.push({ name, blob }), onCleanup: () => {}, back: () => {} }); })()`);

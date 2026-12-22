@@ -218,8 +218,8 @@ try {
   st = await b.state();
   check(st.tracks.length === 2 && near(st.tracks[0].clips[0].fadeIn, 1, 0.1) && st.tracks[1].clips.length === 1, 'session restored after reload with the edits intact');
   await b.ev(`document.querySelector('[data-id=new]').click(); true`);
-  await b.waitFor('document.querySelector("dialog[open] .ed-audio-primary")', 3000, 'new dialog');
-  await b.ev(`document.querySelector('dialog[open] .ed-audio-primary').click(); true`);
+  await sleep(400);
+  await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click(); true`); // asked only when there are changes in no file
   await sleep(500);
   st = await b.state();
   check(st.tracks.length === 0, 'New clears the project');

@@ -256,7 +256,7 @@
       for (const s of this.as) if (s.ts < limitUs - 1000) all.push({ ...s, track: ANUM });
       all.sort((x, y) => x.ts - y.ts || (x.track === VNUM ? -1 : 1));
       const base = all.length ? all[0].ts : 0;
-      const end = all.length ? Math.max(...all.map((s) => s.ts)) - base : 0;
+      const end = all.length ? all[all.length - 1].ts - base : 0;
       const lastV = this.vs.length > 1 ? this.vs[this.vs.length - 1].ts - this.vs[this.vs.length - 2].ts : 0;
       const durationMs = this.duration ? this.duration * 1000 : (end + lastV) / 1000;
 

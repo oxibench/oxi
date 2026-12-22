@@ -248,7 +248,7 @@ try {
     await undo();
     check('undo brings the group back', (await doc('D.groups.length')) === 1);
     // The group survives the session store and a reload of the history.
-    check('groups are in the saved document', await b.ev(`new Promise((res) => setTimeout(() => { const r = indexedDB.open('oxi-image-editor'); r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').get('session'); q.onsuccess = () => res(Boolean(q.result && q.result.doc && q.result.doc.groups && q.result.doc.groups.length === 1)); q.onerror = () => res(false); }; r.onerror = () => res(false); }, 900))`));
+    check('groups are in the saved document', await b.ev(`new Promise((res) => setTimeout(() => { const r = indexedDB.open('oxi-image-editor'); r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').getAll(); q.onsuccess = () => res(q.result.some((x) => x.doc && x.doc.groups && x.doc.groups.length === 1)); q.onerror = () => res(false); }; r.onerror = () => res(false); }, 900))`));
   }
 } catch (e) {
   check('round-2 suite ran without throwing', false, e.stack || String(e));

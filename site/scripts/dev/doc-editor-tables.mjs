@@ -51,7 +51,7 @@ const shape = () => ev(`(() => { const tb = T.ed().querySelector('table'); retur
 
 try {
   await ev(PAGE_HELPERS);
-  await ev(`[...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/blank/i.test(x.textContent)).click()`);
+  await ev(`[...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/blank/i.test(x.textContent)).click()`);
   await b.until(`${H}.state.open`);
   await b.typeKeys('Stock list');
   await b.clickSel('.ed-doc-tb[data-cmd="table"]');
@@ -253,7 +253,7 @@ try {
 const p = await openEditor({ width: 390, height: 844, mobile: true });
 try {
   await p.ev(PAGE_HELPERS);
-  await p.ev(`[...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/blank/i.test(x.textContent)).click()`);
+  await p.ev(`[...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/blank/i.test(x.textContent)).click()`);
   await p.until(`${H}.state.open`);
   await p.ev(`(() => { T.ed().innerHTML = '<p>Phone table</p><table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody><tr><td>1</td><td>2</td><td>3</td></tr></tbody></table><p>After</p>'; return true; })()`);
   await p.ev(`(() => { const cell = T.ed().querySelector('td'); T.ed().focus(); const g = getSelection(); const rg = document.createRange(); rg.selectNodeContents(cell); rg.collapse(false); g.removeAllRanges(); g.addRange(rg); return true; })()`);

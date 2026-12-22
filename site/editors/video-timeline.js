@@ -711,7 +711,6 @@
       let started = false;
       const moving = app.selected().filter((x) => x.track !== "main" || x.id === id);
       const movingIds = new Set(moving.map((x) => x.id));
-      const isMain = c.track === "main";
       const row0 = rowAt(y0);
       let drop = null;
       const move = (ev) => {

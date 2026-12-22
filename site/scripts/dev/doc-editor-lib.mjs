@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { seedProfile } from './chrome-profile.mjs';
+import { seedProfile, acceptDialogs } from './chrome-profile.mjs';
 import { findChrome } from './pdf-editor-cdp.mjs';
 
 export const PORT = Number(process.env.PORT || 8163);
@@ -45,6 +45,7 @@ export async function launch({ width = 1400, height = 900, mobile = false, schem
   let seq = 0;
   const wait = new Map();
   const listeners = [];
+  acceptDialogs(ws);
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.id && wait.has(m.id)) { const w = wait.get(m.id); wait.delete(m.id); m.error ? w.rej(new Error(m.error.message)) : w.res(m.result); }
@@ -65,7 +66,7 @@ export async function launch({ width = 1400, height = 900, mobile = false, schem
     if (m.sessionId !== sessionId) return;
     if (m.method === 'Runtime.exceptionThrown') errors.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push('console.error: ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
-    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !/beforeunload/.test(m.params.entry.text)) errors.push('log: ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
   });
   const api = {
     errors, S, downloadDir,

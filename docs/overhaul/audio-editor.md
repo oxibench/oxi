@@ -249,3 +249,11 @@ could not reach them. No overflow and no console errors.
   `fade: false`), which a preset otherwise leaves on for later exports.
 - The touch suite's 40 px check skips elements with `pointer-events: none` (the keyboard clip buttons are not tap targets).
 - r2's chain checks expect the low cut: 9 effects, clean-up order starting `lowcut`.
+
+## Used-state fixes (2026-12-22, Firefox)
+
+Found by using the editor (scrolled, zoomed, long names, small window). Checks: `site/scripts/dev/used-states.mjs`.
+
+- The timeline no longer scrolls into blank time past the end of the project.
+- Fade dots stay inside their clip; a long track name no longer pushes the mixer faders into the next strip.
+- Narrow More menu uses short names; the phone selection readout wraps instead of being cut.

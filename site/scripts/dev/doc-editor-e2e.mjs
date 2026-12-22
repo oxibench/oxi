@@ -11,12 +11,10 @@ const html = () => ev('T.html()');
 const settle = (ms = 60) => sleep(ms);
 
 async function blank() {
-  await ev(`${H}.state.open ? true : ([...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/blank/i.test(x.textContent)).click(), true)`);
+  await ev(`${H}.state.open ? true : ([...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/blank/i.test(x.textContent)).click(), true)`);
   await b.until(`${H}.state.open`);
   if (!(await ev(`T.html() === '<p><br></p>'`))) {
-    await b.clickSel('.ed-hd-btn--new');
-    await b.until('T.dialog()', 3000, 'confirm dialog');
-    await ev(`T.dialogButton('Clear and start new').click()`);
+    await ev(`T.newBlank()`);
     await b.until(`!T.dialog() && T.html() === '<p><br></p>'`, 3000, 'blank page');
   }
   await ev(`T.caretEnd('p')`);
@@ -27,7 +25,7 @@ try {
   await ev(PAGE_HELPERS);
 
   /* ---------------------------------------------------------------- sample */
-  await ev(`[...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/sample/i.test(x.textContent)).click()`);
+  await ev(`[...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/sample/i.test(x.textContent)).click()`);
   await b.until(`${H}.state.open && T.ed().querySelector('img') && T.ed().querySelector('img').complete && T.ed().querySelector('img').naturalWidth > 0`, 10000, 'sample with picture');
   const sample = await ev(`(() => { const e = T.ed(); return { h1: e.querySelectorAll('h1').length, h2: e.querySelectorAll('h2').length, h3: e.querySelectorAll('h3').length, nested: e.querySelectorAll('li > ul > li').length, ol: e.querySelectorAll('ol > li').length, th: e.querySelectorAll('thead th').length, td: e.querySelectorAll('tbody td').length, link: (e.querySelector('a')||{}).href, alt: e.querySelector('img').alt, src: e.querySelector('img').src.slice(0,5), outline: document.querySelectorAll('.ed-doc-oitem').length, words: ${H}.state.words }; })()`);
   t.ok('sample has headings, nested list, numbered list', sample.h1 === 1 && sample.h2 === 2 && sample.h3 === 1 && sample.nested === 2 && sample.ol === 3, sample);
@@ -43,18 +41,18 @@ try {
   const jump = await ev(`(() => { const h = T.ed().querySelector('h3'); const r = h.getBoundingClientRect(); const s = document.querySelector('.ed-doc-stage').getBoundingClientRect(); return { inView: r.top >= s.top - 2 && r.bottom <= s.bottom, caret: T.blockOfCaret(), scrolled: document.querySelector('.ed-doc-stage').scrollTop }; })()`);
   t.ok('outline click brings the heading into view and puts the caret there', jump.inView && jump.caret === 'H3', jump);
 
-  /* ---------------------------------------------------------------- new document: in-page confirm */
+  /* ---------------------------------------------------------------- new document: asks about unexported changes */
+  await ev(`T.caretEnd('h1')`);
+  await b.typeKeys(' 2');
   await b.clickSel('.ed-hd-btn--new');
-  await b.until('T.dialog()', 3000, 'confirm dialog');
-  t.ok('New asks in the page before clearing', await ev(`/Start a new document/.test(T.dialog().textContent) && Boolean(T.dialogButton('Clear and start new'))`));
-  await ev(`T.dialogButton('Cancel').click()`);
+  await b.until(`document.querySelector('.ed-fr-dlg')`, 3000, 'leave question');
+  t.ok('New asks about unexported changes and says a copy stays', await ev(`/haven’t exported/.test(document.querySelector('.ed-fr-dlg').textContent) && /A copy stays on this device/.test(document.querySelector('.ed-fr-dlg').textContent)`));
+  await ev(`document.querySelector('.ed-fr-dlg [data-id=stay]').click()`);
   await settle(100);
-  t.ok('Cancel keeps the document', await ev(`!T.dialog() && T.ed().querySelectorAll('h2').length === 2`));
-  await b.clickSel('.ed-hd-btn--new');
-  await b.until('T.dialog()', 3000);
-  await ev(`T.dialogButton('Clear and start new').click()`);
+  t.ok('Keep editing keeps the document', await ev(`!document.querySelector('.ed-fr-dlg') && T.ed().querySelectorAll('h2').length === 2`));
+  await ev(`T.newBlank()`);
   await b.until(`T.html() === '<p><br></p>'`, 3000, 'blank after New');
-  t.ok('Clear and start new gives an empty page', true);
+  t.ok('New, then New blank document, gives an empty page', true);
 
   /* ---------------------------------------------------------------- typing and undo grouping */
   await ev(`T.caretEnd('p')`);
@@ -457,7 +455,7 @@ try {
   const after = await html();
   const norm = (s) => s.replace(/ data-id="[^"]*"/g, '');
   t.ok('reload restores the document, its name and its picture', norm(after) === norm(before) && (await ev(`document.querySelector('.ed-doc-name').value`)) === 'Restore test', { before, after });
-  t.ok('a toast says it was restored', await ev(`/Restored your last document/.test(document.body.textContent)`));
+  t.ok('the header says it is saved', await ev(`document.querySelector('.ed-fr-status').dataset.state === 'saved'`));
   t.ok('undo history starts fresh after restore', await ev(`${H}.state.index === 0`));
 
   t.ok('no console errors', b.errors.length === 0, b.errors);

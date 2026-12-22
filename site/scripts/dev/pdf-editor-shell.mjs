@@ -60,13 +60,16 @@ async function contract(tag, { width, height, mobile, scheme }) {
   check(`${tag}: Esc in page view returns to the pages (editor stays open)`, (await b.ev(`document.querySelector('.ed-pdf')?.dataset.edView`)) === 'organize' && (await hash()).includes('pdf-editor'), await hash());
   await b.key('Escape'); await sleep(250);
   check(`${tag}: Esc clears the page selection (editor stays open)`, (await b.ev(`document.querySelectorAll('.ed-pdf-thumb.is-sel').length`)) === 0 && (await hash()).includes('pdf-editor'), await hash());
-  await b.key('Escape'); await sleep(400);
+  await b.key('Escape');
+  for (let i = 0; i < 30 && !(await b.ev(`Boolean(document.querySelector('.ed-fr-dlg [data-id=go]'))`)); i++) await sleep(100);
+  await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(900); // changes in no file: it asks first
   check(`${tag}: Esc with nothing left to close leaves the editor (shell goes back)`, !(await hash()).includes('pdf-editor'), await hash());
   // reopen: "← Tools" calls ctx.close
   await b.ev(`location.hash='#/t/pdf-editor'`);
   await b.until(`document.querySelector('.ed-pdf')`, 15000, 'editor reopened');
   await sleep(600);
   await b.ev(`document.querySelector('.ed-pdf-back').click()`); await sleep(500);
+  await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`); await sleep(500); // changes in no file: it asks first
   check(`${tag}: the "← Tools" button leaves the editor (ctx.close)`, !(await hash()).includes('pdf-editor') && !(await b.ev(`!!document.querySelector('.ed-pdf')`)), await hash());
   // screens: redaction, typed signature, export with the redaction note
   await b.ev(`location.hash='#/t/pdf-editor'`);

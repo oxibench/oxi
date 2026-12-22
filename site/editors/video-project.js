@@ -19,9 +19,6 @@
   const NS = (window.OXI_VIDEO = window.OXI_VIDEO || {});
   const fail = (msg, code = "E-VIDEO-PROJECT") => Object.assign(new Error(msg), { code });
 
-  /* ------------------------------------------------------------ CRC-32 */
-  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  function crcUpdate(crc, u8) { let c = crc ^ 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
   async function crcOfBlob(blob, onBytes, signal) {
     let crc = 0;
     const reader = blob.stream().getReader();
@@ -29,7 +26,7 @@
       if (signal && signal.aborted) { reader.cancel().catch(() => {}); throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" }); }
       const { done, value } = await reader.read();
       if (done) break;
-      crc = crcUpdate(crc, value);
+      crc = window.OXI_ZIP.crc32(value, crc);
       if (onBytes) onBytes(value.length);
     }
     return crc;

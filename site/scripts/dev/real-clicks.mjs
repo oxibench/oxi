@@ -73,7 +73,8 @@ async function press(b, name, mobile) {
     const look = await p.ev(LOOK).catch((e) => [`the page stopped answering: ${e.message}`]);
     if (look.length) { bad.push(`${key.split('|')[0]} → ${look.slice(0, 3).join('; ')}`); if (process.env.SHOTS) await p.shot(`${process.env.SHOTS}/clicks-${name}-${mobile ? 390 : 1440}-${bad.length}.png`, false); }
     if (!(await p.ev(`(location.hash || '#/') === ${JSON.stringify(PAGES[name])}`))) await load();
-    else { await p.key('Escape', { code: 27 }); await p.sleep(80); if (!(await p.ev(`(location.hash || '#/') === ${JSON.stringify(PAGES[name])}`))) await load(); }
+    else { await p.key('Escape', { code: 27 }); await p.sleep(120); await p.ev(`document.querySelector('.ed-fr-dlg [data-id=stay]')?.click()`); // Esc with nothing open leaves, and an editor asks first
+      if (!(await p.ev(`(location.hash || '#/') === ${JSON.stringify(PAGES[name])}`))) await load(); }
   }
   ok(`${tag}: ${pressed} of ${list.length} buttons pressed, everything that opens is styled and on screen`, pressed >= list.length * 0.7 && !bad.length, (missed.length ? `not reached: ${missed.join(', ')} ` : '') + [...new Set(bad)].slice(0, 8).join(' | '));
   const errs = [...new Set(p.errors)].filter((e) => !/ERR_FILE_NOT_FOUND blob:/.test(e)); // a page thrown away mid-load

@@ -32,7 +32,7 @@ function safeStyles(raw) {
 
 try {
   await ev(PAGE_HELPERS);
-  await ev(`[...document.querySelectorAll('.ed-doc-empty-actions button')].find(x=>/blank/i.test(x.textContent)).click()`);
+  await ev(`[...document.querySelectorAll('.ed-doc-empty .ed-fr-start button')].find(x=>/blank/i.test(x.textContent)).click()`);
   await b.until(`${H}.state.open`);
   await ev(`(window.__pwn = 0, true)`);
   const origin = new URL(await ev('location.href')).origin;

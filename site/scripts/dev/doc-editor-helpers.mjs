@@ -66,6 +66,17 @@ export const PAGE_HELPERS = `(() => {
       return ev.defaultPrevented;
     },
     dialog: () => document.querySelector('dialog.ed-doc-dlg[open]'),
+    /** Header New, answering the question about unexported changes: ends on the home screen. */
+    async goHome() {
+      document.querySelector('.ed-fr-new').click();
+      for (let i = 0; i < 100; i++) {
+        document.querySelector('.ed-fr-dlg [data-id=go]')?.click();
+        if (document.querySelector('.ed-doc').oxiDoc.state.open === false) return true;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error('New did not reach the home screen');
+    },
+    async newBlank() { await T.goHome(); document.querySelector('.ed-doc-newblank').click(); await new Promise((r) => setTimeout(r, 200)); return true; },
     dialogButton(label) { const d = T.dialog(); return d ? [...d.querySelectorAll('button')].find((b) => b.textContent.trim() === label) : null; },
     pop: () => document.querySelector('.ed-doc-pop'),
     popButton(label) { const p = T.pop(); return p ? [...p.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(label)) : null; },

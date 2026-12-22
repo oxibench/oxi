@@ -6,7 +6,7 @@ const b = await launch();
 let fails = 0;
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name} ${ok ? '' : extra}`); if (!ok) fails++; };
 await b.goto(base + '?mode=simple');
-await b.until('window.OXI_PDF_LIB && window.OXI_PDF_CORE', 15000);
+await b.until('(window.OXI_TOOL_CODE && OXI_TOOL_CODE("pdf"), window.OXI_PDF_LIB) && window.OXI_PDF_CORE', 15000);
 const r = JSON.parse(await b.ev(`(async()=>{
   const L = OXI_PDF_LIB, C = OXI_PDF_CORE;
   const out = {};

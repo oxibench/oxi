@@ -77,3 +77,10 @@ New files, loaded at idle after the editor starts (and so cached for offline use
 - `image-editor-r2` 49/49, `pro` 163/163, `design` 172/172, `features` 127/127, `shell` 26/26, `e2e` all, `editors-early-drop.mjs image-editor` 7/7.
 - `image-editor-touch` 34/34. Before this round's changes one pinch check failed once (picture point moved 46 px); it passed on the run after them.
 - `image-editor-large`: 30/30 on the new code in one run. Under heavy machine load the SwiftShader slider checks (Vignette, Levels, < 200 ms) miss; alternating runs show the previous `image.js` missing them the same way (Vignette 343 ms) and matching timings otherwise.
+
+## Used-state fixes (2026-12-22, Firefox)
+
+Found by using the editor (scrolled, zoomed, long names, small window). Checks: `site/scripts/dev/used-states.mjs`.
+
+- Scrolling, dragging or shrinking the window can no longer push a zoomed picture off the stage.
+- Each copy of a layer gets its own name; the layer buttons fit one line; export preset text is not cut off; the unexplained "engine" label is gone.
