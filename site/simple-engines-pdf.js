@@ -4164,10 +4164,16 @@
       if (v === "markdown" && !root.OXI_CONVERT) { ctx.toast("Markdown needs the full engine, which is not loaded on this page.", "warn"); return; }
       format = v; fmtP.set(v);
       plainOnly.hidden = v !== "plain";
-      mdNote.hidden = v !== "markdown";
+      mdNote.hidden = mdForm.hidden = v !== "markdown";
       updNote();
     }, "Format");
     const mdNote = el("p", { class: "pt-hint", text: "Markdown becomes headings, lists, tables and code. The first use downloads the engine.", hidden: format !== "markdown" });
+    // Paper, margins and the rest: the converter's own controls, so both offer the same choices.
+    const mdP = P("markdownOptions", {}), mdOpts = Object.assign({}, mdP.get());
+    const mdForm = el("div", { style: { marginTop: "12px" }, hidden: format !== "markdown" });
+    if (root.OXI_CONVERT && root.OXI_CONVERT.optionForm) {
+      mdForm.append(root.OXI_CONVERT.optionForm(root.OXI_CONVERT.optionKeys("pdf", ["markdown"]), mdOpts, () => mdP.set(mdOpts)));
+    }
     plainOnly.append(
       el("div", { style: { marginTop: "12px" } }, kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"]], size, (v) => { size = v; sizeP.set(v); }, "Page size"))),
       el("div", { style: { marginTop: "12px" } }, kit.field("Font size", fsSel)));
@@ -4193,7 +4199,7 @@
         try {
           ctx.status("busy", "Starting the engine…");
           const file = new File([ta.value], `${fileBase === "document" && title ? kit.baseName(title) : fileBase}.md`, { type: "text/markdown" });
-          running = conv.convert(file, "pdf", {}, (p) => {
+          running = conv.convert(file, "pdf", mdOpts, (p) => {
             ctx.status("busy", p.text || "Working…", typeof p.total === "number" && p.total > 0 ? { progress: Math.min(1, (p.done || 0) / p.total) } : undefined);
             if (p.total > 0) act.setProgress(Math.min(1, (p.done || 0) / p.total));
           });
@@ -4210,7 +4216,7 @@
       el("div", { class: "pt-tools" }, cancelBtn),
       el("div", { style: { marginTop: "12px" } },
         ctx.fileDrop({ accept: ".txt,.md,.markdown,.csv,.log,text/plain,text/markdown", label: "Or drop a .txt or .md file", onFiles: (fs) => loadText(fs[0]) })));
-    ctx.options("Document", kit.field("Format", fmtSeg), mdNote, el("div", { style: { marginTop: "12px" } }, kit.field("Title", titleIn)), plainOnly);
+    ctx.options("Document", kit.field("Format", fmtSeg), mdNote, mdForm, el("div", { style: { marginTop: "12px" } }, kit.field("Title", titleIn)), plainOnly);
     ctx.output("Result");
     if (ctx.file) loadText(ctx.file);
     updNote();

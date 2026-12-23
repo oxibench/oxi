@@ -5316,7 +5316,7 @@
   }
   /* Printing: page sizes in points, margins, and the HTML the engine lays out as a PDF. */
   const PAPER = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008], a3: [841.89, 1190.55] };
-  const MARGINS = { normal: 54, narrow: 18, wide: 72 };
+  const MARGINS = { normal: 54, narrow: 18, wide: 72, none: 0 };
   /** The rows a print shows: not hidden by hand, not hidden by the filter. */
   function printRows(sh, r0, r1) {
     const inView = sh.view ? new Set(sh.view) : null;
@@ -5331,7 +5331,8 @@
   /**
    * A sheet (or several, or a range of one) as an HTML page for the engine's PDF writer: @page size and margins, the header rows in a
    * <thead> so they repeat on every page, column widths that fit the page (or column pages, left to right, when not fitting), the cells'
-   * looks, merged cells, and page numbers. o: { paper, land, margin, fit, head, numbers, range, images: Map<sheet, [{ src, w, h }]> }.
+   * looks, merged cells, and page numbers. o: { paper, land, margin, fit, scale, head, headings, numbers, range, images: Map<sheet, [{ src, w, h }]> }.
+   * fit: true all columns on one page (the default, and what "page" gets for a selection), false actual size, "percent" at `scale`.
    */
   function sheetHtml(book, sheets, title, o = {}) {
     const esc = (x) => String(x).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
@@ -5339,6 +5340,9 @@
     if (o.land === true) [pw, ph] = [ph, pw];
     const m = Object.hasOwn(MARGINS, o.margin) ? MARGINS[o.margin] : MARGINS.normal;
     const tw = pw - 2 * m - 2;
+    const mode = o.fit === false ? "actual" : o.fit === "page" || o.fit === "percent" ? o.fit : "width";
+    const zoom = mode === "percent" ? Math.max(10, Math.min(400, Number(o.scale) || 100)) / 100 : 1;
+    const HW = o.headings ? 24 : 0; // the row-number column
     const pt = (x) => Math.round(x * 100) / 100;
     const parts = [`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page { size: ${pt(pw)}pt ${pt(ph)}pt; margin: ${m}pt; }</style></head><body>`];
     if (o.numbers !== false) parts.push(`<header class="oxi-header"><p style="text-align: right; font-size: 8pt; color: #666666">${esc(title)}</p></header><footer class="oxi-footer"><p style="text-align: center">Page <span class="oxi-field" data-field="page-number">1</span> of <span class="oxi-field" data-field="page-count">1</span></p></footer>`);
@@ -5358,10 +5362,10 @@
       const w0 = cols.map((c) => Math.max(8, (sh.colW[c] || 100) * 0.75));
       // column pages: all on one (scaled to fit) or as many as fit, in order
       const chunks = [];
-      if (o.fit !== false) chunks.push(cols.map((c, i) => [c, w0[i]]));
+      if (mode === "width" || mode === "page") chunks.push(cols.map((c, i) => [c, w0[i]]));
       else {
         let cur = [], sum = 0;
-        cols.forEach((c, i) => { const w = Math.min(w0[i], tw); if (cur.length && sum + w > tw) { chunks.push(cur); cur = []; sum = 0; } cur.push([c, w]); sum += w; });
+        cols.forEach((c, i) => { const w = Math.min(w0[i] * zoom, tw - HW); if (cur.length && sum + w > tw - HW) { chunks.push(cur); cur = []; sum = 0; } cur.push([c, w]); sum += w; });
         if (cur.length) chunks.push(cur);
       }
       const rowIx = new Map(rows.map((r, i) => [r, i]));
@@ -5369,13 +5373,17 @@
         pageBreak();
         if (sheets.length > 1) parts.push(`<h2>${esc(sh.name)}</h2>`);
         const sum = chunk.reduce((a, [, w]) => a + w, 0);
-        const k = sum > tw ? tw / sum : 1;
-        const fs = Math.max(5, Math.round(10 * Math.max(k, 0.5) * 10) / 10);
+        const k = sum > tw - HW ? (tw - HW) / sum : 1;
+        // the text shrinks with the columns, so what fits a cell on screen still fits it on paper
+        let fs = mode === "percent" ? Math.max(3, Math.round(100 * zoom) / 10) : Math.max(4, Math.round(100 * k) / 10);
         const colIx = new Map(chunk.map(([c], i) => [c, i]));
-        parts.push(`<table style="font-size: ${fs}pt"><colgroup>${chunk.map(([, w]) => `<col style="width: ${pt(w * k)}pt">`).join("")}</colgroup>`);
+        // the size goes on the text: the engine does not take it from the table
+        const sized = (html) => `<span style="font-size: ${fs}pt">${html}</span>`;
+        parts.push(`<table style="font-size: ${fs}pt"><colgroup>${HW ? `<col style="width: ${HW}pt">` : ""}${chunk.map(([, w]) => `<col style="width: ${pt(w * k)}pt">`).join("")}</colgroup>`);
         const emit = (list, tag) => {
           for (const r of list) {
             parts.push("<tr>");
+            if (HW) parts.push(`<${tag} style="text-align: center; background-color: #eeeeee">${sized(r + 1)}</${tag}>`);
             for (const [c] of chunk) {
               let span = "";
               const mg = sh.merges.length ? sh.mergeAt(r, c) : null;
@@ -5395,7 +5403,10 @@
               // conditional formats print over the cell's own look (data bars are not printed)
               const cfl = o.look && sh.cf.length ? o.look(sh, r0, c0) : null;
               const st = cfl ? { ...(st0 || {}), ...Object.fromEntries(["bg", "fg", "b", "i", "u", "sk"].filter((k2) => cfl[k2]).map((k2) => [k2, cfl[k2]])) } : st0;
-              let t = esc(fmtValue(v, st && st.fmt)).replace(/\r?\n/g, "<br>");
+              let raw = String(fmtValue(v, st && st.fmt));
+              // text that is not set to wrap stays on one line where its column can hold it
+              if (!(st && st.wr) && raw.length * fs * 0.5 <= chunk[colIx.get(c)][1] * k) raw = raw.replace(/ /g, "\u00a0");
+              let t = esc(raw).replace(/\r?\n/g, "<br>");
               const css = [];
               if (st) {
                 if (st.b && tag === "td") t = `<b>${t}</b>`;
@@ -5407,12 +5418,13 @@
               }
               const al = st && st.al ? { l: "left", c: "center", r: "right" }[st.al] : typeof v === "number" ? "right" : typeof v === "boolean" ? "center" : "";
               if (al) css.push(`text-align: ${al}`);
-              parts.push(`<${tag}${span}${css.length ? ` style="${css.join("; ")}"` : ""}>${t}</${tag}>`);
+              parts.push(`<${tag}${span}${css.length ? ` style="${css.join("; ")}"` : ""}>${t ? sized(t) : ""}</${tag}>`);
             }
             parts.push("</tr>");
           }
         };
-        if (nHead) { parts.push("<thead>"); emit(rows.slice(0, nHead), "th"); parts.push("</thead>"); }
+        const letters = HW ? `<tr><th style="background-color: #eeeeee"></th>${chunk.map(([c]) => `<th style="text-align: center; background-color: #eeeeee">${sized(colName(c))}</th>`).join("")}</tr>` : "";
+        if (nHead || letters) { parts.push("<thead>", letters); emit(rows.slice(0, nHead), "th"); parts.push("</thead>"); }
         parts.push("<tbody>"); emit(rows.slice(nHead), "td"); parts.push("</tbody></table>");
       }
       for (const im of imgs) {
@@ -11259,6 +11271,19 @@
         if (!sheets.length) sheets.push(sh);
         const sel = selRange();
         const range = po.what === "sel" ? { r0: sel.r0, c0: sel.c0, r1: sel.r1, c1: sel.c1 } : null;
+        // One page a sheet is the engine's own print layout, the one the converter uses: it sizes rows and
+        // columns together, which a web page cannot. It prints whole sheets from the workbook, without charts.
+        if (po.fit === "page" && !range) {
+          prog(null, "Making the PDF with the engine…");
+          const data = new Uint8Array(await (await writeXlsx(book, prog)).arrayBuffer());
+          const onOff = (v) => (v ? "on" : "off");
+          const out = await engine.run({ format: "pdf", convert_opts: {
+            scaling: "fit-page", paper: po.paper, orientation: po.land ? "landscape" : "portrait", margins: po.margin,
+            sheets: sheets.map((x) => book.sheets.indexOf(x) + 1).join(","), gridlines: "on", headings: onOff(po.headings), repeat_header: onOff(po.head), page_numbers: po.numbers !== false,
+          } }, `${stemOf(S.name)}.xlsx`, data, ["sheet.convert.xlsx-doc", "office.encode.pdf"]);
+          const charts = po.charts !== false && sheets.some((x) => x.charts.length);
+          return { blob: new Blob([out.data], { type: "application/pdf" }), note: charts ? "Charts are not in a one-page PDF; choose another scaling to include them." : "" };
+        }
         const images = new Map();
         if (po.charts !== false && !range) {
           prog(null, "Drawing the charts…");
@@ -11294,7 +11319,7 @@
         what: ["sheet", "sel", "all"].includes(o.what) && o.what !== "sel" ? o.what : "sheet",
         paper: Object.hasOwn(PAPER, o.paper) ? o.paper : letter ? "letter" : "a4",
         land: o.land === true, margin: Object.hasOwn(MARGINS, o.margin) ? o.margin : "normal",
-        fit: o.fit !== false, head: o.head !== false, numbers: o.numbers !== false, charts: o.charts !== false,
+        fit: o.fit === "page" || o.fit === "percent" ? o.fit : o.fit !== false, scale: Math.max(10, Math.min(400, Number(o.scale) || 100)), headings: o.headings === true, head: o.head !== false, numbers: o.numbers !== false, charts: o.charts !== false,
       };
     }
     function openExport(want) {
@@ -11346,13 +11371,20 @@
           if (book.sheets.length > 1) what.push(["all", `All ${book.sheets.length} sheets`]);
           if (!what.some(([v]) => v === pp.what)) pp.what = "sheet";
           const head = sh.freeze > 0 ? `Repeat the ${sh.freeze === 1 ? "frozen row" : `${sh.freeze} frozen rows`} on every page` : "Repeat row 1 on every page";
+          const pctIn = h("input", { class: "ed-sheet-input", type: "number", min: "10", max: "400", value: String(pp.scale), "aria-label": "Percent" });
+          pctIn.addEventListener("input", () => { pp.scale = Math.max(10, Math.min(400, Number(pctIn.value) || 100)); save(); });
+          const percent = h("label", { class: "ed-sheet-field", hidden: pp.fit !== "percent" }, h("span", { text: "Percent" }), pctIn);
+          optsBox.addEventListener("change", () => { percent.hidden = pp.fit !== "percent"; });
           optsBox.append(...[h("div", { class: "ed-sheet-pdfgrid" },
             what.length > 1 ? sel("Print", "what", what) : null,
             sel("Paper", "paper", [["a4", "A4"], ["letter", "Letter"], ["legal", "Legal"], ["a3", "A3"]]),
             sel("Orientation", "land", [["false", "Portrait"], ["true", "Landscape"]], (v) => v === "true"),
-            sel("Margins", "margin", [["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"]]),
-            sel("Scale", "fit", [["true", "Fit all columns on one page"], ["false", "Actual size (wide sheets go on more pages)"]], (v) => v === "true")),
+            sel("Margins", "margin", [["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"], ["none", "None"]]),
+            // the same scaling choices, in the same words, as the converter's
+            sel("Scaling", "fit", [["true", "All columns on one page"], ["page", "Each sheet on one page"], ["false", "Actual size"], ["percent", "Custom percent"]], (v) => (v === "true" ? true : v === "false" ? false : v)),
+            percent),
             tick(head, "head"),
+            tick("Row and column headings", "headings"),
             tick("Page numbers and the file name", "numbers"),
             book.sheets.some((x) => x.charts.length) ? tick("Charts", "charts", "Printed after their sheet's table, not with a selection.") : null].filter(Boolean));
         }
