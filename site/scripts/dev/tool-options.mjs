@@ -1,0 +1,246 @@
+// Options of the converter (images, video, audio, archives, fonts) and of the single-purpose tools: each case sets
+// an option the way a person does (the control, then input/change), runs the page and checks what came out.
+//
+//   PORT=9100 node site/scripts/serve.mjs &
+//   BASE=http://localhost:9100/ node site/scripts/dev/tool-options.mjs [name ...]   # names: substrings of case titles
+import { launch } from './shell-cdp.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const BASE = process.env.BASE || 'http://localhost:8123/';
+const only = process.argv.slice(2);
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const FONT = fs.readFileSync(path.join(repo, 'crates/oxi-render/assets/fonts/Carlito-Regular.ttf')).toString('base64');
+
+// Page-side helpers (window.__o).
+const HELPERS = `(() => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (fn, ms = 90000) => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timeout: ' + fn.toString().slice(0, 100)); await sleep(50); } };
+  const blobs = new Map();
+  const mk = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (b) => { const u = mk(b); blobs.set(u, b); return u; };
+  const got = [];
+  const click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (this.download && this.href.startsWith('blob:')) { got.push({ name: this.download, blob: blobs.get(this.href) }); return; } return click.call(this); };
+  const root = () => document.querySelector('#sx-tool');
+  const file = (bytes, name, type) => new File([bytes], name, { type: type || '' });
+  const canvas = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return c; };
+  const blobOf = (c, type, q) => new Promise((r) => c.toBlob(r, type, q));
+  const png = async (w, h, name = 'a.png', draw) => file(await blobOf(canvas(w, h, draw || ((g) => { g.fillStyle = '#c33'; g.fillRect(0, 0, w / 2, h); g.fillStyle = '#36c'; g.fillRect(w / 2, 0, w / 2, h); })), 'image/png'), name, 'image/png');
+  const jpg = async (w, h, name = 'p.jpg') => file(await blobOf(canvas(w, h, (g) => { const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, '#123'); gr.addColorStop(1, '#fc9'); g.fillStyle = gr; g.fillRect(0, 0, w, h); for (let i = 0; i < 400; i++) { g.fillStyle = 'hsl(' + (i * 47 % 360) + ',80%,50%)'; g.fillRect(i * 37 % w, i * 71 % h, 9, 9); } }), 'image/jpeg', 0.95), name, 'image/jpeg');
+  const wav = (secs = 2, rate = 44100, ch = 2, name = 'tone.wav', amp = 0.1) => {
+    const n = Math.round(secs * rate), u = new Uint8Array(44 + n * ch * 2), d = new DataView(u.buffer);
+    const s = (o, t) => { for (let i = 0; i < t.length; i++) u[o + i] = t.charCodeAt(i); };
+    s(0, 'RIFF'); d.setUint32(4, u.length - 8, true); s(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, ch, true); d.setUint32(24, rate, true); d.setUint32(28, rate * ch * 2, true); d.setUint16(32, ch * 2, true); d.setUint16(34, 16, true); s(36, 'data'); d.setUint32(40, n * ch * 2, true);
+    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) d.setInt16(44 + (i * ch + c) * 2, Math.round(amp * 32767 * Math.sin(i * 2 * Math.PI * 440 / rate)), true);
+    return file(u, name, 'audio/wav');
+  };
+  async function engine(job, files) {
+    const { client } = await window.OXI_WASM_BRIDGE.getClient();
+    const data = await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
+    const r = await client.run(job, data, {}).result;
+    return { outs: (r.outputs || []).filter((o) => o.data).map((o) => new File([o.data], o.name)), inspect: (r.summary && r.summary.inspect) || [], failures: (r.summary && r.summary.failures) || [] };
+  }
+  /** A 2-second video (AV1 MP4) made from ten 160x120 frames. */
+  async function video(name = 'clip.mp4') {
+    const frames = [];
+    for (let i = 0; i < 10; i++) frames.push(await png(160, 120, 'f' + i + '.png', (g) => { g.fillStyle = 'hsl(' + i * 36 + ',70%,45%)'; g.fillRect(0, 0, 160, 120); g.fillStyle = '#fff'; g.fillRect(i * 12, 40, 30, 30); }));
+    const r = await engine({ pipeline: { steps: [{ tool: 'video.from-frames', opts: { fps: 5 } }] } }, frames);
+    if (!r.outs.length) throw new Error('no video: ' + JSON.stringify(r.failures));
+    return file(await r.outs[0].arrayBuffer(), name, 'video/mp4');
+  }
+  const videoInfo = async (f) => (await engine({ pipeline: { steps: [{ tool: 'video.metadata' }] } }, [f])).inspect[0].result;
+  const set = (el, v) => {
+    if (el.type === 'checkbox') { if (el.checked !== Boolean(v)) el.click(); return; }
+    el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const drop = (files) => { const input = root().querySelector('.sx-file input[type=file]'); const dt = new DataTransfer(); for (const f of files) dt.items.add(f); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); };
+  async function open(id) {
+    location.hash = '#/'; await sleep(100); location.hash = '#/t/' + id;
+    await waitFor(() => root() && root().querySelector('.sx-th h1') && window.OXI_SHELL.current() && window.OXI_SHELL.current()?.tool?.id === id && root().querySelector('.sx-file input[type=file], .sx-wb textarea, .sx-wb input'), 30000);
+    await sleep(150);
+  }
+  const act = () => root().querySelector('.sx-act--rail');
+  const status = () => { const s = root().querySelector('.sx-status'); const d = root().querySelector('.sx-res__done'); return (s && !s.hidden ? s.textContent : '') + ' ' + (d ? d.textContent : ''); };
+  /** The converter: add files, pick the target, set options in order, convert, download every result. */
+  async function convert(files, target, opts) {
+    localStorage.removeItem('oxi-prefs');
+    await open('convert-any'); drop(files);
+    await waitFor(() => root().querySelector('.cv-target[data-format="' + target + '"]'));
+    root().querySelector('.cv-target[data-format="' + target + '"]').click();
+    for (const [k, v] of Object.entries(opts || {})) {
+      const el = await waitFor(() => root().querySelector('.cv-opts [id^="cv-' + k + '-"]'), 8000).catch(() => { throw new Error('no option ' + k + ' (' + keys().join(', ') + ')'); });
+      set(el, v);
+    }
+    const shown = keys();
+    await waitFor(() => !act().disabled, 20000);
+    act().click();
+    await waitFor(() => !act().classList.contains('is-busy') && root().querySelector('.cv-res'), 180000);
+    const err = root().querySelector('.cv-res--err .cv-err');
+    got.length = 0;
+    for (const li of root().querySelectorAll('.cv-res:not(.cv-res--err)')) {
+      const each = li.querySelectorAll('.cv-each button');
+      if (each.length) each.forEach((b) => b.click()); else li.querySelector('.sx-btns button').click();
+    }
+    return { out: got.slice(), err: err ? err.textContent : '', keys: shown, status: status() };
+  }
+  const keys = () => [...root().querySelectorAll('.cv-opts [id^="cv-"]')].map((e) => e.id.split('-')[1]);
+  const bytes = async (b) => new Uint8Array(await b.arrayBuffer());
+  const image = async (b) => { const bm = await createImageBitmap(b); const c = canvas(bm.width, bm.height, (g) => g.drawImage(bm, 0, 0)); const r = { w: bm.width, h: bm.height, px: (x, y) => [...c.getContext('2d').getImageData(x, y, 1, 1).data] }; bm.close(); return r; };
+  const audio = async (b) => { const ac = new OfflineAudioContext(1, 1, 8000); const buf = await ac.decodeAudioData(await b.arrayBuffer()); let peak = 0; for (const x of buf.getChannelData(0)) peak = Math.max(peak, Math.abs(x)); return { secs: buf.duration, peak }; };
+  /** Channels and sample rate from a WAV header. */
+  const wavHead = async (b) => { const d = new DataView(await b.arrayBuffer()); return { ch: d.getUint16(22, true), rate: d.getUint32(24, true), secs: (d.byteLength - 44) / d.getUint32(28, true) }; };
+  const pdfText = async (b) => new TextDecoder('latin1').decode(await b.arrayBuffer());
+  const boxes = async (b) => [...(await pdfText(b)).matchAll(/\\/MediaBox\\s*\\[\\s*0 0 ([\\d.]+) ([\\d.]+)/g)].map((m) => [Math.round(+m[1]), Math.round(+m[2])]);
+  const zipNames = (u) => { const out = []; const dv = new DataView(u.buffer, u.byteOffset, u.byteLength); for (let i = 0; i + 46 < u.length; i++) if (dv.getUint32(i, true) === 0x02014b50) { const n = dv.getUint16(i + 28, true); out.push({ name: new TextDecoder().decode(u.subarray(i + 46, i + 46 + n)), flags: dv.getUint16(i + 8, true), method: dv.getUint16(i + 10, true), size: dv.getUint32(i + 24, true) }); i += 45; } return out; };
+  window.__o = { sleep, waitFor, file, canvas, blobOf, png, jpg, wav, engine, video, videoInfo, set, drop, open, act, status, convert, keys, bytes, image, audio, wavHead, pdfText, boxes, zipNames, root, got };
+})()`;
+
+const CASES = [];
+const C = (title, body) => CASES.push({ title, body });
+
+/* ---------------------------------------------------------------- converter: images */
+C('convert: photos to PDF, default is one PDF with a page per photo, sized as the image', `
+  const r = await o.convert([await o.jpg(400, 200, '1.jpg'), await o.png(200, 300, '2.png')], 'pdf');
+  const b = await o.boxes(r.out[0].blob);
+  return { ok: r.out.length === 1 && r.out[0].name === 'images.pdf' && b.length === 2 && b[0][0] === 300 && b[0][1] === 150 && b[1][0] === 150 && b[1][1] === 225 && r.keys.includes('pdfSize') && !r.keys.includes('pdfOrient'), info: [b, r.keys, r.err] };`);
+C('convert: photos to PDF, A4 with auto orientation, a margin, and one PDF per image', `
+  const r = await o.convert([await o.jpg(400, 200, '1.jpg'), await o.png(200, 300, '2.png')], 'pdf', { pdfSize: 'a4', pdfMargin: '36', pdfEach: 'each' });
+  const a = await o.boxes(r.out[0].blob), b = await o.boxes(r.out[1].blob);
+  return { ok: r.out.length === 2 && String(a[0]) === '842,595' && String(b[0]) === '595,842' && /q 769\\.89 0 0 384\\.9\\d* 36 /.test(await o.pdfText(r.out[0].blob)), info: [a, b, r.err, (await o.pdfText(r.out[0].blob)).match(/q [^\\n]*/)?.[0]] };`);
+C('convert: photos to PDF, landscape Letter, fill the page', `
+  const r = await o.convert([await o.jpg(300, 300)], 'pdf', { pdfSize: 'letter', pdfOrient: 'landscape', pdfFit: 'cover' });
+  const t = await o.pdfText(r.out[0].blob);
+  return { ok: String(await o.boxes(r.out[0].blob)) === '792,612' && / re W n 792 0 0 792 0 -90 cm/.test(t), info: t.match(/q [^\\n]*/)?.[0] };`);
+C('convert: TIFF to PDF goes through the engine first', `
+  const tiff = (await o.engine({ format: 'tiff' }, [await o.png(120, 80)])).outs[0];
+  const r = await o.convert([o.file(await tiff.arrayBuffer(), 's.tiff', 'image/tiff')], 'pdf', { pdfSize: 'a5' });
+  return { ok: r.out.length === 1 && String(await o.boxes(r.out[0].blob)) === '595,420', info: [r.err, r.out.length] };`);
+C('convert: a damaged picture to PDF fails with a plain error', `
+  const r = await o.convert([o.file(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]), 'bad.png', 'image/png')], 'pdf');
+  return { ok: !r.out.length && /could not be read|E-/.test(r.err), info: r.err };`);
+C('convert: picture with exact width, then width and height cropped to fill, then percent', `
+  const a = await o.convert([await o.png(400, 200)], 'jpeg', { width: '100' });
+  const b = await o.convert([await o.png(400, 200)], 'jpeg', { width: '100', height: '100', boxFit: 'cover' });
+  const c = await o.convert([await o.png(400, 200)], 'png'.replace('png', 'webp'), { scale: '25' });
+  const s = [await o.image(a.out[0].blob), await o.image(b.out[0].blob), await o.image(c.out[0].blob)].map((i) => i.w + 'x' + i.h);
+  return { ok: String(s) === '100x50,100x100,100x50', info: [s, a.err, b.err, c.err] };`);
+C('convert: a bad width is refused', `
+  await o.open('convert-any'); localStorage.removeItem('oxi-prefs');
+  await o.open('convert-any'); o.drop([await o.png(40, 40)]);
+  await o.waitFor(() => o.root().querySelector('.cv-target[data-format=jpeg]')); o.root().querySelector('.cv-target[data-format=jpeg]').click();
+  o.set(o.root().querySelector('[id^=cv-width-]'), '0'); o.act().click(); await o.sleep(300);
+  const t = o.root().textContent;
+  return { ok: /whole number of pixels/.test(t) && !o.root().querySelector('.cv-res'), info: t.slice(0, 80) };`);
+C('convert: transparent PNG to JPEG takes the chosen background', `
+  const p = await o.png(40, 40, 't.png', (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 10, 40); });
+  const r = await o.convert([p], 'jpeg', { background: '#00ff00' });
+  const px = (await o.image(r.out[0].blob)).px(30, 20);
+  return { ok: px[1] > 230 && px[0] < 40 && px[2] < 40, info: [px, r.err] };`);
+C('convert: WebP lossless keeps every pixel and hides the quality slider', `
+  const src = await o.png(64, 64, 'x.png', (g) => { for (let i = 0; i < 64; i++) { g.fillStyle = 'hsl(' + i * 29 + ',90%,' + (30 + i % 40) + '%)'; g.fillRect(i, 0, 1, 64); } });
+  const before = await o.image(src);
+  const r = await o.convert([src], 'webp', { lossless: true });
+  const after = await o.image(r.out[0].blob);
+  let same = true; for (let i = 0; i < 64; i += 3) if (String(before.px(i, i)) !== String(after.px(i, i))) same = false;
+  return { ok: same && !r.keys.includes('quality'), info: [r.keys, r.err] };`);
+C('convert: ICO at the chosen size', `
+  const r = await o.convert([await o.png(300, 300)], 'ico', { iconSize: '48' });
+  const u = await o.bytes(r.out[0].blob);
+  return { ok: u[4] === 1 && u[6] === 48 && u[7] === 48, info: [[...u.slice(0, 8)], r.err] };`);
+C('convert: remove metadata strips the EXIF block', `
+  const j = new Uint8Array(await (await o.jpg(32, 32)).arrayBuffer());
+  const exif = [0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+  const f = o.file(new Uint8Array([...j.slice(0, 2), ...exif, ...j.slice(2)]), 'e.jpg', 'image/jpeg');
+  const has = async (b) => new TextDecoder('latin1').decode(await b.arrayBuffer()).includes('Exif');
+  const kept = await o.convert([f], 'webp'), gone = await o.convert([f], 'webp', { stripMeta: true });
+  return { ok: !(await has(gone.out[0].blob)), info: ['kept has EXIF: ' + await has(kept.out[0].blob), gone.err] };`);
+C('convert: tracing style changes the SVG', `
+  const a = await o.convert([await o.jpg(96, 96)], 'svg'), b = await o.convert([await o.jpg(96, 96)], 'svg', { traceStyle: 'bw' });
+  return { ok: a.out.length === 1 && b.out.length === 1 && a.out[0].blob.size !== b.out[0].blob.size, info: [a.out[0]?.blob.size, b.out[0]?.blob.size, b.err] };`);
+
+/* ---------------------------------------------------------------- converter: audio */
+C('convert: audio trim, mono and sample rate', `
+  const r = await o.convert([o.wav(3)], 'flac', { channels: 'mono', rate: '22050', clipStart: '0.5', clipEnd: '0:02' });
+  const back = (await o.engine({ format: 'wav' }, [o.file(await r.out[0].blob.arrayBuffer(), 'x.flac')])).outs[0];
+  const h = await o.wavHead(back);
+  return { ok: h.ch === 1 && h.rate === 22050 && Math.abs(h.secs - 1.5) < 0.05, info: [h, r.err] };`);
+C('convert: even out the volume raises a quiet file', `
+  const src = o.wav(3, 44100, 2, 'q.wav', 0.02);
+  const r = await o.convert([src], 'flac', { loudness: '-14' });
+  const a = await o.audio(r.out[0].blob);
+  return { ok: a.peak > 0.12, info: [a, r.err] };`);
+C('convert: a trim that ends before it starts is refused', `
+  await o.open('convert-any'); o.drop([o.wav(2)]);
+  await o.waitFor(() => o.root().querySelector('.cv-target[data-format=flac]')); o.root().querySelector('.cv-target[data-format=flac]').click();
+  o.set(o.root().querySelector('[id^=cv-clipStart-]'), '1.5'); o.set(o.root().querySelector('[id^=cv-clipEnd-]'), '1'); o.act().click(); await o.sleep(300);
+  return { ok: /later than the start/.test(o.root().textContent), info: '' };`);
+
+/* ---------------------------------------------------------------- converter: video */
+C('convert: video trim while changing the container', `
+  const two = (await o.engine({ pipeline: { steps: [{ tool: 'video.concat' }] } }, [await o.video('a.mp4'), await o.video('b.mp4')])).outs[0];
+  const r = await o.convert([o.file(await two.arrayBuffer(), 'ab.mp4', 'video/mp4')], 'mkv', { clipEnd: '2' });
+  const i = await o.videoInfo(o.file(await r.out[0].blob.arrayBuffer(), 'x.mkv'));
+  const secs = i.duration ?? i.duration_seconds;
+  return { ok: secs > 1.5 && secs < 2.5, info: [secs, r.err] };`);
+C('convert: video to GIF with frame rate, width and no loop', `
+  const r = await o.convert([await o.video()], 'gif', { gifWidth: '320', fps: '10', loop: 'once', seconds: '1' });
+  const u = await o.bytes(r.out[0].blob);
+  const txt = new TextDecoder('latin1').decode(u);
+  const frames = (txt.match(/\\x21\\xf9\\x04/g) || []).length;
+  return { ok: !txt.includes('NETSCAPE') && u[6] + u[7] * 256 === 160 && frames >= 5 && frames <= 11, info: ['width ' + (u[6] + u[7] * 256), 'frames ' + frames, r.err] };`);
+C('convert: pictures from a video every N seconds, with a largest side', `
+  const r = await o.convert([await o.video()], 'png', { every: '0.5', maxSide: '80' });
+  const s = r.out.length ? await o.image(r.out[0].blob) : {};
+  return { ok: r.out.length === 4 && s.w === 80 && s.h === 60 && !r.keys.includes('time'), info: [r.out.length, s.w, r.err, r.keys] };`);
+
+/* ---------------------------------------------------------------- converter: archives and fonts */
+C('convert: TAR.GZ to ZIP with a password locks it', `
+  const tgz = (await o.engine({ pipeline: { steps: [{ tool: 'archive.create', opts: { format: 'tgz' } }] } }, [o.file(new Uint8Array(4000).fill(65), 'a.txt')])).outs[0];
+  const r = await o.convert([o.file(await tgz.arrayBuffer(), 'a.tar.gz')], 'zip', { password: 'sesame' });
+  if (!r.out.length) return { ok: false, info: [r.err, r.keys] };
+  const out = o.file(await r.out[0].blob.arrayBuffer(), 'x.zip');
+  const no = await o.engine({ pipeline: { steps: [{ tool: 'archive.extract' }] } }, [out]);
+  const yes = await o.engine({ password: 'sesame', pipeline: { steps: [{ tool: 'archive.extract' }] } }, [out]);
+  return { ok: !no.outs.length && yes.outs.length === 1 && yes.outs[0].size === 4000 && (o.zipNames(await o.bytes(r.out[0].blob))[0].flags & 1) === 1, info: [no.outs.length, yes.outs.length, r.err] };`);
+C('convert: a locked ZIP opens with the password of the original; compression level changes the size', `
+  const data = new TextEncoder().encode('oxibench '.repeat(3000));
+  const zip = (await o.engine({ password: 'k', pipeline: { steps: [{ tool: 'archive.create', opts: { format: 'zip', encrypt: true } }] } }, [o.file(data, 'a.txt')])).outs[0];
+  const src = o.file(await zip.arrayBuffer(), 'locked.zip');
+  const no = await o.convert([src], 'tar');
+  const tar = await o.convert([src], 'tar', { srcPassword: 'k' });
+  const stored = await o.convert([src], 'tgz', { srcPassword: 'k', level: '0' });
+  const small = await o.convert([src], 'tgz', { srcPassword: 'k', level: '9' });
+  return { ok: !no.out.length && tar.out.length === 1 && stored.out[0]?.blob.size > 4 * small.out[0]?.blob.size, info: [no.err, stored.out[0]?.blob.size, small.out[0]?.blob.size, tar.err] };`);
+C('convert: a password is never remembered', `
+  await o.open('convert-any'); o.drop([o.file(new TextEncoder().encode('PK'), 'a.zip')]);
+  await o.sleep(800);
+  return { ok: !/sesame|"password":"[^"]/.test(localStorage.getItem('oxi-prefs') || ''), info: localStorage.getItem('oxi-prefs') };`);
+C('convert: font to WOFF2 keeping only Latin, or only typed characters', `
+  const font = () => o.file(Uint8Array.from(atob(window.__font), (c) => c.charCodeAt(0)), 'c.ttf', 'font/ttf');
+  const all = await o.convert([font()], 'woff2'), latin = await o.convert([font()], 'woff2', { subset: 'latin' }), some = await o.convert([font()], 'woff2', { subset: 'text', subsetText: 'abc' });
+  const s = [all, latin, some].map((r) => r.out[0]?.blob.size);
+  return { ok: s[0] > s[1] && s[1] > s[2] && s[2] > 100, info: [s, latin.err, some.err] };`);
+
+let fails = 0, passes = 0;
+const b = await launch();
+const p = await b.page({ width: 1440, height: 900, theme: 'light' });
+for (const c of CASES) {
+  if (only.length && !only.some((n) => c.title.includes(n))) continue;
+  const before = p.errors.length;
+  let res;
+  try {
+    await p.go(BASE, 700);
+    await p.ev(`window.__font = ${JSON.stringify(FONT)};`);
+    await p.ev(HELPERS);
+    res = await p.ev(`(async () => { const o = window.__o; ${c.body} })()`);
+  } catch (e) { res = { ok: false, info: String(e.message || e).slice(0, 400) }; }
+  const errs = p.errors.slice(before).filter((e) => !/Failed to load resource/.test(e));
+  const ok = res && res.ok && !errs.length;
+  ok ? passes++ : fails++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${c.title}${ok ? '' : `  ${JSON.stringify(res && res.info)} ${errs.slice(0, 2).join(' | ')}`}`);
+}
+console.log(`tool-options: ${passes}/${passes + fails} passed`);
+b.close();
+process.exit(fails ? 1 : 0);

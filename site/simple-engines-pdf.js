@@ -1132,7 +1132,7 @@
   const contentStream = (str) => new PdfStream(new PdfDict(), latin1Bytes(str));
 
   /* ================================================================ generators */
-  const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792] };
+  const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008], a3: [841.89, 1190.55], a5: [419.53, 595.28] };
 
   function wrapLine(line, maxW, fontSize) {
     const enc = (s) => encodeWinAnsi(s).bytes;
@@ -1250,7 +1250,7 @@
     const o = opts || {};
     if (!Array.isArray(images) || !images.length) throw ERR.arg("Add at least one image.");
     if (images.length > LIMITS.maxPages) throw ERR.limit("Too many images.");
-    const sizeKey = o.pageSize === "a4" || o.pageSize === "letter" ? o.pageSize : "fit";
+    const sizeKey = Object.prototype.hasOwnProperty.call(PAGE_SIZES, o.pageSize) ? o.pageSize : "fit";
     const margin = Math.max(0, Math.min(288, Number(o.margin) || 0));
     const orient = o.orientation === "portrait" || o.orientation === "landscape" ? o.orientation : "auto";
     const w = new PdfWriter();
@@ -1279,10 +1279,13 @@
         if (landscape) [PW, PH] = [PH, PW];
       }
       const boxW = Math.max(1, PW - margin * 2), boxH = Math.max(1, PH - margin * 2);
-      const scale = sizeKey === "fit" ? 1 : Math.min(boxW / natW, boxH / natH);
+      // "cover" fills the box and lets the page's margin clip the overflow.
+      const cover = o.fit === "cover" && sizeKey !== "fit";
+      const scale = sizeKey === "fit" ? 1 : (cover ? Math.max : Math.min)(boxW / natW, boxH / natH);
       const dw = natW * scale, dh = natH * scale;
       const x = (PW - dw) / 2, y = (PH - dh) / 2;
-      const content = `q ${fmtNum(dw)} 0 0 ${fmtNum(dh)} ${fmtNum(x)} ${fmtNum(y)} cm /Im0 Do Q\n`;
+      const clip = cover ? `${fmtNum(margin)} ${fmtNum(margin)} ${fmtNum(boxW)} ${fmtNum(boxH)} re W n ` : "";
+      const content = `q ${clip}${fmtNum(dw)} 0 0 ${fmtNum(dh)} ${fmtNum(x)} ${fmtNum(y)} cm /Im0 Do Q\n`;
       kids.push(w.add(new PdfDict({
         Type: N("Page"), Parent: pagesRef, MediaBox: [0, 0, PW, PH],
         Resources: new PdfDict({ XObject: new PdfDict({ Im0: imgRef }), ProcSet: [N("PDF"), N(comps === 1 ? "ImageB" : "ImageC")] }),
@@ -1294,6 +1297,49 @@
     const info = new PdfDict({ Producer: strFromText("Oxibench browser-local PDF engine") });
     if (o.title) info.set("Title", strFromText(String(o.title).slice(0, 500)));
     return w.finish(catRef, { info: w.add(info), version: "1.4" });
+  }
+
+  /** A picture as the PDF writer wants it: JPEG bytes (a plain JPEG goes in untouched) or exact RGB for
+   *  PNG, GIF and BMP. Used by Images to PDF and by the converter. */
+  async function imageForPdf(file, o) {
+    const { quality = 0.9, lossless = true, rot = 0 } = o || {};
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const ji = jpegInfo(bytes);
+    // PNG, GIF and BMP are usually screenshots, drawings or scans of text: keep their pixels exact.
+    const sharp = lossless && !ji && (/^image\/(png|gif|bmp)$/.test(file.type) || /\.(png|gif|bmp)$/i.test(file.name || ""));
+    if (!rot && ji && (ji.components === 1 || ji.components === 3) && ji.orientation === 1 && ji.w * ji.h <= LIMITS.maxImagePixels) {
+      return { jpegBytes: bytes, w: ji.w, h: ji.h, components: ji.components };
+    }
+    let bmp;
+    try { bmp = await createImageBitmap(new Blob([bytes], { type: file.type || "image/png" }), { imageOrientation: "from-image" }); } catch {
+      throw ERR.arg(`${file.name} could not be read as an image by this browser.`);
+    }
+    if (bmp.width * bmp.height > LIMITS.maxImagePixels) { bmp.close(); throw ERR.limit(`${file.name} is larger than 80 megapixels.`); }
+    const scale = Math.min(1, 8000 / Math.max(bmp.width, bmp.height));
+    const iw = Math.max(1, Math.round(bmp.width * scale)), ih = Math.max(1, Math.round(bmp.height * scale));
+    const turned = rot % 180 !== 0;
+    const cw = turned ? ih : iw, ch = turned ? iw : ih;
+    const canvas = document.createElement("canvas");
+    canvas.width = cw; canvas.height = ch;
+    const g = canvas.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, cw, ch);
+    g.translate(cw / 2, ch / 2);
+    g.rotate((rot * Math.PI) / 180);
+    g.drawImage(bmp, -iw / 2, -ih / 2, iw, ih);
+    bmp.close();
+    if (sharp && cw * ch <= 25e6) {
+      const px = g.getImageData(0, 0, cw, ch).data;
+      canvas.width = canvas.height = 0;
+      const rgb = new Uint8Array(cw * ch * 3);
+      for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+      const z = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+      return { flateBytes: z, w: cw, h: ch, components: 3 };
+    }
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
+    canvas.width = canvas.height = 0;
+    if (!blob) throw ERR.arg(`${file.name} could not be encoded.`);
+    return { jpegBytes: new Uint8Array(await blob.arrayBuffer()), w: cw, h: ch, components: 3 };
   }
 
   /* JPEG SOF + EXIF orientation reader (for pass-through embedding). */
@@ -2531,7 +2577,7 @@
 
   const CORE = {
     PdfError, LIMITS,
-    buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
+    buildPdfFromJpegs, imageForPdf, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
     inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun,
     _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
@@ -3962,12 +4008,15 @@
     const { el } = kit;
     const list = [];
     const P = (k, d) => ctx.prefs(k, d);
-    const sizeP = P("page", "a4"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90), losslessP = P("lossless", true), eachP = P("each", false);
+    const sizeP = P("page", "a4"), fitP = P("fit", "contain"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90), losslessP = P("lossless", true), eachP = P("each", false);
     let each = Boolean(eachP.get());
     const losslessCb = el("input", { type: "checkbox", checked: Boolean(losslessP.get()), "data-opt": "lossless" });
     losslessCb.addEventListener("change", () => losslessP.set(losslessCb.checked));
     let pageSize = ["a4", "letter", "fit"].includes(sizeP.get()) ? sizeP.get() : "a4";
     let orient = ["auto", "portrait", "landscape"].includes(orientP.get()) ? orientP.get() : "auto";
+    let fit = fitP.get() === "cover" ? "cover" : "contain";
+    // Fit only means something on a paper size; "Fit image" pages are the picture itself.
+    const fitWrap = el("div", { style: { marginTop: "12px" }, hidden: pageSize === "fit" }, kit.field("Image on the page", kit.segmented([["contain", "Whole image"], ["cover", "Fill page (crops)"]], fit, (v) => { fit = v; fitP.set(v); }, "Image on the page")));
     const ul = el("ul", { class: "pt-list", "aria-label": "Images, one per page, in order" });
     const live = el("div", { class: "pt-live", role: "status", "aria-live": "polite" });
     const hint = el("p", { class: "pt-hint", role: "status" });
@@ -4025,46 +4074,6 @@
       }
       draw();
     }
-    async function toJpeg(f, quality, lossless) {
-      const file = f.file;
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const ji = jpegInfo(bytes);
-      // PNG, GIF and BMP are usually screenshots, drawings or scans of text: keep their pixels exact.
-      const sharp = lossless && !ji && (/^image\/(png|gif|bmp)$/.test(file.type) || /\.(png|gif|bmp)$/i.test(file.name || ""));
-      if (!f.rot && ji && (ji.components === 1 || ji.components === 3) && ji.orientation === 1 && ji.w * ji.h <= LIMITS.maxImagePixels) {
-        return { jpegBytes: bytes, w: ji.w, h: ji.h, components: ji.components };
-      }
-      let bmp;
-      try { bmp = await createImageBitmap(new Blob([bytes], { type: file.type || "image/png" }), { imageOrientation: "from-image" }); } catch {
-        throw ERR.arg(`${file.name} could not be read as an image by this browser.`);
-      }
-      if (bmp.width * bmp.height > LIMITS.maxImagePixels) { bmp.close(); throw ERR.limit(`${file.name} is larger than 80 megapixels.`); }
-      const scale = Math.min(1, 8000 / Math.max(bmp.width, bmp.height));
-      const iw = Math.max(1, Math.round(bmp.width * scale)), ih = Math.max(1, Math.round(bmp.height * scale));
-      const turned = f.rot % 180 !== 0;
-      const cw = turned ? ih : iw, ch = turned ? iw : ih;
-      const canvas = document.createElement("canvas");
-      canvas.width = cw; canvas.height = ch;
-      const g = canvas.getContext("2d");
-      g.fillStyle = "#fff";
-      g.fillRect(0, 0, cw, ch);
-      g.translate(cw / 2, ch / 2);
-      g.rotate((f.rot * Math.PI) / 180);
-      g.drawImage(bmp, -iw / 2, -ih / 2, iw, ih);
-      bmp.close();
-      if (sharp && cw * ch <= 25e6) {
-        const px = g.getImageData(0, 0, cw, ch).data;
-        canvas.width = canvas.height = 0;
-        const rgb = new Uint8Array(cw * ch * 3);
-        for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
-        const z = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
-        return { flateBytes: z, w: cw, h: ch, components: 3 };
-      }
-      const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
-      canvas.width = canvas.height = 0;
-      if (!blob) throw ERR.arg(`${file.name} could not be encoded.`);
-      return { jpegBytes: new Uint8Array(await blob.arrayBuffer()), w: cw, h: ch, components: 3 };
-    }
     const act = ctx.action({
       label: "Create PDF",
       run: kit.guard(async () => {
@@ -4076,11 +4085,11 @@
             if (cancelled || kit.isDisposed()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
             ctx.status("busy", `Reading image ${i + 1} of ${list.length}…`, { progress: i / list.length });
             act.setProgress(i / list.length);
-            imgs.push(await toJpeg(list[i], Number(qIn.value) / 100, losslessCb.checked));
+            imgs.push(await imageForPdf(list[i].file, { quality: Number(qIn.value) / 100, lossless: losslessCb.checked, rot: list[i].rot }));
           }
           ctx.status("busy", "Building the PDF…");
           await tick();
-          const layout = { pageSize, orientation: orient, margin: Number(marginSel.value) };
+          const layout = { pageSize, orientation: orient, margin: Number(marginSel.value), fit };
           if (each && list.length > 1) {
             const used = new Set();
             const files = imgs.map((im, i) => {
@@ -4105,7 +4114,8 @@
       ctx.fileDrop({ accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif", multiple: true, label: "Drop images here or click to add", hint: "JPEGs are embedded as they are, without recompression.", onFiles: add }),
       ul, el("div", { class: "pt-tools" }, tools, cancelBtn), hint, live);
     ctx.options("Page",
-      kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"], ["fit", "Fit image"]], pageSize, (v) => { pageSize = v; sizeP.set(v); }, "Page size")),
+      kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"], ["fit", "Fit image"]], pageSize, (v) => { pageSize = v; sizeP.set(v); fitWrap.hidden = v === "fit"; }, "Page size")),
+      fitWrap,
       el("div", { style: { marginTop: "12px" } }, kit.field("Orientation", kit.segmented([["auto", "Auto"], ["portrait", "Portrait"], ["landscape", "Landscape"]], orient, (v) => { orient = v; orientP.set(v); }, "Orientation"))),
       el("div", { style: { marginTop: "12px" } }, kit.field("Margin", marginSel)),
       el("div", { style: { marginTop: "12px" } }, kit.field("Save as", kit.segmented([[false, "One PDF"], [true, "A PDF per image"]], each, (v) => { each = v; eachP.set(v); refresh(); }, "Save as"))),
