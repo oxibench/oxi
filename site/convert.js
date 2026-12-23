@@ -416,9 +416,14 @@
     scaling: "auto", scale: 100, orientation: "auto", paper: "auto", margins: "auto", sheets: "", gridlines: "auto", headings: "auto", repeatHeader: "auto", columnWidths: "auto", pageNumbers: false,
     textSize: "", perPage: "1", notes: false, slidePaper: "auto", hiddenSlides: false, images: true, fragment: false,
     inDelimiter: "auto", inHeader: true, inText: false, sheet: "", bom: false, indent: "2", sortKeys: false, xmlRoot: "", xmlItem: "",
+    // Images, video, audio, archives, fonts.
+    pdfSize: "fit", pdfOrient: "auto", pdfMargin: "0", pdfFit: "contain", pdfEach: "one", pdfQuality: 90, pdfExact: true,
+    width: "", height: "", resizeBy: "", boxFit: "contain", iconSize: "256", background: "#ffffff", lossless: false, stripMeta: false, traceStyle: "poster",
+    fps: "15", gifWidth: "480", loop: "forever", every: "", clipStart: "", clipEnd: "", channels: "", loudness: "",
+    level: "", password: "", srcPassword: "", subset: "", subsetText: "",
   };
-  /** Choices that belong to the files in the list, so they are not remembered. */
-  const PER_FILE = ["pages", "sheets", "sheet"];
+  /** Never remembered: page and sheet choices, a cut, a password or a character list belong to the files in the list. */
+  const PER_FILE = ["pages", "sheets", "sheet", "clipStart", "clipEnd", "password", "srcPassword", "subsetText", "every"];
 
   function seconds(s, field) {
     const v = String(s == null ? "" : s).trim();
@@ -495,21 +500,34 @@
     let format = to;
     // Video: tools, not the planner.
     if (kindOf(from) === "video") {
-      if (VIDEO.includes(to)) steps.push({ tool: "video.remux", opts: { format: to } });
-      else if (to === "gif") {
+      if (VIDEO.includes(to)) {
+        const cut = clipRange(o);
+        if (cut) steps.push({ tool: "video.trim", opts: cut });
+        steps.push({ tool: "video.remux", opts: { format: to } });
+      } else if (to === "gif") {
         const start = seconds(o.start, "start") || 0;
         const dur = seconds(o.seconds, "length");
         // to-gif cuts exactly and scales to a GIF-sized width and rate itself; no keyframe-snapped trim.
         const gif = {};
+        if (Number(o.fps) && Number(o.fps) !== 15) gif.fps = Number(o.fps);
+        if (String(o.gifWidth) !== "480") gif.width = Number(o.gifWidth) || 0;
         if (start) gif.start = String(start);
         if (dur) gif.duration = String(dur);
         steps.push({ tool: "video.to-gif", opts: gif });
       } else if (to === "png" || to === "jpeg") {
-        steps.push({ tool: "video.thumbnail", opts: { time: seconds(o.time, "time") || 0 } });
+        // o.times: the moments an "every N seconds" run asked for (convert() works them out from the length).
+        if (o.times) steps.push({ tool: "video.extract-frames", opts: { timestamps: o.times } });
+        else steps.push({ tool: "video.thumbnail", opts: { time: seconds(o.time, "time") || 0 } });
+        const side = Number(o.maxSide) || 0;
+        if (side) steps.push({ tool: "image.resize", opts: { width: side, height: side, fit: "contain", no_upscale: true } });
         tools.push(`image.encode.${to}`);
+        if (to === "jpeg") convertOpts.quality = Math.max(1, Math.min(100, Number(o.quality) || 85));
       } else if (to === "audio-track") { steps.push({ tool: "video.extract-audio" }); format = null; }
       tools.push(...steps.map((s) => s.tool));
-      return { job: format ? { format, pipeline: { steps } } : { pipeline: { steps } }, tools, many: false };
+      const job = format ? { format, pipeline: { steps } } : { pipeline: { steps } };
+      if (Object.keys(convertOpts).length) job.convert_opts = convertOpts;
+      if (o.stripMeta && VIDEO.includes(to)) job.strip_metadata = true;
+      return { job, tools, many: Boolean(o.times) };
     }
     if (from === "gif" && (to === "mov" || to === "mkv")) {
       return { job: { pipeline: { steps: [{ tool: "video.from-gif", opts: { format: to } }] } }, tools: ["video.from-gif"], many: false };
@@ -537,13 +555,33 @@
       many = true;
     }
     if (RASTER.has(to) && kindOf(from) === "image") {
-      const side = Number(o.maxSide) || (to === "ico" ? 256 : 0);
-      if (side) {
-        steps.push({ tool: "image.resize", opts: { width: side, height: side, fit: "contain", no_upscale: true } });
+      const resize = imageResize(to, o);
+      if (resize) {
+        steps.push({ tool: "image.resize", opts: resize });
         tools.push("image.resize");
       }
+      // Transparent areas take this colour in a format that cannot keep them.
+      const bg = String(o.background || "").toLowerCase();
+      if ((to === "jpeg" || to === "bmp") && /^#[0-9a-f]{6}$/.test(bg) && bg !== "#ffffff") {
+        steps.push({ tool: "image.color-convert", opts: { alpha: "remove", background: bg } });
+        tools.push("image.color-convert");
+      }
+    }
+    if (kindOf(from) === "audio") {
+      const cut = clipRange(o);
+      if (cut) { steps.push({ tool: "audio.trim", opts: cut }); tools.push("audio.trim"); }
+      if (o.channels) { steps.push({ tool: "audio.channels", opts: { mode: o.channels } }); tools.push("audio.channels"); }
+      if (o.loudness) { steps.push({ tool: "audio.normalize", opts: { target: Number(o.loudness), true_peak: -1 } }); tools.push("audio.normalize"); }
+    }
+    if (kindOf(from) === "font" && o.subset) {
+      const text = String(o.subsetText || "");
+      if (o.subset === "text" && !text) throw codeErr("E-SITE-SUBSET", "Type the characters the font should keep.");
+      steps.push({ tool: "font.subset", opts: o.subset === "text" ? { text } : { preset: o.subset } });
+      tools.push("font.subset");
     }
     if (["jpeg", "webp", "avif"].includes(to)) convertOpts.quality = Math.max(1, Math.min(100, Number(o.quality) || 85));
+    if (to === "webp" && o.lossless) delete convertOpts.quality; // the engine writes lossless WebP when no quality is given
+    if (to === "svg" && kindOf(from) === "image" && o.traceStyle && o.traceStyle !== "poster") convertOpts.preset = o.traceStyle;
     if (to === "opus") convertOpts.bitrate = Math.max(6, Math.min(510, Number(o.bitrate) || 128));
     if (to === "mp3") convertOpts.bitrate = Math.max(32, Math.min(320, Number(o.bitrate) || 192));
     if (to === "ogg") convertOpts.quality = Math.max(-1, Math.min(10, Number(o.vorbisQ)));
@@ -559,9 +597,17 @@
       if (v !== undefined) convertOpts[name] = v;
     }
     if (readsPages(from, to) && pageSpec(o.pages)) convertOpts.pages = pageSpec(o.pages);
+    const archive = kindOf(to) === "archive" || kindOf(to) === "compressed";
+    if (archive && o.level !== "" && o.level != null && to !== "tar") convertOpts.level = Math.max(0, Math.min(9, Number(o.level)));
+    const locked = to === "zip" && String(o.password || "") !== "";
+    if (locked) convertOpts.encrypt = true;
     const job = { format };
     if (steps.length) job.pipeline = { steps };
     if (Object.keys(convertOpts).length) job.convert_opts = convertOpts;
+    // One password per job: the new archive's, else the one that opens the old one.
+    if (locked) job.password = String(o.password);
+    else if ((kindOf(from) === "archive" || kindOf(from) === "compressed") && o.srcPassword) job.password = String(o.srcPassword);
+    if (o.stripMeta && ["image", "audio"].includes(kindOf(from))) job.strip_metadata = true;
     return { job, tools, many };
   }
 
@@ -575,6 +621,73 @@
     return { format: to, convert_opts: Object.assign({}, then.convert_opts, plan.job.convert_opts) };
   }
   const engineNames = (keys) => keys.map((k) => (DOC_OPTIONS[k] ? DOC_OPTIONS[k][1] : k === "vorbisQ" ? "quality" : k));
+  /** audio.trim / video.trim options from the two time fields, or null when nothing is cut. */
+  function clipRange(o) {
+    const a = seconds(o.clipStart, "start");
+    const b = seconds(o.clipEnd, "end");
+    if (b != null && b <= (a || 0)) throw codeErr("E-SITE-TIME", "The end must be later than the start.");
+    const out = {};
+    if (a) out.start = String(a);
+    if (b != null) out.end = String(b);
+    return Object.keys(out).length ? out : null;
+  }
+
+  /** image.resize options: an exact width or height wins, then a percentage, then the largest side. */
+  function imageResize(to, o) {
+    const px = (v, label) => {
+      const t = String(v == null ? "" : v).trim();
+      if (!t) return 0;
+      const n = Number(t);
+      if (!Number.isInteger(n) || n < 1 || n > 16384) throw codeErr("E-SITE-SIZE", `${label}: use a whole number of pixels from 1 to 16384.`);
+      return n;
+    };
+    if (to === "ico") {
+      const side = Number(o.iconSize) || 256;
+      return { width: side, height: side, fit: "contain", no_upscale: true };
+    }
+    const width = px(o.width, "Width");
+    const height = px(o.height, "Height");
+    if (width || height) {
+      const r = { fit: width && height ? o.boxFit || "contain" : "contain" };
+      if (width) r.width = width;
+      if (height) r.height = height;
+      return r;
+    }
+    const scale = String(o.resizeBy || "").trim();
+    if (scale) {
+      const n = Number(scale);
+      if (!(n >= 1 && n <= 1000)) throw codeErr("E-SITE-SIZE", "Scale: use a percentage from 1 to 1000.");
+      return n === 100 ? null : { scale: n / 100 };
+    }
+    const side = px(o.maxSide, "Largest side");
+    return side ? { width: side, height: side, fit: "contain", no_upscale: true } : null;
+  }
+
+  /* ------------------------------------------------------------ images to PDF
+   * The page's own PDF writer (the Images to PDF tool), so page size, orientation, margin and fit work. The
+   * browser decodes the picture; what it cannot read (TIFF, PSD, QOI, TGA, PNM) goes through the engine first.
+   * SVG is left to the engine, which keeps it vector. */
+  const PDF_BY_PAGE = new Set(["png", "jpeg", "gif", "webp", "bmp", "avif", "ico", "tiff", "qoi", "psd", "tga", "pnm"]);
+  const BROWSER_PICTURE = new Set(["png", "jpeg", "gif", "webp", "bmp", "avif", "ico"]);
+  const pagePdf = () => typeof window.OXI_TOOL_CODE === "function";
+  async function pdfCore() {
+    await window.OXI_TOOL_CODE("pdf");
+    const C = window.OXI_PDF_CORE;
+    if (!C || typeof C.imageForPdf !== "function") throw codeErr("E-SITE-OFFLINE", "Could not load the PDF writer. Check your connection and try again.");
+    return C;
+  }
+  /** One picture ready for the PDF writer; a picture that cannot be read gets the converter's own kind of code. */
+  async function pictureForPdf(C, file, o) {
+    try {
+      return await C.imageForPdf(file, { quality: (Number(o.pdfQuality) || 90) / 100, lossless: o.pdfExact });
+    } catch (e) {
+      if (e && e.code === "BAD_INPUT") e.code = "E-SITE-IMAGE";
+      throw e;
+    }
+  }
+  function pdfLayout(o) {
+    return { pageSize: o.pdfSize, orientation: o.pdfOrient, margin: Number(o.pdfMargin) || 0, fit: o.pdfFit };
+  }
 
   /** The module for a job: the first (smallest) one whose routes reach `to` and that has every tool. */
   function moduleFor(t, from, to, tools) {
@@ -694,7 +807,30 @@
         const res = await inner(track, to);
         return { ...res, from, warnings: [...(got.warnings || []), ...(res.warnings || [])] };
       }
-      const plan = buildJob(from, to, opts);
+      if (to === "pdf" && PDF_BY_PAGE.has(from) && pagePdf()) {
+        const o = Object.assign({}, DEFAULTS, opts || {});
+        const C = await pdfCore();
+        let source = file;
+        if (!BROWSER_PICTURE.has(from)) source = (await inner(file, "png")).files[0];
+        if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+        report({ phase: "work", done: 0, total: 0, text: `Making a PDF from ${file.name}…` });
+        const image = await pictureForPdf(C, source instanceof File ? source : new File([source.blob], source.name, { type: source.mime }), o);
+        const out = { name: `${stemOf(file.name)}.pdf`, blob: new Blob([C.buildPdfFromJpegs([image], pdfLayout(o))], { type: MIME.pdf }), mime: MIME.pdf, format: "pdf" };
+        return { ...out, files: [out], module: null, from, to, warnings: [] };
+      }
+      let use = opts;
+      if (kindOf(from) === "video" && (to === "png" || to === "jpeg") && opts && String(opts.every || "").trim()) {
+        use = { ...opts, times: await frameTimes(file, opts.every) };
+        if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+      }
+      // An encrypted archive that gets a different new password: unpack to TAR first, then lock.
+      if (opts && opts.srcPassword && opts.password && opts.srcPassword !== opts.password && to === "zip") {
+        const step = await (handle = convert(file, "tar", { ...opts, password: "" }, onProgress)).then((r) => r);
+        if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+        const res = await (handle = convert(new File([step.blob], step.name, { type: step.mime }), to, { ...opts, srcPassword: "" }, onProgress));
+        return { ...res, from };
+      }
+      const plan = buildJob(from, to, use);
       const mod = moduleFor(t, from, plan.next || to, plan.tools);
       const writer = plan.next ? moduleFor(t, plan.next, to, []) : null;
       if (!mod || (plan.next && !writer)) throw codeErr("E-NO-ROUTE", `No engine module converts ${labelOf(from)} to ${labelOf(to)}.`);
@@ -755,6 +891,7 @@
           }
           outs = written;
         }
+        if (to === "gif" && kindOf(from) === "video" && opts && opts.loop === "once") for (const o of outs) o.data = gifOnce(o.data);
         const files = outs.map((o) => {
           const fmt = o.format || (to === "audio-track" ? null : to);
           const name = outName(o, file, fmt || to);
@@ -777,6 +914,43 @@
     })();
     p.cancel = () => { cancelled = true; if (handle) handle.cancel(); };
     return p;
+  }
+
+  /** Moments `every` seconds apart over the whole video (at most 300 pictures). */
+  async function frameTimes(file, every) {
+    const step = seconds(every, "the interval");
+    if (!(step >= 0.04)) throw codeErr("E-SITE-TIME", "Enter the seconds between pictures, for example 1.");
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.muted = true;
+    const length = await new Promise((resolve) => {
+      v.onloadedmetadata = () => resolve(v.duration);
+      v.onerror = () => resolve(NaN);
+      setTimeout(() => resolve(NaN), 15000);
+      v.src = url;
+    });
+    v.removeAttribute("src");
+    URL.revokeObjectURL(url);
+    if (!(length > 0 && Number.isFinite(length))) throw codeErr("E-SITE-TIME", "This browser cannot read the video's length, so pictures at an interval are not possible. Use the Extract frames tool.");
+    const n = Math.ceil(length / step - 1e-6);
+    if (n > 300) throw codeErr("E-SITE-TIME", `That would be ${n} pictures. Use a longer interval (at most 300 pictures).`);
+    return Array.from({ length: Math.max(1, n) }, (_, i) => Math.round(i * step * 1000) / 1000);
+  }
+
+  /** A GIF without its NETSCAPE loop block plays once. */
+  function gifOnce(data) {
+    const b = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const mark = "NETSCAPE2.0";
+    for (let i = 0; i + 19 <= b.length && i < 2000; i++) {
+      if (b[i] === 0x21 && b[i + 1] === 0xff && b[i + 2] === 11 && ascii(b, i + 3, mark)) {
+        const out = new Uint8Array(b.length - 19);
+        out.set(b.subarray(0, i));
+        out.set(b.subarray(i + 19), i);
+        return out;
+      }
+    }
+    return b;
   }
 
   /** A sentence: capital first letter, closing full stop. Engine messages are written as lower-case clauses. */
@@ -830,9 +1004,9 @@
   }
   let pendingTarget = null;
 
-  window.OXI_CONVERT = { targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT }, jobFor, engineNames,
+  window.OXI_CONVERT = { gifOnce, targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT }, jobFor, engineNames,
     /** The same option controls for other tools: optionForm(optionKeys(to, [from]), values, changed). */
-    optionKeys: (to, froms) => optionKeys(to, froms), optionForm: (keys, values, changed) => { injectCss(); return optionForm(keys, values, changed, null); } };
+    optionKeys, optionForm: (keys, values, changed) => { injectCss(); return optionForm(keys, values, changed, null); } };
 
   /* ============================================================ UI */
   function injectCss() {
@@ -898,10 +1072,39 @@
     delimiter: { label: "Delimiter", type: "select", choices: [[",", "Comma ,"], [";", "Semicolon ;"], ["\t", "Tab"], ["|", "Pipe |"]] },
     start: { label: "Start (seconds or m:ss)", type: "text", placeholder: "0" },
     seconds: { label: "Length in seconds (blank = whole video)", type: "text", placeholder: "5" },
-    time: { label: "Frame at (seconds or m:ss)", type: "text", placeholder: "0" },
+    time: { label: "Frame at (seconds or m:ss)", type: "text", placeholder: "0", showIf: (o) => !String(o.every || "").trim() },
+    every: { label: "Or one picture every (seconds)", type: "text", placeholder: "blank = one picture" },
+    pdfSize: { label: "Page size", type: "select", choices: [["fit", "Same as the image"], ["a4", "A4"], ["letter", "Letter"], ["legal", "Legal"], ["a3", "A3"], ["a5", "A5"]] },
+    pdfOrient: { label: "Orientation", type: "select", choices: [["auto", "Auto (follows the image)"], ["portrait", "Portrait"], ["landscape", "Landscape"]], showIf: (o) => o.pdfSize !== "fit" },
+    pdfMargin: { label: "Margin", type: "select", choices: [["0", "None"], ["18", "Small (¼ in)"], ["36", "Normal (½ in)"], ["72", "Wide (1 in)"]] },
+    pdfEach: { label: "Save as", type: "select", choices: [["one", "One PDF, a page per image"], ["each", "A PDF per image"]] },
+    pdfFit: { label: "Image on the page", type: "select", choices: [["contain", "Whole image"], ["cover", "Fill the page (crops the edges)"]], showIf: (o) => o.pdfSize !== "fit", more: true },
+    pdfQuality: { label: "JPEG quality when re-encoding", type: "range", min: 50, max: 100, step: 1, hint: "JPEG files go in unchanged", more: true },
+    pdfExact: { label: "Keep PNG, GIF and BMP pixel-exact", type: "check", more: true },
+    iconSize: { label: "Icon size", type: "select", choices: [["16", "16 px"], ["32", "32 px"], ["48", "48 px"], ["64", "64 px"], ["128", "128 px"], ["256", "256 px"]] },
+    traceStyle: { label: "Tracing style", type: "select", choices: [["poster", "Colour poster"], ["bw", "Black and white"], ["photo", "Photo (more detail)"]] },
+    lossless: { label: "Lossless (exact pixels, larger file)", type: "check" },
+    width: { label: "Width (px)", type: "number", min: 1, max: 16384, placeholder: "keep", more: true },
+    height: { label: "Height (px)", type: "number", min: 1, max: 16384, placeholder: "keep", more: true },
+    boxFit: { label: "When width and height are both set", type: "select", choices: [["contain", "Fit inside (keep shape)"], ["cover", "Crop to fill"], ["stretch", "Stretch"]], showIf: (o) => o.width && o.height, more: true },
+    resizeBy: { label: "Or scale (%)", type: "number", min: 1, max: 1000, placeholder: "100", showIf: (o) => !o.width && !o.height, more: true },
+    background: { label: "Colour behind transparent areas", type: "color", more: true },
+    stripMeta: { label: "Remove metadata (location, camera, author)", type: "check", more: true },
+    fps: { label: "Frame rate", type: "select", choices: [["10", "10 fps (smallest)"], ["15", "15 fps"], ["20", "20 fps"], ["25", "25 fps (smoothest)"]] },
+    gifWidth: { label: "Width", type: "select", choices: [["320", "320 px"], ["480", "480 px"], ["640", "640 px"], ["800", "800 px (large file)"], ["0", "Same as the video"]] },
+    loop: { label: "Repeat", type: "select", choices: [["forever", "Loop forever"], ["once", "Play once"]], more: true },
+    clipStart: { label: "Keep from (seconds or m:ss)", type: "text", placeholder: "start", more: true },
+    clipEnd: { label: "Keep until (seconds or m:ss)", type: "text", placeholder: "end", hint: "Video is cut at key frames, so it can differ a little", hintFor: "video", more: true },
+    channels: { label: "Channels", type: "select", choices: [["", "Keep"], ["mono", "Mono"], ["stereo", "Stereo"]], more: true },
+    loudness: { label: "Even out the volume", type: "select", choices: [["", "Off"], ["-14", "−14 LUFS (streaming)"], ["-16", "−16 LUFS (podcasts)"], ["-23", "−23 LUFS (broadcast)"]], more: true },
+    level: { label: "Compression", type: "select", choices: [["", "Normal"], ["0", "None (store)"], ["1", "Fast"], ["9", "Smallest (slower)"]] },
+    password: { label: "Password (optional)", type: "password", hint: "Locks the archive with AES-256" },
+    srcPassword: { label: "Password of the original (if it has one)", type: "password", more: true },
+    subset: { label: "Characters to keep", type: "select", choices: [["", "All"], ["latin", "Latin"], ["latin-ext", "Latin extended"], ["text", "Only the ones I type"]] },
+    subsetText: { label: "Characters", type: "text", placeholder: "e.g. Oxibench 0123456789", showIf: (o) => o.subset === "text" },
   };
-  /** Which options matter for a target, given the source formats in the list. */
-  function optionKeys(to, froms) {
+  /** Which options matter for a target, given the source formats in the list and how many files there are. */
+  function optionKeys(to, froms, count = 1) {
     const list = [...froms];
     const kinds = new Set(list.map(kindOf));
     const keys = [];
@@ -909,25 +1112,47 @@
     const fromVideo = kinds.has("video");
     const fromImage = kinds.has("image");
     const doc = (k) => { if (list.some((f) => DOC_OPTIONS[k][0](f, to))) keys.push(k); };
-    if (fromVideo && to === "gif") keys.push("start", "seconds");
-    if (fromVideo && (to === "png" || to === "jpeg")) keys.push("time");
+    const fromAudio = kinds.has("audio");
+    const fromArchive = kinds.has("archive") || kinds.has("compressed");
+    if (fromVideo && to === "gif") keys.push("start", "seconds", "fps", "gifWidth", "loop");
+    if (fromVideo && (to === "png" || to === "jpeg")) keys.push("time", "every", "maxSide");
+    if (fromVideo && to === "jpeg") keys.push("quality");
+    if (fromVideo && VIDEO.includes(to)) keys.push("clipStart", "clipEnd", "stripMeta");
     ["sheet", "scaling", "scale"].forEach(doc);
     if ((fromPaged && RASTER.has(to)) || (fromPaged && to === "svg") || list.some((f) => readsPages(f, to))) keys.push("pages");
     if (fromPaged && RASTER.has(to)) keys.push("dpi");
     ["perPage", "notes", "paper", "slidePaper", "orientation", "sheets", "margins", "delimiter", "bom", "indent", "sortKeys"].forEach(doc);
     if (["jpeg", "webp", "avif"].includes(to) && !(fromVideo && !fromImage && !fromPaged)) keys.push("quality");
-    if (fromImage && RASTER.has(to)) keys.push("maxSide");
+    if (fromImage && to === "pdf" && pagePdf() && !list.every((f) => f === "svg")) {
+      keys.push("pdfSize", "pdfOrient", "pdfMargin");
+      if (count > 1) keys.push("pdfEach");
+      keys.push("pdfFit", "pdfQuality", "pdfExact");
+    }
+    if (fromImage && RASTER.has(to)) {
+      if (to === "ico") keys.push("iconSize", "stripMeta");
+      else {
+        if (to === "webp") keys.push("lossless");
+        keys.push("maxSide", "width", "height", "boxFit", "resizeBy");
+        if (to === "jpeg" || to === "bmp") keys.push("background");
+        keys.push("stripMeta");
+      }
+    }
+    if (fromImage && to === "svg") keys.push("traceStyle");
     if (to === "opus" || to === "mp3") keys.push("bitrate");
     if (to === "ogg") keys.push("vorbisQ");
     if (to === "wav") keys.push("bits");
-    if (kindOf(to) === "audio" && to !== "audio-track" && kinds.has("audio")) keys.push("rate");
+    if (kindOf(to) === "audio" && to !== "audio-track" && (fromAudio || fromVideo)) keys.push("rate", "channels", "loudness", "clipStart", "clipEnd", "stripMeta");
+    if ((kindOf(to) === "archive" || kindOf(to) === "compressed") && to !== "tar") keys.push("level");
+    if (to === "zip") keys.push("password");
+    if (fromArchive) keys.push("srcPassword");
+    if (kinds.has("font")) keys.push("subset", "subsetText");
     ["columnWidths", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "hiddenSlides", "images", "fragment", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"].forEach(doc);
     return [...new Set(keys)];
   }
   /** Shown only after opening "More options". */
   const MORE = new Set(["margins", "columnWidths", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "slidePaper", "hiddenSlides", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"]);
   /** Margins stay in view for a plain document, where there is little else to choose. */
-  const folded = (key, keys) => MORE.has(key) && !(key === "margins" && !keys.includes("scaling"));
+  const folded = (key, keys) => (MORE.has(key) || OPTION_FIELDS[key].more) && !(key === "margins" && !keys.includes("scaling"));
 
   /* ------------------------------------------------------------ option controls (also used by other tools) */
   let fieldSeq = 0;
@@ -943,7 +1168,7 @@
     const make = (key) => {
       const f = OPTION_FIELDS[key];
       const id = `cv-${key}-${++fieldSeq}`;
-      const hint = f.hint ? h("small", { class: "cv-muted", id: `${id}-h`, text: f.hint }) : null;
+      const hint = f.hint && (!f.hintFor || !(more && more.kinds) || more.kinds.has(f.hintFor)) ? h("small", { class: "cv-muted", id: `${id}-h`, text: f.hint }) : null;
       const described = hint ? `${id}-h` : null;
       const value = values[key] ?? DEFAULTS[key] ?? "";
       let type = f.type;
@@ -987,7 +1212,7 @@
           r.addEventListener("input", () => { out.textContent = r.value; set(key, Number(r.value)); });
           ctl = h("div", { class: "cv-range" }, r, out);
         } else {
-          ctl = h("input", { id, class: "cv-ctl", type: type === "number" ? "number" : "text", min: f.min, max: f.max, placeholder: f.placeholder || null, value, inputmode: type === "number" ? "numeric" : null, "aria-describedby": described });
+          ctl = h("input", { id, class: "cv-ctl", type: ["number", "password", "color"].includes(type) ? type : "text", autocomplete: type === "password" ? "new-password" : null, min: f.min, max: f.max, placeholder: f.placeholder || null, value, inputmode: type === "number" ? "numeric" : null, "aria-describedby": described });
           ctl.addEventListener("input", () => set(key, ctl.value));
         }
         node = h("div", { class: "sx-field cv-field" }, h("label", { for: id, text: f.label }), ctl, hint);
@@ -1281,9 +1506,19 @@
       optsEl.textContent = "";
       if (!state.target) { preview1.show([]); optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
       const items = state.items.filter((i) => i.targets.some((x) => x.format === state.target));
-      const keys = optionKeys(state.target, new Set(items.map((i) => i.from)));
+      const froms = new Set(items.map((i) => i.from));
+      fold.kinds = new Set([...froms].map(kindOf));
+      let keys = optionKeys(state.target, froms, items.length);
+      if (state.target === "webp" && state.opts.lossless && fold.kinds.has("image")) keys = keys.filter((k) => k !== "quality");
       const books = items.filter((i) => manySheets(i.from));
-      const form = optionForm(keys, state.opts, () => { save(); updateNote(); preview1.follow(); }, books.length === 1 && items.length === 1 ? books[0].sheets : null, fold);
+      const changed = (key) => {
+        save(); updateNote(); preview1.follow();
+        if (key !== "lossless") return; // the quality slider comes and goes with it
+        renderOptions();
+        const again = optsEl.querySelector('[id^="cv-lossless-"]');
+        if (again) again.focus();
+      };
+      const form = optionForm(keys, state.opts, changed, books.length === 1 && items.length === 1 ? books[0].sheets : null, fold);
       if (!form.childElementCount) optsEl.append(h("p", { class: "cv-muted", text: `No options for ${labelOf(state.target)}.` }));
       else optsEl.append(...form.childNodes);
       preview1.show(state.target === "pdf" ? items.filter((i) => ["sheet", "doc", "slides", "data"].includes(kindOf(i.from))) : []);
@@ -1301,7 +1536,9 @@
       if (action) { action.setLabel(runLabel()); action.setDisabled(!items.length || state.running); }
       if (runBtn && !state.running) { runBtn.textContent = runLabel(); runBtn.disabled = !items.length; }
       if (!items.length) { noteEl.textContent = ""; return; }
-      const mods = await planFor(items.map((i) => i.from), state.target, state.opts).catch(() => []);
+      // Images to PDF is written by the page itself: nothing to download.
+      const viaEngine = items.filter((i) => !(state.target === "pdf" && PDF_BY_PAGE.has(i.from) && pagePdf()));
+      const mods = await planFor(viaEngine.map((i) => i.from), state.target, state.opts).catch(() => []);
       if (seq !== noteSeq) return;
       const loaded = window.__oxiConvertLoaded || new Set();
       const fresh = mods.filter((m) => !loaded.has(m.name) && wire(m)); // the desktop app's own engine has no size
@@ -1327,7 +1564,9 @@
       const t0 = performance.now();
       let done = 0;
       const to = state.target;
-      for (const it of items) {
+      const together = to === "pdf" && state.opts.pdfEach !== "each" && items.length > 1 && items.every((i) => PDF_BY_PAGE.has(i.from)) && pagePdf();
+      if (together) done = await imagesAsOnePdf(items);
+      for (const it of together ? [] : items) {
         if (!state.running) break;
         it.status = "busy";
         renderFiles();
@@ -1341,7 +1580,7 @@
         try {
           it.result = await p;
           it.status = "done";
-          (window.__oxiConvertLoaded = window.__oxiConvertLoaded || new Set()).add(it.result.module);
+          if (it.result.module) (window.__oxiConvertLoaded = window.__oxiConvertLoaded || new Set()).add(it.result.module);
         } catch (e) {
           it.error = e;
           it.status = e && e.code === "E-CANCELLED" ? "ready" : "error";
@@ -1361,6 +1600,41 @@
       renderAll();
       renderResults(items);
       if (shell && typeof ctx.status === "function") { ctx.status(failed || cancelled ? "warn" : "ok", statusEl.textContent); statusEl.textContent = ""; }
+    }
+    /** All the pictures as pages of one PDF, in list order. */
+    async function imagesAsOnePdf(items) {
+      const o = state.opts;
+      let step = null;
+      let stopped = false;
+      state.cancelers.push(() => { stopped = true; if (step) step.cancel(); });
+      let current = items[0];
+      try {
+        const C = await pdfCore();
+        const images = [];
+        for (const it of items) {
+          current = it;
+          it.status = "busy";
+          renderFiles();
+          setProgress(images.length / items.length, `Image ${images.length + 1} of ${items.length}: ${it.file.name}`);
+          let source = it.file;
+          if (!BROWSER_PICTURE.has(it.from)) {
+            const got = await (step = convert(it.file, "png", {}));
+            source = new File([got.files[0].blob], got.files[0].name, { type: "image/png" });
+          }
+          if (stopped) throw codeErr("E-CANCELLED", "Cancelled.");
+          images.push(await pictureForPdf(C, source, o));
+          it.status = "done";
+        }
+        const blob = new Blob([C.buildPdfFromJpegs(images, pdfLayout(o))], { type: MIME.pdf });
+        const out = { name: "images.pdf", blob, mime: MIME.pdf, format: "pdf" };
+        items[0].result = { ...out, files: [out], module: null, from: items[0].from, to: "pdf", warnings: [], pages: images.length, inSize: items.reduce((n, i) => n + i.file.size, 0) };
+        return items.length;
+      } catch (e) {
+        current.error = e;
+        for (const it of items) if (it !== current) it.status = "ready";
+        current.status = e && e.code === "E-CANCELLED" ? "ready" : "error";
+        return 0;
+      }
     }
     function cancelAll() {
       if (!state.running) return;
@@ -1449,8 +1723,8 @@
           h("div", { class: "cv-res__body" },
             h("span", { class: "cv-res__name", text: r.files.length > 1 ? `${r.files.length} files (${r.files[0].name} …)` : r.name, title: r.name }),
             h("span", { class: "cv-res__meta" },
-              `${labelOf(r.from)} → ${r.files.length > 1 ? `${r.files.length} × ` : ""}${labelOf(r.files[0].format || r.to)} · ${fmtBytes(it.file.size)} → ${fmtBytes(outSize)}`,
-              h("span", { class: "cv-muted", text: ` · engine ${r.module}` })),
+              `${r.pages ? `${r.pages} images` : labelOf(r.from)} → ${r.files.length > 1 ? `${r.files.length} × ` : ""}${labelOf(r.files[0].format || r.to)} · ${fmtBytes(r.inSize || it.file.size)} → ${fmtBytes(outSize)}`,
+              r.module ? h("span", { class: "cv-muted", text: ` · engine ${r.module}` }) : null),
             r.warnings && r.warnings.length ? h("details", { class: "cv-warn" }, h("summary", { text: `${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"} from the engine` }), h("pre", { text: r.warnings.join("\n") })) : null,
             h("div", { class: "sx-btns" },
               h("button", { type: "button", class: "btn btn--primary btn--sm", text: r.files.length > 1 && r.format === "zip" ? "Download .zip" : "Download", onClick: () => download(r) }),

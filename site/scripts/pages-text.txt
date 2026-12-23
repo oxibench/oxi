@@ -103,7 +103,7 @@ s Drop one or more files. They can be of different kinds.
 s Pick a format under Convert to. Only formats that make sense for your files are shown.
 s Press Convert, then save the results one by one or together.
 o Convert to: formats that lose something, such as quality or layout, are marked
-o Options: these depend on the files and the target, for example quality for JPG, scaling and paper for a PDF, bitrate for MP3
+o Options: these depend on the files and the target, for example page size and scaling for a spreadsheet to PDF, width and quality for pictures, bitrate and trim for audio, or a password for a ZIP
 o Preview first page: shows page 1 of the PDF your options would make
 l Audio cannot be saved as M4A or AAC, and video is moved between MP4, MOV, MKV and WebM without re-encoding.
 l A PDF becomes a spreadsheet only where it holds tables, found from ruled lines or columns that line up.
@@ -225,11 +225,12 @@ d Take pages out of a PDF, cut it into parts of N pages, or make one file per ra
 in PDF
 out One or more PDFs
 s Drop a PDF.
-s Choose Extract, Every N or Ranges and say which pages you want.
+s Choose Extract, Every N, Ranges or By size and fill in the box below it.
 s Press the button and save the new file or files.
 o Extract: keeps the pages you type and drops the rest
 o Every N: cuts the PDF into files with the same number of pages
 o Ranges: one new file for each range, separated by commas
+o By size: cuts the PDF into parts under the number of megabytes you type, for upload and email limits
 o Save each selected page as its own PDF: one file per page
 l At most 300 files at a time.
 q How do I write the pages? | 1-3, 5 for single pages and ranges, 4- for page 4 to the end, odd or even, and 5-1 for reverse order. The order you type is kept.
@@ -383,6 +384,7 @@ s Choose the page size and margin and press Create PDF.
 o Page size: A4, Letter, or a page that fits the image
 o Orientation: auto, portrait or landscape
 o Margin: none, small, normal or wide
+o Image on the page: the whole image, or fill the page and crop the edges
 o Save as: one PDF, or a PDF per image
 o Keep PNG, GIF and BMP pixel-exact: best for screenshots and text
 l Each picture can have up to 80 megapixels.
@@ -437,6 +439,7 @@ o Format: Auto keeps JPEG photos as JPEG and turns PNG into WebP, which keeps tr
 o File size goal: from under 50 KB to under 2 MB, or your own number
 o Quality: 10 to 100 %; 75 % is a good start for photos
 o Largest side: also scale down, for example to 1920 px
+o Colour behind transparent areas: used when the result is a JPEG
 o Keep the original when it is already smaller: never makes a file bigger
 l Pictures can have up to 50 megapixels.
 q How do I get a photo under 100 KB for a form? | Choose Under 100 KB as the goal. The tool lowers the quality, and the size if it has to, until the file fits.
@@ -452,7 +455,9 @@ s Pick a format under Convert to.
 s Set the quality for JPEG or WebP and press Convert.
 o Convert to: JPEG, PNG, WebP, BMP or ICO up to 256 px
 o Quality: 10 to 100 %, for JPEG and WebP
-l JPEG and BMP have no transparency.
+o Colour behind transparent areas: for JPEG and BMP, white unless you change it
+o Icon size: 16 to 256 px, for ICO
+l JPEG and BMP have no transparency, so clear areas are filled with the colour you choose.
 l An animated GIF gives one still picture. Use GIF to MP4 to keep the movement.
 q Where are TIFF, GIF and AVIF? | Convert anything saves those too. This tool uses your browser's own encoders and starts at once, without a download.
 
@@ -663,6 +668,7 @@ s Drop one or more SVG files.
 s Choose the scale and the background.
 s Press Render PNG and save.
 o Scale: 1×, 2× or 4× the size written in the SVG
+o Or exact width (px): type the width you need and the height follows
 o Background: transparent or white
 o Format: PNG, JPEG or WebP
 l Scripts and links to outside files in the SVG are never run or loaded, so pictures and web fonts from other sites are missing.
@@ -695,18 +701,20 @@ q Can I cut a piece out of the middle? | Yes, in the Video editor: split the cli
 
 # video-compress
 t Compress video: make an MP4 smaller, free
-d Make a video small enough to send. Pick 1080p, 720p or 480p and a quality, and get an H.264 MP4. It runs on your device, with no upload.
+d Make a video small enough to send. Pick a target such as under 25 MB, or a size and quality, and get an H.264 MP4. It runs on your device, with no upload.
 out MP4 with H.264
 s Drop a video.
 s Choose a size. 720p is good for sharing.
-s Choose the quality and press Compress.
+s Choose a file size goal or a quality and press Compress.
 o Size: same as the original, 1080p, 720p or 480p
+o File size: set by quality, from under 8 MB to under 100 MB, or your own number
 o Quality: smaller file, balanced or high quality
 o Sound: keep it or remove it
+o Frame rate: under More options; at most 30, 24 or 15 frames per second
 l The result is always an H.264 MP4 and the sound is not changed.
 l iPhone videos in HEVC need Safari, or Chrome or Edge on a Mac or Windows PC.
 q How long does it take? | That depends on your device and the length of the video, since the whole picture is encoded again. Keep the tab open until it is done.
-q How do I send a video by email? | Many mail services stop at around 20 to 25 MB. Try 720p with Smaller file, and trim the parts nobody needs first.
+q How do I send a video by email? | Many mail services stop at around 20 to 25 MB. Choose Under 25 MB (email) and 720p, and trim the parts nobody needs first.
 
 # video-convert
 t Video converter: MP4, MOV, MKV and WebM
@@ -744,6 +752,7 @@ o Start: where the GIF begins
 o Length in seconds: up to 60
 o Frame rate: 10 to 25 frames per second
 o Width: 320 to 800 px
+o Repeat: under More options; loop forever or play once
 l A GIF has 256 colours and no sound.
 l GIFs grow quickly. A short clip at 480 px and 10 to 15 fps stays small enough for chats.
 q How do I make the GIF smaller? | Shorten it first, then lower the width, then the frame rate. If the place you post to takes video, a short MP4 is much smaller.
@@ -763,12 +772,13 @@ q Can I save many frames? | Yes, with Extract frames.
 
 # video-frames
 t Extract frames from a video as images
-d Save every Nth frame of a video, or frames at the times you type, as PNG or JPEG images in a ZIP. Free, in your browser, no upload.
+d Save a frame every few seconds, every Nth frame or at set times, as PNG or JPEG images in a ZIP. Free, in your browser, no upload.
 out A ZIP of PNG or JPEG images
 s Drop a video.
-s Type times such as 0, 1.5, 0:03, or leave that empty and set a step.
+s Type times such as 0, 1.5, 0:03, or leave that empty and set a number of seconds or a step.
 s Choose the image format and press Extract frames.
 o At these times: up to 500 times, separated by commas
+o Or one picture every (seconds): for example 2
 o Or every Nth frame: 30 gives about one picture a second for a 30 fps video
 o Image format: PNG is sharp, JPEG is smaller
 l Every frame of a long video makes a very large ZIP. Start with a big step.
@@ -818,6 +828,7 @@ o Convert to: MP3, WAV, FLAC, Ogg Vorbis or Opus
 o MP3 bitrate: 128 to 320 kbit/s
 o Opus bitrate: 48 for speech, 96 for music, up to 192 kbit/s
 o Ogg Vorbis quality: 3 to 9
+o Sample rate, Channels and Even out the volume: under More options
 l It reads M4A and AAC but cannot write them.
 l Songs with copy protection from a store or streaming app cannot be opened.
 q Which format should I choose? | MP3 if it must play anywhere, FLAC to keep everything in less space than WAV, Opus for the smallest file.
@@ -832,8 +843,10 @@ s Press Trim and save.
 o Start: for example 0:30
 o End: leave it empty to keep the rest
 o Save as: same as the input, WAV, MP3, FLAC, Ogg Vorbis or Opus
+o Fade in: under More options, in seconds
+o Fade out: the same, at the end of the cut
 l An M4A file is saved as WAV unless you choose another format.
-q How do I make a ringtone? | Trim to about 30 seconds and add a short fade with Fade in / fade out. The Audio editor does both in one place.
+q How do I make a ringtone? | Trim to about 30 seconds and set a short fade under More options.
 q Can I see the waveform while I cut? | In the Audio editor, yes.
 
 # audio-fade
@@ -953,6 +966,10 @@ out PDF
 s Drop one or more documents.
 s Press Convert to PDF.
 s Save the PDFs one by one or together.
+o Paper size: Automatic keeps the document's own, or A4, Letter, Legal and others
+o Orientation: portrait or landscape
+o Margins: normal, narrow, wide or none
+o Page numbers: under More options
 l Fonts that are not stored in the document are replaced by similar free ones, so a line may break in a different place.
 l Old .doc files work in Convert anything, not here.
 q Do I need Microsoft Word? | No. The document is read and laid out in your browser.
@@ -965,8 +982,13 @@ out PDF
 s Drop one or more .md files.
 s Press Convert to PDF.
 s Save the PDF.
+o Paper size: Automatic keeps the document's own, or A4, Letter, Legal and others
+o Orientation: portrait or landscape
+o Margins: normal, narrow, wide or none
+o Page numbers: under More options
+o Text size: 9 to 18 points, under More options
 l Pictures that are linked from the web are not loaded.
-l The style is fixed. For your own fonts and spacing open the file in the Document editor.
+l Fonts and colours are fixed. For your own, open the file in the Document editor.
 q Can I paste Markdown instead of a file? | Yes, in Text to PDF: choose Markdown as the format.
 
 # docx-to-md
@@ -986,7 +1008,13 @@ d Export the slides of a PPTX or ODP presentation as a PDF for sending or printi
 out PDF
 s Drop one or more presentations.
 s Press Convert to PDF.
-s Save the PDF. Each slide is a page.
+s Save the PDF. Each slide is a page unless you choose more per page.
+o Pages (blank = all): which slides to print
+o Slides per page: 1, 2, 4 or 6
+o Include speaker notes: one slide per page with its notes below
+o Paper size: Automatic, A4 or Letter, under More options
+o Orientation: for pages with several slides or notes
+o Include hidden slides: under More options
 l Animations, transitions, sound and video are not in a PDF.
 l Fonts that are not stored in the file are replaced, and complex effects may look simpler.
 q Can I get pictures of the slides? | Yes. Convert anything turns a presentation into PNG or JPG pictures.
@@ -1182,18 +1210,21 @@ q What does it help me find? | Empty cells, a number column with stray text, ids
 
 # xlsx-to-csv
 t Excel to CSV: convert XLSX or ODS, free
-d Turn the first sheet of an Excel (XLSX) or ODS workbook into a CSV file. Several files at once. No Excel needed, no upload.
+d Turn one sheet or every sheet of an Excel (XLSX) or ODS workbook into CSV. Several files at once. No Excel needed, no upload.
 out CSV
 s Drop one or more workbooks.
-s Press Convert to CSV.
+s Choose the sheet and the delimiter, then press Convert to CSV.
 s Save the CSV files.
-l Only the first sheet is saved, since a CSV holds one table. To pick another sheet, use Convert anything.
+o Sheet: the first one, another one, or all of them as separate files
+o Delimiter: comma, semicolon, tab or pipe
+o Mark as UTF-8 so Excel shows accents right: under More options
+l A CSV holds one table, so each sheet becomes its own file.
 l Formulas are saved as their last result, and colours and formats are lost.
 q What about old .xls files? | Convert anything reads XLS and saves CSV too.
 
 # zip-create
 t Create a ZIP file online, free
-d Put files into one .zip that opens on any computer. Choose the name and compression. It runs in your browser, so nothing is uploaded.
+d Put files into one .zip that opens on any computer. Choose the name, compression and an optional password. It runs in your browser, so nothing is uploaded.
 in Any files
 out ZIP
 s Drop your files.
@@ -1201,7 +1232,9 @@ s Type a name for the archive.
 s Press Create ZIP and save it.
 o File name: without .zip, which is added
 o Compression: Compress makes files smaller; Store only is faster for photos, videos and archives
-l The ZIP has no password. To lock a file use Encrypt a file or age encryption.
+o Password (optional): locks the files with AES-256
+l The built-in ZIP opener on some computers cannot open AES-256 archives. 7-Zip can, and so can Open ZIP here.
+l A password hides what is in the files, not their names.
 q Why is my ZIP of photos not smaller? | JPEG, MP4 and similar files are compressed already. A ZIP still keeps them together in one file.
 
 # zip-extract
@@ -1212,7 +1245,8 @@ out The files inside
 s Drop a ZIP. Its contents are listed.
 s Save a single file, or press Extract all.
 o Keep folder paths in the names: so files with the same name in different folders stay apart
-l Password-protected entries and archives over 1 GB need the oxi command line.
+o Password: shown when the archive is locked
+l Archives over 1 GB need the oxi command line.
 l The list shows up to 2,000 files, and a single file can be up to 512 MB unpacked.
 q Why would I open a DOCX as a ZIP? | Word, Excel and PowerPoint files are ZIP archives. Opening one this way is the quickest way to get the original pictures out.
 
@@ -1270,8 +1304,8 @@ out The files inside
 s Drop an archive.
 s Press Extract.
 s Save the files you need.
+o Password: only needed if the archive has one
 l RAR archives are not supported.
-l Archives with a password cannot be opened here.
 q How do I open a 7z file on a phone or a work computer? | Here, since it needs only a browser. To pass it on to someone else, make a ZIP of it with 7Z to ZIP.
 
 # zstd-compress
@@ -2143,6 +2177,7 @@ s Download the model once, 4.6 MB.
 s Drop a photo.
 s Choose soft or hard edges, press Remove background and save.
 o Edges: soft keeps hair and fur, hard gives a clean cut
+o Background: transparent, white, black or another colour
 l It looks for the main subject. Busy scenes with several people or thin parts, such as spokes and branches, need touching up.
 q How do I put in a new background? | Open the cut-out in the Image editor and add a colour or a photo as a layer behind it.
 q My picture is a logo on white. Is this the right tool? | Remove solid background is better for that. It keeps sharp edges and needs no model.

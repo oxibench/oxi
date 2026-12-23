@@ -70,7 +70,10 @@
 .cv-sheets { border: 0; padding: 0; margin: 0; min-width: 0; }
 .cv-sheets legend { font-size: 13px; color: var(--text-secondary); padding: 0; margin-bottom: 4px; }
 .cv-sheets__list { max-height: 160px; overflow: auto; display: grid; font-size: 14px; }
-.cv-more > summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); padding: 4px 0; }
+.cv-more > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.cv-more > summary::-webkit-details-marker { display: none; }
+.cv-more > summary::before { content: "▸"; }
+.cv-more[open] > summary::before { content: "▾"; }
 .cv-more > summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .cv-more[open] > summary { margin-bottom: 8px; }
 .cv-first { display: grid; gap: 8px; justify-items: start; margin-top: 12px; }
