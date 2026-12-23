@@ -11282,7 +11282,8 @@
             sheets: sheets.map((x) => book.sheets.indexOf(x) + 1).join(","), gridlines: "on", headings: onOff(po.headings), repeat_header: onOff(po.head), page_numbers: po.numbers !== false,
           } }, `${stemOf(S.name)}.xlsx`, data, ["sheet.convert.xlsx-doc", "office.encode.pdf"]);
           const charts = po.charts !== false && sheets.some((x) => x.charts.length);
-          return { blob: new Blob([out.data], { type: "application/pdf" }), note: charts ? "Charts are not in a one-page PDF; choose another scaling to include them." : "" };
+          const left = [charts && "charts", sheets.some((x) => x.cf.length) && "conditional formatting"].filter(Boolean).join(" and ");
+          return { blob: new Blob([out.data], { type: "application/pdf" }), note: left ? `A one-page PDF leaves out ${left}; choose another scaling to include ${charts ? "them" : "it"}.` : "" };
         }
         const images = new Map();
         if (po.charts !== false && !range) {
