@@ -250,6 +250,7 @@ if (pi < 0 || process.argv[pi + 1] !== 'text') {
 
   /* addresses in the app */
   if (part('app')) {
+  await b.send('Page.bringToFront', {}, p.sessionId); // the parts before opened other tabs, and a tab behind them is never painted
   await at('/');
   ok('the home page is the home page', (await p.ev('document.title')) === byPath.get('/').title && await p.ev('!document.querySelector("#sx-home").hidden'));
   await p.ev('window.__same = 1; document.querySelector(\'#sx-popular a[href="./merge-pdf"]\').click()');
