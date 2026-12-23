@@ -4,7 +4,7 @@
 
 Catalog formats (1): PDF (`.pdf`).
 
-35 tools in this build (30 user tools, 5 codecs).
+36 tools in this build (30 user tools, 6 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -94,6 +94,49 @@ oxi.Pipeline("in.pdf").step("pdf.compress", quality=75).save("out.pdf")
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.pdf").step("pdf.compress", { quality: 75 }).save("out.pdf");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `pdf.convert.jpeg-pdf`
+
+Put a JPEG on a PDF page as it is, without re-encoding (orientation and colour profile kept)
+
+| | |
+| --- | --- |
+| ID | `pdf.convert.jpeg-pdf` |
+| Stability | stable |
+| Role | convert |
+| Input | `jpeg` (one) |
+| Output | `pdf` (one) |
+| Lossy | Lossless at the default estimate. Relative time 2, estimated peak memory 0 bytes. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--dpi` | `dpi` | number | `72.0` | 1..=10000 | Image resolution when the image does not say (dots per inch) |
+
+### Examples
+
+`pdf.convert.jpeg-pdf` is a planner edge (convert: `jpeg` -> `pdf`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.jpg out.pdf
+```
+
+```python
+import oxi
+
+oxi.convert("in.jpg", "out.pdf")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.jpg", "out.pdf");
 ```
 
 ### Limits
@@ -935,7 +978,7 @@ Encrypt with AES-256 (PDF 2.0 security handler, revision 6) and a password
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
 | `--user-password` | `user_password` | string | none |  | Password needed to open the file (default: the run's --password) |
-| `--owner-password` | `owner_password` | string | none |  | Password that lifts the restrictions (default: the user password) |
+| `--owner-password` | `owner_password` | string | none |  | Password that lifts the restrictions (default: the user password; with any --no-* limit, a random one that nobody knows) |
 | `--no-print` | `no_print` | bool | none |  | Forbid printing |
 | `--no-copy` | `no_copy` | bool | none |  | Forbid copying text and images |
 | `--no-modify` | `no_modify` | bool | none |  | Forbid editing, annotating and filling forms |

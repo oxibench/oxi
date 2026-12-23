@@ -312,6 +312,8 @@ Write `site/scripts/dev/tools-<area>.mjs` (CDP against headless Chrome for Testi
 
 ## Deploy
 
+**Since 2026-12-23: run `server/deploy.sh`** (`--stage` only makes `target/site`). It stages the site, updates the database tables and deploys the Worker in `server/`, which serves the site and answers `/api/*`, `/download/*` and `/stats`. See `server/README.md`. The steps below explain what the staging does.
+
 Written 2026-12-17 with Phase 3 (offline + performance). Verified by running the commands below into a scratch folder (141 MB, 46 files precached, no file over 25 MiB) and by serving that kind of folder in `site/scripts/dev/offline-check.mjs` (70/70) and `perf-check.mjs`.
 
 The site is static. `site/engine/` is never committed (`site/.gitignore`); the deploy folder is `site/` plus an engine staged next to it. Nothing here uploads anything.

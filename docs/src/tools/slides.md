@@ -339,7 +339,7 @@ Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 26800000
 
 ## `slides.strip`
 
-Remove author, title and revision metadata from a presentation
+Remove author, title, thumbnail and revision metadata from a presentation; comments keep their text and lose their author and date
 
 | | |
 | --- | --- |

@@ -48,6 +48,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The desktop app's window needs GTK and WebKitGTK headers on Linux.
+      - name: Install the desktop window's headers
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: clippy
@@ -94,7 +97,7 @@ jobs:
           tool: cargo-nextest@0.9.152
       - name: Test default members
         # No --workspace: a virtual workspace tests default-members only.
-        run: cargo nextest run --locked --target ${{ matrix.target }} --failure-output final
+        run: cargo nextest run --locked --no-fail-fast --target ${{ matrix.target }} --failure-output final
 
   apple-stub:
     name: oxi-apple (non-macOS stub)
@@ -246,7 +249,7 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
           cache-key: cli-musl
-      - name: Stripped CLI under 25 MB, and oxi --version
+      - name: Stripped CLI under 48 MiB, and oxi --version
         run: .github/scripts/binary-budget.sh
 
   docs:

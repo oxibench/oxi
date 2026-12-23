@@ -6,12 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-fn exe() -> std::path::PathBuf {
-    if let Some(path) = option_env!("CARGO_BIN_EXE_oxi_mcp") {
-        std::path::PathBuf::from(path)
-    } else {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/oxi-mcp")
-    }
+fn exe() -> &'static str {
+    env!("CARGO_BIN_EXE_oxi-mcp")
 }
 
 #[test]

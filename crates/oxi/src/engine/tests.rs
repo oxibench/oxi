@@ -309,7 +309,7 @@ impl Fixture {
                 p.strip_prefix(self.dir.path())
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned()
+                    .replace('\\', "/")
             })
             .collect();
         v.sort();

@@ -4,7 +4,7 @@
 
 Catalog formats (7): Word document (`.docx`), OpenDocument text (`.odt`), Rich Text Format (`.rtf`), HTML (`.html`, `.htm`), Markdown (`.md`, `.markdown`), EPUB (`.epub`), Typst markup (`.typ`).
 
-25 tools in this build (9 user tools, 16 codecs).
+26 tools in this build (9 user tools, 17 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -81,6 +81,47 @@ oxi.Pipeline("a.docx", "b.docx").step("office.compare-markup").save("out.docx")
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("a.docx", "b.docx").step("office.compare-markup").save("out.docx");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `office.decode.doc`
+
+Read a Word 97-2003 document (text, styles, lists, tables; not pictures or notes)
+
+| | |
+| --- | --- |
+| ID | `office.decode.doc` |
+| Stability | stable |
+| Role | decode |
+| Input | `doc` (one) |
+| Output | `<doc>` (one) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`office.decode.doc` is a planner edge (decode: `doc` -> `<doc>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.doc out.docx
+```
+
+```python
+import oxi
+
+oxi.convert("in.doc", "out.docx")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.doc", "out.docx");
 ```
 
 ### Limits
@@ -955,7 +996,7 @@ Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 26800000
 
 ## `office.strip`
 
-Remove author, title, subject, comments and revision metadata from an office file
+Remove author, title, subject, thumbnail and revision metadata from an office file; comments in DOCX and ODT lose their author, date and text
 
 | | |
 | --- | --- |

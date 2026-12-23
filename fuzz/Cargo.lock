@@ -2454,6 +2454,7 @@ dependencies = [
  "lofty",
  "opus-pure",
  "oxi-core",
+ "rusty_mp3",
  "serde_json",
  "symphonia",
  "vorbis-enc",
@@ -2525,7 +2526,9 @@ dependencies = [
 name = "oxi-image"
 version = "0.1.0"
 dependencies = [
+ "color_quant",
  "fast_image_resize",
+ "gif",
  "heifer",
  "image",
  "image-webp",
@@ -2567,7 +2570,9 @@ dependencies = [
  "oxi-core",
  "oxi-render",
  "serde_json",
+ "subsetter",
  "ttf-parser",
+ "unicode-bidi",
 ]
 
 [[package]]
@@ -3402,6 +3407,12 @@ dependencies = [
  "to_method",
  "zerocopy 0.7.35",
 ]
+
+[[package]]
+name = "rusty_mp3"
+version = "1.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbcf09e75fd90bdd9aa240ada0dd04d67fe3f6009f6c67cc8059b0035dd2c612"
 
 [[package]]
 name = "rusty_vp9"

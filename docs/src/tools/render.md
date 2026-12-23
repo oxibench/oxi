@@ -4,7 +4,7 @@
 
 No formats in the format table belong to this family.
 
-6 tools in this build (1 user tool, 5 codecs).
+7 tools in this build (2 user tools, 5 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -107,7 +107,7 @@ Rasterize a vector drawing
 
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
-| `--dpi` | `dpi` | number | `96.0` | 1..=2400 | Resolution in dots per inch (points are 1/72 inch) |
+| `--dpi` | `dpi` | number | `150.0` | 1..=2400 | Resolution in dots per inch (points are 1/72 inch) |
 | `--transparent` | `transparent` | bool | none |  | Leave the background transparent instead of white |
 
 ### Examples
@@ -234,7 +234,7 @@ Render pages to images, one per page
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
 | `--dpi` | `dpi` | number | `96.0` | 1..=2400 | Resolution in dots per inch (points are 1/72 inch) |
-| `--pages` | `pages` | list of integer | none |  | Pages to render, 1-based; all pages when empty |
+| `--pages` | `pages` | string | none |  | Pages to render, 1-based, such as `1-3, 7, 9-`; all pages when absent |
 | `--transparent` | `transparent` | bool | none |  | Leave the background transparent instead of white |
 
 ### Examples
@@ -255,6 +255,49 @@ oxi.Pipeline("in.bin").step("render.rasterize", dpi=96.0).save("out/")
 import { pipeline } from "@oxibench/oxi";
 
 await pipeline("in.bin").step("render.rasterize", { dpi: 96.0 }).save("out/");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `render.to-svg`
+
+Write every page as its own SVG file (page-001.svg, page-002.svg, ...)
+
+| | |
+| --- | --- |
+| ID | `render.to-svg` |
+| Stability | stable |
+| Role | transform |
+| Input | `<pages>` (one) |
+| Output | `svg` (many) |
+| Lossy | Lossy. The planner penalises this step, so a lossless route wins when one exists. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--pages` | `pages` | string | none |  | Pages to convert, 1-based, such as `1-3, 7, 9-`; all pages when absent |
+
+### Examples
+
+```sh
+oxi render to-svg in.bin -o out/
+oxi in.bin -f "to-svg" out/
+oxi render to-svg '*.bin' -o 'out/{stem}.svg'
+```
+
+```python
+import oxi
+
+oxi.Pipeline("in.bin").step("render.to-svg").save("out/")
+```
+
+```js
+import { pipeline } from "@oxibench/oxi";
+
+await pipeline("in.bin").step("render.to-svg").save("out/");
 ```
 
 ### Limits

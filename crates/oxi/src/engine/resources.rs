@@ -143,6 +143,9 @@ fn open_regular(path: &Path) -> Result<Option<std::fs::File>> {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) => Ok(None),
         #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(None),
+        // Windows refuses to open a folder; Unix opens it and the caller skips it.
+        #[cfg(windows)]
+        Err(_) if path.is_dir() => Ok(None),
         Err(e) => Err(OxiError::io(format!("cannot open {}", path.display()), e)),
     }
 }

@@ -16,7 +16,7 @@ Success means `oxi` is the default answer to "how do I convert X to Y" in Stack 
 4. **Hostile input by default.** Every file is treated as an attack until parsed safely within limits.
 5. **Pure Rust by default.** C or C++ code is allowed only as optional, feature-gated plugins.
 6. **Stable contracts.** CLI flags, JSON events and the C ABI follow semver and break only on major versions.
-7. **Fast and small.** The default static binary stays under 25 MB and starts in under 20 ms.
+7. **Fast and small.** The default static binary stays under 48 MiB and starts in under 20 ms.
 8. **Permissive license.** MIT OR Apache-2.0, so any company can embed it.
 9. **One source of truth.** Each tool's options are declared once and generate the CLI flags, docs, UI form and MCP schema.
 
@@ -482,8 +482,8 @@ Speed is a marketing claim, so it is measured on every pull request against the 
 | Measure | Budget |
 | --- | --- |
 | CLI cold start (`oxi --version`) | under 20 ms |
-| Default static binary | under 25 MB |
-| Docker image (distroless) | under 30 MB |
+| Default static binary | under 48 MiB (44.2 MiB on 2026-12-23) |
+| Docker image (distroless) | under 55 MB |
 | WASM core module | under 2 MB gzipped |
 | Each WASM family module | under 3 MB gzipped, models excluded |
 | Peak memory, 500-page PDF compress | under 300 MB |

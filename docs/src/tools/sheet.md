@@ -4,7 +4,7 @@
 
 Catalog formats (5): Excel workbook (`.xlsx`), OpenDocument spreadsheet (`.ods`), CSV (`.csv`), TSV (`.tsv`, `.tab`), Apache Parquet (`.parquet`).
 
-21 tools in this build (11 user tools, 10 codecs).
+22 tools in this build (11 user tools, 11 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -263,6 +263,49 @@ oxi.convert("in.tsv", "out.xlsx")
 import { convert } from "@oxibench/oxi";
 
 await convert("in.tsv", "out.xlsx");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `sheet.decode.xls`
+
+Read every sheet of an Excel 97-2003 workbook (.xls; cached formula values, no evaluation)
+
+| | |
+| --- | --- |
+| ID | `sheet.decode.xls` |
+| Stability | stable |
+| Role | decode |
+| Input | `xls` (one) |
+| Output | `<table>` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--header` | `header` | bool | `true` |  | The first row holds column names |
+
+### Examples
+
+`sheet.decode.xls` is a planner edge (decode: `xls` -> `<table>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.xls out.xlsx
+```
+
+```python
+import oxi
+
+oxi.convert("in.xls", "out.xlsx")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.xls", "out.xlsx");
 ```
 
 ### Limits
@@ -874,7 +917,7 @@ Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 26800000
 
 ## `sheet.strip`
 
-Remove author, title and revision metadata from a spreadsheet
+Remove author, title, thumbnail and revision metadata from a spreadsheet; comments keep their text and lose their author and date
 
 | | |
 | --- | --- |

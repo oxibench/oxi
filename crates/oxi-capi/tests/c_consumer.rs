@@ -102,6 +102,8 @@ fn build_smoke(scratch: &Path) -> PathBuf {
     exe
 }
 
+// Static musl targets have no cdylib to link.
+#[cfg_attr(target_env = "musl", ignore = "musl builds no shared library")]
 #[test]
 fn c_program_drives_the_abi_end_to_end() {
     let scratch = Scratch::new("c-smoke");

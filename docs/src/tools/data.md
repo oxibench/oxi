@@ -453,6 +453,7 @@ Write an object as TOML, keeping key order; null is an error
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
 | `--sort-keys` | `sort_keys` | bool | none |  | Sort object keys |
+| `--wrap-key` | `wrap_key` | string | none |  | Write data whose root is not a table (rows from a spreadsheet) under this key, such as `rows`; without it such data is refused |
 
 ### Examples
 

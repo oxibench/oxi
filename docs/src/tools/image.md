@@ -4,7 +4,7 @@
 
 Catalog formats (11): PNG (`.png`), JPEG (`.jpg`, `.jpeg`, `.jpe`), WebP (`.webp`), AVIF (`.avif`), HEIC (`.heic`, `.heif`), GIF (`.gif`), TIFF (`.tiff`, `.tif`), BMP (`.bmp`), ICO (`.ico`), QOI (`.qoi`), SVG (`.svg`).
 
-41 tools in this build (15 user tools, 26 codecs).
+44 tools in this build (15 user tools, 29 codecs).
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
@@ -687,6 +687,88 @@ await convert("in.png", "out.jpg");
 
 Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
 
+## `image.decode.pnm`
+
+Decode Netpbm (PBM, PGM, PPM, PAM) to a raster
+
+| | |
+| --- | --- |
+| ID | `image.decode.pnm` |
+| Stability | stable |
+| Role | decode |
+| Input | `pnm` (one) |
+| Output | `<raster>` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.decode.pnm` is a planner edge (decode: `pnm` -> `<raster>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.pnm out.png
+```
+
+```python
+import oxi
+
+oxi.convert("in.pnm", "out.png")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.pnm", "out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.decode.psd`
+
+Decode the flattened image of a Photoshop file (PSD) to a raster
+
+| | |
+| --- | --- |
+| ID | `image.decode.psd` |
+| Stability | stable |
+| Role | decode |
+| Input | `psd` (one) |
+| Output | `<raster>` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.decode.psd` is a planner edge (decode: `psd` -> `<raster>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.psd out.png
+```
+
+```python
+import oxi
+
+oxi.convert("in.psd", "out.png")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.psd", "out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
 ## `image.decode.qoi`
 
 Decode QOI to a raster
@@ -808,6 +890,47 @@ oxi.convert("in.svg", "out.png")
 import { convert } from "@oxibench/oxi";
 
 await convert("in.svg", "out.png");
+```
+
+### Limits
+
+Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 268000000, pages 10000, decompression ratio 100:1, decompressed bytes 4294967296 bytes (4 GiB), nesting depth 64, archive entries 100000, library wall time 60000 ms per file, in-flight memory budget 2147483648 bytes (2 GiB). The CLI sets wall time to none unless `--timeout` or `--limit-time` is passed. A limit failure exits 5.
+
+## `image.decode.tga`
+
+Decode TGA to a raster
+
+| | |
+| --- | --- |
+| ID | `image.decode.tga` |
+| Stability | stable |
+| Role | decode |
+| Input | `tga` (one) |
+| Output | `<raster>` (one) |
+| Lossy | Lossless at the default estimate. |
+
+### Options
+
+This tool takes no options.
+
+### Examples
+
+`image.decode.tga` is a planner edge (decode: `tga` -> `<raster>`). It is not a CLI subcommand. A conversion that routes through this format:
+
+```sh
+oxi in.tga out.png
+```
+
+```python
+import oxi
+
+oxi.convert("in.tga", "out.png")
+```
+
+```js
+import { convert } from "@oxibench/oxi";
+
+await convert("in.tga", "out.png");
 ```
 
 ### Limits
@@ -1346,7 +1469,9 @@ Encode a raster as lossless WebP (animated for several frames)
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--quality` (filter `q`) | `quality` | integer | none | 1..=100 | Lossy quality, 1 (smallest) to 100 (best); default lossless |
 
 ### Examples
 
@@ -1685,7 +1810,7 @@ Default resource limits: input 2147483648 bytes (2 GiB), decoded pixels 26800000
 
 ## `image.strip`
 
-Remove EXIF, XMP, ICC and comments; lossless container edit for PNG, JPEG and WebP
+Remove EXIF, XMP, ICC, comments, content credentials (C2PA) and data appended to a JPEG (motion-photo video, extra pictures); lossless for PNG, JPEG and WebP
 
 | | |
 | --- | --- |
