@@ -37,6 +37,8 @@ const SUITES = [
   ['tools-pdf', dev('tools-pdf.mjs'), [], {}, 25],
   ['tools-media', dev('tools-media.mjs'), [], {}, 25],
   ['tools-wasm', dev('tools-wasm.mjs'), [], {}, 40],
+  // Every option added to the converter and the tool pages: set it, then check what came out.
+  ['tool-options', dev('tool-options.mjs'), [], {}, 15],
   ['audio-editor-shell', dev('editors-shell-check.mjs'), ['audio-editor'], {}, 10],
   // Track names over scrolled clips, last frame at the end, sample length (found by the owner).
   ['video-editor-view', dev('video-editor-view.mjs'), [], {}, 4],
