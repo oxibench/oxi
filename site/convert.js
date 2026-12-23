@@ -590,6 +590,15 @@
     if (!C || typeof C.imageForPdf !== "function") throw codeErr("E-SITE-OFFLINE", "Could not load the PDF writer. Check your connection and try again.");
     return C;
   }
+  /** One picture ready for the PDF writer; a picture that cannot be read gets the converter's own kind of code. */
+  async function pictureForPdf(C, file, o) {
+    try {
+      return await C.imageForPdf(file, { quality: (Number(o.pdfQuality) || 90) / 100, lossless: o.pdfExact });
+    } catch (e) {
+      if (e && e.code === "BAD_INPUT") e.code = "E-SITE-IMAGE";
+      throw e;
+    }
+  }
   function pdfLayout(o) {
     return { pageSize: o.pdfSize, orientation: o.pdfOrient, margin: Number(o.pdfMargin) || 0, fit: o.pdfFit };
   }
@@ -717,7 +726,7 @@
         if (!BROWSER_PICTURE.has(from)) source = (await inner(file, "png")).files[0];
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
         report({ phase: "work", done: 0, total: 0, text: `Making a PDF from ${file.name}…` });
-        const image = await C.imageForPdf(source instanceof File ? source : new File([source.blob], source.name, { type: source.mime }), { quality: (Number(o.pdfQuality) || 90) / 100, lossless: o.pdfExact });
+        const image = await pictureForPdf(C, source instanceof File ? source : new File([source.blob], source.name, { type: source.mime }), o);
         const out = { name: `${stemOf(file.name)}.pdf`, blob: new Blob([C.buildPdfFromJpegs([image], pdfLayout(o))], { type: MIME.pdf }), mime: MIME.pdf, format: "pdf" };
         return { ...out, files: [out], module: null, from, to, warnings: [] };
       }
@@ -1302,7 +1311,7 @@
             source = new File([got.files[0].blob], got.files[0].name, { type: "image/png" });
           }
           if (stopped) throw codeErr("E-CANCELLED", "Cancelled.");
-          images.push(await C.imageForPdf(source, { quality: (Number(o.pdfQuality) || 90) / 100, lossless: o.pdfExact }));
+          images.push(await pictureForPdf(C, source, o));
           it.status = "done";
         }
         const blob = new Blob([C.buildPdfFromJpegs(images, pdfLayout(o))], { type: MIME.pdf });
