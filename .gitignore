@@ -5,3 +5,5 @@ target/
 dist/
 fuzz/corpus/
 fuzz/artifacts/
+.wrangler/
+__pycache__/
