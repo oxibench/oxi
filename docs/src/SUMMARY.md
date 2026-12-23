@@ -1,16 +1,16 @@
 # Summary
 
-[Introduction](introduction.md)
+[Oxibench documentation](introduction.md)
 
 # Using Oxibench
 
 - [Installation](installation.md)
-- [Command-line tool](cli.md)
-- [Pipelines](pipelines.md)
-- [Probe](probe.md)
-- [Bindings](bindings.md)
-- [MCP server](mcp.md)
-- [Security](security.md)
+- [The oxi command line](cli.md)
+- [Pipelines and recipes](pipelines.md)
+- [Identify a file with oxi probe](probe.md)
+- [Python, Node.js, C and WebAssembly bindings](bindings.md)
+- [MCP server for AI agents](mcp.md)
+- [Security and limits](security.md)
 
 # Engine
 
@@ -21,7 +21,7 @@
 
 # Tools
 
-- [Overview](tools/index.md)
+- [All tools](tools/index.md)
   - [Apple](tools/apple.md)
   - [Archive](tools/archive.md)
   - [Audio](tools/audio.md)
