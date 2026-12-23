@@ -1,4 +1,4 @@
-# Pipelines
+# Pipelines and recipes
 
 A pipeline is a list of tools. The CLI filter string and the recipe JSON are the same pipeline. The full field list is in [Engine API](engine-api.md).
 

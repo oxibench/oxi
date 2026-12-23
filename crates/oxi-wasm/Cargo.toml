@@ -1,11 +1,14 @@
 [package]
 name = "oxi-wasm"
-description = "Oxibench shell: WebAssembly bindings (wasm-bindgen), one module per family"
+description = "WebAssembly build of Oxibench: convert, inspect and edit files in the browser, one module per format family"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["pdf", "converter", "wasm", "image", "office"]
+categories = ["wasm", "api-bindings"]
 publish = false
 
 [lib]

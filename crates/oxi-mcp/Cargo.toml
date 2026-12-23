@@ -1,11 +1,14 @@
 [package]
 name = "oxi-mcp"
-description = "Oxibench shell: MCP server over stdio"
+description = "MCP server that lets AI agents convert and edit local files inside the folders you allow"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["mcp", "ai", "agent", "pdf", "converter"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "oxi-mcp"

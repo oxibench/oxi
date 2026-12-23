@@ -5,22 +5,26 @@ build-backend = "maturin"
 [project]
 name = "oxibench"
 version = "0.1.0"
-description = "Python bindings for the Oxibench file engine"
+description = "Convert, inspect and edit PDF, image, Office, spreadsheet and archive files from Python, on your own machine"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT OR Apache-2.0"
-keywords = ["convert", "files", "oxibench"]
+keywords = ["pdf", "converter", "file-converter", "image", "docx", "xlsx", "archive", "compress", "rust", "oxibench"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
+    "Topic :: Multimedia :: Graphics :: Graphics Conversion",
+    "Topic :: Office/Business",
+    "Topic :: System :: Archiving :: Compression",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
 ]
 
 [project.urls]
-Homepage = "https://github.com/oxibench/oxi"
+Homepage = "https://oxibench.foysalplanck.workers.dev"
 Repository = "https://github.com/oxibench/oxi"
+Issues = "https://github.com/oxibench/oxi/issues"
 
 [tool.maturin]
 bindings = "pyo3"

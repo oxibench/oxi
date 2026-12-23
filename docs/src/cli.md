@@ -1,4 +1,4 @@
-# Command-line tool
+# The oxi command line
 
 The binary is `oxi` (`crates/oxi-cli`). Its grammar:
 

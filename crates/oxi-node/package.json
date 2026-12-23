@@ -1,7 +1,10 @@
 {
   "name": "@oxibench/oxi",
   "version": "0.1.0",
-  "description": "Node.js bindings for the Oxibench engine",
+  "description": "Convert, inspect and edit PDF, image, Office, spreadsheet and archive files from Node.js, on your own machine",
+  "keywords": ["pdf", "converter", "file-converter", "image", "docx", "xlsx", "archive", "compress", "rust", "napi"],
+  "homepage": "https://oxibench.foysalplanck.workers.dev",
+  "bugs": "https://github.com/oxibench/oxi/issues",
   "license": "MIT OR Apache-2.0",
   "main": "./lib/index.js",
   "module": "./lib/index.mjs",

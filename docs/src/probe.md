@@ -1,4 +1,4 @@
-# Probe
+# Identify a file with oxi probe
 
 `oxi probe` reports what a file is from its bytes. The extension is only a tie-break. A mismatch is the flag `ext-mismatch` and the warning `W-EXT-MISMATCH`.
 

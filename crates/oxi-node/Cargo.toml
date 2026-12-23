@@ -1,11 +1,14 @@
 [package]
 name = "oxi-node"
-description = "Node.js bindings for the Oxibench engine"
+description = "Node.js bindings of Oxibench: convert, inspect and edit PDF, image, Office and archive files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["pdf", "converter", "nodejs", "image", "office"]
+categories = ["api-bindings"]
 publish = false
 
 [lib]

@@ -5,16 +5,17 @@
     <img alt="Oxibench" src="docs/assets/wordmark-dark.svg" width="320">
   </picture>
 
-  <h3>Every file tool you need, on your own computer.</h3>
+  <h1>Free PDF, image, video and file tools that run on your own computer</h1>
   <p>
-    Convert, edit, compress, sign and protect PDFs, images, Office files, spreadsheets, audio, video and archives.<br>
-    Free and open source. Your files are never uploaded.
+    Oxibench converts, edits, compresses, signs and protects PDFs, images, Office files, spreadsheets, audio, video and archives.<br>
+    Free and open source, written in Rust. Your files are never uploaded.
   </p>
 
   <p>
     <strong><a href="https://oxibench.foysalplanck.workers.dev">Open Oxibench in your browser</a></strong> ·
+    <a href="https://oxibench.foysalplanck.workers.dev/tools">All tools</a> ·
     <a href="https://github.com/oxibench/oxi/releases">Downloads</a> ·
-    <a href="#command-line">Command line</a> ·
+    <a href="#command-line-file-converter">Command line</a> ·
     <a href="#mcp-server-for-ai-agents">MCP server</a> ·
     <a href="#feedback">Feedback</a>
   </p>
@@ -27,7 +28,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/web-home.png" alt="Oxibench in the browser: a box to drop any file on, the editors and the most used tools" width="100%">
+  <img src="docs/assets/web-home.png" alt="The Oxibench website: a box to drop any file on, the six editors and the most used PDF and image tools" width="100%">
 </p>
 
 ## What it is
@@ -40,20 +41,34 @@ Oxibench is one Rust engine for reading, changing and writing files, with severa
 - **For AI agents and developers.** An MCP server, and bindings for Python, Node.js, C and WebAssembly.
 
 <p align="center">
-  <img src="docs/assets/web-pdf-editor.png" alt="The PDF editor: editing the text of a page in place" width="100%">
+  <img src="docs/assets/web-pdf-editor.png" alt="The Oxibench PDF editor in a browser, editing the text of a page in place" width="100%">
 </p>
 
-## Get it
+## Tools on the website
+
+Each tool has its own page and opens ready to use, without an account.
+
+| | |
+| :--- | :--- |
+| **[PDF](https://oxibench.foysalplanck.workers.dev/pdf-tools)** | [Merge PDF](https://oxibench.foysalplanck.workers.dev/merge-pdf), [Split PDF](https://oxibench.foysalplanck.workers.dev/split-pdf), [Compress PDF](https://oxibench.foysalplanck.workers.dev/compress-pdf), [PDF to Word](https://oxibench.foysalplanck.workers.dev/pdf-to-word), [PDF to JPG](https://oxibench.foysalplanck.workers.dev/pdf-to-jpg), [Protect PDF](https://oxibench.foysalplanck.workers.dev/protect-pdf), [OCR a scan](https://oxibench.foysalplanck.workers.dev/ocr-pdf) |
+| **[Images](https://oxibench.foysalplanck.workers.dev/image-tools)** | [Compress image](https://oxibench.foysalplanck.workers.dev/compress-image), [Resize image](https://oxibench.foysalplanck.workers.dev/resize-image), [HEIC to JPG](https://oxibench.foysalplanck.workers.dev/heic-to-jpg), [PNG to WebP](https://oxibench.foysalplanck.workers.dev/png-to-webp), [Remove background](https://oxibench.foysalplanck.workers.dev/remove-background) |
+| **[Audio and video](https://oxibench.foysalplanck.workers.dev/video-audio-tools)** | [Trim video](https://oxibench.foysalplanck.workers.dev/trim-video), [Compress video](https://oxibench.foysalplanck.workers.dev/compress-video), [Video to GIF](https://oxibench.foysalplanck.workers.dev/video-to-gif), [Video to MP3](https://oxibench.foysalplanck.workers.dev/video-to-mp3), [Transcribe audio](https://oxibench.foysalplanck.workers.dev/transcribe-audio) |
+| **[Documents and data](https://oxibench.foysalplanck.workers.dev/document-tools)** | [Word to PDF](https://oxibench.foysalplanck.workers.dev/word-to-pdf), [Markdown to PDF](https://oxibench.foysalplanck.workers.dev/markdown-to-pdf), [Excel to CSV](https://oxibench.foysalplanck.workers.dev/excel-to-csv), [CSV to JSON](https://oxibench.foysalplanck.workers.dev/csv-to-json), [JSON formatter](https://oxibench.foysalplanck.workers.dev/json-formatter) |
+| **[Editors](https://oxibench.foysalplanck.workers.dev/file-editors)** | [PDF editor](https://oxibench.foysalplanck.workers.dev/pdf-editor), [Image editor](https://oxibench.foysalplanck.workers.dev/image-editor), [Video editor](https://oxibench.foysalplanck.workers.dev/video-editor), [Audio editor](https://oxibench.foysalplanck.workers.dev/audio-editor), [Spreadsheet editor](https://oxibench.foysalplanck.workers.dev/spreadsheet-editor), [Document editor](https://oxibench.foysalplanck.workers.dev/document-editor) |
+
+[See all tools](https://oxibench.foysalplanck.workers.dev/tools), or drop a file on the [file converter](https://oxibench.foysalplanck.workers.dev/file-converter) to see what it can become.
+
+## Get Oxibench
 
 | | |
 | :--- | :--- |
 | **Browser** | [oxibench.foysalplanck.workers.dev](https://oxibench.foysalplanck.workers.dev). Nothing to install. |
 | **Mac app** | Take `Oxibench-mac-arm64.zip` (Apple chip) or `Oxibench-mac-x64.zip` (Intel) from [Releases](https://github.com/oxibench/oxi/releases). The app is not registered with Apple, so macOS blocks it the first time: allow it in System Settings, under Privacy & Security. |
-| **Command line** | macOS, Linux and Windows: see [below](#command-line). |
+| **Command line** | macOS, Linux and Windows: see [below](#command-line-file-converter). |
 
 There is no Windows or Linux build of the desktop app yet. The website works there.
 
-## Command line
+## Command line file converter
 
 ```sh
 # macOS and Linux. Checks the download's SHA-256 and never uses sudo.
@@ -135,7 +150,7 @@ Compact mode registers just **5 tools** (`oxi_probe`, `oxi_convert`, `oxi_search
 
 ---
 
-## Language Bindings
+## Bindings for Rust, Python, Node.js, C and WebAssembly
 
 | Target | Crate / Package | Highlights |
 | :--- | :--- | :--- |
@@ -176,7 +191,7 @@ if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 
 ---
 
-## Format Families
+## Supported file formats
 
 | Family | Formats & Capabilities |
 | :--- | :--- |

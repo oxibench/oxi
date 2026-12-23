@@ -1,6 +1,6 @@
 [book]
-title = "Oxibench"
-description = "One memory-safe Rust engine that reads, transforms and writes common file formats."
+title = "Oxibench documentation"
+description = "How to install and use Oxibench: the oxi command line tool, the MCP server, the Python, Node.js, C and WebAssembly bindings, and every tool with its options."
 language = "en"
 src = "src"
 

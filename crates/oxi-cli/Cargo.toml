@@ -1,11 +1,14 @@
 [package]
 name = "oxi-cli"
-description = "Oxibench shell: the `oxi` command-line tool"
+description = "Command line file converter and toolbox: PDF, images, Office files, spreadsheets, archives and data, offline"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["pdf", "converter", "cli", "image", "office"]
+categories = ["command-line-utilities", "compression", "multimedia::images"]
 
 [[bin]]
 name = "oxi"
