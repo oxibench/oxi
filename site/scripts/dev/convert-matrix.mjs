@@ -66,6 +66,9 @@ const GAPS = [
   { from: ['xlsx', 'ods'], re: /^(title|author) “/, why: "a spreadsheet's title and author: the Table IR in oxi-core has no metadata field, so no sheet route can carry them" },
 ];
 function triage(r, from) {
+  // Right, not a gap: a PDF becomes a spreadsheet only where it holds a table, and the fixtures' PDFs hold none.
+  // dev/convert-options.mjs checks the tables that do come out.
+  if (!r.ok && r.code === 'E-PDF-NO-TABLES') return { ...r, ok: true, gap: 'a PDF with no table is refused for spreadsheet targets, in plain words' };
   if (r.ok || !r.problems || !r.problems.length) return r;
   const g = GAPS.find((x) => x.from.includes(from) && r.problems.every((p) => x.re.test(p.replace(/^[^:]+\.\w+: /, ''))));
   return g ? { ...r, ok: true, gap: g.why } : r;
@@ -109,7 +112,7 @@ try {
       const r = weigh(triage(await p.ev(`__cm.pair(${J(name)}, ${J(to)})`), t.from), t.from, to);
       R.pairs.push({ source: name, from: t.from, to, ...r });
       const why = r.ok ? '' : r.code ? `${r.code}: ${r.message}` : r.problems.join('; ');
-      if (r.gap) console.log(`gap  ${t.from} → ${to}  [${name}]  ${r.problems.join('; ')}`);
+      if (r.gap) console.log(`gap  ${t.from} → ${to}  [${name}]  ${(r.problems || [r.code]).join('; ')}`);
       else if (!r.ok || verbose) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${t.from} → ${to}  [${name}, ${r.module || '-'}, ${r.ms} ms]  ${why}`);
     }
     const mine = R.pairs.filter((x) => x.source === name);
@@ -148,7 +151,7 @@ try {
       const r = triage(await p.ev(`__cm.chain(${J(c.source)}, ${J(c.y)}, ${J(c.z)})`), c.x);
       R.chains.push({ ...c, ...r });
       const why = r.ok ? '' : r.code ? `${r.code}: ${r.message}` : r.problems.join('; ');
-      if (r.gap) console.log(`gap  ${c.x} → ${c.y} → ${c.z}  [${c.source}]  ${r.problems.join('; ')}`);
+      if (r.gap) console.log(`gap  ${c.x} → ${c.y} → ${c.z}  [${c.source}]  ${(r.problems || [r.code]).join('; ')}`);
       else if (!r.ok || verbose) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${c.x} → ${c.y} → ${c.z}  [${c.source}, ${r.ms} ms]  ${why}`);
     }
     R.chainCandidates = cands.length;
@@ -172,7 +175,7 @@ try {
         const r = await p.ev(`(async () => { const f = await ${make}; return __cm.hostile(${J(`${label} ${name}`)}, f, ${J(src.list[0] || null)}); })()`);
         R.hostile.push({ from: src.from, ...r });
         const detail = r.outcome === 'refused' ? `${r.code}: ${r.message}` : r.outcome;
-        if (!r.ok || verbose) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${label.padEnd(11)} ${name.padEnd(15)} → ${r.to || '-'}  ${detail}${r.problems && r.problems.length ? `  (${r.problems.join('; ')})` : ''}`);
+        if (!r.ok || verbose) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${label.padEnd(11)} ${name.padEnd(15)} → ${r.to || '-'}  ${detail}${r.problems && r.problems.length ? `  (${(r.problems || [r.code]).join('; ')})` : ''}`);
       }
     }
   }
@@ -210,7 +213,7 @@ for (const f of fmts) {
 const fails = [...R.pairs, ...R.chains, ...R.hostile, ...R.derived, ...R.ui].filter((x) => !x.ok);
 const gaps = [...R.pairs, ...R.chains].filter((x) => x.gap);
 if (gaps.length) {
-  console.log(`\nKnown gaps (${gaps.length} results, counted as passing):`);
+  console.log(`\nExpected refusals and known gaps (${gaps.length} results, counted as passing):`);
   for (const why of new Set(gaps.map((g) => g.gap))) console.log(`  ${gaps.filter((g) => g.gap === why).length} × ${why}`);
 }
 if (R.skipped.length) console.log(`\nFixtures not made: ${R.skipped.join(' | ')}`);

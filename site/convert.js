@@ -131,6 +131,9 @@
     "*>age": "encryption needs a password: use the Encrypt tool",
   };
   const dropReason = (from, to) => DROPPED[`${from}>${to}`] || DROPPED[`*>${to}`] || DROPPED[`${from}>*`] || null;
+  /** A PDF's tables as a spreadsheet: the PDF module reads them out as JSON, the sheet module writes the workbook. */
+  const TABLE_OUT = ["xlsx", "ods", "csv", "tsv"];
+  const pdfTables = (from, to) => from === "pdf" && TABLE_OUT.includes(to);
   function kindOf(id) { return (F[id] || [])[2] || "other"; }
   function labelOf(id) { return (F[id] || [id.toUpperCase()])[0]; }
 
@@ -384,6 +387,14 @@
         module: mod.name, sizeMB: Math.round(wire(mod) / 1e5) / 10, note: special ? special.note || null : null,
       });
     }
+    if (from === "pdf") {
+      for (const to of TABLE_OUT) {
+        const read = m.get("json"), write = t.routes.get("json") && t.routes.get("json").get(to);
+        if (!read || !write || out.some((x) => x.format === to) || !F[to]) continue;
+        const mods = [...new Set([read.modules[0], write.modules[0]])];
+        out.push({ format: to, ext: EXT[to] || to, label: labelOf(to), group: F[to][1], lossy: true, module: mods[0].name, sizeMB: Math.round(mods.reduce((n, x) => n + wire(x), 0) / 1e5) / 10, note: "the tables in the PDF" });
+      }
+    }
     out.sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || order(a.format) - order(b.format));
     return out;
   }
@@ -402,7 +413,7 @@
   const DEFAULTS = {
     quality: 85, maxSide: "", pages: "", dpi: 150, bitrate: 128, vorbisQ: 5, rate: "", bits: "", delimiter: ",", start: "0", seconds: "5", time: "0",
     // Documents, sheets, slides and data. "auto" or blank means the engine decides (the file's own setup first).
-    scaling: "auto", scale: 100, orientation: "auto", paper: "auto", margins: "auto", sheets: "", gridlines: "auto", headings: "auto", repeatHeader: "auto", pageNumbers: false,
+    scaling: "auto", scale: 100, orientation: "auto", paper: "auto", margins: "auto", sheets: "", gridlines: "auto", headings: "auto", repeatHeader: "auto", columnWidths: "auto", pageNumbers: false,
     textSize: "", perPage: "1", notes: false, slidePaper: "auto", hiddenSlides: false, images: true, fragment: false,
     inDelimiter: "auto", inHeader: true, inText: false, sheet: "", bom: false, indent: "2", sortKeys: false, xmlRoot: "", xmlItem: "",
     // Images, video, audio, archives, fonts.
@@ -445,6 +456,8 @@
     gridlines: [printed, "gridlines", word],
     headings: [printed, "headings", word],
     repeatHeader: [printed, "repeat_header", word],
+    // Only XLSX stores widths; the other sheet formats are always fitted.
+    columnWidths: [(from, to) => from === "xlsx" && paged(to), "column_widths", word],
     pageNumbers: [laidOut, "page_numbers", on],
     // Only where the source has no text size of its own.
     textSize: [(from, to) => ["markdown", "html", "txt", "epub"].includes(from) && paged(to), "text_size", (v) => Number(v) || undefined],
@@ -458,7 +471,7 @@
     inHeader: [(from, to) => (from === "csv" || from === "tsv") || ((from === "xlsx" || from === "ods") && rows(from, to)), "header", (v) => (v === false ? false : undefined)],
     inText: [(from) => from === "csv" || from === "tsv", "infer", (v) => (v ? false : undefined)],
     sheet: [(from, to) => manySheets(from) && textual(to), "sheet", word],
-    delimiter: [(from, to) => to === "csv" && ["sheet", "data"].includes(kindOf(from)), "delimiter", (v) => (v === "\t" ? "tab" : v && v !== "," ? String(v) : undefined)],
+    delimiter: [(from, to) => to === "csv" && ["sheet", "data", "pdf"].includes(kindOf(from)), "delimiter", (v) => (v === "\t" ? "tab" : v && v !== "," ? String(v) : undefined)],
     bom: [(from, to) => textual(to), "bom", on],
     indent: [(from, to) => to === "json" || to === "xml", "indent", (v) => (String(v) === "2" || v === "" ? undefined : Number(v))],
     sortKeys: [(from, to) => tree(to), "sort_keys", on],
@@ -466,7 +479,7 @@
     xmlItem: [(from, to) => to === "xml", "item", (v) => String(v || "").trim() || undefined],
   };
   /** `pages` for the engine's readers and the slide writer (pictures take it on their render step). */
-  const readsPages = (from, to) => (kindOf(from) === "pdf" && kindOf(to) === "doc") || (kindOf(from) === "slides" && to === "pdf");
+  const readsPages = (from, to) => (kindOf(from) === "pdf" && kindOf(to) === "doc") || pdfTables(from, to) || (kindOf(from) === "slides" && to === "pdf");
   function pageSpec(value) {
     const pages = String(value || "").trim();
     if (!pages) return "";
@@ -477,6 +490,10 @@
   /** {job, tools, many} for one file. `tools` must all be in the module that runs it. */
   function buildJob(from, to, o) {
     o = Object.assign({}, DEFAULTS, o || {});
+    if (pdfTables(from, to)) {
+      const pages = pageSpec(o.pages);
+      return { job: pages ? { format: "json", convert_opts: { pages } } : { format: "json" }, tools: ["pdf.decode.table"], many: false, next: "json" };
+    }
     const steps = [];
     const tools = [];
     const convertOpts = {};
@@ -594,6 +611,16 @@
     return { job, tools, many };
   }
 
+  /* For other screens (the desktop app's Studio and Batch): the job the converter's options make, and the engine
+   * option names those controls set. */
+  function jobFor(from, to, o) {
+    const plan = buildJob(from, to, o);
+    if (!plan.next) return plan.job;
+    // A PDF to a spreadsheet is two jobs in the browser; the desktop engine does it in one.
+    const then = buildJob(plan.next, to, o).job;
+    return { format: to, convert_opts: Object.assign({}, then.convert_opts, plan.job.convert_opts) };
+  }
+  const engineNames = (keys) => keys.map((k) => (DOC_OPTIONS[k] ? DOC_OPTIONS[k][1] : k === "vorbisQ" ? "quality" : k));
   /** audio.trim / video.trim options from the two time fields, or null when nothing is cut. */
   function clipRange(o) {
     const a = seconds(o.clipStart, "start");
@@ -680,8 +707,10 @@
       if (!from) continue;
       let p;
       try { p = buildJob(from, to, opts); } catch { continue; }
-      const mod = moduleFor(t, from, to, p.tools);
+      const mod = moduleFor(t, from, p.next || to, p.tools);
       if (mod) mods.set(mod.name, mod);
+      const then = p.next && moduleFor(t, p.next, to, []);
+      if (then) mods.set(then.name, then);
     }
     return [...mods.values()];
   }
@@ -802,8 +831,9 @@
         return { ...res, from };
       }
       const plan = buildJob(from, to, use);
-      const mod = moduleFor(t, from, to, plan.tools);
-      if (!mod) throw codeErr("E-NO-ROUTE", `No engine module converts ${labelOf(from)} to ${labelOf(to)}.`);
+      const mod = moduleFor(t, from, plan.next || to, plan.tools);
+      const writer = plan.next ? moduleFor(t, plan.next, to, []) : null;
+      if (!mod || (plan.next && !writer)) throw codeErr("E-NO-ROUTE", `No engine module converts ${labelOf(from)} to ${labelOf(to)}.`);
       const { client } = await bridge().getClient();
       const hook = typeof bridge().onDownloadProgress === "function";
       if (!hook) watchWorker(client);
@@ -826,20 +856,40 @@
         const data = await file.arrayBuffer(); // transferred to the worker
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
         report({ phase: "work", done: 0, total: 0, text: `Converting ${file.name}…` });
-        handle = client.run(plan.job, [{ name: file.name || `file.${EXT[from] || from}`, data }], {
-          module: mod.name,
-          onEvent: (ev) => {
-            if (ev.event === "progress") report({ phase: "work", done: Number(ev.done) || 0, total: Number(ev.total) || 0, text: ev.total ? `${ev.done} of ${ev.total} ${ev.unit || ""}${Number(ev.total) === 1 ? "" : "s"}` : `Working…` });
-            else if (ev.event === "warning") warnings.push(`${ev.code}: ${ev.message}`);
-          },
-        });
-        if (cancelled) handle.cancel();
-        const res = await handle.result;
-        const failed = (res.summary && res.summary.failures) || [];
-        const outs = (res.outputs || []).filter((o) => o.data && (o.data.byteLength || o.data.length));
-        if (!outs.length) {
-          const f = failed[0] || (res.summary && res.summary.errors && res.summary.errors[0]);
-          throw Object.assign(codeErr((f && f.code) || "E-SITE-EMPTY", (f && f.message) || "The engine produced no output.", f && f.hint), { exit_code: f && f.exit_code, kind: f && f.kind, input: file.name });
+        const run = async (job, input, module) => {
+          if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
+          handle = client.run(job, [input], {
+            module,
+            onEvent: (ev) => {
+              if (ev.event === "progress") report({ phase: "work", done: Number(ev.done) || 0, total: Number(ev.total) || 0, text: ev.total ? `${ev.done} of ${ev.total} ${ev.unit || ""}${Number(ev.total) === 1 ? "" : "s"}` : `Working…` });
+              else if (ev.event === "warning") warnings.push(`${ev.code}: ${ev.message}`);
+            },
+          });
+          if (cancelled) handle.cancel();
+          const res = await handle.result;
+          const failed = (res.summary && res.summary.failures) || [];
+          const outs = (res.outputs || []).filter((o) => o.data && (o.data.byteLength || o.data.length));
+          if (!outs.length) {
+            const f = failed[0] || (res.summary && res.summary.errors && res.summary.errors[0]);
+            throw Object.assign(codeErr((f && f.code) || "E-SITE-EMPTY", (f && f.message) || "The engine produced no output.", f && f.hint), { exit_code: f && f.exit_code, kind: f && f.kind, input: file.name });
+          }
+          return outs;
+        };
+        let outs = await run(plan.job, { name: file.name || `file.${EXT[from] || from}`, data }, mod.name);
+        if (plan.next) {
+          // The tables came out as JSON, keyed by table; a CSV or TSV file holds one of them each.
+          const json = new Uint8Array(outs[0].data);
+          const parsed = JSON.parse(new TextDecoder().decode(json));
+          const names = textual(to) && !Array.isArray(parsed) ? Object.keys(parsed) : [null];
+          const written = [];
+          for (const [i, sheet] of names.entries()) {
+            const job = buildJob(plan.next, to, opts).job;
+            if (names.length > 1) job.convert_opts = Object.assign({}, job.convert_opts, { sheet });
+            const stem = names.length > 1 ? `${stemOf(file.name)}-table-${i + 1}` : stemOf(file.name);
+            const [out] = await run(job, { name: `${stem}.${plan.next}`, data: json.slice().buffer }, writer.name);
+            written.push({ ...out, name: `${stem}.${EXT[to] || to}` });
+          }
+          outs = written;
         }
         if (to === "gif" && kindOf(from) === "video" && opts && opts.loop === "once") for (const o of outs) o.data = gifOnce(o.data);
         const files = outs.map((o) => {
@@ -921,6 +971,9 @@
     if (real && real !== at.from && real !== "bytes") {
       message = `The name of ${at.name || "this file"} says ${labelOf(at.from)}, but its contents are ${real === "txt" ? "plain text" : labelOf(real)}.`;
       hint = "Check that it is the file you meant. If only its extension is wrong, rename it and add it again.";
+    } else if (code === "E-PDF-NO-TABLES") {
+      message = "This PDF has no table to put in a spreadsheet. Tables are found from ruled lines or columns that line up.";
+      hint = "For the text, convert it to Word or plain text instead. A scanned page needs OCR first.";
     } else if (dmg) ({ message, hint } = dmg);
     else if (code === "E-VIDEO-REMUX-CODEC") {
       const m = /^(.+?) (video|audio) cannot go into (\w+)/i.exec(message) || [];
@@ -951,7 +1004,9 @@
   }
   let pendingTarget = null;
 
-  window.OXI_CONVERT = { gifOnce, targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT },
+  window.OXI_CONVERT = { gifOnce, targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT }, jobFor, engineNames,
+    /** Every engine option the document controls manage, whether or not the chosen files have a use for it. */
+    docNames: () => Object.values(DOC_OPTIONS).map((v) => v[1]),
     /** The same option controls for other tools: optionForm(optionKeys(to, [from]), values, changed). */
     optionKeys, optionForm: (keys, values, changed) => { injectCss(); return optionForm(keys, values, changed, null); } };
 
@@ -996,6 +1051,7 @@
     repeatHeader: { label: "Repeat header row on each page", type: "select", choices: [["auto", "Automatic"], ["on", "Yes"], ["off", "No"]] },
     pageNumbers: { label: "Page numbers", type: "check" },
     textSize: { label: "Text size", type: "select", choices: [["", "Automatic"], ["9", "9 pt"], ["10", "10 pt"], ["11", "11 pt"], ["12", "12 pt"], ["14", "14 pt"], ["18", "18 pt"]] },
+    columnWidths: { label: "Column widths", type: "select", choices: [["auto", "Automatic"], ["file", "As in the file"], ["fit", "Fit to contents"]], hint: "Automatic fits the columns the file gives no width." },
     perPage: { label: "Slides per page", type: "select", choices: [["1", "1"], ["2", "2"], ["4", "4"], ["6", "6"]] },
     notes: { label: "Include speaker notes", type: "check", hint: "One slide per page with its notes below." },
     slidePaper: { label: "Paper size", type: "select", choices: [["auto", "Automatic"], ["a4", "A4"], ["letter", "Letter"]] },
@@ -1092,11 +1148,11 @@
     if (to === "zip") keys.push("password");
     if (fromArchive) keys.push("srcPassword");
     if (kinds.has("font")) keys.push("subset", "subsetText");
-    ["gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "hiddenSlides", "images", "fragment", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"].forEach(doc);
+    ["columnWidths", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "hiddenSlides", "images", "fragment", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"].forEach(doc);
     return [...new Set(keys)];
   }
   /** Shown only after opening "More options". */
-  const MORE = new Set(["margins", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "slidePaper", "hiddenSlides", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"]);
+  const MORE = new Set(["margins", "columnWidths", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "slidePaper", "hiddenSlides", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"]);
   /** Margins stay in view for a plain document, where there is little else to choose. */
   const folded = (key, keys) => (MORE.has(key) || OPTION_FIELDS[key].more) && !(key === "margins" && !keys.includes("scaling"));
 
@@ -1269,19 +1325,25 @@
     /* ---- first page, as the chosen options would print it */
     const preview1 = (() => {
       const box = h("div", { class: "cv-first" });
-      let item = null, wanted = false, seq = 0, timer = 0, running = null, url = null;
+      let item = null, list = [], wanted = false, seq = 0, timer = 0, running = null, url = null;
       const drop1 = () => { if (url) URL.revokeObjectURL(url); url = null; };
       const button = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Preview first page" });
+      const which = h("select", { class: "cv-ctl" });
+      const pick = h("label", { class: "cv-first__pick", hidden: true }, h("span", { text: "Preview of" }), which);
       const note = h("p", { class: "cv-muted", role: "status" });
       const img = h("img", { class: "cv-first__img", alt: "First page preview", hidden: true });
-      box.append(button, note, img);
+      box.append(pick, button, note, img);
+      // The PDF the options give, then its first page as a picture, so the preview is the result itself.
       async function draw() {
         const mine = ++seq;
         if (running) running.cancel();
         if (!wanted || !item || state.running) return;
         note.textContent = "Drawing the first page…";
         try {
-          running = convert(item.file, "png", Object.assign({}, state.opts, { pages: "1", dpi: 60 }));
+          running = convert(item.file, "pdf", Object.assign({}, state.opts));
+          const made = await running;
+          if (mine !== seq) return;
+          running = convert(new File([made.blob], made.name, { type: made.mime }), "png", { pages: "1", dpi: 60 });
           const res = await running;
           if (mine !== seq) return;
           drop1();
@@ -1295,16 +1357,22 @@
           note.textContent = (e && e.message) || "The page could not be drawn.";
         }
       }
+      const choose = (next) => { item = next; img.hidden = true; img.alt = `First page preview of ${next.file.name}`; if (wanted) draw(); };
+      which.addEventListener("change", () => choose(list[which.selectedIndex]));
       button.addEventListener("click", () => { wanted = true; button.hidden = true; draw(); });
       if (typeof ctx.onCleanup === "function") ctx.onCleanup(() => { seq++; drop1(); });
       return {
         node: box,
+        /** `next`: the files whose PDF can be previewed. */
         show(next) {
-          const other = next !== item;
-          item = next || null;
-          box.hidden = !item;
-          if (!item) { seq++; return; }
-          if (other) { img.hidden = true; if (wanted) draw(); }
+          list = next;
+          box.hidden = !list.length;
+          pick.hidden = list.length < 2;
+          which.textContent = "";
+          which.append(...list.map((i) => h("option", { text: i.file.name })));
+          if (!list.length) { item = null; seq++; return; }
+          if (list.includes(item)) which.selectedIndex = list.indexOf(item);
+          else choose(list[0]);
         },
         follow() { clearTimeout(timer); if (wanted) timer = setTimeout(draw, 400); },
       };
@@ -1438,7 +1506,7 @@
     const fold = { open: false };
     function renderOptions() {
       optsEl.textContent = "";
-      if (!state.target) { preview1.show(null); optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
+      if (!state.target) { preview1.show([]); optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
       const items = state.items.filter((i) => i.targets.some((x) => x.format === state.target));
       const froms = new Set(items.map((i) => i.from));
       fold.kinds = new Set([...froms].map(kindOf));
@@ -1455,7 +1523,7 @@
       const form = optionForm(keys, state.opts, changed, books.length === 1 && items.length === 1 ? books[0].sheets : null, fold);
       if (!form.childElementCount) optsEl.append(h("p", { class: "cv-muted", text: `No options for ${labelOf(state.target)}.` }));
       else optsEl.append(...form.childNodes);
-      preview1.show(state.target === "pdf" ? items.find((i) => ["sheet", "doc"].includes(kindOf(i.from)) && i.targets.some((x) => x.format === "png")) : null);
+      preview1.show(state.target === "pdf" ? items.filter((i) => ["sheet", "doc", "slides", "data"].includes(kindOf(i.from))) : []);
     }
 
     const runnable = () => state.target ? state.items.filter((i) => i.targets.some((x) => x.format === state.target)) : [];

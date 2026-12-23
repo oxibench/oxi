@@ -138,7 +138,7 @@
   }
 
   /* ------------------------------------------------------------------ the tool list, right */
-  /** o: { kind(), fmt(), count(), pickKind: may choose the kind, foot: node, seed(id): first values }. Returns { root, draw }. */
+  /** o: { source(): the format the shared options go by (else fmt), kind(), fmt(), count(), pickKind: may choose the kind, foot: node, seed(id): first values }. Returns { root, draw }. */
   function side(o) {
     let tab = "convert", view = "list", sel = Math.max(0, C.st.steps.length - 1), adding = false, find = "";
     const box = el("div", { class: "wk-side__scroll" });
@@ -178,8 +178,7 @@
         if (!top.length && !rest.length) return [el("p", { class: "wk-note", text: "This file has no other format to go to. See Edit." })];
         out.push(pills(top.length ? top : rest));
         if (top.length && rest.length) out.push(el("details", { class: "wk-more", open: rest.includes(C.st.to) || null }, el("summary", { text: `${rest.length} more formats` }), pills(rest)));
-        const enc = C.st.to && C.encoderOf(C.st.to);
-        if (enc && [...top, ...rest].includes(C.st.to)) { const f = C.fields(enc.id, enc.options, C.st.toValues, touch); if (f.length) out.push(el("div", { class: "wk-opts" }, el("h3", { text: `${C.formatName(C.st.to)} settings` }), ...f)); }
+        if (C.st.to && [...top, ...rest].includes(C.st.to)) { const f = C.settings(touch); if (f.length) out.push(el("div", { class: "wk-opts" }, el("h3", { text: `${C.formatName(C.st.to)} settings` }), ...f)); }
         return out;
       }
       const { top, rest } = offer[tab], r = rest.filter(fits);
@@ -191,6 +190,7 @@
     const pills = (fmts) => el("div", { class: "wk-pills", role: "group", "aria-label": "Convert to" }, ...fmts.map((f) => el("button", { type: "button", title: C.formatName(f), "aria-pressed": String(C.st.to === f), text: C.extOf(f).toUpperCase(),
       onClick: () => { C.st.to = C.st.to === f ? "" : f; C.st.toValues = {}; C.st.name = ""; if (S().playSound) S().playSound("click"); C.changed("steps"); } })));
     function draw() {
+      C.st.source = o.source || o.fmt;
       const kind = kindNow(), offer = C.offer(kind, o.fmt());
       if (sel >= C.st.steps.length) sel = Math.max(0, C.st.steps.length - 1);
       const step = view === "step" && C.st.steps[sel];

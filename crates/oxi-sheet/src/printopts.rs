@@ -25,6 +25,9 @@ pub(crate) struct PrintOpts {
     pub margins: String,
     /// Sheets to print, by name or 1-based number, separated by commas; default every visible sheet
     pub sheets: Option<String>,
+    /// Column widths: auto (as saved in the file; a column with none is fitted to its contents), file (as saved, else the spreadsheet default) or fit (fit every column to its contents). Only for XLSX.
+    #[opt(default = "auto", choices = ["auto", "file", "fit"])]
+    pub column_widths: String,
     /// Cell gridlines; auto follows the file (plain tables such as CSV have them)
     #[opt(default = "auto", choices = ["auto", "on", "off"])]
     pub gridlines: String,
@@ -48,6 +51,7 @@ impl Default for PrintOpts {
             paper: auto(),
             margins: auto(),
             sheets: None,
+            column_widths: auto(),
             gridlines: auto(),
             headings: auto(),
             repeat_header: auto(),

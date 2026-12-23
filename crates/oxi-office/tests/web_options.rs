@@ -76,3 +76,30 @@ fn unknown_and_mistyped_choices_are_refused() {
     assert!(write("markdown", json!({"fragment": true})).is_err());
     assert!(write("html", json!({"nonsense": 1})).is_err());
 }
+
+#[test]
+fn a_table_that_says_it_has_no_border_gets_no_grid() {
+    let ctx = ctx();
+    let tool = ctx.registry.get("office.decode.html").unwrap();
+    let grid = |html: &str| {
+        let opts = tool
+            .options()
+            .resolve(json!({}).as_object().unwrap())
+            .unwrap();
+        let blob = oxi_core::Blob::new(html.as_bytes().to_vec(), oxi_core::format::HTML);
+        let out = tool.run(&ctx, vec![Value::from(blob)], &opts).unwrap();
+        let doc = out.into_iter().next().unwrap().into_doc().unwrap();
+        doc.blocks.iter().find_map(|b| match b {
+            Block::Table(t) => Some(t.borders.is_none()),
+            _ => None,
+        })
+    };
+    let table = "<tr><td>a</td></tr></table>";
+    assert_eq!(grid(&format!("<table>{table}")), Some(true));
+    assert_eq!(grid(&format!("<table border=\"1\">{table}")), Some(true));
+    assert_eq!(grid(&format!("<table border=\"0\">{table}")), Some(false));
+    assert_eq!(
+        grid(&format!("<table style=\"border: none\">{table}")),
+        Some(false)
+    );
+}

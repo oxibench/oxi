@@ -24,7 +24,7 @@ Before this work the site said "No options for PDF." for every source.
 | Slides → PNG, JPEG, SVG | which slides, resolution, hidden slides | pages, DPI | pages, DPI | hidden | added |
 | PDF → DOCX, ODT, RTF, HTML, Markdown, text, EPUB | page range, pictures | none | none | page range | page range (`pdf.decode.doc`); pictures and body only for HTML and Markdown |
 | PDF → PNG, JPEG, SVG | pages, resolution | pages, DPI | pages, DPI | none | unchanged |
-| PDF → XLSX, CSV | page range | `pdf.decode.table` | not offered | not offered in the site | `pages` added to the engine; the site still does not offer the target (no browser module holds both the PDF reader and the sheet writers) |
+| PDF → XLSX, ODS, CSV, TSV | page range, delimiter | `pdf.decode.table` | not offered | not offered in the site | offered: the PDF module writes the tables as JSON and the sheet module writes the file; a PDF with no table says so |
 | Data → JSON | indent, sorted keys | `indent`, `sort_keys` | none | not shown | shown |
 | Data → XML | indent, root and item names, sorted keys | `indent`, `root`, `item`, `sort_keys` | none | not shown | shown |
 | Data → YAML, TOML, NDJSON | sorted keys | `sort_keys` | none | not shown | shown |
@@ -37,6 +37,17 @@ Before this work the site said "No options for PDF." for every source.
   pages), turns landscape when it is wider than portrait, and repeats a first row that looks like a header.
 - CSV and other plain tables: text shrinks to 6.5 pt before cells wrap, and never below 5 pt.
 - Documents keep their own page setup unless a choice says otherwise.
+
+- Columns the workbook gives no width are fitted to their contents (long text wraps past a sensible width). A
+  number or date is never cut or shown as `####`: it shrinks instead. `column_widths` = `auto`, `file` or `fit`.
+
+## Also in the site
+
+- Conditional formats print from XLSX: cell value, text, blank, error, top and bottom, average, duplicate, colour
+  scales and simple formulas. Data bars, icon sets and date rules give `W-SHEET-PRINT-CONDITIONAL`.
+- The sheet editor's PDF export has a Gridlines switch, and "Each sheet on one page" keeps the charts.
+- A first-page preview follows the options for sheets, documents, slides and data, with a file picker.
+- The Word, Markdown and PowerPoint to PDF pages and the desktop app's Batch and Studio show the same controls.
 
 The same options are engine options, so the CLI (`--opt scaling=fit-page`), MCP, Python, Node and the C ABI have
 them. `docs/src/tools/` lists them per tool.

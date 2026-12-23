@@ -479,11 +479,11 @@
     },
     "docx-to-pdf": {
       accept: DOC_IN, multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF", sample: "docx",
-      job: () => ({ format: "pdf" }),
+      converter: "pdf", job: () => ({ format: "pdf" }),
     },
     "md-to-pdf": {
       accept: ".md,.markdown,.txt", multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF",
-      job: () => ({ format: "pdf" }),
+      converter: "pdf", job: () => ({ format: "pdf" }),
     },
     "docx-to-md": {
       accept: DOC_IN, multiple: true, outFmt: "markdown", label: "Convert to Markdown", sample: "docx",
@@ -491,7 +491,7 @@
     },
     "pptx-to-pdf": {
       accept: ".pptx,.odp", multiple: true, outFmt: "pdf", fonts: true, label: "Convert to PDF", sample: "pptx",
-      job: () => ({ format: "pdf" }),
+      converter: "pdf", job: () => ({ format: "pdf" }),
     },
     "xlsx-to-csv": {
       accept: ".xlsx,.ods,.tsv", multiple: true, outFmt: "csv", label: "Convert to CSV", sample: "xlsx", sheets: true,
@@ -1876,6 +1876,25 @@
     for (const n of [pwd, pwd2]) n.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act.run(); } });
     const optNodes = (spec.opts || []).map(optField);
     const engineNote = el("p", { class: "xw-note", text: "Checking the in-browser engine…" });
+    /* spec.converter: the target of a document tool whose options are the converter's own (convert.js), so both
+     * offer the same choices. The controls follow the formats of the files; page choices are not remembered. */
+    const convNode = spec.converter ? el("div", { class: "xw-conv" }) : null;
+    const convPref = spec.converter && ctx.prefs ? ctx.prefs("documentOptions", {}) : null;
+    const convOpts = Object.assign({}, convPref && convPref.get(), { pages: "" });
+    const convMore = { open: false };
+    let convShown = "";
+    function drawConverter() {
+      const conv = window.OXI_CONVERT;
+      if (!convNode || !manifest || !conv || !conv.optionForm) return;
+      const froms = [...new Set((files.length ? files : [{ name: `x${String(spec.accept).split(",")[0]}` }]).map((f) => formatOf(manifest, f.name)).filter(Boolean))];
+      const keys = conv.optionKeys(spec.converter, froms, files.length || 1);
+      if (keys.join() === convShown) return;
+      convShown = keys.join();
+      convNode.textContent = "";
+      convNode.append(conv.optionForm(keys, convOpts, () => { if (convPref) convPref.set(Object.assign({}, convOpts, { pages: "" })); }, convMore));
+    }
+    /** The job for one file: the converter's settings for its format. */
+    const converterJob = (f) => window.OXI_CONVERT.jobFor(formatOf(manifest, f.name), spec.converter, convOpts);
     const helpNote = spec.help ? el("p", { class: "xw-note", text: spec.help }) : null;
 
     /* The Sheet list of a spreadsheet tool: the names inside the one workbook chosen. */
@@ -2030,7 +2049,7 @@
     const inFold = (i) => Boolean(spec.opts[i].more);
     const folded = optNodes.filter((_, i) => inFold(i));
     const fold = folded.length ? el("details", { class: "xw-more" }, el("summary", { text: "More options" }), ...folded) : null;
-    ctx.options(optNodes.length || pwdNodes.length ? "Options" : "Engine", ...pwdNodes, ...optNodes.filter((_, i) => !inFold(i)), fold, helpNote, engineNote);
+    ctx.options(optNodes.length || pwdNodes.length || convNode ? "Options" : "Engine", ...pwdNodes, ...optNodes.filter((_, i) => !inFold(i)), fold, convNode, helpNote, engineNote);
 
     /* ---------------- output */
     const cancelBtn = el("button", { type: "button", class: "btn btn--ghost btn--sm xw-tap", text: "Cancel", onClick: () => { if (running) running.cancel(); } });
@@ -2072,6 +2091,7 @@
       if (modelsUi && modelsUi.setIds(idsNow())) { modelsReady = false; checkModels().then(changed); }
       for (const [o, node] of fieldNodes) if (o.show) node.hidden = !o.show(values);
       if (!manifest) { act.setDisabled(true); return; }
+      drawConverter();
       mod = currentModule();
       const guess = mod || pickModule(manifest, { tools: toolsOf(spec, values), inFmts: [spec.inFmt || formatOf(manifest, `x${String(spec.accept || "").split(",")[0]}`)], outFmt: spec.outFmt || null });
       if (files.length && !mod && toolsOf(spec, values).length + (spec.outFmt ? 1 : 0) > 0) {
@@ -2108,7 +2128,7 @@
       values.recipients = recip.value;
       let job;
       if (spec.custom) { await runCustom(); return; }
-      try { job = spec.job(values, files.slice()); } catch (e) { showErr(e); return; }
+      try { job = spec.job(values, files.slice()); if (spec.converter) files.forEach(converterJob); } catch (e) { showErr(e); return; }
       // Model runs take as long as they take (the engine's 60 s per file would stop them); Cancel is always there.
       if (modelIds) job.timeout = 0;
       mod = currentModule();
@@ -2276,18 +2296,40 @@
           checkCancel();
         }
         const total = inputs.reduce((s, f) => s + f.size, 0);
-        const runOne = async (j, module = moduleName) => {
+        const runJob = async (j, list, module) => {
           if (total > 8e6) setBusy(`Reading ${mbs(total)}…`);
           // Each input is read into one fresh ArrayBuffer that the client transfers (moves) to
           // the worker, so a 50 MB video is not copied again on this side.
-          const data = await Promise.all(inputs.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
+          const data = await Promise.all(list.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
           checkCancel();
-          started = 0;
           state.handle = client.run(j, data, module ? { onEvent, module } : { onEvent });
           const r = await Promise.race([state.handle.result, stopped]);
           state.handle = null;
           if (r.module) { loadedThisSession.add(r.module); markFetched(r.module); }
           return r;
+        };
+        const runOne = async (j, module = moduleName) => {
+          started = 0;
+          if (!spec.converter) return runJob(j, inputs, module);
+          // Files of different formats take different settings: one run for each set of settings.
+          const groups = new Map();
+          for (const f of inputs) {
+            const own = converterJob(f);
+            const key = JSON.stringify(own);
+            if (!groups.has(key)) groups.set(key, { job: own, list: [] });
+            groups.get(key).list.push(f);
+          }
+          const all = { outputs: [], summary: { failures: [], errors: [] } };
+          for (const g of groups.values()) {
+            let r;
+            try { r = await runJob(g.job, g.list, module); }
+            catch (e) { if (state.cancelled || groups.size === 1) throw e; all.summary.failures.push({ ...errInfo(e), input: g.list[0].name }); continue; }
+            all.outputs.push(...(r.outputs || []));
+            all.summary.failures.push(...((r.summary && r.summary.failures) || []));
+            all.summary.errors.push(...((r.summary && r.summary.errors) || []));
+            if (groups.size === 1) return r;
+          }
+          return all;
         };
         let res = null;
         let undecodable = null;

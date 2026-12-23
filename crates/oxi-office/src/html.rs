@@ -1147,11 +1147,19 @@ impl<'a> Converter<'a> {
                 _ => {}
             }
         }
+        // A table that says it has no border prints without the default grid.
+        let bare = t.attr("border").is_some_and(|b| b.trim() == "0")
+            || self
+                .merged_decls(t)
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "border")
+                .is_some_and(|(_, v)| matches!(v.trim(), "none" | "0"));
         Ok(DocTable {
             widths,
             header_rows,
             rows,
-            borders: None,
+            borders: bare.then(oxi_core::ir::TableBorders::default),
             ..DocTable::default()
         })
     }

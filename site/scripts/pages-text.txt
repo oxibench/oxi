@@ -104,8 +104,9 @@ s Pick a format under Convert to. Only formats that make sense for your files ar
 s Press Convert, then save the results one by one or together.
 o Convert to: formats that lose something, such as quality or layout, are marked
 o Options: these depend on the files and the target, for example page size and scaling for a spreadsheet to PDF, width and quality for pictures, bitrate and trim for audio, or a password for a ZIP
+o Preview first page: shows page 1 of the PDF your options would make
 l Audio cannot be saved as M4A or AAC, and video is moved between MP4, MOV, MKV and WebM without re-encoding.
-l A PDF cannot become a spreadsheet here.
+l A PDF becomes a spreadsheet only where it holds tables, found from ruled lines or columns that line up.
 q Can I convert a whole folder at once? | Select or drop as many files as you like. Files that cannot become the chosen format are left out, and the list says which.
 q Why is a conversion marked as lossy? | Because the target cannot hold everything. A JPG has no transparency, and a CSV has no formatting, so that part is left behind.
 
@@ -182,6 +183,7 @@ s Press Export to save as XLSX, CSV or another format.
 o Sort…: by one or more columns
 o Data: filters, pivot tables, removing duplicates and validation
 o General: the number format of a cell, with currencies, dates, percentages and fractions
+o PDF export: paper, orientation, margins, scaling, gridlines, headings, a repeated header row and charts
 l Macros are not run.
 l A CSV file holds one sheet of plain values. Save as XLSX to keep formulas, formats and other sheets.
 q Will my Excel file look the same? | Values, formulas and common formatting come across. Features the editor does not know may be left out, so keep your original file.
@@ -396,7 +398,7 @@ in TXT, Markdown, CSV, LOG
 out PDF
 s Type or paste text, or drop a file.
 s Choose Plain text or Markdown.
-s Set a title, page size and font size and press Create PDF.
+s Set a title, page size and font size, or in Markdown mode paper, margins, text size and page numbers, and press Create PDF.
 o Format: plain text as it is, or Markdown with headings, lists, tables and code
 o Title: also becomes the file name
 o Page size: A4 or Letter
@@ -964,6 +966,10 @@ out PDF
 s Drop one or more documents.
 s Press Convert to PDF.
 s Save the PDFs one by one or together.
+o Paper size: Automatic keeps the document's own, or A4, Letter, Legal and others
+o Orientation: portrait or landscape
+o Margins: normal, narrow, wide or none
+o Page numbers: under More options
 l Fonts that are not stored in the document are replaced by similar free ones, so a line may break in a different place.
 l Old .doc files work in Convert anything, not here.
 q Do I need Microsoft Word? | No. The document is read and laid out in your browser.
@@ -976,8 +982,13 @@ out PDF
 s Drop one or more .md files.
 s Press Convert to PDF.
 s Save the PDF.
+o Paper size: Automatic keeps the document's own, or A4, Letter, Legal and others
+o Orientation: portrait or landscape
+o Margins: normal, narrow, wide or none
+o Page numbers: under More options
+o Text size: 9 to 18 points, under More options
 l Pictures that are linked from the web are not loaded.
-l The style is fixed. For your own fonts and spacing open the file in the Document editor.
+l Fonts and colours are fixed. For your own, open the file in the Document editor.
 q Can I paste Markdown instead of a file? | Yes, in Text to PDF: choose Markdown as the format.
 
 # docx-to-md
@@ -997,7 +1008,12 @@ d Export the slides of a PPTX or ODP presentation as a PDF for sending or printi
 out PDF
 s Drop one or more presentations.
 s Press Convert to PDF.
-s Save the PDF. Each slide is a page.
+s Save the PDF. Each slide is a page unless you choose more per page.
+o Pages (blank = all): which slides to print
+o Slides per page: 1, 2, 4 or 6
+o Include speaker notes: one slide per page with its notes below
+o Paper size: Automatic, A4 or Letter, under More options
+o Include hidden slides: under More options
 l Animations, transitions, sound and video are not in a PDF.
 l Fonts that are not stored in the file are replaced, and complex effects may look simpler.
 q Can I get pictures of the slides? | Yes. Convert anything turns a presentation into PNG or JPG pictures.
@@ -2326,6 +2342,9 @@ d Turn a PDF into an HTML page with headings, paragraphs, tables and pictures th
 s Drop your PDF. HTML is already chosen.
 s Press Convert.
 s Save the HTML file and open it in a browser or editor.
+o Include pictures: on unless you untick it
+o Body only, to paste into a page: leaves out the head of the file
+o Pages: for example 1-3, 7; empty means all
 l The text flows like a web page. It is not a copy of the printed layout.
 l A scanned PDF has no text to convert. Run Scan to searchable PDF first.
 q What is it good for? | Putting a report or handbook on a website, and reading a PDF on a phone without zooming.
@@ -2336,6 +2355,8 @@ d Convert a PDF to Markdown with headings, lists and tables, for notes, wikis or
 s Drop your PDF. Markdown is already chosen.
 s Press Convert.
 s Save the .md file.
+o Include pictures: on unless you untick it
+o Pages: for example 1-3, 7; empty means all
 l Columns, headers and footers are sorted by position, so check the order in complex layouts.
 l Scans need Scan to searchable PDF first.
 q Why Markdown and not plain text? | Markdown keeps the structure: a model or a wiki can tell a heading from a paragraph and a table from a list.
@@ -2346,6 +2367,7 @@ d Convert a PDF to an EPUB e-book with text that fits your e-reader or phone and
 s Drop your PDF. EPUB is already chosen.
 s Press Convert.
 s Save the EPUB and send it to your reader.
+o Pages: for example 1-3, 7; empty means all
 l It works best for books and articles that are mostly text. Forms, slides and comics stay better as PDF.
 l Protected e-books from a store cannot be converted.
 q Can a Kindle read EPUB? | Yes, through Amazon's Send to Kindle, which accepts EPUB files.
@@ -2354,11 +2376,16 @@ q Can a Kindle read EPUB? | Yes, through Amazon's Send to Kindle, which accepts 
 t Excel to PDF: convert XLSX and ODS, free
 d Turn an Excel workbook into a PDF you can print or send, with no Excel installed. All sheets, in your browser, without an upload.
 s Drop your workbook. PDF is already chosen.
-s Press Convert.
+s Set scaling, paper or sheets under Options if you like, then press Convert.
 s Save the PDF.
-l Charts, macros and print areas are not carried over.
+l Charts, pictures and macros are not carried over. Data bars and icon sets are left out too.
+l From ODS and XLS files the values are printed, without their formatting.
 l Formulas appear as their last saved values.
-l A very wide table is hard to fit on a page. Hide or delete columns you do not need first.
+o Scaling: automatic, actual size, all columns on one page, each sheet on one page or a percentage
+o Sheets: print all of them or only the ones you tick
+o Column widths: as saved in the file, or fitted to the contents
+o Orientation: automatic, portrait or landscape
+q A wide sheet is cut over many pages. What can I do? | Automatic turns it landscape and shrinks it to half size at most. Choose All columns on one page to shrink it further.
 q Does it work with old .xls files? | Yes, and with ODS from LibreOffice too.
 
 #pair csv-to-excel
@@ -2366,6 +2393,9 @@ t CSV to Excel: convert CSV to XLSX, free
 d Turn a CSV or TSV file into a real Excel workbook, so columns and accents come out right. In your browser, no Excel needed, no upload.
 s Drop your CSV files. XLSX is already chosen.
 s Press Convert.
+o Delimiter in the CSV file: detected, or comma, semicolon, tab or pipe
+o First row is a header: its names become the column titles
+o Keep every value as text: keeps leading zeros and long numbers as written
 s Open the workbook in Excel, LibreOffice or Google Sheets.
 l A CSV has no formatting, so the workbook has plain cells. Set widths and formats in the Spreadsheet editor.
 q Why not open the CSV in Excel directly? | Excel guesses the separator and the character set by your country settings. That is how a file ends up in one column or with broken accents.
@@ -2433,11 +2463,14 @@ q I wrote text with an AI chat. Does this help? | Yes. Chats write Markdown. Sav
 t EPUB to PDF converter for printing, free
 d Convert an EPUB e-book to a PDF for printing, notes or a device without an e-reader. In your browser, with no upload or account.
 s Drop your EPUB files. PDF is already chosen.
-s Press Convert.
+s Set the paper, margins or text size under Options if you like, then press Convert.
 s Save the PDF.
+o Paper size: A3, A4, A5, Letter, Legal or Tabloid
+o Margins: none, narrow, normal or wide
+o Text size: from 9 to 18 points, under More options
 l Books with copy protection from a store cannot be opened.
 l Page numbers are new. An EPUB has no fixed pages.
-q Can I change the letter size? | Not in the PDF. Open the EPUB in the Document editor, set the size there and export a PDF.
+q Can I change the letter size? | Yes. Pick a Text size under More options before you convert.
 q Are pictures and chapters kept? | Yes. Each chapter starts under its heading, and pictures stay where they are in the text.
 
 #pair mov-to-mp4

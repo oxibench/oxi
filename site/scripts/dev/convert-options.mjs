@@ -231,6 +231,43 @@ try {
     if (SHOTS) await p.shot(path.join(SHOTS, 'sheet-options-1880.png'), false);
   });
 
+  await group('columns without stored widths', async () => {
+    await open(FX.wide, 'pdf');
+    let f = await convert();
+    let all = text(f);
+    report(['Customer 1 Holdings', 'TRK100000', '2026-03-02', '2026-04-02', 'Front desk'].every((w) => all.includes(w)), 'no value is cut: names, numbers and dates are whole');
+    const fitted = info(f).pages;
+    await choose('Column widths', 'As in the file');
+    f = await convert();
+    report(!text(f).includes('Customer 1 Holdings') || info(f).pages !== fitted, 'as in the file keeps the default width');
+  });
+
+  await group('PDF to a spreadsheet', async () => {
+    const md = fixture('tables.md', '# Sales\n\n| Item | Code | Price |\n|---|---|---|\n| Apple | 007 | 1.50 |\n| Pear | 010 | 12 |\n\nWords between the tables.\n\n| City | People |\n|---|---|\n| Dhaka | 21000 |\n| Oslo | 700 |\n');
+    await open(md, 'pdf');
+    const pdf = fixture('tables.pdf', fs.readFileSync(await convert()));
+    await open(pdf, 'xlsx');
+    let f = await convert();
+    const book = fs.readFileSync(f).toString('latin1');
+    report(f.endsWith('.xlsx') && book.startsWith('PK') && book.includes('xl/worksheets/sheet2.xml'), 'PDF to Excel: one sheet for each table');
+    await open(pdf, 'csv');
+    f = await convert();
+    const packed = fs.readFileSync(f).toString('latin1');
+    report(f.endsWith('.zip') && packed.includes('tables-table-1.csv') && packed.includes('tables-table-2.csv'), `PDF to CSV: one file for each table (${path.basename(f)})`);
+    const one = fixture('one-table.md', '| Item | Code |\n|---|---|\n| Apple | 007 |\n| Pear | 010 |\n');
+    await open(one, 'pdf');
+    const small = fixture('one-table.pdf', fs.readFileSync(await convert()));
+    await open(small, 'csv');
+    await choose('Delimiter', 'Semicolon');
+    f = await convert();
+    report(fs.readFileSync(f, 'utf8').includes('Apple;007'), 'PDF to CSV with semicolons, leading zeros kept');
+    await open(FX.md, 'pdf');
+    const prose = fixture('prose.pdf', fs.readFileSync(await convert()));
+    await open(prose, 'xlsx');
+    const said = await convert().then(() => '', (e) => e.message);
+    report(/no table to put in a spreadsheet/.test(said), `a PDF without tables says so: ${said.slice(0, 90)}`);
+  });
+
   await group('choosing sheets', async () => {
     await open(FX.two, 'pdf');
     let f = await convert();
@@ -354,6 +391,30 @@ try {
     report((await p.overflow()).sw <= 1880, 'no sideways scrolling at 1880');
   });
 
+  await group('preview of slides and of several files', async () => {
+    const deck = fixture('talk.pptx', pptx(5));
+    await open(deck, 'pdf');
+    await click("document.querySelector('.cv-first button')");
+    const size = "(() => { const i = document.querySelector('.cv-first__img'); return i && !i.hidden && i.complete ? [i.naturalWidth, i.naturalHeight] : null; })()";
+    await until(`!!${size}`);
+    const a = await p.ev(size);
+    report(a[0] > a[1], `the preview shows the first slide: ${a.join('x')}`);
+    await choose('Slides per page', '2');
+    await until(`(() => { const s = ${size}; return !!s && s[1] > s[0]; })()`);
+    report(true, 'the slide preview follows slides per page');
+    const { result } = await browser.send('Runtime.evaluate', { expression: "document.querySelector('.cv-input input[type=file], .sx-file input[type=file]')" }, p.sessionId);
+    await browser.send('DOM.setFileInputFiles', { files: [FX.wide], objectId: result.objectId }, p.sessionId);
+    await until("!!document.querySelector('.cv-first__pick') && !document.querySelector('.cv-first__pick').hidden", 20000);
+    const alt = "document.querySelector('.cv-first__img').alt";
+    await p.ev("document.querySelector('.cv-first__pick select').focus()");
+    await p.sleep(1100);
+    for (const ch of 'wide') await p.key(ch, { text: ch, code: ch.toUpperCase().charCodeAt(0) });
+    await p.key('Tab', { code: 9 });
+    await until(`${alt}.includes('wide.xlsx') && !!${size}`);
+    report(true, 'the file to preview can be chosen');
+    if (SHOTS) await p.shot(path.join(SHOTS, 'preview-pick-1880.png'), false);
+  });
+
   await group('text to PDF tool', async () => {
     await p.ev('localStorage.clear()');
     await p.go('about:blank', 100);
@@ -387,6 +448,7 @@ try {
     const save = async (typed) => {
       await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.openExport('pdf')");
       await until("!!document.querySelector('.ed-sheet-dlg--export select[aria-label=\"Scaling\"]')", 15000);
+      await p.sleep(600); // the dialog takes the focus once it is up
       await pick('Scaling', typed);
       if (SHOTS && typed === 'Each') await p.shot(path.join(SHOTS, 'sheet-editor-export.png'), false);
       for (const f of fs.readdirSync(down)) fs.rmSync(path.join(down, f), { force: true });
@@ -400,6 +462,23 @@ try {
     const fit = info(await save('All'));
     const one = info(await save('Each'));
     report(actual.pages > fit.pages && fit.pages >= one.pages && one.pages === 1, `the editor's PDF scaling: actual ${actual.pages} pages, all columns ${fit.pages}, one page ${one.pages}`);
+    const lines = "[...document.querySelectorAll('.ed-sheet-dlg--export .ed-sheet-check')].find((l) => l.textContent === 'Gridlines').querySelector('input')";
+    for (const scaling of ['All', 'Each']) {
+      const withLines = ink(await save(scaling));
+      await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.openExport('pdf')");
+      await until(`!!(${lines})`, 15000);
+      await click(lines);
+      await p.key('Escape', { code: 27 });
+      const without = ink(await save(scaling));
+      report(without < withLines * 0.85, `gridlines off takes the lines away (${scaling}): ${withLines} to ${without}`);
+      await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.openExport('pdf')");
+      await until(`!!(${lines})`, 15000);
+      await click(lines);
+      await p.key('Escape', { code: 27 });
+    }
+    report((await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.addChart({ t: 'col', src: { r0: 0, c0: 5, r1: 11, c1: 5 } })")) !== null, 'a chart is inserted');
+    const charted = await save('Each');
+    report(info(charted).pages === 2 && ink(charted) > 0, `one page a sheet keeps the chart, on a page of its own: ${info(charted).pages} pages`);
   });
 
   await group('phone', async () => {
