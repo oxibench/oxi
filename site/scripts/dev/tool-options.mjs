@@ -94,7 +94,27 @@ const HELPERS = `(() => {
   const pdfText = async (b) => new TextDecoder('latin1').decode(await b.arrayBuffer());
   const boxes = async (b) => [...(await pdfText(b)).matchAll(/\\/MediaBox\\s*\\[\\s*0 0 ([\\d.]+) ([\\d.]+)/g)].map((m) => [Math.round(+m[1]), Math.round(+m[2])]);
   const zipNames = (u) => { const out = []; const dv = new DataView(u.buffer, u.byteOffset, u.byteLength); for (let i = 0; i + 46 < u.length; i++) if (dv.getUint32(i, true) === 0x02014b50) { const n = dv.getUint16(i + 28, true); out.push({ name: new TextDecoder().decode(u.subarray(i + 46, i + 46 + n)), flags: dv.getUint16(i + 8, true), method: dv.getUint16(i + 10, true), size: dv.getUint32(i + 24, true) }); i += 45; } return out; };
-  window.__o = { sleep, waitFor, file, canvas, blobOf, png, jpg, wav, engine, video, videoInfo, set, drop, open, act, status, convert, keys, bytes, image, audio, wavHead, pdfText, boxes, zipNames, root, got };
+  /** A tool page: add files, set the named options in order, run, download every result. */
+  async function tool(id, files, opts, wait = 180000) {
+    localStorage.removeItem('oxi-prefs');
+    await open(id);
+    await waitFor(() => !/Checking the in-browser engine/.test(root().textContent), 30000);
+    drop(files);
+    await sleep(400);
+    for (const [k, v] of Object.entries(opts || {})) {
+      const el = await waitFor(() => { const e = root().querySelector('[name="' + k + '"]'); return e && (e.tagName !== 'SELECT' || [...e.options].some((x) => x.value === String(v))) && e; }, 8000).catch(() => { throw new Error('no option ' + k + ' = ' + v); });
+      set(el, v);
+    }
+    await waitFor(() => !act().disabled, 20000);
+    act().click();
+    await sleep(100);
+    await waitFor(() => !act().classList.contains('is-busy') && !root().querySelector('.sx-status--busy') && (root().querySelector('.sx-res__item') || root().querySelector('.sx-status--err, .sx-status--ok, .sx-status--warn')), wait);
+    await sleep(200);
+    got.length = 0;
+    for (const li of root().querySelectorAll('.sx-res__item')) li.querySelector('.sx-res__acts button, button').click();
+    return { out: got.slice(), status: status() };
+  }
+  window.__o = { tool, sleep, waitFor, file, canvas, blobOf, png, jpg, wav, engine, video, videoInfo, set, drop, open, act, status, convert, keys, bytes, image, audio, wavHead, pdfText, boxes, zipNames, root, got };
 })()`;
 
 const CASES = [];
@@ -222,6 +242,64 @@ C('convert: font to WOFF2 keeping only Latin, or only typed characters', `
   const all = await o.convert([font()], 'woff2'), latin = await o.convert([font()], 'woff2', { subset: 'latin' }), some = await o.convert([font()], 'woff2', { subset: 'text', subsetText: 'abc' });
   const s = [all, latin, some].map((r) => r.out[0]?.blob.size);
   return { ok: s[0] > s[1] && s[1] > s[2] && s[2] > 100, info: [s, latin.err, some.err] };`);
+
+/* ---------------------------------------------------------------- video, audio, archive and sheet tools */
+C('tool video-to-gif: play once', `
+  const r = await o.tool('video-to-gif', [await o.video()], { duration: '1', loop: 'once' });
+  const t = new TextDecoder('latin1').decode(await o.bytes(r.out[0].blob));
+  return { ok: t.startsWith('GIF89a') && !t.includes('NETSCAPE'), info: r.status };`);
+C('tool video-compress: a size goal is met, smaller picture if needed, and a frame rate cap', `
+  const long = [await o.video('a.mp4'), await o.video('b.mp4'), await o.video('c.mp4')];
+  const big = o.canvas(1280, 720, () => {});
+  const frames = [];
+  for (let i = 0; i < 20; i++) { const g = big.getContext('2d'); const d = g.createImageData(1280, 720); for (let k = 0; k < d.data.length; k += 4) { d.data[k] = (k * 7 + i * 31) % 256; d.data[k + 1] = (k / 5120 + i * 11) % 256; d.data[k + 2] = Math.random() * 255; d.data[k + 3] = 255; } g.putImageData(d, 0, 0); frames.push(o.file(await (await o.blobOf(big, 'image/png')).arrayBuffer(), 'n' + i + '.png', 'image/png')); }
+  const src = (await o.engine({ pipeline: { steps: [{ tool: 'video.from-frames', opts: { fps: 10 } }] } }, frames)).outs[0];
+  const f = o.file(await src.arrayBuffer(), 'noise.mp4', 'video/mp4');
+  const r = await o.tool('video-compress', [f], { goal: 'custom', goal_mb: '0.3', fps: '15', size: '0' });
+  const size = r.out[0]?.blob.size;
+  return { ok: f.size > 600000 && size > 30000 && size <= 300000, info: [f.size, size, r.status] };`);
+C('tool video-compress: an impossible goal says why', `
+  const r = await o.tool('video-compress', [await o.video()], { goal: 'custom', goal_mb: 'abc' });
+  return { ok: !r.out.length && /megabytes/.test(r.status), info: r.status };`);
+C('tool video-frames: one picture every N seconds', `
+  const r = await o.tool('video-frames', [await o.video()], { every: '0.5' });
+  return { ok: r.out.length === 4, info: [r.out.length, r.status] };`);
+C('tool audio-convert: sample rate, mono and loudness', `
+  const r = await o.tool('audio-convert', [o.wav(3, 44100, 2, 'q.wav', 0.02)], { to: 'flac', rate: '16000', channels: 'mono', loudness: '-14' });
+  const back = (await o.engine({ format: 'wav' }, [o.file(await r.out[0].blob.arrayBuffer(), 'x.flac')])).outs[0];
+  const h = await o.wavHead(back), a = await o.audio(back);
+  return { ok: h.ch === 1 && h.rate === 16000 && a.peak > 0.12, info: [h, a, r.status] };`);
+C('tool audio-trim: fades with a cut, and a fade alone', `
+  const r = await o.tool('audio-trim', [o.wav(3)], { start: '1', end: '2', out: 'wav', fade_in: '0.5' });
+  const d = new DataView(await r.out[0].blob.arrayBuffer());
+  const early = Math.max(...Array.from({ length: 200 }, (_, i) => Math.abs(d.getInt16(44 + i * 4, true))));
+  const h = await o.wavHead(r.out[0].blob);
+  const f = await o.tool('audio-trim', [o.wav(2)], { fade_out: '1', out: 'wav' });
+  return { ok: Math.abs(h.secs - 1) < 0.02 && early < 200 && Math.abs((await o.wavHead(f.out[0].blob)).secs - 2) < 0.02, info: [h, early, r.status, f.status] };`);
+C('tool 7z-extract: a locked ZIP needs its password', `
+  const zip = (await o.engine({ password: 'k', pipeline: { steps: [{ tool: 'archive.create', opts: { format: 'zip', encrypt: true } }] } }, [o.file(new TextEncoder().encode('secret text'), 'a.txt')])).outs[0];
+  const f = o.file(await zip.arrayBuffer(), 'l.zip');
+  const no = await o.tool('7z-extract', [f]), yes = await o.tool('7z-extract', [f], { zpass: 'k' });
+  return { ok: !no.out.length && yes.out.length === 1 && await yes.out[0].blob.text() === 'secret text', info: [no.status, yes.status] };`);
+C('tool xlsx-to-csv: delimiter, a chosen sheet and all sheets', `
+  const book = async () => {
+    const enc = new TextEncoder();
+    const sheet = (v) => '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>n</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>' + v + '</t></is></c><c r="B2"><v>1</v></c></row></sheetData></worksheet>';
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const files = [
+      ['[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'],
+      ['_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+      ['xl/workbook.xml', '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="' + R + '"><sheets><sheet name="North" sheetId="1" r:id="rId1"/><sheet name="South" sheetId="2" r:id="rId2"/></sheets></workbook>'],
+      ['xl/_rels/workbook.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + R + '/worksheet" Target="worksheets/sheet2.xml"/></Relationships>'],
+      ['xl/worksheets/sheet1.xml', sheet('alpha')], ['xl/worksheets/sheet2.xml', sheet('beta')],
+    ];
+    const zip = await window.OXI_BUILD_ZIP(files.map(([name, t]) => ({ name, bytes: enc.encode(t) })));
+    return o.file(await (zip instanceof Blob ? zip : new Blob([zip])).arrayBuffer(), 'book.xlsx');
+  };
+  const one = await o.tool('xlsx-to-csv', [await book()], { sheet: 'South', delimiter: ';' });
+  const all = await o.tool('xlsx-to-csv', [await book()], { sheet: '*' });
+  const t = [await one.out[0].blob.text(), ...await Promise.all(all.out.map((x) => x.blob.text()))];
+  return { ok: t[0] === 'name;n\\nbeta;1\\n' && all.out.length === 2 && all.out[0].name === 'book-North.csv' && all.out[1].name === 'book-South.csv' && t[2].includes('beta'), info: [t, all.out.map((x) => x.name), one.status, all.status] };`);
 
 let fails = 0, passes = 0;
 const b = await launch();
