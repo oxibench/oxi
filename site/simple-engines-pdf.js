@@ -1132,7 +1132,7 @@
   const contentStream = (str) => new PdfStream(new PdfDict(), latin1Bytes(str));
 
   /* ================================================================ generators */
-  const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792] };
+  const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008], a3: [841.89, 1190.55], a5: [419.53, 595.28] };
 
   function wrapLine(line, maxW, fontSize) {
     const enc = (s) => encodeWinAnsi(s).bytes;
@@ -1250,7 +1250,7 @@
     const o = opts || {};
     if (!Array.isArray(images) || !images.length) throw ERR.arg("Add at least one image.");
     if (images.length > LIMITS.maxPages) throw ERR.limit("Too many images.");
-    const sizeKey = o.pageSize === "a4" || o.pageSize === "letter" ? o.pageSize : "fit";
+    const sizeKey = Object.prototype.hasOwnProperty.call(PAGE_SIZES, o.pageSize) ? o.pageSize : "fit";
     const margin = Math.max(0, Math.min(288, Number(o.margin) || 0));
     const orient = o.orientation === "portrait" || o.orientation === "landscape" ? o.orientation : "auto";
     const w = new PdfWriter();
@@ -1279,10 +1279,13 @@
         if (landscape) [PW, PH] = [PH, PW];
       }
       const boxW = Math.max(1, PW - margin * 2), boxH = Math.max(1, PH - margin * 2);
-      const scale = sizeKey === "fit" ? 1 : Math.min(boxW / natW, boxH / natH);
+      // "cover" fills the box and lets the page's margin clip the overflow.
+      const cover = o.fit === "cover" && sizeKey !== "fit";
+      const scale = sizeKey === "fit" ? 1 : (cover ? Math.max : Math.min)(boxW / natW, boxH / natH);
       const dw = natW * scale, dh = natH * scale;
       const x = (PW - dw) / 2, y = (PH - dh) / 2;
-      const content = `q ${fmtNum(dw)} 0 0 ${fmtNum(dh)} ${fmtNum(x)} ${fmtNum(y)} cm /Im0 Do Q\n`;
+      const clip = cover ? `${fmtNum(margin)} ${fmtNum(margin)} ${fmtNum(boxW)} ${fmtNum(boxH)} re W n ` : "";
+      const content = `q ${clip}${fmtNum(dw)} 0 0 ${fmtNum(dh)} ${fmtNum(x)} ${fmtNum(y)} cm /Im0 Do Q\n`;
       kids.push(w.add(new PdfDict({
         Type: N("Page"), Parent: pagesRef, MediaBox: [0, 0, PW, PH],
         Resources: new PdfDict({ XObject: new PdfDict({ Im0: imgRef }), ProcSet: [N("PDF"), N(comps === 1 ? "ImageB" : "ImageC")] }),
@@ -1294,6 +1297,49 @@
     const info = new PdfDict({ Producer: strFromText("Oxibench browser-local PDF engine") });
     if (o.title) info.set("Title", strFromText(String(o.title).slice(0, 500)));
     return w.finish(catRef, { info: w.add(info), version: "1.4" });
+  }
+
+  /** A picture as the PDF writer wants it: JPEG bytes (a plain JPEG goes in untouched) or exact RGB for
+   *  PNG, GIF and BMP. Used by Images to PDF and by the converter. */
+  async function imageForPdf(file, o) {
+    const { quality = 0.9, lossless = true, rot = 0 } = o || {};
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const ji = jpegInfo(bytes);
+    // PNG, GIF and BMP are usually screenshots, drawings or scans of text: keep their pixels exact.
+    const sharp = lossless && !ji && (/^image\/(png|gif|bmp)$/.test(file.type) || /\.(png|gif|bmp)$/i.test(file.name || ""));
+    if (!rot && ji && (ji.components === 1 || ji.components === 3) && ji.orientation === 1 && ji.w * ji.h <= LIMITS.maxImagePixels) {
+      return { jpegBytes: bytes, w: ji.w, h: ji.h, components: ji.components };
+    }
+    let bmp;
+    try { bmp = await createImageBitmap(new Blob([bytes], { type: file.type || "image/png" }), { imageOrientation: "from-image" }); } catch {
+      throw ERR.arg(`${file.name} could not be read as an image by this browser.`);
+    }
+    if (bmp.width * bmp.height > LIMITS.maxImagePixels) { bmp.close(); throw ERR.limit(`${file.name} is larger than 80 megapixels.`); }
+    const scale = Math.min(1, 8000 / Math.max(bmp.width, bmp.height));
+    const iw = Math.max(1, Math.round(bmp.width * scale)), ih = Math.max(1, Math.round(bmp.height * scale));
+    const turned = rot % 180 !== 0;
+    const cw = turned ? ih : iw, ch = turned ? iw : ih;
+    const canvas = document.createElement("canvas");
+    canvas.width = cw; canvas.height = ch;
+    const g = canvas.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, cw, ch);
+    g.translate(cw / 2, ch / 2);
+    g.rotate((rot * Math.PI) / 180);
+    g.drawImage(bmp, -iw / 2, -ih / 2, iw, ih);
+    bmp.close();
+    if (sharp && cw * ch <= 25e6) {
+      const px = g.getImageData(0, 0, cw, ch).data;
+      canvas.width = canvas.height = 0;
+      const rgb = new Uint8Array(cw * ch * 3);
+      for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+      const z = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+      return { flateBytes: z, w: cw, h: ch, components: 3 };
+    }
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
+    canvas.width = canvas.height = 0;
+    if (!blob) throw ERR.arg(`${file.name} could not be encoded.`);
+    return { jpegBytes: new Uint8Array(await blob.arrayBuffer()), w: cw, h: ch, components: 3 };
   }
 
   /* JPEG SOF + EXIF orientation reader (for pass-through embedding). */
@@ -2531,7 +2577,7 @@
 
   const CORE = {
     PdfError, LIMITS,
-    buildPdfFromJpegs, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
+    buildPdfFromJpegs, imageForPdf, recompressImages, mergePdfs, splitPdf, splitPdfPages, rotatePdf, rotatePagesPdf, extractPdfImages, stampPdf, extractPdfText, textToPdf, makeSamplePdf,
     inspectPdf, parsePageRanges, describePages, jpegInfo, encodeWinAnsi, setInflater, tryRun,
     _internal: { PdfWriter, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfDoc, Lexer, parseValue, openDoc, N, applyPredictor, lzwDecode, decodeStream },
   };
@@ -3282,7 +3328,10 @@
     const { el } = kit;
     const modeP = ctx.prefs("mode", "extract");
     const everyP = ctx.prefs("every", 1);
-    let mode = ["extract", "every", "ranges"].includes(modeP.get()) ? modeP.get() : "extract";
+    let mode = ["extract", "every", "ranges", "size"].includes(modeP.get()) ? modeP.get() : "extract";
+    const sizeP = ctx.prefs("maxMb", 5);
+    const sizeIn = el("input", { type: "number", class: "sx-w-num", min: "0.1", step: "0.5", value: String(sizeP.get() || 5), "data-opt": "maxMb" });
+    const sizeMsg = el("p", { class: "pt-hint", role: "status" });
     let entry = null, grid = null;
     const gridHost = el("div", {});
     const note = kit.previewNote();
@@ -3294,13 +3343,14 @@
     const picks = quickPicks(kit, sel, () => (entry ? entry.info.pages : 0));
 
     const everyRow = el("div", {}, kit.field("Pages per file", everyIn), everyMsg);
+    const sizeRow = el("div", {}, kit.field("Largest file size (MB)", sizeIn), sizeMsg);
     const groupsRow = el("div", {}, kit.field("One range per file, separated by commas", groupsIn), groupsMsg);
     const sepP = ctx.prefs("separate", false);
     const sepCb = el("input", { type: "checkbox", checked: Boolean(sepP.get()), "data-opt": "separate" });
     sepCb.addEventListener("change", () => { sepP.set(sepCb.checked); refresh(); });
     const extractRow = el("div", {}, kit.field("Pages to keep", sel.rangeIn), sel.msg,
       el("label", { class: "sx-check" }, sepCb, "Save each selected page as its own PDF"));
-    const modeSeg = kit.segmented([["extract", "Extract"], ["every", "Every N"], ["ranges", "Ranges"]], mode, (v) => { mode = v; modeP.set(v); buildGrid(); refresh(); }, "How to split");
+    const modeSeg = kit.segmented([["extract", "Extract"], ["every", "Every N"], ["ranges", "Ranges"], ["size", "By size"]], mode, (v) => { mode = v; modeP.set(v); buildGrid(); refresh(); }, "How to split");
     const help = el("p", { class: "pt-hint" });
 
     /* what the current settings would produce: { files: [{pages}], error?, msg } */
@@ -3324,6 +3374,12 @@
         for (let i = 1; i <= total; i += n) files.push({ pages: Array.from({ length: Math.min(n, total - i + 1) }, (_, k) => i + k) });
         if (files.length > MAX_SPLIT_FILES) return { files: null, error: true, msg: `That makes ${files.length} files; the most is ${MAX_SPLIT_FILES}. Use more pages per file.` };
         return { files, msg: `${kit.plural(files.length, "file")}${files.length > 1 ? ` of ${n} page${n === 1 ? "" : "s"} (the last may be shorter)` : ""}` };
+      }
+      if (mode === "size") {
+        const mb = Number(sizeIn.value);
+        if (!Number.isFinite(mb) || mb < 0.1) return { files: null, error: true, msg: "Enter 0.1 MB or more." };
+        // How the pages fall into files is only known by writing them, so the button does that.
+        return { files: [], bySize: Math.round(mb * 1e6), msg: `Pages stay in order; each file holds as many as fit. This PDF is ${ctx.fmtBytes(entry.size)}.` };
       }
       const parts = groupsIn.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
       if (!parts.length) return { files: null, msg: "Type one range per file, like 1-3, 4-6, 7-." };
@@ -3361,9 +3417,11 @@
       sel.msg.hidden = mode !== "extract";
       help.textContent = mode === "extract" ? "Examples: 1-3, 5 · 4- (to the end) · odd · even · 5-1 (reversed). The order you type is kept."
         : mode === "every" ? "Every file gets this many pages, in order."
-          : "Each range becomes its own PDF. Ranges may overlap.";
+          : mode === "size" ? "For e-mail and upload limits." : "Each range becomes its own PDF. Ranges may overlap.";
       last = plan();
       if (mode === "every") { everyMsg.textContent = last.msg || ""; everyMsg.classList.toggle("is-warn", Boolean(last.error)); }
+      sizeRow.hidden = mode !== "size";
+      if (mode === "size") { sizeMsg.textContent = last.msg || ""; sizeMsg.classList.toggle("is-warn", Boolean(last.error)); }
       if (mode === "ranges") { groupsMsg.textContent = last.msg || ""; groupsMsg.classList.toggle("is-warn", Boolean(last.error)); }
       groupsIn.classList.toggle("is-invalid", mode === "ranges" && Boolean(last.error));
       if (grid) grid.update();
@@ -3373,18 +3431,43 @@
         sel.msg.textContent = `Nothing picked: every page becomes its own PDF (${kit.plural(entry.info.pages, "file")}). Click pages to extract only those.`;
         sel.msg.classList.remove("is-warn");
       }
-      act.setLabel(!last.files ? (mode === "extract" ? "Extract pages" : "Split PDF")
+      act.setLabel(last.bySize ? "Split by size" : !last.files ? (mode === "extract" ? "Extract pages" : "Split PDF")
         : last.everyPage ? `Split into ${kit.plural(n, "PDF")}`
           : mode === "extract" && n === 1 ? `Extract ${kit.plural(last.files[0].pages.length, "page")}` : `Split into ${kit.plural(n, "PDF")}`);
     }
     everyIn.addEventListener("input", () => { everyP.set(Number(everyIn.value) || 1); refresh(); });
     groupsIn.addEventListener("input", refresh);
+    sizeIn.addEventListener("input", () => { if (Number(sizeIn.value) >= 0.1) sizeP.set(Number(sizeIn.value)); refresh(); });
+
+    /** Consecutive pages in as few files as fit the limit (a single page over it gets a file of its own). */
+    async function groupsBySize(limit) {
+      const total = entry.info.pages, files = [];
+      for (let start = 1; start <= total;) {
+        const range = (n) => Array.from({ length: n }, (_, k) => start + k);
+        const size = async (n) => (await splitPdf(entry.bytes, range(n))).length;
+        let fit = 1, over = 0;
+        // Double until too big, then halve the gap.
+        for (let n = 2; start + n - 1 <= total; n *= 2) { if (await size(n) <= limit) fit = n; else { over = n; break; } }
+        if (!over) over = total - start + 2;
+        while (over - fit > 1) {
+          const mid = (fit + over) >> 1;
+          if (await size(mid) <= limit) fit = mid; else over = mid;
+        }
+        files.push({ pages: range(fit) });
+        if (files.length > MAX_SPLIT_FILES) throw new Error(`That makes more than ${MAX_SPLIT_FILES} files. Allow a larger size.`);
+        start += fit;
+        ctx.status("busy", `Measuring… page ${start - 1} of ${total}`, { progress: (start - 1) / total });
+        await tick();
+      }
+      return files;
+    }
 
     const act = ctx.action({
       label: "Extract pages",
       run: kit.guard(async () => {
         const p = plan();
         if (!p.files || !entry) throw new Error("Choose pages first.");
+        if (p.bySize) p.files = await groupsBySize(p.bySize);
         const base = kit.baseName(entry.name);
         const outs = [];
         const used = new Set();
@@ -3410,8 +3493,10 @@
           }
         }
         if (outs.length === 1) outs[0].before = entry.size;
+        const big = p.bySize ? outs.filter((o) => o.bytes.length > p.bySize).length : 0;
         const box = ctx.results(outs, { title: outs.length === 1 ? `Extracted ${kit.plural(p.files[0].pages.length, "page")}` : `Split into ${kit.plural(outs.length, "PDF")}`, zipName: `${base}-split.zip` });
         kit.pictureResults(box, outs, 12);
+        if (big) ctx.status("warn", `${big === 1 ? "1 page is" : `${big} pages are`} larger than the limit on their own. Compress the PDF to shrink them.`);
       }),
     });
 
@@ -3428,7 +3513,7 @@
       },
       onClear: () => { entry = null; sel.reset(0); buildGrid(); refresh(); },
     });
-    ctx.options("Split", modeSeg, el("div", { style: { marginTop: "12px", display: "grid", gap: "8px" } }, extractRow, everyRow, groupsRow, help));
+    ctx.options("Split", modeSeg, el("div", { style: { marginTop: "12px", display: "grid", gap: "8px" } }, extractRow, everyRow, groupsRow, sizeRow, help));
     ctx.output("Result");
     refresh();
   };
@@ -3962,12 +4047,15 @@
     const { el } = kit;
     const list = [];
     const P = (k, d) => ctx.prefs(k, d);
-    const sizeP = P("page", "a4"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90), losslessP = P("lossless", true), eachP = P("each", false);
+    const sizeP = P("page", "a4"), fitP = P("fit", "contain"), orientP = P("orientation", "auto"), marginP = P("margin", "18"), qualP = P("quality", 90), losslessP = P("lossless", true), eachP = P("each", false);
     let each = Boolean(eachP.get());
     const losslessCb = el("input", { type: "checkbox", checked: Boolean(losslessP.get()), "data-opt": "lossless" });
     losslessCb.addEventListener("change", () => losslessP.set(losslessCb.checked));
     let pageSize = ["a4", "letter", "fit"].includes(sizeP.get()) ? sizeP.get() : "a4";
     let orient = ["auto", "portrait", "landscape"].includes(orientP.get()) ? orientP.get() : "auto";
+    let fit = fitP.get() === "cover" ? "cover" : "contain";
+    // Fit only means something on a paper size; "Fit image" pages are the picture itself.
+    const fitWrap = el("div", { style: { marginTop: "12px" }, hidden: pageSize === "fit" }, kit.field("Image on the page", kit.segmented([["contain", "Whole image"], ["cover", "Fill page (crops)"]], fit, (v) => { fit = v; fitP.set(v); }, "Image on the page")));
     const ul = el("ul", { class: "pt-list", "aria-label": "Images, one per page, in order" });
     const live = el("div", { class: "pt-live", role: "status", "aria-live": "polite" });
     const hint = el("p", { class: "pt-hint", role: "status" });
@@ -4025,46 +4113,6 @@
       }
       draw();
     }
-    async function toJpeg(f, quality, lossless) {
-      const file = f.file;
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const ji = jpegInfo(bytes);
-      // PNG, GIF and BMP are usually screenshots, drawings or scans of text: keep their pixels exact.
-      const sharp = lossless && !ji && (/^image\/(png|gif|bmp)$/.test(file.type) || /\.(png|gif|bmp)$/i.test(file.name || ""));
-      if (!f.rot && ji && (ji.components === 1 || ji.components === 3) && ji.orientation === 1 && ji.w * ji.h <= LIMITS.maxImagePixels) {
-        return { jpegBytes: bytes, w: ji.w, h: ji.h, components: ji.components };
-      }
-      let bmp;
-      try { bmp = await createImageBitmap(new Blob([bytes], { type: file.type || "image/png" }), { imageOrientation: "from-image" }); } catch {
-        throw ERR.arg(`${file.name} could not be read as an image by this browser.`);
-      }
-      if (bmp.width * bmp.height > LIMITS.maxImagePixels) { bmp.close(); throw ERR.limit(`${file.name} is larger than 80 megapixels.`); }
-      const scale = Math.min(1, 8000 / Math.max(bmp.width, bmp.height));
-      const iw = Math.max(1, Math.round(bmp.width * scale)), ih = Math.max(1, Math.round(bmp.height * scale));
-      const turned = f.rot % 180 !== 0;
-      const cw = turned ? ih : iw, ch = turned ? iw : ih;
-      const canvas = document.createElement("canvas");
-      canvas.width = cw; canvas.height = ch;
-      const g = canvas.getContext("2d");
-      g.fillStyle = "#fff";
-      g.fillRect(0, 0, cw, ch);
-      g.translate(cw / 2, ch / 2);
-      g.rotate((f.rot * Math.PI) / 180);
-      g.drawImage(bmp, -iw / 2, -ih / 2, iw, ih);
-      bmp.close();
-      if (sharp && cw * ch <= 25e6) {
-        const px = g.getImageData(0, 0, cw, ch).data;
-        canvas.width = canvas.height = 0;
-        const rgb = new Uint8Array(cw * ch * 3);
-        for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
-        const z = new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
-        return { flateBytes: z, w: cw, h: ch, components: 3 };
-      }
-      const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
-      canvas.width = canvas.height = 0;
-      if (!blob) throw ERR.arg(`${file.name} could not be encoded.`);
-      return { jpegBytes: new Uint8Array(await blob.arrayBuffer()), w: cw, h: ch, components: 3 };
-    }
     const act = ctx.action({
       label: "Create PDF",
       run: kit.guard(async () => {
@@ -4076,11 +4124,11 @@
             if (cancelled || kit.isDisposed()) throw Object.assign(new Error("Cancelled."), { code: "E-CANCELLED" });
             ctx.status("busy", `Reading image ${i + 1} of ${list.length}…`, { progress: i / list.length });
             act.setProgress(i / list.length);
-            imgs.push(await toJpeg(list[i], Number(qIn.value) / 100, losslessCb.checked));
+            imgs.push(await imageForPdf(list[i].file, { quality: Number(qIn.value) / 100, lossless: losslessCb.checked, rot: list[i].rot }));
           }
           ctx.status("busy", "Building the PDF…");
           await tick();
-          const layout = { pageSize, orientation: orient, margin: Number(marginSel.value) };
+          const layout = { pageSize, orientation: orient, margin: Number(marginSel.value), fit };
           if (each && list.length > 1) {
             const used = new Set();
             const files = imgs.map((im, i) => {
@@ -4105,7 +4153,8 @@
       ctx.fileDrop({ accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif", multiple: true, label: "Drop images here or click to add", hint: "JPEGs are embedded as they are, without recompression.", onFiles: add }),
       ul, el("div", { class: "pt-tools" }, tools, cancelBtn), hint, live);
     ctx.options("Page",
-      kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"], ["fit", "Fit image"]], pageSize, (v) => { pageSize = v; sizeP.set(v); }, "Page size")),
+      kit.field("Page size", kit.segmented([["a4", "A4"], ["letter", "Letter"], ["fit", "Fit image"]], pageSize, (v) => { pageSize = v; sizeP.set(v); fitWrap.hidden = v === "fit"; }, "Page size")),
+      fitWrap,
       el("div", { style: { marginTop: "12px" } }, kit.field("Orientation", kit.segmented([["auto", "Auto"], ["portrait", "Portrait"], ["landscape", "Landscape"]], orient, (v) => { orient = v; orientP.set(v); }, "Orientation"))),
       el("div", { style: { marginTop: "12px" } }, kit.field("Margin", marginSel)),
       el("div", { style: { marginTop: "12px" } }, kit.field("Save as", kit.segmented([[false, "One PDF"], [true, "A PDF per image"]], each, (v) => { each = v; eachP.set(v); refresh(); }, "Save as"))),

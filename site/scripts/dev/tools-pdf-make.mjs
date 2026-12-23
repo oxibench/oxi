@@ -365,13 +365,13 @@ export async function images(T) {
   T.ok('images: "Fit image" pages match the pictures (px × 0.75), the turned JPEG is now 200x100', JSON.stringify(r.pages.map((x) => `${Math.round(x.w)}x${Math.round(x.h)}`)) === JSON.stringify(['90x90', '150x75', '150x75']) && r.images.some((x) => x.w === 200 && x.h === 100), JSON.stringify(r.pages.map((x) => `${x.w}x${x.h}`)) + JSON.stringify(r.images));
   T.ok('images: the File name option is used', (await resultNames(p))[0] === 'photos.pdf', JSON.stringify(await resultNames(p)));
   // a PDF per image
-  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg')][2].querySelectorAll('button')[1].click()`);
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg button')].find((b) => b.textContent === 'A PDF per image').click()`);
   T.ok('images: "A PDF per image" relabels the action and hides the file name', /Create 3 PDFs/.test((await railBtn(p)).label) && await p.ev(`document.querySelector('${opts} input[placeholder=Automatic]').closest('[hidden]') !== null`), (await railBtn(p)).label);
   await clearBlobs(p);
   await run(p);
   const each = await pdfBlobs(p);
   T.ok('images: one 1-page PDF per image, named after each image', JSON.stringify(await resultNames(p)) === JSON.stringify(['c.pdf', 'a.pdf', 'b.pdf']) && each.length >= 3 && each.slice(-3).every((b) => readPdf(b).pages.length === 1), JSON.stringify(await resultNames(p)));
-  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg')][2].querySelectorAll('button')[0].click()`);
+  await p.ev(`[...document.querySelectorAll('${opts} .sx-seg button')].find((b) => b.textContent === 'One PDF').click()`);
   await p.ev(`(() => { const c = document.querySelector('${opts} input[data-opt=lossless]'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await clearBlobs(p);
   await run(p);

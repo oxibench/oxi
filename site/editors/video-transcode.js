@@ -126,13 +126,25 @@
     const p = await probe(file);
     if (!p) return null;
     const { d, info } = p;
-    const st = stretch(info, opts);
+    let st = stretch(info, opts);
     if (!st) return null;
+    // opts.videoBytes (a file size goal) sets the bitrate; a picture too big for it is made smaller, since a
+    // sharp small frame looks better than a blocky large one.
+    const goalRate = (s) => (Number(opts.videoBytes) * 8) / (s.n / s.fps);
+    if (opts.videoBytes > 0) {
+      for (const side of [1080, 720, 480, 360, 240]) {
+        if (goalRate(st) >= st.W * st.H * st.fps * 0.03) break;
+        if (Math.min(st.W, st.H) <= side) continue;
+        st = stretch(info, { ...opts, maxSide: side });
+      }
+    }
     const { t0, a, fps, W, H, n, draw } = st;
     // opts.bpp (bits per pixel per frame) sets the bitrate for a copy people keep (Compress
     // video); without it the copy is a near-lossless intermediate for the engine.
     const bpp = Number(opts.bpp) > 0 ? Number(opts.bpp) : 0;
-    const vbps = bpp
+    const vbps = opts.videoBytes > 0
+      ? Math.min(40e6, Math.max(40e3, Math.round(goalRate(st))))
+      : bpp
       ? Math.min(40e6, Math.max(150e3, Math.round(W * H * fps * bpp)))
       : Math.min(40e6, Math.max(2e6, Math.round(W * H * fps * 0.2)));
     const picked = await NS.pickCodecs("mp4", W, H, fps, vbps, 128000);
