@@ -400,13 +400,19 @@ fn wrap_handles_newlines_and_long_words() {
     // NaN width disables wrapping; zero width still makes progress.
     assert_eq!(text::wrap("a b c", &font, f32::NAN).len(), 1);
     assert_eq!(text::wrap("abc", &font, 0.0).len(), 3);
-    // Long paragraphs stay fast: wrapping is linear in the text length.
-    let big = "lorem ipsum dolor sit amet ".repeat(4000);
-    let start = std::time::Instant::now();
-    assert_eq!(text::wrap(&big, &font, f32::INFINITY).len(), 1);
-    let lines = text::wrap(&big, &font, 300.0);
-    assert!(lines.len() > 100 && lines.iter().all(|l| l.width <= 300.0));
-    assert!(start.elapsed().as_secs() < 20);
+    // Wrapping is linear in the text length: 8 times the text may not take
+    // anything near the 64 times of a quadratic one. A ratio, not seconds, so
+    // slow machines pass.
+    let timed = |words: usize| {
+        let big = "lorem ipsum dolor sit amet ".repeat(words);
+        let start = std::time::Instant::now();
+        assert_eq!(text::wrap(&big, &font, f32::INFINITY).len(), 1);
+        let lines = text::wrap(&big, &font, 300.0);
+        assert!(lines.len() > words / 40 && lines.iter().all(|l| l.width <= 300.0));
+        start.elapsed()
+    };
+    let (short, long) = (timed(100), timed(800));
+    assert!(long < short * 30, "{short:?} for 100, {long:?} for 800");
     // Windows line endings.
     assert_eq!(text::wrap("a\r\nb", &font, 100.0)[0].text, "a");
 }
