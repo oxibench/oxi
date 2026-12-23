@@ -123,7 +123,7 @@ window.__a = (() => {
   const find = (sel, text) => [...root().querySelectorAll(sel)].find((e) => (!text || new RegExp(text).test(e.textContent)) && e.getClientRects().length);
   /** Centre of an element, scrolled into view, for a trusted click. */
   async function point(sel, text) {
-    const e = await waitFor(() => { const x = find(sel, text); return x && !x.disabled ? x : null; }, 20000);
+    const e = await waitFor(() => { const x = find(sel, text); return x && !x.disabled ? x : null; }, 20000).catch((err) => { throw new Error('no usable ' + sel + ' ' + text + ': ' + [...root().querySelectorAll(sel)].map((x) => x.textContent + ' disabled=' + x.disabled + ' shown=' + x.getClientRects().length).slice(0, 4).join('; ') + ' status=' + JSON.stringify(status()) + ' ' + err.message.slice(0, 20)); });
     await waitFor(() => !document.documentElement.classList.contains('theme-fading'), 5000); // a theme change after a screenshot
     e.scrollIntoView({ block: 'center' });
     await sleep(200);
@@ -204,6 +204,7 @@ async function shot(name) {
 
 const group = async (name, fn) => {
   if (!want(name)) return;
+  await p.setSize(1440, 900, false); // whatever the group before left
   try { await fn(); } catch (e) { ok(`${name}: ran to the end`, false, String(e.message || e).slice(0, 900)); }
 };
 
@@ -381,6 +382,7 @@ await group('speech', async () => {
   await shot('speech-error');
   // On a phone the banner sits far below the button: a failed run must bring it on screen.
   await p.setSize(390, 844, true);
+  await p.sleep(700); // the side menu slides away when the window becomes narrow
   await p.ev(`scrollTo(0, 0); 1`);
   await press('button', '^Transcribe');
   await waitDone(120000);
