@@ -50,12 +50,12 @@ const GLOBAL_SHORTS: &[char] = &['o', 'y', 'n', 'j', 'X', 'q', 'v', 'h', 'V', 'f
 
 const GUIDE: &[(&str, &str)] = &[
     ("installation.md", "Installation"),
-    ("cli.md", "Command-line tool"),
-    ("pipelines.md", "Pipelines"),
-    ("probe.md", "Probe"),
-    ("bindings.md", "Bindings"),
-    ("mcp.md", "MCP server"),
-    ("security.md", "Security"),
+    ("cli.md", "The oxi command line"),
+    ("pipelines.md", "Pipelines and recipes"),
+    ("probe.md", "Identify a file with oxi probe"),
+    ("bindings.md", "Python, Node.js, C and WebAssembly bindings"),
+    ("mcp.md", "MCP server for AI agents"),
+    ("security.md", "Security and limits"),
 ];
 
 const ENGINE_CHAPTERS: &[(&str, &str)] = &[
@@ -152,8 +152,9 @@ pub(crate) fn missing_links(src: &Path, summary: &str) -> Vec<String> {
 }
 
 fn summary_page(by: &BTreeMap<String, Vec<&dyn Tool>>) -> String {
-    let mut s =
-        String::from("# Summary\n\n[Introduction](introduction.md)\n\n# Using Oxibench\n\n");
+    let mut s = String::from(
+        "# Summary\n\n[Oxibench documentation](introduction.md)\n\n# Using Oxibench\n\n",
+    );
     for (path, title) in GUIDE {
         s.push_str(&format!("- [{title}]({path})\n"));
     }
@@ -161,7 +162,7 @@ fn summary_page(by: &BTreeMap<String, Vec<&dyn Tool>>) -> String {
     for (path, title) in ENGINE_CHAPTERS {
         s.push_str(&format!("- [{title}]({path})\n"));
     }
-    s.push_str("\n# Tools\n\n- [Overview](tools/index.md)\n");
+    s.push_str("\n# Tools\n\n- [All tools](tools/index.md)\n");
     for family in by.keys() {
         s.push_str(&format!(
             "  - [{}](tools/{family}.md)\n",
@@ -1005,7 +1006,7 @@ mod tests {
         std::fs::write(dir.join("introduction.md"), "# Hi\n").unwrap();
         let missing = missing_links(
             &dir,
-            "[Introduction](introduction.md)\n- [Nope](nope.md#section)\n",
+            "[Oxibench documentation](introduction.md)\n- [Nope](nope.md#section)\n",
         );
         assert_eq!(missing, vec!["nope.md".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);

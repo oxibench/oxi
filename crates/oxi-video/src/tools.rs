@@ -2,7 +2,7 @@
 
 use crate::decode;
 use crate::encode::{self, Av1Job, encode_av1};
-use crate::model::{Codec, Container, Load, Movie};
+use crate::model::{Codec, Container, Load, Movie, TrackKind};
 use crate::movie::{self, facts};
 use crate::ogg;
 use crate::util::{parse_time, usage};
@@ -214,6 +214,8 @@ struct RemuxOpts {
     /// Target container
     #[opt(required, choices = ["mp4", "mov", "webm", "mkv"])]
     format: String,
+    /// Leave the sound out
+    mute: bool,
 }
 
 pub struct Remux;
@@ -234,7 +236,11 @@ impl Tool for Remux {
     fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         let o = RemuxOpts::from_options(opts)?;
         let blob = one_blob(&inputs)?;
-        let movie = open_in(ctx, blob, Load::Samples)?;
+        let mut movie = open_in(ctx, blob, Load::Samples)?;
+        if o.mute {
+            movie::video_track(&movie)?;
+            movie.tracks.retain(|t| t.kind != TrackKind::Audio);
+        }
         let target = container_named(&o.format)?;
         let remuxed = movie::remux(ctx, &movie, target)?;
         let bytes = movie::mux(ctx, &remuxed)?;

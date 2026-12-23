@@ -11,14 +11,14 @@ Documents, spreadsheets, slides, PDF and data sources are covered in the other h
 | Images to PDF | no options at all | page size (same as image, A3, A4, A5, Letter, Legal), orientation, margin, whole or fill, one PDF or one each, JPEG quality, exact pixels |
 | Images to images | quality | width, height, percent, fit or crop, lossless WebP, ICO size, background for transparency, remove metadata |
 | Images to SVG | none | tracing style |
-| Video to video, audio, GIF, frames | few | trim, GIF width, frame rate and repeat, frames every N seconds |
+| Video to video, audio, GIF, frames | few | size, remove the sound, trim, GIF width, frame rate and repeat, frames every N seconds |
 | Audio | bitrate | sample rate, channels, trim, even out the volume, remove metadata |
 | Archives | none | level, password (ZIP), password of the original |
 | Fonts | none | keep only some characters |
 
 Defaults that changed: several images now make one PDF (`images.pdf`), and "same as the image" pages are sized at 96 dpi.
 
-Limits: only ZIP can be locked (the engine cannot encrypt 7z); video to video in the converter cannot resize or remove sound (Compress video can); video cuts land on keyframes.
+Limits: only ZIP can be locked (the engine cannot encrypt 7z); a new size re-encodes to H.264, so it is not offered for WebM; video cuts land on keyframes.
 
 ## Tool pages
 

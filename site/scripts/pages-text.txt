@@ -105,7 +105,7 @@ s Press Convert, then save the results one by one or together.
 o Convert to: formats that lose something, such as quality or layout, are marked
 o Options: these depend on the files and the target, for example page size and scaling for a spreadsheet to PDF, width and quality for pictures, bitrate and trim for audio, or a password for a ZIP
 o Preview first page: shows page 1 of the PDF your options would make
-l Audio cannot be saved as M4A or AAC, and video is moved between MP4, MOV, MKV and WebM without re-encoding.
+l Audio cannot be saved as M4A or AAC, and video is moved between MP4, MOV, MKV and WebM without re-encoding unless you choose a new size.
 l A PDF becomes a spreadsheet only where it holds tables, found from ruled lines or columns that line up.
 q Can I convert a whole folder at once? | Select or drop as many files as you like. Files that cannot become the chosen format are left out, and the list says which.
 q Why is a conversion marked as lossy? | Because the target cannot hold everything. A JPG has no transparency, and a CSV has no formatting, so that part is left behind.

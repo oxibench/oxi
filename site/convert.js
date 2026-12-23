@@ -420,7 +420,7 @@
     pdfSize: "fit", pdfOrient: "auto", pdfMargin: "0", pdfFit: "contain", pdfEach: "one", pdfQuality: 90, pdfExact: true,
     width: "", height: "", resizeBy: "", boxFit: "contain", iconSize: "256", background: "#ffffff", lossless: false, stripMeta: false, traceStyle: "poster",
     fps: "15", gifWidth: "480", loop: "forever", every: "", clipStart: "", clipEnd: "", channels: "", loudness: "",
-    level: "", password: "", srcPassword: "", subset: "", subsetText: "",
+    level: "", password: "", srcPassword: "", subset: "", subsetText: "", videoSize: "", sound: "keep",
   };
   /** Never remembered: page and sheet choices, a cut, a password or a character list belong to the files in the list. */
   const PER_FILE = ["pages", "sheets", "sheet", "clipStart", "clipEnd", "password", "srcPassword", "subsetText", "every"];
@@ -503,7 +503,7 @@
       if (VIDEO.includes(to)) {
         const cut = clipRange(o);
         if (cut) steps.push({ tool: "video.trim", opts: cut });
-        steps.push({ tool: "video.remux", opts: { format: to } });
+        steps.push({ tool: "video.remux", opts: o.sound === "mute" ? { format: to, mute: true } : { format: to } });
       } else if (to === "gif") {
         const start = seconds(o.start, "start") || 0;
         const dur = seconds(o.seconds, "length");
@@ -858,7 +858,7 @@
         report({ phase: "work", done: 0, total: 0, text: `Converting ${file.name}…` });
         const run = async (job, input, module) => {
           if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
-          handle = client.run(job, [input], {
+          handle = client.run(job, [].concat(input), {
             module,
             onEvent: (ev) => {
               if (ev.event === "progress") report({ phase: "work", done: Number(ev.done) || 0, total: Number(ev.total) || 0, text: ev.total ? `${ev.done} of ${ev.total} ${ev.unit || ""}${Number(ev.total) === 1 ? "" : "s"}` : `Working…` });
@@ -875,7 +875,9 @@
           }
           return outs;
         };
-        let outs = await run(plan.job, { name: file.name || `file.${EXT[from] || from}`, data }, mod.name);
+        const input = { name: file.name || `file.${EXT[from] || from}`, data };
+        const resize = kindOf(from) === "video" && VIDEO.includes(to) && to !== "webm" && Number(opts && opts.videoSize) > 0;
+        let outs = await (resize ? resizeVideo(input, plan.job, opts, (job, i) => run(job, i, mod.name), report, () => cancelled) : run(plan.job, input, mod.name));
         if (plan.next) {
           // The tables came out as JSON, keyed by table; a CSV or TSV file holds one of them each.
           const json = new Uint8Array(outs[0].data);
@@ -914,6 +916,49 @@
     })();
     p.cancel = () => { cancelled = true; if (handle) handle.cancel(); };
     return p;
+  }
+
+  /** The browser's own encoder (editors/video-transcode.js), loaded on first use. */
+  async function transcoder() {
+    if (!window.OXI_VIDEO || typeof window.OXI_VIDEO.toH264 !== "function") {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = new URL("editors/video-transcode.js", document.baseURI).href;
+        s.onload = resolve;
+        s.onerror = () => reject(codeErr("E-SITE-OFFLINE", navigator.onLine === false
+          ? "The video encoder has not been downloaded on this device yet. Connect once to use it offline."
+          : "Could not load the video encoder. Check your connection and try again."));
+        document.head.append(s);
+      });
+    }
+    return window.OXI_VIDEO;
+  }
+
+  /** A video at a smaller size: the engine cuts it, the browser encodes the picture, the engine puts the
+   *  original sound back and writes the container. */
+  async function resizeVideo(input, job, opts, run, report, cancelled) {
+    const steps = job.pipeline.steps;
+    let bytes = input.data;
+    if (steps.length > 1) bytes = (await run({ pipeline: { steps: steps.slice(0, -1) } }, { ...input, data: bytes }))[0].data;
+    const source = new File([bytes], input.name); // a copy: the buffers below go to the worker
+    const small = await (await transcoder()).toH264(source, {
+      start: 0, end: Infinity, maxSide: Number(opts.videoSize), bpp: 0.08, cancelled,
+      onProgress: (i, n) => report({ phase: "work", done: i, total: n, text: `Re-encoding: frame ${i} of ${n}` }),
+    });
+    if (cancelled()) throw codeErr("E-CANCELLED", "Cancelled.");
+    if (!small) {
+      await run({ pipeline: { steps: steps.slice(-1) } }, { name: input.name, data: await source.arrayBuffer() }); // a damaged file says so itself
+      throw codeErr("E-SITE-VIDEO-ENCODE", "This browser cannot re-encode this video.", "Use Safari, or Chrome or Edge on a Mac or Windows PC, or keep the original size.");
+    }
+    const last = steps[steps.length - 1];
+    const write = { ...job, pipeline: { steps: [last] } };
+    const picture = async () => ({ name: input.name, data: await small.arrayBuffer() });
+    if (!last.opts.mute) {
+      try {
+        return await run({ ...job, pipeline: { steps: [{ tool: "video.replace-audio" }, last] } }, [await picture(), { name: "sound", data: await source.arrayBuffer() }]);
+      } catch (e) { if (!e || e.code !== "E-VIDEO-NO-AUDIO") throw e; } // a silent video
+    }
+    return run(write, await picture());
   }
 
   /** Moments `every` seconds apart over the whole video (at most 300 pictures). */
@@ -1092,6 +1137,8 @@
     resizeBy: { label: "Or scale (%)", type: "number", min: 1, max: 1000, placeholder: "100", showIf: (o) => !o.width && !o.height, more: true },
     background: { label: "Colour behind transparent areas", type: "color", more: true },
     stripMeta: { label: "Remove metadata (location, camera, author)", type: "check", more: true },
+    videoSize: { label: "Size", type: "select", choices: [["", "Same as the original"], ["1080", "1080p (Full HD)"], ["720", "720p (good for sharing)"], ["480", "480p (smallest)"]], hint: "Changing the size re-encodes the picture as H.264, which takes longer" },
+    sound: { label: "Sound", type: "select", choices: [["keep", "Keep the sound"], ["mute", "Remove the sound"]] },
     fps: { label: "Frame rate", type: "select", choices: [["10", "10 fps (smallest)"], ["15", "15 fps"], ["20", "20 fps"], ["25", "25 fps (smoothest)"]] },
     gifWidth: { label: "Width", type: "select", choices: [["320", "320 px"], ["480", "480 px"], ["640", "640 px"], ["800", "800 px (large file)"], ["0", "Same as the video"]] },
     loop: { label: "Repeat", type: "select", choices: [["forever", "Loop forever"], ["once", "Play once"]], more: true },
@@ -1119,7 +1166,7 @@
     if (fromVideo && to === "gif") keys.push("start", "seconds", "fps", "gifWidth", "loop");
     if (fromVideo && (to === "png" || to === "jpeg")) keys.push("time", "every", "maxSide");
     if (fromVideo && to === "jpeg") keys.push("quality");
-    if (fromVideo && VIDEO.includes(to)) keys.push("clipStart", "clipEnd", "stripMeta");
+    if (fromVideo && VIDEO.includes(to)) keys.push(...(to === "webm" ? [] : ["videoSize"]), "sound", "clipStart", "clipEnd", "stripMeta");
     ["sheet", "scaling", "scale"].forEach(doc);
     if ((fromPaged && RASTER.has(to)) || (fromPaged && to === "svg") || list.some((f) => readsPages(f, to))) keys.push("pages");
     if (fromPaged && RASTER.has(to)) keys.push("dpi");

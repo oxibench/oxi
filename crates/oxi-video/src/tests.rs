@@ -268,6 +268,39 @@ fn remux_webm_mkv_round_trip_and_illegal_pair() {
 }
 
 #[test]
+fn remux_mute_leaves_the_sound_out() {
+    let with_sound = clip_with(audio_track(Codec::Aac, 44100, 1024, 40), Container::Mp4);
+    let tracks = |v: &Value| {
+        let b = v.as_blob().unwrap();
+        let m = movie::open(&ctx(), &b.data, b.format, Load::Samples).unwrap();
+        let audio = m.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+        (m.video().unwrap().samples.len(), audio.count())
+    };
+    let mut frames = Vec::new();
+    for (mute, sound) in [(false, 1), (true, 0)] {
+        let out = run(
+            "video.remux",
+            vec![blob(&with_sound, MP4)],
+            json!({"format": "mov", "mute": mute}),
+        )
+        .unwrap();
+        let (n, audio) = tracks(&out[0]);
+        assert_eq!(audio, sound);
+        frames.push(n);
+    }
+    assert_eq!(frames[0], frames[1]);
+    // A damaged file is an error, not a panic.
+    assert!(
+        run(
+            "video.remux",
+            vec![blob(b"\x00\x00\x00\x18ftypisom", MP4)],
+            json!({"format": "mov", "mute": true}),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn remux_rejects_h264_in_webm() {
     let mut movie = movie::open(
         &ctx(),

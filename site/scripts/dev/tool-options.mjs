@@ -210,6 +210,15 @@ C('convert: video to GIF with frame rate, width and no loop', `
   const txt = new TextDecoder('latin1').decode(u);
   const frames = (txt.match(/\\x21\\xf9\\x04/g) || []).length;
   return { ok: !txt.includes('NETSCAPE') && u[6] + u[7] * 256 === 160 && frames >= 5 && frames <= 11, info: ['width ' + (u[6] + u[7] * 256), 'frames ' + frames, r.err] };`);
+C('convert: a video to MOV without its sound, and at a smaller size with and without it', `
+  const clip = await window.OXI_WASM_BRIDGE.SAMPLES.video(); // has a picture and a sound track
+  const look = async (r) => r.out.length ? o.videoInfo(o.file(await r.out[0].blob.arrayBuffer(), r.out[0].name)) : r.err;
+  const kept = await look(await o.convert([clip], 'mkv', {}));
+  const muted = await look(await o.convert([clip], 'mkv', { sound: 'mute' }));
+  const big = (await o.engine({ pipeline: { steps: [{ tool: 'video.from-frames', opts: { fps: 5 } }] } }, await Promise.all([1, 2, 3, 4, 5].map((i) => o.png(1280, 720, 'f' + i + '.png'))))).outs[0];
+  const small = await look(await o.convert([o.file(await big.arrayBuffer(), 'big.mp4', 'video/mp4')], 'mov', { videoSize: '480' }));
+  const both = await look(await o.convert([clip], 'mkv', { videoSize: '480' }));
+  return { ok: Boolean(kept.audio_codec) && !muted.audio_codec && Math.min(small.width, small.height) === 480 && Boolean(both.audio_codec), info: [kept, muted, small, both] };`);
 C('convert: pictures from a video every N seconds, with a largest side', `
   const r = await o.convert([await o.video()], 'png', { every: '0.5', maxSide: '80' });
   const s = r.out.length ? await o.image(r.out[0].blob) : {};
