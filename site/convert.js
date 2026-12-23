@@ -1005,6 +1005,8 @@
   let pendingTarget = null;
 
   window.OXI_CONVERT = { gifOnce, targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT }, jobFor, engineNames,
+    /** Every engine option the document controls manage, whether or not the chosen files have a use for it. */
+    docNames: () => Object.values(DOC_OPTIONS).map((v) => v[1]),
     /** The same option controls for other tools: optionForm(optionKeys(to, [from]), values, changed). */
     optionKeys, optionForm: (keys, values, changed) => { injectCss(); return optionForm(keys, values, changed, null); } };
 

@@ -187,7 +187,8 @@
   function settings(onChange) {
     const from = sharedFrom(), keys = sharedKeys(from), enc = encoderOf(st.to);
     const form = keys.length ? window.OXI_CONVERT.optionForm(keys, sharedValues(), onChange) : null;
-    const taken = new Set(window.OXI_CONVERT.engineNames(keys));
+    // With the converter's controls up, a document option they leave out has no use here (a text size for a workbook).
+    const taken = new Set(keys.length ? [...window.OXI_CONVERT.engineNames(keys), ...window.OXI_CONVERT.docNames()] : []);
     const own = enc && enc.options ? { ...enc.options, properties: Object.fromEntries(Object.entries(enc.options.properties || {}).filter(([k]) => !taken.has(k))) } : null;
     const rest = own ? fields(enc.id, own, st.toValues, onChange) : [];
     return form && form.childElementCount ? [form, ...rest] : rest;
