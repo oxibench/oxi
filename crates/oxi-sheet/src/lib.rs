@@ -12,6 +12,7 @@
 //! fails before it allocates them. Formulas are never evaluated (cached values
 //! are read) and external workbook links are never followed.
 
+mod condfmt;
 mod csvio;
 mod doc;
 mod filter;

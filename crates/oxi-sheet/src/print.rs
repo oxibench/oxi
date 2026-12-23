@@ -25,6 +25,7 @@
 //! sheet's serve every page and `W-SHEET-PRINT-HEADERS` says so; `&P` and `&N`
 //! count the whole printout, as Excel does when it prints a whole workbook.
 
+use crate::condfmt;
 use crate::numfmt::{self, Shown, rgb};
 use crate::printopts::{
     self, PrintOpts, add_page_numbers, margin_points, paper_points, pick_sheets, switch,
@@ -43,7 +44,7 @@ use oxi_core::{
     Cost, Ctx, IrKind, Kind, OptionSchema, OxiError, ProbeReport, Result, Role, Signature, Tool,
     ToolOptions, Value,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const PT_PER_INCH: f32 = 72.0;
 /// Excel's default font size.
@@ -974,6 +975,7 @@ struct Ws {
     has_drawing: bool,
     /// Rows frozen at the top of the sheet's view.
     frozen_rows: u32,
+    conditional: condfmt::Rules,
 }
 
 /// A 0-based inclusive cell rectangle.
@@ -1746,6 +1748,164 @@ struct Prep<'a> {
     index: HashMap<(u32, u32), usize>,
     scale: f32,
     gridlines: bool,
+    fit: &'a FitCols,
+    dxfs: &'a [condfmt::Dxf],
+}
+
+/// The widest a fitted column gets, in points at 100 %, before its text wraps.
+const MAX_FIT_PT: f32 = 260.0;
+/// The widest a fitted column gets for a single word that cannot wrap.
+const MAX_WORD_PT: f32 = 520.0;
+/// The narrowest a column with contents is fitted to.
+const MIN_FIT_PT: f32 = 24.0;
+/// A number is shrunk to fit its cell down to this size; past it, `#`s.
+const MIN_NUMBER_PT: f32 = 3.5;
+
+/// Columns sized from their contents.
+#[derive(Default)]
+struct FitCols {
+    /// Width in points at 100 %.
+    widths: BTreeMap<u32, f32>,
+    /// Columns held at [`MAX_FIT_PT`]: their longer text wraps.
+    capped: BTreeSet<u32>,
+    /// Rows holding one value only (titles, notes), which spill to the right.
+    lone_rows: BTreeSet<u32>,
+}
+
+impl FitCols {
+    fn pt(&self, ws: &Ws, c: u32) -> f32 {
+        self.widths.get(&c).copied().unwrap_or_else(|| ws.col_pt(c))
+    }
+}
+
+/// A cell's value as conditional formats see it.
+fn value_of(d: &CellData, shared: &[SharedStr]) -> condfmt::Val {
+    match &d.v {
+        CellV::Empty => condfmt::Val::Blank,
+        CellV::Num(n) => condfmt::Val::Num(*n),
+        CellV::Bool(b) => condfmt::Val::Bool(*b),
+        CellV::Err(_) => condfmt::Val::Error,
+        CellV::Text(t) => condfmt::Val::Text(t.clone()),
+        CellV::Str(i) => shared
+            .get(*i)
+            .map_or(condfmt::Val::Blank, |s| condfmt::Val::Text(s.text.clone())),
+    }
+}
+
+/// The number of lines `text` takes when wrapped at spaces in `room` points.
+fn wrapped_lines(text: &str, room: f32, size: f32, bold: bool) -> usize {
+    let space = text_width(" ", size, bold);
+    text.split('\n')
+        .map(|line| {
+            let mut lines = 1usize;
+            let mut used = 0.0f32;
+            for word in line.split(' ') {
+                let w = text_width(word, size, bold);
+                if used > 0.0 && used + space + w > room {
+                    lines = lines.saturating_add(1);
+                    used = w;
+                } else {
+                    used += if used > 0.0 { space + w } else { w };
+                }
+            }
+            lines
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Size the columns the file gives no width (`auto`), or all of them (`fit`),
+/// from what their cells show.
+fn fit_columns(
+    ctx: &Ctx,
+    mode: &str,
+    ws: &Ws,
+    styles: &Styles,
+    shared: &[SharedStr],
+    date1904: bool,
+) -> Result<FitCols> {
+    let mut fit = FitCols::default();
+    if mode == "file" {
+        return Ok(fit);
+    }
+    let shows = |d: &CellData| !matches!(d.v, CellV::Empty);
+    let mut per_row: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut used_cols: BTreeSet<u32> = BTreeSet::new();
+    for (r, c, d) in &ws.cells {
+        if shows(d) {
+            let n = per_row.entry(*r).or_default();
+            *n = n.saturating_add(1);
+            used_cols.insert(*c);
+        }
+    }
+    if used_cols.len() > 1 {
+        fit.lone_rows = per_row
+            .iter()
+            .filter(|(_, n)| **n == 1)
+            .map(|(r, _)| *r)
+            .collect();
+    }
+    // Cells merged across columns are as wide as all of them.
+    let merged: BTreeSet<(u32, u32)> = ws
+        .merges
+        .iter()
+        .filter(|m| m.c1 > m.c0)
+        .map(|m| (m.r0, m.c0))
+        .collect();
+    for (i, (r, c, d)) in ws.cells.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            ctx.check_cancelled()?;
+        }
+        if !shows(d)
+            || merged.contains(&(*r, *c))
+            || ws.row_hidden(*r)
+            || ws.col_hidden(*c)
+            || (mode != "fit" && ws.col_def(*c).is_some_and(|d| d.width.is_some()))
+        {
+            continue;
+        }
+        let xf = styles.xf(d.style);
+        if xf.rotation != 0 {
+            continue;
+        }
+        let font = styles.font(xf.font);
+        let number = matches!(d.v, CellV::Num(_) | CellV::Bool(_));
+        if !number && fit.lone_rows.contains(r) {
+            continue;
+        }
+        let code = styles.code(xf.num_fmt);
+        let text = match &d.v {
+            CellV::Empty => continue,
+            CellV::Num(n) => numfmt::format_number(code, *n, date1904).text,
+            CellV::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            CellV::Err(e) => e.clone(),
+            CellV::Text(t) => numfmt::format_text(code, t).text,
+            CellV::Str(k) => match shared.get(*k) {
+                Some(s) if s.runs.is_empty() => numfmt::format_text(code, &s.text).text,
+                Some(s) => s.text.clone(),
+                None => continue,
+            },
+        };
+        let size = font.size;
+        let extra = (PAD.left + PAD.right) + xf.indent as f32 * INDENT_PT + 1.0;
+        // A little over the estimate, so that nothing is cut by a hair.
+        let width_of = |s: &str| text_width(s, size, font.bold) * 1.07 + extra;
+        let full = text.split('\n').map(&width_of).fold(0.0f32, f32::max);
+        let need = if full <= MAX_FIT_PT {
+            full
+        } else if number {
+            full.min(MAX_WORD_PT)
+        } else {
+            fit.capped.insert(*c);
+            let word = text
+                .split([' ', '\n'])
+                .map(&width_of)
+                .fold(0.0f32, f32::max);
+            word.clamp(MAX_FIT_PT, MAX_WORD_PT)
+        };
+        let w = fit.widths.entry(*c).or_insert(MIN_FIT_PT);
+        *w = w.max(need);
+    }
+    Ok(fit)
 }
 
 /// A laid-out cell before spans and borders are resolved.
@@ -1755,6 +1915,8 @@ struct Pre {
     spill: Option<f32>,
     /// Row height in points at 100 % that Excel's auto-fit gives this cell.
     need: f32,
+    /// Wrapped by us: the row grows even when its height is set in the file.
+    forced_wrap: bool,
     empty: bool,
     sides: Sides,
     /// A number's text: its width, font size and boldness at print scale,
@@ -1799,14 +1961,37 @@ impl Prep<'_> {
         let data = self.cell_at(r, c);
         let style = data.map_or_else(|| self.row_col_style(), |d| d.style);
         let xf = self.styles.xf(style);
-        let font = self.styles.font(xf.font);
-        let fill = self.styles.fill(xf.fill);
-        let sides = self.styles.sides(xf.border);
+        let mut font = self.styles.font(xf.font);
+        let mut fill = self.styles.fill(xf.fill);
+        let mut sides = self.styles.sides(xf.border);
+        let effect = (!self.ws.conditional.is_empty())
+            .then(|| {
+                self.ws.conditional.effect(r, c, self.dxfs, &|r, c| {
+                    self.cell_at(r, c)
+                        .map_or(condfmt::Val::Blank, |d| value_of(d, self.shared))
+                })
+            })
+            .flatten();
+        let mut code = self.styles.code(xf.num_fmt);
+        if let Some(e) = &effect {
+            let d = &e.dxf;
+            font.bold = d.bold.unwrap_or(font.bold);
+            font.italic = d.italic.unwrap_or(font.italic);
+            font.underline = d.underline.unwrap_or(font.underline);
+            font.strike = d.strike.unwrap_or(font.strike);
+            font.color = d.color.or(font.color);
+            fill = d.fill.or(fill);
+            sides.left = d.left.or(sides.left);
+            sides.right = d.right.or(sides.right);
+            sides.top = d.top.or(sides.top);
+            sides.bottom = d.bottom.or(sides.bottom);
+            code = d.num_fmt.as_deref().unwrap_or(code);
+        }
         let mut base = self.text_style(&font);
         let (inlines, natural, plain): (Vec<Inline>, Align, String) = match data.map(|d| &d.v) {
             None | Some(CellV::Empty) => (Vec::new(), Align::Left, String::new()),
             Some(CellV::Num(n)) => {
-                let shown = numfmt::format_number(self.styles.code(xf.num_fmt), *n, self.date1904);
+                let shown = numfmt::format_number(code, *n, self.date1904);
                 let text = shown.text.clone();
                 (self.run(shown, &base), Align::Right, text)
             }
@@ -1830,14 +2015,14 @@ impl Prep<'_> {
                 e.clone(),
             ),
             Some(CellV::Text(t)) => {
-                let shown = numfmt::format_text(self.styles.code(xf.num_fmt), t);
+                let shown = numfmt::format_text(code, t);
                 let text = shown.text.clone();
                 (self.run(shown, &base), Align::Left, text)
             }
             Some(CellV::Str(i)) => match self.shared.get(*i) {
                 None => (Vec::new(), Align::Left, String::new()),
                 Some(s) if s.runs.is_empty() => {
-                    let shown = numfmt::format_text(self.styles.code(xf.num_fmt), &s.text);
+                    let shown = numfmt::format_text(code, &s.text);
                     let text = shown.text.clone();
                     (self.run(shown, &base), Align::Left, text)
                 }
@@ -1871,8 +2056,16 @@ impl Prep<'_> {
             HAlign::Right => Align::Right,
             HAlign::Justify | HAlign::Distributed => Align::Justify,
         };
+        // In a column held at its widest, long text wraps instead of being cut.
+        let forced_wrap = !xf.wrap
+            && xf.rotation == 0
+            && self.fit.capped.contains(&c)
+            && !self.fit.lone_rows.contains(&r)
+            && matches!(data.map(|d| &d.v), Some(CellV::Str(_) | CellV::Text(_)))
+            && text_width(&plain, font.size * self.scale, font.bold) > width - 6.0 * self.scale;
+        let wrap = xf.wrap || forced_wrap;
         // Text with line breaks only breaks lines when the cell wraps.
-        let mut inlines = split_lines(inlines, xf.wrap);
+        let mut inlines = split_lines(inlines, wrap);
         if xf.rotation == 255 {
             inlines = stack(inlines);
         } else if xf.rotation != 0 && !empty && !*warned_rot {
@@ -1889,11 +2082,11 @@ impl Prep<'_> {
         // Excel never wraps a cell without "wrap text": the text stays on one
         // line and is cut at the cell's edge when nothing lets it spill.
         let natural_w = text_width(&plain, font.size * self.scale, font.bold) + indent;
-        if !xf.wrap && xf.rotation != 255 {
+        if !wrap && xf.rotation != 255 {
             no_break(&mut inlines);
         }
         let spill = (!empty
-            && !xf.wrap
+            && !wrap
             && xf.rotation == 0
             && align == Align::Left
             && matches!(data.map(|d| &d.v), Some(CellV::Str(_) | CellV::Text(_))))
@@ -1905,6 +2098,9 @@ impl Prep<'_> {
             0
         } else if xf.rotation == 255 {
             plain.chars().filter(|c| !c.is_whitespace()).count()
+        } else if forced_wrap {
+            let room = (width - (PAD.left + PAD.right) * self.scale - indent).max(1.0);
+            wrapped_lines(&plain, room, font.size * self.scale, font.bold)
         } else if xf.wrap {
             let room = (width - (PAD.left + PAD.right) * self.scale - indent).max(1.0);
             plain
@@ -1931,11 +2127,7 @@ impl Prep<'_> {
                 width: natural_w,
                 size: font.size * self.scale,
                 bold: font.bold,
-                general: self
-                    .styles
-                    .code(xf.num_fmt)
-                    .eq_ignore_ascii_case("general")
-                    .then_some(*n),
+                general: code.eq_ignore_ascii_case("general").then_some(*n),
             }),
             _ => None,
         };
@@ -1956,6 +2148,7 @@ impl Prep<'_> {
             },
             spill,
             need,
+            forced_wrap,
             empty,
             num,
             sides: Sides {
@@ -1997,8 +2190,8 @@ impl Prep<'_> {
 }
 
 /// A number wider than its cell: General drops decimals to fit, as Excel
-/// does; anything else (or a General number that still does not fit)
-/// fills the cell with `#`.
+/// does; anything else is printed smaller, and only a cell too narrow to
+/// hold it readably is filled with `#`.
 fn fit_number(cell: &mut Cell, num: NumFit, room: f32) {
     if num.width <= room + 0.01 {
         return;
@@ -2023,12 +2216,27 @@ fn fit_number(cell: &mut Cell, num: NumFit, room: f32) {
             (s != "-0" && text_width(&s, num.size, num.bold) <= room).then_some(s)
         })
     });
-    let text = shorter.unwrap_or_else(|| {
-        let hash = text_width("#", num.size, num.bold).max(0.1);
-        let n = ((room / hash).floor().max(1.0) as usize).min(255);
-        "#".repeat(n)
-    });
-    *inlines = vec![Inline::Text { text, style }];
+    if let Some(text) = shorter {
+        *inlines = vec![Inline::Text { text, style }];
+        return;
+    }
+    // A number or date is never cut: it is printed smaller.
+    let size = num.size * room.max(0.0) / num.width.max(0.1) * 0.95;
+    if size >= MIN_NUMBER_PT.min(num.size) {
+        for i in inlines.iter_mut() {
+            if let Inline::Text { text, style } = i {
+                style.size = Some(size);
+                *text = text.replace(' ', "\u{a0}");
+            }
+        }
+        return;
+    }
+    let hash = text_width("#", num.size, num.bold).max(0.1);
+    let n = ((room / hash).floor().max(1.0) as usize).min(255);
+    *inlines = vec![Inline::Text {
+        text: "#".repeat(n),
+        style,
+    }];
 }
 
 /// Turn newlines into line breaks (wrapping cells) or spaces.
@@ -2338,7 +2546,12 @@ fn build_table(
         .enumerate()
         .map(|(ri, r)| {
             let stored = prep.ws.row_pt(*r);
-            let h = if prep.ws.row_custom(*r) {
+            let forced = (0..nc).any(|ci| {
+                grid.get(at(ri, ci))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| p.forced_wrap)
+            });
+            let h = if prep.ws.row_custom(*r) && !forced {
                 stored.unwrap_or_else(|| prep.ws.default_row())
             } else {
                 (0..nc)
@@ -2529,6 +2742,7 @@ fn layout_sheet(
     areas: Option<Vec<Rect>>,
     titles: Option<Vec<Rect>>,
     opts: &PrintOpts,
+    dxfs: &[condfmt::Dxf],
     warned: &mut Warned,
 ) -> Result<Option<SheetOut>> {
     let mut index: HashMap<(u32, u32), usize> = HashMap::with_capacity(ws.cells.len());
@@ -2614,6 +2828,7 @@ fn layout_sheet(
         "fit-page" => Scaling::FitPage,
         _ => Scaling::FitWidth,
     };
+    let fit = fit_columns(ctx, &opts.column_widths, ws, styles, shared, date1904)?;
     let headings = switch(&opts.headings, ws.headings);
     let headings_w = if headings { HEADINGS_W } else { 0.0 };
     // The widest area decides the orientation.
@@ -2622,7 +2837,7 @@ fn layout_sheet(
         .map(|a| {
             (a.c0..=a.c1.min(a.c0.saturating_add(2000)))
                 .filter(|c| !ws.col_hidden(*c))
-                .map(|c| ws.col_pt(c))
+                .map(|c| fit.pt(ws, c))
                 .sum::<f32>()
         })
         .fold(0.0f32, f32::max)
@@ -2744,7 +2959,7 @@ fn layout_sheet(
             .copied()
             .filter(|c| title_cols.binary_search(c).is_err())
             .collect();
-        let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum::<f32>() + headings_w;
+        let natural_w: f32 = cols.iter().map(|c| fit.pt(ws, *c)).sum::<f32>() + headings_w;
         let row_pt = |r: u32| -> f32 { ws.row_pt(r).unwrap_or_else(|| ws.default_row()) };
         let natural_h: f32 = rows.iter().map(|r| row_pt(*r)).sum::<f32>()
             + if headings { ws.default_row() } else { 0.0 };
@@ -2772,10 +2987,37 @@ fn layout_sheet(
             Scaling::FitPage => across(1.0).min(down(1.0)).clamp(0.02, 1.0),
             Scaling::Percent(p) => p as f32 / 100.0,
         };
+        // Columns go over several pages at the floor: print them as large as
+        // that same number of pages allows.
+        let scale = if matches!(mode, Scaling::Readable) && across(1.0) < scale {
+            let count = |s: f32| {
+                let title: f32 = title_cols.iter().map(|c| fit.pt(ws, *c) * s).sum::<f32>()
+                    + headings_w * s.max(0.5);
+                let (mut n, mut w, mut any) = (1usize, title, false);
+                for c in &body_cols {
+                    let cw = fit.pt(ws, *c) * s;
+                    if any && w + cw > usable_w + 0.5 {
+                        n = n.saturating_add(1);
+                        w = title;
+                    }
+                    w += cw;
+                    any = true;
+                }
+                n
+            };
+            let pages = count(scale);
+            (1..=10u8)
+                .rev()
+                .map(|k| scale + f32::from(k) * 0.05)
+                .find(|s| *s <= 1.0 && count(*s) == pages)
+                .unwrap_or(scale)
+        } else {
+            scale
+        };
         // Page breaks set by hand belong to the saved setup and to real sizes.
         let keep_col_breaks = matches!(mode, Scaling::Saved | Scaling::Percent(_));
         let keep_row_breaks = !matches!(mode, Scaling::FitPage);
-        let width_of = |c: u32| ws.col_pt(c) * scale;
+        let width_of = |c: u32| fit.pt(ws, c) * scale;
         // Column bands that fit the page width, honouring manual breaks.
         let title_w: f32 =
             title_cols.iter().map(|c| width_of(*c)).sum::<f32>() + headings_w * scale.max(0.5);
@@ -2889,6 +3131,8 @@ fn layout_sheet(
             index: std::mem::take(&mut index),
             scale,
             gridlines: switch(&opts.gridlines, ws.grid),
+            fit: &fit,
+            dxfs,
         };
         let order: Vec<(usize, usize)> = if ws.page.over_then_down {
             (0..segments.len())
@@ -3089,6 +3333,10 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob, opts: &PrintOpts) ->
         theme,
         indexed: default_indexed(),
     };
+    let dxfs = match &styles_text {
+        Some((t, path)) => condfmt::parse_dxfs(ctx, t, path, &|e| pal.color(e, path))?,
+        None => Vec::new(),
+    };
     let shared = match &shared_text {
         Some((t, path)) => parse_shared(ctx, t, path, &pal)?,
         None => Vec::new(),
@@ -3134,8 +3382,24 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob, opts: &PrintOpts) ->
                 format!("worksheet part `{path}` for sheet `{name}` is missing"),
             )
         })?;
-        let ws = parse_ws(ctx, &text, path).map_err(|e| e.at_page(i as u64 + 1))?;
+        let mut ws = parse_ws(ctx, &text, path).map_err(|e| e.at_page(i as u64 + 1))?;
+        ws.conditional = condfmt::parse(ctx, &text, path, &|e| pal.color(e, path), &|r| {
+            parse_range(r).map(|r| condfmt::Area {
+                r0: r.r0,
+                c0: r.c0,
+                r1: r.r1,
+                c1: r.c1,
+            })
+        })?;
         drop(text);
+        if !ws.conditional.is_empty() {
+            let cells = ws
+                .cells
+                .iter()
+                .map(|(r, c, d)| (*r, *c, value_of(d, &shared)));
+            let count = ws.cells.len();
+            ws.conditional.prepare(ctx, name, cells, count)?;
+        }
         if ws.has_drawing {
             ctx.warn(
                 "W-SHEET-PRINT-DRAWING",
@@ -3181,6 +3445,7 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob, opts: &PrintOpts) ->
             areas,
             titles,
             opts,
+            &dxfs,
             &mut warned,
         )
         .map_err(|e| e.at_page(i as u64 + 1))?
