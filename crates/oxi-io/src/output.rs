@@ -244,11 +244,9 @@ fn check_inside(base: &Path, path: &Path) -> Result<()> {
     let base_n = normalize_lexically(base);
     let path_n = normalize_lexically(path);
     let inside = if base_n.as_os_str().is_empty() {
-        path_n.is_relative()
-            && !matches!(
-                path_n.components().next(),
-                Some(Component::ParentDir) | None
-            )
+        // Not `is_relative`: on Windows `/x` and `C:x` count as relative, yet
+        // they leave the current directory.
+        matches!(path_n.components().next(), Some(Component::Normal(_)))
     } else {
         path_n.starts_with(&base_n) && path_n != base_n
     };
@@ -393,6 +391,27 @@ mod tests {
             t.resolve(&vars("/abs.png")).unwrap_err().code,
             "E-OUTPUT-ESCAPE"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_roots_and_drives_are_refused() {
+        for spec in ["{name}", "out/"] {
+            let spec = OutputSpec::parse(spec).unwrap();
+            for evil in [
+                r"\abs.png",
+                "/abs.png",
+                "C:x.png",
+                r"C:\x.png",
+                r"\\srv\s\x.png",
+            ] {
+                assert_eq!(
+                    spec.resolve(&vars(evil)).unwrap_err().code,
+                    "E-OUTPUT-ESCAPE",
+                    "{evil}"
+                );
+            }
+        }
     }
 
     #[test]

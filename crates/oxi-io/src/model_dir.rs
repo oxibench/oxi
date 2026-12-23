@@ -247,6 +247,8 @@ mod tests {
         }
     }
 
+    // `/Users/a` is not an absolute path on Windows.
+    #[cfg(not(windows))]
     #[test]
     fn platform_defaults() {
         let get = env(&[("HOME", "/Users/a")]);

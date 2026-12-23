@@ -440,6 +440,8 @@ pub(crate) fn write(ctx: &Ctx, entries: &[Entry], opts: &ZipOptions<'_>) -> Resu
             .last_modified_time(dos_time(mtime))
             .compression_method(method)
             .unix_permissions(mode)
+            // Always Unix, so modes are kept and the bytes are the same when run on Windows.
+            .system(zip::System::Unix)
             .large_file(opts.zip64 || e.data.len() as u64 >= 0xFFFF_FFFF);
         if method == CompressionMethod::Deflated {
             o = o.compression_level(Some(i64::from(opts.level.unwrap_or(6).clamp(1, 9))));

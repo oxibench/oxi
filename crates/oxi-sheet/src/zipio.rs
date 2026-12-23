@@ -149,7 +149,9 @@ impl PackageWriter {
         let options = SimpleFileOptions::default()
             .compression_method(method)
             .last_modified_time(DateTime::default())
-            .unix_permissions(0o644);
+            .unix_permissions(0o644)
+            // Always Unix, so modes are kept and the bytes are the same when run on Windows.
+            .system(zip::System::Unix);
         self.zip
             .start_file(name, options)
             .map_err(|e| OxiError::internal(format!("zip write failed: {e}")))?;

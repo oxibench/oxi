@@ -15,15 +15,23 @@ pub const MMAP_THRESHOLD: u64 = 1 << 20;
 /// Errors: `E-IO-NOT-FOUND`, `E-IO-PERMISSION`, `E-IO-IS-DIR`, `E-LIMIT-INPUT`.
 pub fn read_path(path: &Path, limits: &Limits) -> Result<Bytes> {
     let shown = path.display();
-    let file = File::open(path).map_err(|e| OxiError::io(format!("cannot open {shown}"), e))?;
+    let is_dir = || {
+        OxiError::usage("E-IO-IS-DIR", format!("{shown} is a directory, not a file"))
+            .with_hint("pass the files inside it, or a glob such as `dir/*.pdf`")
+    };
+    let file = File::open(path).map_err(|e| {
+        // Windows refuses to open a directory at all.
+        if cfg!(windows) && path.is_dir() {
+            is_dir()
+        } else {
+            OxiError::io(format!("cannot open {shown}"), e)
+        }
+    })?;
     let meta = file
         .metadata()
         .map_err(|e| OxiError::io(format!("cannot stat {shown}"), e))?;
     if meta.is_dir() {
-        return Err(
-            OxiError::usage("E-IO-IS-DIR", format!("{shown} is a directory, not a file"))
-                .with_hint("pass the files inside it, or a glob such as `dir/*.pdf`"),
-        );
+        return Err(is_dir());
     }
     if !meta.is_file() {
         // FIFOs, character devices and the like: their size is meaningless.

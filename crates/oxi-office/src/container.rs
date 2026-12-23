@@ -163,6 +163,8 @@ impl ZipOut {
             })
             .last_modified_time(zip::DateTime::DEFAULT)
             .unix_permissions(0o644)
+            // Always Unix, so modes are kept and the bytes are the same when run on Windows.
+            .system(zip::System::Unix)
     }
     /// Add a compressed entry.
     pub fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
