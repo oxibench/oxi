@@ -399,7 +399,7 @@ try {
     await until(`!!${size}`);
     const a = await p.ev(size);
     report(a[0] > a[1], `the preview shows the first slide: ${a.join('x')}`);
-    await choose('Slides per page', '4');
+    await choose('Slides per page', '2');
     await until(`(() => { const s = ${size}; return !!s && s[1] > s[0]; })()`);
     report(true, 'the slide preview follows slides per page');
     const { result } = await browser.send('Runtime.evaluate', { expression: "document.querySelector('.cv-input input[type=file], .sx-file input[type=file]')" }, p.sessionId);
@@ -448,6 +448,7 @@ try {
     const save = async (typed) => {
       await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.openExport('pdf')");
       await until("!!document.querySelector('.ed-sheet-dlg--export select[aria-label=\"Scaling\"]')", 15000);
+      await p.sleep(600); // the dialog takes the focus once it is up
       await pick('Scaling', typed);
       if (SHOTS && typed === 'Each') await p.shot(path.join(SHOTS, 'sheet-editor-export.png'), false);
       for (const f of fs.readdirSync(down)) fs.rmSync(path.join(down, f), { force: true });
@@ -475,7 +476,7 @@ try {
       await click(lines);
       await p.key('Escape', { code: 27 });
     }
-    report((await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.addChart({ t: 'col', src: 'F1:F12' })")) !== null, 'a chart is inserted');
+    report((await p.ev("document.querySelector('.sx-editor-mount').oxiSheet.addChart({ t: 'col', src: { r0: 0, c0: 5, r1: 11, c1: 5 } })")) !== null, 'a chart is inserted');
     const charted = await save('Each');
     report(info(charted).pages === 2 && ink(charted) > 0, `one page a sheet keeps the chart, on a page of its own: ${info(charted).pages} pages`);
   });

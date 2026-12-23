@@ -1013,7 +1013,6 @@ o Pages (blank = all): which slides to print
 o Slides per page: 1, 2, 4 or 6
 o Include speaker notes: one slide per page with its notes below
 o Paper size: Automatic, A4 or Letter, under More options
-o Orientation: for pages with several slides or notes
 o Include hidden slides: under More options
 l Animations, transitions, sound and video are not in a PDF.
 l Fonts that are not stored in the file are replaced, and complex effects may look simpler.
