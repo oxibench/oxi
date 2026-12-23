@@ -78,6 +78,7 @@ Lay a table out as a document: a heading and a table per sheet
 | `--paper` | `paper` | string | `auto` | auto, a3, a4, a5, letter, legal, tabloid | Paper size; auto keeps the file's |
 | `--margins` | `margins` | string | `auto` | auto, none, narrow, normal, wide | Page margins; auto keeps the file's |
 | `--sheets` | `sheets` | string | none |  | Sheets to print, by name or 1-based number, separated by commas; default every visible sheet |
+| `--column-widths` | `column_widths` | string | `auto` | auto, file, fit | Column widths: auto (as saved in the file; a column with none is fitted to its contents), file (as saved, else the spreadsheet default) or fit (fit every column to its contents). Only for XLSX. |
 | `--gridlines` | `gridlines` | string | `auto` | auto, on, off | Cell gridlines; auto follows the file (plain tables such as CSV have them) |
 | `--headings` | `headings` | string | `auto` | auto, on, off | Column letters and row numbers |
 | `--repeat-header` | `repeat_header` | string | `auto` | auto, on, off | Repeat the header row on every page; auto follows the file, else repeats a row that looks like a header |
@@ -130,6 +131,7 @@ Lay an XLSX workbook out as Excel prints it: formats, styles and print settings
 | `--paper` | `paper` | string | `auto` | auto, a3, a4, a5, letter, legal, tabloid | Paper size; auto keeps the file's |
 | `--margins` | `margins` | string | `auto` | auto, none, narrow, normal, wide | Page margins; auto keeps the file's |
 | `--sheets` | `sheets` | string | none |  | Sheets to print, by name or 1-based number, separated by commas; default every visible sheet |
+| `--column-widths` | `column_widths` | string | `auto` | auto, file, fit | Column widths: auto (as saved in the file; a column with none is fitted to its contents), file (as saved, else the spreadsheet default) or fit (fit every column to its contents). Only for XLSX. |
 | `--gridlines` | `gridlines` | string | `auto` | auto, on, off | Cell gridlines; auto follows the file (plain tables such as CSV have them) |
 | `--headings` | `headings` | string | `auto` | auto, on, off | Column letters and row numbers |
 | `--repeat-header` | `repeat_header` | string | `auto` | auto, on, off | Repeat the header row on every page; auto follows the file, else repeats a row that looks like a header |

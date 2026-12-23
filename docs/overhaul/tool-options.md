@@ -80,10 +80,10 @@ Limits: only ZIP can be locked (the engine cannot encrypt 7z); video to video in
 | audio-strip | nothing | nothing: there is nothing to choose | kept | good |
 | audio-info | nothing | nothing: there is nothing to choose | kept | good |
 | audio-waveform | Size, Wave color, Background, Transparent background | nothing important | kept | good |
-| docx-to-pdf | nothing | page size, margins | open: needs document page setup in the engine (converter work) | good |
-| md-to-pdf | nothing | page size, margins | open: same as DOCX to PDF | good |
+| docx-to-pdf | nothing | page size, margins | added: paper, orientation, margins, page numbers (the converter's controls) | good |
+| md-to-pdf | nothing | page size, margins | added: paper, orientation, margins, page numbers, text size (the converter's controls) | good |
 | docx-to-md | nothing | nothing: there is nothing to choose | kept | good |
-| pptx-to-pdf | nothing | hidden slides, handouts | open: same as DOCX to PDF | good |
+| pptx-to-pdf | nothing | hidden slides, handouts | added: which slides, per page, notes, hidden slides, paper, orientation (the converter's controls) | good |
 | md-preview | Show, Wrap as a full HTML page | nothing important | kept | good |
 | html-to-md | nothing | nothing important | kept | good |
 | html-to-text | nothing | nothing important | kept | good |
