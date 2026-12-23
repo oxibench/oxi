@@ -55,6 +55,7 @@
 /* Options and run */
 .cv-opts { display: grid; gap: 12px; }
 .cv-field { display: grid; gap: 4px; }
+.sx-check.cv-field { display: flex; align-items: center; gap: 8px; }
 .cv-field label { font-size: 13px; color: var(--text-secondary); }
 .cv-ctl {
   height: 36px; padding: 0 12px; border-radius: var(--radius-md); border: 1px solid var(--border-control);

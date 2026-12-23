@@ -953,7 +953,7 @@
     gifWidth: { label: "Width", type: "select", choices: [["320", "320 px"], ["480", "480 px"], ["640", "640 px"], ["800", "800 px (large file)"], ["0", "Same as the video"]] },
     loop: { label: "Repeat", type: "select", choices: [["forever", "Loop forever"], ["once", "Play once"]], more: true },
     clipStart: { label: "Keep from (seconds or m:ss)", type: "text", placeholder: "start", more: true },
-    clipEnd: { label: "Keep until (seconds or m:ss)", type: "text", placeholder: "end", hint: "Video is cut at key frames, so it can differ a little", more: true },
+    clipEnd: { label: "Keep until (seconds or m:ss)", type: "text", placeholder: "end", hint: "Video is cut at key frames, so it can differ a little", hintFor: "video", more: true },
     channels: { label: "Channels", type: "select", choices: [["", "Keep"], ["mono", "Mono"], ["stereo", "Stereo"]], more: true },
     loudness: { label: "Even out the volume", type: "select", choices: [["", "Off"], ["-14", "−14 LUFS (streaming)"], ["-16", "−16 LUFS (podcasts)"], ["-23", "−23 LUFS (broadcast)"]], more: true },
     level: { label: "Compression", type: "select", choices: [["", "Normal"], ["0", "None (store)"], ["1", "Fast"], ["9", "Smallest (slower)"]] },
@@ -1162,11 +1162,12 @@
       }
     }
 
+    let shownKinds = new Set(); // the source kinds the options are for
     function renderOptions() {
       optsEl.textContent = "";
       if (!state.target) { optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
       const items = state.items.filter((i) => i.targets.some((x) => x.format === state.target));
-      const kinds = new Set(items.map((i) => kindOf(i.from)));
+      const kinds = shownKinds = new Set(items.map((i) => kindOf(i.from)));
       let keys = optionKeys(state.target, kinds, items.map((i) => i.from), items.length);
       if (state.target === "webp" && state.opts.lossless && kinds.has("image")) keys = keys.filter((k) => k !== "quality");
       keys = keys.filter((k) => !OPTION_FIELDS[k].show || OPTION_FIELDS[k].show(state.opts));
@@ -1210,7 +1211,7 @@
         ctl = h("input", { id, class: "cv-ctl", type: ["number", "password", "color"].includes(f.type) ? f.type : "text", autocomplete: f.type === "password" ? "new-password" : null, min: f.min, max: f.max, placeholder: f.placeholder || null, value: state.opts[key] ?? "", inputmode: f.type === "number" ? "numeric" : null });
         ctl.addEventListener("input", () => set(ctl.value));
       }
-      return h("div", { class: "sx-field cv-field" }, h("label", { for: id, text: f.label }), ctl, f.hint ? h("small", { class: "cv-muted", text: f.hint }) : null);
+      return h("div", { class: "sx-field cv-field" }, h("label", { for: id, text: f.label }), ctl, f.hint && (!f.hintFor || shownKinds.has(f.hintFor)) ? h("small", { class: "cv-muted", text: f.hint }) : null);
     }
 
     const runnable = () => state.target ? state.items.filter((i) => i.targets.some((x) => x.format === state.target)) : [];
