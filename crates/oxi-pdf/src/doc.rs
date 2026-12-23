@@ -16,13 +16,20 @@ use oxi_core::{Bytes, Cost, Ctx, IrKind, Kind, Result, Role, Signature, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Options for `pdf.decode.doc`.
+#[derive(oxi_core::ToolOptions, Debug)]
+pub struct DecodeDocOpts {
+    /// Pages to read, such as `1-3,7` (default all)
+    pages: Option<String>,
+}
+
 pdf_tool! {
     /// `pdf.decode.doc`: text, headings and tables as a `Doc`.
     DecodeDoc {
         id: "pdf.decode.doc",
         summary: "Read a PDF into a document: paragraphs, headings by font size, columns, tables",
         signature: Signature::new(Kind::Format(PDF), Kind::Ir(IrKind::Doc), Role::Decode),
-        options: (),
+        options: DecodeDocOpts,
         run: decode_doc,
         cost: Cost { lossy: true, time: 20, memory: 0 },
     }
@@ -252,9 +259,14 @@ fn image_block(
     })
 }
 
-fn decode_doc(ctx: &Ctx, inputs: Vec<Value>, _: ()) -> Result<Vec<Value>> {
+fn decode_doc(ctx: &Ctx, inputs: Vec<Value>, opts: DecodeDocOpts) -> Result<Vec<Value>> {
     let (doc, _) = load_input(ctx, inputs)?;
-    let all = pages(ctx, &doc)?;
+    let every = pages(ctx, &doc)?;
+    let all: Vec<_> = util::parse_pages(opts.pages.as_deref(), every.len())?
+        .into_iter()
+        .filter_map(|i| every.get(i).cloned())
+        .collect();
+    ctx.limits.check_pages(all.len() as u64)?;
     let mut layouts = Vec::with_capacity(all.len());
     for (k, p) in all.iter().enumerate() {
         ctx.check_cancelled()?;

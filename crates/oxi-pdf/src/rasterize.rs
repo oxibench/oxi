@@ -183,6 +183,8 @@ pub struct FirstPageOpts {
     /// Resolution in dots per inch
     #[opt(default = 150, range = 1..=2400)]
     dpi: u32,
+    /// Page to render; of a selection such as `3-5`, the first (default 1)
+    pages: Option<String>,
 }
 
 pdf_tool! {
@@ -200,16 +202,19 @@ pdf_tool! {
 fn first_page(ctx: &Ctx, inputs: Vec<Value>, o: FirstPageOpts) -> Result<Vec<Value>> {
     let (mut doc, _) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
-    if all.len() > 1 {
+    let picks = parse_pages(o.pages.as_deref(), all.len())?;
+    let first = picks.first().copied().unwrap_or(0);
+    if picks.len() > 1 {
         ctx.warn(
             "W-PDF-FIRST-PAGE-ONLY",
             format!(
-                "only the first of {} pages was converted; use pdf.render for all",
-                all.len()
+                "only page {} of {} chosen pages was converted; use pdf.render for all",
+                first + 1,
+                picks.len()
             ),
         );
     }
-    let mut out = render_pages(ctx, &mut doc, &[0], o.dpi as f32)?;
+    let mut out = render_pages(ctx, &mut doc, &[first], o.dpi as f32)?;
     let (_, r) = out
         .pop()
         .ok_or_else(|| util::corrupt("RENDER", "nothing was rendered"))?;

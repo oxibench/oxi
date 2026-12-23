@@ -161,6 +161,7 @@ Render the first page to an image
 | CLI flag | Key | Type | Default | Range / choices | Description |
 | --- | --- | --- | --- | --- | --- |
 | `--dpi` | `dpi` | integer | `150` | 1..=2400 | Resolution in dots per inch |
+| `--pages` | `pages` | string | none |  | Page to render; of a selection such as `3-5`, the first (default 1) |
 
 ### Examples
 
@@ -287,7 +288,9 @@ Read a PDF into a document: paragraphs, headings by font size, columns, tables
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--pages` | `pages` | string | none |  | Pages to read, such as `1-3,7` (default all) |
 
 ### Examples
 
@@ -328,7 +331,9 @@ Read tables from a PDF into a sheet (ruling lines or aligned columns)
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--pages` | `pages` | string | none |  | Pages to read, such as `1-3,7` (default all) |
 
 ### Examples
 

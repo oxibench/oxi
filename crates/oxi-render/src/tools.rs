@@ -276,6 +276,21 @@ impl Tool for ToSvg {
     }
 }
 
+/// Options of `render.encode.pdf`.
+#[derive(ToolOptions, Debug)]
+struct PagesPdfOpts {
+    /// Pages (slides) to write, 1-based, such as `1-3, 7, 9-`; all when absent
+    pages: Option<String>,
+    /// Pages on each sheet of paper (handouts)
+    #[opt(default = "1", choices = ["1", "2", "4", "6"])]
+    per_page: String,
+    /// One page per sheet with its speaker notes underneath
+    notes: bool,
+    /// Paper size; auto keeps the page's own size (A4 for handouts and notes)
+    #[opt(default = "auto", choices = ["auto", "a4", "letter"])]
+    paper: String,
+}
+
 /// `render.encode.pdf`
 pub struct EncodePdf;
 
@@ -289,12 +304,57 @@ impl Tool for EncodePdf {
     fn signature(&self) -> Signature {
         Signature::encode(IrKind::Pages, PDF)
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static OptionSchema {
+        PagesPdfOpts::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
         let input = one(inputs)?;
         let pages: &Pages = input.as_pages()?;
-        let bytes = crate::pdf::encode(ctx, pages)?;
+        // Called directly, a tool gets no options at all: that is the defaults.
+        let laid = if opts.as_map().is_empty() {
+            None
+        } else {
+            arrange(ctx, pages, &PagesPdfOpts::from_options(opts)?)?
+        };
+        let bytes = crate::pdf::encode(ctx, laid.as_ref().unwrap_or(pages))?;
         Ok(vec![Blob::new(bytes, PDF).into()])
     }
+}
+
+/// The pages chosen and laid out as asked, or `None` to write them as they are.
+fn arrange(ctx: &Ctx, pages: &Pages, o: &PagesPdfOpts) -> Result<Option<Pages>> {
+    let layout = crate::handout::Layout {
+        per_page: o.per_page.parse().unwrap_or(1),
+        notes: o.notes,
+        paper: match o.paper.as_str() {
+            "a4" => Some((595.28, 841.89)),
+            "letter" => Some((612.0, 792.0)),
+            _ => None,
+        },
+    };
+    let wanted = match o.pages.as_deref().map(str::trim) {
+        Some(spec) if !spec.is_empty() => parse_page_list(spec, pages.pages.len())?,
+        _ => Vec::new(),
+    };
+    if wanted.is_empty() && layout.is_plain() {
+        return Ok(None);
+    }
+    let chosen: Vec<&Page> = select_pages(ctx, pages, &wanted)?
+        .into_iter()
+        .filter_map(|i| pages.pages.get(i))
+        .collect();
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let out = if layout.is_plain() {
+        chosen.into_iter().cloned().collect()
+    } else {
+        crate::handout::lay_out(ctx, &chosen, &layout)?
+    };
+    Ok(Some(Pages {
+        pages: out,
+        meta: pages.meta.clone(),
+    }))
 }
 
 /// `render.encode.svg`

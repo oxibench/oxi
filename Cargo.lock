@@ -6594,6 +6594,7 @@ dependencies = [
  "oxi-core",
  "oxi-io",
  "oxi-render",
+ "serde_json",
  "typst",
  "typst-layout",
  "typst-pdf",

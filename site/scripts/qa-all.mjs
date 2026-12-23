@@ -126,6 +126,7 @@ const SUITES = [
   ['test-engine', path.join(here, 'test-engine.mjs'), [], { PORT: '8135', BASE: '' }, 60],
   // XLS, DOC, PSD, TGA and Netpbm through the engine (DOC/PPT fixtures need LibreOffice, else listed as skipped).
   ['convert-matrix-extra', dev('convert-matrix-extra.mjs'), [], { PORT: '8137', BASE: '' }, 5],
+  ['convert-options', dev('convert-options.mjs'), [], { PORT: '8138', BASE: '' }, 6],
   // HEIC decoding against Apple's own decode (macOS: needs sips); serves the site itself.
   ['heic-check', dev('heic-check.mjs'), [], { BASE: '' }, 5],
   ['qa-sweep', path.join(here, 'qa-sweep.mjs'), [], {}, 120],

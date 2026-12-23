@@ -683,6 +683,32 @@ fn flavor_rules(flavor: Flavor) -> &'static str {
 pub struct Settings {
     /// Leave out title, author, keywords and the date.
     pub strip_metadata: bool,
+    /// Size in points of text with no size of its own; `None` for the usual.
+    pub text_size: Option<f32>,
+}
+
+/// The `size: Npt` of our own style rules, times `k`.
+fn scaled_sizes(rules: &str, k: f32) -> Cow<'_, str> {
+    if (k - 1.0).abs() < 1e-3 {
+        return Cow::Borrowed(rules);
+    }
+    let mut out = String::with_capacity(rules.len());
+    let mut parts = rules.split("size: ");
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        out.push_str("size: ");
+        match part
+            .split_once("pt")
+            .and_then(|(n, rest)| Some((n.parse::<f32>().ok()?, rest)))
+        {
+            Some((n, rest)) => {
+                out.push_str(&pt(n * k));
+                out.push_str(rest);
+            }
+            None => out.push_str(part),
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// URL schemes kept as live links in the PDF.
@@ -773,7 +799,14 @@ impl<'a> Gen<'a> {
         }
         let body = lit(body_family);
         let mono = lit(mono_family);
-        let base_size = if doc.flavor == Flavor::Web { 12 } else { 11 };
+        let usual = if doc.flavor == Flavor::Web {
+            12.0
+        } else {
+            11.0
+        };
+        let base_size = s.text_size.unwrap_or(usual);
+        // Sizes set below in points follow a changed text size.
+        let k = base_size / usual;
         let mut text_args = format!("font: ({body},), size: {base_size}pt");
         if let Some((lang, region)) = doc.meta.language.as_deref().and_then(lang_code) {
             let _ = write!(text_args, ", lang: {}", lit(&lang));
@@ -796,9 +829,13 @@ impl<'a> Gen<'a> {
             head,
             "#show link: it => underline(text(fill: rgb(\"#0563c1\"), it))"
         );
-        let _ = writeln!(head, "#show raw: set text(font: ({mono},), size: 9.5pt)");
+        let _ = writeln!(
+            head,
+            "#show raw: set text(font: ({mono},), size: {})",
+            pt(9.5 * k)
+        );
         let _ = writeln!(head, "#show heading: set block(above: 14pt, below: 7pt)");
-        head.push_str(flavor_rules(doc.flavor));
+        head.push_str(&scaled_sizes(flavor_rules(doc.flavor), k));
         let mut seen = BTreeSet::new();
         for (level, ps) in &doc.heading_styles {
             let level = (*level).clamp(1, 6);

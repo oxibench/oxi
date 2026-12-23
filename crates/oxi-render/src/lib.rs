@@ -7,6 +7,7 @@
 //! - [`svg`]: `Vector` to SVG.
 
 pub mod fonts;
+mod handout;
 pub mod pdf;
 mod pixels;
 pub mod raster;

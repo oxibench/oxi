@@ -118,7 +118,7 @@
     slides: (t) => ["pdf", "svg", "png", "jpeg", "webp"].includes(t),
     // A workbook as pictures of its printed pages (PNG, JPEG, SVG), like a document; not Parquet (data, not a sheet to look at).
     sheet: (t, from) => ["sheet", "data"].includes(kindOf(t)) || ["pdf", "html", "markdown"].includes(t) || (from !== "parquet" && ["png", "jpeg", "svg"].includes(t)),
-    data: (t) => ["sheet", "data"].includes(kindOf(t)),
+    data: (t) => ["sheet", "data"].includes(kindOf(t)) || t === "pdf",
     image: (t, from) => kindOf(t) === "image" || t === "pdf" || (from === "gif" && kindOf(t) === "video"),
     audio: (t) => kindOf(t) === "audio",
     archive: (t) => kindOf(t) === "archive",
@@ -399,7 +399,15 @@
 
   /* ------------------------------------------------------------ jobs */
   /** Defaults for every option the UI offers. */
-  const DEFAULTS = { quality: 85, maxSide: "", pages: "", dpi: 150, bitrate: 128, vorbisQ: 5, rate: "", bits: "", delimiter: ",", start: "0", seconds: "5", time: "0" };
+  const DEFAULTS = {
+    quality: 85, maxSide: "", pages: "", dpi: 150, bitrate: 128, vorbisQ: 5, rate: "", bits: "", delimiter: ",", start: "0", seconds: "5", time: "0",
+    // Documents, sheets, slides and data. "auto" or blank means the engine decides (the file's own setup first).
+    scaling: "auto", scale: 100, orientation: "auto", paper: "auto", margins: "auto", sheets: "", gridlines: "auto", headings: "auto", repeatHeader: "auto", pageNumbers: false,
+    textSize: "", perPage: "1", notes: false, slidePaper: "auto", hiddenSlides: false, images: true, fragment: false,
+    inDelimiter: "auto", inHeader: true, inText: false, sheet: "", bom: false, indent: "2", sortKeys: false, xmlRoot: "", xmlItem: "",
+  };
+  /** Choices that belong to the files in the list, so they are not remembered. */
+  const PER_FILE = ["pages", "sheets", "sheet"];
 
   function seconds(s, field) {
     const v = String(s == null ? "" : s).trim();
@@ -407,6 +415,58 @@
     const parts = v.split(":");
     if (parts.length > 3 || !parts.every((p) => /^\d+(\.\d+)?$/.test(p))) throw codeErr("E-SITE-TIME", `“${v}” is not a time for ${field}. Use seconds (83.5) or minutes:seconds (1:23.5).`);
     return parts.reduce((a, p) => a * 60 + Number(p), 0);
+  }
+
+  /* ------------------------------------------------------------ which document options apply */
+  const paged = (to) => ["pdf", "png", "jpeg", "svg", "webp"].includes(to);
+  const sheetFile = (from) => kindOf(from) === "sheet";
+  const printed = (from, to) => sheetFile(from) && paged(to);
+  const textual = (to) => ["csv", "tsv"].includes(to);
+  const tree = (to) => ["json", "ndjson", "yaml", "toml", "xml"].includes(to);
+  const rows = (from, to) => ["sheet", "data"].includes(kindOf(to)) && sheetFile(from);
+  const laidOut = (from, to) => (kindOf(from) === "doc" || kindOf(from) === "data" || printed(from, to)) && paged(to);
+  const manySheets = (from) => ["xlsx", "ods", "xls"].includes(from);
+
+  /** key: [applies(from, to), engine option, value to send or undefined]. Sent only when it differs from the default. */
+  const word = (v) => (v && v !== "auto" ? String(v) : undefined);
+  const on = (v) => (v ? true : undefined);
+  const DOC_OPTIONS = {
+    scaling: [printed, "scaling", word],
+    scale: [printed, "scale", (v, o) => (o.scaling === "percent" ? Math.max(10, Math.min(400, Math.round(Number(v)) || 100)) : undefined)],
+    paper: [laidOut, "paper", word],
+    orientation: [laidOut, "orientation", word],
+    margins: [laidOut, "margins", word],
+    sheets: [(from, to) => manySheets(from) && (paged(to) || to === "html" || to === "markdown"), "sheets", word],
+    gridlines: [printed, "gridlines", word],
+    headings: [printed, "headings", word],
+    repeatHeader: [printed, "repeat_header", word],
+    pageNumbers: [laidOut, "page_numbers", on],
+    // Only where the source has no text size of its own.
+    textSize: [(from, to) => ["markdown", "html", "txt", "epub"].includes(from) && paged(to), "text_size", (v) => Number(v) || undefined],
+    perPage: [(from, to) => kindOf(from) === "slides" && to === "pdf", "per_page", (v) => (v && v !== "1" ? String(v) : undefined)],
+    notes: [(from, to) => kindOf(from) === "slides" && to === "pdf", "notes", on],
+    slidePaper: [(from, to) => kindOf(from) === "slides" && to === "pdf", "paper", word],
+    hiddenSlides: [(from) => kindOf(from) === "slides", "hidden", on],
+    images: [(from, to) => (to === "html" || to === "markdown") && ["doc", "pdf", "sheet"].includes(kindOf(from)), "images", (v) => (v === false ? false : undefined)],
+    fragment: [(from, to) => to === "html" && ["doc", "pdf", "sheet"].includes(kindOf(from)), "fragment", on],
+    inDelimiter: [(from, to) => from === "csv" && to !== "csv", "delimiter", (v) => (v === "\t" ? "tab" : word(v))],
+    inHeader: [(from, to) => (from === "csv" || from === "tsv") || ((from === "xlsx" || from === "ods") && rows(from, to)), "header", (v) => (v === false ? false : undefined)],
+    inText: [(from) => from === "csv" || from === "tsv", "infer", (v) => (v ? false : undefined)],
+    sheet: [(from, to) => manySheets(from) && textual(to), "sheet", word],
+    delimiter: [(from, to) => to === "csv" && ["sheet", "data"].includes(kindOf(from)), "delimiter", (v) => (v === "\t" ? "tab" : v && v !== "," ? String(v) : undefined)],
+    bom: [(from, to) => textual(to), "bom", on],
+    indent: [(from, to) => to === "json" || to === "xml", "indent", (v) => (String(v) === "2" || v === "" ? undefined : Number(v))],
+    sortKeys: [(from, to) => tree(to), "sort_keys", on],
+    xmlRoot: [(from, to) => to === "xml", "root", (v) => String(v || "").trim() || undefined],
+    xmlItem: [(from, to) => to === "xml", "item", (v) => String(v || "").trim() || undefined],
+  };
+  /** `pages` for the engine's readers and the slide writer (pictures take it on their render step). */
+  const readsPages = (from, to) => (kindOf(from) === "pdf" && kindOf(to) === "doc") || (kindOf(from) === "slides" && to === "pdf");
+  function pageSpec(value) {
+    const pages = String(value || "").trim();
+    if (!pages) return "";
+    if (!/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
+    return pages.replace(/\s+/g, "");
   }
 
   /** {job, tools, many} for one file. `tools` must all be in the module that runs it. */
@@ -441,11 +501,8 @@
     // Pages to images: every page (or the chosen ones), not only the first.
     if (PAGED.has(kindOf(from)) && RASTER.has(to)) {
       const ro = { dpi: Number(o.dpi) || 150 };
-      const pages = String(o.pages || "").trim();
-      if (pages) {
-        if (!/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
-        ro.pages = pages.replace(/\s+/g, "");
-      }
+      const pages = pageSpec(o.pages);
+      if (pages) ro.pages = pages;
       // Slides render from their own vector pages (the slides module has no PDF renderer); documents
       // and PDFs through PDF pages.
       const tool = kindOf(from) === "slides" ? "render.rasterize" : "pdf.render";
@@ -455,11 +512,10 @@
     }
     // Pages to SVG: one file per page (or the chosen ones). The planner's own route keeps only page 1.
     if (PAGED.has(kindOf(from)) && to === "svg") {
-      const pages = String(o.pages || "").trim();
-      if (pages && !/^\s*\d+(\s*-\s*\d*)?(\s*,\s*\d+(\s*-\s*\d*)?)*\s*$/.test(pages)) throw codeErr("E-SITE-PAGES", `“${pages}” is not a page range. Use numbers and ranges such as 1-3, 7.`);
+      const pages = pageSpec(o.pages);
       // Slides keep their own vector pages; documents are laid out as PDF first (office-pdf has pdf.to-svg).
       const tool = kindOf(from) === "slides" ? "render.to-svg" : "pdf.to-svg";
-      steps.push({ tool, opts: pages ? { pages: pages.replace(/\s+/g, "") } : {} });
+      steps.push({ tool, opts: pages ? { pages } : {} });
       tools.push(tool);
       many = true;
     }
@@ -480,7 +536,12 @@
       tools.push("audio.resample");
     }
     if (to === "toml") convertOpts.wrap_key = "rows"; // rows from a sheet go under [[rows]]
-    if (to === "csv" && o.delimiter && o.delimiter !== ",") convertOpts.delimiter = o.delimiter === "\t" ? "tab" : String(o.delimiter);
+    for (const [key, [applies, name, value]] of Object.entries(DOC_OPTIONS)) {
+      if (!applies(from, to)) continue;
+      const v = value(o[key], o);
+      if (v !== undefined) convertOpts[name] = v;
+    }
+    if (readsPages(from, to) && pageSpec(o.pages)) convertOpts.pages = pageSpec(o.pages);
     const job = { format };
     if (steps.length) job.pipeline = { steps };
     if (Object.keys(convertOpts).length) job.convert_opts = convertOpts;
@@ -715,7 +776,9 @@
   }
   let pendingTarget = null;
 
-  window.OXI_CONVERT = { targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT } };
+  window.OXI_CONVERT = { targets, convert, open, detect: async (file) => detect(file, (await table()).manifest), _table: table, _buildJob: buildJob, _names: { F, GROUPS, EXT },
+    /** The same option controls for other tools: optionForm(optionKeys(to, [from]), values, changed). */
+    optionKeys: (to, froms) => optionKeys(to, froms), optionForm: (keys, values, changed) => { injectCss(); return optionForm(keys, values, changed, null); } };
 
   /* ============================================================ UI */
   function injectCss() {
@@ -746,6 +809,32 @@
     quality: { label: "Quality", type: "range", min: 10, max: 100, step: 1, hint: "Lower is smaller" },
     maxSide: { label: "Largest side (px, blank = keep size)", type: "number", min: 1, max: 16384, placeholder: "e.g. 1920" },
     pages: { label: "Pages (blank = all)", type: "text", placeholder: "e.g. 1-3, 7" },
+    scaling: { label: "Scaling", type: "select", choices: [["auto", "Automatic"], ["actual", "Actual size"], ["fit-width", "All columns on one page"], ["fit-page", "Each sheet on one page"], ["percent", "Custom percent"]], hint: "Automatic keeps the file's page setup. Without one, wide sheets are fitted to the page." },
+    scale: { label: "Percent", type: "number", min: 10, max: 400, placeholder: "100", showIf: (o) => o.scaling === "percent" },
+    paper: { label: "Paper size", type: "select", choices: [["auto", "Automatic"], ["a4", "A4"], ["letter", "Letter"], ["legal", "Legal"], ["a3", "A3"], ["a5", "A5"], ["tabloid", "Tabloid"]] },
+    orientation: { label: "Orientation", type: "select", choices: [["auto", "Automatic"], ["portrait", "Portrait"], ["landscape", "Landscape"]] },
+    margins: { label: "Margins", type: "select", choices: [["auto", "Automatic"], ["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"], ["none", "None"]] },
+    sheets: { label: "Sheets (blank = all)", type: "sheets", placeholder: "Names or numbers, e.g. Sales, 3" },
+    sheet: { label: "Sheet", type: "sheet", placeholder: "Name or number; blank = first" },
+    gridlines: { label: "Gridlines", type: "select", choices: [["auto", "Automatic"], ["on", "Show"], ["off", "Hide"]] },
+    headings: { label: "Row and column headings", type: "select", choices: [["auto", "Automatic"], ["on", "Show"], ["off", "Hide"]] },
+    repeatHeader: { label: "Repeat header row on each page", type: "select", choices: [["auto", "Automatic"], ["on", "Yes"], ["off", "No"]] },
+    pageNumbers: { label: "Page numbers", type: "check" },
+    textSize: { label: "Text size", type: "select", choices: [["", "Automatic"], ["9", "9 pt"], ["10", "10 pt"], ["11", "11 pt"], ["12", "12 pt"], ["14", "14 pt"], ["18", "18 pt"]] },
+    perPage: { label: "Slides per page", type: "select", choices: [["1", "1"], ["2", "2"], ["4", "4"], ["6", "6"]] },
+    notes: { label: "Include speaker notes", type: "check", hint: "One slide per page with its notes below." },
+    slidePaper: { label: "Paper size", type: "select", choices: [["auto", "Automatic"], ["a4", "A4"], ["letter", "Letter"]] },
+    hiddenSlides: { label: "Include hidden slides", type: "check" },
+    images: { label: "Include pictures", type: "check" },
+    fragment: { label: "Body only, to paste into a page", type: "check" },
+    inDelimiter: { label: "Delimiter in the CSV file", type: "select", choices: [["auto", "Detect"], [",", "Comma ,"], [";", "Semicolon ;"], ["\t", "Tab"], ["|", "Pipe |"]] },
+    inHeader: { label: "First row is a header", type: "check" },
+    inText: { label: "Keep every value as text", type: "check", hint: "Keeps leading zeros and long numbers as written." },
+    bom: { label: "Mark as UTF-8 for Excel (BOM)", type: "check" },
+    indent: { label: "Indentation", type: "select", choices: [["2", "2 spaces"], ["4", "4 spaces"], ["0", "None (compact)"]] },
+    sortKeys: { label: "Sort keys A to Z", type: "check" },
+    xmlRoot: { label: "Root element name", type: "text", placeholder: "root" },
+    xmlItem: { label: "List item element name", type: "text", placeholder: "item" },
     dpi: { label: "Resolution", type: "select", choices: [["72", "72 DPI (screen, small)"], ["150", "150 DPI"], ["300", "300 DPI (print)"]] },
     bitrate: { label: "Bitrate", type: "select", choices: [["64", "64 kbit/s (speech)"], ["96", "96 kbit/s"], ["128", "128 kbit/s"], ["192", "192 kbit/s"], ["256", "256 kbit/s"], ["320", "320 kbit/s (best)"]] },
     vorbisQ: { label: "Quality (−1 smallest, 10 best)", type: "range", min: -1, max: 10, step: 1 },
@@ -756,24 +845,161 @@
     seconds: { label: "Length in seconds (blank = whole video)", type: "text", placeholder: "5" },
     time: { label: "Frame at (seconds or m:ss)", type: "text", placeholder: "0" },
   };
-  /** Which options matter for a target, given the source kinds in the list. */
-  function optionKeys(to, kinds) {
+  /** Which options matter for a target, given the source formats in the list. */
+  function optionKeys(to, froms) {
+    const list = [...froms];
+    const kinds = new Set(list.map(kindOf));
     const keys = [];
     const fromPaged = [...kinds].some((k) => PAGED.has(k));
     const fromVideo = kinds.has("video");
     const fromImage = kinds.has("image");
+    const doc = (k) => { if (list.some((f) => DOC_OPTIONS[k][0](f, to))) keys.push(k); };
     if (fromVideo && to === "gif") keys.push("start", "seconds");
     if (fromVideo && (to === "png" || to === "jpeg")) keys.push("time");
-    if (fromPaged && RASTER.has(to)) keys.push("pages", "dpi");
-    if (fromPaged && to === "svg") keys.push("pages");
+    ["sheet", "scaling", "scale"].forEach(doc);
+    if ((fromPaged && RASTER.has(to)) || (fromPaged && to === "svg") || list.some((f) => readsPages(f, to))) keys.push("pages");
+    if (fromPaged && RASTER.has(to)) keys.push("dpi");
+    ["perPage", "notes", "paper", "slidePaper", "orientation", "sheets", "margins", "delimiter", "bom", "indent", "sortKeys"].forEach(doc);
     if (["jpeg", "webp", "avif"].includes(to) && !(fromVideo && !fromImage && !fromPaged)) keys.push("quality");
     if (fromImage && RASTER.has(to)) keys.push("maxSide");
     if (to === "opus" || to === "mp3") keys.push("bitrate");
     if (to === "ogg") keys.push("vorbisQ");
     if (to === "wav") keys.push("bits");
     if (kindOf(to) === "audio" && to !== "audio-track" && kinds.has("audio")) keys.push("rate");
-    if (to === "csv") keys.push("delimiter");
+    ["gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "hiddenSlides", "images", "fragment", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"].forEach(doc);
     return [...new Set(keys)];
+  }
+  /** Shown only after opening "More options". */
+  const MORE = new Set(["margins", "gridlines", "headings", "repeatHeader", "pageNumbers", "textSize", "slidePaper", "hiddenSlides", "inDelimiter", "inHeader", "inText", "xmlRoot", "xmlItem"]);
+  /** Margins stay in view for a plain document, where there is little else to choose. */
+  const folded = (key, keys) => MORE.has(key) && !(key === "margins" && !keys.includes("scaling"));
+
+  /* ------------------------------------------------------------ option controls (also used by other tools) */
+  let fieldSeq = 0;
+  /** The form for `keys`. `values` is edited in place; `changed(key)` follows each edit.
+   *  `sheets`: the sheet names of the one workbook in the list, when known. */
+  function optionForm(keys, values, changed, sheets, more) {
+    const made = [];
+    const set = (key, v) => {
+      values[key] = v;
+      for (const [f, node] of made) if (f.showIf) node.hidden = !f.showIf(values);
+      changed(key);
+    };
+    const make = (key) => {
+      const f = OPTION_FIELDS[key];
+      const id = `cv-${key}-${++fieldSeq}`;
+      const hint = f.hint ? h("small", { class: "cv-muted", id: `${id}-h`, text: f.hint }) : null;
+      const described = hint ? `${id}-h` : null;
+      const value = values[key] ?? DEFAULTS[key] ?? "";
+      let type = f.type;
+      const names = sheets && sheets.length > 1 ? sheets : null;
+      if ((type === "sheets" || type === "sheet") && !names) type = "text";
+      // One sheet in the only workbook: nothing to choose.
+      if ((f.type === "sheets" || f.type === "sheet") && sheets && sheets.length === 1) return null;
+      let node;
+      if (type === "check") {
+        const box = h("input", { id, type: "checkbox", "aria-describedby": described });
+        box.checked = Boolean(value);
+        box.addEventListener("change", () => set(key, box.checked));
+        node = h("div", { class: "sx-field cv-field" }, h("label", { class: "cv-check", for: id }, box, h("span", { text: f.label })), hint);
+      } else if (type === "sheets") {
+        const picked = new Set(String(value).split(",").filter(Boolean));
+        const boxes = names.map((name, i) => {
+          const box = h("input", { type: "checkbox", value: String(i + 1) });
+          box.checked = !picked.size || picked.has(String(i + 1));
+          return h("label", { class: "cv-check" }, box, h("span", { text: name }));
+        });
+        node = h("fieldset", { class: "cv-field cv-sheets" }, h("legend", { text: "Sheets" }), h("div", { class: "cv-sheets__list" }, ...boxes));
+        node.addEventListener("change", () => {
+          const all = [...node.querySelectorAll("input")];
+          const chosen = all.filter((b) => b.checked);
+          // Nothing ticked would print nothing: keep the last tick.
+          if (!chosen.length) { const t = document.activeElement; if (all.includes(t)) t.checked = true; }
+          const now = all.filter((b) => b.checked);
+          set(key, now.length === all.length ? "" : now.map((b) => b.value).join(","));
+        });
+      } else {
+        let ctl;
+        if (type === "select" || type === "sheet") {
+          const choices = type === "sheet" ? names.map((n, i) => [i ? String(i + 1) : "", n]) : f.choices;
+          ctl = h("select", { id, class: "cv-ctl", "aria-describedby": described }, ...choices.map(([v, l]) => h("option", { value: v, text: l })));
+          ctl.value = String(value);
+          if (ctl.value !== String(value) || ctl.selectedIndex < 0) ctl.value = choices[0][0];
+          ctl.addEventListener("change", () => set(key, ctl.value));
+        } else if (type === "range") {
+          const out = h("output", { for: id, class: "cv-range__v", text: String(value) });
+          const r = h("input", { id, type: "range", min: f.min, max: f.max, step: f.step || 1, value });
+          r.addEventListener("input", () => { out.textContent = r.value; set(key, Number(r.value)); });
+          ctl = h("div", { class: "cv-range" }, r, out);
+        } else {
+          ctl = h("input", { id, class: "cv-ctl", type: type === "number" ? "number" : "text", min: f.min, max: f.max, placeholder: f.placeholder || null, value, inputmode: type === "number" ? "numeric" : null, "aria-describedby": described });
+          ctl.addEventListener("input", () => set(key, ctl.value));
+        }
+        node = h("div", { class: "sx-field cv-field" }, h("label", { for: id, text: f.label }), ctl, hint);
+      }
+      if (f.showIf) node.hidden = !f.showIf(values);
+      made.push([f, node]);
+      return node;
+    };
+    const form = h("div", { class: "cv-opts" });
+    for (const key of keys.filter((k) => !folded(k, keys))) form.append(...[make(key)].filter(Boolean));
+    const rest = keys.filter((k) => folded(k, keys)).map(make).filter(Boolean);
+    if (rest.length) {
+      const fold = h("details", { class: "cv-more" }, h("summary", { text: "More options" }), h("div", { class: "cv-opts" }, ...rest));
+      fold.open = Boolean(more && more.open);
+      fold.addEventListener("toggle", () => { if (more) more.open = fold.open; });
+      form.append(fold);
+    }
+    return form;
+  }
+
+  /* ------------------------------------------------------------ sheet names, for the picker */
+  /** The text of one entry of a ZIP, or null. */
+  async function zipText(file, name) {
+    const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+    let end = -1;
+    for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    if (end < 0) return null;
+    const size = tail.getUint32(end + 12, true), at = tail.getUint32(end + 16, true);
+    if (size > 4e6 || at + size > file.size) return null;
+    const dir = new DataView(await file.slice(at, at + size).arrayBuffer());
+    for (let p = 0; p + 46 <= dir.byteLength && dir.getUint32(p, true) === 0x02014b50;) {
+      const method = dir.getUint16(p + 10, true), packed = dir.getUint32(p + 20, true), n = dir.getUint16(p + 28, true);
+      const offset = dir.getUint32(p + 42, true);
+      const entry = new TextDecoder().decode(new Uint8Array(dir.buffer, p + 46, Math.min(n, dir.byteLength - p - 46)));
+      if (entry === name) {
+        if (packed > 8e6) return null;
+        const head = new DataView(await file.slice(offset, offset + 30).arrayBuffer());
+        const data = offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+        const body = file.slice(data, data + packed);
+        if (method === 0) return body.text();
+        if (method !== 8 || typeof DecompressionStream !== "function") return null;
+        // Read no more than 32 MB, however far the entry claims to expand.
+        const reader = body.stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+        const parts = [];
+        for (let total = 0; ;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.length;
+          if (total > 32e6) { reader.cancel(); return null; }
+          parts.push(value);
+        }
+        return new Blob(parts).text();
+      }
+      p += 46 + n + dir.getUint16(p + 30, true) + dir.getUint16(p + 32, true);
+    }
+    return null;
+  }
+  /** Sheet names of an XLSX or ODS workbook in order, or null when they cannot be told. */
+  async function sheetNames(file, from) {
+    try {
+      const [part, tag, attr] = from === "xlsx" ? ["xl/workbook.xml", "sheet", "name"] : from === "ods" ? ["content.xml", "table", "table:name"] : [];
+      const xml = part && await zipText(file, part);
+      if (!xml) return null;
+      const doc = new DOMParser().parseFromString(xml, "application/xml");
+      const names = [...doc.getElementsByTagNameNS("*", tag)].filter((e) => from === "xlsx" || e.parentNode.localName === "spreadsheet").map((e) => e.getAttribute(attr)).filter(Boolean);
+      return names.length && names.length <= 40 ? names : null;
+    } catch { return null; }
   }
 
   let uid = 0;
@@ -785,7 +1011,10 @@
     const asked = ctx.params && ctx.params.format ? String(ctx.params.format).toLowerCase() : null;
     const state = { items: [], target: asked || pendingTarget || remembered.target || null, opts: Object.assign({}, DEFAULTS, remembered.opts || {}), running: false, cancelers: [] };
     pendingTarget = null;
-    const save = () => { try { if (prefs) prefs.set({ target: state.target, opts: state.opts }); } catch { /* storage blocked */ } };
+    for (const key of PER_FILE) state.opts[key] = DEFAULTS[key];
+    const save = () => {
+      try { if (prefs) prefs.set({ target: state.target, opts: Object.fromEntries(Object.entries(state.opts).filter(([k]) => !PER_FILE.includes(k))) }); } catch { /* storage blocked */ }
+    };
 
     /* ---- sections */
     const listEl = h("ul", { class: "cv-files", "aria-label": "Files to convert" });
@@ -811,10 +1040,54 @@
     const meter = h("div", { class: "sx-meter cv-meter", hidden: true, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, meterBar);
     const statusEl = h("p", { class: "cv-status", "aria-live": "polite" });
 
+    /* ---- first page, as the chosen options would print it */
+    const preview1 = (() => {
+      const box = h("div", { class: "cv-first" });
+      let item = null, wanted = false, seq = 0, timer = 0, running = null, url = null;
+      const drop1 = () => { if (url) URL.revokeObjectURL(url); url = null; };
+      const button = h("button", { type: "button", class: "btn btn--ghost btn--sm", text: "Preview first page" });
+      const note = h("p", { class: "cv-muted", role: "status" });
+      const img = h("img", { class: "cv-first__img", alt: "First page preview", hidden: true });
+      box.append(button, note, img);
+      async function draw() {
+        const mine = ++seq;
+        if (running) running.cancel();
+        if (!wanted || !item || state.running) return;
+        note.textContent = "Drawing the first page…";
+        try {
+          running = convert(item.file, "png", Object.assign({}, state.opts, { pages: "1", dpi: 60 }));
+          const res = await running;
+          if (mine !== seq) return;
+          drop1();
+          url = URL.createObjectURL(res.files[0].blob);
+          img.src = url;
+          img.hidden = false;
+          note.textContent = "";
+        } catch (e) {
+          if (mine !== seq) return;
+          img.hidden = true;
+          note.textContent = (e && e.message) || "The page could not be drawn.";
+        }
+      }
+      button.addEventListener("click", () => { wanted = true; button.hidden = true; draw(); });
+      if (typeof ctx.onCleanup === "function") ctx.onCleanup(() => { seq++; drop1(); });
+      return {
+        node: box,
+        show(next) {
+          const other = next !== item;
+          item = next || null;
+          box.hidden = !item;
+          if (!item) { seq++; return; }
+          if (other) { img.hidden = true; if (wanted) draw(); }
+        },
+        follow() { clearTimeout(timer); if (wanted) timer = setTimeout(draw, 400); },
+      };
+    })();
+
     if (shell) {
       ctx.input("Files", inputBody);
       ctx.input("Convert to", targetBody);
-      ctx.options("Options", optsEl, noteEl, h("div", { class: "cv-runbox" }, cancelBtn, meter, statusEl));
+      ctx.options("Options", optsEl, preview1.node, noteEl, h("div", { class: "cv-runbox" }, cancelBtn, meter, statusEl));
       action = ctx.action({ label: "Convert", run: () => runAll(), kbd: true });
       ctx.output("Results", outBody);
     } else {
@@ -823,7 +1096,7 @@
       mount.append(
         h("div", { class: "cv-layout" },
           h("div", { class: "cv-main" }, panel("Files", inputBody), panel("Convert to", targetBody), outBody),
-          h("div", { class: "cv-rail" }, panel("Options", optsEl, noteEl, h("div", { class: "sx-btns" }, runBtn, cancelBtn), meter, statusEl)),
+          h("div", { class: "cv-rail" }, panel("Options", optsEl, preview1.node, noteEl, h("div", { class: "sx-btns" }, runBtn, cancelBtn), meter, statusEl)),
         ),
       );
       const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && mount.isConnected) { e.preventDefault(); runAll(); } };
@@ -867,6 +1140,9 @@
         const item = { id: ++uid, file, from: null, targets: [], status: "ready", result: null, error: null };
         item.from = await detect(file, t.manifest);
         item.targets = item.from ? targetsFor(t, item.from, await facts(file, item.from)) : [];
+        item.sheets = manySheets(item.from) ? await sheetNames(file, item.from) : null;
+        // A choice made for another workbook does not carry over.
+        state.opts.sheets = state.opts.sheet = "";
         state.items.push(item);
       }
       renderAll();
@@ -933,34 +1209,17 @@
       }
     }
 
+    const fold = { open: false };
     function renderOptions() {
       optsEl.textContent = "";
-      if (!state.target) { optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
-      const kinds = new Set(state.items.filter((i) => i.targets.some((x) => x.format === state.target)).map((i) => kindOf(i.from)));
-      const keys = optionKeys(state.target, kinds);
-      if (!keys.length) optsEl.append(h("p", { class: "cv-muted", text: `No options for ${labelOf(state.target)}.` }));
-      for (const key of keys) optsEl.append(field(key));
-    }
-    function field(key) {
-      const f = OPTION_FIELDS[key];
-      const id = `cv-${key}-${uid}`;
-      let ctl;
-      const set = (v) => { state.opts[key] = v; save(); updateNote(); };
-      if (f.type === "select") {
-        ctl = h("select", { id, class: "cv-ctl" }, ...f.choices.map(([v, l]) => h("option", { value: v, text: l })));
-        ctl.value = String(state.opts[key] ?? "");
-        if (ctl.value !== String(state.opts[key] ?? "")) ctl.value = f.choices[0][0];
-        ctl.addEventListener("change", () => set(ctl.value));
-      } else if (f.type === "range") {
-        const out = h("output", { for: id, class: "cv-range__v", text: String(state.opts[key]) });
-        const r = h("input", { id, type: "range", min: f.min, max: f.max, step: f.step || 1, value: state.opts[key] });
-        r.addEventListener("input", () => { out.textContent = r.value; set(Number(r.value)); });
-        ctl = h("div", { class: "cv-range" }, r, out);
-      } else {
-        ctl = h("input", { id, class: "cv-ctl", type: f.type === "number" ? "number" : "text", min: f.min, max: f.max, placeholder: f.placeholder || null, value: state.opts[key] ?? "", inputmode: f.type === "number" ? "numeric" : null });
-        ctl.addEventListener("input", () => set(ctl.value));
-      }
-      return h("div", { class: "sx-field cv-field" }, h("label", { for: id, text: f.label }), ctl, f.hint ? h("small", { class: "cv-muted", text: f.hint }) : null);
+      if (!state.target) { preview1.show(null); optsEl.append(h("p", { class: "cv-muted", text: "Choose a format to see its options." })); return; }
+      const items = state.items.filter((i) => i.targets.some((x) => x.format === state.target));
+      const keys = optionKeys(state.target, new Set(items.map((i) => i.from)));
+      const books = items.filter((i) => manySheets(i.from));
+      const form = optionForm(keys, state.opts, () => { save(); updateNote(); preview1.follow(); }, books.length === 1 && items.length === 1 ? books[0].sheets : null, fold);
+      if (!form.childElementCount) optsEl.append(h("p", { class: "cv-muted", text: `No options for ${labelOf(state.target)}.` }));
+      else optsEl.append(...form.childNodes);
+      preview1.show(state.target === "pdf" ? items.find((i) => ["sheet", "doc"].includes(kindOf(i.from)) && i.targets.some((x) => x.format === "png")) : null);
     }
 
     const runnable = () => state.target ? state.items.filter((i) => i.targets.some((x) => x.format === state.target)) : [];

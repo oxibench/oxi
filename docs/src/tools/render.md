@@ -149,7 +149,12 @@ Write pages as PDF with embedded, subset fonts
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--pages` | `pages` | string | none |  | Pages (slides) to write, 1-based, such as `1-3, 7, 9-`; all when absent |
+| `--per-page` | `per_page` | string | `1` | 1, 2, 4, 6 | Pages on each sheet of paper (handouts) |
+| `--notes` | `notes` | bool | none |  | One page per sheet with its speaker notes underneath |
+| `--paper` | `paper` | string | `auto` | auto, a4, letter | Paper size; auto keeps the page's own size (A4 for handouts and notes) |
 
 ### Examples
 

@@ -12,16 +12,18 @@
 
 pub mod fonts;
 pub mod markup;
+pub mod page;
 pub mod world;
 
 use crate::fonts::{FontSet, Resolver};
 use crate::markup::{Gen, ImageRef, Settings};
+pub use crate::page::PdfPageOpts;
 use crate::world::OxiWorld;
 use oxi_core::format::{PDF, TYPST};
 use oxi_core::ir::Doc;
 use oxi_core::{
-    Blob, Cost, Ctx, IrKind, Options, OxiError, ProbeReport, Registry, Result, Signature, Tool,
-    Value,
+    Blob, Cost, Ctx, IrKind, OptionSchema, Options, OxiError, ProbeReport, Registry, Result,
+    Signature, Tool, ToolOptions, Value,
 };
 use typst::foundations::{Bytes, Datetime, Smart};
 use typst::visualize::{ExchangeFormat, RasterImage, SvgImage};
@@ -160,6 +162,10 @@ pub type Prepared = (String, Vec<(String, Bytes)>, FontSet);
 
 /// Generate the Typst markup for `doc`.
 pub fn to_markup(ctx: &Ctx, doc: &Doc) -> Result<Prepared> {
+    markup_with(ctx, doc, &PdfPageOpts::default())
+}
+
+fn markup_with(ctx: &Ctx, doc: &Doc, page: &PdfPageOpts) -> Result<Prepared> {
     ctx.check_cancelled()?;
     let fonts = FontSet::load(ctx);
     if fonts.fonts.is_empty() && !oxi_render::fonts::fonts_installed() {
@@ -174,6 +180,7 @@ pub fn to_markup(ctx: &Ctx, doc: &Doc) -> Result<Prepared> {
             &fonts.mono,
             &Settings {
                 strip_metadata: ctx.strip_metadata,
+                text_size: (page.text_size > 0).then(|| page.text_size.max(4) as f32),
             },
         )
     };
@@ -183,7 +190,13 @@ pub fn to_markup(ctx: &Ctx, doc: &Doc) -> Result<Prepared> {
 
 /// Lay out `doc` and return the PDF bytes and page count.
 pub fn to_pdf(ctx: &Ctx, doc: &Doc) -> Result<(Vec<u8>, usize)> {
-    let (markup, files, mut fonts) = to_markup(ctx, doc)?;
+    to_pdf_with(ctx, doc, &PdfPageOpts::default())
+}
+
+/// [`to_pdf`] with page settings over the document's own.
+pub fn to_pdf_with(ctx: &Ctx, doc: &Doc, page: &PdfPageOpts) -> Result<(Vec<u8>, usize)> {
+    let doc = page.apply(ctx, doc)?;
+    let (markup, files, mut fonts) = markup_with(ctx, &doc, page)?;
     // System fonts only for characters the loaded fonts cannot draw.
     fonts.add_fallbacks(ctx, &markup);
     ctx.progress(1, 3, "step");
@@ -269,11 +282,20 @@ impl Tool for EncodePdf {
             memory: 0,
         }
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static OptionSchema {
+        <PdfPageOpts as ToolOptions>::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        // Called directly, a tool gets no options at all: that is the defaults.
+        let page = if opts.as_map().is_empty() {
+            PdfPageOpts::default()
+        } else {
+            PdfPageOpts::from_options(opts)?
+        };
         let mut out = Vec::with_capacity(inputs.len());
         for v in inputs {
             let doc = v.as_doc()?;
-            let (pdf, _) = to_pdf(ctx, doc)?;
+            let (pdf, _) = to_pdf_with(ctx, doc, &page)?;
             out.push(Value::Bytes(Blob::new(pdf, PDF)));
         }
         Ok(out)
