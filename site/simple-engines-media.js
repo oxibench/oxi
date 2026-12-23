@@ -959,11 +959,11 @@
     if (blob.type !== mime) throw fail(`This browser cannot write ${FMT_NAME[mime] || mime}. Pick PNG or JPEG.`, "E-IMAGE-FORMAT");
     return blob;
   }
-  /** JPEG and BMP have no alpha: put the picture on white instead of black. */
-  function flatten(c) {
+  /** JPEG and BMP have no alpha: put the picture on white (or a chosen colour) instead of black. */
+  function flatten(c, fill) {
     const flat = makeCanvas(c.width, c.height);
     const g = flat.getContext("2d");
-    g.fillStyle = "#ffffff";
+    g.fillStyle = fill || "#ffffff";
     g.fillRect(0, 0, flat.width, flat.height);
     g.drawImage(c, 0, 0);
     return flat;
@@ -1531,7 +1531,23 @@
       if (v === "keep") return ["image/jpeg", "image/png", "image/webp", "image/bmp"].includes(srcType) ? srcType : "image/png";
       return v;
     };
-    const syncQuality = () => { qField.hidden = !fmtSel || ["image/png", "image/bmp", "image/x-icon"].includes(fmtSel.value); };
+    let fillIn = null, fillField = null, icoSel = null, icoField = null, svgW = null;
+    const syncQuality = () => {
+      qField.hidden = !fmtSel || ["image/png", "image/bmp", "image/x-icon"].includes(fmtSel.value);
+      if (fillField) fillField.hidden = !["image/jpeg", "image/bmp", "smart"].includes(fmtSel.value);
+      if (icoField) icoField.hidden = fmtSel.value !== "image/x-icon";
+    };
+    if (mode === "convert" || mode === "compress" || mode === "heic") {
+      if (mode !== "heic") {
+        fillIn = P("fill", el("input", { type: "color", value: "#ffffff", "data-opt": "fill" }), "#ffffff");
+        fillField = fieldOf(el, "Colour behind transparent areas", el("span", { class: "mx-color" }, fillIn));
+      }
+      if (mode === "convert") {
+        icoSel = P("icoSize", sel([["0", "Original, up to 256 px"], ["256", "256 px"], ["128", "128 px"], ["64", "64 px"], ["48", "48 px"], ["32", "32 px"], ["16", "16 px"]]), "0");
+        icoSel.dataset.opt = "icoSize";
+        icoField = fieldOf(el, "Icon size", icoSel);
+      }
+    }
 
     /* --- per-mode controls */
     let maxSel, keepCb, byPx, wIn, hIn, lockCb, pctIn, anchor = ctx.prefs("anchor", "w");
@@ -1554,11 +1570,11 @@
       const fmtHint = el("p", { class: "mx-sub mx-hint", text: "" });
       const syncFmtHint = () => { fmtHint.textContent = fmtSel.value === "smart" ? "JPEG photos stay JPEG; PNG and other images become WebP, which keeps transparency." : ""; fmtHint.hidden = !fmtHint.textContent; };
       fmtSel.addEventListener("change", syncFmtHint); syncFmtHint();
-      add(fieldOf(el, "Format", fmtSel), fmtHint, fieldOf(el, "File size goal", goalSel), goalKbField, qField, fieldOf(el, "Largest side", maxSel), keepCb.node);
+      add(fieldOf(el, "Format", fmtSel), fmtHint, fieldOf(el, "File size goal", goalSel), goalKbField, qField, fillField, fieldOf(el, "Largest side", maxSel), keepCb.node);
     } else if (mode === "heic") {
       add(fieldOf(el, "Convert to", fmtSel), qField);
     } else if (mode === "convert") {
-      add(fieldOf(el, "Convert to", fmtSel), qField,
+      add(fieldOf(el, "Convert to", fmtSel), qField, fillField, icoField,
         el("p", { class: "mx-sub" }, "Need TIFF, GIF, QOI or AVIF? ",
           el("button", { type: "button", class: "btn btn--ghost btn--sm mx-touch", text: "Convert anything", onClick: () => ctx.openTool("convert-any", bench && bench.files.length ? bench.files : null) })));
     } else if (mode === "resize") {
@@ -1701,7 +1717,8 @@
     } else if (mode === "svgpng") {
       scaleSeg = segOf(ctx, "scale", [["1", "1×"], ["2", "2×"], ["4", "4×"]], "2", changed);
       svgBg = segOf(ctx, "bg", [["none", "Transparent"], ["#ffffff", "White"]], "none", changed);
-      add(groupOf(el, "Scale", scaleSeg.node), groupOf(el, "Background", svgBg.node), fieldOf(el, "Format", fmtSel), qField);
+      svgW = el("input", { type: "number", class: "mx-num", min: "1", max: "16000", inputmode: "numeric", placeholder: "Auto", "data-opt": "svgWidth" });
+      add(groupOf(el, "Scale", scaleSeg.node), fieldOf(el, "Or exact width (px)", svgW), groupOf(el, "Background", svgBg.node), fieldOf(el, "Format", fmtSel), qField);
     } else if (mode === "ico") {
       const saved = ctx.prefs("sizes", [16, 32, 48]);
       const chosen = new Set(Array.isArray(saved.get()) ? saved.get() : [16, 32, 48]);
@@ -2140,8 +2157,13 @@
         return c;
       }
       if (mode === "svgpng") {
-        const k = Number(scaleSeg.get()) || 2;
-        c = makeCanvas(W * k, H * k); g = c.getContext("2d");
+        let k = Number(scaleSeg.get()) || 2;
+        if (svgW.value !== "") {
+          const want = Number(svgW.value);
+          if (!Number.isInteger(want) || want < 1 || want > 16000) throw fail("Enter a width from 1 to 16000 px.", "E-IMAGE-OPTIONS");
+          k = want / W;
+        }
+        c = makeCanvas(Math.max(1, Math.round(W * k)), Math.max(1, Math.round(H * k))); g = c.getContext("2d");
         if (svgBg.get() !== "none") { g.fillStyle = svgBg.get(); g.fillRect(0, 0, c.width, c.height); }
         g.drawImage(s.draw, 0, 0, c.width, c.height);
         return c;
@@ -2268,19 +2290,19 @@
       let name;
       if (mode === "convert" || mode === "heic") name = `${stem}${ext === (FMT_EXT[s.type] || "") ? "-converted" : ""}.${ext}`;
       else if (mode === "resize") name = `${stem}-${c.width}x${c.height}.${ext}`;
-      else if (mode === "svgpng") name = `${stem}${scaleSeg.get() === "1" ? "" : `@${scaleSeg.get()}x`}.${ext}`;
+      else if (mode === "svgpng") name = svgW.value !== "" ? `${stem}-${c.width}px.${ext}` : `${stem}${scaleSeg.get() === "1" ? "" : `@${scaleSeg.get()}x`}.${ext}`;
       else name = `${stem}${SUFFIX[mode] || ""}.${ext}`;
       const w = c.width, h = c.height;
       let blob;
       if (mime === "image/x-icon") {
-        const side = Math.min(256, Math.max(w, h));
+        const side = (icoSel && Number(icoSel.value)) || Math.min(256, Math.max(w, h));
         blob = await buildIcoBlob(c, w, h, [side]);
         freeCanvas(c);
         return { blob, name, w: side, h: side, cap: `ICO · ${side} px · ${ctx.fmtBytes(blob.size)}` };
       }
       const goal = mode === "compress" ? goalBytes() : 0;
       if (goal) return compressToGoal(file, s, c, goal, cancelled, stem);
-      if (mime === "image/jpeg" || mime === "image/bmp") { const f = flatten(c); freeCanvas(c); c = f; }
+      if (mime === "image/jpeg" || mime === "image/bmp") { const f = flatten(c, fillIn && fillIn.value); freeCanvas(c); c = f; }
       try { blob = await encodeCanvas(c, mime, Number(qIn.value) / 100, cancelled); } finally { freeCanvas(c); }
       if (mode === "compress" && keepCb.cb.checked && s.type !== "image/heic" && blob.size >= file.size && w === s.w && h === s.h) {
         return { blob: file.slice(0, file.size, file.type || mime), name: file.name, w, h, note: "Kept the original: these settings would not make it smaller. Try a lower quality or size." };
@@ -2315,7 +2337,7 @@
           c = makeCanvas(w, h);
           const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(c0, 0, 0, w, h);
         }
-        const src = mime === "image/jpeg" ? flatten(c) : c;
+        const src = mime === "image/jpeg" ? flatten(c, fillIn && fillIn.value) : c;
         let lo = 0.05, hi = 0.95, smallest = null;
         // Try the top first: a picture that fits at 95% needs no search.
         const top = await encodeCanvas(src, mime, hi, cancelled);
@@ -3112,9 +3134,14 @@
       el("option", { value: "H", text: "H: 30% (logos, wear)" })), "M");
     if (!lvlSel.value) lvlSel.value = "M";
     const size = segOf(ctx, "png", [["512", "512"], ["1024", "1024"], ["2048", "2048"]], "1024", () => update());
+    const marginSel = remember(ctx, "margin", el("select", { "data-opt": "margin" },
+      el("option", { value: "4", text: "Standard (scans best)" }), el("option", { value: "2", text: "Narrow" }), el("option", { value: "0", text: "None" })), "4");
+    if (!marginSel.value) marginSel.value = "4";
+    const quiet = () => Number(marginSel.value) || 0;
     const opts = el("div", { class: "mx-stack" },
       el("div", { class: "sx-row" }, fieldOf(el, "Ink", el("span", { class: "mx-color" }, fgIn)), fieldOf(el, "Background", el("span", { class: "mx-color" }, bgIn))),
       fieldOf(el, "Error correction", lvlSel),
+      fieldOf(el, "Margin", marginSel),
       groupOf(el, "PNG size (px)", size.node));
     opts.addEventListener("input", () => update());
     opts.addEventListener("change", () => update());
@@ -3133,7 +3160,7 @@
     };
 
     function drawPng(mat) {
-      const N = mat.length, qz = 4;
+      const N = mat.length, qz = quiet();
       const px = Number(size.get()) || 1024;
       const scale = Math.max(1, Math.floor(px / (N + qz * 2)));
       const off = Math.floor((px - (N + qz * 2) * scale) / 2);
@@ -3160,7 +3187,7 @@
         return;
       }
       ctx.status(null);
-      const N = mat.length, qz = 4, dim = N + qz * 2;
+      const N = mat.length, qz = quiet(), dim = N + qz * 2;
       const svg = document.createElementNS(SVG_NS, "svg");
       svg.setAttribute("xmlns", SVG_NS);
       svg.setAttribute("viewBox", `0 0 ${dim} ${dim}`);
@@ -3239,6 +3266,25 @@
     return new File([await buildZip(items)], "sample-archive.zip", { type: "application/zip" });
   }
 
+  /** Run one engine tool over several files: for what the page's own ZIP code cannot do (passwords). */
+  async function engineArchive(ctx, tool, opts, inputs, password) {
+    const B = window.OXI_WASM_BRIDGE;
+    if (!B) throw fail("The engine did not load.", "E-SITE-ENGINE");
+    const manifest = await B.loadManifest();
+    const mod = B.pickModule(manifest, { tools: [tool] });
+    if (!mod) throw fail("This build of the engine cannot do that.", "E-SITE-ENGINE");
+    const stop = B.onDownloadProgress(({ loaded, total, done }) => { if (!done) ctx.status("busy", `Downloading engine: ${(loaded / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`, { progress: total ? loaded / total : 0 }); });
+    try {
+      const { client } = await B.getClient();
+      ctx.status("busy", "Working…");
+      const res = await client.run({ pipeline: { steps: [{ tool, opts }] }, password }, inputs, { module: mod.name }).result;
+      const outs = (res.outputs || []).filter((o) => o.data);
+      const bad = res.summary && ((res.summary.failures || [])[0] || (res.summary.errors || [])[0]);
+      if (bad || !outs.length) throw fail((bad && bad.message) || "The engine produced no output.", (bad && bad.code) || "E-SITE-EMPTY");
+      return outs;
+    } finally { stop(); }
+  }
+
   E.zip = function runZip(mount, ctx) {
     const mode = ctx.tool.kind.split(":")[1] || "create";
     injectStyles();
@@ -3255,10 +3301,15 @@
     const nameIn = remember(ctx, "name", el("input", { type: "text", value: "bundle", maxlength: "120", spellcheck: "false", "aria-label": "ZIP file name" }), "bundle");
     const method = segOf(ctx, "method", [["deflate", "Compress"], ["store", "Store only"]], "deflate", () => rh.clear());
     nameIn.addEventListener("input", () => rh.clear());
+    // Never remembered: a password belongs to the archive in front of you.
+    const pass = el("input", { type: "password", autocomplete: "new-password", name: "zipPassword" });
+    pass.addEventListener("input", () => rh.clear());
     ctx.options("Archive", el("div", { class: "mx-stack" },
       fieldOf(el, "File name", el("span", { class: "mx-color" }, nameIn, el("span", { class: "mx-sub", text: ".zip" }))),
       groupOf(el, "Compression", method.node),
-      el("p", { class: "mx-sub", text: "Store only is faster for photos, videos and archives." })));
+      el("p", { class: "mx-sub", text: "Store only is faster for photos, videos and archives." }),
+      fieldOf(el, "Password (optional)", pass),
+      el("p", { class: "mx-sub", text: "Locks the files with AES-256. File names stay readable." })));
     const act = ctx.action({ label: "Create ZIP", run: build });
     function draw() {
       list.draw(files, -1, false);
@@ -3287,7 +3338,14 @@
         total += bytes.length;
       }
       ctx.status("busy", "Packing…");
-      const blob = await buildZip(items, new Date(), { store: method.get() === "store" });
+      let blob;
+      if (pass.value) {
+        const inputs = items.map((i) => ({ name: i.name, data: i.bytes.slice().buffer }));
+        const opts = { format: "zip", encrypt: true };
+        if (method.get() === "store") opts.level = 0;
+        const [o] = await engineArchive(ctx, "archive.create", opts, inputs, pass.value);
+        blob = new Blob([o.data], { type: "application/zip" });
+      } else blob = await buildZip(items, new Date(), { store: method.get() === "store" });
       const zipName = `${(nameIn.value || "bundle").trim().replace(/[\\/:*?"<>|]+/g, "_").replace(/\.zip$/i, "") || "bundle"}.zip`;
       rh.show([{ name: zipName, blob, before: total, note: `${items.length} ${items.length === 1 ? "file" : "files"}` }]);
       ctx.status("ok", `${items.length} ${items.length === 1 ? "file" : "files"} packed into ${zipName}.`);
@@ -3305,9 +3363,14 @@
     ctx.input("Archive", drop);
     const keepPaths = remember(ctx, "paths", el("input", { type: "checkbox", checked: true }), true);
     keepPaths.addEventListener("change", () => rh.clear());
+    const pass = el("input", { type: "password", autocomplete: "off", name: "zipPassword" });
+    const passField = fieldOf(el, "Password", pass);
+    passField.hidden = true;
+    pass.addEventListener("input", () => { rh.clear(); ctx.status(null); });
     ctx.options("Extract", el("div", { class: "mx-stack" },
+      passField,
       el("label", { class: "sx-check" }, keepPaths, "Keep folder paths in the names"),
-      el("p", { class: "mx-sub", text: "Password-protected entries and archives over 1 GB need the oxi CLI." })));
+      el("p", { class: "mx-sub", text: "Archives over 1 GB need the oxi CLI." })));
     ctx.output("Contents", out);
     const act = ctx.action({ label: "Extract all", run: extractAll });
     act.setDisabled(true);
@@ -3317,6 +3380,8 @@
       cur = null;
       rh.clear();
       out.textContent = "";
+      pass.value = "";
+      passField.hidden = true;
       act.setDisabled(true);
       ctx.status(null);
       if (!file) return;
@@ -3340,7 +3405,8 @@
         el("div", {}, el("dt", { text: "Folders" }), el("dd", { text: String(entries.length - filesOnly.length) })),
         el("div", {}, el("dt", { text: "Unpacked" }), el("dd", { text: ctx.fmtBytes(unpacked) })),
         el("div", {}, el("dt", { text: "Packed" }), el("dd", { text: unpacked ? `${ctx.fmtBytes(packed)} (${Math.round((packed / unpacked) * 100)}%)` : ctx.fmtBytes(packed) }))));
-      if (locked) out.append(el("div", { class: "sx-msg sx-msg--warn", text: `${locked} ${locked === 1 ? "entry is" : "entries are"} password-protected. Extract ${locked === 1 ? "it" : "them"} with the oxi CLI.` }));
+      passField.hidden = !locked;
+      if (locked) out.append(el("div", { class: "sx-msg sx-msg--warn", text: `${locked} ${locked === 1 ? "entry is" : "entries are"} password-protected. Type the password, then choose Extract.` }));
       const filter = el("input", { type: "search", placeholder: "Filter by name", "aria-label": "Filter entries", spellcheck: "false" });
       const tbody = el("tbody");
       const LIMIT = 500;
@@ -3355,7 +3421,7 @@
             el("td", { text: entry.name }),
             el("td", { class: "num", text: isDir ? "" : ctx.fmtBytes(entry.uncompSize) }),
             el("td", { class: "num", text: isDir ? "Folder" : `${entry.method === 0 ? "Stored" : entry.method === 8 ? "Deflate" : `Method ${entry.method}`}${entry.encrypted ? " · locked" : ""}` }),
-            el("td", {}, isDir ? null : el("button", { type: "button", text: "Save", "aria-label": `Save ${entry.name}`, onClick: async () => {
+            el("td", {}, isDir || entry.encrypted ? null : el("button", { type: "button", text: "Save", "aria-label": `Save ${entry.name}`, onClick: async () => {
               try { ctx.download(await extractZipEntry(u8, entry), entry.name.split("/").pop() || "file.bin"); } catch (err) { ctx.status("err", errText(err), { code: "E-ZIP-ENTRY" }); }
             } }))));
         }
@@ -3367,21 +3433,29 @@
           el("thead", {}, el("tr", {}, el("th", { text: "Entry" }), el("th", { class: "num", text: "Size" }), el("th", { class: "num", text: "Method" }), el("th", { text: "" }))),
           tbody)), note);
       drawRows();
-      act.setDisabled(!filesOnly.some((e) => !e.encrypted));
+      act.setDisabled(!filesOnly.length);
       act.setLabel(filesOnly.length > 1 ? `Extract all ${filesOnly.length} files` : "Extract");
     }
 
     async function extractAll() {
       if (!cur) throw fail("Open a ZIP first.", "E-ZIP-NONE");
       const { u8, entries } = cur;
-      const todo = entries.filter((e) => !e.name.endsWith("/") && !e.encrypted);
+      const locked = entries.some((e) => !e.name.endsWith("/") && e.encrypted);
+      if (locked && !pass.value) { pass.focus(); throw fail("Type the password for this archive.", "E-ZIP-PASSWORD"); }
+      const todo = entries.filter((e) => !e.name.endsWith("/"));
       if (todo.length > 2000) throw fail(`This archive has ${todo.length.toLocaleString()} files. The browser lists at most 2,000: use oxi archive extract.`, "E-ZIP-TOO-MANY");
       const total = todo.reduce((a, e) => a + e.uncompSize, 0);
       if (total > 1024 * 1024 * 1024) throw fail("These files unpack to more than 1 GB, too much for the browser. Use oxi archive extract.", "E-ZIP-TOO-BIG");
       const outs = [];
       const errs = [];
       const used = new Set();
-      for (let i = 0; i < todo.length; i++) {
+      // Locked archives are opened by the engine, which checks the password and every entry.
+      if (locked) {
+        const files = await engineArchive(ctx, "archive.extract", {}, [{ name: cur.file.name, data: u8.slice().buffer }], pass.value);
+        for (const o of files) outs.push({ name: keepPaths.checked ? o.name : o.name.split("/").pop(), bytes: new Uint8Array(o.data) });
+        for (const o of outs) { while (used.has(o.name.toLowerCase())) o.name = o.name.replace(/(\.[^./]+)?$/, (x) => ` (2)${x}`); used.add(o.name.toLowerCase()); }
+      }
+      for (let i = 0; !locked && i < todo.length; i++) {
         const e = todo[i];
         act.setProgress(i / todo.length);
         if (i % 8 === 0) ctx.status("busy", `Extracting ${i + 1} of ${todo.length}…`, { progress: i / todo.length });

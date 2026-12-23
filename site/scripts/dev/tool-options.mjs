@@ -102,7 +102,7 @@ const HELPERS = `(() => {
     drop(files);
     await sleep(400);
     for (const [k, v] of Object.entries(opts || {})) {
-      const el = await waitFor(() => { const e = root().querySelector('[name="' + k + '"]'); return e && (e.tagName !== 'SELECT' || [...e.options].some((x) => x.value === String(v))) && e; }, 8000).catch(() => { throw new Error('no option ' + k + ' = ' + v); });
+      const el = await waitFor(() => { const e = root().querySelector('[name="' + k + '"], [data-opt="' + k + '"]'); return e && (e.tagName !== 'SELECT' || [...e.options].some((x) => x.value === String(v))) && e; }, 8000).catch(() => { throw new Error('no option ' + k + ' = ' + v); });
       set(el, v);
     }
     await waitFor(() => !act().disabled, 20000);
@@ -300,6 +300,71 @@ C('tool xlsx-to-csv: delimiter, a chosen sheet and all sheets', `
   const all = await o.tool('xlsx-to-csv', [await book()], { sheet: '*' });
   const t = [await one.out[0].blob.text(), ...await Promise.all(all.out.map((x) => x.blob.text()))];
   return { ok: t[0] === 'name;n\\nbeta;1\\n' && all.out.length === 2 && all.out[0].name === 'book-North.csv' && all.out[1].name === 'book-South.csv' && t[2].includes('beta'), info: [t, all.out.map((x) => x.name), one.status, all.status] };`);
+
+C('tool zip-create and zip-extract: a password locks the files and opens them again', `
+  const made = await o.tool('zip-create', [o.file(new TextEncoder().encode('secret words '.repeat(20)), 'a.txt')], { zipPassword: 'open sesame' });
+  const zip = made.out[0].blob;
+  const e = o.zipNames(await o.bytes(zip));
+  const f = o.file(await zip.arrayBuffer(), 'locked.zip', 'application/zip');
+  const bad = await o.tool('zip-extract', [f], { zipPassword: 'wrong' });
+  const good = await o.tool('zip-extract', [f], { zipPassword: 'open sesame' });
+  const text = good.out.length ? await good.out[0].blob.text() : '';
+  return { ok: e.length === 1 && (e[0].flags & 1) === 1 && !bad.out.length && /password/i.test(bad.status) && text === 'secret words '.repeat(20), info: [e, made.status, bad.status, good.status] };`);
+
+C('tool svg-to-png: an exact width', `
+  const svg = o.file(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>'), 'r.svg', 'image/svg+xml');
+  const r = await o.tool('svg-to-png', [svg], { svgWidth: '900' });
+  const i = await o.image(r.out[0].blob);
+  return { ok: i.w === 900 && i.h === 450 && r.out[0].name === 'r-900px.png', info: [i.w, i.h, r.out[0].name, r.status] };`);
+C('tool image-convert: colour behind transparent areas, and icon size', `
+  const p = await o.png(40, 40, 't.png', (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 10, 40); });
+  const run = async (opts) => { await o.open('image-convert'); const fmt = o.root().querySelector('select'); o.set(fmt, opts.fmt); if (opts.fill) o.set(o.root().querySelector('[data-opt=fill]'), opts.fill); if (opts.ico) o.set(o.root().querySelector('[data-opt=icoSize]'), opts.ico);
+    o.got.length = 0; o.drop([p]); await o.sleep(500); const a = o.act(); if (a && !a.disabled) a.click(); await o.waitFor(() => o.root().querySelector('.sx-res__item')); await o.sleep(200); o.got.length = 0; o.root().querySelector('.sx-res__item .sx-res__acts button, .sx-res__item button').click(); return o.got[0]; };
+  const j = await run({ fmt: 'image/jpeg', fill: '#00ff00' });
+  const px = (await o.image(j.blob)).px(30, 20);
+  const ico = await run({ fmt: 'image/x-icon', ico: '64' });
+  const u = await o.bytes(ico.blob);
+  return { ok: px[1] > 230 && px[0] < 40 && u[6] === 64, info: [px, u[6]] };`);
+
+C('tool pdf-split: by size keeps each file under the limit and every page', `
+  const photos = [];
+  for (let i = 0; i < 6; i++) photos.push(await o.jpg(900, 900, i + '.jpg'));
+  const made = await o.convert(photos, 'pdf', { pdfQuality: '95' });
+  const pdf = made.out[0].blob, limit = pdf.size / 2.5;
+  await o.open('pdf-split');
+  o.drop([o.file(await pdf.arrayBuffer(), 'six.pdf', 'application/pdf')]);
+  await o.waitFor(() => [...o.root().querySelectorAll('button')].some((b) => b.textContent === 'By size'));
+  await o.sleep(500);
+  [...o.root().querySelectorAll('button')].find((b) => b.textContent === 'By size').click();
+  o.set(o.root().querySelector('[data-opt=maxMb]'), (limit / 1e6).toFixed(2));
+  await o.waitFor(() => !o.act().disabled);
+  o.got.length = 0; o.act().click();
+  await o.waitFor(() => o.root().querySelector('.sx-res__item'));
+  await o.sleep(300);
+  for (const li of o.root().querySelectorAll('.sx-res__item')) li.querySelector('.sx-res__acts button, button').click();
+  let pages = 0; for (const f of o.got) pages += (await o.boxes(f.blob)).length;
+  const max = Math.max(...o.got.map((f) => f.blob.size));
+  return { ok: o.got.length >= 3 && pages === 6 && max <= Number((limit / 1e6).toFixed(2)) * 1e6, info: [pdf.size, o.got.map((f) => f.blob.size), pages, o.status()] };`);
+
+C('tool qr: margin changes the quiet zone', `
+  await o.open('qr-code' );
+  const view = () => o.root().querySelector('.sx-qr svg').getAttribute('viewBox').split(' ')[2];
+  await o.waitFor(() => o.root().querySelector('.sx-qr svg'));
+  const sel = o.root().querySelector('[data-opt=margin]');
+  o.set(sel, '4'); const a = +view(); o.set(sel, '0'); const b = +view(); o.set(sel, '4');
+  return { ok: a - b === 8, info: [a, b] };`);
+
+C('tool apple-lift: a background colour is painted behind the cut-out', `
+  await o.open('apple-lift');
+  const spec = o.root() && window.OXI_WASM_BRIDGE.ML_SPECS.lift;
+  const run = async (values) => {
+    const cut = await o.png(20, 20, 'c.png', (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 5, 20); });
+    const outs = [{ data: await cut.arrayBuffer() }];
+    await spec.post(outs, values);
+    return (await o.image(new Blob([outs[0].data], { type: 'image/png' }))).px(15, 10);
+  };
+  const a = await run({ bg: 'none' }), b = await run({ bg: '#ffffff' }), c = await run({ bg: 'custom', bgColor: '#00ff00' });
+  return { ok: a[3] === 0 && String(b) === '255,255,255,255' && String(c) === '0,255,0,255', info: [a, b, c] };`);
 
 let fails = 0, passes = 0;
 const b = await launch();

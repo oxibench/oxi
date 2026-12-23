@@ -3359,7 +3359,26 @@
     },
     "lift": {
       accept: "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff", models: ["u2netp"], tools: ["ml.remove-background"], outFmt: "png", label: "Remove background", preview: true,
-      opts: [{ key: "edge", label: "Edges", type: "select", def: "soft", choices: [["soft", "Soft (keeps hair and fur)"], ["hard", "Hard cut-out"]] }],
+      opts: [{ key: "edge", label: "Edges", type: "select", def: "soft", choices: [["soft", "Soft (keeps hair and fur)"], ["hard", "Hard cut-out"]] },
+        { key: "bg", label: "Background", type: "select", def: "none", choices: [["none", "Transparent"], ["#ffffff", "White"], ["#000000", "Black"], ["custom", "Another colour"]] },
+        { key: "bgColor", label: "Colour", type: "color", def: "#2563eb", show: (v) => v.bg === "custom" }],
+      // The model writes a transparent PNG; a background is painted behind it afterwards.
+      post: async (outs, v) => {
+        const fill = v.bg === "custom" ? v.bgColor : v.bg;
+        if (!fill || fill === "none") return;
+        for (const o of outs) {
+          const bm = await createImageBitmap(new Blob([o.data], { type: "image/png" }));
+          const c = document.createElement("canvas");
+          c.width = bm.width; c.height = bm.height;
+          const g = c.getContext("2d");
+          g.fillStyle = fill; g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(bm, 0, 0);
+          bm.close();
+          const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+          if (!blob) throw siteErr("E-SITE-IMAGE", "The picture is too large to paint a background behind.", "Choose Transparent.");
+          o.data = await blob.arrayBuffer();
+        }
+      },
       job: (v) => ({ format: "png", pipeline: { steps: [{ tool: "ml.remove-background", opts: v.edge === "hard" ? { threshold: 0.5 } : {} }] } }),
     },
   };

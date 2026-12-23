@@ -3328,7 +3328,10 @@
     const { el } = kit;
     const modeP = ctx.prefs("mode", "extract");
     const everyP = ctx.prefs("every", 1);
-    let mode = ["extract", "every", "ranges"].includes(modeP.get()) ? modeP.get() : "extract";
+    let mode = ["extract", "every", "ranges", "size"].includes(modeP.get()) ? modeP.get() : "extract";
+    const sizeP = ctx.prefs("maxMb", 5);
+    const sizeIn = el("input", { type: "number", class: "sx-w-num", min: "0.1", step: "0.5", value: String(sizeP.get() || 5), "data-opt": "maxMb" });
+    const sizeMsg = el("p", { class: "pt-hint", role: "status" });
     let entry = null, grid = null;
     const gridHost = el("div", {});
     const note = kit.previewNote();
@@ -3340,13 +3343,14 @@
     const picks = quickPicks(kit, sel, () => (entry ? entry.info.pages : 0));
 
     const everyRow = el("div", {}, kit.field("Pages per file", everyIn), everyMsg);
+    const sizeRow = el("div", {}, kit.field("Largest file size (MB)", sizeIn), sizeMsg);
     const groupsRow = el("div", {}, kit.field("One range per file, separated by commas", groupsIn), groupsMsg);
     const sepP = ctx.prefs("separate", false);
     const sepCb = el("input", { type: "checkbox", checked: Boolean(sepP.get()), "data-opt": "separate" });
     sepCb.addEventListener("change", () => { sepP.set(sepCb.checked); refresh(); });
     const extractRow = el("div", {}, kit.field("Pages to keep", sel.rangeIn), sel.msg,
       el("label", { class: "sx-check" }, sepCb, "Save each selected page as its own PDF"));
-    const modeSeg = kit.segmented([["extract", "Extract"], ["every", "Every N"], ["ranges", "Ranges"]], mode, (v) => { mode = v; modeP.set(v); buildGrid(); refresh(); }, "How to split");
+    const modeSeg = kit.segmented([["extract", "Extract"], ["every", "Every N"], ["ranges", "Ranges"], ["size", "By size"]], mode, (v) => { mode = v; modeP.set(v); buildGrid(); refresh(); }, "How to split");
     const help = el("p", { class: "pt-hint" });
 
     /* what the current settings would produce: { files: [{pages}], error?, msg } */
@@ -3370,6 +3374,12 @@
         for (let i = 1; i <= total; i += n) files.push({ pages: Array.from({ length: Math.min(n, total - i + 1) }, (_, k) => i + k) });
         if (files.length > MAX_SPLIT_FILES) return { files: null, error: true, msg: `That makes ${files.length} files; the most is ${MAX_SPLIT_FILES}. Use more pages per file.` };
         return { files, msg: `${kit.plural(files.length, "file")}${files.length > 1 ? ` of ${n} page${n === 1 ? "" : "s"} (the last may be shorter)` : ""}` };
+      }
+      if (mode === "size") {
+        const mb = Number(sizeIn.value);
+        if (!Number.isFinite(mb) || mb < 0.1) return { files: null, error: true, msg: "Enter 0.1 MB or more." };
+        // How the pages fall into files is only known by writing them, so the button does that.
+        return { files: [], bySize: Math.round(mb * 1e6), msg: `Pages stay in order; each file holds as many as fit. This PDF is ${ctx.fmtBytes(entry.size)}.` };
       }
       const parts = groupsIn.value.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
       if (!parts.length) return { files: null, msg: "Type one range per file, like 1-3, 4-6, 7-." };
@@ -3407,9 +3417,11 @@
       sel.msg.hidden = mode !== "extract";
       help.textContent = mode === "extract" ? "Examples: 1-3, 5 · 4- (to the end) · odd · even · 5-1 (reversed). The order you type is kept."
         : mode === "every" ? "Every file gets this many pages, in order."
-          : "Each range becomes its own PDF. Ranges may overlap.";
+          : mode === "size" ? "For e-mail and upload limits." : "Each range becomes its own PDF. Ranges may overlap.";
       last = plan();
       if (mode === "every") { everyMsg.textContent = last.msg || ""; everyMsg.classList.toggle("is-warn", Boolean(last.error)); }
+      sizeRow.hidden = mode !== "size";
+      if (mode === "size") { sizeMsg.textContent = last.msg || ""; sizeMsg.classList.toggle("is-warn", Boolean(last.error)); }
       if (mode === "ranges") { groupsMsg.textContent = last.msg || ""; groupsMsg.classList.toggle("is-warn", Boolean(last.error)); }
       groupsIn.classList.toggle("is-invalid", mode === "ranges" && Boolean(last.error));
       if (grid) grid.update();
@@ -3419,18 +3431,43 @@
         sel.msg.textContent = `Nothing picked: every page becomes its own PDF (${kit.plural(entry.info.pages, "file")}). Click pages to extract only those.`;
         sel.msg.classList.remove("is-warn");
       }
-      act.setLabel(!last.files ? (mode === "extract" ? "Extract pages" : "Split PDF")
+      act.setLabel(last.bySize ? "Split by size" : !last.files ? (mode === "extract" ? "Extract pages" : "Split PDF")
         : last.everyPage ? `Split into ${kit.plural(n, "PDF")}`
           : mode === "extract" && n === 1 ? `Extract ${kit.plural(last.files[0].pages.length, "page")}` : `Split into ${kit.plural(n, "PDF")}`);
     }
     everyIn.addEventListener("input", () => { everyP.set(Number(everyIn.value) || 1); refresh(); });
     groupsIn.addEventListener("input", refresh);
+    sizeIn.addEventListener("input", () => { if (Number(sizeIn.value) >= 0.1) sizeP.set(Number(sizeIn.value)); refresh(); });
+
+    /** Consecutive pages in as few files as fit the limit (a single page over it gets a file of its own). */
+    async function groupsBySize(limit) {
+      const total = entry.info.pages, files = [];
+      for (let start = 1; start <= total;) {
+        const range = (n) => Array.from({ length: n }, (_, k) => start + k);
+        const size = async (n) => (await splitPdf(entry.bytes, range(n))).length;
+        let fit = 1, over = 0;
+        // Double until too big, then halve the gap.
+        for (let n = 2; start + n - 1 <= total; n *= 2) { if (await size(n) <= limit) fit = n; else { over = n; break; } }
+        if (!over) over = total - start + 2;
+        while (over - fit > 1) {
+          const mid = (fit + over) >> 1;
+          if (await size(mid) <= limit) fit = mid; else over = mid;
+        }
+        files.push({ pages: range(fit) });
+        if (files.length > MAX_SPLIT_FILES) throw new Error(`That makes more than ${MAX_SPLIT_FILES} files. Allow a larger size.`);
+        start += fit;
+        ctx.status("busy", `Measuring… page ${start - 1} of ${total}`, { progress: (start - 1) / total });
+        await tick();
+      }
+      return files;
+    }
 
     const act = ctx.action({
       label: "Extract pages",
       run: kit.guard(async () => {
         const p = plan();
         if (!p.files || !entry) throw new Error("Choose pages first.");
+        if (p.bySize) p.files = await groupsBySize(p.bySize);
         const base = kit.baseName(entry.name);
         const outs = [];
         const used = new Set();
@@ -3456,8 +3493,10 @@
           }
         }
         if (outs.length === 1) outs[0].before = entry.size;
+        const big = p.bySize ? outs.filter((o) => o.bytes.length > p.bySize).length : 0;
         const box = ctx.results(outs, { title: outs.length === 1 ? `Extracted ${kit.plural(p.files[0].pages.length, "page")}` : `Split into ${kit.plural(outs.length, "PDF")}`, zipName: `${base}-split.zip` });
         kit.pictureResults(box, outs, 12);
+        if (big) ctx.status("warn", `${big === 1 ? "1 page is" : `${big} pages are`} larger than the limit on their own. Compress the PDF to shrink them.`);
       }),
     });
 
@@ -3474,7 +3513,7 @@
       },
       onClear: () => { entry = null; sel.reset(0); buildGrid(); refresh(); },
     });
-    ctx.options("Split", modeSeg, el("div", { style: { marginTop: "12px", display: "grid", gap: "8px" } }, extractRow, everyRow, groupsRow, help));
+    ctx.options("Split", modeSeg, el("div", { style: { marginTop: "12px", display: "grid", gap: "8px" } }, extractRow, everyRow, groupsRow, sizeRow, help));
     ctx.output("Result");
     refresh();
   };
