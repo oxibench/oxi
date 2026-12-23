@@ -7,7 +7,8 @@
  *    caches all of them, or fails and tries again at the next update check: a build is never half cached. Fetches are
  *    answered from that cache first, so a repeat visit makes no network request for the app, and every tool page works
  *    with the network off. Files that are not precached (the editors in editors/*, their fonts, anything lazy) are
- *    fetched once, then cached in the same versioned cache. Navigations get index.html (the app routes by hash).
+ *    fetched once, then cached in the same versioned cache. Navigations to the app's own addresses (/, /merge-pdf) get
+ *    index.html, and simple.js shows the view the address names; a deeper path or a file goes to the server.
  *    Unstamped (BUILD "dev", a plain checkout): network first, cache as the fallback, so edits show at once.
  * 2. Updates. A new deploy changes coi-sw.js, so the browser installs the new worker next to the old one and keeps it
  *    waiting: the open page keeps a consistent set of files. boot.js shows "New version, reload"; on Reload (or on the
@@ -148,11 +149,10 @@ async function receiveShare(req) {
   return Response.redirect(`${home}#/shared`, 303);
 }
 
-/** An app navigation (the page itself, any query string) gets index.html. */
+/** An app navigation (the page itself or a tool's address, any query string) gets index.html. */
 function isAppNavigation(req, url) {
   if (req.mode !== "navigate") return false;
-  const p = url.pathname;
-  return p === new URL(SCOPE).pathname || p.endsWith("/index.html") || !/\.[A-Za-z0-9]{1,8}$/.test(p);
+  return /^(index\.html|[^./]*)$/.test(url.pathname.slice(new URL(SCOPE).pathname.length));
 }
 
 /* ------------------------------------------------------------------ shell and lazy files */

@@ -31,6 +31,8 @@ const SUITES = [
   ['shell-check', dev('shell-check.mjs'), [], {}, 5],
   // Feedback form, anonymous counts, download buttons, privacy page.
   ['connect', dev('connect.mjs'), [], {}, 3],
+  // Every tool, category and conversion has its own page: texts, links, sitemap, addresses, 404, no-JS, offline.
+  ['seo-check', dev('seo-check.mjs'), [], { BASE: '' }, 10],
   ['shell-ctx', dev('shell-ctx.mjs'), [], {}, 5],
   ['shell-editor', dev('shell-editor.mjs'), [], {}, 5],
   ['tools-text', dev('tools-text.mjs'), [], {}, 25],

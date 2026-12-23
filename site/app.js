@@ -289,6 +289,9 @@ const ROUTES = {"pdf":[{"t":"svg","r":"pdf → svg","l":true},{"t":"png","r":"pd
     });
   });
 
+  // The website's tool pages (scripts/pages.mjs) are without the developer page.
+  if (!$("#advanced")) return;
+
   /* ---------------------------------------------------------------- hero showcase */
   // Output lines are the real `--explain -n` output of target/cli/oxi.
   const SCENARIOS = {

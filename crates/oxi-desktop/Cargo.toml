@@ -1,11 +1,14 @@
 [package]
 name = "oxi-desktop"
-description = "Oxibench desktop app: the web app in a native window, with the native engine behind it"
+description = "Oxibench desktop app: PDF, image, video and file tools in a native window"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["pdf", "converter", "desktop", "image", "editor"]
+categories = ["gui", "multimedia"]
 publish = false
 
 [lints]

@@ -1,4 +1,4 @@
-# Security
+# Security and limits
 
 Limits are on unless a run overrides them. The numbers below are `oxi_core::Limits::default` and `oxi::Config::default` in this tree. The [tool reference](tools/index.md) prints the same values from the live types, so a regenerated book tracks the code.
 

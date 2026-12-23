@@ -1,4 +1,4 @@
-# Bindings
+# Python, Node.js, C and WebAssembly bindings
 
 Every shell calls `oxi::Engine`. The JSON for config, jobs, events, probe and exit codes is specified in [Engine API](engine-api.md). A new tool shows up in a shell when that shell's build links the family. The shell does not grow a new function per tool.
 

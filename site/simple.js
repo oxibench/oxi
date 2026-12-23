@@ -1,6 +1,7 @@
 /* Oxibench Simple mode · the app shell.
  *
- * Views and URL routing (#/, #/tools, #/c/<cat>, #/t/<tool>, #/search/<q>, #/recent, #/favorites),
+ * Views and URL routing (#/, #/tools, #/c/<cat>, #/t/<tool>, #/search/<q>, #/recent, #/favorites; on the website the first
+ * four have clean addresses instead: /, /tools, /pdf-tools, /merge-pdf, see scripts/pages.mjs),
  * the sidebar and drawer, the home file flow, the tool workbench and the `ctx` API engines use
  * (DESIGN.md section 3), results with "Use in…", toasts, menus and bottom sheets, drop and paste
  * anywhere, keyboard shortcuts and the PWA entry points (file handlers, share target).
@@ -45,6 +46,18 @@
   const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const isTyping = (t) => Boolean(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)));
   const inSimple = () => root.getAttribute("data-mode") === "simple";
+
+  /* The website has a page for every tool, category and common conversion (scripts/pages.mjs, <html data-pages>), and the app
+   * then uses their addresses. A plain checkout and the desktop app have no such pages and keep the hash routes. */
+  const PAGES = root.hasAttribute("data-pages") && !window.OXI_NATIVE;
+  const BASE = new URL("./", location.href);
+  const PAIRS = new Map((window.OXI_PAIRS || []).map((p) => [p.slug, p]));
+  const PAGE_ROUTES = new Map([["", { name: "home" }], ["tools", { name: "all" }],
+    ...CATS.map((c) => [c.slug, { name: "cat", arg: c.id }]),
+    ...TOOLS.map((t) => [t.slug, { name: "tool", arg: t.id }]),
+    ...[...PAIRS.values()].map((p) => [p.slug, { name: "tool", arg: p.tool, pair: p.slug }])]);
+  // The page's sections that are not on screen arrive in a template, so a page without JavaScript holds only its own text.
+  for (const t of $$("template[data-sx]")) t.replaceWith(t.content);
 
   /* ------------------------------------------------ safe DOM & SVG helpers */
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -147,110 +160,12 @@
     return out;
   }
 
-  const NAV_ICONS = {
-    home: ["M2.5 7.5 8 2.5l5.5 5", "M4 6.5V13.5h8V6.5"],
-    all: ["M2.5 2.5h4.5v4.5H2.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5H2.5ZM9 9h4.5v4.5H9Z"],
-    recent: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z", "M8 4.5V8l2.5 1.5"],
-    fav: ["M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z"],
-    batch: ["M2.5 4.5h7M2.5 8h7M2.5 11.5h4", "M10.5 11.2l1.6 1.6 2.6-3.4"],
-    search: ["M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z", "M10.5 10.5 14 14"],
-    theme: ["M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z"],
-    keys: ["M1.5 4h13v8h-13Z", "M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"],
-    adv: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
-    file: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13"],
-  };
+  const NAV_ICONS = window.OXI_NAV_ICONS;
   const FALLBACK_CAT = { id: "all", name: "Tools", cls: "c-all", icon: NAV_ICONS.all, desc: "" };
   const catOf = (tool) => catById.get(tool.cat) || FALLBACK_CAT;
 
-  /* Per-tool glyphs: one picture per verb (merge, crop, lock…), tinted by the category colour, so a
-   * grid of tools is scannable instead of 17 copies of the category icon. 16×16 stroke paths.
-   * First matching rule wins; tools that match none keep their category icon. */
-  const G = {
-    convert: ["M2.5 5.5h10l-2.5-2.5", "M13.5 10.5h-10l2.5 2.5"],
-    merge: ["M3 2.5v2.5a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V2.5", "M8 8v5.5", "M5.8 11.3 8 13.5l2.2-2.2"],
-    split: ["M8 2.5V8", "M8 8 4 12v1.5M8 8l4 4v1.5", "M5.8 4.7 8 2.5l2.2 2.2"],
-    compress: ["M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5"],
-    resize: ["M2.5 9.5v4h4M2.5 13.5l4.5-4.5", "M13.5 6.5v-4h-4M13.5 2.5 9 7"],
-    crop: ["M4.5 1.5v10h10", "M1.5 4.5h10v10"],
-    rotate: ["M13.2 8.5a5.2 5.2 0 1 1-1.6-4.3", "M13.2 2.5v3h-3"],
-    stamp: ["M8 2c2.6 3 4 5.1 4 7.1a4 4 0 0 1-8 0C4 7.1 5.4 5 8 2Z"],
-    hash: ["M6.2 2.5 5 13.5M11 2.5l-1.2 11M2.5 6h11M2 10h11"],
-    lock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0v2.3", "M8 10v1.5"],
-    unlock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 4.8-1", "M8 10v1.5"],
-    lines: ["M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"],
-    info: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 7.5v4", "M8 5h.01"],
-    eraser: ["M9.5 2.8 13.2 6.5 7 12.7H3.6L2.8 11.9a1.2 1.2 0 0 1 0-1.7Z", "M6.2 6.2l3.6 3.6", "M7 12.7h6.5"],
-    scissors: ["M4.5 6a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM4.5 13.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z", "M5.9 5.2 14 12M5.9 10.8 14 4"],
-    wave: ["M2 8h1.2M4.6 5.5v5M7 3v10M9.4 5v6M11.8 6.5v3M14 8h-.8"],
-    volume: ["M2.5 6h2.5l3.5-3v10L5 10H2.5Z", "M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"],
-    fade: ["M2 13.5h2.5l9-10.5", "M2 13.5h12"],
-    note: ["M6 12.5V3.5l7-1.5v9", "M6 12.5a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 6 12.5ZM13 11a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 13 11Z"],
-    film: ["M2 3h12v10H2Z", "M5 3v10M11 3v10M2 6h3M2 10h3M11 6h3M11 10h3"],
-    camera: ["M2 5h2.5L6 3h4l1.5 2H14v8H2Z", "M8 11a2.2 2.2 0 1 0 0-4.4A2.2 2.2 0 0 0 8 11Z"],
-    frames: ["M2 4h5v4H2ZM9 4h5v4H9ZM2 10h5v2.5H2ZM9 10h5v2.5H9Z"],
-    key: ["M5.5 13.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z", "M7.6 8.4 13 3M11 5l1.7 1.7"],
-    asterisk: ["M8 2.5v11M3.2 5.2l9.6 5.6M12.8 5.2 3.2 10.8"],
-    dice: ["M2.5 2.5h11v11h-11Z", "M5.5 5.5h.01M10.5 10.5h.01M8 8h.01M10.5 5.5h.01M5.5 10.5h.01"],
-    clock: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 4.5V8l2.5 1.5"],
-    calendar: ["M2.5 3.5h11v10h-11Z", "M2.5 6.5h11M5.5 2v3M10.5 2v3"],
-    calc: ["M3.5 1.5h9v13h-9Z", "M5.5 4h5v2.5h-5Z", "M5.5 9h.01M8 9h.01M10.5 9h.01M5.5 11.5h.01M8 11.5h.01M10.5 11.5h.01"],
-    ruler: ["M1.5 10.5 10.5 1.5l4 4-9 9Z", "M4 8l1.5 1.5M6 6l1.5 1.5M8 4l1.5 1.5"],
-    braces: ["M5.5 2.5c-1.5 0-2 .7-2 2V6c0 1-.5 2-1.5 2 1 0 1.5 1 1.5 2v1.5c0 1.3.5 2 2 2", "M10.5 2.5c1.5 0 2 .7 2 2V6c0 1 .5 2 1.5 2-1 0-1.5 1-1.5 2v1.5c0 1.3-.5 2-2 2"],
-    table: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.5h12M6.5 2.5v11"],
-    diff: ["M2.5 2.5h4.5v11H2.5ZM9 2.5h4.5v11H9Z", "M4.2 6h1.2M10.6 8h1.2M11.2 7.4v1.2"],
-    search: ["M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z", "M10.6 10.6 14 14"],
-    link: ["M7 9a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 9 3.5l-.7.7", "M9 7a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.5l.7-.7"],
-    unbox: ["M2 6.5h12v7.5H2Z", "M8 11V2M5.5 4.5 8 2l2.5 2.5"],
-    box: ["M2 4.5h12v9.5H2Z", "M1.5 2h13v2.5h-13Z", "M6.5 7.5h3"],
-    wifi: ["M1.8 6.2a8.8 8.8 0 0 1 12.4 0M3.9 8.7a5.8 5.8 0 0 1 8.2 0M6 11.2a2.8 2.8 0 0 1 4 0", "M8 13.5h.01"],
-    person: ["M8 8a2.8 2.8 0 1 0 0-5.6A2.8 2.8 0 0 0 8 8Z", "M2.8 14c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"],
-    sparkle: ["M8 1.5c.4 3.2 1.3 4.1 4.5 4.5-3.2.4-4.1 1.3-4.5 4.5-.4-3.2-1.3-4.1-4.5-4.5 3.2-.4 4.1-1.3 4.5-4.5Z", "M12.5 10.5v3M11 12h3"],
-    eye: ["M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z", "M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"],
-    bars: ["M3 13.5V8.5M6.5 13.5v-9M10 13.5V7M13.5 13.5v-11"],
-    scan: ["M2 5V2.5h2.5M11.5 2.5H14V5M14 11v2.5h-2.5M4.5 13.5H2V11", "M5 6h6M5 8h6M5 10h4"],
-    pixel: ["M2.5 2.5h11v11h-11Z", "M2.5 6.2h11M2.5 9.8h11M6.2 2.5v11M9.8 2.5v11"],
-    corner: ["M2.5 13.5V7.5a5 5 0 0 1 5-5h6", "M13.5 13.5h-4"],
-    pen: ["M3.5 12.5C6 12 8.5 8.5 9 3.5", "M2.5 11.5h2v2h-2ZM8 1.5h2v2H8Z", "M10 2.5h3.5"],
-    tiles: ["M2.5 2.5h5v5h-5ZM8.5 8.5h5v5h-5Z", "M8.5 2.5h5v5h-5"],
-    gradient: ["M2.5 2.5h11v11h-11Z", "M2.5 13.5 13.5 2.5M2.5 8 8 2.5M8 13.5 13.5 8"],
-    layers: ["M2.5 2.5h8v8h-8Z", "M5.5 13.5h8v-8"],
-    contrast: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 1.5v13", "M8 4h4M8 7h6M8 10h5.5M8 13h2.5"],
-    circles: ["M8 7.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM5 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM11 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"],
-    dropper: ["M10.3 2.3a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L12 7.4 8.6 4Z", "M9.8 5.2 3.6 11.4l-.6 2.6 2.6-.6 6.2-6.2"],
-    redact: ["M2.5 4h11M2.5 12h11M2.5 8h3", "M7.5 6.5h6v3h-6Z"],
-    barcode: ["M2.5 3v10M4.5 3v10M7 3v10M9 3v10M11.5 3v10M13.5 3v10"],
-    globe: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M1.5 8h13", "M8 1.5c1.9 2 2.8 4.2 2.8 6.5S9.9 12.5 8 14.5C6.1 12.5 5.2 10.3 5.2 8S6.1 3.5 8 1.5Z"],
-    tag: ["M2.5 2.5h5.5l6 6-5.5 5.5-6-6Z", "M5.3 5.3h.01"],
-    window: ["M2 3.5h12v9H2Z", "M2 6h12", "M4 4.8h.01M5.6 4.8h.01"],
-    type: ["M2.5 3.5h11M8 3.5v10M5.5 13.5h5"],
-    code: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
-    quote: ["M3 9.5c0-3 1-5 3.5-6M3 9.5h3v3.5H3ZM9.5 9.5c0-3 1-5 3.5-6M9.5 9.5h3v3.5h-3Z"],
-    qr: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"],
-    sheet: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.75h12M6 2.5v11M10 2.5v11"],
-    doc: ["M3.5 1.5h6l3 3v10h-9Z", "M9.5 1.5v3h3", "M5.5 7.5h5M5.5 10h5M5.5 12.5h3"],
-  };
-  const TOOL_GLYPH = [
-    [/img-to-svg/, "pen"], [/trim/, "scissors"], [/image-bg-remove/, "sparkle"],
-    [/^convert-any$|heic|^image-convert$|-to-|^json-yaml$|^json-toml$|^html-to-|^gif-to|^xlsx-to|^svg-to-png$|^images-to-pdf$|^text-to-pdf$|^video-convert$|^audio-convert$|^case-convert$/, "convert"],
-    [/^image-editor$/, "crop"], [/^video-editor$/, "film"], [/^pdf-editor$/, "pen"], [/^audio-editor$/, "wave"],
-    [/^sheet-editor$/, "sheet"], [/^doc-editor$/, "doc"],
-    [/merge|zip-create|tar-create/, "merge"], [/split|frames$/, "split"],
-    [/compress|minify|zstd|svg-optimize/, "compress"], [/resize|aspect/, "resize"], [/crop/, "crop"],
-    [/rotate|deskew/, "rotate"], [/watermark/, "stamp"], [/numbers|checksum|number-base|hex/, "hash"],
-    [/unlock|decrypt/, "unlock"], [/protect|encrypt|chmod/, "lock"], [/strip|exif|clean|link-cleaner/, "eraser"],
-    [/extract-text|^text-extract$|lorem|line-tools/, "lines"], [/ocr|barcode/, "scan"],
-    [/info|inspect|-tags$|http-status/, "info"],
-    [/fade/, "fade"], [/volume|normalize/, "volume"], [/waveform|silence|resample/, "wave"], [/extract-audio|^audio-/, "note"],
-    [/thumbnail|screenshot/, "camera"], [/^video-/, "film"], [/password|passphrase|uuid/, "asterisk"],
-    [/secret-key|jwt|^age-/, "key"], [/random/, "dice"], [/timer|timestamp|cron/, "clock"], [/date/, "calendar"],
-    [/loan|percent/, "calc"], [/diff|compare/, "diff"], [/word-count|csv-stats/, "bars"], [/unit|byte-size|px-rem|clamp/, "ruler"], [/^json-|regex|base64|url-encode|entities|encodings|sql/, "braces"],
-    [/^csv-/, "table"], [/diff|compare/, "diff"], [/find-replace/, "search"], [/^zip-extract$|7z-extract/, "unbox"],
-    [/wifi/, "wifi"], [/vcard|avatar/, "person"], [/bg-remove|lift|filters|fancy/, "sparkle"], [/preview/, "eye"],
-    [/word-count|csv-stats/, "bars"], [/pixelate/, "pixel"], [/rounded/, "corner"], [/img-to-svg/, "pen"],
-    [/icon/, "tiles"], [/gradient|shades/, "gradient"], [/shadow|glass/, "layers"], [/contrast/, "contrast"],
-    [/harmony/, "circles"], [/palette|color-picker/, "dropper"], [/redact/, "redact"], [/cidr/, "globe"],
-    [/smart-quotes/, "quote"], [/slugify/, "link"], [/^qr-/, "qr"], [/pdf-to-word|to-md$/, "convert"],
-  ];
+  /* Per-tool glyphs (OXI_GLYPHS in simple-catalog.js): tools that match no rule keep their category icon. */
+  const { G, TOOL_GLYPH } = window.OXI_GLYPHS;
   const glyphCache = new Map();
   function toolGlyph(tool) {
     if (glyphCache.has(tool.id)) return glyphCache.get(tool.id);
@@ -513,6 +428,13 @@
     }
     if (!opts.silent) playSound("click");
     if (next === "advanced") {
+      // The developer page is part of the home page only.
+      if (PAGES && location.pathname !== BASE.pathname) {
+        try { sessionStorage.setItem("oxi-back-to", location.pathname); } catch { /* going back then opens home */ }
+        if (!$("#advanced")) { location.assign(`${BASE.pathname}?mode=advanced${opts.hash ? `#${opts.hash}` : ""}`); return; }
+        histIdx++;
+        history.pushState({ oxi: histIdx }, "", BASE.pathname);
+      }
       if (current) teardownView();
       if (opts.hash) {
         requestAnimationFrame(() => {
@@ -521,7 +443,10 @@
         });
       } else if (!opts.silent) window.scrollTo({ top: 0, behavior: "instant" });
     } else if (prev !== "simple" && !opts.silent) {
-      renderRoute(parseHash(location.hash) || { name: "home" }, {});
+      let to = null;
+      if (PAGES) try { to = sessionStorage.getItem("oxi-back-to"); sessionStorage.removeItem("oxi-back-to"); } catch { /* home */ }
+      if (to) go(to);
+      else renderRoute(here() || { name: "home" }, {});
     }
   }
 
@@ -645,14 +570,14 @@
   function viewKeyOf(route) {
     if (!route) return "home";
     if (route.name === "cat") return `cat:${route.arg}`;
-    if (route.name === "tool") return `tool:${route.arg}`;
+    if (route.name === "tool") return `tool:${route.arg}${route.pair ? `:${route.pair}` : ""}`;
     return route.name;
   }
 
   function renderSidebar() {
     if (!navEl) return;
     const activeKey = current ? current.key : "home";
-    const activeCat = current && current.tool ? `cat:${current.tool.cat}` : null;
+    const activeCat = current && current.tool ? `cat:${(PAIRS.get(current.route.pair) || current.tool).cat}` : null;
     navEl.textContent = "";
     const makeItem = (viewId, label, paths, cls, count) => {
       const active = activeKey === viewId;
@@ -687,7 +612,14 @@
   }
 
   /* ------------------------------------------------ router */
+  /** The address of a view, for links and go(): #/t/pdf-merge, or ./merge-pdf on the website. */
   function hashForView(viewId, arg) {
+    if (!PAGES) return hashRoute(viewId, arg);
+    const [kind, id, pair] = viewId.split(":");
+    const slug = kind === "home" ? "" : kind === "all" ? "tools" : pair || ((kind === "cat" ? catById : byId).get(id) || {}).slug;
+    return slug === undefined ? `./${hashRoute(viewId, arg)}` : `./${slug}`;
+  }
+  function hashRoute(viewId, arg) {
     if (viewId === "home") return "#/";
     if (viewId === "all") return "#/tools";
     if (viewId === "recent") return "#/recent";
@@ -697,7 +629,8 @@
     if (viewId.startsWith("tool:")) return `#/t/${encodeURIComponent(viewId.slice(5))}`;
     return "#/";
   }
-  const toolHash = (id) => `#/t/${encodeURIComponent(id)}`;
+  const toolHash = (id) => hashForView(`tool:${id}`);
+  const linkTo = (viewId) => (PAGES ? new URL(hashForView(viewId), BASE).href : `${location.origin}${location.pathname}${hashForView(viewId)}`);
 
   function parseHash(h) {
     const s = String(h || "").replace(/^#/, "");
@@ -720,15 +653,37 @@
     }
   }
 
+  /** The view an address stands for. null: an in-page anchor, not a view. */
+  function routeAt(u) {
+    if (!PAGES || u.hash.startsWith("#/")) return parseHash(u.hash);
+    const name = u.pathname.slice(BASE.pathname.length).replace(/(^index)?\.html$/, "");
+    const route = PAGE_ROUTES.get(name);
+    return route ? { ...route } : { name: "tool", arg: name }; // not a page: renderRoute searches for its words
+  }
+  const here = () => routeAt(location);
+  /** Old links (#/t/pdf-merge) keep working on the website; the address bar then shows the page's own address. */
+  function tidyAddress(route) {
+    if (!PAGES || !location.hash.startsWith("#/") || !route || route.unknown || route.name === "shared") return;
+    const to = new URL(hashForView(viewKeyOf(route), route.arg), BASE);
+    if (to.pathname !== location.pathname || to.hash !== location.hash) history.replaceState(history.state, "", to.pathname + to.hash);
+  }
+
   let histIdx = 0;
   const canGoBack = () => histIdx > 0;
 
   function go(hash, opts = {}) {
     if (askBeforeLeaving(() => go(hash, opts))) return;
-    const url = location.pathname + location.search + hash;
-    const route = parseHash(hash) || { name: "home" };
-    if (location.hash !== hash || opts.force) {
-      if (opts.replace || location.hash === hash) history.replaceState({ oxi: histIdx }, "", url);
+    let url = location.pathname + location.search + hash;
+    let same = location.hash === hash;
+    let route = parseHash(hash) || { name: "home" };
+    if (PAGES) {
+      route = routeAt(new URL(hash, BASE)) || { name: "home" };
+      const to = new URL(hashForView(viewKeyOf(route), route.arg), BASE);
+      url = to.pathname + to.hash;
+      same = url === location.pathname + location.hash;
+    }
+    if (!same || opts.force) {
+      if (opts.replace || same) history.replaceState({ oxi: histIdx }, "", url);
       else { histIdx++; history.pushState({ oxi: histIdx }, "", url); }
     }
     renderRoute(route, opts);
@@ -747,9 +702,11 @@
       histIdx++;
       try { history.replaceState({ oxi: histIdx }, "", location.href); } catch { /* ignore */ }
     }
+    const route = here();
+    if (PAGES && !inSimple() && route.name !== "home") setMode("simple", { silent: true }); // Back from the developer page
     if (!inSimple()) return;
-    const route = parseHash(location.hash);
     if (!route) return;
+    tidyAddress(route);
     if (shownKey() === viewKeyOf(route) && route.name !== "search") return;
     // The address has already changed: put it back while the editor asks, and make the same step again afterwards.
     const step = histIdx - from;
@@ -758,7 +715,7 @@
   });
   window.addEventListener("hashchange", () => {
     if (!inSimple()) return;
-    const route = parseHash(location.hash);
+    const route = here();
     if (!route || asking || shownKey() === viewKeyOf(route)) return;
     renderRoute(route, { fromHistory: true });
   });
@@ -832,10 +789,11 @@
       if (homeSec) homeSec.hidden = route.name !== "home";
       if (listSec) listSec.hidden = !["all", "cat", "search", "recent", "fav"].includes(route.name);
       if (toolSec) toolSec.hidden = route.name !== "tool" && !route.station;
-      if (route.name === "home") { renderHome(); document.title = "Oxibench · Every file tool, on your device"; }
-      else if (route.name === "tool") renderTool(byId.get(route.arg), opts.files || null, opts.params || null);
+      if (route.name === "home") { renderHome(); document.title = "Oxibench · Free PDF, image and video tools, on your device"; }
+      else if (route.name === "tool") renderTool(byId.get(route.arg), opts.files || null, opts.params || null, PAIRS.get(route.pair));
       else if (route.station) { window.OXI_NATIVE.wb.show(route.name, toolSec); document.title = `${route.name[0].toUpperCase()}${route.name.slice(1)} · Oxibench`; }
       else renderList(route);
+      if (PAGES) dressPage(key, route);
       if (window.OXI_NATIVE) window.OXI_NATIVE.wb.paintTabs();
       tell("oxi-view", { view: route.name, tool: current.tool ? current.tool.id : null });
       renderSidebar();
@@ -843,6 +801,55 @@
     };
     withTransition(doRender, opts);
     if (booted && !opts.keepFocus) focusViewSoon();
+  }
+
+  /* ------------------------------------------------ the website's pages: title, address for sharing, and the text under a tool */
+  const pageTitle = document.title;
+  const readTexts = new Map(); // view key → the nodes of its text (steps, formats, limits, questions)
+  let readEl = null;
+  function dressPage(key, route) {
+    const own = root.dataset.page === key;
+    if (own) document.title = pageTitle;
+    const link = $('link[rel="canonical"]');
+    if (link) link.href = new URL(link.href).origin + new URL(hashForView(key), BASE).pathname;
+    if (!readEl) {
+      readEl = $("#sx-read") || el("article", { class: "sx-page sx-read", id: "sx-read" });
+      if (readEl.childNodes.length) readTexts.set(root.dataset.page, [...readEl.childNodes]);
+      if (mainEl && !readEl.isConnected) mainEl.append(readEl);
+    }
+    readEl.hidden = !["tool", "all", "cat"].includes(route.name);
+    if (readEl.hidden) return;
+    if (readTexts.has(key)) readEl.replaceChildren(...readTexts.get(key));
+    else {
+      // Opened from inside the app: the same text, from that page's file. Offline and never opened: the tool alone.
+      readEl.replaceChildren();
+      const get = () => {
+        if (!current || current.key !== key) return;
+        fetch(hashForView(key), { headers: { "X-Oxi-Page": "1" } }).then((res) => (res.ok ? res.text() : "")).then((html) => {
+          const from = new DOMParser().parseFromString(html, "text/html").getElementById("sx-read");
+          if (!from) return;
+          readTexts.set(key, [...from.childNodes]);
+          if (current && current.key === key) readEl.replaceChildren(...readTexts.get(key));
+        }).catch(() => { /* offline */ });
+      };
+      if ("requestIdleCallback" in window) requestIdleCallback(get, { timeout: 2000 }); else setTimeout(get, 300);
+    }
+    // An editor needs the whole window once something is open in it: the text is there while its start screen is.
+    if (current.isEditor && "MutationObserver" in window) {
+      const mount = $(".sx-editor-mount", toolSec);
+      let start = null;
+      const look = () => {
+        if (!start || !start.isConnected) start = $(".ed-fr-home", mount) || start;
+        const open = Boolean(start) && (!start.isConnected || !start.getClientRects().length);
+        if (readEl.hidden !== open) { readEl.hidden = open; if (open) window.scrollTo({ top: 0, behavior: "instant" }); }
+        if (start && start.isConnected && !seen.has(start)) { seen.add(start); mo.observe(start, { attributes: true }); if (start.parentElement) mo.observe(start.parentElement, { childList: true, attributes: true }); all.disconnect(); }
+      };
+      const seen = new WeakSet();
+      const mo = new MutationObserver(look);
+      const all = new MutationObserver(look);
+      all.observe(mount, { childList: true, subtree: true });
+      activeCleanups.push(() => { mo.disconnect(); all.disconnect(); });
+    }
   }
 
   /* After an in-app navigation, keyboard and screen-reader users land on the new page's heading (the clicked link
@@ -1145,11 +1152,11 @@
     } else if (route.name === "cat") {
       const cat = catById.get(route.arg);
       items = TOOLS.filter((t) => t.cat === route.arg);
-      title = cat ? cat.name : "Tools";
+      title = cat ? (PAGES && cat.title) || cat.name : "Tools"; // a page of its own says "PDF tools"
       sub = cat ? cat.desc : "";
       ico = cat ? iconBox(cat.icon, cat.cls, "lg") : null;
       filterable = true;
-      document.title = `${title} tools · Oxibench`;
+      document.title = `${cat ? cat.name : title} tools · Oxibench`;
     }
 
     if (titleEl) titleEl.textContent = title;
@@ -1218,7 +1225,7 @@
 
         filterInput = el("input", {
           type: "search", id: "sx-filter", class: "sx-filter__input", value: listState.q, autocomplete: "off", spellcheck: "false",
-          placeholder: route.name === "cat" ? `Filter ${items.length} ${title} tools` : `Filter ${items.length} tools`,
+          placeholder: route.name === "cat" ? `Filter ${items.length} ${catById.get(route.arg)?.name || ""} tools` : `Filter ${items.length} tools`,
           "aria-label": "Filter tools", "aria-controls": "sx-grid",
           onInput: (e) => { listState.q = e.target.value; renderList(route, { gridOnly: true }); },
           onKeydown: (e) => {
@@ -1376,7 +1383,7 @@
                   const i = $("#sx-filter");
                   if (i) { i.value = ""; i.dispatchEvent(new Event("input")); i.focus(); }
                 } }, svgUse("i-close"), "Clear search"),
-                el("a", { class: "btn btn--ghost btn--sm", href: "#/tools", dataset: { view: "all" } }, svgUse("i-grid"), `All ${TOOLS.length} tools`)));
+                el("a", { class: "btn btn--ghost btn--sm", href: hashForView("all"), dataset: { view: "all" } }, svgUse("i-grid"), `All ${TOOLS.length} tools`)));
           } else {
             const sugg = el("div", { class: "sx-empty__sugg" });
             for (const q of ["pdf", "heic", "compress", "qr", "json", "video"]) sugg.append(el("a", { class: "sx-chip", href: `#/search/${q}`, text: q }));
@@ -1750,7 +1757,7 @@
 
   function aboutCard(tool, cat) {
     const ins = F.inputsOf(tool);
-    const insEls = ins.length
+    const insEls = tool.takes ? tool.takes.map((t) => el("span", { class: "fmt", text: t })) : ins.length
       ? ins.filter((g) => g !== "gif" || ins.length === 1).map((g) => el("span", { class: `fmt ${(F.GROUPS[g] || {}).cls || ""}`, text: (F.GROUPS[g] || { label: g }).label }))
       : [el("span", { class: "sx-about__plain", text: ["text", "dev", "data"].includes(tool.cat) ? "Text you type or paste" : "Nothing. It makes something new." })];
     const outs = outputsOf(tool);
@@ -1791,7 +1798,7 @@
     const shareBtn = el("button", {
       type: "button", class: "sx-hbtn", "aria-label": "Copy link to this tool", title: "Copy link",
       onClick: async () => {
-        const url = `${location.origin}${location.pathname}${toolHash(tool.id)}`;
+        const url = linkTo(current.key);
         if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
           try { await navigator.share({ title: `${tool.name} · Oxibench`, url }); return; } catch { /* cancelled: copy instead */ }
         }
@@ -1806,7 +1813,7 @@
           title: tool.name,
           items: [
             tool.cli ? { label: "Copy CLI command", icon: "i-copy", onClick: () => copyText(tool.cli, "command") } : null,
-            { label: "Copy link", icon: "i-share", onClick: () => copyText(`${location.origin}${location.pathname}${toolHash(tool.id)}`, "link") },
+            { label: "Copy link", icon: "i-share", onClick: () => copyText(linkTo(current.key), "link") },
             { label: favorites.has(tool.id) ? "Remove from favorites" : "Add to favorites", icon: "i-star", hint: TOUCH ? null : "F", onClick: () => toggleFav(tool.id) },
             { label: "Reset remembered options", icon: "i-reset", disabled: !prefs.any(), onClick: () => { prefs.clear(); openTool(tool.id); toast("Options reset to their defaults"); } },
             { sep: true },
@@ -1820,7 +1827,7 @@
       el("div", { class: "sx-th__bar" },
         el("button", { type: "button", class: "sx-th__back", "aria-label": `Back to ${cat.name}`, onClick: () => { playSound("click"); back(hashForView(`cat:${cat.id}`)); } }, svgUse("i-back"), el("span", { text: cat.name })),
         el("nav", { class: "sx-crumbs", "aria-label": "Breadcrumb" },
-          el("a", { href: "#/", dataset: { view: "home" }, text: "Home" }),
+          el("a", { href: hashForView("home"), dataset: { view: "home" }, text: "Home" }),
           svgUse("i-chevron-r"),
           el("a", { href: hashForView(`cat:${cat.id}`), dataset: { view: `cat:${cat.id}` }, text: cat.name }),
           svgUse("i-chevron-r"),
@@ -1877,17 +1884,20 @@
     return ARCH_BY_KIND[kind] || ARCH_BY_ENGINE[kind.split(":")[0]] || "process";
   }
 
-  function renderTool(tool, files, params) {
+  function renderTool(tool, files, params, pair) {
     if (!tool || !toolSec) return;
+    // A conversion with a page of its own (/png-to-webp): the converter, with the target picked and the page's name.
+    const shown = pair ? { ...tool, name: pair.name, desc: pair.desc, cat: pair.cat, cli: null, cmds: null, takes: [pair.name.split(" to ")[0]] } : tool;
+    if (pair) params = { format: pair.format, ...params };
     recordRecent(tool.id);
-    const cat = catOf(tool);
+    const cat = catOf(shown);
     const isEditor = tool.layout === "editor";
     const urls = new Set();
     const track = (u) => urls.add(u);
     toolSec.textContent = "";
     sxRoot.classList.add("is-tool");
     sxRoot.classList.toggle("is-editor", isEditor);
-    document.title = `${tool.name} · Oxibench`;
+    document.title = `${shown.name} · Oxibench`;
 
     let wb = null;
     let mount;
@@ -1906,7 +1916,7 @@
       wb.status = el("div", { class: "sx-status", hidden: true, role: "status" });
       wb.results = el("div", { class: "sx-wb__res" });
       wb.output.append(wb.status, wb.results);
-      const about = aboutCard(tool, cat);
+      const about = aboutCard(shown, cat);
       wb.detailsEl = $(".sx-details", about);
       wb.details = $(".sx-details__b", about);
       const arch = archetypeOf(tool);
@@ -1914,7 +1924,7 @@
       wb.root = el("div", { class: `sx-wb sx-wb--${arch}${arch === "live" || arch === "generate" ? " is-live" : ""}`, dataset: { arch } },
         el("div", { class: "sx-wb__main" }, wb.input, wb.legacy, wb.output),
         el("aside", { class: "sx-wb__rail", "aria-label": "Options and details" }, wb.options, wb.action, about));
-      toolSec.append(el("div", { class: `sx-tool ${cat.cls}` }, toolHeader(tool, cat), wb.root, wb.bar));
+      toolSec.append(el("div", { class: `sx-tool ${cat.cls}` }, toolHeader(shown, cat), wb.root, wb.bar));
       mount = wb.legacy;
       setupNextStep(wb);
       // Rail or stacked: decided by the width the workbench gets, not the window.
@@ -2384,8 +2394,9 @@
         const removeAll = () => {
           const was = held.slice();
           playSound("click");
-          go(toolHash(tool.id), { replace: true, force: true, keepScroll: true });
-          toast(was.length === 1 ? `Removed ${was[0].name}` : `Removed ${was.length} files`, { kind: "info", action: { label: "Undo", run: () => openTool(tool.id, was) } });
+          const at = hashForView(current.key);
+          go(at, { replace: true, force: true, keepScroll: true });
+          toast(was.length === 1 ? `Removed ${was[0].name}` : `Removed ${was.length} files`, { kind: "info", action: { label: "Undo", run: () => go(at, { files: was, force: true }) } });
         };
         const drawAuto = () => {
           autoRaf = 0;
@@ -2953,7 +2964,16 @@
     if (routeLink && !(e.metaKey || e.ctrlKey || e.shiftKey)) {
       e.preventDefault();
       go(routeLink.getAttribute("href"));
+      return;
     }
+    // On the website a link to a tool's page opens it in place.
+    const a = PAGES && !e.defaultPrevented && e.target.closest("a[href]");
+    if (!a || a.origin !== location.origin || a.target || a.hasAttribute("download") || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.closest(".sx-editor-mount, .sx-ws__body, .sx-wb__in, .sx-wb__out")) return;
+    if (!PAGE_ROUTES.has(a.pathname.slice(BASE.pathname.length)) || (a.pathname === location.pathname && a.hash) || /\bmode=/.test(a.search)) return;
+    e.preventDefault();
+    playSound("click");
+    go(a.pathname + a.hash);
   });
 
   // Home search (phones and tablets): Search goes to the results page, where the query stays editable.
@@ -2992,7 +3012,7 @@
   }
 
   async function receiveShared() {
-    history.replaceState({ oxi: histIdx }, "", `${location.pathname}${location.search}#/`);
+    history.replaceState({ oxi: histIdx }, "", PAGES ? BASE.pathname : `${location.pathname}${location.search}#/`);
     renderRoute({ name: "home" }, { noAnim: true });
     let fs = [];
     try {
@@ -3038,7 +3058,8 @@
   renderSidebar();
   history.replaceState({ oxi: 0 }, "", location.href);
   if (inSimple()) {
-    const r = parseHash(location.hash);
+    const r = here();
+    tidyAddress(r);
     renderRoute(r || { name: "home" }, { noAnim: true });
   }
   booted = true;

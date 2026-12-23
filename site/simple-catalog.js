@@ -3,6 +3,7 @@
  * OXI_TOOLS: the tools that run in the browser (OXI_CLI_ONLY holds the command-line-only ones). kind = "<engine>:<mode>" picks the runner (OXI_ENGINES[engine]):
  *   most run in plain JS (simple-engines-*.js); "wasm:*" and "ml:*" run the Rust engine in a
  *   Web Worker (simple-engine-wasm.js); "apple:*" are macOS-only: they are left out of OXI_TOOLS.
+ * slug = the tool's address on the website (last part of this file).
  * cli = the matching command of the real `oxi` binary (names from `oxi tools`).
  */
 "use strict";
@@ -252,4 +253,208 @@ window.OXI_CATS = [
   }
   window.OXI_CLI_ONLY = T.filter(cliOnly);
   window.OXI_TOOLS = T.filter((t) => !cliOnly(t));
+})();
+
+(function () {
+  /* Per-tool glyphs: one picture per verb (merge, crop, lock…), tinted by the category colour, so a
+   * grid of tools is scannable instead of 17 copies of the category icon. 16×16 stroke paths.
+   * First matching rule wins; tools that match none keep their category icon. */
+  const G = {
+    convert: ["M2.5 5.5h10l-2.5-2.5", "M13.5 10.5h-10l2.5 2.5"],
+    merge: ["M3 2.5v2.5a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V2.5", "M8 8v5.5", "M5.8 11.3 8 13.5l2.2-2.2"],
+    split: ["M8 2.5V8", "M8 8 4 12v1.5M8 8l4 4v1.5", "M5.8 4.7 8 2.5l2.2 2.2"],
+    compress: ["M6 2.5v3.5H2.5M10 2.5v3.5h3.5M6 13.5V10H2.5M10 13.5V10h3.5"],
+    resize: ["M2.5 9.5v4h4M2.5 13.5l4.5-4.5", "M13.5 6.5v-4h-4M13.5 2.5 9 7"],
+    crop: ["M4.5 1.5v10h10", "M1.5 4.5h10v10"],
+    rotate: ["M13.2 8.5a5.2 5.2 0 1 1-1.6-4.3", "M13.2 2.5v3h-3"],
+    stamp: ["M8 2c2.6 3 4 5.1 4 7.1a4 4 0 0 1-8 0C4 7.1 5.4 5 8 2Z"],
+    hash: ["M6.2 2.5 5 13.5M11 2.5l-1.2 11M2.5 6h11M2 10h11"],
+    lock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0v2.3", "M8 10v1.5"],
+    unlock: ["M3.5 7.5h9v6.5h-9Z", "M5.5 7.5V5.2a2.5 2.5 0 0 1 4.8-1", "M8 10v1.5"],
+    lines: ["M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"],
+    info: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 7.5v4", "M8 5h.01"],
+    eraser: ["M9.5 2.8 13.2 6.5 7 12.7H3.6L2.8 11.9a1.2 1.2 0 0 1 0-1.7Z", "M6.2 6.2l3.6 3.6", "M7 12.7h6.5"],
+    scissors: ["M4.5 6a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM4.5 13.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z", "M5.9 5.2 14 12M5.9 10.8 14 4"],
+    wave: ["M2 8h1.2M4.6 5.5v5M7 3v10M9.4 5v6M11.8 6.5v3M14 8h-.8"],
+    volume: ["M2.5 6h2.5l3.5-3v10L5 10H2.5Z", "M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"],
+    fade: ["M2 13.5h2.5l9-10.5", "M2 13.5h12"],
+    note: ["M6 12.5V3.5l7-1.5v9", "M6 12.5a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 6 12.5ZM13 11a1.8 1.8 0 1 1-1.8-1.8A1.8 1.8 0 0 1 13 11Z"],
+    film: ["M2 3h12v10H2Z", "M5 3v10M11 3v10M2 6h3M2 10h3M11 6h3M11 10h3"],
+    camera: ["M2 5h2.5L6 3h4l1.5 2H14v8H2Z", "M8 11a2.2 2.2 0 1 0 0-4.4A2.2 2.2 0 0 0 8 11Z"],
+    frames: ["M2 4h5v4H2ZM9 4h5v4H9ZM2 10h5v2.5H2ZM9 10h5v2.5H9Z"],
+    key: ["M5.5 13.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z", "M7.6 8.4 13 3M11 5l1.7 1.7"],
+    asterisk: ["M8 2.5v11M3.2 5.2l9.6 5.6M12.8 5.2 3.2 10.8"],
+    dice: ["M2.5 2.5h11v11h-11Z", "M5.5 5.5h.01M10.5 10.5h.01M8 8h.01M10.5 5.5h.01M5.5 10.5h.01"],
+    clock: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 4.5V8l2.5 1.5"],
+    calendar: ["M2.5 3.5h11v10h-11Z", "M2.5 6.5h11M5.5 2v3M10.5 2v3"],
+    calc: ["M3.5 1.5h9v13h-9Z", "M5.5 4h5v2.5h-5Z", "M5.5 9h.01M8 9h.01M10.5 9h.01M5.5 11.5h.01M8 11.5h.01M10.5 11.5h.01"],
+    ruler: ["M1.5 10.5 10.5 1.5l4 4-9 9Z", "M4 8l1.5 1.5M6 6l1.5 1.5M8 4l1.5 1.5"],
+    braces: ["M5.5 2.5c-1.5 0-2 .7-2 2V6c0 1-.5 2-1.5 2 1 0 1.5 1 1.5 2v1.5c0 1.3.5 2 2 2", "M10.5 2.5c1.5 0 2 .7 2 2V6c0 1 .5 2 1.5 2-1 0-1.5 1-1.5 2v1.5c0 1.3-.5 2-2 2"],
+    table: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.5h12M6.5 2.5v11"],
+    diff: ["M2.5 2.5h4.5v11H2.5ZM9 2.5h4.5v11H9Z", "M4.2 6h1.2M10.6 8h1.2M11.2 7.4v1.2"],
+    search: ["M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z", "M10.6 10.6 14 14"],
+    link: ["M7 9a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 9 3.5l-.7.7", "M9 7a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.5l.7-.7"],
+    unbox: ["M2 6.5h12v7.5H2Z", "M8 11V2M5.5 4.5 8 2l2.5 2.5"],
+    box: ["M2 4.5h12v9.5H2Z", "M1.5 2h13v2.5h-13Z", "M6.5 7.5h3"],
+    wifi: ["M1.8 6.2a8.8 8.8 0 0 1 12.4 0M3.9 8.7a5.8 5.8 0 0 1 8.2 0M6 11.2a2.8 2.8 0 0 1 4 0", "M8 13.5h.01"],
+    person: ["M8 8a2.8 2.8 0 1 0 0-5.6A2.8 2.8 0 0 0 8 8Z", "M2.8 14c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"],
+    sparkle: ["M8 1.5c.4 3.2 1.3 4.1 4.5 4.5-3.2.4-4.1 1.3-4.5 4.5-.4-3.2-1.3-4.1-4.5-4.5 3.2-.4 4.1-1.3 4.5-4.5Z", "M12.5 10.5v3M11 12h3"],
+    eye: ["M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z", "M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"],
+    bars: ["M3 13.5V8.5M6.5 13.5v-9M10 13.5V7M13.5 13.5v-11"],
+    scan: ["M2 5V2.5h2.5M11.5 2.5H14V5M14 11v2.5h-2.5M4.5 13.5H2V11", "M5 6h6M5 8h6M5 10h4"],
+    pixel: ["M2.5 2.5h11v11h-11Z", "M2.5 6.2h11M2.5 9.8h11M6.2 2.5v11M9.8 2.5v11"],
+    corner: ["M2.5 13.5V7.5a5 5 0 0 1 5-5h6", "M13.5 13.5h-4"],
+    pen: ["M3.5 12.5C6 12 8.5 8.5 9 3.5", "M2.5 11.5h2v2h-2ZM8 1.5h2v2H8Z", "M10 2.5h3.5"],
+    tiles: ["M2.5 2.5h5v5h-5ZM8.5 8.5h5v5h-5Z", "M8.5 2.5h5v5h-5"],
+    gradient: ["M2.5 2.5h11v11h-11Z", "M2.5 13.5 13.5 2.5M2.5 8 8 2.5M8 13.5 13.5 8"],
+    layers: ["M2.5 2.5h8v8h-8Z", "M5.5 13.5h8v-8"],
+    contrast: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M8 1.5v13", "M8 4h4M8 7h6M8 10h5.5M8 13h2.5"],
+    circles: ["M8 7.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM5 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM11 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"],
+    dropper: ["M10.3 2.3a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L12 7.4 8.6 4Z", "M9.8 5.2 3.6 11.4l-.6 2.6 2.6-.6 6.2-6.2"],
+    redact: ["M2.5 4h11M2.5 12h11M2.5 8h3", "M7.5 6.5h6v3h-6Z"],
+    barcode: ["M2.5 3v10M4.5 3v10M7 3v10M9 3v10M11.5 3v10M13.5 3v10"],
+    globe: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "M1.5 8h13", "M8 1.5c1.9 2 2.8 4.2 2.8 6.5S9.9 12.5 8 14.5C6.1 12.5 5.2 10.3 5.2 8S6.1 3.5 8 1.5Z"],
+    tag: ["M2.5 2.5h5.5l6 6-5.5 5.5-6-6Z", "M5.3 5.3h.01"],
+    window: ["M2 3.5h12v9H2Z", "M2 6h12", "M4 4.8h.01M5.6 4.8h.01"],
+    type: ["M2.5 3.5h11M8 3.5v10M5.5 13.5h5"],
+    code: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
+    quote: ["M3 9.5c0-3 1-5 3.5-6M3 9.5h3v3.5H3ZM9.5 9.5c0-3 1-5 3.5-6M9.5 9.5h3v3.5h-3Z"],
+    qr: ["M2 2h5v5H2ZM9 2h5v5H9ZM2 9h5v5H2Z", "M9.5 9.5h1.5v1.5M13.5 9.5v1M9.5 13.5h4M12 12v.01"],
+    sheet: ["M2 2.5h12v11H2Z", "M2 6h12M2 9.75h12M6 2.5v11M10 2.5v11"],
+    doc: ["M3.5 1.5h6l3 3v10h-9Z", "M9.5 1.5v3h3", "M5.5 7.5h5M5.5 10h5M5.5 12.5h3"],
+  };
+  const TOOL_GLYPH = [
+    [/img-to-svg/, "pen"], [/trim/, "scissors"], [/image-bg-remove/, "sparkle"],
+    [/^convert-any$|heic|^image-convert$|-to-|^json-yaml$|^json-toml$|^html-to-|^gif-to|^xlsx-to|^svg-to-png$|^images-to-pdf$|^text-to-pdf$|^video-convert$|^audio-convert$|^case-convert$/, "convert"],
+    [/^image-editor$/, "crop"], [/^video-editor$/, "film"], [/^pdf-editor$/, "pen"], [/^audio-editor$/, "wave"],
+    [/^sheet-editor$/, "sheet"], [/^doc-editor$/, "doc"],
+    [/merge|zip-create|tar-create/, "merge"], [/split|frames$/, "split"],
+    [/compress|minify|zstd|svg-optimize/, "compress"], [/resize|aspect/, "resize"], [/crop/, "crop"],
+    [/rotate|deskew/, "rotate"], [/watermark/, "stamp"], [/numbers|checksum|number-base|hex/, "hash"],
+    [/unlock|decrypt/, "unlock"], [/protect|encrypt|chmod/, "lock"], [/strip|exif|clean|link-cleaner/, "eraser"],
+    [/extract-text|^text-extract$|lorem|line-tools/, "lines"], [/ocr|barcode/, "scan"],
+    [/info|inspect|-tags$|http-status/, "info"],
+    [/fade/, "fade"], [/volume|normalize/, "volume"], [/waveform|silence|resample/, "wave"], [/extract-audio|^audio-/, "note"],
+    [/thumbnail|screenshot/, "camera"], [/^video-/, "film"], [/password|passphrase|uuid/, "asterisk"],
+    [/secret-key|jwt|^age-/, "key"], [/random/, "dice"], [/timer|timestamp|cron/, "clock"], [/date/, "calendar"],
+    [/loan|percent/, "calc"], [/diff|compare/, "diff"], [/word-count|csv-stats/, "bars"], [/unit|byte-size|px-rem|clamp/, "ruler"], [/^json-|regex|base64|url-encode|entities|encodings|sql/, "braces"],
+    [/^csv-/, "table"], [/diff|compare/, "diff"], [/find-replace/, "search"], [/^zip-extract$|7z-extract/, "unbox"],
+    [/wifi/, "wifi"], [/vcard|avatar/, "person"], [/bg-remove|lift|filters|fancy/, "sparkle"], [/preview/, "eye"],
+    [/word-count|csv-stats/, "bars"], [/pixelate/, "pixel"], [/rounded/, "corner"], [/img-to-svg/, "pen"],
+    [/icon/, "tiles"], [/gradient|shades/, "gradient"], [/shadow|glass/, "layers"], [/contrast/, "contrast"],
+    [/harmony/, "circles"], [/palette|color-picker/, "dropper"], [/redact/, "redact"], [/cidr/, "globe"],
+    [/smart-quotes/, "quote"], [/slugify/, "link"], [/^qr-/, "qr"], [/pdf-to-word|to-md$/, "convert"],
+  ];
+  window.OXI_NAV_ICONS = {
+    home: ["M2.5 7.5 8 2.5l5.5 5", "M4 6.5V13.5h8V6.5"],
+    all: ["M2.5 2.5h4.5v4.5H2.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5H2.5ZM9 9h4.5v4.5H9Z"],
+    recent: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z", "M8 4.5V8l2.5 1.5"],
+    fav: ["M8 1.8l1.85 3.9 4.25.5-3.15 2.9.85 4.2L8 11.2l-3.8 2.1.85-4.2L1.9 6.2l4.25-.5Z"],
+    batch: ["M2.5 4.5h7M2.5 8h7M2.5 11.5h4", "M10.5 11.2l1.6 1.6 2.6-3.4"],
+    search: ["M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2Z", "M10.5 10.5 14 14"],
+    theme: ["M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1Z"],
+    keys: ["M1.5 4h13v8h-13Z", "M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"],
+    adv: ["M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"],
+    file: ["M4 1.5h5.5L13 5v9.5H4Z", "M9.5 1.5V5H13"],
+  };
+  window.OXI_GLYPHS = { G, TOOL_GLYPH };
+})();
+
+/* ---------------- addresses of the website's pages ----------------
+ * On the website every tool, category and common conversion has a page of its own: /merge-pdf, /pdf-tools, /png-to-webp.
+ * site/scripts/pages.mjs makes the pages at staging time from this file. A name here is a public address: people link to it
+ * and search engines know it, so never change or reuse one. One segment only, so files next to index.html keep resolving.
+ * A plain checkout and the desktop app do not use them; they keep #/t/pdf-merge. */
+(function () {
+  const TOOL = {
+    "pdf-merge": "merge-pdf", "pdf-split": "split-pdf", "pdf-compress": "compress-pdf", "pdf-rotate": "rotate-pdf", "pdf-watermark": "watermark-pdf",
+    "pdf-page-numbers": "add-page-numbers-to-pdf", "pdf-protect": "protect-pdf", "pdf-unlock": "unlock-pdf", "pdf-extract-text": "pdf-to-text", "pdf-images": "extract-images-from-pdf",
+    "pdf-to-svg": "pdf-to-svg", "pdf-to-word": "pdf-to-word", "images-to-pdf": "jpg-to-pdf", "text-to-pdf": "text-to-pdf", "pdf-strip": "remove-pdf-metadata",
+    "pdf-info": "pdf-info",
+    "convert-any": "file-converter", "image-editor": "image-editor", "video-editor": "video-editor", "pdf-editor": "pdf-editor", "audio-editor": "audio-editor",
+    "sheet-editor": "spreadsheet-editor", "doc-editor": "document-editor",
+    "image-compress": "compress-image", "image-convert": "image-converter", "apple-heic": "heic-to-jpg", "image-resize": "resize-image", "image-crop": "crop-image",
+    "image-avatar": "circle-crop", "image-rounded": "round-image-corners", "image-rotate": "rotate-image", "image-filters": "photo-filters", "img-to-svg": "image-to-svg",
+    "image-bg-remove": "remove-white-background", "screenshot-studio": "screenshot-background", "image-watermark": "watermark-image", "image-pixelate": "pixelate-image", "image-palette": "color-palette-from-image",
+    "image-base64": "image-to-base64", "svg-to-png": "svg-to-png", "image-icon": "favicon-generator",
+    "video-trim": "trim-video", "video-compress": "compress-video", "video-convert": "video-converter", "video-extract-audio": "video-to-mp3", "video-to-gif": "video-to-gif",
+    "video-thumbnail": "video-to-image", "video-frames": "extract-video-frames", "video-strip": "remove-video-metadata", "video-info": "video-info", "gif-to-video": "gif-to-mp4",
+    "audio-convert": "audio-converter", "audio-trim": "trim-audio", "audio-fade": "fade-audio", "audio-volume": "change-audio-volume", "audio-normalize": "normalize-audio",
+    "audio-silence": "remove-silence", "audio-resample": "change-sample-rate", "audio-tags": "mp3-tag-editor", "audio-strip": "remove-audio-metadata", "audio-info": "audio-loudness-meter",
+    "audio-waveform": "audio-waveform",
+    "docx-to-pdf": "word-to-pdf", "md-to-pdf": "markdown-to-pdf", "docx-to-md": "word-to-markdown", "pptx-to-pdf": "powerpoint-to-pdf", "md-preview": "markdown-to-html",
+    "html-to-md": "html-to-markdown", "html-to-text": "html-to-text", "office-inspect": "office-file-inspector",
+    "json-format": "json-formatter", "json-minify": "json-minifier", "json-flatten": "flatten-json", "json-diff": "json-diff", "json-path": "jsonpath-tester",
+    "csv-to-json": "csv-to-json", "json-to-csv": "json-to-csv", "json-yaml": "json-to-yaml", "json-toml": "json-to-toml", "csv-clean": "clean-csv",
+    "csv-stats": "csv-column-stats", "xlsx-to-csv": "excel-to-csv",
+    "zip-create": "create-zip", "zip-extract": "open-zip", "file-inspect": "identify-file", "hex-viewer": "hex-viewer", "file-compare": "compare-files",
+    "tar-create": "create-tar-gz", "7z-extract": "open-7z", "zstd-compress": "zstd-compress",
+    "password-gen": "password-generator", "passphrase-gen": "passphrase-generator", "uuid-gen": "uuid-generator", "secret-key": "secret-key-generator", "checksum": "checksum-calculator",
+    "file-encrypt": "encrypt-file", "file-decrypt": "decrypt-file", "redact-text": "redact-text", "strip-exif": "remove-photo-metadata", "age-encrypt": "age-encryption",
+    "word-count": "word-counter", "case-convert": "case-converter", "slugify": "slug-generator", "line-tools": "sort-lines", "find-replace": "find-and-replace",
+    "text-diff": "compare-text", "text-extract": "extract-emails", "smart-quotes": "smart-quotes", "line-numbers": "add-line-numbers", "fancy-text": "fancy-text",
+    "lorem-ipsum": "lorem-ipsum", "text-clean": "clean-text",
+    "base64": "base64", "url-encode": "url-encoder", "link-cleaner": "link-cleaner", "html-entities": "html-entities", "text-encodings": "text-to-binary",
+    "jwt-decode": "jwt-decoder", "regex-tester": "regex-tester", "sql-format": "sql-formatter", "code-minify": "css-html-minifier", "cron-explain": "cron-explainer",
+    "chmod-calc": "chmod-calculator", "cidr-calc": "subnet-calculator", "http-status": "http-status-codes", "number-base": "number-base-converter",
+    "color-picker": "color-converter", "contrast-check": "contrast-checker", "color-harmony": "color-palette-generator", "color-shades": "tint-and-shade-generator", "css-gradient": "css-gradient-generator",
+    "box-shadow": "box-shadow-generator", "glassmorphism": "glassmorphism-generator", "css-clamp": "css-clamp-calculator", "px-rem": "px-to-rem", "svg-optimize": "svg-optimizer",
+    "qr-code": "qr-code-generator", "qr-wifi": "wifi-qr-code", "qr-vcard": "vcard-qr-code", "unit-convert": "unit-converter", "byte-size": "file-size-converter",
+    "timestamp": "unix-timestamp-converter", "date-diff": "date-calculator", "aspect-ratio": "aspect-ratio-calculator", "percent-calc": "percentage-calculator", "loan-calc": "loan-calculator",
+    "timer": "pomodoro-timer", "random-picker": "random-picker",
+    "ai-transcribe": "transcribe-audio", "ai-upscale": "upscale-image", "ai-stems": "vocal-remover", "apple-ocr-pdf": "ocr-pdf", "apple-ocr-doc": "image-to-text",
+    "apple-lift": "remove-background",
+  };
+  const CAT = {
+    studio: "file-editors", pdf: "pdf-tools", image: "image-tools", media: "video-audio-tools", docs: "document-tools", data: "data-tools",
+    archive: "archive-tools", privacy: "privacy-tools", text: "text-tools", dev: "developer-tools", design: "design-tools", util: "everyday-tools", apple: "ai-tools",
+  };
+  for (const t of window.OXI_TOOLS) t.slug = TOOL[t.id];
+  for (const c of window.OXI_CATS) c.slug = CAT[c.id];
+  /* The heading of a category's page; the sidebar has the short name. */
+  const TITLE = {
+    studio: "File editors", pdf: "PDF tools", image: "Image tools", media: "Audio and video tools", docs: "Document tools", data: "Data and spreadsheet tools",
+    archive: "Archive and file tools", privacy: "Privacy and security tools", text: "Text and writing tools", dev: "Developer tools", design: "Design and color tools", util: "QR codes and utilities", apple: "AI, OCR and vision tools",
+  };
+  for (const c of window.OXI_CATS) c.title = TITLE[c.id];
+
+  /* Conversions people look for by name. Each opens "Convert anything" with the target picked.
+   * Pairs that a tool of its own does (HEIC to JPG, PDF to Word, SVG to PNG, …) are not repeated here. */
+  window.OXI_PAIRS = [
+    ["png-to-jpg", "PNG to JPG", "jpeg", "image", "Turn PNG images into JPG files that are smaller and open everywhere."],
+    ["jpg-to-png", "JPG to PNG", "png", "image", "Turn JPG photos into PNG, ready for editing without further loss."],
+    ["png-to-webp", "PNG to WebP", "webp", "image", "Make PNG images smaller for the web and keep their transparency."],
+    ["jpg-to-webp", "JPG to WebP", "webp", "image", "Turn JPG photos into WebP files for faster web pages."],
+    ["webp-to-jpg", "WebP to JPG", "jpeg", "image", "Turn WebP images into JPG for apps that do not open WebP."],
+    ["webp-to-png", "WebP to PNG", "png", "image", "Turn WebP images into PNG without losing anything, transparency included."],
+    ["avif-to-jpg", "AVIF to JPG", "jpeg", "image", "Turn AVIF images into JPG files that open everywhere."],
+    ["avif-to-png", "AVIF to PNG", "png", "image", "Turn AVIF images into PNG, with transparency kept."],
+    ["heic-to-png", "HEIC to PNG", "png", "image", "Turn iPhone photos (HEIC) into lossless PNG files."],
+    ["tiff-to-jpg", "TIFF to JPG", "jpeg", "image", "Turn large TIFF scans and photos into JPG files you can send."],
+    ["psd-to-png", "PSD to PNG", "png", "image", "Turn a Photoshop file into a PNG without Photoshop."],
+    ["svg-to-pdf", "SVG to PDF", "pdf", "image", "Put an SVG drawing in a PDF that stays sharp at any size."],
+    ["pdf-to-jpg", "PDF to JPG", "jpeg", "pdf", "Turn each page of a PDF into a JPG picture."],
+    ["pdf-to-png", "PDF to PNG", "png", "pdf", "Turn each page of a PDF into a sharp PNG picture."],
+    ["pdf-to-html", "PDF to HTML", "html", "pdf", "Turn a PDF into a web page with its headings, tables and text."],
+    ["pdf-to-markdown", "PDF to Markdown", "markdown", "pdf", "Turn a PDF into Markdown for notes, wikis and AI tools."],
+    ["pdf-to-epub", "PDF to EPUB", "epub", "pdf", "Turn a PDF into an e-book whose text fits the screen."],
+    ["excel-to-pdf", "Excel to PDF", "pdf", "data", "Turn a spreadsheet into a PDF you can print or send."],
+    ["csv-to-excel", "CSV to Excel", "xlsx", "data", "Turn a CSV file into an Excel workbook (XLSX)."],
+    ["json-to-excel", "JSON to Excel", "xlsx", "data", "Turn JSON records into an Excel workbook (XLSX)."],
+    ["xls-to-xlsx", "XLS to XLSX", "xlsx", "data", "Bring an old Excel workbook to the current format."],
+    ["xml-to-json", "XML to JSON", "json", "data", "Turn an XML file into JSON."],
+    ["doc-to-docx", "DOC to DOCX", "docx", "docs", "Bring an old Word document to the current format."],
+    ["odt-to-docx", "ODT to DOCX", "docx", "docs", "Turn a LibreOffice document into a Word file."],
+    ["markdown-to-word", "Markdown to Word", "docx", "docs", "Turn Markdown into a Word document with real headings, lists and tables."],
+    ["epub-to-pdf", "EPUB to PDF", "pdf", "docs", "Turn an e-book into a PDF you can print."],
+    ["mov-to-mp4", "MOV to MP4", "mp4", "media", "Put an iPhone or Mac video in an MP4, without re-encoding."],
+    ["mkv-to-mp4", "MKV to MP4", "mp4", "media", "Put an MKV video in an MP4, without re-encoding."],
+    ["m4a-to-mp3", "M4A to MP3", "mp3", "media", "Turn voice memos and iTunes songs into MP3."],
+    ["wav-to-mp3", "WAV to MP3", "mp3", "media", "Turn large WAV recordings into small MP3 files."],
+    ["flac-to-mp3", "FLAC to MP3", "mp3", "media", "Turn lossless FLAC music into MP3 files that play everywhere."],
+    ["mp3-to-wav", "MP3 to WAV", "wav", "media", "Turn an MP3 into an uncompressed WAV for audio programs and devices."],
+    ["7z-to-zip", "7Z to ZIP", "zip", "archive", "Turn a 7z archive into a ZIP that opens on any computer."],
+    ["ttf-to-woff2", "TTF to WOFF2", "woff2", "design", "Turn a desktop font into the small format web pages use."],
+    ["woff2-to-ttf", "WOFF2 to TTF", "ttf", "design", "Turn a web font into a TTF you can install."],
+  ].map(([slug, name, format, cat, desc]) => ({ slug, name, format, cat, desc, tool: "convert-any" }));
 })();

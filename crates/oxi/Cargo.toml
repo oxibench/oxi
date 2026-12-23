@@ -1,11 +1,14 @@
 [package]
 name = "oxi"
-description = "Oxibench: one memory-safe engine that reads, transforms and writes every common file format"
+description = "Rust library to convert, inspect, compress and edit PDF, image, Office, spreadsheet, audio, video and archive files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://oxibench.foysalplanck.workers.dev"
+keywords = ["pdf", "image", "converter", "file", "office"]
+categories = ["encoding", "compression", "multimedia"]
 
 [features]
 default = ["pdf", "image", "office", "slides", "sheet", "archive", "data", "font", "crypto", "text"]

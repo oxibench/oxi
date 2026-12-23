@@ -1,7 +1,15 @@
 {
   "name": "@oxibench/wasm",
   "version": "0.1.0",
-  "description": "Oxibench in the browser: one memory-safe engine for every common file format, in a Web Worker",
+  "description": "Convert, inspect and edit PDF, image, Office, spreadsheet, audio, video and archive files in the browser, in a Web Worker",
+  "keywords": ["pdf", "converter", "file-converter", "image", "docx", "xlsx", "archive", "wasm", "webassembly", "web-worker"],
+  "homepage": "https://oxibench.foysalplanck.workers.dev",
+  "bugs": "https://github.com/oxibench/oxi/issues",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oxibench/oxi",
+    "directory": "crates/oxi-wasm"
+  },
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "./dist/js/index.js",

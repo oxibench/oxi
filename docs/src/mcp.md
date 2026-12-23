@@ -1,4 +1,4 @@
-# MCP server
+# MCP server for AI agents
 
 The CLI subcommand `oxi mcp` runs the built-in MCP server over stdio (and `oxi-mcp` is also available as a standalone binary):
 

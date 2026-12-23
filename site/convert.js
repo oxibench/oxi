@@ -592,8 +592,8 @@
         report({ phase: "work", done: 0, total: 0, text: `Decoding ${file.name} with this browser…` });
         const png = await heicToPng(file, (d, n) => report({ phase: "work", done: d, total: n, text: `Decoding ${file.name}: tile ${d} of ${n}` }));
         if (cancelled) throw codeErr("E-CANCELLED", "Cancelled.");
-        if (to === "png") return { name: png.name, blob: png, mime: "image/png", format: "png", files: [{ name: png.name, blob: png, mime: "image/png" }], module: null, warnings: [] };
-        return inner(png, to);
+        if (to === "png") return { name: png.name, blob: png, mime: "image/png", format: "png", from, to, files: [{ name: png.name, blob: png, mime: "image/png", format: "png" }], module: null, warnings: [] };
+        return { ...await inner(png, to), from };
       }
       if (kindOf(from) === "video" && kindOf(to) === "audio" && to !== "audio-track") {
         const got = await inner(file, "audio-track");
