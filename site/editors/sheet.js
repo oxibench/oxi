@@ -5369,7 +5369,7 @@
         if (cur.length) chunks.push(cur);
       }
       const rowIx = new Map(rows.map((r, i) => [r, i]));
-      for (const chunk of rows.length ? chunks : []) {
+      for (const chunk of rows.length && !o.chartsOnly ? chunks : []) {
         pageBreak();
         if (sheets.length > 1) parts.push(`<h2>${esc(sh.name)}</h2>`);
         const sum = chunk.reduce((a, [, w]) => a + w, 0);
@@ -5379,7 +5379,7 @@
         const colIx = new Map(chunk.map(([c], i) => [c, i]));
         // the size goes on the text: the engine does not take it from the table
         const sized = (html) => (fs === 10 ? String(html) : `<span style="font-size: ${fs}pt">${html}</span>`);
-        parts.push(`<table style="font-size: ${fs}pt"><colgroup>${HW ? `<col style="width: ${HW}pt">` : ""}${chunk.map(([, w]) => `<col style="width: ${pt(w * k)}pt">`).join("")}</colgroup>`);
+        parts.push(`<table${o.gridlines === false ? ' border="0"' : ""} style="font-size: ${fs}pt"><colgroup>${HW ? `<col style="width: ${HW}pt">` : ""}${chunk.map(([, w]) => `<col style="width: ${pt(w * k)}pt">`).join("")}</colgroup>`);
         const emit = (list, tag) => {
           for (const r of list) {
             parts.push("<tr>");
@@ -5427,6 +5427,7 @@
         if (nHead || letters) { parts.push("<thead>", letters); emit(rows.slice(0, nHead), "th"); parts.push("</thead>"); }
         parts.push("<tbody>"); emit(rows.slice(nHead), "td"); parts.push("</tbody></table>");
       }
+      if (o.chartsOnly && imgs.length) pageBreak();
       for (const im of imgs) {
         if (first) first = false;
         const k = Math.min(1, tw / Math.max(1, im.w * 0.75));
@@ -10834,7 +10835,9 @@
         const mod = B.pickModule(manifest, { tools });
         if (!mod) throw Object.assign(new Error("This copy of the site does not include the engine module for that step."), { offline: true });
         const { client } = await B.getClient();
-        const hd = client.run(job, [{ name, data: bytes.slice().buffer }], { module: mod.name });
+        // one file, or a list of { name, data } for a step that takes several
+        const inputs = (Array.isArray(bytes) ? bytes : [{ name, data: bytes }]).map((x) => ({ name: x.name, data: x.data.slice().buffer }));
+        const hd = client.run(job, inputs, { module: mod.name });
         engine.handle = hd;
         let res;
         try { res = await hd.result; } finally { if (engine.handle === hd) engine.handle = null; }
@@ -11272,28 +11275,28 @@
         const sel = selRange();
         const range = po.what === "sel" ? { r0: sel.r0, c0: sel.c0, r1: sel.r1, c1: sel.c1 } : null;
         // One page a sheet is the engine's own print layout, the one the converter uses: it sizes rows and
-        // columns together, which a web page cannot. It prints whole sheets from the workbook, without charts.
+        // columns together, which a web page cannot. Charts are drawn here, so they follow on pages of their own.
         if (po.fit === "page" && !range) {
           prog(null, "Making the PDF with the engine…");
           const data = new Uint8Array(await (await writeXlsx(book, prog)).arrayBuffer());
           const onOff = (v) => (v ? "on" : "off");
           const out = await engine.run({ format: "pdf", convert_opts: {
             scaling: "fit-page", paper: po.paper, orientation: po.land ? "landscape" : "portrait", margins: po.margin,
-            sheets: sheets.map((x) => book.sheets.indexOf(x) + 1).join(","), gridlines: "on", headings: onOff(po.headings), repeat_header: onOff(po.head), page_numbers: po.numbers !== false,
+            sheets: sheets.map((x) => book.sheets.indexOf(x) + 1).join(","), gridlines: onOff(po.gridlines), headings: onOff(po.headings), repeat_header: onOff(po.head), page_numbers: po.numbers !== false,
           } }, `${stemOf(S.name)}.xlsx`, data, ["sheet.convert.xlsx-doc", "office.encode.pdf"]);
-          const charts = po.charts !== false && sheets.some((x) => x.charts.length);
-          const left = [charts && "charts", sheets.some((x) => x.cf.length) && "conditional formatting"].filter(Boolean).join(" and ");
-          return { blob: new Blob([out.data], { type: "application/pdf" }), note: left ? `A one-page PDF leaves out ${left}; choose another scaling to include ${charts ? "them" : "it"}.` : "" };
-        }
-        const images = new Map();
-        if (po.charts !== false && !range) {
-          prog(null, "Drawing the charts…");
-          for (const x of sheets) {
-            const list = [];
-            for (const ch of x.charts.slice(0, 20)) { try { const b = await chartPng(x, ch); if (b) list.push({ src: await blobUrl(b), w: ch.w, h: ch.h, alt: ch.title || "Chart" }); } catch { /* a chart that will not draw is left out */ } }
-            if (list.length) images.set(x, list);
+          let data2 = out.data;
+          const images = po.charts !== false ? await chartImages(sheets, prog) : new Map();
+          if (images.size) {
+            prog(null, "Adding the charts…");
+            const only = sheetHtml(book, [...images.keys()], S.name, { ...po, images, chartsOnly: true, numbers: false });
+            const charts = await engine.run({ format: "pdf" }, "charts.html", new TextEncoder().encode(only), ["office.encode.pdf"]);
+            const both = await engine.run({ pipeline: { steps: [{ tool: "pdf.merge" }] } }, "", [{ name: "sheets.pdf", data: new Uint8Array(data2) }, { name: "charts.pdf", data: new Uint8Array(charts.data) }], ["pdf.merge"]);
+            data2 = both.data;
           }
+          const bars = sheets.some((x) => x.cf.some((r) => r.t === "bar"));
+          return { blob: new Blob([data2], { type: "application/pdf" }), note: bars ? "Data bars are not printed." : "" };
         }
+        const images = po.charts !== false && !range ? await chartImages(sheets, prog) : new Map();
         prog(null, "Making the PDF with the engine…");
         const html = sheetHtml(book, sheets, S.name, { ...po, range, images, look: (x, r, c) => cfAt(x, r, c) });
         const out = await engine.run({ format: "pdf" }, `${stemOf(S.name)}.html`, new TextEncoder().encode(html), ["office.encode.pdf"]);
@@ -11301,6 +11304,17 @@
         return { blob: new Blob([out.data], { type: "application/pdf" }), html, note: cut ? `Only the first ${LIMIT.pdfRows.toLocaleString("en-US")} rows of a sheet are in the PDF.` : "" };
       }
       throw new Error("Unknown format");
+    }
+    /** Each sheet's charts as pictures, for the sheets that have any. */
+    async function chartImages(sheets, prog) {
+      const images = new Map();
+      if (sheets.some((x) => x.charts.length)) prog(null, "Drawing the charts…");
+      for (const x of sheets) {
+        const list = [];
+        for (const ch of x.charts.slice(0, 20)) { try { const b = await chartPng(x, ch); if (b) list.push({ src: await blobUrl(b), w: ch.w, h: ch.h, alt: ch.title || "Chart" }); } catch { /* a chart that will not draw is left out */ } }
+        if (list.length) images.set(x, list);
+      }
+      return images;
     }
     function download(blob, name, mime) {
       if (typeof ctx.download === "function") return ctx.download(blob, name, mime);
@@ -11320,7 +11334,7 @@
         what: ["sheet", "sel", "all"].includes(o.what) && o.what !== "sel" ? o.what : "sheet",
         paper: Object.hasOwn(PAPER, o.paper) ? o.paper : letter ? "letter" : "a4",
         land: o.land === true, margin: Object.hasOwn(MARGINS, o.margin) ? o.margin : "normal",
-        fit: o.fit === "page" || o.fit === "percent" ? o.fit : o.fit !== false, scale: Math.max(10, Math.min(400, Number(o.scale) || 100)), headings: o.headings === true, head: o.head !== false, numbers: o.numbers !== false, charts: o.charts !== false,
+        fit: o.fit === "page" || o.fit === "percent" ? o.fit : o.fit !== false, scale: Math.max(10, Math.min(400, Number(o.scale) || 100)), headings: o.headings === true, head: o.head !== false, numbers: o.numbers !== false, charts: o.charts !== false, gridlines: o.gridlines !== false,
       };
     }
     function openExport(want) {
@@ -11387,7 +11401,8 @@
             tick(head, "head"),
             tick("Page numbers and the file name", "numbers"),
             tick("Row and column headings", "headings"),
-            book.sheets.some((x) => x.charts.length) ? tick("Charts", "charts", "Printed after their sheet's table, not with a selection.") : null].filter(Boolean));
+            tick("Gridlines", "gridlines"),
+            book.sheets.some((x) => x.charts.length) ? tick("Charts", "charts", "Printed after the table, not with a selection.") : null].filter(Boolean));
         }
       };
       const pick = (id) => {

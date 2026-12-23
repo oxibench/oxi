@@ -75,6 +75,9 @@
   };
   const fmtNow = () => { const k = kindNow(), all = new Set(st.rows.filter((r) => r.kind === k).map((r) => r.fmt)); return all.size === 1 ? [...all][0] : ""; };
 
+  /** The one format every file has, else "": the converter's options go by it. */
+  const sourceNow = () => (new Set(st.rows.map((r) => r.fmt)).size === 1 ? st.rows[0].fmt : "");
+
   async function start() {
     if (running() || !st.files.length || whyNot()) return;
     if (!st.out && !(await pickFolder((g) => { st.out = g; }))) return;
@@ -214,7 +217,7 @@
   B.stations.batch = {
     page(body) {
       const u = (st.ui = { root: body, bar: el("div", { class: "wk-bar" }), view: el("div", { class: "wk-sheet" }), total: el("div", { class: "wk-result", role: "status" }), foot: el("div", { class: "wk-act" }) });
-      u.side = B.side({ kind: kindNow, fmt: fmtNow, many: false, pickKind: (k) => { st.kind = k; }, foot: u.foot });
+      u.side = B.side({ kind: kindNow, fmt: fmtNow, source: sourceNow, many: false, pickKind: (k) => { st.kind = k; }, foot: u.foot });
       u.chain = B.chainBar(() => u.side, () => el("span", { class: "wk-chip is-src", text: st.files.length ? plural(st.files.length, "file") : "Files" }));
       body.append(el("section", { class: "wk-main", "aria-label": "Files" }, u.bar, u.view, u.total, u.chain.root), u.side.root);
       if (st.rows.length !== st.files.length) st.rows = st.files.map(newRow);

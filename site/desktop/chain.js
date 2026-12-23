@@ -174,6 +174,25 @@
   const changed = (what) => { for (const f of [...listeners]) f(what); };
   const problem = (message) => Object.assign(new Error(message), { code: "E-CHAIN" });
 
+  /* ------------------------------------------------------------------ the converter's own options (convert.js) */
+  /** The format they can go by: the one the files share, still the same after the steps. "" when unknown. */
+  const sharedFrom = () => {
+    const from = st.source ? st.source() : "";
+    if (!from || !st.to || from === st.to) return "";
+    return st.steps.every((s) => { const t = tools.get(s.id); return t && t.input === t.output; }) ? from : "";
+  };
+  const sharedKeys = (from) => (from ? window.OXI_CONVERT.optionKeys(st.to, [from]) : []);
+  const sharedValues = () => (st.toValues.shared = st.toValues.shared || {});
+  /** The settings shown for the chosen target: the converter's controls, then what only the encoder has. */
+  function settings(onChange) {
+    const from = sharedFrom(), keys = sharedKeys(from), enc = encoderOf(st.to);
+    const form = keys.length ? window.OXI_CONVERT.optionForm(keys, sharedValues(), onChange) : null;
+    const taken = new Set(window.OXI_CONVERT.engineNames(keys));
+    const own = enc && enc.options ? { ...enc.options, properties: Object.fromEntries(Object.entries(enc.options.properties || {}).filter(([k]) => !taken.has(k))) } : null;
+    const rest = own ? fields(enc.id, own, st.toValues, onChange) : [];
+    return form && form.childElementCount ? [form, ...rest] : rest;
+  }
+
   function optsOf(id, schema, values) {
     const out = {}, title = id.includes(".encode.") ? formatName(id.split(".").pop()) : nameOf(id);
     const form = FORM[id] || {};
@@ -232,7 +251,15 @@
     }
     if (st.to) {
       out.format = st.to;
-      const enc = encoderOf(st.to), opts = enc ? optsOf(enc.id, enc.options, st.toValues) : {};
+      const enc = encoderOf(st.to);
+      let opts = enc ? optsOf(enc.id, enc.options, st.toValues) : {};
+      const from = sharedFrom();
+      if (sharedKeys(from).length) {
+        let made;
+        try { made = window.OXI_CONVERT.jobFor(from, st.to, sharedValues()); } catch (e) { throw problem(e.message); }
+        opts = { ...made.convert_opts, ...opts };
+        if (made.pipeline) steps.push(...made.pipeline.steps);
+      }
       if (Object.keys(opts).length) out.convert_opts = opts;
     }
     if (!steps.length && !out.format) throw problem("");
@@ -254,7 +281,13 @@
   const quoted = (s) => (/^[A-Za-z0-9./_+-]+$/.test(s) ? s : !s.includes("'") && /[$`\\!]/.test(s) ? `'${s}'` : `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`);
   const inFilter = (s) => (s === "" || /[|,=: '"]/.test(s) ? (s.includes("'") ? `"${s}"` : `'${s}'`) : s);
   const textOf = (v) => (Array.isArray(v) ? v.join(";") : String(v));
-  const withEncoder = (j) => { const steps = ((j.pipeline && j.pipeline.steps) || []).slice(), enc = j.format && j.convert_opts ? encoderOf(j.format) : null; if (enc) steps.push({ tool: enc.id, opts: j.convert_opts }); return steps; };
+  /** The job's options the target's encoder has, as a step; the rest belong to the steps on the way (--opt). */
+  const split = (j) => {
+    const enc = j.format && j.convert_opts ? encoderOf(j.format) : null, own = {}, other = {};
+    for (const [k, v] of Object.entries(j.convert_opts || {})) (enc && ((enc.options || {}).properties || {})[k] ? own : other)[k] = v;
+    return { enc, own, other };
+  };
+  const withEncoder = (j) => { const steps = ((j.pipeline && j.pipeline.steps) || []).slice(), { enc, own } = split(j); if (enc && Object.keys(own).length) steps.push({ tool: enc.id, opts: own }); return steps; };
   function command(j, inputs) {
     const steps = withEncoder(j), list = inputs.length ? inputs : ["input.pdf"], name = list[0];
     const filter = steps.map((s) => { const o = Object.entries(s.opts || {}); return s.tool + (o.length ? `:${o.map(([k, v]) => `${k}=${secret(k) ? "PASSWORD" : inFilter(textOf(v))}`).join(",")}` : ""); }).join(" | ");
@@ -264,7 +297,7 @@
     const ext = j.format ? extOf(j.format) : one ? extOf(one) : dot > 0 ? name.slice(dot + 1) : "bin";
     const out = `${stem}.${ext}` === name ? `${stem}-out.${ext}` : `${stem}.${ext}`;
     const reads = last && last.role === "inspect";
-    return ["oxi", ...list.map(quoted), ...(filter ? ["-f", quoted(filter)] : []), ...(reads ? ["--json"] : [quoted(out)]), ...(j.password ? ["--password"] : [])].join(" ");
+    return ["oxi", ...list.map(quoted), ...(filter ? ["-f", quoted(filter)] : []), ...Object.entries(split(j).other).flatMap(([k, v]) => ["--opt", quoted(`${k}=${textOf(v)}`)]), ...(reads ? ["--json"] : [quoted(out)]), ...(j.password ? ["--password"] : [])].join(" ");
   }
   const yamlOf = (v) => (typeof v === "string" ? (/^[A-Za-z][A-Za-z0-9 ._/-]*$/.test(v) && !/^(true|false|yes|no|on|off|null)$/i.test(v) && !/\s$/.test(v) ? v : JSON.stringify(v)) : Array.isArray(v) ? `[${v.map(yamlOf).join(", ")}]` : String(v));
   function recipe(j) {
@@ -275,6 +308,9 @@
       if (o.length) out.push("    opts:", ...o.map(([k, v]) => `      ${k}: ${secret(k) ? "PASSWORD" : yamlOf(v)}`));
     }
     if (j.format) out.push(`output: ${j.format}`);
+    const other = Object.entries(split(j).other);
+    // A recipe holds steps only: the other conversion options go on the command line.
+    if (other.length) out.push(`# run with: ${other.map(([k, v]) => `--opt ${quoted(`${k}=${textOf(v)}`)}`).join(" ")}`);
     return `${out.join("\n")}\n`;
   }
 
@@ -377,5 +413,5 @@
   };
 
   N.chain = { st, ready, listeners, changed, offer, kindOf, isText, KINDS, TABS, tabName, nameOf, aboutOf, formatName, extOf, many, job, empty, say, masked, command, recipe, recipes, fields, passwordField, encoderOf, plain, problem,
-    tool: (id) => tools.get(id), get tools() { return tools; }, formatOfName: (name) => W().formatOf(manifest, name) };
+    settings, tool: (id) => tools.get(id), get tools() { return tools; }, formatOfName: (name) => W().formatOf(manifest, name) };
 })();

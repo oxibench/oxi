@@ -76,6 +76,8 @@
 .cv-first { display: grid; gap: 8px; justify-items: start; margin-top: 12px; }
 .cv-first[hidden], .cv-first [hidden] { display: none; }
 .cv-first p { margin: 0; }
+.cv-first__pick { display: grid; gap: 4px; justify-self: stretch; min-width: 0; }
+.cv-first__pick select { min-width: 0; max-width: 100%; }
 .cv-first p:empty { display: none; }
 .cv-first__img { max-width: 100%; max-height: 320px; justify-self: center; background: #fff; border: 1px solid var(--border-subtle); }
 .cv-note { font-size: 13px; color: var(--text-secondary); margin: 12px 0 0; }
