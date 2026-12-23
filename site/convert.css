@@ -109,7 +109,7 @@
 }
 
 /* "More options": the less used settings, folded away. */
-.cv-more > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.cv-more > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 .cv-more > summary::before { content: "▸"; }
 .cv-more[open] > summary::before { content: "▾"; }
 .cv-more > .cv-field { margin-top: 12px; }

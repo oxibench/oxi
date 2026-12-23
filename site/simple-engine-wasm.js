@@ -1480,9 +1480,10 @@
     s.id = "oxi-wasm-css";
     s.textContent = [
       ".xw-note{margin:0;font-size:12.5px;line-height:18px;color:var(--text-tertiary)}",
-      ".xw-more>summary{cursor:pointer;min-height:36px;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--text-secondary)}",
+      ".xw-more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--text-secondary)}",
       ".xw-more>summary::before{content:'▸'}.xw-more[open]>summary::before{content:'▾'}",
       ".xw-more>:not(summary){margin-top:12px}",
+      ".xw-more:not([open])>:not(summary){display:none}",
       ".xw-media{display:grid;gap:8px}",
       ".xw-media video,.xw-media audio{width:100%;max-height:320px;border-radius:var(--radius-md);background:var(--bg-sunken)}",
       ".xw-media audio{height:40px;background:transparent}",
