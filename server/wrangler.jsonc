@@ -9,6 +9,8 @@
   "assets": {
     "directory": "../target/site",
     "binding": "ASSETS",
+    // An address that is no page gets 404.html with status 404 (site/scripts/pages.mjs writes it).
+    "not_found_handling": "404-page",
     // Everything else is a static file: free, unlimited, and up even when the daily request limit is used up.
     "run_worker_first": ["/api/*", "/download/*", "/stats"]
   },

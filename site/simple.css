@@ -1253,6 +1253,44 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
 .prv p { margin: 0 0 12px; }
 .prv ul { margin: 0 0 12px; padding-left: 20px; list-style: disc; }
 .prv li { margin: 4px 0; }
+.prv li a { color: var(--accent-text); text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 3px; }
 .prv b { color: var(--text-primary); }
 .prv__dim { color: var(--text-tertiary); font-size: var(--fs-13); }
 @media (max-width: 480px) { [data-mode="simple"] .footer { padding: 16px 0 24px; } .footer__links { row-gap: 0; } }
+
+/* ---------- The text under a tool on the website (scripts/pages.mjs): how to use it, formats, limits, questions ---------- */
+.sx-read { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px 48px; margin-top: 56px; padding-top: 32px; border-top: 1px solid var(--border-subtle); font-size: var(--fs-15); line-height: 24px; color: var(--text-secondary); }
+.sx-read[hidden] { display: none; }
+/* Nothing here yet (its text is on the way): keep the footer below the window. */
+.sx-read:empty { min-height: 60vh; border-color: transparent; }
+.sx-read section { min-width: 0; }
+.sx-read__wide { grid-column: 1 / -1; }
+.sx-read h1 { font-size: var(--fs-title); line-height: 1.15; letter-spacing: -0.025em; color: var(--text-primary); }
+.sx-read h2 { margin-bottom: 12px; font-size: var(--fs-18); line-height: 24px; letter-spacing: -0.01em; color: var(--text-primary); }
+.sx-read h3 { margin-bottom: 4px; font-size: var(--fs-15); line-height: 22px; color: var(--text-primary); }
+.sx-read p { margin: 0 0 12px; max-width: 72ch; }
+.sx-read p:last-child { margin-bottom: 0; }
+.sx-read ol, .sx-read section > ul { margin: 0; padding-left: 20px; list-style: decimal; max-width: 72ch; }
+.sx-read section > ul { list-style: disc; }
+.sx-read li + li { margin-top: 6px; }
+.sx-read dl { margin: 0; display: grid; gap: 10px; max-width: 72ch; }
+.sx-read dt { font-weight: 550; color: var(--text-primary); }
+.sx-read dd { margin: 0 0 0; }
+.sx-read dt + dd { margin-top: -10px; }
+.sx-read p a, .sx-read li a, .sx-read dd a { color: var(--accent-text); text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 3px; }
+.sx-read p a:hover, .sx-read li a:hover, .sx-read dd a:hover { text-decoration-color: currentColor; }
+.sx-read pre { margin: 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); font: var(--fs-13)/20px var(--font-mono); color: var(--text-primary); }
+.sx-read__qs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px 48px; }
+.sx-read section > ul.sx-read__links { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 0; list-style: none; max-width: none; }
+.sx-read__links li + li { margin: 0; }
+.sx-read__links a { display: inline-block; padding: 4px 0; }
+.sx.is-editor .sx-read { margin-top: 0; padding: 40px 40px 80px; }
+@media (max-width: 700px) { .sx-read { gap: 28px; margin-top: 40px; } .sx.is-editor .sx-read { padding: 32px 16px 56px; } }
+@media (pointer: coarse) { .sx-read__links a { padding: 8px 0; min-height: 40px; } }
+/* A page of the website before the app has drawn the tool: room for it, and the text comes after it, so nothing jumps. */
+html.js[data-pages]:not(.sx-ready) .sx-read { visibility: hidden; }
+html.js[data-pages]:not(.sx-ready) .sx-wb { min-height: 70vh; }
+html.js[data-pages]:not(.sx-ready) .sx-list__tools:empty { min-height: 40px; }
+/* Without JavaScript: the text and links work, the parts that need it are away. */
+html:not(.js) .sx-editor-mount, html:not(.js) .sx-side__top, html:not(.js) .sx-hsearch, html:not(.js) .sx-drop__actions, html:not(.js) .sx-th__back, html:not(.js) .nav__actions, html:not(.js) .nav-search, html:not(.js) .sx-drawer-btn, html:not(.js) .footer__links button, html:not(.js) .sx-list__tools { display: none !important; }
+.sx-nojs { margin: 16px 0 0; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); }

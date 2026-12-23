@@ -1,0 +1,10 @@
+{
+  // The old workers.dev address after the move to a domain: static redirect rules, no Worker code, so it costs no
+  // requests from the free plan. server/deploy.sh --redirect-old puts it online. It has the name of the first Worker,
+  // because that name is the address: it takes that Worker's place.
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "oxibench",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": true,
+  "assets": { "directory": "./public" }
+}

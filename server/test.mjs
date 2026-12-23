@@ -98,6 +98,17 @@ try {
   const page = await get('/');
   ok(page.status === 200 && /connect-src 'self'/.test(page.headers.get('content-security-policy') || ''), 'the site is served with its rules');
   ok((await get('/privacy')).status === 200 && (await get('/install.sh')).status === 200 && (await get('/stats')).status === 200, 'privacy, installer and numbers pages exist');
+  // the pages of site/scripts/pages.mjs, as Cloudflare serves them
+  for (const [at, h1] of [['/merge-pdf', 'Merge PDFs'], ['/png-to-webp', 'PNG to WebP'], ['/pdf-tools', 'PDF tools'], ['/tools', 'All tools'], ['/image-editor', 'Image editor']]) {
+    const r = await get(at);
+    const html = await r.text();
+    ok(r.status === 200 && new RegExp(`<h1[^>]*>${h1}</h1>`).test(html) && html.includes(`${at}">`) && /connect-src 'self'/.test(r.headers.get('content-security-policy') || ''), `${at} is a page of its own`, r.status);
+  }
+  const ext = await get('/merge-pdf.html');
+  ok([301, 307, 308].includes(ext.status) && new URL(ext.headers.get('location'), base).pathname === '/merge-pdf', '/merge-pdf.html leads to /merge-pdf', ext.status);
+  const none = await get('/no-such-page');
+  ok(none.status === 404 && /There is no page here/.test(await none.text()), 'an unknown address answers 404 with its page', none.status);
+  ok(/xml/.test((await get('/sitemap.xml')).headers.get('content-type') || '') && (await get('/robots.txt')).status === 200, 'sitemap and robots.txt');
 } catch (err) { fail++; console.log(err); }
 console.log(`${pass} passed, ${fail} failed`);
 const stop = () => { child.kill('SIGTERM'); fake.close(); setTimeout(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.exit(fail ? 1 : 0); }, 800); };

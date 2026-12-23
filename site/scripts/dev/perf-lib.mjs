@@ -66,8 +66,15 @@ export async function startServer(root, { port = 0, compress = true, headers = t
       latencyMs ? setTimeout(go, latencyMs) : go();
     };
     if (!enabled) { res.destroy(); return; }
+    // Like Cloudflare's html_handling and not_found_handling: /merge-pdf is merge-pdf.html, and that name redirects to it.
+    if (file.startsWith(root) && /\.html$/.test(url.pathname) && fs.existsSync(file)) {
+      finish(307, { ...hdr, Location: url.pathname.replace(/(index)?\.html$/, '') + url.search }, null);
+      return;
+    }
+    if (!path.extname(file) && fs.existsSync(`${file}.html`)) file += '.html';
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-      finish(404, { ...hdr, 'Content-Type': 'text/plain' }, Buffer.from('not found'));
+      const own = path.join(root, '404.html');
+      finish(404, { ...hdr, 'Content-Type': fs.existsSync(own) ? TYPES['.html'] : 'text/plain' }, fs.existsSync(own) ? fs.readFileSync(own) : Buffer.from('not found'));
       return;
     }
     const st = fs.statSync(file);

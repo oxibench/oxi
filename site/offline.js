@@ -141,7 +141,13 @@
   /* ------------------------------------------------ the current tool page */
   function currentToolId() {
     var h = /^#\/t\/([^/?#]+)/.exec(location.hash);
-    return h ? decodeURIComponent(h[1]) : null;
+    if (h) return decodeURIComponent(h[1]);
+    // The website's own addresses (/merge-pdf, /png-to-webp).
+    if (location.hash.indexOf("#/") === 0 || !document.documentElement.hasAttribute("data-pages")) return null;
+    var name = location.pathname.split("/").pop();
+    var hit = (window.OXI_TOOLS || []).filter(function (t) { return t.slug === name; })[0];
+    var pair = !hit && (window.OXI_PAIRS || []).filter(function (p) { return p.slug === name; })[0];
+    return hit ? hit.id : pair ? pair.tool : null;
   }
   var known = { id: null, info: null }; // the module state of the open tool, kept fresh for the synchronous guard
 

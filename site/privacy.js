@@ -1,4 +1,4 @@
-/* Oxibench · the privacy page: the saved theme, and the switch for the anonymous counts (connect.js). */
+/* Oxibench · the privacy page and 404.html: the saved theme, and the switch for the anonymous counts (connect.js). */
 "use strict";
 (function () {
   const root = document.documentElement;
@@ -8,6 +8,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     const box = document.getElementById("count");
     const note = document.getElementById("count-note");
+    if (!box) return; // 404.html has the theme only
     if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl) {
       box.disabled = true;
       note.textContent = "Your browser asks sites not to track you, so nothing is counted.";

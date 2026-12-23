@@ -1,0 +1,2512 @@
+// What the website says on each page (read by pages.mjs). One block per page:
+//   # <tool id>, #cat <category id>, #all, or #pair <address>
+//   t  the page's title in search results, without " · Oxibench" (54 characters at most)
+//   d  the description in search results (70 to 158 characters)
+//   in the formats it takes, when the engine's own list does not say
+//   out what it gives back
+//   s  a step          o  an option, "Name: what it does", named as on the screen
+//   l  a limit         q  a real question | its answer          p  a paragraph (category pages)
+// Everything here must be true of the tool as it is on the website. When a tool changes, change its block.
+// pages.mjs stops when a tool has no block; scripts/dev/seo-check.mjs checks the options against the screen.
+
+#all
+t All tools: PDF, image, video, audio, data and text
+d Every Oxibench tool in one list: PDF, images, video, audio, Word and Excel files, archives, data, text, colours and code. Free, and they run on your device.
+p Pick a tool by the job, or filter the list by what it takes. Each one opens ready to use: there is no account, no queue and no upload, because the work is done by your own computer or phone.
+p Tools that need the file engine download a part of it the first time, between 0.8 and 4.1 MB. After that they work without a connection. The AI tools ask before they download a model.
+q Are my files uploaded? | No. The site has nowhere to upload a file to. Your browser opens the file, does the work and hands you the result.
+q Do I have to pay or sign up? | No. There are no accounts, no paid plans and no watermarks. The source code is public under the MIT and Apache 2.0 licences.
+
+#cat studio
+t Photo, video, audio, PDF and document editors
+d Full editors for photos, video, audio, PDFs, spreadsheets and documents, plus a converter for any file. They run in your browser and need no account.
+p These are whole programs in a browser tab. Each keeps your work on this device while you edit, lists recent files on its start screen, and exports to common formats when you are done.
+p For one quick job, such as rotating a page or cutting the end off a clip, the single tools in the other categories are faster.
+
+#cat pdf
+t Free PDF tools: merge, split, compress, convert
+d Merge, split, compress, rotate, number, watermark, protect, unlock and convert PDFs in your browser. No upload, no page quota, no sign-up.
+p Most of these tools work on the PDF's own structure, so text stays text and pictures keep their quality. Only Compress PDF makes pictures smaller, and it lets you choose how much.
+p To change words, fill in a form, sign or redact, use the PDF editor. To make a scan searchable, use Scan to searchable PDF.
+q How large can a PDF be? | The page tools (merge, split, rotate, watermark, numbers) take files up to 512 MB and 20,000 pages. What your device can hold in memory may be less.
+q Does this work for confidential documents? | The file is opened by your browser and never sent anywhere. You can load the page, switch off your connection and still use the tools you have used before.
+
+#cat image
+t Free image tools: compress, convert, resize, crop
+d Compress, convert, resize, crop, rotate and watermark photos, turn HEIC into JPG, and make favicons, right in your browser. Many files at once.
+p Every tool here takes several pictures at once and saves them one by one or together. Your photos are not sent anywhere, so there is no wait for an upload.
+p Pictures can have up to 50 megapixels, which covers most cameras and phones. For layers, text and retouching use the Image editor.
+q Does converting remove the location from my photos? | Do not count on it. Use Remove photo metadata when that is what you want: it removes GPS, camera data and captions without changing the picture.
+
+#cat media
+t Free video and audio tools in your browser
+d Trim, compress and convert video, make GIFs, turn video into MP3, and cut, fade or normalize audio. The files stay on your device.
+p Where it can, a tool copies the video or sound as it is, without encoding it again. Trim video, Convert video container and Remove video metadata work that way, so they are fast and lose nothing.
+p Video tools take MP4, M4V, MOV, WebM and MKV. Audio tools take MP3, M4A, AAC, WAV, FLAC, Ogg and Opus.
+q Which videos cannot be opened? | Videos in HEVC (H.265), which iPhones record, need Safari, or Chrome or Edge on a Mac or Windows PC, for the tools that have to look at the picture. Tools that only copy the streams work everywhere.
+
+#cat docs
+t Word, PowerPoint, Markdown and HTML converters
+d Convert Word to PDF or Markdown, PowerPoint to PDF, Markdown to HTML and back, and look inside Office files. Runs on your device, no Office needed.
+p The converters read the document itself, so headings, lists, tables and pictures come across as real headings, lists and tables. Fonts that are not in the file are replaced by similar ones, which can move a line break.
+p To write or change a document, open the Document editor.
+
+#cat data
+t JSON, CSV, YAML, TOML and Excel tools
+d Format, compare and query JSON, convert CSV, YAML, TOML and Excel, and clean up tables. Paste or drop a file; nothing is sent to a server.
+p These tools work while you type. They are careful with values: a number such as 007 stays text, and long numbers are not rounded unless you ask for a change.
+p To edit a table by hand, with formulas and sorting, open the Spreadsheet editor.
+
+#cat archive
+t ZIP, 7z and TAR tools, and file inspectors
+d Create and open ZIP, 7z and TAR archives, find out what a file is, read its raw bytes and check whether two files are the same. No upload.
+p Archives are opened in your browser, so you can look inside a file from a stranger and take out only what you need. The inspectors read a file's contents, not its name.
+
+#cat privacy
+t Password, encryption and privacy tools
+d Make passwords and keys, encrypt files, check SHA-256 sums, remove photo metadata and hide personal details in text. All of it on your own device.
+p Everything random comes from your browser's secure random source. Passwords, keys and files are made and used on your device and are not stored or sent.
+p There is no way to recover a lost password for an encrypted file, here or anywhere else. Keep it in a password manager.
+
+#cat text
+t Free text tools: count, compare, sort, clean
+d Count words, compare two texts, sort and dedupe lines, change case, find and replace, and clean up pasted text. Results appear as you type.
+p Paste text or open a file. The result is shown while you type, and you can copy it, save it or use it as the input for the next change.
+
+#cat dev
+t Developer tools: Base64, JWT, regex, SQL, cron
+d Encode Base64 and URLs, decode JWTs, test regular expressions, format SQL, explain cron lines and work out subnets, without sending your data away.
+p Tokens, queries and logs often hold secrets. These tools do their work in the page, so what you paste is not sent to a server.
+
+#cat design
+t Color, contrast and CSS generator tools
+d Convert colours, check WCAG contrast, build palettes, and make gradients, shadows and fluid type in CSS. Copy the code when it looks right.
+p Each tool shows a live preview and the CSS for it. Colours can be typed as HEX, RGB, HSL, HWB, OKLCH, OKLab or a CSS name.
+
+#cat util
+t QR codes, unit converter and calculators
+d Make QR codes for links, Wi-Fi and contacts, convert units, work out dates, percentages and loans, and run a timer. Free and without ads.
+p Small jobs that should not need an app. QR codes made here hold your text directly: they do not pass through a link service, they are not counted and they never expire.
+
+#cat apple
+t AI tools that run in your browser, offline
+d Transcribe audio, read text from scans, upscale photos, remove backgrounds and split vocals from music. The models run on your device, not in the cloud.
+p Each tool needs a model, a file between 4.6 and 293 MB, which it downloads from huggingface.co after you press Download. It is stored on your device, so you do this once. Your own files are not sent.
+p Because your device does the work, speed depends on it. A recent computer is much faster than an older phone.
+
+# convert-any
+t Free file converter: any file to any format
+d Convert documents, images, audio, video, spreadsheets, archives and fonts in your browser. Drop a file and see only the formats it can become.
+in Documents, images, audio, video, data, archives and fonts
+out Any format the file can become, chosen after you drop it
+s Drop one or more files. They can be of different kinds.
+s Pick a format under Convert to. Only formats that make sense for your files are shown.
+s Press Convert, then save the results one by one or together.
+o Convert to: formats that lose something, such as quality or layout, are marked
+o Options: these depend on the target, for example quality for JPG and WebP, resolution for PDF pages, bitrate for MP3
+l Audio cannot be saved as M4A or AAC, and video is moved between MP4, MOV, MKV and WebM without re-encoding.
+l A PDF cannot become a spreadsheet here.
+q Can I convert a whole folder at once? | Select or drop as many files as you like. Files that cannot become the chosen format are left out, and the list says which.
+q Why is a conversion marked as lossy? | Because the target cannot hold everything. A JPG has no transparency, and a CSV has no formatting, so that part is left behind.
+
+# image-editor
+t Free online photo editor with layers
+d Edit photos in your browser with layers, masks, adjustments, text, shapes and templates. Opens HEIC and TIFF, exports PNG, JPEG and WebP. No upload.
+in JPEG, PNG, WebP, HEIC, AVIF, SVG, TIFF, GIF, BMP, ICO, QOI
+out PNG, JPEG, WebP, AVIF, TIFF, BMP, GIF, ICO, QOI
+s Open a photo, paste one, start with a blank canvas or pick a template.
+s Use Move, Adjust, Filters and Layers to change it. Every step can be undone.
+s Press Export and choose the format and size.
+o Blank canvas: sizes for an Instagram post or story, a YouTube thumbnail and A4, or your own
+o Browse templates: posts, stories, thumbnails, banners, posters, cards and invitations
+o Layers: with masks, so an adjustment can apply to a part of the photo
+l HEIC photos open in Safari, and in Chrome or Edge on a Mac or Windows PC.
+l Files you worked on are listed under Recent on this device only. There is no account to sync them.
+q Can I hide faces or number plates? | Yes. Select the area and blur it. To turn a whole picture into blocks, use Pixelate image.
+
+# video-editor
+t Free online video editor, no watermark
+d Cut and join clips on a timeline, add titles, transitions, music and captions, and export MP4, WebM or GIF. Runs in your browser, no upload.
+in MP4, MOV, WebM, MKV, pictures, MP3, WAV, M4A, FLAC, Ogg, Opus, SRT, VTT
+out MP4, WebM, GIF, MP3, a PNG frame, SRT and VTT captions
+s Drop videos, photos and music, then press + to put them on the timeline.
+s Drag clip edges to trim, press S to split at the playhead and Delete to remove a piece.
+s Add text, transitions and sound, then press Export.
+o Text: titles and captions, with subtitles from SRT and VTT files
+o Transitions: between clips on the main track
+o Audio: music and voice on their own tracks
+o Project: frame size and frame rate
+l Export speed depends on your device, and long 4K projects need a recent computer.
+l iPhone videos in HEVC open in Safari, and in Chrome or Edge on a Mac or Windows PC.
+q Is my project saved if I close the tab? | The editor keeps it on this device. You can also save a project file and open it again later.
+q Does it add a watermark? | No, and there is no limit on the number of exports.
+
+# pdf-editor
+t Free online PDF editor: text, sign, redact
+d Edit the text and pictures in a PDF, rearrange pages, sign, fill in forms and redact for real. Works in your browser, without an upload or an account.
+in PDF, PNG, JPEG, WebP, GIF, BMP, AVIF
+out PDF
+s Drop a PDF, or several PDFs and pictures to combine them.
+s Use Pages to reorder, rotate, delete or split, and Edit page or Edit text to change what is on a page.
+s Press Export to save the new PDF.
+o Pages: add files or blank pages, rotate, duplicate, crop, delete, extract and split
+o Edit text: change the words that are already in the PDF
+o Edit page: add text, pictures, notes, highlights and a signature, and fill in forms
+l A password-protected PDF has to be unlocked first.
+l A scanned page is a picture, so its text cannot be edited until it has been read with OCR.
+q Is redacted text really gone? | Yes. Redacting removes the text and picture parts under the box from the file. A black shape drawn on top would leave them readable.
+
+# audio-editor
+t Free online audio editor, multitrack
+d Cut, fade, mix and clean up sound on a multitrack timeline, record your voice, and export MP3, WAV or FLAC. Runs in your browser, no upload.
+in MP3, M4A, WAV, FLAC, Ogg, Opus, and the sound of MP4, MOV and WebM
+out WAV, MP3, M4A, FLAC, Opus, Ogg Vorbis
+s Drop audio or video files, or press Record.
+s Cut, move and fade clips on the timeline. Add tracks for music or a second voice.
+s Press Export and choose the format.
+o Record: from your microphone, after your browser asks for permission
+o Crossfade overlapping clips: one fades out while the other fades in
+o Tempo and beat grid: detect the tempo and snap clips to the beat
+o Master volume: from -40 to +12 dB
+l The microphone works only after you allow it, and only while you record.
+q Can I take the vocals out of a song here? | For a clean split into vocals, drums, bass and other, use Split vocals and instruments. It uses a model made for that.
+
+# sheet-editor
+t Free online spreadsheet editor for Excel and CSV
+d Open and edit XLSX, ODS and CSV files in your browser: formulas, sorting, filters, charts and pivot tables. No Excel, no account, no upload.
+in XLSX, XLSM, ODS, CSV, TSV, JSON
+out XLSX, ODS, CSV, TSV, JSON, PDF
+s Open a workbook or start an empty sheet.
+s Type values and formulas, sort and filter, and set number and date formats.
+s Press Export to save as XLSX, CSV or another format.
+o Sort…: by one or more columns
+o Data: filters, pivot tables, removing duplicates and validation
+o General: the number format of a cell, with currencies, dates, percentages and fractions
+l Macros are not run.
+l A CSV file holds one sheet of plain values. Save as XLSX to keep formulas, formats and other sheets.
+q Will my Excel file look the same? | Values, formulas and common formatting come across. Features the editor does not know may be left out, so keep your original file.
+
+# doc-editor
+t Free online document editor for Word files
+d Write and edit DOCX, ODT, Markdown and HTML documents in your browser, with templates, tables and pictures. Export Word, PDF or EPUB. No account.
+in DOCX, ODT, RTF, Markdown, HTML, EPUB, text
+out DOCX, ODT, PDF, Markdown, HTML, RTF, TXT, EPUB
+s Open a document, start a blank one or pick a template.
+s Write and format. Use Outline to move between headings and Find to search and replace.
+s Press Export and choose Word, PDF, EPUB or another format.
+o Templates: letter, résumé and report
+o Find: with match case, whole words and regular expressions
+o Table: insert, merge and split cells, set widths and colours
+l Old .doc files have to be converted to DOCX first.
+l Comments and tracked changes from other people are not a review tool here: for shared editing use an office suite.
+q Can I turn my text into an e-book? | Yes. Headings become the chapters when you export as EPUB.
+
+# pdf-merge
+t Merge PDF files for free, without uploading
+d Combine two or more PDFs into one file in the order you choose. Drag to sort, add bookmarks, and save. Free, no upload, no page quota.
+in PDF
+out One PDF
+s Drop two or more PDFs.
+s Drag them into order, or use Sort A–Z or Reverse.
+s Type a file name if you like and press Merge PDFs.
+o Sort A–Z: puts the files in order by name
+o Add a bookmark for each file: a list in the reader's sidebar, so people can jump to each part
+o File name: the name of the merged PDF
+l Files with a password have to be unlocked first with Unlock PDF.
+l The most is 512 MB per file and 20,000 pages in all.
+q Does merging lower the quality? | No. Pages are copied as they are. Text stays selectable and pictures are not compressed again.
+q Can I add pictures too? | Turn them into a PDF first with Images to PDF, or open everything in the PDF editor, which takes both.
+
+# pdf-split
+t Split a PDF: extract pages or cut into files
+d Take pages out of a PDF, cut it into parts of N pages, or make one file per range. Type ranges such as 1-3, 5 or odd. Free and without upload.
+in PDF
+out One or more PDFs
+s Drop a PDF.
+s Choose Extract, Every N or Ranges and say which pages you want.
+s Press the button and save the new file or files.
+o Extract: keeps the pages you type and drops the rest
+o Every N: cuts the PDF into files with the same number of pages
+o Ranges: one new file for each range, separated by commas
+o Save each selected page as its own PDF: one file per page
+l At most 300 files at a time.
+q How do I write the pages? | 1-3, 5 for single pages and ranges, 4- for page 4 to the end, odd or even, and 5-1 for reverse order. The order you type is kept.
+
+# pdf-compress
+t Compress PDF: make a PDF smaller for free
+d Shrink a PDF by recompressing the photos in it. Pick strong, recommended or print quality, or set your own. The file never leaves your device.
+out PDF
+s Drop one or more PDFs.
+s Pick a compression level. Recommended suits reading on a screen and sending by email.
+s Press Compress and compare the sizes.
+o Compression: strong at 96 DPI, recommended at 150 DPI, light for print at 300 DPI, or custom
+o Image quality: 10 to 100 %, in custom mode
+o Downsample images above: the resolution to bring photos down to, in custom mode
+l A PDF that is mostly text has little to shrink, because the savings come from pictures.
+l The text and drawings are not turned into pictures, so they stay sharp and selectable.
+q Why did my PDF stay the same size? | Its pictures were already small, or it has none. When the result would be larger, the original is kept.
+
+# pdf-rotate
+t Rotate PDF pages and save the result, free
+d Turn all pages of a PDF, a range, or single pages by 90 or 180 degrees and save it that way. Free, in your browser, with no loss of quality.
+in PDF
+out PDF
+s Drop a PDF to see its pages.
+s Choose 90° right, 180° or 90° left, and type the pages if you do not want them all. You can also turn single pages in the preview.
+s Press Rotate pages and save.
+o Turn clockwise by: 90° right, 180° or 90° left
+o Pages: empty means all; 2-5 or odd also work
+l The turn is stored as the page's direction, so nothing is compressed or redrawn.
+q Why does my reader forget the rotation? | Many readers turn only the view. This tool writes the rotation into the file, so everyone who opens it sees the page upright.
+
+# pdf-watermark
+t Add a watermark to a PDF: text or logo
+d Stamp CONFIDENTIAL, a name or a logo on every page of a PDF. Set position, colour, size and opacity with a live preview. Free, no upload.
+in PDF
+out PDF
+s Drop a PDF.
+s Choose Text or Picture and type the words or pick a logo.
+s Set the layout, colour and opacity. The preview shows the first stamped page.
+s Stamp the pages and save the PDF.
+o Layout: diagonal, straight, tiled over the page, header or footer
+o Opacity: 5 to 100 %
+o Put it behind the page: under the text; a scanned page would cover it
+l A watermark tells people whose document it is. It does not stop copying: use Password-protect PDF for that.
+q Which picture works best for a logo? | A PNG with a transparent background. JPEG, WebP, GIF, BMP and SVG work too.
+
+# pdf-page-numbers
+t Add page numbers to a PDF, free
+d Number the pages of a PDF at the top or bottom, in formats like 1, 1 / 9 or Page 1 of 9. Start at any number and skip the cover. No upload.
+in PDF
+out PDF
+s Drop a PDF.
+s Pick a format, a size and a position. The preview shows the first numbered page.
+s Press Add page numbers and save.
+o Format: Page 1 of 9, 1, 1 / 9, - 1 - or your own text with {n} and {total}
+o Start at: the first number to print
+o Position: left, center, right, or outside for double-sided printing
+o Edge: footer or header
+o Pages: leave out a cover with 2-
+l The number is printed on the page as it is. If the PDF already has numbers there, you will see both.
+q What does Outside mean? | Right on odd pages and left on even pages, so the numbers sit at the outer edge of a bound, double-sided document.
+
+# pdf-protect
+t Password-protect a PDF with AES-256, free
+d Lock a PDF so that it opens only with a password. Uses AES-256 and works in your browser, so neither the file nor the password is sent anywhere.
+out PDF with AES-256 encryption
+s Drop one or more PDFs.
+s Type the password twice.
+s Choose what to forbid, if anything, and press Protect.
+o Password: needed to open the file
+o Forbid printing: asks readers not to print
+o Forbid copying text: asks readers not to copy
+o Forbid editing: asks readers not to change the file
+l A lost password cannot be recovered, by you or by us.
+l If you forbid printing, copying or editing, nobody can lift those limits later. Keep the original.
+q How safe is it? | AES-256 is not the weak point; the password is. Use a long one, for example from the Passphrase generator, and send it by another way than the file.
+
+# pdf-unlock
+t Unlock a PDF: remove its password, free
+d Remove the password from a PDF you can open, so it opens without asking. Type the password once, save the copy. Nothing is uploaded.
+out PDF without a password
+s Drop the locked PDF.
+s Type its current password.
+s Press Unlock and save the copy without a password.
+o Current password: the one you use to open the PDF
+l This is not a password cracker. Without the password the file stays locked.
+l Several files at once need to have the same password.
+q Is it safe to type the password here? | It is used in the page to open the file and is not stored or sent.
+q Do I lose anything? | No. Pages, text and pictures are the same. Only the encryption is taken off.
+
+# pdf-extract-text
+t PDF to text: copy the text out of a PDF
+d Get the plain text of a PDF, all pages or some, and copy it or save it as TXT. Works offline in your browser, and the file is not uploaded.
+in PDF
+out Text to copy, TXT
+s Drop a PDF. The text appears by itself.
+s Type page numbers to read only a part.
+s Copy the text or save it.
+o Mark page breaks: shows where each page starts
+o Pages: empty means all; 2-5 or odd also work
+l A scanned PDF has pictures of text, not text. Use Scan to searchable PDF first.
+l Columns, tables and formatting become plain lines. PDF to Word keeps more of the layout.
+q Why is the text of my PDF garbled? | Some PDFs use fonts without the table that says which letter is which. They look right but cannot be read as text. OCR is the way round it.
+
+# pdf-images
+t Extract images from a PDF, full quality
+d Save every picture inside a PDF at its original size and quality. JPEG photos come out unchanged, others as PNG. Free, with no upload.
+in PDF
+out JPEG and PNG
+s Drop a PDF.
+s Type page numbers if you want pictures from some pages only.
+s Press Extract images and save them one by one or together.
+o Skip tiny images (under 32 px): leaves out icons, lines and dots
+o Pages: empty means all; 2-5 or odd also work
+l At most 5,000 pictures per PDF.
+l Drawings made of lines, such as many charts, are not pictures. Use PDF to SVG or PDF to PNG for those.
+q Is this the same as PDF to JPG? | No. That makes a picture of each page. This takes out the photos that were placed in the page, without the text around them.
+
+# pdf-to-svg
+t PDF to SVG: turn pages into vector files
+d Convert PDF pages to SVG that stays sharp at any size, for logos, charts and drawings. Pick the pages. Free, and it runs in your browser.
+out One SVG per page
+s Drop a PDF.
+s Type the pages you want, or leave the field empty for all.
+s Press Convert to SVG. You get one SVG per page.
+o Pages: for example 1-3, 7
+l Letters become outlines, so they look the same everywhere but cannot be edited as text.
+l Some shading, soft masks and blend effects are drawn approximately.
+q Can I edit the SVG? | Yes, in Inkscape, Illustrator, Figma or any other vector program. Lines and shapes stay separate objects. A scanned page stays a picture inside the SVG.
+
+# pdf-to-word
+t PDF to Word: convert to an editable DOCX
+d Turn a PDF into a Word document with headings, tables and images you can edit. Free, no sign-up, and the PDF stays on your device.
+out DOCX
+s Drop one or more PDFs.
+s Press Convert to Word.
+s Save the DOCX and open it in Word, LibreOffice, Pages or Google Docs.
+l A PDF does not store paragraphs or tables, only where things sit on the page. They are worked out again, so complex layouts need some tidying.
+l A scanned PDF has no text to convert. Use Scan to searchable PDF first.
+q Can I edit the PDF without converting it? | Yes. For small changes the PDF editor changes words in place and keeps the layout exactly.
+q Which Word versions open the result? | DOCX is the format of Word 2007 and later.
+
+# images-to-pdf
+t JPG to PDF: turn images into one PDF, free
+d Combine JPG, PNG, WebP or AVIF images into one PDF, or make a PDF per image. Choose page size, order and margins. No upload, no watermark.
+in JPEG, PNG, WebP, GIF, BMP, AVIF
+out PDF
+s Drop your images. Each becomes a page.
+s Put them in order by dragging, or use Sort by name.
+s Choose the page size and margin and press Create PDF.
+o Page size: A4, Letter, or a page that fits the image
+o Orientation: auto, portrait or landscape
+o Margin: none, small, normal or wide
+o Save as: one PDF, or a PDF per image
+o Keep PNG, GIF and BMP pixel-exact: best for screenshots and text
+l Each picture can have up to 80 megapixels.
+q Will my photos lose quality? | JPEG photos go into the PDF as they are, without being compressed again. Other pictures are stored as JPEG at the quality you set, or exactly if you tick the box.
+q Can I add iPhone photos? | Turn HEIC photos into JPEG first with HEIC to JPEG.
+
+# text-to-pdf
+t Text to PDF: make a PDF from TXT or Markdown
+d Paste text or drop a TXT or Markdown file and get a clean PDF with page size, font size and title of your choice. Free and without upload.
+in TXT, Markdown, CSV, LOG
+out PDF
+s Type or paste text, or drop a file.
+s Choose Plain text or Markdown.
+s Set a title, page size and font size and press Create PDF.
+o Format: plain text as it is, or Markdown with headings, lists, tables and code
+o Title: also becomes the file name
+o Page size: A4 or Letter
+o Font size: 9 to 14 pt
+l Text files over 20 MB are too large here.
+q Can I style single words in plain text? | No, plain text is set in one font. Use Markdown, or the Document editor for full control.
+
+# pdf-strip
+t Remove metadata from a PDF, free
+d Take the author, title, scripts, attachments and thumbnails out of a PDF before you share it. The pages stay the same. Runs in your browser.
+out PDF
+s Drop one or more PDFs.
+s Tick the box if you want to keep the title and author.
+s Press Clean and save.
+o Keep title and author: removes only scripts, attachments and thumbnails
+l Names in the text of the document are not metadata and stay. Use the PDF editor to redact them.
+q What can a PDF give away? | Often the name of the person or company, the program that made it, the dates and sometimes earlier attachments. PDF info shows what is in yours.
+
+# pdf-info
+t PDF info: page count, version, fonts, security
+d See a PDF's version, page count, title, fonts, forms, signatures, scripts and encryption without opening it in a reader. Nothing is uploaded.
+in PDF
+out A report to read or copy
+s Drop a PDF. The report appears by itself.
+s Read it, or copy it.
+l The report says that a signature is there. It does not check whether the signer is genuine.
+q Why check a PDF before opening it? | A PDF can hold scripts, attachments and forms. The report lists them without running anything.
+
+# image-compress
+t Compress images: JPEG, PNG and WebP, free
+d Make photos smaller by quality or to a target such as under 200 KB. See the savings before you save. Many images at once, with no upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, WebP
+s Drop your images.
+s Choose a quality, or a file size goal such as Under 500 KB.
+s Press Compress, compare and save.
+o Format: Auto keeps JPEG photos as JPEG and turns PNG into WebP, which keeps transparency
+o File size goal: from under 50 KB to under 2 MB, or your own number
+o Quality: 10 to 100 %; 75 % is a good start for photos
+o Largest side: also scale down, for example to 1920 px
+o Keep the original when it is already smaller: never makes a file bigger
+l Pictures can have up to 50 megapixels.
+q How do I get a photo under 100 KB for a form? | Choose Under 100 KB as the goal. The tool lowers the quality, and the size if it has to, until the file fits.
+q Which format is smallest? | WebP is usually smaller than JPEG at the same look. Use JPEG if the place you send it to does not take WebP.
+
+# image-convert
+t Image converter: PNG, JPG, WebP, BMP, ICO
+d Convert images between PNG, JPG, WebP, BMP and ICO in your browser. Many files at once, with a quality setting. Free, and nothing is uploaded.
+in PNG, JPEG, WebP, AVIF, GIF, BMP, SVG
+out JPEG, PNG, WebP, BMP, ICO
+s Drop your images.
+s Pick a format under Convert to.
+s Set the quality for JPEG or WebP and press Convert.
+o Convert to: JPEG, PNG, WebP, BMP or ICO up to 256 px
+o Quality: 10 to 100 %, for JPEG and WebP
+l JPEG and BMP have no transparency.
+l An animated GIF gives one still picture. Use GIF to MP4 to keep the movement.
+q Where are TIFF, GIF and AVIF? | Convert anything saves those too. This tool uses your browser's own encoders and starts at once, without a download.
+
+# apple-heic
+t HEIC to JPG: convert iPhone photos, free
+d Turn HEIC photos from an iPhone or iPad into JPG, PNG or WebP that open everywhere. Many at once, no upload, no app to install.
+in HEIC, HEIF
+out JPEG, PNG, WebP
+s Drop your HEIC photos.
+s Keep JPEG, or choose PNG or WebP.
+s Press Convert and save them one by one or together.
+o Convert to: JPEG works everywhere, PNG is lossless and larger, WebP is smallest
+o Quality: 10 to 100 %; 90 % is hard to tell from the original
+l Your browser has to be able to read HEIC: use Safari, or Chrome or Edge on a Mac or Windows PC.
+q Why are my iPhone photos HEIC? | iPhones save photos this way because it takes about half the space. To get JPG from the camera, open Settings, Camera, Formats and choose Most Compatible.
+q Can I convert HEIC on Windows? | Yes, in Chrome or Edge.
+
+# image-resize
+t Resize images: pixels, percent or preset
+d Resize photos to exact pixels, a percentage or a size for Instagram, YouTube or LinkedIn. Keeps the proportions. Many at once, no upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop your images.
+s Choose Pixels, Percent or a size preset.
+s Say what happens when the shape does not match: fit, fill, add a border or stretch.
+s Resize and save.
+o Size preset: Instagram, Story, YouTube thumbnail, X, LinkedIn banner, Full HD, 4K and app icon
+o Keep the aspect ratio: type one side and the other follows
+o Fill the box (crop the edges): no border and no stretching
+o Fit inside (add a border): white, black, transparent or a blurred copy of the photo
+o Scale: 5 to 400 %
+l Making a picture larger does not add detail. Upscale image (AI) can sharpen edges.
+l A side can have up to 32,767 pixels and the picture up to 50 megapixels.
+q How do I resize without losing the shape? | Leave Keep the aspect ratio on and type only the width.
+
+# image-crop
+t Crop an image online, free and exact
+d Crop a photo by dragging a box, freely or locked to 1:1, 4:5, 16:9 and more. Works on phones too. Free, and your photo is not uploaded.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop a photo.
+s Drag the box to move it and its corners to resize it. The arrow keys nudge it.
+s Press Crop and save.
+o Aspect ratio: square, 4:3, 3:2, 16:9, 4:5, 3:4, 9:16, 2:1, the original shape or free
+o Zoom: up to 800 %, for a small detail
+o Format: same as the original, JPEG, PNG or WebP
+l To straighten or rotate at the same time, use the Image editor.
+q Which shape fits which app? | Instagram posts use 1:1 or 4:5, stories and TikTok 9:16, YouTube thumbnails 16:9.
+
+# image-avatar
+t Circle crop: make a round profile picture
+d Cut a photo into a circle with a transparent background for profiles, slides and websites. Choose the size and save as PNG or WebP. Free.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out PNG, WebP
+s Drop a photo. The largest centred circle is used.
+s Choose a size.
+s Press Make avatar and save.
+o Size: original, or 1024, 512, 256 or 128 pixels
+o Format: PNG or WebP, because both keep the transparent corners
+l The circle sits in the middle of the picture. If the face is not there, crop to a square first.
+q Do I need a round picture for my profile? | Most sites cut the circle themselves and want a square photo. A round file is for places that do not, such as slides, email signatures and your own website.
+
+# image-rounded
+t Round the corners of an image online
+d Give screenshots, photos and logos soft rounded corners on a transparent background. Set the radius and save as PNG or WebP. Free, no upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out PNG, WebP
+s Drop one or more images.
+s Set the corner radius with the slider.
+s Press Round corners and save.
+o Corner radius: 0 to 50 % of the short side; 50 % on a square gives a circle
+o Format: PNG or WebP, because both keep transparency
+l JPEG is not offered, since its corners would turn solid.
+q Why a percentage and not pixels? | The same setting then looks the same on a small icon and a large photo, which helps when you round several at once.
+
+# image-rotate
+t Rotate or flip an image online, free
+d Turn photos by 90, 180 or 270 degrees, or mirror them left to right or upside down. Many at once, in your browser, with nothing uploaded.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop your images.
+s Pick the angle, and tick a mirror box if you need it.
+s Press Rotate and save.
+o Rotate clockwise: 90°, 180° or 270°
+o Mirror left to right: fixes selfies with backwards text
+o Flip upside down: mirrors top to bottom
+o Quality: used when the result is saved as JPEG or WebP
+l To straighten a photo by a few degrees, use the Image editor.
+q Why does my photo appear sideways in some apps? | The camera stores a note saying which side is up, and some apps ignore it. Here the pixels are turned, so it looks right everywhere.
+
+# image-filters
+t Photo filters online: black and white, sepia
+d Apply black and white, sepia, blur, vivid, duotone and other filters to photos in your browser. Several photos at once, free, no upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop your photos.
+s Choose a filter and look at the preview.
+s Press Apply filter and save.
+o Filter: black and white, sepia, invert, soft blur, brighter, darker, more contrast, vivid, warm matte, hue shift or duotone
+o Format: same as the original, JPEG, PNG or WebP
+l Each filter has one fixed strength. The Image editor has sliders and can combine them.
+q Can I give a set of photos the same look? | Yes. Drop them together and the filter is applied to all of them.
+
+# img-to-svg
+t Image to SVG: vectorize a logo or drawing
+d Trace a PNG or JPG into a clean SVG you can scale and edit. Works best for logos, icons and line art. Free, in your browser, no upload.
+in PNG, JPEG, WebP, AVIF, GIF, BMP
+out SVG
+s Drop a logo or drawing.
+s Leave the mode on Automatic, or choose black and white or a colour poster.
+s Adjust the threshold, colours and smoothness until the preview is right.
+s Press Vectorize and save the SVG.
+o Tracing mode: black and white for logos and line art, or 2 to 12 flat colours
+o Speckle filter: drops spots smaller than this
+o Smoothness: rounder or closer to the pixels
+o Trace size: 192 to 512 px; larger finds more detail and takes longer
+l A photo becomes a poster with flat colours, not a photo in vector form.
+l Fine detail and small text are lost, because the picture is traced at 512 px at most.
+q How do I get the best result from a logo? | Start with a large, clean picture on a plain background, and use black and white if the logo has one colour.
+
+# image-bg-remove
+t Remove a white background from an image
+d Make a white or one-colour background transparent. Pick the colour and tolerance and save as PNG. For logos, signatures and product shots. No upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out PNG, WebP
+s Drop a picture with a plain background.
+s Keep Auto, or choose White or Pick the colour yourself.
+s Move Tolerance until the background is gone and the subject is whole.
+s Press Remove background and save.
+o Colour to remove: found by itself, white, or a colour you pick
+o Tolerance: how far from that colour still counts as background
+o Soft edge: blends the border instead of cutting it hard
+o Only the background touching the edges: keeps white parts inside the subject
+l It removes a colour, not a scene. For people, pets and objects in front of anything else, use Lift Subject.
+q How do I make a signature transparent? | Photograph it on white paper, choose White, and turn off Only the background touching the edges so that the loops are cleared too.
+
+# screenshot-studio
+t Add a background to a screenshot, free
+d Frame a screenshot in a window with a gradient backdrop, padding and shadow for slides, docs and posts. Free, and the picture stays private.
+in PNG, JPEG, WebP, AVIF, GIF, BMP
+out PNG, JPEG, WebP
+s Drop or paste a screenshot.
+s Choose a backdrop and the padding.
+s Press Frame screenshot and save.
+o Backdrop: Copper, Midnight, Emerald, Sunset or Light grey
+o Padding: 16 to 160 px around the window
+o Window title bar: draws a title bar with buttons above the picture
+l The backdrops are fixed. To use your own colours or picture, build it in the Image editor.
+q Can I paste straight from the clipboard? | Yes. Take a screenshot to the clipboard and press Ctrl+V, or Cmd+V on a Mac.
+
+# image-watermark
+t Watermark photos with text or a logo, free
+d Put your name, a copyright line or a logo on photos, once or tiled. Set size, angle and opacity, and mark many photos in one go. No upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop your photos.
+s Type a text, or choose a picture for the logo.
+s Set placement, size, angle and opacity.
+s Press Watermark and save.
+o Placement: centre, tiled over the photo or a position you choose
+o Size: automatic, or up to 40
+o Angle: level, 30° or 45° either way, or upright
+o Opacity: 10 to 100 %
+l A small mark in a corner can be cropped away. Tiled is harder to remove.
+q Which logo file should I use? | A PNG or SVG with a transparent background, so that no white box shows.
+
+# image-pixelate
+t Pixelate an image online, free
+d Turn a picture into large pixels to hide it or for a retro look. Choose the block size, 4 to 64 px, and save. Nothing is uploaded.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out JPEG, PNG, WebP
+s Drop a picture.
+s Set the block size.
+s Press Pixelate and save.
+o Block size: 4 to 64 px
+o Format: same as the original, JPEG, PNG or WebP
+l The whole picture is pixelated. To hide a face or a number plate only, use the Image editor.
+q Is pixelating safe for hiding text? | Not always. Letters under small blocks can sometimes be worked out. Use large blocks, or cover the text with a solid box in the Image editor.
+
+# image-palette
+t Get a color palette from an image, free
+d Find the main colours of a photo or design with their HEX codes. Choose 5, 8 or 12 colours and copy them. Free, and nothing is uploaded.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out HEX colour codes
+s Drop an image. The colours appear by themselves.
+s Choose how many you want.
+s Copy a HEX code, or all of them.
+o Colours: 5, 8 or 12
+l These are averages of similar shades, so a code may differ slightly from any single pixel.
+q How do I get the exact colour of one spot? | Use the Color converter. In browsers that support it, Pick from screen reads the colour under the pointer.
+
+# image-base64
+t Image to Base64: make a data URI, free
+d Turn a PNG, JPG, SVG or WebP into a Base64 data URI to paste into HTML, CSS or JSON. Copy with one click. The image is not uploaded.
+in PNG, JPEG, WebP, SVG, GIF, AVIF, BMP
+out A data URI to copy
+s Drop an image. The data URI appears by itself.
+s Copy it and paste it where a picture address goes.
+l Base64 is about a third longer than the file, so it suits icons and small pictures under a few hundred KB.
+q Where can I use a data URI? | In the src of an img element, in url() in CSS, and in email templates or JSON that must carry a picture without a separate file.
+
+# svg-to-png
+t SVG to PNG at 1×, 2× or 4×, free
+d Render SVG files as sharp PNG, JPEG or WebP pictures at up to four times their size, transparent or on white. In your browser, no upload.
+in SVG
+out PNG, JPEG, WebP
+s Drop one or more SVG files.
+s Choose the scale and the background.
+s Press Render PNG and save.
+o Scale: 1×, 2× or 4× the size written in the SVG
+o Background: transparent or white
+o Format: PNG, JPEG or WebP
+l Scripts and links to outside files in the SVG are never run or loaded, so pictures and web fonts from other sites are missing.
+q Which scale do I need? | 2× for modern screens, 4× for print or large displays. The SVG itself has no limit, so render it larger rather than enlarging the PNG later.
+
+# image-icon
+t Favicon generator: make an ICO from an image
+d Make a favicon.ico with sizes from 16 to 256 px from any PNG, JPG or SVG. Pick the sizes, save one file. Free, in your browser.
+in PNG, JPEG, WebP, SVG, GIF, AVIF, BMP
+out ICO
+s Drop a square image, best 256 px or larger.
+s Tick the sizes you want in the icon.
+s Press Make icon and save the .ico file.
+o Sizes in the icon: 16, 24, 32, 48, 64, 128 and 256 px
+l Small sizes lose detail. A simple shape with strong contrast stays readable at 16 px.
+q Which sizes does a website need? | 16, 32 and 48 px cover browser tabs and bookmarks. Put the file at the top of your site as favicon.ico.
+
+# video-trim
+t Trim a video online without re-encoding
+d Cut the start or end off an MP4, MOV, WebM or MKV in seconds. The picture is copied, not compressed again. Free, with no upload or watermark.
+out The format of the video
+s Drop a video.
+s Set the start and end, in seconds or as minutes and seconds.
+s Press Trim and save the clip.
+o Start: for example 1:23.5
+o End: leave it empty to keep everything up to the end
+l The cut can start a second or two early, at the nearest key frame, because the video is not encoded again.
+q How do I cut at the exact frame? | Use the Video editor. It encodes the clip again, so it can start on any frame.
+q Can I cut a piece out of the middle? | Yes, in the Video editor: split the clip twice and delete the middle.
+
+# video-compress
+t Compress video: make an MP4 smaller, free
+d Make a video small enough to send. Pick 1080p, 720p or 480p and a quality, and get an H.264 MP4. It runs on your device, with no upload.
+out MP4 with H.264
+s Drop a video.
+s Choose a size. 720p is good for sharing.
+s Choose the quality and press Compress.
+o Size: same as the original, 1080p, 720p or 480p
+o Quality: smaller file, balanced or high quality
+o Sound: keep it or remove it
+l The result is always an H.264 MP4 and the sound is not changed.
+l iPhone videos in HEVC need Safari, or Chrome or Edge on a Mac or Windows PC.
+q How long does it take? | That depends on your device and the length of the video, since the whole picture is encoded again. Keep the tab open until it is done.
+q How do I send a video by email? | Many mail services stop at around 20 to 25 MB. Try 720p with Smaller file, and trim the parts nobody needs first.
+
+# video-convert
+t Video converter: MP4, MOV, MKV and WebM
+d Change a video between MP4, MOV, MKV and WebM in seconds. The streams are copied, so no quality is lost. Free, in your browser, no upload.
+out MP4, MOV, MKV, WebM
+s Drop one or more videos.
+s Choose the format, or Swap to go to the matching one.
+s Press Convert and save.
+o Convert to: MP4, MOV, MKV or WebM, or Swap (MP4 ↔ MOV, WebM ↔ MKV)
+l Only the container changes. A format can hold certain codecs: WebM takes VP8, VP9 and AV1 video with Opus or Vorbis sound, MP4 takes H.264, HEVC, AV1 and VP9 with AAC or Opus. MKV takes all of them.
+q What if my video does not fit the format? | The tool says so. The Video editor and Compress video encode the video again and can make an H.264 MP4.
+q Why is it so fast? | The picture and sound are moved into another wrapper without being decoded.
+
+# video-extract-audio
+t Video to MP3: extract the audio, free
+d Save the sound of an MP4, MOV, MKV or WebM as MP3, WAV or FLAC, or exactly as recorded. Several videos at once. No upload.
+out M4A or Opus as recorded, MP3, WAV, FLAC
+s Drop one or more videos.
+s Choose how to save the sound. MP3 plays everywhere.
+s Press Extract audio and save.
+o Save as: as recorded with no loss, MP3, WAV or FLAC
+o MP3 bitrate: 128 to 320 kbit/s; 192 is good for music
+l As recorded gives M4A or Opus, depending on the video.
+l Saving as WAV or FLAC does not improve sound that was already compressed in the video.
+q Which setting is best for a talk or lecture? | MP3 at 128 kbit/s. It is small and speech stays clear.
+
+# video-to-gif
+t Video to GIF converter, free, no watermark
+d Turn a few seconds of an MP4, MOV or WebM into an animated GIF. Choose start, length, width and frame rate. Runs in your browser, no upload.
+out GIF
+s Drop a video.
+s Set the start and the length in seconds.
+s Choose the width and frame rate and press Make GIF.
+o Start: where the GIF begins
+o Length in seconds: up to 60
+o Frame rate: 10 to 25 frames per second
+o Width: 320 to 800 px
+l A GIF has 256 colours and no sound.
+l GIFs grow quickly. A short clip at 480 px and 10 to 15 fps stays small enough for chats.
+q How do I make the GIF smaller? | Shorten it first, then lower the width, then the frame rate. If the place you post to takes video, a short MP4 is much smaller.
+
+# video-thumbnail
+t Save a frame of a video as an image
+d Grab one frame of an MP4, MOV, MKV or WebM as a PNG or JPEG at full size. Type the time, save the picture. Free and without upload.
+out PNG, JPEG
+s Drop a video.
+s Type the time of the frame, for example 1:23.5.
+s Choose PNG or JPEG and press Grab frame.
+o Time: in seconds, or minutes and seconds
+o Image format: PNG is sharp, JPEG is smaller
+l The picture has the size of the video, so a 1080p video gives 1920 × 1080 pixels.
+q How is this better than a screenshot? | A screenshot has the size of your window and may show the player's controls. This takes the frame itself.
+q Can I save many frames? | Yes, with Extract frames.
+
+# video-frames
+t Extract frames from a video as images
+d Save every Nth frame of a video, or frames at the times you type, as PNG or JPEG images in a ZIP. Free, in your browser, no upload.
+out A ZIP of PNG or JPEG images
+s Drop a video.
+s Type times such as 0, 1.5, 0:03, or leave that empty and set a step.
+s Choose the image format and press Extract frames.
+o At these times: up to 500 times, separated by commas
+o Or every Nth frame: 30 gives about one picture a second for a 30 fps video
+o Image format: PNG is sharp, JPEG is smaller
+l Every frame of a long video makes a very large ZIP. Start with a big step.
+q What is this used for? | Contact sheets, storyboards, picking the best shot of a scene, and pictures for training a model.
+
+# video-strip
+t Remove metadata from a video, free
+d Remove the GPS location, camera details, chapters and cover art from a video before you share it. Picture and sound stay the same. No upload.
+out The format of the video
+s Drop one or more videos.
+s Press Remove metadata.
+s Save the clean copies.
+l What can be seen or heard in the video, such as a street sign, is not metadata and stays.
+q Do phones store the location in videos? | Usually yes, when the camera may use your location. Video info shows whether yours has a GPS position.
+q Does it lower the quality? | No. The picture and sound are copied without being encoded again.
+
+# video-info
+t Video info: codec, resolution, frame rate
+d See the codec, resolution, frame rate, length, audio tracks and GPS position of an MP4, MOV, MKV or WebM. Free, and the video is not uploaded.
+out A report to read or copy
+s Drop one or more videos.
+s Press Read info.
+s Read the report or copy it.
+l It reports what the file says about itself. It does not judge the quality of the picture.
+q Why will my video not play or upload? | Look at the codec. Many sites and TVs want H.264 video with AAC sound. If it says HEVC, AV1 or VP9, make an H.264 copy with Compress video.
+
+# gif-to-video
+t GIF to MP4 or WebM: much smaller files
+d Turn an animated GIF into an MP4, WebM, MOV or MKV video that is much smaller and loads faster. Free, in your browser, with no upload.
+out MP4, WebM, MOV, MKV
+s Drop one or more GIFs.
+s Choose the format.
+s Press Convert and save.
+o Save as: MP4, WebM, MOV or MKV, all with AV1 video
+l AV1 plays in current browsers. Older phones, TVs and some editing programs cannot play it.
+l The video has no sound, like the GIF.
+q Why is the video so much smaller? | A GIF stores every frame as a picture with at most 256 colours. A video stores only what changes from one frame to the next.
+
+# audio-convert
+t Audio converter: MP3, WAV, FLAC, M4A, Ogg
+d Convert M4A, AAC, WAV, FLAC, Ogg and Opus to MP3, WAV, FLAC, Ogg Vorbis or Opus. Choose the bitrate, convert many files at once. No upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop your audio files.
+s Choose a format under Convert to.
+s Set the bitrate and press Convert.
+o Convert to: MP3, WAV, FLAC, Ogg Vorbis or Opus
+o MP3 bitrate: 128 to 320 kbit/s
+o Opus bitrate: 48 for speech, 96 for music, up to 192 kbit/s
+o Ogg Vorbis quality: 3 to 9
+l It reads M4A and AAC but cannot write them.
+l Songs with copy protection from a store or streaming app cannot be opened.
+q Which format should I choose? | MP3 if it must play anywhere, FLAC to keep everything in less space than WAV, Opus for the smallest file.
+
+# audio-trim
+t Trim audio online: cut an MP3 or WAV
+d Keep only the part of a song or recording you want. Type the start and end, choose the format and save. Free, in your browser, no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop an audio file.
+s Set the start and end in seconds or as minutes and seconds.
+s Press Trim and save.
+o Start: for example 0:30
+o End: leave it empty to keep the rest
+o Save as: same as the input, WAV, MP3, FLAC, Ogg Vorbis or Opus
+l An M4A file is saved as WAV unless you choose another format.
+q How do I make a ringtone? | Trim to about 30 seconds and add a short fade with Fade in / fade out. The Audio editor does both in one place.
+q Can I see the waveform while I cut? | In the Audio editor, yes.
+
+# audio-fade
+t Fade in and fade out audio online, free
+d Add a smooth start and end to a song or recording. Set the seconds for each and pick the curve. Many files at once, with no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop one or more audio files.
+s Set the seconds for fade in and fade out. 0 switches one off.
+s Choose the curve and press Apply fades.
+o Fade in (seconds): how long the start takes to reach full volume
+o Fade out (seconds): how long the end takes to go silent
+o Curve: linear, or equal power, which sounds smoother
+o Save as: same as the input or another format
+l An M4A file is saved as WAV unless you choose another format.
+q How long should a fade be? | Half a second hides a click at a cut. Two to five seconds suits the end of a song.
+
+# audio-volume
+t Make audio louder or quieter, free
+d Change the volume of an MP3, WAV, M4A or FLAC by up to 24 dB either way and save it. Many files at once, in your browser, no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop one or more audio files.
+s Move the slider. +6 dB is about twice the signal level.
+s Press Change volume and save.
+o Change: -24 to +24 dB
+o Save as: same as the input or another format
+l Music that is already loud can distort when raised. Lower the change if it crackles.
+q My recordings all have different volumes. What helps? | Normalize loudness. It measures each file and brings all of them to the same level.
+
+# audio-normalize
+t Normalize audio loudness to -14 or -16 LUFS
+d Set podcasts, music and videos to the loudness that Spotify, YouTube or broadcasters expect: -14, -16 or -23 LUFS. Free, with no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop one or more audio files.
+s Choose the target for the place you publish to.
+s Press Normalize and save.
+o Loudness target: -14 LUFS for Spotify and YouTube, -16 for podcasts and Apple Music, -23 for EBU R128 broadcast
+o Save as: same as the input or another format
+l Peaks are kept under -1 dBTP, so a file with loud peaks may end up a little below the target.
+q What is LUFS? | A measure of how loud audio sounds over its whole length, not only at its highest peak. Audio info & loudness shows the value of your file.
+
+# audio-silence
+t Remove silence from audio, start and end
+d Cut the quiet parts off the start and end of a recording. Set how quiet counts as silence. Free, many files at once, with no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop one or more recordings.
+s Set the level below which sound counts as silence.
+s Press Cut silence and save.
+o Silence is quieter than: -80 to -20 dBFS; -50 suits most recordings
+o Save as: same as the input or another format
+l Pauses in the middle are kept.
+q It cuts nothing. Why? | The background noise is louder than the level you set. Raise it, for example to -40 dBFS.
+
+# audio-resample
+t Change the sample rate of audio, or make it mono
+d Convert audio to 8, 16, 22.05, 44.1, 48 or 96 kHz, mix stereo down to mono or swap left and right. Many files at once, no upload.
+out MP3, WAV, FLAC, Ogg Vorbis, Opus
+s Drop one or more audio files.
+s Choose the sample rate and the channels.
+s Press Convert and save.
+o Sample rate: from 8 kHz for telephones to 96 kHz
+o Channels: keep, mono, stereo, or swap left and right
+o Save as: same as the input or another format
+l A higher rate does not bring back detail that was never recorded.
+q Which rate do I need? | 48 kHz for video, 44.1 kHz for music and CDs, 16 kHz mono for speech recognition.
+
+# audio-tags
+t MP3 tag editor: change title, artist, album
+d Edit the title, artist, album, year, track and genre of MP3, M4A, FLAC, Ogg and WAV files. The sound is not touched. Free, in your browser.
+out The format of the audio file
+s Drop an audio file.
+s Fill in the fields you want to change.
+s Press Save tags and save the file.
+o Title, Artist, Album: what players show while the song plays
+o Track number: keeps an album in order
+o Remove every other tag first: starts clean but keeps the cover art
+l One file at a time.
+l The cover picture is kept but cannot be changed here.
+q Does this change the sound? | No. Only the labels in the file are written. The audio is not encoded again.
+
+# audio-strip
+t Remove tags and cover art from audio files
+d Take every tag, comment and cover picture out of MP3, M4A, FLAC, Ogg or WAV files. The sound stays exactly the same. Free, no upload.
+out The format of the audio file
+s Drop one or more audio files.
+s Press Remove tags.
+s Save the clean files.
+l The file name is not changed by this. Rename it if it says too much.
+q Why remove tags? | Voice recordings can carry the date, the device and sometimes a place name. Music may show old comments and wrong covers.
+
+# audio-info
+t LUFS meter: measure loudness and true peak
+d Measure the loudness (LUFS), true peak, sample rate and tags of an audio file before you publish it. Free, and the file is not uploaded.
+out A report to read or copy
+s Drop an audio file.
+s Press Analyze.
+s Compare the loudness with the target of the place you publish to.
+l It measures and changes nothing. Normalize loudness brings the file to a target.
+q What should the values be? | Spotify and YouTube play at about -14 LUFS and podcasts are usually at -16. The true peak should stay below -1 dBTP.
+
+# audio-waveform
+t Audio waveform generator: make a PNG
+d Draw the waveform of a song or recording as a PNG with your own colours, up to 3000 × 600 px, transparent if you like. Free, no upload.
+out PNG
+s Drop an audio file.
+s Choose the size and colours.
+s Press Draw waveform and save the PNG.
+o Size: 800 × 200 up to 3000 × 600
+o Wave color: any colour
+o Transparent background: to place it over a cover or a slide
+l It is a still picture. For a moving waveform use a video editor.
+q What is it good for? | Podcast covers, posts about a song, lesson material, and seeing at a glance where a recording is quiet.
+
+# docx-to-pdf
+t Word to PDF: convert DOCX for free
+d Turn DOCX, ODT, RTF, EPUB or HTML files into PDFs that look the same everywhere. Several at once. No Word needed, no upload.
+out PDF
+s Drop one or more documents.
+s Press Convert to PDF.
+s Save the PDFs one by one or together.
+l Fonts that are not stored in the document are replaced by similar free ones, so a line may break in a different place.
+l Old .doc files work in Convert anything, not here.
+q Do I need Microsoft Word? | No. The document is read and laid out in your browser.
+q Can I add a password to the PDF? | Yes, afterwards, with Password-protect PDF.
+
+# md-to-pdf
+t Markdown to PDF converter, free
+d Turn a Markdown file into a clean PDF with headings, lists, tables and code blocks. Several files at once, in your browser, no upload.
+out PDF
+s Drop one or more .md files.
+s Press Convert to PDF.
+s Save the PDF.
+l Pictures that are linked from the web are not loaded.
+l The style is fixed. For your own fonts and spacing open the file in the Document editor.
+q Can I paste Markdown instead of a file? | Yes, in Text to PDF: choose Markdown as the format.
+
+# docx-to-md
+t Word to Markdown: convert DOCX to MD
+d Turn Word, ODT, RTF, EPUB or HTML files into Markdown with headings, lists, links and tables. For wikis, GitHub and notes. No upload.
+out Markdown
+s Drop one or more documents.
+s Press Convert to Markdown.
+s Save the .md files.
+l Markdown has no fonts, colours, columns or page breaks, so those are dropped.
+l Merged table cells do not exist in Markdown and are spread over plain cells.
+q Can I go back to Word later? | Yes, with Markdown to Word.
+
+# pptx-to-pdf
+t PowerPoint to PDF: convert PPTX, free
+d Export the slides of a PPTX or ODP presentation as a PDF for sending or printing. No PowerPoint needed, and the file is not uploaded.
+out PDF
+s Drop one or more presentations.
+s Press Convert to PDF.
+s Save the PDF. Each slide is a page.
+l Animations, transitions, sound and video are not in a PDF.
+l Fonts that are not stored in the file are replaced, and complex effects may look simpler.
+q Can I get pictures of the slides? | Yes. Convert anything turns a presentation into PNG or JPG pictures.
+
+# md-preview
+t Markdown to HTML converter with live preview
+d Write Markdown and see the page and its HTML code as you type. Copy the code or save a full HTML page. Safe, free and offline.
+in Markdown, text
+out HTML
+s Type or paste Markdown, or open a file.
+s Switch between Preview and HTML code.
+s Copy the result or download it.
+o Show: the finished page or the HTML code
+o Wrap as a full HTML page: adds the head and body, so the file opens on its own
+l Raw HTML inside the Markdown is shown as text, and pictures appear as links, so nothing unsafe can run.
+q Which Markdown is supported? | Headings, lists, tables, links, quotes and code, as used on GitHub.
+
+# html-to-md
+t HTML to Markdown converter, free
+d Paste HTML or part of a web page and get clean Markdown with headings, links, lists and tables. Works as you type, nothing is sent.
+in HTML
+out Markdown
+s Paste HTML, or open a file.
+s Read the Markdown on the other side.
+s Copy it or download it.
+l Scripts, styles and embedded content are dropped.
+l It works on the code you paste. It does not fetch a page from an address.
+q How do I get the HTML of a page? | Right-click the page and choose View source, or copy the element in your browser's developer tools.
+
+# html-to-text
+t HTML to text: strip tags and keep the words
+d Remove every tag from HTML and keep readable text with sensible line breaks. For emails, pages and exports. Free, instant and offline.
+in HTML
+out Plain text
+s Paste HTML, or open a file.
+s Read the plain text beside it.
+s Copy it or download it.
+l Scripts, styles and embedded content are dropped, and links lose their addresses.
+q When is Markdown the better choice? | When you want to keep headings, links and lists. HTML to Markdown does that.
+
+# office-inspect
+t Office file inspector: DOCX, XLSX, PPTX
+d Look inside a Word, Excel or PowerPoint file: properties, parts, macros, embedded files and outside links. Without opening it in Office.
+in DOCX, XLSX, PPTX, DOCM, XLSM, PPTM
+out A report to read
+s Drop an Office file.
+s Read the properties, the list of parts and the risks.
+l It reports macros but does not run them, and it cannot say whether a macro is harmful.
+l Old .doc, .xls and .ppt files are not supported.
+q Is it safe to check a suspicious attachment here? | The file is only read, never run. If the report shows macros or links to the internet that you did not expect, do not open it in Office.
+
+# json-format
+t JSON formatter and validator, free
+d Pretty-print and check JSON as you type, with an exact error position. Keeps numbers as written and can sort keys. Your data stays in the page.
+in JSON
+out JSON
+s Paste JSON, or drop a .json file.
+s Choose the indent.
+s Copy or download the result. If the JSON is broken, the message says where.
+o Indent: 2 spaces, 4 spaces or a tab
+o Sort keys A → Z: for comparing two files
+l Comments and trailing commas are not JSON and are reported as errors.
+q Does it change my numbers? | No. Every number and string stays exactly as written, long ids included, unless you sort keys.
+
+# json-minify
+t JSON minifier: remove spaces and newlines
+d Shrink JSON to one line for requests, configs and storage. Only whitespace outside strings is removed. Instant and free, nothing is sent.
+in JSON
+out JSON
+s Paste JSON, or drop a file.
+s Copy the one-line result.
+l The savings are smaller once a server compresses its answers, because gzip squeezes spaces very well.
+q Can minifying break my data? | No. Text inside strings is left alone, and so are the numbers and the order of the keys.
+
+# json-flatten
+t Flatten or unflatten JSON online
+d Turn nested JSON into dotted keys such as a.b and list[0], and rebuild the nesting again. Free, instant, and your data stays in the page.
+in JSON
+out JSON
+s Paste JSON.
+s Choose Flatten or Unflatten.
+s Copy or download the result.
+o Direction: Flatten turns {"a":{"b":1}} into {"a.b":1}; Unflatten does the reverse
+l Keys with a dot or a space in them are written in brackets and quotes, so they come back unchanged.
+q What is flat JSON good for? | Translation files, spreadsheets, environment settings, and searching for one value in a deep structure.
+q How are lists written? | With the position in square brackets, counted from 0, so the first entry of tags is tags[0].
+
+# json-diff
+t JSON diff: compare two JSON files
+d See what was added, removed or changed between two JSON documents, by path. Key order is ignored. Free, and nothing leaves the page.
+in JSON
+out A list of changes
+s Paste the first document on the left and the second on the right, or open files.
+s Read the list of differences with their paths.
+s Copy or download it.
+o Arrays are compared: by position, or as sets when the order of a list does not matter
+l An item inserted at the start of a list shifts the rest. Compare as sets to avoid a long list of changes.
+q How is it different from comparing text? | It compares values, not lines. Different spacing or key order is not reported.
+
+# json-path
+t JSONPath tester: query JSON online
+d Try JSONPath expressions such as $..name or $.items[0:3] on your own JSON and see the matches at once. With filters. Free, offline.
+in JSON
+out JSON
+s Paste JSON.
+s Type an expression, or click one of the examples.
+s Copy the matches.
+o JSONPath expression: $ is the root, .key a member, [n] an item, * all, ..key at any depth
+o Syntax: slices such as [a:b] and filters such as [?(@.price < 10)] work too
+l JSONPath has several dialects. Scripts inside an expression are not run.
+q How do I get one field from every item? | $.items[*].name returns the name of each entry in the list items.
+
+# csv-to-json
+t CSV to JSON converter, free
+d Turn CSV or TSV into a JSON array as you type. Finds the delimiter, uses the header row, and does not mangle values like 007. No upload.
+in CSV, TSV
+out JSON
+s Paste CSV, or drop a file.
+s Check the delimiter and the header setting.
+s Copy or download the JSON.
+o Delimiter: found by itself, or comma, semicolon, tab or pipe
+o First row is the header: its names become the keys
+o Turn numbers and true/false into JSON values: off keeps everything as text
+l Values such as 007 or 1,5 stay text, so nothing is changed without telling you.
+q My file came from Excel and has semicolons. Does that work? | Yes. Auto-detect finds semicolons, or you can choose them.
+
+# json-to-csv
+t JSON to CSV converter for Excel, free
+d Turn a JSON array into CSV that opens in Excel or Google Sheets. Nested objects can become their own columns. Instant, with no upload.
+in JSON
+out CSV
+s Paste a JSON array of objects, or drop a file.
+s Choose the delimiter.
+s Copy or download the CSV.
+o Delimiter: comma, semicolon, tab or pipe
+o Spread nested objects into columns (a.b): off writes them as JSON text in one cell
+l It needs a list of objects. If your list sits inside another object, take it out with JSONPath query first.
+q Excel puts everything in one column. Why? | In many countries Excel expects semicolons. Choose Semicolon, or make a real workbook with JSON to Excel.
+
+# json-yaml
+t JSON to YAML and YAML to JSON converter
+d Convert between JSON and YAML both ways as you type. The direction is found by itself. For configs, Docker and Kubernetes. Nothing is sent.
+in JSON, YAML
+out YAML, JSON
+s Paste JSON or YAML.
+s Leave the direction on Auto or set it.
+s Copy or download the result.
+o Convert: Auto, JSON → YAML or YAML → JSON
+l YAML anchors, aliases, tags and files with several documents are not supported here. The oxi command line reads them.
+l Comments in YAML are lost, because JSON has none.
+q Why did my value change from no to false? | It should not here, but older YAML readers treat no, yes and on as true or false. Put such words in quotes to be safe.
+
+# json-toml
+t JSON to TOML and TOML to JSON converter
+d Convert between JSON and TOML both ways, for Cargo.toml, pyproject.toml and other configs. Instant and free, and nothing is sent.
+in JSON, TOML
+out TOML, JSON
+s Paste JSON or TOML.
+s Leave the direction on Auto or set it.
+s Copy or download the result.
+o Convert: Auto, JSON → TOML or TOML → JSON
+l TOML has no null, so a JSON null cannot be written.
+l Dates become text in JSON, and comments are lost.
+q Can any JSON become TOML? | It has to be an object at the top. A bare list or number has no TOML form.
+
+# csv-clean
+t Clean a CSV: trim, dedupe, sort, free
+d Trim spaces, drop empty rows, remove duplicates and empty columns, sort, and change the delimiter of a CSV. Instant, with no upload.
+in CSV, TSV
+out CSV
+s Paste CSV, or drop a file.
+s Tick what should be cleaned.
+s Copy or download the clean file.
+o Trim spaces around every cell: removes accidental blanks
+o Remove duplicate rows: only rows that are the same in every column
+o Remove columns with no values: drops empty columns
+o Sort rows (column by column): by the first column, then the next
+o Output delimiter: change commas to semicolons, tabs or pipes
+l The first row is always kept as the header.
+q How do I remove duplicates by one column only? | Use the Spreadsheet editor. It lets you choose the columns that count.
+
+# csv-stats
+t CSV column statistics: count, mean, unique
+d Get the type, count, unique values, minimum, maximum, mean and median of every column in a CSV. A quick check before you import. No upload.
+in CSV, TSV
+out A table to copy or save
+s Paste CSV, or drop a file.
+s Read the table: one line per column.
+s Copy or download it.
+o Delimiter: found by itself, or comma, semicolon, tab or pipe
+l Text columns use alphabetical order for minimum, maximum and median.
+q What does it help me find? | Empty cells, a number column with stray text, ids that should be unique but are not, and values far out of range.
+
+# xlsx-to-csv
+t Excel to CSV: convert XLSX or ODS, free
+d Turn the first sheet of an Excel (XLSX) or ODS workbook into a CSV file. Several files at once. No Excel needed, no upload.
+out CSV
+s Drop one or more workbooks.
+s Press Convert to CSV.
+s Save the CSV files.
+l Only the first sheet is saved, since a CSV holds one table. Move the sheet you need to the front, or open the file in the Spreadsheet editor.
+l Formulas are saved as their last result, and colours and formats are lost.
+q What about old .xls files? | Convert anything reads XLS and saves CSV too.
+
+# zip-create
+t Create a ZIP file online, free
+d Put files into one .zip that opens on any computer. Choose the name and compression. It runs in your browser, so nothing is uploaded.
+in Any files
+out ZIP
+s Drop your files.
+s Type a name for the archive.
+s Press Create ZIP and save it.
+o File name: without .zip, which is added
+o Compression: Compress makes files smaller; Store only is faster for photos, videos and archives
+l The ZIP has no password. To lock a file use Encrypt a file or age encryption.
+q Why is my ZIP of photos not smaller? | JPEG, MP4 and similar files are compressed already. A ZIP still keeps them together in one file.
+
+# zip-extract
+t Open a ZIP file online and extract it
+d See what is inside a ZIP and save one file or all of them. Also opens DOCX, XLSX, PPTX, EPUB and APK. No program to install, no upload.
+in ZIP, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, JAR, APK, CBZ
+out The files inside
+s Drop a ZIP. Its contents are listed.
+s Save a single file, or press Extract all.
+o Keep folder paths in the names: so files with the same name in different folders stay apart
+l Password-protected entries and archives over 1 GB need the oxi command line.
+l The list shows up to 2,000 files, and a single file can be up to 512 MB unpacked.
+q Why would I open a DOCX as a ZIP? | Word, Excel and PowerPoint files are ZIP archives. Opening one this way is the quickest way to get the original pictures out.
+
+# file-inspect
+t What is this file? Identify any file type
+d Find out what a file really is from its contents, not its name. Shows type, size and SHA-256. Free, and the file is not uploaded.
+in Any file
+out A report to read
+s Drop a file with a missing, strange or wrong extension.
+s Read the type, the size and the checksum.
+l Plain text files look much alike, so the exact kind of text is a guess.
+q My file has no extension. What now? | Rename it with the extension of the type shown here, and the right program should open it.
+q Can it tell me whether a file is a virus? | No. It says what kind of file it is. A program that calls itself a photo is a clear warning, though.
+
+# hex-viewer
+t Hex viewer online: read a file's bytes
+d Look at the raw bytes of any file as hex and text, jump to an offset and search for text or bytes. Opens files of any size, no upload.
+in Any file
+out A view of the bytes
+s Drop a file.
+s Move with Previous and Next, or go to an offset such as 0x1F0.
+s Search for text or for bytes such as ff d8.
+o Bytes per row: 8, 16 or 32
+o Go to offset: decimal, or hex with 0x
+l It shows bytes and does not change them.
+q How can it open a huge file at once? | Only the part you see is read from the file. A 20 GB disk image opens as fast as a small one.
+
+# file-compare
+t Compare two files: are they identical?
+d Check whether two files are the same, byte for byte, with their SHA-256 sums. Works for any file type and never uploads them.
+in Any two files
+out The answer and both checksums
+s Drop the first file on A and the second on B, or both at once.
+s Read the result: identical or different, with the checksums.
+l It says that files differ, not where. For text use Compare text, and for JSON use Compare JSON.
+q Two photos look the same but differ. Why? | One may have other metadata or have been saved again. A single changed byte gives a different checksum.
+
+# tar-create
+t Create TAR.GZ, TAR.ZST or 7Z archives online
+d Pack files into .tar.gz, .tar.zst, .tar.xz, .tar.bz2, .tar or .7z in your browser, with a level from 0 to 9. Free, no upload.
+in Any files
+out TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2, TAR, 7Z
+s Drop your files.
+s Choose the kind of archive and the level.
+s Press Create archive and save it.
+o Archive: .tar.gz works everywhere, .tar.zst is fast and small, .tar.xz is the smallest and slow, .7z suits Windows users
+o Compression: 0 is fastest, 9 is smallest
+l The archive has no password.
+q ZIP or TAR.GZ? | ZIP for sending to other people. TAR.GZ for Linux servers and source code, where it is the usual form.
+
+# 7z-extract
+t Open 7z, TAR.GZ and other archives online
+d Unpack .7z, .tar.gz, .tar.zst, .tar.xz, .tar.bz2 and .zip files in your browser. Nothing to install, nothing uploaded, free.
+out The files inside
+s Drop an archive.
+s Press Extract.
+s Save the files you need.
+l RAR archives are not supported.
+l Archives with a password cannot be opened here.
+q How do I open a 7z file on a phone or a work computer? | Here, since it needs only a browser. To pass it on to someone else, make a ZIP of it with 7Z to ZIP.
+
+# zstd-compress
+t Zstandard (.zst) compressor online
+d Compress any file with Zstandard, which is fast and usually smaller than gzip. Choose level 0 to 9. In your browser, no upload.
+in Any file
+out ZST
+s Drop one or more files.
+s Choose a level.
+s Press Compress and save the .zst files.
+o Level: 0 to 9; higher is smaller and slower
+l Each file gets its own .zst. To pack several together, make a .tar.zst with Create TAR / TAR.GZ.
+q How do I open a .zst file again? | With Open 7z & TAR archives on this site, or with zstd -d on the command line.
+
+# password-gen
+t Password generator: strong and random, free
+d Make strong random passwords from 8 to 128 characters, and see their real strength in bits. Made on your device, never sent or stored.
+in Nothing
+out Passwords to copy
+s Set the length. 16 or more is good for most accounts.
+s Choose which characters to use.
+s Copy the password into your password manager.
+o Length: 8 to 128 characters
+o Skip look-alikes: leaves out 0, O, o, 1, l and I, for passwords you have to type
+o Include at least one of each type: for sites with rules
+o How many: up to 20 at once
+l The page does not remember passwords. Once you close it, they are gone.
+q Is it safe to make a password on a website? | Here it is made in your browser with its secure random source and is not sent anywhere. The page also works with your connection switched off.
+q What do the bits of entropy mean? | How many guesses an attacker needs. Each extra bit doubles them. Above 80 bits is out of reach for guessing.
+
+# passphrase-gen
+t Passphrase generator: words you can remember
+d Make passphrases such as wring-light-warmth-trigger from a secure random source. Choose 3 to 12 words and the separator. Free, offline.
+in Nothing
+out Passphrases to copy
+s Choose the number of words.
+s Pick a separator, and add a capital or a number if a site asks for one.
+s Copy the passphrase.
+o Words: 3 to 12
+o Separator: hyphen, space, dot, underscore or none
+o Add a number at the end: for sites that want a digit
+l The list has 564 words, so each adds about 9 bits. Use six words or more for anything important.
+q Passphrase or password? | A passphrase is easier to remember and to type, which suits a master password, a computer login or an encrypted file. For everything else a password manager with random passwords is easier.
+
+# uuid-gen
+t UUID generator: v4 and v7, up to 1,000
+d Generate random UUID v4 or time-ordered UUID v7, one or a thousand at a time. Upper case and no-hyphen options. Free, offline.
+in Nothing
+out A list to copy or save
+s Choose v4 or v7.
+s Set how many you need.
+s Copy or download the list.
+o Version: v4 is random; v7 starts with the time, so new ids sort after older ones
+o How many: 1 to 1,000
+o Keep hyphens: off gives 32 characters in a row
+l A v7 id shows when it was made, to the millisecond. Use v4 when that should stay private.
+q Which version should I use for a database? | v7. Because the ids come in order, new rows are added at the end of the index, which is faster than with v4.
+
+# secret-key
+t Secret key generator: hex and Base64
+d Generate random API keys, tokens and signing secrets of 128 to 512 bits as hex, Base64 or URL-safe Base64. Made on your device.
+in Nothing
+out A key to copy
+s Choose the size. 32 bytes suits most uses.
+s Choose the format, and add a prefix if you like.
+s Copy the key into your settings.
+o Size: 16, 24, 32, 48 or 64 bytes
+o Format: hex, Base64 or URL-safe Base64
+o Prefix: for example sk_live_, so that people and scanners recognise the key
+l Do not put keys in your source code. Keep them in environment variables or a secret store.
+q How long should a JWT secret be? | For HS256 use at least 32 bytes (256 bits), and 64 bytes for HS512.
+
+# checksum
+t Checksum calculator: SHA-256, MD5, CRC-32
+d Get the SHA-256, SHA-1, SHA-512, MD5 and CRC-32 of a file or text and compare it with a known value. The file is not uploaded.
+in Any file, text
+out SHA-256, SHA-1, SHA-512, MD5 and CRC-32
+s Drop a file or type text.
+s Paste the checksum from the download page to compare.
+s Read whether it matches, or copy a value.
+o Compare with a known checksum: finds out by itself which kind it is
+o Uppercase hex: for systems that want capitals
+l MD5 and SHA-1 can be forged. They are fine against damage, but use SHA-256 against tampering.
+q How do I check a download? | Copy the SHA-256 from the official page, drop the file here and paste the value. If they match, the file arrived complete and unchanged.
+
+# file-encrypt
+t Encrypt a file with a password (AES-256)
+d Lock any file with a password using AES-256-GCM, in your browser. The file and the password are never sent. Open it again on this site.
+in Any file
+out OXENC
+s Drop the file.
+s Type a long passphrase twice.
+s Press Encrypt file and save the .oxenc file.
+o Passphrase: the longer the better; several random words work well
+l If you lose the passphrase, the file cannot be recovered.
+l Only this site opens .oxenc files. For a format other programs read, use age encryption.
+q How do I send it to someone? | Send the .oxenc file by email or chat and the passphrase by another way, for example by phone. They open it with Decrypt a file.
+
+# file-decrypt
+t Decrypt a file (.oxenc) with its password
+d Open a .oxenc file that was locked with Encrypt a file. Type the password and save the original. Works offline, nothing is uploaded.
+in OXENC
+out The original file
+s Drop the .oxenc file.
+s Type the passphrase that was used.
+s Press Decrypt file and save the original.
+o Passphrase: exactly as it was typed, including capitals and spaces
+l Only files made by Encrypt a file on this site open here. Files ending in .age open with age encryption.
+q It says the passphrase is wrong, but I am sure. | Check for a space at the end and for capitals, and use Show the passphrase. If the file was damaged on the way, it cannot be opened either.
+
+# redact-text
+t Redact personal information from text, free
+d Hide emails, phone numbers, card numbers, social security numbers and IP addresses in text before you share it. Runs in the page, nothing is sent.
+in TXT, LOG, Markdown, CSV, JSON
+out Text to copy or save
+s Paste text or open a file.
+s Tick what to hide and add your own words.
+s Read the result, then copy it.
+o Card numbers: checked with the Luhn test, so that order numbers are left alone
+o Also hide these words: names, projects or companies, separated by commas
+o Replace with: a label such as [REDACTED:EMAIL], blocks or stars
+l It finds common patterns. Names and addresses are not found unless you list them, so always read the result.
+q Can I use it before pasting text into a chatbot? | Yes, that is a good use. The text is cleaned on your device first.
+
+# strip-exif
+t Remove EXIF and GPS data from photos, free
+d Take the location, camera details, dates and captions out of photos before you share them. The picture is not changed. No upload.
+in JPEG, PNG, WebP, AVIF, GIF, BMP
+out The same picture without metadata
+s Drop your photos.
+s Press Remove metadata.
+s Save the clean copies.
+o Keep the colour profile: recommended, or colours may shift
+l JPEG, PNG and WebP are cleaned without being encoded again. Other formats are saved anew.
+l What can be seen in the photo, such as a house number, stays.
+q Do photos really contain my location? | Phones usually add GPS coordinates when the camera may use your location. Many social networks remove them, but email and most messengers' file sending do not.
+
+# age-encrypt
+t age encryption online: passphrase or key
+d Encrypt and decrypt files in the open age format, with a passphrase or age public keys. Works with the age and rage programs. No upload.
+in Any file
+out AGE, or the original file
+s Drop your files and choose Encrypt or Decrypt.
+s Type a passphrase twice, or paste one or more age1… public keys.
+s Press the button and save the result.
+o Mode: Encrypt or Decrypt .age
+o Or encrypt to age public keys: one per line; each owner can open the file with their own key
+o ASCII armor (text output): for pasting into a message
+l A lost passphrase or private key cannot be recovered.
+q Why age and not a password on a ZIP? | age is a small, modern standard with one good way to encrypt, and programs for every system read it. Many ZIP programs still use a weak, old method.
+
+# word-count
+t Word counter: words, characters, reading time
+d Count words, characters, sentences and paragraphs as you type, with reading and speaking time. Free, and your text stays in the page.
+in Text, Markdown, HTML
+out Counts and times
+s Type or paste text, or open a file.
+s Read the numbers. They follow every keystroke.
+o Reading speed: 230 words per minute unless you change it
+o Speaking speed: 130 words per minute, for talks
+l Formatting such as Markdown signs counts as characters.
+q How many words is a five-minute talk? | About 650 at 130 words per minute. Set your own speed to get a better estimate.
+
+# case-convert
+t Case converter: upper, lower, title, camel
+d Change text to UPPER CASE, lower case, Title Case, Sentence case, camelCase, snake_case and more, all at once. Copy the one you need.
+in Text
+out Text to copy
+s Type or paste text.
+s Find the style you need in the list.
+s Copy it.
+o Convert each line separately: for lists of names or headings
+l Title Case keeps small words such as of and the in lower case. Names in the middle of a sentence lose their capital in Sentence case.
+q How are words split for camelCase and snake_case? | At spaces, dashes, dots, underscores and capital letters, so userID and user-id both work as input.
+
+# slugify
+t Slug generator: turn titles into clean URLs
+d Turn a title into a short URL slug: accents removed, spaces to hyphens, lower case. One or a whole list at a time. Free and instant.
+in Text
+out Text to copy
+s Type a title, or paste a list.
+s Copy the slug.
+o Separator: hyphen, underscore or dot
+o Longest slug: cuts at a word; 0 means no limit
+o One slug per line: for many titles at once
+l Slugs contain plain letters and digits only, so text in scripts such as Chinese or Arabic leaves little or nothing.
+q Hyphen or underscore? | Hyphen for web addresses. Search engines read it as a space between words.
+
+# line-tools
+t Sort lines and remove duplicates, free
+d Sort a list A to Z, by number or by length, remove duplicate and empty lines, reverse or shuffle it. Instant, and nothing is sent.
+in Text
+out Text to copy or save
+s Paste a list with one item per line.
+s Choose the order and what to remove.
+s Copy the result.
+o Order: A to Z, Z to A, natural, by length, reversed, shuffled or unchanged
+o Remove duplicate lines: with or without looking at capitals
+o Trim spaces around each line: so that "a" and "a " count as the same
+l Only whole lines are compared.
+q What is natural sort? | It reads numbers as numbers, so item 2 comes before item 10.
+
+# find-replace
+t Find and replace text online, with regex
+d Replace words or patterns across a long text and see the result as you type. Match case, whole words and regular expressions. Free, offline.
+in Text
+out Text to copy or save
+s Paste text or open a file.
+s Type what to find and what to put there.
+s Copy the result.
+o Match case: Apple and apple are then different
+o Whole words only: cat does not match category
+o Regular expression: with $1 and $<name> in the replacement
+l One search at a time. Press Use as input to run the next one on the result.
+q How do I delete a word everywhere? | Type it under Find and leave the replacement empty.
+
+# text-diff
+t Compare two texts and see the differences
+d Find every change between two versions of a text, line by line or word by word. Copy a unified diff. Free, and your text stays in the page.
+in Text
+out A unified diff
+s Paste the old text on one side and the new one on the other.
+s Compare by lines or by words.
+s Copy or download the differences.
+o Compare by: lines for code and lists, words for prose
+o Ignore upper/lower case: capitals do not count as a change
+o Ignore extra spaces: for text with other line spacing
+l A paragraph that was moved shows as removed in one place and added in another.
+q Can I compare two Word files? | Save both as text first, for example with Word to Markdown, and compare the results.
+
+# text-extract
+t Extract emails, links and numbers from text
+d Pull every email address, web link, hashtag, mention, IP address or number out of a text as a clean list. Free, and nothing is sent.
+in Text, HTML, CSV, LOG
+out A list to copy or save
+s Paste text or open a file.
+s Tick what to look for.
+s Copy the list.
+o Remove duplicates: each hit once
+o Sort A → Z: off keeps the order of the text
+l It finds what looks like an address. It does not check that a mailbox or page exists.
+q Can it read a web page or a PDF? | Paste the text of the page. For a PDF, take the text out first with PDF to text.
+
+# smart-quotes
+t Smart quotes converter: curly and straight
+d Change straight quotes to curly ones for print and the web, or curly to straight for code. Dashes and ellipses too. Free and instant.
+in Text
+out Text to copy or save
+s Paste text.
+s Choose the direction.
+s Copy the result.
+o Convert: straight to curly, or curly to straight
+o Also convert dashes and …: two hyphens and three dots
+l It uses English quotes. Other languages place them differently.
+q Why do curly quotes break my code? | Programs expect the straight signs " and '. Text copied from Word or a blog often has curly ones. Convert them back before you run it.
+
+# line-numbers
+t Add line numbers to text, or remove them
+d Number every line of a text or a code snippet, or strip numbers that got copied along. Choose start, separator and alignment. Free.
+in Text
+out Text to copy or save
+s Paste your lines.
+s Choose Add numbers or Remove numbers.
+s Copy the result.
+o Start at: any number
+o Separator: 1 | text, 1: text, 1. text, 1) text or a tab
+o Alignment: spaces, zeros or none
+o Do not number empty lines: blank lines stay blank
+l Remove takes a number at the start of each line. A line that really begins with a number loses it too.
+q When is removing useful? | When you copied code from a PDF, a book or a website and the line numbers came with it.
+
+# fancy-text
+t Fancy text generator: bold, italic, script
+d Write 𝐛𝐨𝐥𝐝, 𝘪𝘵𝘢𝘭𝘪𝘤 or 𝓈𝒸𝓇𝒾𝓅𝓉 letters for bios, posts and names. Type once, copy any style. Works where formatting is not allowed.
+in Text
+out Unicode text to copy
+s Type a short text.
+s Copy the style you like.
+s Paste it into your bio, post or chat.
+l Only plain letters and digits have styled forms. Accented letters stay as they are.
+l Screen readers may spell these signs out or skip them, and search does not find them. Use them for decoration, not for important text.
+q Why does it work on Instagram and X? | These are not fonts but separate Unicode characters, so any app that shows Unicode shows them.
+
+# lorem-ipsum
+t Lorem ipsum generator: placeholder text
+d Generate lorem ipsum by paragraphs, sentences or words, up to 500 at a time. Copy it into your design or template. Free, no ads.
+in Nothing
+out Text to copy or save
+s Choose paragraphs, sentences or words.
+s Set how many.
+s Copy the text.
+o Unit: paragraphs, sentences or words
+o How many: 1 to 500
+o Start with “Lorem ipsum dolor sit amet”: the familiar opening
+l The text has no meaning. Replace all of it before you publish.
+q Where does lorem ipsum come from? | It is scrambled Latin based on a work by Cicero, and printers have used it as filler for a very long time.
+
+# text-clean
+t Clean up text: spaces, line breaks, odd signs
+d Remove invisible characters, double spaces and blank lines from pasted text, and fix line endings. Choose what to clean. Free and instant.
+in Text
+out Text to copy or save
+s Paste messy text.
+s Tick what should go.
+s Copy the clean text.
+o Remove invisible characters: zero-width signs, byte order marks and soft hyphens
+o Collapse repeated spaces inside a line: many become one
+o Blank lines: keep, reduce to one or remove
+o Line endings: LF for Mac, Linux and the web, CRLF for Windows
+l Line breaks in the middle of sentences, as in text copied from a PDF, are kept.
+q Why does my text look right but fail in a form or in code? | It probably has a hidden character, such as a non-breaking space or a zero-width space from a web page. This removes them.
+
+# base64
+t Base64 encode and decode online, free
+d Encode text or any file to Base64 and decode it back. URL-safe alphabet, padding and line wrap options. Your data stays in the page.
+in Text, any file
+out Base64 text, or the decoded text or file
+s Type or paste text, or drop a file to encode it.
+s Choose Encode or Decode.
+s Copy or download the result.
+o URL-safe alphabet: - and _ instead of + and /
+o Leave out = padding: as JWTs do
+o Wrap lines at 76 characters: as email needs
+l Base64 is not encryption. Anyone can decode it.
+q Why does Base64 make data longer? | It writes three bytes as four letters, so the result is about a third larger.
+
+# url-encode
+t URL encode and decode online, free
+d Percent-encode text for a URL or decode %20 and friends back to text, and see the parts of a full address. Free, instant and offline.
+in Text
+out Text to copy
+s Paste text or an address.
+s Choose Encode or Decode.
+s Copy the result. For a full address, its parts are listed below.
+o Encode as: one value, a whole URL, or form data where a space becomes +
+l Encoding twice turns %20 into %2520. Decode first if you are not sure.
+q Which mode do I need for a query value? | One value. It also encodes &, = and /, which would otherwise cut your value short.
+
+# link-cleaner
+t Remove tracking from links (utm, fbclid)
+d Strip utm_, fbclid, gclid and other trackers from links before you share them. One or a whole list, with no request to the site. Free.
+in Links
+out Links to copy
+s Paste one or more links, one per line.
+s Copy the clean links.
+o Remove every query parameter: shorter, but some pages need theirs
+o Also remove these parameters: your own list, separated by commas
+l Short links such as bit.ly hide their target and are not opened, so they cannot be cleaned.
+q What do these parameters do? | They tell the site which advert, mail or person the click came from. The page opens the same without them.
+
+# html-entities
+t HTML entities encoder and decoder
+d Escape < > & and quotes for HTML, or turn entities such as &copy; and &#233; back into text. Free, instant, and nothing is run.
+in HTML, text, XML
+out Text to copy
+s Paste text or HTML.
+s Choose Escape or Unescape.
+s Copy the result.
+o Also convert non-ASCII characters: é becomes &eacute; for old systems
+l Escaping makes text safe inside HTML. Scripts, styles and addresses have other rules.
+q Which characters must be escaped? | & and < always, > for tidiness, and quotes inside attributes. The rest is fine as long as the page is UTF-8.
+
+# text-encodings
+t Text to binary, hex and Morse code converter
+d Convert text to binary, hex, decimal, octal or Morse code and back again. See all codes at once. Free, instant and offline.
+in Text
+out Text to copy
+s Type text, or paste codes.
+s Choose what to convert from.
+s Copy the result.
+o Convert: text to codes, or hex, binary, decimal bytes or Morse to text
+l Text is written as UTF-8, so é takes two bytes and an emoji four.
+l Morse has no signs for most accented letters.
+q How do I separate Morse code? | A space between letters and a slash between words, for example ... --- ...
+
+# jwt-decode
+t JWT decoder: read and verify a token
+d Read the header and payload of a JSON Web Token, see when it expires, and check an HS256, HS384 or HS512 signature. Nothing is sent.
+in Text
+out The decoded token
+s Paste a token that starts with eyJ.
+s Read the header, the claims and the dates.
+s Type the secret if you want to check the signature.
+o HMAC secret: used only in the page
+l Only HMAC signatures can be checked. RS, ES and PS tokens are decoded but not verified.
+q Is the content of a JWT secret? | No. Anyone who has the token can read it. The signature only shows that it was not changed.
+q Is it safe to paste a real token? | It stays in this page. Still, treat a live token like a password and use a test token when you can.
+
+# regex-tester
+t Regex tester with live matches, free
+d Test a JavaScript regular expression on your own text, see matches and groups, and preview a replacement. Slow patterns are stopped. Offline.
+in Text, LOG, CSV, JSON
+out Matches, groups and the replaced text
+s Type a pattern and switch on the flags you need.
+s Paste text. Matches are marked as you type.
+s Add a replacement to preview it.
+o g global, i ignore case, m multiline: the usual flags, with s and u
+o Replace with (optional preview): $1, $<name> and $& work
+l It uses your browser's JavaScript engine. Python, PCRE and Go differ in details such as lookbehind and named groups.
+l A pattern that runs for more than 2 seconds is stopped, which often means it would hang a server too.
+q Why does my pattern find only the first match? | Switch on g.
+
+# sql-format
+t SQL formatter and beautifier, free
+d Turn long SQL into readable lines with consistent keywords and indents, or minify it. The query is not run and not sent. Free, offline.
+in SQL
+out SQL
+s Paste SQL or open a file.
+s Choose the keyword style and the indent.
+s Copy the result.
+o Action: Format or Minify
+o Keywords: upper case, lower case or as typed
+o Indent: 2 spaces, 4 spaces or a tab
+l It lays out the text and does not check it against your database. Unusual dialect features stay as they are.
+q Can formatting change what a query does? | No. Only spaces, line breaks and the case of keywords change.
+
+# code-minify
+t CSS and HTML minifier and beautifier
+d Minify CSS or HTML for the web, or lay out minified code so you can read it. The language is found by itself. Free, nothing is sent.
+in CSS, HTML
+out CSS, HTML
+s Paste code or open a file.
+s Choose Minify or Beautify.
+s Copy or download the result.
+o Language: found by itself, CSS or HTML
+o Action: Minify removes comments and spaces, Beautify adds them back in order
+l pre, textarea, script and style elements in HTML are left alone.
+l JavaScript is not minified. Use a build tool for that.
+q Is minifying still worth it with gzip? | Yes, but less. Removing comments helps most. Spaces compress well anyway.
+
+# cron-explain
+t Cron expression explained, with next runs
+d Paste a cron line such as */15 9-17 * * 1-5 and read it in plain English with the next run times, in your time zone or UTC. Free.
+in A cron expression
+out A sentence and a list of times
+s Type or paste the five fields.
+s Read what they mean and when the job runs next.
+o Show next runs: 1 to 50
+o Time zone: your local time or UTC, which most servers use
+l Five fields only: minute, hour, day, month and weekday. Seconds and special names of some systems are not part of standard cron.
+q Why does my job run on more days than I expected? | When both the day of the month and the weekday are set, cron runs if either one matches.
+
+# chmod-calc
+t chmod calculator: octal and rwx permissions
+d Work out Unix file permissions: tick read, write and execute, or type 755 or rwxr-xr-x, and copy the chmod command. Free, offline.
+in Nothing
+out A chmod value and command
+s Tick the boxes, or type an octal or symbolic value.
+s Copy the value or the command.
+o Owner, Group, Everyone else: read is 4, write is 2, execute is 1
+o Special bits: setuid, setgid and sticky
+l On folders, execute means that you may enter them.
+q Which values are usual? | 644 for files, 755 for folders and programs, 600 for private keys. Avoid 777: it lets every user change the file.
+
+# cidr-calc
+t IP subnet calculator: CIDR, mask, hosts
+d Enter an IPv4 address with a prefix and get the network, broadcast, mask, host range and number of hosts. Free, instant, offline.
+in Text
+out Network values to copy
+s Type an address such as 192.168.10.37/24, or with a mask.
+s Read the network, the range and the mask.
+s Copy what you need.
+l IPv4 only.
+q How many hosts fit in a /24? | 254. There are 256 addresses, but the first names the network and the last is for broadcast.
+q Which addresses are private? | 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16. Routers at home and in offices use them, and they are not reached from the internet.
+
+# http-status
+t HTTP status codes explained: 404, 301, 503
+d Look up any HTTP status code by number or name and read in one line what it means. All codes in one list you can search. Offline.
+in Nothing
+out An explanation
+s Type a number such as 418, or a word such as timeout.
+s Read the meaning.
+l It explains the standard codes. Some services, such as proxies and CDNs, add their own.
+q 301 or 302? | 301 when a page has moved for good, so that search engines take over the new address. 302 when the move is temporary.
+q 401 or 403? | 401 means that you are not signed in. 403 means that you are, but may not see this.
+
+# number-base
+t Number base converter: binary, hex, decimal
+d Convert whole numbers between binary, octal, decimal, hex and base 36 at any length, without rounding. See every base at once. Free.
+in A number
+out Numbers to copy
+s Type a number. 0x, 0b and 0o are understood.
+s Choose its base if there is no prefix.
+s Copy the result in the base you need.
+o Input base: decimal, hexadecimal, binary, octal or base 36
+l Whole numbers only. A leading minus is allowed.
+q Does it handle very long numbers? | Yes. Numbers of any size are converted exactly, which many calculators do not do above 2^53.
+
+# color-picker
+t Color converter: HEX, RGB, HSL, OKLCH, CMYK
+d Pick or type a colour and get it in HEX, RGB, HSL, HWB, CMYK, OKLCH and OKLab at once. Copy the one you need. Free, offline.
+in Nothing
+out Colour codes to copy
+s Pick a colour or type it in any notation.
+s Copy the format you need.
+o Pick from screen: takes the colour under the pointer, in browsers that support it
+o Colour: HEX with 3, 4, 6 or 8 digits, rgb(), hsl(), hwb(), oklch(), oklab() or a name such as rebeccapurple
+l The CMYK values are worked out without a printer profile. Ask your print shop for exact ones.
+q What is OKLCH good for? | Its lightness matches what you see, so two colours with the same L look equally bright. That makes palettes easier.
+
+# contrast-check
+t Color contrast checker for WCAG AA and AAA
+d Check whether text is readable on its background. Get the contrast ratio and pass or fail for WCAG 2.2 AA and AAA. Free, offline.
+in Nothing
+out A ratio and pass or fail
+s Pick the text colour and the background colour.
+s Read the ratio and the result for each level.
+s Change a colour until it passes.
+o Swap colours: tries the pair the other way round
+l It compares two solid colours. For text on a photo, test the lightest and darkest spots behind it.
+q Which level do I need? | AA is the usual target: 4.5:1 for normal text, 3:1 for large text and for buttons and icons.
+
+# color-harmony
+t Color palette generator from one color
+d Build complementary, analogous, triadic, tetradic and monochrome palettes from one colour. Export CSS, SCSS, Tailwind or JSON. Free.
+in Nothing
+out CSS, SCSS, Tailwind, JSON
+s Pick a base colour.
+s Choose a scheme.
+s Copy the palette in the form you need.
+o Scheme: complementary, analogous, triadic, split-complementary, tetradic, square or monochrome
+o Colour format: HEX, RGB, HSL or OKLCH
+o Export as: CSS variables, SCSS variables, a Tailwind config, JSON or a plain list
+l The schemes follow the colour wheel. They do not check that text is readable: use the Contrast checker for that.
+q Which scheme is easiest to work with? | Analogous looks calm, complementary gives one strong accent. Triadic needs one leading colour, or it gets loud.
+
+# color-shades
+t Tailwind color shades generator, 50 to 950
+d Make an 11-step scale from 50 to 950 from one brand colour, as CSS variables, SCSS, Tailwind or JSON. Your exact colour stays in it. Free.
+in Nothing
+out CSS, SCSS, Tailwind, JSON
+s Pick your brand colour.
+s Type a name for the scale.
+s Copy the code.
+o Colour format: HEX, RGB, HSL or OKLCH
+o Export as: CSS variables, SCSS variables, a Tailwind config, JSON or a plain list
+o Name: used in the variable names, such as --brand-600
+l There are always eleven steps, evenly spaced to the eye.
+q Which step is my own colour? | The one nearest to it in lightness. The step is set to your exact colour, so the brand value is never changed.
+
+# css-gradient
+t CSS gradient generator: linear, radial, conic
+d Build a CSS gradient with as many colour stops as you like, see it live and copy the code. With presets. Free, no ads, offline.
+in Nothing
+out CSS
+s Start with a preset or your own colours.
+s Add stops, move them and set the angle.
+s Copy the CSS.
+o Type: linear, radial or conic
+o Angle: 0 to 360°
+o Add colour stop: each with a colour and a position in percent
+l The code starts with a plain background colour, for programs that do not know gradients.
+q Why does the middle of my gradient look grey? | Opposite colours mix to grey half way. Add a stop in the middle with a livelier colour.
+
+# box-shadow
+t CSS box-shadow generator, layered and smooth
+d Design a CSS box shadow with sliders for offset, blur, spread and opacity, or a soft 5-layer version. Copy the code. Free, offline.
+in Nothing
+out CSS
+s Move the sliders and watch the preview.
+s Switch on layers for a softer look.
+s Copy the CSS.
+o Blur and Spread: how soft and how large the shadow is
+o Inner shadow (inset): puts it inside the box
+o Layered, smoother shadow (5 layers): fades more like real light
+o Preview background: to test the shadow on your page's colour
+l Shadows hardly show on dark backgrounds. A thin light border works better there.
+q Do many layers slow a page down? | Not on a few cards. Avoid them on long lists and on things that move.
+
+# glassmorphism
+t Glassmorphism CSS generator
+d Make a frosted glass card with blur, tint, border and corner radius, see it live and copy the CSS. Free, no ads, works offline.
+in Nothing
+out CSS
+s Set the glass colour, opacity and blur.
+s Adjust the border and the corners.
+s Copy the CSS.
+o Blur: 0 to 40 px
+o Saturation: makes the colours behind the glass stronger
+o Border opacity: a light edge, so that the card stands out
+l The effect needs something colourful behind it. On a plain background it looks like a flat box.
+l Check that text on the glass stays readable where the background is lightest and darkest.
+q Which CSS property makes the glass? | backdrop-filter, which blurs what lies behind the element. All current browsers support it.
+
+# css-clamp
+t CSS clamp() calculator for fluid type
+d Get a clamp() value that grows a font from a smallest to a largest size between two screen widths. Live preview, in rem. Free, offline.
+in Nothing
+out CSS
+s Type the smallest and largest size.
+s Type the two screen widths.
+s Copy the font-size line.
+o Smallest size and Largest size: in px or rem
+o From screen width and To screen width: the size grows between them
+o Root font size: 16 px unless your page changes it
+o Preview screen width: shows the size at any width
+l Outside the two widths the size stays fixed.
+q Can I use it for spacing as well? | Yes. The same clamp() value works for margin, padding, gap and width.
+
+# px-rem
+t PX to REM converter, and back
+d Convert pixels to rem, em and pt and back for any root font size, with a table of common sizes. Copy with one click. Free, offline.
+in Nothing
+out Values to copy
+s Type a value and choose its unit.
+s Copy the result.
+o From: px, rem, em or pt
+o Root font size: 16 px by default
+l em depends on the element it is used in. Here it is worked out for the root size.
+q Why use rem? | Text in rem grows when a reader sets a larger font in the browser. Text in px does not.
+
+# svg-optimize
+t SVG optimizer and viewer: make SVG smaller
+d Clean and shrink SVG code from Illustrator, Figma or Inkscape and see the picture while you do. Removes scripts too. Free, no upload.
+in SVG
+out SVG
+s Paste SVG code or drop a file.
+s Choose what to remove and how many decimals to keep.
+s Compare the picture, then copy or save.
+o Decimal places for numbers: 2 is fine for icons; use more for large drawings
+o Remove comments, metadata and editor data: safe in nearly all cases
+o Remove unused id attributes: keep them if CSS or a script needs them
+l Scripts, event handlers and foreignObject are always removed.
+q Can it change how my icon looks? | Rounding can move a point slightly. If a curve looks off in the preview, raise the decimal places by one.
+
+# qr-code
+t QR code generator: free, no sign-up, no expiry
+d Make a QR code for a link or text and save it as SVG and PNG. Set colours, size and error correction. It holds your link itself and never expires.
+in Nothing
+out SVG, PNG
+s Type a link or any text.
+s Set colours and size if you like.
+s Save the SVG for print or the PNG for screens.
+o Ink and Background: keep the ink dark and the background light
+o Error correction: from L at 7 % to H at 30 %, for codes that may get dirty or carry a logo
+o PNG size (px): 512, 1024 or 2048
+l Once printed, the link cannot be changed, because it is in the code itself.
+l Long texts make dense codes that are hard to scan. Shorten the address if you can.
+q Will the code stop working one day? | Not the code. It does not go through a service of ours, so it works as long as your own page does.
+q How large should I print it? | At least 2 cm wide for reading at arm's length, and about a tenth of the distance for posters.
+
+# qr-wifi
+t Wi-Fi QR code generator, free and private
+d Make a QR code that joins guests to your Wi-Fi without typing the password. Print it or show it. The password never leaves your device.
+in Nothing
+out SVG, PNG
+s Type the network name exactly as it is shown.
+s Choose the security and type the password.
+s Print the code or save it.
+o Security: WPA/WPA2/WPA3, WEP or no password
+o Hidden network: for networks that do not show their name
+o Error correction: a higher level suits a printed card
+l Anyone who scans the code can read the password. Use a guest network for visitors.
+q How do guests use it? | They point the phone's camera at the code and tap the message. iPhones and Android phones both know this kind of code.
+
+# qr-vcard
+t vCard QR code generator for business cards
+d Put your name, company, phone, email and website in a QR code that people scan to save your contact. Free, SVG and PNG, no account.
+in Nothing
+out SVG, PNG
+s Fill in your details. Only the name is really needed.
+s Check the code with your own phone.
+s Save the SVG for your card or the PNG for a screen.
+o Company and Website: optional; fewer details give a simpler code
+o Error correction: from 7 to 30 %
+o PNG size (px): 512, 1024 or 2048
+l The details are in the code itself. When your number changes, you need a new code.
+q Does it work without internet? | Yes. The phone reads the contact straight from the code and offers to save it.
+
+# unit-convert
+t Unit converter: length, weight, temperature
+d Convert metres to feet, kilos to pounds, Celsius to Fahrenheit and much more. See every unit at once, up to 12 decimals. Free, offline.
+in Nothing
+out Values to copy
+s Choose a category.
+s Type a value and pick the two units.
+s Read the answer, or the table with every unit.
+o Category: length, weight, temperature, speed, area, volume, time, pressure, energy or angle
+o Swap units: turns the question round
+o Decimal places: 0 to 12
+l A month and a year are averages, 30.44 and 365.24 days.
+q How many kilometres is a mile? | 1.609344 exactly.
+
+# byte-size
+t KB, MB, GB converter: bytes and GiB too
+d Convert file sizes between bytes, KB, MB, GB, TB and KiB, MiB, GiB, or from bits. Type 1.5 GiB or 100 Mbit and see them all. Free.
+in A size
+out Values to copy
+s Type a size with its unit.
+s Read it in every unit.
+l KB, MB and GB count in thousands, as disk makers do. KiB, MiB and GiB count in 1,024s, as memory does.
+q Why does my 1 TB disk show as 931 GB? | Windows counts in 1,024s but writes GB. 1 TB is 1,000 billion bytes, which is 931 GiB. Nothing is missing.
+
+# timestamp
+t Unix timestamp converter: epoch to date
+d Turn a Unix timestamp into a date, or a date into a timestamp, in any time zone. Seconds and milliseconds are recognised. Free, offline.
+in Text
+out Dates to copy
+s Type a timestamp, a date or the word now.
+s Choose the time zone.
+s Copy the format you need.
+o Show time in: your time zone, UTC or any other
+o Use the current time: fills in this moment
+l Leap seconds are not counted, as in Unix time itself.
+q Is my number in seconds or milliseconds? | Ten digits are seconds and thirteen are milliseconds. The tool tells them apart by size.
+
+# date-diff
+t Days between dates calculator
+d Count the days, weeks, months and business days between two dates, or add days to a date. Free, instant, and it works offline.
+in Nothing
+out Numbers to copy
+s Pick the first and the last date.
+s Read the difference in days, weeks, months and working days.
+o Count the end day too: for stays and holidays, where both days count
+o Add days to the first date (optional): use a minus sign to go back
+l Business days are Monday to Friday. Public holidays are not left out.
+q How do I find a date 90 days from now? | Set the first date to today and type 90 under Add days.
+
+# aspect-ratio
+t Aspect ratio calculator: 16:9, 4:3 and more
+d Find the ratio of a width and height, or get the missing side for a new size. With presets for screens and social media. Free, offline.
+in Nothing
+out Sizes to copy
+s Type a width and height, or pick a ratio.
+s Type a new width or height. The other side follows.
+s Copy the size.
+o New width (optional): gives the height that keeps the shape
+o New height (optional): gives the width
+l Results are rounded to whole pixels where a size does not divide evenly.
+q What is the ratio of 1920 × 1080? | 16:9, the shape of most screens and videos. Turned on its side it is 9:16, the shape of stories and short videos.
+
+# percent-calc
+t Percentage calculator: change, discount, tip
+d Work out X % of a number, the percent change between two numbers, a discount or a tip. The formula is shown with the answer. Free.
+in Nothing
+out The answer and the formula
+s Choose the question.
+s Type the two numbers.
+s Read the answer and how it was worked out.
+o What is X% of Y?: for tax, tips and shares
+o Percent change from X to Y: for prices and results
+o Decrease X by Y%: for a discount
+o X is Y% of what number?: finds the price before a percentage
+l One step at a time. For two discounts in a row, use the first result as the new number.
+q Is 20 % off and then 10 % off the same as 30 % off? | No, it is 28 %. The second discount is taken from the lower price.
+
+# loan-calc
+t Loan calculator with yearly schedule, free
+d Work out the monthly payment, total interest and yearly balance of a loan, or how savings grow with compound interest. Save it as CSV.
+in Nothing
+out The result and a CSV schedule
+s Type the amount, the yearly rate and the years.
+s Read the monthly payment and the total interest.
+s Save the schedule as CSV if you need it.
+o Loan amount: without fees
+o Annual interest rate (%): a fixed rate
+o Years: parts of a year work too
+o Schedule (CSV): the payments as a table
+l It assumes a fixed rate and equal monthly payments. Fees, insurance and changing rates are not included.
+l This is arithmetic, not financial advice.
+q Why does so much of my first payments go to interest? | Interest is worked out on what you still owe, which is highest at the start. The table shows how the share falls each year.
+
+# timer
+t Pomodoro timer, stopwatch and countdown
+d A stopwatch with laps, a countdown and a 25/5 focus timer with a sound at the end. In your browser, without an account or ads.
+in Nothing
+out Nothing to save
+s Choose Stopwatch, Countdown or Pomodoro.
+s Set the minutes.
+s Press Start.
+o Mode: stopwatch, countdown or Pomodoro
+o Focus minutes and Break minutes: 25 and 5 unless you change them
+o Lap: notes a time without stopping the clock
+l Keep the tab open, or the end sound cannot play.
+q What is the Pomodoro method? | Work on one thing for 25 minutes, rest for 5, and repeat. After four rounds take a longer break.
+
+# random-picker
+t Random picker: names, dice and coin flip
+d Pick a random name from a list, roll dice or flip a coin, with your device's secure random source. Fair, free and offline.
+in Text, CSV
+out The pick
+s Type one choice per line, or choose dice or a coin.
+s Set how many to pick.
+s Press Pick.
+o Mode: pick from a list, roll dice or flip a coin
+o How many to pick: 1 to 100
+o Never pick the same entry twice: for drawing several winners
+o Sides per die: 2 to 1,000
+l A name that is in the list twice has twice the chance. Remove duplicates with Sort & dedupe lines first.
+q Is the draw really fair? | Every entry has the same chance. The numbers come from the secure random source that is also used for passwords.
+
+# ai-transcribe
+t Transcribe audio to text, free and private
+d Turn speech in audio or video into text or SRT and VTT subtitles. The Whisper model runs in your browser, so recordings are not uploaded.
+in MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM, MKV
+out Text, SRT, VTT
+s Download the model once: 154 MB, or 293 MB for the more accurate one.
+s Drop a recording and choose the spoken language, or let it be detected.
+s Start it, then copy the text or save the subtitles.
+o Model: tiny is faster, base is more accurate
+o Spoken language: detected by itself, or chosen from the list
+l Recordings up to 1 hour.
+l Names, numbers, accents and noisy rooms cause mistakes. Read the text before you use it.
+q Are my recordings sent to a server? | No. Only the model is downloaded, from huggingface.co. The recording stays on your device.
+q How do I put the subtitles on a video? | Save them as SRT and import them in the Video editor, or upload the SRT beside your video.
+
+# ai-upscale
+t Upscale an image 2× or 4× with AI, free
+d Enlarge a photo or drawing two or four times with sharper edges. The Real-ESRGAN model runs on your device, with no upload and no credits.
+in PNG, JPEG, WebP, BMP, GIF
+out PNG, JPEG, WebP
+s Download the model once, 4.9 MB.
+s Drop a picture and choose 2× or 4×.
+s Start it and compare the result.
+o Enlarge: 2× doubles width and height, 4× makes them four times as long
+o Save as: PNG, JPEG or WebP
+l Pictures up to 2 megapixels. A picture that size takes two to three minutes on a recent computer.
+l The added detail is invented. Do not rely on it for evidence or for reading small text.
+q Can it fix a blurry photo? | It sharpens edges and cleans up compression marks. It cannot bring back a face that was only a few pixels wide.
+
+# ai-stems
+t Vocal remover: split vocals and instruments
+d Take a song apart into vocals, drums, bass and other, or make a karaoke track. The model runs in your browser, with no upload or queue.
+in MP3, M4A, AAC, WAV, FLAC, Ogg, Opus, MP4, MOV, WebM, MKV
+out WAV
+s Download the model once: 36 MB for vocals, 107 MB more for drums, bass and other.
+s Drop a song and choose what you need.
+s Start it, listen and save the parts.
+l Songs up to 10 minutes.
+l Some of the voice stays in the music and the other way round, most of all with echo and heavy effects.
+q How do I make a karaoke version? | Choose the version without vocals. It needs only the smaller model.
+q May I publish the result? | Splitting a song does not change who owns it. For private practice that rarely matters, for publishing it does.
+
+# apple-ocr-pdf
+t OCR PDF: make a scanned PDF searchable
+d Add a text layer to a scanned PDF so you can search, select and copy. For English and other plain Latin text. Runs on your device, no upload.
+in PDF
+out PDF with a text layer
+s Accept the model's licence and download it once, 12.2 MB.
+s Drop a scanned PDF.
+s Choose the resolution and start it. The pages look the same, with text behind them.
+o Recognition resolution: 200 DPI is faster, 300 DPI is safer, 400 DPI is for small print
+o Also re-read pages that already have text: when the old text layer is bad
+l It reads plain Latin letters only. Accented letters and other scripts, such as Arabic, Bangla or Chinese, come out wrong.
+l Handwriting is not read reliably.
+q Does the scan change? | No. The picture stays as it is, and the text is placed invisibly on top of the words.
+q How do I get a Word file from a scan? | Run this first and then PDF to Word, or use Scan to Word or Markdown for a single page.
+
+# apple-ocr-doc
+t Image to text (OCR): photo to Word, free
+d Read the text in a photo or scan of a page and save it as text, Markdown or Word. English letters only. Runs on your device, no upload.
+in PNG, JPEG, WebP, TIFF, BMP
+out Text, Markdown, DOCX
+s Accept the model's licence and download it once, 12.2 MB.
+s Drop a photo of a page.
+s Start it, check the text and save it.
+l It reads plain Latin letters only. Accented letters and other scripts come out wrong.
+l One picture at a time. For many pages make a PDF and use Scan to searchable PDF.
+q How do I take a photo that works? | Hold the phone straight above the page, use even light without shadows, and fill the picture with the page.
+q Can it read handwriting? | Not reliably. It was made for printed text.
+
+# apple-lift
+t Remove the background from a photo, free
+d Cut out a person, pet or object and get a transparent PNG. The model runs on your device, so the photo is not uploaded. No sign-up.
+in PNG, JPEG, WebP, BMP, TIFF
+out PNG
+s Download the model once, 4.6 MB.
+s Drop a photo.
+s Choose soft or hard edges, press Remove background and save.
+o Edges: soft keeps hair and fur, hard gives a clean cut
+l It looks for the main subject. Busy scenes with several people or thin parts, such as spokes and branches, need touching up.
+q How do I put in a new background? | Open the cut-out in the Image editor and add a colour or a photo as a layer behind it.
+q My picture is a logo on white. Is this the right tool? | Remove solid background is better for that. It keeps sharp edges and needs no model.
+
+
+#pair png-to-jpg
+t PNG to JPG converter, free, many at once
+d Convert PNG images to JPG in your browser. Set the quality, convert many at once and save them together. No upload, no sign-up, no watermark.
+s Drop your PNG files. JPG is already chosen.
+s Change the quality under Options if you like. 85 % suits photos and screens.
+s Press Convert and save the JPGs.
+o Quality: lower makes smaller files with more visible damage
+o Largest side: also scales big pictures down
+l JPG has no transparency. Clear areas become white.
+l Text and sharp lines get faint smudges in JPG. Keep screenshots and logos as PNG.
+q Will the file be smaller? | For photos, much smaller. For flat graphics with few colours, a PNG can be the smaller one.
+
+#pair jpg-to-png
+t JPG to PNG converter, free and lossless
+d Convert JPG photos to PNG in your browser, without further loss of quality. Many files at once, no upload and no account needed.
+s Drop your JPG files. PNG is already chosen.
+s Press Convert.
+s Save the PNGs one by one or together.
+o Largest side: also scales the picture down
+l The PNG is usually several times larger, because it stores every pixel exactly.
+l Converting does not repair damage that is already in the JPG, and it does not make the background transparent.
+q Why would I convert a JPG to PNG? | When a program or form asks for PNG, or when you will edit and save the picture many times and want no loss at each save.
+q How do I get a transparent background? | Use Remove solid background for logos and Lift Subject for photos.
+
+#pair png-to-webp
+t PNG to WebP converter that keeps transparency
+d Convert PNG images to WebP for smaller, faster web pages. Transparency is kept and you set the quality. Many at once, no upload.
+s Drop your PNG files. WebP is already chosen.
+s Set the quality under Options. 80 to 90 % is right for most pages.
+s Press Convert and save.
+o Quality: at 100 % very little is lost, below 60 % edges get soft
+o Largest side: a picture wider than your page only wastes data
+l This makes WebP with some loss. Keep the PNG as your original.
+q Do all browsers show WebP? | All current ones do. Some older desktop programs and email clients do not.
+q Is the transparent background kept? | Yes. That is the main reason to choose WebP over JPG for logos and cut-outs.
+
+#pair jpg-to-webp
+t JPG to WebP converter for faster websites
+d Convert JPG photos to WebP to cut the size of a web page. Set the quality, convert a whole batch in your browser. Free, no upload.
+s Drop your JPG files. WebP is already chosen.
+s Set the quality. Start with 80 % and compare.
+s Press Convert and save.
+o Quality: 10 to 100 %
+o Largest side: 1920 px is enough for a full-width photo on most pages
+l The photo is compressed a second time, so start from the best JPG you have.
+l A JPG that is already strongly compressed may not get smaller.
+q How much smaller is WebP? | Often a quarter to a third at a similar look. It depends on the photo, so compare the sizes shown after converting.
+
+#pair webp-to-jpg
+t WebP to JPG converter, free, no upload
+d Turn WebP pictures saved from the web into JPG files that every program opens. Many at once, in your browser, with nothing uploaded.
+s Drop your WebP files. JPG is already chosen.
+s Press Convert.
+s Save the JPGs one by one or together.
+o Quality: 85 % by default; raise it if the picture has fine detail
+l Transparent areas become white. Choose PNG to keep them.
+l An animated WebP gives one still picture.
+q Why do pictures I save from websites end in .webp? | Sites use WebP because it loads faster. Some older programs and upload forms do not accept it, and JPG works in all of them.
+
+#pair webp-to-png
+t WebP to PNG converter, transparency kept
+d Convert WebP images to PNG without losing detail or the transparent background. Convert many at once in your browser. Free, no upload.
+s Drop your WebP files. PNG is already chosen.
+s Press Convert.
+s Save the PNGs.
+o Largest side: scales the picture down as well
+l The PNG will be larger than the WebP.
+l An animated WebP gives one still picture.
+q JPG or PNG? | PNG for stickers, logos, screenshots and anything transparent. JPG for photos, since it is much smaller.
+q Is anything lost? | No. PNG stores every pixel of the WebP exactly, so only the size of the file changes.
+
+#pair avif-to-jpg
+t AVIF to JPG converter, free, in your browser
+d Open AVIF images and save them as JPG for programs that cannot read AVIF. Many at once, with a quality setting, and no upload.
+s Drop your AVIF files. JPG is already chosen.
+s Press Convert.
+s Save the JPGs.
+o Quality: 85 % by default
+l Transparency becomes white, and HDR brightness is reduced to normal colours.
+q What is AVIF? | A newer picture format that makes very small files. Browsers show it, but many photo programs, printers and forms do not take it yet. JPG opens everywhere.
+
+#pair avif-to-png
+t AVIF to PNG converter, free and lossless
+d Convert AVIF images to PNG with their transparency, ready for editing. Runs in your browser for many files at once, without an upload.
+s Drop your AVIF files. PNG is already chosen.
+s Press Convert.
+s Save the PNGs.
+o Largest side: scales the picture down as well
+l The PNG can be ten times the size of the AVIF, because it is stored without loss.
+q When is PNG better than JPG here? | When the AVIF is transparent, or when you will edit it further and do not want a second loss.
+
+#pair heic-to-png
+t HEIC to PNG converter for iPhone photos
+d Convert HEIC photos from an iPhone or iPad to PNG without another loss of quality, for editing or upload. Several at once, no upload.
+s Drop your HEIC photos. PNG is already chosen.
+s Press Convert.
+s Save the PNGs.
+l Your browser has to be able to read HEIC: use Safari, or Chrome or Edge on a Mac or Windows PC.
+l A PNG of a phone photo is large, often 15 MB or more. For sending or printing, HEIC to JPEG is the better choice.
+q Is a Live Photo converted too? | The still picture is. The short video of a Live Photo is a separate file.
+
+#pair tiff-to-jpg
+t TIFF to JPG converter, free, no upload
+d Convert TIF and TIFF scans and photos to small JPG files you can email or view anywhere. Runs in your browser, with nothing uploaded.
+s Drop your TIFF files. JPG is already chosen.
+s Set the quality. Use 90 % or more for scans with small text.
+s Press Convert and save.
+o Quality: 10 to 100 %
+o Largest side: brings very large scans down to screen size
+l JPG has 8 bits per colour. TIFFs with 16 bits lose the extra range.
+q Why do browsers not show my TIFF? | TIFF is made for scanners and print. Only Safari shows it, which is why a JPG copy helps.
+
+#pair psd-to-png
+t PSD to PNG converter without Photoshop
+d Open a Photoshop file and save it as a PNG, transparent areas included. No Photoshop needed, no account, and the file is not uploaded.
+s Drop your PSD files. PNG is already chosen.
+s Press Convert.
+s Save the PNGs.
+l The result is the finished picture as Photoshop saved it. Layers are not saved one by one.
+l A PSD that was saved without Maximize compatibility may have no finished picture inside.
+q Can I open the layers? | Not here. This gives you the picture as it looks in Photoshop, which is what you need to preview or share a design.
+
+#pair svg-to-pdf
+t SVG to PDF converter, free, stays sharp
+d Turn SVG drawings, logos and charts into PDF files for print or sharing. Runs in your browser, with no upload and no design program.
+s Drop your SVG files. PDF is already chosen.
+s Press Convert.
+s Save the PDFs.
+l Pictures and fonts that the SVG loads from the web are not fetched. Turn text into paths first if it uses a special font.
+q Why send a PDF and not the SVG? | Print shops and offices can open a PDF without special software, and the page size is fixed.
+
+#pair pdf-to-jpg
+t PDF to JPG: save each page as an image
+d Turn every page of a PDF, or only some, into JPG pictures at 72, 150 or 300 DPI. In your browser, with no upload and no page quota.
+s Drop your PDF. JPG is already chosen.
+s Under Options choose the pages and the resolution.
+s Press Convert. You get one JPG per page.
+o Resolution: 72 DPI for screens, 150 for general use, 300 for print
+o Pages: for example 1-3, 7; empty means all
+o Quality: for small text use 90 % or more
+l The text in the pictures cannot be selected or searched.
+q I want the photos inside the PDF, not the pages. | Use Extract images from PDF. It saves the original pictures at their full size.
+
+#pair pdf-to-png
+t PDF to PNG: sharp images of each page
+d Convert PDF pages to PNG images with crisp text, at up to 300 DPI. Pick the pages you need. In your browser, with nothing uploaded.
+s Drop your PDF. PNG is already chosen.
+s Under Options choose the pages and the resolution.
+s Press Convert. You get one PNG per page.
+o Resolution: 72, 150 or 300 DPI; 150 looks sharp on a normal screen
+o Pages: for example 2-5; empty means all
+l A page with large photos makes a large PNG. JPG is smaller for those.
+q PNG or JPG for a page of text? | PNG. Letters and lines stay clean, and a page that is mostly white is small as a PNG as well.
+
+#pair pdf-to-html
+t PDF to HTML converter, free, in your browser
+d Turn a PDF into an HTML page with headings, paragraphs, tables and pictures that flow on any screen. Free, and the PDF is not uploaded.
+s Drop your PDF. HTML is already chosen.
+s Press Convert.
+s Save the HTML file and open it in a browser or editor.
+l The text flows like a web page. It is not a copy of the printed layout.
+l A scanned PDF has no text to convert. Run Scan to searchable PDF first.
+q What is it good for? | Putting a report or handbook on a website, and reading a PDF on a phone without zooming.
+
+#pair pdf-to-markdown
+t PDF to Markdown converter for notes and AI
+d Convert a PDF to Markdown with headings, lists and tables, for notes, wikis or a language model. Free, private and in your browser.
+s Drop your PDF. Markdown is already chosen.
+s Press Convert.
+s Save the .md file.
+l Columns, headers and footers are sorted by position, so check the order in complex layouts.
+l Scans need Scan to searchable PDF first.
+q Why Markdown and not plain text? | Markdown keeps the structure: a model or a wiki can tell a heading from a paragraph and a table from a list.
+
+#pair pdf-to-epub
+t PDF to EPUB converter for e-readers, free
+d Convert a PDF to an EPUB e-book with text that fits your e-reader or phone and can be made larger. Free, with no upload or account.
+s Drop your PDF. EPUB is already chosen.
+s Press Convert.
+s Save the EPUB and send it to your reader.
+l It works best for books and articles that are mostly text. Forms, slides and comics stay better as PDF.
+l Protected e-books from a store cannot be converted.
+q Can a Kindle read EPUB? | Yes, through Amazon's Send to Kindle, which accepts EPUB files.
+
+#pair excel-to-pdf
+t Excel to PDF: convert XLSX and ODS, free
+d Turn an Excel workbook into a PDF you can print or send, with no Excel installed. All sheets, in your browser, without an upload.
+s Drop your workbook. PDF is already chosen.
+s Press Convert.
+s Save the PDF.
+l Charts, macros and print areas are not carried over.
+l Formulas appear as their last saved values.
+l A very wide table is hard to fit on a page. Hide or delete columns you do not need first.
+q Does it work with old .xls files? | Yes, and with ODS from LibreOffice too.
+
+#pair csv-to-excel
+t CSV to Excel: convert CSV to XLSX, free
+d Turn a CSV or TSV file into a real Excel workbook, so columns and accents come out right. In your browser, no Excel needed, no upload.
+s Drop your CSV files. XLSX is already chosen.
+s Press Convert.
+s Open the workbook in Excel, LibreOffice or Google Sheets.
+l A CSV has no formatting, so the workbook has plain cells. Set widths and formats in the Spreadsheet editor.
+q Why not open the CSV in Excel directly? | Excel guesses the separator and the character set by your country settings. That is how a file ends up in one column or with broken accents.
+
+#pair json-to-excel
+t JSON to Excel converter: JSON to XLSX, free
+d Turn a JSON list of records into an Excel workbook with one row per record and one column per key. In your browser, with no upload.
+s Drop your JSON file. XLSX is already chosen.
+s Press Convert.
+s Open the workbook in Excel, LibreOffice or Google Sheets.
+l It works for a list of objects. Deeply nested data does not fit a table well: flatten it first with Flatten / unflatten JSON.
+q What happens when a record lacks a key? | The cell in that column stays empty.
+
+#pair xls-to-xlsx
+t XLS to XLSX converter: update old Excel files
+d Convert old Excel 97-2003 .xls workbooks to .xlsx, every sheet included. No Excel needed. Free, in your browser, with no upload.
+s Drop your .xls files. XLSX is already chosen.
+s Press Convert.
+s Save the new workbooks.
+l Macros and charts are not carried over. Keep the old file if it has them.
+l Formulas are saved as their last values, so change numbers in the original if others depend on them.
+q Why convert at all? | New versions of Excel open .xls in a limited mode, many web services refuse it, and .xlsx files are smaller and hold more than 65,536 rows.
+
+#pair xml-to-json
+t XML to JSON converter, free and private
+d Convert XML files, feeds and exports to JSON in your browser. Elements, attributes and text are kept. Free, and nothing is uploaded.
+s Drop your XML file. JSON is already chosen.
+s Press Convert.
+s Save the JSON.
+l XML can mix text and elements in ways JSON has no direct form for, so check mixed content.
+l External entities and linked files are never loaded.
+q How do I make the JSON easier to read? | Open it in JSON formatter, or take out one part with JSONPath query.
+
+#pair doc-to-docx
+t DOC to DOCX converter: update old Word files
+d Convert old Word 97-2003 .doc files to .docx that current programs open and edit. No Word needed, no upload. Free, several at once.
+s Drop your .doc files. DOCX is already chosen.
+s Press Convert.
+s Save the DOCX files.
+l Text, headings and tables come across. Drawings, text boxes and macros may not, so compare with the original.
+l Files with a password cannot be opened.
+q How do I get a PDF from a .doc? | Open Convert anything, drop the file and choose PDF.
+
+#pair odt-to-docx
+t ODT to DOCX: LibreOffice to Word, free
+d Convert OpenDocument text from LibreOffice or OpenOffice to a Word DOCX. Free, in your browser, with no upload and no Office needed.
+s Drop your ODT files. DOCX is already chosen.
+s Press Convert.
+s Save the DOCX files.
+l Styles are matched as closely as Word allows. Macros and some drawings are left out.
+q Can Word open ODT without converting? | Newer versions can, but many upload forms, employers and schools accept only DOCX.
+q I need a PDF instead. | Use Word to PDF. It takes ODT files as well, and a PDF looks the same on every computer.
+
+#pair markdown-to-word
+t Markdown to Word: convert MD to DOCX, free
+d Turn a Markdown file into a Word document with real headings, lists, tables and code. Free, in your browser, with nothing uploaded.
+s Drop your .md files. DOCX is already chosen.
+s Press Convert.
+s Open the DOCX in Word, LibreOffice or Google Docs.
+l Headings use Word's own heading styles, so you can change the look of all of them at once.
+l Pictures linked from the web are not loaded.
+q I wrote text with an AI chat. Does this help? | Yes. Chats write Markdown. Save the answer as a .md file and convert it, and the headings and tables come out as Word ones.
+
+#pair epub-to-pdf
+t EPUB to PDF converter for printing, free
+d Convert an EPUB e-book to a PDF for printing, notes or a device without an e-reader. In your browser, with no upload or account.
+s Drop your EPUB files. PDF is already chosen.
+s Press Convert.
+s Save the PDF.
+l Books with copy protection from a store cannot be opened.
+l Page numbers are new. An EPUB has no fixed pages.
+q Can I change the letter size? | Not in the PDF. Open the EPUB in the Document editor, set the size there and export a PDF.
+q Are pictures and chapters kept? | Yes. Each chapter starts under its heading, and pictures stay where they are in the text.
+
+#pair mov-to-mp4
+t MOV to MP4: convert without quality loss
+d Turn a MOV from an iPhone, Mac or camera into an MP4 in seconds. The video is copied, not compressed again. Free, with no upload.
+s Drop your MOV files. MP4 is already chosen.
+s Press Convert.
+s Save the MP4s.
+l An MP4 can hold H.264, HEVC, AV1 and VP9 video. MOVs in ProRes do not fit.
+l A MOV in HEVC becomes an MP4 in HEVC. If your player cannot show that, use Compress video to make H.264.
+q Why is it so fast? | MOV and MP4 are close relatives. The same picture and sound are put in a new wrapper, without being encoded again.
+
+#pair mkv-to-mp4
+t MKV to MP4: convert fast, without quality loss
+d Turn an MKV into an MP4 that phones, TVs and editors open. The streams are copied, so it takes seconds. Free, with no upload.
+s Drop your MKV files. MP4 is already chosen.
+s Press Convert.
+s Save the MP4s.
+l An MP4 cannot hold everything an MKV can. Sound in Opus and AAC fits; when a track does not fit, the tool says so.
+q OBS records in MKV. Is this the right way to edit it? | Yes. Recording in MKV is safe if the program crashes, and an MP4 copy opens in nearly every editor.
+
+#pair m4a-to-mp3
+t M4A to MP3 converter for voice memos, free
+d Convert M4A voice memos and music to MP3 that plays on anything. Choose the bitrate, convert many at once, with no upload.
+s Drop your M4A files. MP3 is already chosen.
+s Choose a bitrate under Options. 128 is enough for speech.
+s Press Convert and save.
+o Bitrate: 64 to 320 kbit/s; use 192 or more for music
+l The sound is compressed a second time. At 192 kbit/s and up you will hardly hear it.
+l Songs with copy protection cannot be opened.
+q Why does my car or radio not play M4A? | Older players know only MP3. That is the reason to convert, since M4A sounds at least as good.
+
+#pair wav-to-mp3
+t WAV to MP3 converter, free, up to 320 kbit/s
+d Make large WAV recordings small enough to send by converting them to MP3, from 64 to 320 kbit/s. Many at once, with no upload.
+s Drop your WAV files. MP3 is already chosen.
+s Choose a bitrate under Options.
+s Press Convert and save.
+o Bitrate: 320 for the best sound, 192 for music on the go, 96 to 128 for speech
+l MP3 leaves out sound you can hardly hear. Keep the WAV if you want to edit later.
+q How much smaller is the MP3? | CD-quality WAV runs at 1,411 kbit/s. At 128 kbit/s the MP3 is about a tenth of the size.
+
+#pair flac-to-mp3
+t FLAC to MP3 converter, free, no upload
+d Convert FLAC music to MP3 for phones, cars and players that do not know FLAC. Up to 320 kbit/s, many files at once, on your device.
+s Drop your FLAC files. MP3 is already chosen.
+s Choose a bitrate under Options. 320 is the best an MP3 can do.
+s Press Convert and save.
+o Bitrate: 64 to 320 kbit/s
+l FLAC is lossless and MP3 is not. Keep the FLAC files as your archive.
+q Which bitrate should I take? | 256 or 320 kbit/s if there is room. Most people cannot tell 192 from the original on ordinary headphones.
+
+#pair mp3-to-wav
+t MP3 to WAV converter, free, 16 to 32-bit
+d Convert MP3 to uncompressed WAV for audio editors, samplers and phone systems. Choose the sample format and rate. No upload.
+s Drop your MP3 files. WAV is already chosen.
+s Set the sample format and rate under Options if your device asks for certain ones.
+s Press Convert and save.
+o Sample format: 16-bit works everywhere; 24-bit and 32-bit float are for editing
+o Sample rate: 44.1 kHz for CDs, 48 kHz for video
+l A WAV does not sound better than the MP3 it came from. It only is about ten times larger.
+q Why would I need a WAV then? | Some editors, samplers, telephone systems and CD programs take only WAV, and saving a WAV again and again loses nothing.
+
+#pair 7z-to-zip
+t 7Z to ZIP converter, free, nothing to install
+d Turn a .7z archive into a .zip that Windows, Mac and phones open without extra software. In your browser, with nothing uploaded.
+s Drop your .7z files. ZIP is already chosen.
+s Press Convert.
+s Save the ZIP.
+l The ZIP is often larger, because 7z compresses more strongly.
+l Archives with a password cannot be opened.
+q I only need the files inside. | Use Open 7z & TAR archives. It unpacks the archive without making a new one.
+q Why not send the 7z itself? | Windows before version 11, phones and most mail programs cannot open 7z without an extra app. ZIP works everywhere.
+
+#pair ttf-to-woff2
+t TTF to WOFF2 converter for web fonts, free
+d Convert TTF or OTF fonts to WOFF2, the small format for web pages. In your browser, several at once, without uploading your fonts.
+s Drop your TTF or OTF files. WOFF2 is already chosen.
+s Press Convert.
+s Put the .woff2 file on your site and name it in @font-face.
+l Check the font's licence. Many allow desktop use but not use on a website.
+q Do I still need WOFF or TTF on my site? | No. Every current browser reads WOFF2, and the file is much smaller than a TTF.
+
+#pair woff2-to-ttf
+t WOFF2 to TTF converter, free, no upload
+d Turn a WOFF2 web font back into a TTF you can install or open in a font editor. In your browser, and your fonts are not uploaded.
+s Drop your WOFF2 files. TTF is already chosen.
+s Press Convert.
+s Open the TTF to install it.
+l It works for fonts with TrueType outlines. Fonts with PostScript outlines have to become OTF, which Convert anything offers.
+l Check that the font's licence lets you install it.
+q Is anything lost? | No. WOFF2 is a compressed form of the same font, so the letters are identical.

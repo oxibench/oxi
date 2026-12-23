@@ -26,10 +26,14 @@
     try { m = localStorage.getItem("oxi-mode"); } catch (e) { m = null; }
   }
   if (m !== "advanced") m = "simple";
+  /* The website's own pages (scripts/pages.mjs): the developer page is part of the home page only, so a tool's address
+     always opens the tool. at = the page's name, "" on the home page. */
+  var at = d.hasAttribute("data-pages") ? location.pathname.split("/").pop().replace(/^index\.html$/, "") : "";
+  if (at) m = "simple";
   d.setAttribute("data-mode", m);
   d.classList.add("js");
   /* A deep link (#/t/…, #/tools, …): simple.js renders it; hide the home hero until then. */
-  if (m === "simple" && /^#\/./.test(location.hash)) d.setAttribute("data-route", "deep");
+  if (m === "simple" && (/^#\/./.test(location.hash) || (at && d.getAttribute("data-page") === "home"))) d.setAttribute("data-route", "deep");
 
   /* simple.js fills the home blocks (Studio, Popular tools, categories, Jump back in) after the first paint. Until it
    * is done they are not painted (invisible boxes cause no layout shift); the hero is, so the first paint is not

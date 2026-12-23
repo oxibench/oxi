@@ -573,7 +573,7 @@ html.theme-fading::view-transition-new(*) { animation: theme-in 260ms var(--ease
 .footer__brand p { margin-top: 12px; max-width: 320px; font-size: 14px; line-height: 22px; color: var(--text-secondary); }
 .footer__cols { display: flex; gap: 56px; flex-wrap: wrap; }
 .footer__cols div { display: grid; gap: 8px; align-content: start; }
-.footer__cols h4 { font: 600 11px/14px var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary); margin-bottom: 4px; }
+.footer__cols h3 { font: 600 11px/14px var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary); margin-bottom: 4px; }
 .footer__cols a { font-size: 14px; color: var(--text-secondary); transition: color var(--dur-fast) var(--ease-standard); }
 .footer__cols a:hover { color: var(--text-primary); }
 .footer__base { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--text-tertiary); }

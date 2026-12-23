@@ -14,11 +14,14 @@
 //               bytes on the wire and JS bytes, requests, and what the service worker fetches in the background after load
 //   warm load   the same URL again once the service worker is active: the same metrics
 //   route open  home -> #/t/pdf-compress inside the app, until the drop zone is on screen
+//   cold pages  four pages people land on from a search (a tool, a category, an editor, a conversion on a phone),
+//               once each; CLS < 0.1 there, Google's "good"
 //   engine      press Run on Compress PDF (a 3-page generated PDF) until the result is listed:
 //               with the module not yet downloaded ("cold module") and with it cached ("warm module")
 //
 // Budgets (cold and warm): LCP < 2000 ms, TBT < 200 ms, CLS < 0.05; warm LCP < 1000 ms; app ready (simple.js rendered)
 // < 2500 ms cold, < 1200 ms warm; engine warm module < 2500 ms.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,6 +47,11 @@ if (!root) {
   say('staging the live site into a temp folder (hashed engine, build stamp)…');
   stageSite(path.join(tmp, 'site'), { log: say });
   root = path.join(tmp, 'site');
+  // One page per tool, then the stamp again, as server/deploy.sh does.
+  for (const a of [['pages.mjs', root], ['stage-engine.mjs', '--stamp-only', '--site', root, '--out', path.join(root, 'engine')]]) {
+    const r = spawnSync(process.execPath, [path.join(siteDir, 'scripts', a[0]), ...a.slice(1)], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`${a[0]} failed: ${r.stderr || r.stdout}`);
+  }
 }
 root = path.resolve(root);
 
@@ -89,7 +97,7 @@ async function routeOpen(page, id) {
   return page.ev(`new Promise((resolve) => {
     const t0 = performance.now();
     const tick = () => {
-      if (document.querySelector('.sx-th') && location.hash === '#/t/${id}') return resolve(performance.now() - t0);
+      if (document.querySelector('.sx-th') && (location.hash === '#/t/${id}' || location.pathname !== '/')) return resolve(performance.now() - t0);
       if (performance.now() - t0 > 20000) return resolve(null);
       requestAnimationFrame(tick);
     };
@@ -154,9 +162,24 @@ async function oneRun(i) {
   return out;
 }
 
+/** A visitor from a search result: a tool's own page, in a new browser. */
+const PAGES = [['compress-pdf', 1440, 900], ['image-tools', 1440, 900], ['image-editor', 1440, 900], ['png-to-webp', 390, 844]].filter(([n]) => fs.existsSync(path.join(root, `${n}.html`)));
+async function coldPage([name, width, height]) {
+  const server = await startServer(root, { compress: true });
+  const browser = await launchChrome();
+  try {
+    await browser.setCpu(CPU);
+    await browser.setNetwork(NET);
+    return { name, width, ...(await measureLoad(await browser.newPage({ width, height, mobile: width < 600 }), server, server.url + name, 3000)) };
+  } finally { await browser.close(); await server.close(); }
+}
+
 const runs = [];
 say(`measuring ${root}\n  ${RUNS} run(s), CPU ${CPU}x${NET ? `, network ${(NET.downloadThroughput * 8 / 1e6).toFixed(0)} Mbps / ${NET.latency} ms RTT` : ', network unthrottled'}`);
 for (let i = 0; i < RUNS; i++) runs.push(await oneRun(i));
+
+const landed = [];
+for (const p of PAGES) landed.push(await coldPage(p));
 
 const med = (get) => { const v = runs.map(get).filter((x) => x != null && Number.isFinite(x)); return v.length ? median(v) : null; };
 const S = {
@@ -179,6 +202,7 @@ row('requests', S.cold.requests, S.warm.requests, (v) => v ?? 'n/a');
 say(`  first visit, everything fetched until the service worker is done: ${fmtKB(S.cold.total)} (page + background precache ${fmtKB(S.cold.background)}); warm load: ${S.warm.requests} request(s), ${S.warm.revalidated} revalidation(s) (304)`);
 say(`\n  open tool route (home -> Compress PDF): ${fmtMs(S.routeOpen)}`);
 say(`  Compress PDF, Run -> result: cold module ${fmtMs(S.engine.cold)} (${fmtKB(S.engine.coldBytes)} fetched), warm module ${fmtMs(S.engine.warm)} (${fmtKB(S.engine.warmBytes)} fetched)`);
+for (const l of landed) say(`  cold /${l.name} at ${l.width}: LCP ${fmtMs(l.lcp)}, app ready ${fmtMs(l.ready)}, TBT ${fmtMs(l.tbt)}, CLS ${l.cls}${l.shifts?.length ? ` ${JSON.stringify(l.shifts)}` : ''}, ${fmtKB(l.bytes)}`);
 const errs = runs.flatMap((r) => r.errors);
 if (errs.length) say(`  console errors: ${[...new Set(errs)].slice(0, 3).join(' | ')}`);
 
@@ -193,6 +217,9 @@ need(S.warm.tbt != null && S.warm.tbt < BUDGET.tbt, `warm TBT ${fmtMs(S.warm.tbt
 need(S.cold.cls != null && S.cold.cls < BUDGET.cls, `cold CLS ${S.cold.cls} >= ${BUDGET.cls}`);
 need(S.warm.cls != null && S.warm.cls < BUDGET.cls, `warm CLS ${S.warm.cls} >= ${BUDGET.cls}`);
 need(S.engine.warm != null && S.engine.warm < BUDGET.engineWarm, `engine warm module ${fmtMs(S.engine.warm)} >= ${BUDGET.engineWarm} ms`);
+need(!tmp || landed.length === 4, 'the pages of the tools were not measured');
+need(S.routeOpen != null, 'the tool did not open from the home page');
+for (const l of landed) need(l.lcp != null && l.lcp < BUDGET.lcp && l.tbt < BUDGET.tbt && l.cls != null && l.cls < 0.1, `cold /${l.name}: LCP ${fmtMs(l.lcp)}, TBT ${fmtMs(l.tbt)}, CLS ${l.cls}`);
 need(S.engine.cold != null, 'engine cold-module run produced no result');
 need(errs.length === 0, `console errors: ${errs[0]}`);
 
