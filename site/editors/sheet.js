@@ -5375,10 +5375,10 @@
         const sum = chunk.reduce((a, [, w]) => a + w, 0);
         const k = sum > tw - HW ? (tw - HW) / sum : 1;
         // the text shrinks with the columns, so what fits a cell on screen still fits it on paper
-        let fs = mode === "percent" ? Math.max(3, Math.round(100 * zoom) / 10) : Math.max(4, Math.round(100 * k) / 10);
+        let fs = mode === "percent" ? Math.max(3, Math.round(100 * zoom) / 10) : Math.max(5, Math.round(100 * k) / 10);
         const colIx = new Map(chunk.map(([c], i) => [c, i]));
         // the size goes on the text: the engine does not take it from the table
-        const sized = (html) => `<span style="font-size: ${fs}pt">${html}</span>`;
+        const sized = (html) => (fs === 10 ? String(html) : `<span style="font-size: ${fs}pt">${html}</span>`);
         parts.push(`<table style="font-size: ${fs}pt"><colgroup>${HW ? `<col style="width: ${HW}pt">` : ""}${chunk.map(([, w]) => `<col style="width: ${pt(w * k)}pt">`).join("")}</colgroup>`);
         const emit = (list, tag) => {
           for (const r of list) {
@@ -5405,7 +5405,7 @@
               const st = cfl ? { ...(st0 || {}), ...Object.fromEntries(["bg", "fg", "b", "i", "u", "sk"].filter((k2) => cfl[k2]).map((k2) => [k2, cfl[k2]])) } : st0;
               let raw = String(fmtValue(v, st && st.fmt));
               // text that is not set to wrap stays on one line where its column can hold it
-              if (!(st && st.wr) && raw.length * fs * 0.5 <= chunk[colIx.get(c)][1] * k) raw = raw.replace(/ /g, "\u00a0");
+              if (fs < 10 && !(st && st.wr) && raw.length * fs * 0.5 <= chunk[colIx.get(c)][1] * k) raw = raw.replace(/ /g, "\u00a0");
               let t = esc(raw).replace(/\r?\n/g, "<br>");
               const css = [];
               if (st) {
@@ -11384,8 +11384,8 @@
             sel("Scaling", "fit", [["true", "All columns on one page"], ["page", "Each sheet on one page"], ["false", "Actual size"], ["percent", "Custom percent"]], (v) => (v === "true" ? true : v === "false" ? false : v)),
             percent),
             tick(head, "head"),
-            tick("Row and column headings", "headings"),
             tick("Page numbers and the file name", "numbers"),
+            tick("Row and column headings", "headings"),
             book.sheets.some((x) => x.charts.length) ? tick("Charts", "charts", "Printed after their sheet's table, not with a selection.") : null].filter(Boolean));
         }
       };
