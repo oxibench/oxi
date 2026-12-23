@@ -17,6 +17,9 @@
   const shown = (e) => {
     if (!e || !e.isConnected) return false;
     if (e.closest('[hidden], [inert], dialog:not([open]), template')) return false;
+    // Inside a closed <details>, all but its summary keeps a box without being drawn.
+    const fold = e.closest('summary') ? e.closest('summary').parentElement.parentElement.closest('details:not([open])') : e.closest('details:not([open])');
+    if (fold && fold !== e) return false;
     const cs = getComputedStyle(e);
     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
     const b = e.getBoundingClientRect();

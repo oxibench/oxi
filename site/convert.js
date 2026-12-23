@@ -1230,13 +1230,13 @@
         const box = h("input", { id, type: "checkbox", "aria-describedby": described });
         box.checked = Boolean(value);
         box.addEventListener("change", () => set(key, box.checked));
-        node = h("div", { class: "sx-field cv-field" }, h("label", { class: "cv-check", for: id }, box, h("span", { text: f.label })), hint);
+        node = h("div", { class: "sx-field cv-field" }, h("label", { class: "sx-check cv-check", for: id }, box, h("span", { text: f.label })), hint);
       } else if (type === "sheets") {
         const picked = new Set(String(value).split(",").filter(Boolean));
         const boxes = names.map((name, i) => {
           const box = h("input", { type: "checkbox", value: String(i + 1) });
           box.checked = !picked.size || picked.has(String(i + 1));
-          return h("label", { class: "cv-check" }, box, h("span", { text: name }));
+          return h("label", { class: "sx-check cv-check" }, box, h("span", { text: name }));
         });
         node = h("fieldset", { class: "cv-field cv-sheets" }, h("legend", { text: "Sheets" }), h("div", { class: "cv-sheets__list" }, ...boxes));
         node.addEventListener("change", () => {
