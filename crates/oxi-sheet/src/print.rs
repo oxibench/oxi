@@ -7,6 +7,11 @@
 //! scaling and fit to page, margins, centring, gridlines, page breaks, page
 //! order, headers and footers). Hidden sheets are not printed.
 //!
+//! A caller may override the setup ([`PrintOpts`]): scaling, orientation,
+//! paper, margins, sheets, gridlines, headings, the repeated header row and
+//! page numbers. A sheet with no setup of its own is made readable: a wide one
+//! turns landscape and is fitted to the width, down to half size.
+//!
 //! Rows keep Excel's heights (`<row ht>`, else the sheet's default row
 //! height, grown to fit wrapped or larger text as Excel's auto-fit does) and
 //! clip what does not fit; cells keep their vertical alignment (bottom by
@@ -21,6 +26,9 @@
 //! count the whole printout, as Excel does when it prints a whole workbook.
 
 use crate::numfmt::{self, Shown, rgb};
+use crate::printopts::{
+    self, PrintOpts, add_page_numbers, margin_points, paper_points, pick_sheets, switch,
+};
 use crate::table::{ms_to_serial, parse_datetime};
 use crate::xlsx::{MAX_COLS, MAX_ROWS, ooxml_unescape, parse_ref, read_workbook, resolve_target};
 use crate::xml::{X, XmlReader, attr, local};
@@ -32,7 +40,8 @@ use oxi_core::ir::{
     Insets, PageSetup, ParaStyle, TableBorders, TextStyle, VAlign,
 };
 use oxi_core::{
-    Cost, Ctx, IrKind, Kind, OxiError, ProbeReport, Result, Role, Signature, Tool, Value,
+    Cost, Ctx, IrKind, Kind, OptionSchema, OxiError, ProbeReport, Result, Role, Signature, Tool,
+    ToolOptions, Value,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -963,6 +972,8 @@ struct Ws {
     row_breaks: Vec<u32>,
     col_breaks: Vec<u32>,
     has_drawing: bool,
+    /// Rows frozen at the top of the sheet's view.
+    frozen_rows: u32,
 }
 
 /// A 0-based inclusive cell rectangle.
@@ -1282,6 +1293,15 @@ fn parse_ws(ctx: &Ctx, text: &str, what: &str) -> Result<Ws> {
                 }
             }
             b"pageSetUpPr" => ws.fit_to_page = flag(attr(&e, "fitToPage", what)?),
+            b"pane" => {
+                let frozen = attr(&e, "state", what)?.is_some_and(|s| s.starts_with("frozen"));
+                if frozen {
+                    ws.frozen_rows = attr(&e, "ySplit", what)?
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v >= 1.0)
+                        .map_or(0, |v| v.min(50.0) as u32);
+                }
+            }
             b"printOptions" => {
                 ws.grid = flag(attr(&e, "gridLines", what)?);
                 ws.headings = flag(attr(&e, "headings", what)?);
@@ -1866,14 +1886,10 @@ impl Prep<'_> {
             indent_right: if align == Align::Right { indent } else { 0.0 },
             ..ParaStyle::default()
         };
-        // Excel never wraps a cell without "wrap text": numbers stay on one
-        // line, and so does text that fits its column.
-        let numeric = matches!(
-            data.map(|d| &d.v),
-            Some(CellV::Num(_) | CellV::Bool(_) | CellV::Err(_))
-        );
+        // Excel never wraps a cell without "wrap text": the text stays on one
+        // line and is cut at the cell's edge when nothing lets it spill.
         let natural_w = text_width(&plain, font.size * self.scale, font.bold) + indent;
-        if !xf.wrap && xf.rotation != 255 && (numeric || natural_w <= width) {
+        if !xf.wrap && xf.rotation != 255 {
             no_break(&mut inlines);
         }
         let spill = (!empty
@@ -2512,6 +2528,7 @@ fn layout_sheet(
     date1904: bool,
     areas: Option<Vec<Rect>>,
     titles: Option<Vec<Rect>>,
+    opts: &PrintOpts,
     warned: &mut Warned,
 ) -> Result<Option<SheetOut>> {
     let mut index: HashMap<(u32, u32), usize> = HashMap::with_capacity(ws.cells.len());
@@ -2545,6 +2562,7 @@ fn layout_sheet(
             }
         }
     }
+    let declared = areas.is_some() || titles.is_some();
     let areas: Vec<Rect> = match areas {
         Some(a) => {
             // Clip whole rows and columns to the used range.
@@ -2575,24 +2593,69 @@ fn layout_sheet(
             title_cols_r = Some((t.c0, t.c1.min(t.c0.saturating_add(50))));
         }
     }
-    let (pw, ph) = paper(ws.page.paper);
-    let (pw, ph) = if ws.page.landscape {
-        (ph, pw)
-    } else {
-        (pw, ph)
+    // A setup someone chose is followed as saved. A sheet with none (or only
+    // a writer's defaults) is made readable: wide ones turn landscape and fit.
+    // Spreadsheet programs write a `pageSetup` with their defaults into every
+    // file, so only something that differs from them counts.
+    let has_setup = declared
+        || ws.fit_to_page
+        || ws.page.scale != 100
+        || ws.page.landscape
+        || ws.grid
+        || ws.headings
+        || ws.h_center
+        || !ws.row_breaks.is_empty()
+        || !ws.col_breaks.is_empty();
+    let mode = match opts.scaling.as_str() {
+        "auto" if has_setup => Scaling::Saved,
+        "auto" => Scaling::Readable,
+        "actual" => Scaling::Percent(100),
+        "percent" => Scaling::Percent(opts.scale),
+        "fit-page" => Scaling::FitPage,
+        _ => Scaling::FitWidth,
     };
+    let headings = switch(&opts.headings, ws.headings);
+    let headings_w = if headings { HEADINGS_W } else { 0.0 };
+    // The widest area decides the orientation.
+    let widest_area = areas
+        .iter()
+        .map(|a| {
+            (a.c0..=a.c1.min(a.c0.saturating_add(2000)))
+                .filter(|c| !ws.col_hidden(*c))
+                .map(|c| ws.col_pt(c))
+                .sum::<f32>()
+        })
+        .fold(0.0f32, f32::max)
+        + headings_w;
+    let (pw, ph) = paper_points(&opts.paper).unwrap_or_else(|| paper(ws.page.paper));
     let m = &ws.margins;
-    let usable_w = (pw - (m.left + m.right) * PT_PER_INCH).max(72.0);
-    let usable_h = (ph - (m.top + m.bottom) * PT_PER_INCH).max(72.0);
+    let (left, right, top, bottom) = match margin_points(&opts.margins) {
+        Some(v) => (v, v, v, v),
+        None => (
+            m.left * PT_PER_INCH,
+            m.right * PT_PER_INCH,
+            m.top * PT_PER_INCH,
+            m.bottom * PT_PER_INCH,
+        ),
+    };
+    let landscape = match opts.orientation.as_str() {
+        "portrait" => false,
+        "landscape" => true,
+        _ if has_setup => ws.page.landscape,
+        _ => widest_area > pw - left - right,
+    };
+    let (pw, ph) = if landscape { (ph, pw) } else { (pw, ph) };
+    let usable_w = (pw - left - right).max(72.0);
+    let usable_h = (ph - top - bottom).max(72.0);
     let cap = cell_cap(ctx).min(usize::MAX as u64) as usize;
     let mut blocks: Vec<Block> = Vec::new();
     let mut page = PageSetup {
         width: pw,
         height: ph,
-        margin_top: m.top * PT_PER_INCH,
-        margin_right: m.right * PT_PER_INCH,
-        margin_bottom: m.bottom * PT_PER_INCH,
-        margin_left: m.left * PT_PER_INCH,
+        margin_top: top,
+        margin_right: right,
+        margin_bottom: bottom,
+        margin_left: left,
         columns: 1,
     };
     let mut first_area = true;
@@ -2644,9 +2707,29 @@ fn layout_sheet(
         if rows.is_empty() || cols.is_empty() {
             continue;
         }
-        let title_rows: Vec<u32> = title_rows_r
+        let saved_titles: Vec<u32> = title_rows_r
             .map(|(a, b)| visible(a, b, |r| ws.row_hidden(r), 200))
             .unwrap_or_default();
+        let title_rows: Vec<u32> = match opts.repeat_header.as_str() {
+            "off" => Vec::new(),
+            "on" if saved_titles.is_empty() => {
+                let n = ws.frozen_rows.max(1) as usize;
+                rows.iter().copied().take(n).collect()
+            }
+            "auto" if saved_titles.is_empty() && !has_setup => {
+                if ws.frozen_rows > 0 {
+                    rows.iter()
+                        .copied()
+                        .take_while(|r| *r < ws.frozen_rows)
+                        .collect()
+                } else if looks_like_header(ws, &index, &rows, &cols) {
+                    rows.first().copied().into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => saved_titles,
+        };
         let title_cols: Vec<u32> = title_cols_r
             .map(|(a, b)| visible(a, b, |c| ws.col_hidden(c), 100))
             .unwrap_or_default();
@@ -2661,34 +2744,48 @@ fn layout_sheet(
             .copied()
             .filter(|c| title_cols.binary_search(c).is_err())
             .collect();
-        // Scale: fit to page, or the explicit percentage.
-        let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum();
+        let natural_w: f32 = cols.iter().map(|c| ws.col_pt(*c)).sum::<f32>() + headings_w;
         let row_pt = |r: u32| -> f32 { ws.row_pt(r).unwrap_or_else(|| ws.default_row()) };
-        let natural_h: f32 = rows.iter().map(|r| row_pt(*r)).sum();
-        let scale = if ws.fit_to_page {
-            let sw = if ws.page.fit_w > 0 {
-                usable_w * ws.page.fit_w as f32 / natural_w.max(1.0)
-            } else {
-                1.0
-            };
-            let sh = if ws.page.fit_h > 0 {
-                usable_h * ws.page.fit_h as f32 / natural_h.max(1.0)
-            } else {
-                1.0
-            };
-            sw.min(sh).clamp(0.1, 1.0)
-        } else {
-            ws.page.scale as f32 / 100.0
+        let natural_h: f32 = rows.iter().map(|r| row_pt(*r)).sum::<f32>()
+            + if headings { ws.default_row() } else { 0.0 };
+        // Fitted sizes leave a hair of room so rounding cannot spill a page.
+        let across = |n: f32| usable_w * n / natural_w.max(1.0) * 0.998;
+        let down = |n: f32| usable_h * n / natural_h.max(1.0) * 0.995;
+        let scale = match mode {
+            Scaling::Saved if ws.fit_to_page => {
+                let sw = if ws.page.fit_w > 0 {
+                    usable_w * ws.page.fit_w as f32 / natural_w.max(1.0)
+                } else {
+                    1.0
+                };
+                let sh = if ws.page.fit_h > 0 {
+                    usable_h * ws.page.fit_h as f32 / natural_h.max(1.0)
+                } else {
+                    1.0
+                };
+                sw.min(sh).clamp(0.1, 1.0)
+            }
+            Scaling::Saved => ws.page.scale as f32 / 100.0,
+            // Never below half size: past that, columns go on further pages.
+            Scaling::Readable => across(1.0).clamp(0.5, 1.0),
+            Scaling::FitWidth => across(1.0).clamp(0.05, 1.0),
+            Scaling::FitPage => across(1.0).min(down(1.0)).clamp(0.02, 1.0),
+            Scaling::Percent(p) => p as f32 / 100.0,
         };
+        // Page breaks set by hand belong to the saved setup and to real sizes.
+        let keep_col_breaks = matches!(mode, Scaling::Saved | Scaling::Percent(_));
+        let keep_row_breaks = !matches!(mode, Scaling::FitPage);
         let width_of = |c: u32| ws.col_pt(c) * scale;
         // Column bands that fit the page width, honouring manual breaks.
-        let title_w: f32 = title_cols.iter().map(|c| width_of(*c)).sum();
+        let title_w: f32 =
+            title_cols.iter().map(|c| width_of(*c)).sum::<f32>() + headings_w * scale.max(0.5);
         let mut bands: Vec<Vec<u32>> = Vec::new();
         let mut band: Vec<u32> = Vec::new();
         let mut w = title_w;
         for c in &body_cols {
             let cw = width_of(*c);
-            let forced = ws.col_breaks.binary_search(c).is_ok() && !band.is_empty();
+            let forced =
+                keep_col_breaks && ws.col_breaks.binary_search(c).is_ok() && !band.is_empty();
             if (!band.is_empty() && w + cw > usable_w + 0.5) || forced {
                 bands.push(std::mem::take(&mut band));
                 w = title_w;
@@ -2706,7 +2803,11 @@ fn layout_sheet(
             if k.is_multiple_of(4096) {
                 ctx.check_cancelled()?;
             }
-            if *r > 0 && ws.row_breaks.binary_search(r).is_ok() && !seg.is_empty() {
+            if keep_row_breaks
+                && *r > 0
+                && ws.row_breaks.binary_search(r).is_ok()
+                && !seg.is_empty()
+            {
                 segments.push(std::mem::take(&mut seg));
             }
             seg.push(*r);
@@ -2787,7 +2888,7 @@ fn layout_sheet(
             date1904,
             index: std::mem::take(&mut index),
             scale,
-            gridlines: ws.grid,
+            gridlines: switch(&opts.gridlines, ws.grid),
         };
         let order: Vec<(usize, usize)> = if ws.page.over_then_down {
             (0..segments.len())
@@ -2814,7 +2915,7 @@ fn layout_sheet(
                 &mut warned.rotation,
                 ctx,
             )?;
-            if ws.headings {
+            if headings {
                 add_headings(&mut t, &title_rows, seg, &cols, scale, ws.default_row());
             }
             emit(&mut blocks, t);
@@ -2836,7 +2937,7 @@ fn layout_sheet(
 }
 
 /// Row numbers and column letters, as `printOptions headings` prints them.
-fn add_headings(
+pub(crate) fn add_headings(
     t: &mut DocTable,
     title_rows: &[u32],
     body: &[u32],
@@ -2890,7 +2991,56 @@ fn add_headings(
         t.row_heights.insert(0, row_pt * scale);
     }
     t.header_rows += 1;
-    t.widths.insert(0, 28.0 * scale.max(0.5));
+    t.widths.insert(0, HEADINGS_W * scale.max(0.5));
+}
+
+/// How a sheet is sized on paper.
+#[derive(Debug, Clone, Copy)]
+enum Scaling {
+    /// As the workbook's page setup says.
+    Saved,
+    /// No setup to follow: fit the width, down to half size.
+    Readable,
+    FitWidth,
+    FitPage,
+    Percent(u32),
+}
+
+/// Width of the row-number column.
+const HEADINGS_W: f32 = 28.0;
+
+/// The first printed row reads as a header: at least two cells, all text, over
+/// rows that hold something else.
+fn looks_like_header(
+    ws: &Ws,
+    index: &HashMap<(u32, u32), usize>,
+    rows: &[u32],
+    cols: &[u32],
+) -> bool {
+    let value = |r: u32, c: u32| {
+        index
+            .get(&(r, c))
+            .and_then(|i| ws.cells.get(*i))
+            .map(|(_, _, d)| &d.v)
+    };
+    let is_text = |v: &CellV| matches!(v, CellV::Str(_) | CellV::Text(_));
+    let Some(first) = rows.first().copied() else {
+        return false;
+    };
+    let mut texts = 0usize;
+    for c in cols.iter().take(256) {
+        match value(first, *c) {
+            None | Some(CellV::Empty) => {}
+            Some(v) if is_text(v) => texts += 1,
+            Some(_) => return false,
+        }
+    }
+    texts >= 2
+        && rows.iter().skip(1).take(20).any(|r| {
+            cols.iter()
+                .take(256)
+                .any(|c| matches!(value(*r, *c), Some(CellV::Num(_) | CellV::Bool(_))))
+        })
 }
 
 #[derive(Default)]
@@ -2904,7 +3054,7 @@ struct Warned {
 // ---------------------------------------------------------------- workbook
 
 /// Read an XLSX package and lay out every visible sheet as Excel prints it.
-pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
+pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob, opts: &PrintOpts) -> Result<Doc> {
     let mut pkg = Package::open(ctx, &blob.data)?;
     let wb = read_workbook(ctx, &mut pkg)?;
     let wb_text = pkg.read_text(ctx, &wb.path)?.unwrap_or_default();
@@ -2958,10 +3108,17 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
     let mut warned = Warned::default();
     let mut outs: Vec<(String, SheetOut)> = Vec::new();
     let total = wb.sheets.len() as u64;
+    let sheet_names: Vec<&str> = wb.sheets.iter().map(|(n, ..)| n.as_str()).collect();
+    let picked = pick_sheets(opts.sheets.as_deref(), &sheet_names)?;
     for (i, (name, path, is_ws)) in wb.sheets.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, total, "sheet");
-        if states.get(i).is_some_and(|hidden| *hidden) {
+        // A sheet asked for by name prints even when it is hidden.
+        let wanted = match &picked {
+            Some(p) => p.binary_search(&i).is_ok(),
+            None => !states.get(i).is_some_and(|hidden| *hidden),
+        };
+        if !wanted {
             continue;
         }
         let Some(path) = path.as_ref().filter(|_| *is_ws) else {
@@ -3023,6 +3180,7 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
             wb.date1904,
             areas,
             titles,
+            opts,
             &mut warned,
         )
         .map_err(|e| e.at_page(i as u64 + 1))?
@@ -3110,6 +3268,9 @@ pub(crate) fn xlsx_to_doc(ctx: &Ctx, blob: &oxi_core::Blob) -> Result<Doc> {
         }
         doc.blocks.extend(out.blocks);
     }
+    if opts.page_numbers {
+        add_page_numbers(&mut doc);
+    }
     Ok(doc)
 }
 
@@ -3171,9 +3332,18 @@ impl Tool for XlsxToDoc {
         // Cell values become formatted text; formulas, charts and pictures are dropped.
         Cost::LOSSY
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static OptionSchema {
+        printopts::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &oxi_core::Options) -> Result<Vec<Value>> {
         let blob = one_blob(inputs)?;
-        Ok(vec![xlsx_to_doc(ctx, &blob)?.into()])
+        // Called directly, a tool gets no options at all: that is the defaults.
+        let opts = if opts.as_map().is_empty() {
+            PrintOpts::default()
+        } else {
+            PrintOpts::from_options(opts)?
+        };
+        Ok(vec![xlsx_to_doc(ctx, &blob, &opts)?.into()])
     }
 }
 

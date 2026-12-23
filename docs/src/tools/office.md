@@ -512,7 +512,10 @@ Write a standalone HTML page with embedded images
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--images` | `images` | bool | `true` |  | Embed pictures in the page; off leaves them out |
+| `--fragment` | `fragment` | bool | none |  | Write only the body, to paste into another page (no head, styles or page setup) |
 
 ### Examples
 
@@ -553,7 +556,9 @@ Write GitHub-flavoured Markdown (loses character formatting)
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--images` | `images` | bool | `true` |  | Embed pictures as data URIs; off leaves them out |
 
 ### Examples
 
@@ -635,7 +640,13 @@ Lay out a document as PDF with Typst (pages, tables, notes, headers, footers)
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--paper` | `paper` | string | `auto` | auto, a3, a4, a5, letter, legal, tabloid | Paper size; auto keeps the document's |
+| `--orientation` | `orientation` | string | `auto` | auto, portrait, landscape | Page orientation; auto keeps the document's |
+| `--margins` | `margins` | string | `auto` | auto, none, narrow, normal, wide | Page margins; auto keeps the document's |
+| `--text-size` | `text_size` | integer | `0` | 0..=48 | Size in points of text the document gives no size; 0 keeps the usual size |
+| `--page-numbers` | `page_numbers` | bool | none |  | Add "page / pages" at the foot of each page, unless the document has its own footer |
 
 ### Examples
 

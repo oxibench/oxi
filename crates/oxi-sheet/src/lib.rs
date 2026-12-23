@@ -21,6 +21,7 @@ mod ods;
 #[cfg(feature = "parquet")]
 mod parquet_io;
 mod print;
+mod printopts;
 mod probe;
 mod strip;
 mod table;

@@ -3,8 +3,8 @@
 use oxi_core::format::{DOCX, EPUB, HTML, MARKDOWN, ODT, RTF, TXT};
 use oxi_core::ir::Doc;
 use oxi_core::{
-    Blob, Bytes, Cost, Ctx, FormatId, IrKind, Options, ProbeReport, Registry, Result, Signature,
-    Tool, Value,
+    Blob, Bytes, Cost, Ctx, FormatId, IrKind, OptionSchema, Options, ProbeReport, Registry, Result,
+    Signature, Tool, ToolOptions, Value,
 };
 
 type DecodeFn = fn(&Ctx, &Bytes) -> Result<Doc>;
@@ -49,6 +49,38 @@ impl Tool for Decoder {
     }
 }
 
+/// Options of `office.encode.html`.
+#[derive(ToolOptions)]
+// Read from the option map, so a call with no options still works.
+#[allow(dead_code)]
+struct HtmlEncodeOpts {
+    /// Embed pictures in the page; off leaves them out
+    #[opt(default = true)]
+    images: bool,
+    /// Write only the body, to paste into another page (no head, styles or page setup)
+    fragment: bool,
+}
+
+/// Options of `office.encode.markdown`.
+#[derive(ToolOptions)]
+#[allow(dead_code)]
+struct MarkdownEncodeOpts {
+    /// Embed pictures as data URIs; off leaves them out
+    #[opt(default = true)]
+    images: bool,
+}
+
+/// What is between `<body>` and `</body>`. Document text is escaped, so those
+/// tags occur only where the writer put them.
+fn body_only(page: Vec<u8>) -> Vec<u8> {
+    let find = |needle: &[u8]| page.windows(needle.len()).position(|w| w == needle);
+    let (Some(start), Some(end)) = (find(b"<body>\n"), find(b"</body>")) else {
+        return page;
+    };
+    page.get(start + b"<body>\n".len()..end)
+        .map_or_else(Vec::new, <[u8]>::to_vec)
+}
+
 /// An encoder from `Doc` to one format.
 pub struct Encoder {
     id: &'static str,
@@ -75,19 +107,38 @@ impl Tool for Encoder {
             Cost::LOSSLESS
         }
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _opts: &Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static OptionSchema {
+        match self.format {
+            f if f == HTML => HtmlEncodeOpts::schema(),
+            f if f == MARKDOWN => MarkdownEncodeOpts::schema(),
+            _ => <() as ToolOptions>::schema(),
+        }
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &Options) -> Result<Vec<Value>> {
+        // Absent (a direct call with no options) means the defaults.
+        let off = |name: &str| opts.get(name).and_then(|v| v.as_bool()) == Some(false);
+        let images = !off("images");
+        let fragment = opts.get("fragment").and_then(|v| v.as_bool()) == Some(true);
         let mut out = Vec::with_capacity(inputs.len());
         for v in inputs {
             ctx.check_cancelled()?;
             let doc = v.as_doc()?;
-            let doc = if ctx.strip_metadata {
+            let doc = if ctx.strip_metadata || !images {
                 let mut d = doc.clone();
-                d.meta = oxi_core::ir::Meta::default();
+                if ctx.strip_metadata {
+                    d.meta = oxi_core::ir::Meta::default();
+                }
+                if !images {
+                    d.resources = Vec::new();
+                }
                 std::borrow::Cow::Owned(d)
             } else {
                 std::borrow::Cow::Borrowed(doc)
             };
-            let bytes = (self.f)(ctx, &doc)?;
+            let mut bytes = (self.f)(ctx, &doc)?;
+            if fragment && self.format == HTML {
+                bytes = body_only(bytes);
+            }
             out.push(Value::Bytes(Blob::new(bytes, self.format)));
         }
         Ok(out)

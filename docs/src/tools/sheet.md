@@ -70,7 +70,18 @@ Lay a table out as a document: a heading and a table per sheet
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--scaling` | `scaling` | string | `auto` | auto, actual, fit-width, fit-page, percent | Size on paper: auto (as saved in the file, else wide sheets are fitted), actual, fit-width (all columns on one page), fit-page (each sheet on one page) or percent |
+| `--scale` | `scale` | integer | `100` | 10..=400 | Scale in percent, used with scaling=percent |
+| `--orientation` | `orientation` | string | `auto` | auto, portrait, landscape | Page orientation; auto keeps the file's, else turns wide sheets landscape |
+| `--paper` | `paper` | string | `auto` | auto, a3, a4, a5, letter, legal, tabloid | Paper size; auto keeps the file's |
+| `--margins` | `margins` | string | `auto` | auto, none, narrow, normal, wide | Page margins; auto keeps the file's |
+| `--sheets` | `sheets` | string | none |  | Sheets to print, by name or 1-based number, separated by commas; default every visible sheet |
+| `--gridlines` | `gridlines` | string | `auto` | auto, on, off | Cell gridlines; auto follows the file (plain tables such as CSV have them) |
+| `--headings` | `headings` | string | `auto` | auto, on, off | Column letters and row numbers |
+| `--repeat-header` | `repeat_header` | string | `auto` | auto, on, off | Repeat the header row on every page; auto follows the file, else repeats a row that looks like a header |
+| `--page-numbers` | `page_numbers` | bool | none |  | Add "page of pages" at the foot of each page, unless the file has its own footer |
 
 ### Examples
 
@@ -111,7 +122,18 @@ Lay an XLSX workbook out as Excel prints it: formats, styles and print settings
 
 ### Options
 
-This tool takes no options.
+| CLI flag | Key | Type | Default | Range / choices | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--scaling` | `scaling` | string | `auto` | auto, actual, fit-width, fit-page, percent | Size on paper: auto (as saved in the file, else wide sheets are fitted), actual, fit-width (all columns on one page), fit-page (each sheet on one page) or percent |
+| `--scale` | `scale` | integer | `100` | 10..=400 | Scale in percent, used with scaling=percent |
+| `--orientation` | `orientation` | string | `auto` | auto, portrait, landscape | Page orientation; auto keeps the file's, else turns wide sheets landscape |
+| `--paper` | `paper` | string | `auto` | auto, a3, a4, a5, letter, legal, tabloid | Paper size; auto keeps the file's |
+| `--margins` | `margins` | string | `auto` | auto, none, narrow, normal, wide | Page margins; auto keeps the file's |
+| `--sheets` | `sheets` | string | none |  | Sheets to print, by name or 1-based number, separated by commas; default every visible sheet |
+| `--gridlines` | `gridlines` | string | `auto` | auto, on, off | Cell gridlines; auto follows the file (plain tables such as CSV have them) |
+| `--headings` | `headings` | string | `auto` | auto, on, off | Column letters and row numbers |
+| `--repeat-header` | `repeat_header` | string | `auto` | auto, on, off | Repeat the header row on every page; auto follows the file, else repeats a row that looks like a header |
+| `--page-numbers` | `page_numbers` | bool | none |  | Add "page of pages" at the foot of each page, unless the file has its own footer |
 
 ### Examples
 

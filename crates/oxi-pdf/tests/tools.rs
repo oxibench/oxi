@@ -2319,3 +2319,51 @@ fn protect_limits_get_an_owner_password_nobody_has() {
         (false, false)
     );
 }
+
+#[test]
+fn readers_take_a_page_choice() {
+    let c = ctx();
+    let mut b = Builder::new();
+    b.page(&["First page"]);
+    b.page(&["Second page"]);
+    let two = b.finish();
+    let out = run(
+        &c,
+        "pdf.decode.doc",
+        vec![pdf(two.clone())],
+        json!({"pages": "2"}),
+    )
+    .unwrap();
+    let Value::Doc(d) = &out[0] else { panic!() };
+    assert!(d.plain_text().contains("Second page"));
+    assert!(!d.plain_text().contains("First page"));
+    for bad in ["3", "0", "x", "1-99999999999999999999"] {
+        for id in ["pdf.decode.doc", "pdf.decode.table"] {
+            let e = run(&c, id, vec![pdf(two.clone())], json!({"pages": bad})).unwrap_err();
+            assert_eq!(e.code, "E-PDF-PAGE-RANGE", "{id} {bad}");
+        }
+    }
+}
+
+#[test]
+fn the_planner_edge_renders_the_page_asked_for() {
+    let c = ctx();
+    let out = run(
+        &c,
+        "pdf.convert.pdf-raster",
+        vec![pdf(three_pages())],
+        json!({"dpi": 18, "pages": "3"}),
+    )
+    .unwrap();
+    assert!(matches!(&out[0], Value::Raster(_)));
+    for bad in ["4", "0", "one"] {
+        let e = run(
+            &c,
+            "pdf.convert.pdf-raster",
+            vec![pdf(three_pages())],
+            json!({"pages": bad}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "E-PDF-PAGE-RANGE", "{bad}");
+    }
+}

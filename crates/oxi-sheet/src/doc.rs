@@ -2,12 +2,20 @@
 //! family can render `book.xlsx` to PDF, DOCX or HTML.
 
 use crate::one_table;
+use crate::print::add_headings;
+use crate::printopts::{
+    self, PrintOpts, add_page_numbers, margin_points, paper_points, pick_sheets, switch,
+};
 use crate::table::{CellRef, get, sheet_rows};
 use crate::xlsx::column_chars;
 use oxi_core::ir::{
-    Align, Block, Cell, Color, Doc, DocTable, Inline, PageSetup, ParaStyle, Sheet, Table, TextStyle,
+    Align, Block, Cell, Color, Doc, DocTable, Inline, PageSetup, ParaStyle, Sheet, Table,
+    TableBorders, TextStyle,
 };
-use oxi_core::{Cost, Ctx, IrKind, Kind, ProbeReport, Result, Role, Signature, Tool, Value};
+use oxi_core::{
+    Cost, Ctx, IrKind, Kind, OptionSchema, ProbeReport, Result, Role, Signature, Tool, ToolOptions,
+    Value,
+};
 
 /// Average glyph advance as a fraction of the font size, for width estimates.
 const CHAR_EM: f32 = 0.55;
@@ -22,23 +30,6 @@ fn natural_widths(sheet: &Sheet, size: f32) -> Vec<f32> {
         .into_iter()
         .map(|c| (c.clamp(3, 40) as f32) * size * CHAR_EM + PAD)
         .collect()
-}
-
-fn portrait() -> PageSetup {
-    PageSetup::default()
-}
-
-fn landscape() -> PageSetup {
-    let p = PageSetup::default();
-    PageSetup {
-        width: p.height,
-        height: p.width,
-        margin_top: 36.0,
-        margin_right: 36.0,
-        margin_bottom: 36.0,
-        margin_left: 36.0,
-        columns: 1,
-    }
 }
 
 fn usable(p: &PageSetup) -> f32 {
@@ -70,23 +61,143 @@ fn fit(widths: Vec<f32>, avail: f32) -> Vec<f32> {
     widths.into_iter().map(|w| (w * scale).max(18.0)).collect()
 }
 
+/// Widest unbreakable word of each column, in characters.
+fn word_chars(sheet: &Sheet, sample: usize) -> Vec<usize> {
+    let rows = sheet_rows(sheet).min(sample);
+    let longest = |s: &str| {
+        s.split_whitespace()
+            .map(|w| w.chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    sheet
+        .columns
+        .iter()
+        .map(|(name, col)| {
+            (0..rows).fold(longest(name), |m, r| m.max(longest(&get(col, r).display())))
+        })
+        .collect()
+}
+
+fn widths_for(chars: &[usize], size: f32) -> Vec<f32> {
+    chars
+        .iter()
+        .map(|c| (*c.min(&40)).max(3) as f32 * size * CHAR_EM + PAD)
+        .collect()
+}
+
+/// Columns of one sheet as they fit `avail`: every column keeps its longest
+/// word whole, and what room is left goes to the columns that wanted more.
+fn share(natural: &[f32], least: &[f32], avail: f32) -> Vec<f32> {
+    let want: f32 = natural.iter().sum();
+    let min: f32 = least.iter().sum();
+    if want <= avail {
+        return natural.to_vec();
+    }
+    if min >= avail {
+        return fit(least.to_vec(), avail);
+    }
+    let k = (avail - min) / (want - min).max(1.0);
+    natural
+        .iter()
+        .zip(least)
+        .map(|(n, l)| l + (n - l).max(0.0) * k)
+        .collect()
+}
+
+/// Consecutive columns that fit one page width each.
+fn bands(widths: &[f32], avail: f32) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut w) = (0usize, 0.0f32);
+    for (i, cw) in widths.iter().enumerate() {
+        if i > start && w + cw > avail + 0.5 {
+            out.push(start..i);
+            (start, w) = (i, 0.0);
+        }
+        w += cw;
+    }
+    out.push(start..widths.len());
+    out
+}
+
+/// Text size and columns of one sheet on a page `avail` wide.
+fn size_columns(sheet: &Sheet, opts: &PrintOpts, avail: f32, height: f32) -> (f32, Vec<f32>, bool) {
+    let chars = column_chars(sheet, 500);
+    let at = |size: f32| widths_for(&chars, size);
+    match opts.scaling.as_str() {
+        "actual" => (BODY_PT, at(BODY_PT), true),
+        "percent" => {
+            let size = BODY_PT * opts.scale as f32 / 100.0;
+            (size, at(size), true)
+        }
+        mode => {
+            let words = word_chars(sheet, 500);
+            let natural: f32 = at(BODY_PT).iter().sum();
+            let mut size = if natural > avail { SMALL_PT } else { BODY_PT };
+            // Slightly smaller text reads better than rows wrapped to three lines.
+            while size > 6.5 && at(size).iter().sum::<f32>() > avail {
+                size -= 0.5;
+            }
+            while size > 5.0 && widths_for(&words, size).iter().sum::<f32>() > avail {
+                size -= 0.5;
+            }
+            if mode == "fit-page" {
+                // About one and a third line heights and the padding per row.
+                let rows = (sheet_rows(sheet) + 3) as f32;
+                while size > 2.0 && rows * (size * 1.35 + PAD) > height {
+                    size -= 0.5;
+                }
+            }
+            let widths = share(&at(size), &widths_for(&words, size), avail);
+            (size, widths, false)
+        }
+    }
+}
+
 /// Convert a table to a document: each sheet becomes a heading and a table with
 /// a header row. The page turns landscape when the widest sheet does not fit portrait.
-pub(crate) fn table_to_doc(ctx: &Ctx, table: &Table) -> Result<Doc> {
-    let widest = table
+pub(crate) fn table_to_doc(ctx: &Ctx, table: &Table, opts: &PrintOpts) -> Result<Doc> {
+    let names: Vec<&str> = table.sheets.iter().map(|s| s.name.as_str()).collect();
+    let picked = pick_sheets(opts.sheets.as_deref(), &names)?;
+    let sheets: Vec<&Sheet> = table
         .sheets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| picked.as_ref().is_none_or(|p| p.binary_search(i).is_ok()))
+        .map(|(_, s)| s)
+        .collect();
+    let headings = switch(&opts.headings, false);
+    let widest = sheets
         .iter()
         .map(|s| natural_widths(s, BODY_PT).iter().sum::<f32>())
         .fold(0.0f32, f32::max);
-    let page = if widest > usable(&portrait()) {
-        landscape()
-    } else {
-        portrait()
+    let (w, h) = paper_points(&opts.paper).unwrap_or_else(|| {
+        let d = PageSetup::default();
+        (d.width, d.height)
+    });
+    let margin = margin_points(&opts.margins);
+    let landscape = match opts.orientation.as_str() {
+        "portrait" => false,
+        "landscape" => true,
+        _ => widest > w - 2.0 * margin.unwrap_or(72.0),
     };
-    let avail = usable(&page);
+    let side = margin.unwrap_or(if landscape { 36.0 } else { 72.0 });
+    let (width, height) = if landscape { (h, w) } else { (w, h) };
+    let page = PageSetup {
+        width,
+        height,
+        margin_top: side,
+        margin_right: side,
+        margin_bottom: side,
+        margin_left: side,
+        columns: 1,
+    };
+    let number_w = if headings { 28.0 } else { 0.0 };
+    let avail = (usable(&page) - number_w).max(72.0);
+    let tall = (page.height - 2.0 * side).max(72.0);
     let mut blocks = Vec::new();
-    let n = table.sheets.len() as u64;
-    for (i, sheet) in table.sheets.iter().enumerate() {
+    let n = sheets.len() as u64;
+    for (i, sheet) in sheets.iter().enumerate() {
         ctx.check_cancelled()?;
         ctx.progress(i as u64, n, "page");
         if i > 0 {
@@ -103,9 +214,7 @@ pub(crate) fn table_to_doc(ctx: &Ctx, table: &Table) -> Result<Doc> {
             });
             continue;
         }
-        let natural: f32 = natural_widths(sheet, BODY_PT).iter().sum();
-        let size = if natural > avail { SMALL_PT } else { BODY_PT };
-        let widths = fit(natural_widths(sheet, size), avail);
+        let (size, widths, split) = size_columns(sheet, opts, avail, tall);
         let style = TextStyle {
             size: Some(size),
             ..TextStyle::default()
@@ -115,48 +224,72 @@ pub(crate) fn table_to_doc(ctx: &Ctx, table: &Table) -> Result<Doc> {
             ..style.clone()
         };
         let head_fill = Some(Color::rgba8(230, 230, 230, 255));
-        let mut rows = Vec::with_capacity(sheet_rows(sheet) + 1);
-        rows.push(
-            sheet
-                .columns
-                .iter()
-                .map(|(name, _)| {
-                    text_cell(name.clone(), head_style.clone(), Align::Left, head_fill)
-                })
-                .collect(),
-        );
-        for r in 0..sheet_rows(sheet) {
+        let parts = if split {
+            bands(&widths, avail)
+        } else {
+            std::iter::once(0..widths.len()).collect()
+        };
+        for (k, part) in parts.into_iter().enumerate() {
+            if k > 0 {
+                blocks.push(Block::PageBreak);
+            }
+            let columns = sheet.columns.get(part.clone()).unwrap_or_default();
+            let mut rows = Vec::with_capacity(sheet_rows(sheet) + 1);
             rows.push(
-                sheet
-                    .columns
+                columns
                     .iter()
-                    .map(|(_, col)| {
-                        let v = get(col, r);
-                        let align = match v {
-                            CellRef::Int(_) | CellRef::Float(_) => Align::Right,
-                            CellRef::Bool(_) => Align::Center,
-                            _ => Align::Left,
-                        };
-                        text_cell(v.display(), style.clone(), align, None)
+                    .map(|(name, _)| {
+                        text_cell(name.clone(), head_style.clone(), Align::Left, head_fill)
                     })
                     .collect(),
             );
-            if r.is_multiple_of(10_000) {
-                ctx.check_cancelled()?;
+            for r in 0..sheet_rows(sheet) {
+                rows.push(
+                    columns
+                        .iter()
+                        .map(|(_, col)| {
+                            let v = get(col, r);
+                            let align = match v {
+                                CellRef::Int(_) | CellRef::Float(_) => Align::Right,
+                                CellRef::Bool(_) => Align::Center,
+                                _ => Align::Left,
+                            };
+                            text_cell(v.display(), style.clone(), align, None)
+                        })
+                        .collect(),
+                );
+                if r.is_multiple_of(10_000) {
+                    ctx.check_cancelled()?;
+                }
             }
+            let mut t = DocTable {
+                widths: widths.get(part.clone()).unwrap_or_default().to_vec(),
+                header_rows: usize::from(switch(&opts.repeat_header, true)),
+                // No rules at all with gridlines off; else the renderer's grid.
+                borders: (!switch(&opts.gridlines, true)).then(TableBorders::default),
+                rows,
+                ..DocTable::default()
+            };
+            if headings {
+                let cols: Vec<u32> = part.map(|c| c as u32).collect();
+                let body: Vec<u32> = (0..t.rows.len()).map(|r| r as u32).collect();
+                add_headings(&mut t, &[], &body, &cols, size / 11.0, 0.0);
+                if !switch(&opts.repeat_header, true) {
+                    t.header_rows = 1;
+                }
+            }
+            blocks.push(Block::Table(t));
         }
-        blocks.push(Block::Table(DocTable {
-            widths,
-            header_rows: 1,
-            rows,
-            ..DocTable::default()
-        }));
     }
-    Ok(Doc {
+    let mut doc = Doc {
         page,
         blocks,
         ..Doc::default()
-    })
+    };
+    if opts.page_numbers {
+        add_page_numbers(&mut doc);
+    }
+    Ok(doc)
 }
 
 /// `sheet.convert.table-doc`
@@ -179,8 +312,17 @@ impl Tool for TableToDoc {
         // Cell types become text.
         Cost::LOSSY
     }
-    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, _: &oxi_core::Options) -> Result<Vec<Value>> {
+    fn options(&self) -> &'static OptionSchema {
+        printopts::schema()
+    }
+    fn run(&self, ctx: &Ctx, inputs: Vec<Value>, opts: &oxi_core::Options) -> Result<Vec<Value>> {
         let table = one_table(inputs)?;
-        Ok(vec![table_to_doc(ctx, &table)?.into()])
+        // Called directly, a tool gets no options at all: that is the defaults.
+        let opts = if opts.as_map().is_empty() {
+            PrintOpts::default()
+        } else {
+            PrintOpts::from_options(opts)?
+        };
+        Ok(vec![table_to_doc(ctx, &table, &opts)?.into()])
     }
 }

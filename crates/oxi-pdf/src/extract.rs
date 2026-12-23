@@ -264,22 +264,29 @@ fn extract_tables(ctx: &Ctx, inputs: Vec<Value>, o: ExtractTablesOpts) -> Result
     Ok(vec![Value::Table(Arc::new(Table { sheets }))])
 }
 
+/// Options for `pdf.decode.table`.
+#[derive(oxi_core::ToolOptions, Debug)]
+pub struct DecodeTableOpts {
+    /// Pages to read, such as `1-3,7` (default all)
+    pages: Option<String>,
+}
+
 pdf_tool! {
     /// `pdf.decode.table`: detected tables as the `Table` IR (planner edge).
     DecodeTable {
         id: "pdf.decode.table",
         summary: "Read tables from a PDF into a sheet (ruling lines or aligned columns)",
         signature: Signature::new(PDF_KIND, Kind::Ir(IrKind::Table), oxi_core::Role::Decode),
-        options: (),
+        options: DecodeTableOpts,
         run: decode_table,
         cost: oxi_core::Cost::LOSSY,
     }
 }
 
-fn decode_table(ctx: &Ctx, inputs: Vec<Value>, (): ()) -> Result<Vec<Value>> {
+fn decode_table(ctx: &Ctx, inputs: Vec<Value>, opts: DecodeTableOpts) -> Result<Vec<Value>> {
     let (doc, _) = load_input(ctx, inputs)?;
     let all = pages(ctx, &doc)?;
-    let picks: Vec<usize> = (0..all.len()).collect();
+    let picks = crate::util::parse_pages(opts.pages.as_deref(), all.len())?;
     let sheets = table_sheets(ctx, &doc, &picks, true)?;
     if sheets.is_empty() {
         return Err(
