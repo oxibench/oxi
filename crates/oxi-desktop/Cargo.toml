@@ -24,7 +24,8 @@ getrandom = "0.4.4"
 percent-encoding = "2.3"
 wry = { version = "0.53.5", optional = true }
 tao = { version = "0.34.8", optional = true }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
+# GTK is already there for the window on Linux; the portal dialogs would bring in an async runtime.
+rfd = { version = "0.15", default-features = false, features = ["gtk3"], optional = true }
 # The engine; its `default` has neither audio nor video.
 oxi = { workspace = true, features = ["audio", "video"] }
 

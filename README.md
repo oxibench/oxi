@@ -221,7 +221,7 @@ Measured on Apple Silicon (`arm64-apple-macosx`) using [`bench/compare.py`](benc
 
 ### Binary & WebAssembly Footprint
 
-Solid Brotli-11 packing of all 20 bundled fonts (`7.43 MB → 2.21 MiB`, -68.7%), `brotli` / `miniz_oxide` deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI in half — from **61.5 MiB → 30.1 MiB (-51%)** — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
+Solid Brotli-11 packing of all 20 bundled fonts (`7.43 MB → 2.21 MiB`, -68.7%), `brotli` / `miniz_oxide` deduplication, removal of unused Typst asset fonts (`-25 MiB`), and `[profile.cli] opt-level = "z"` cut the standalone CLI in half — from **61.5 MiB → 30.6 MiB (-50%)** on Apple silicon (the static Linux x86-64 build is 44.2 MiB, about 20 MB to download) — with lazy font inflation so non-rendering commands (`probe`, `--version`, `json`, `csv`, `crypto`, `archive`) never decompress fonts at all.
 
 Split `@oxibench/wasm` browser modules load on demand per family, at roughly `core` **1.6 MB**, `sheet` **1.8 MB**, `archive` **1.9 MB**, `font` **2.1 MB**, `video` **2.5 MB** and `audio` **2.6 MB** gzipped; the per-module table with the measurement date is in [`crates/oxi-wasm/README.md`](crates/oxi-wasm/README.md).
 

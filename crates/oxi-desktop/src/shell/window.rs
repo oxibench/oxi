@@ -59,6 +59,7 @@ enum Msg {
     Open(Vec<PathBuf>),
     #[cfg(target_os = "macos")]
     Menu(String),
+    #[cfg(target_os = "macos")]
     Reload,
     #[cfg(debug_assertions)]
     Tested(String),
@@ -409,6 +410,7 @@ pub fn run(start: Start) -> Result<(), String> {
     let mut script = script;
     let mut dirty = false;
     let mut shown = false;
+    #[cfg(target_os = "macos")]
     let mut zoom = 1.0f64;
     let mut stopped = false;
     event_loop.run(move |event, _, flow| {
@@ -445,6 +447,7 @@ pub fn run(start: Start) -> Result<(), String> {
                 Msg::Emit(event) => send(view, &event),
                 Msg::Answer(responder, answer) => responder.respond(to_response(answer)),
                 Msg::Browse(url) => browse(&url),
+                #[cfg(target_os = "macos")]
                 Msg::Reload => {
                     let _ = view.load_url(ORIGIN);
                 }

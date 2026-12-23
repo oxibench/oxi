@@ -8,7 +8,7 @@ All timings were measured on Apple Silicon (`arm64-apple-macosx`) with the strip
 
 | Metric | Oxibench | Compared against |
 | --- | --- | --- |
-| Stripped CLI size | `30.1 MiB` (one `oxi` binary) | n/a |
+| Stripped CLI size | `30.6 MiB` on Apple silicon, `44.2 MiB` static on Linux x86-64 (one `oxi` binary) | n/a |
 | Cold start (`--version`) | `4.6 ms` | n/a |
 | PDF merge, 2 files | `16.9 ms`, `16.1 MiB` peak RSS | Ghostscript `157.7 ms`, `32.1 MiB` |
 | Markdown → HTML | `14.6 ms`, `14.2 MiB` peak RSS | Pandoc `30.1 ms`, `43.6 MiB` |
@@ -43,7 +43,7 @@ Compared with ImageMagick + Ghostscript + Pandoc + LibreOffice + qpdf + poppler.
 
 | | Oxibench | Classic stack |
 | --- | --- | --- |
-| Install | One `30.1 MiB` binary. | Six or more separate packages. |
+| Install | One binary of 31 to 44 MiB. | Six or more separate packages. |
 | Memory safety | Pure Rust, `#![forbid(unsafe_code)]` set workspace-wide, hostile-input rules enforced by `CLAUDE.md` and fuzz targets. | C and C++ libraries; they have a long history of CVEs, so keeping them patched is on you. |
 | Interface | One grammar: `oxi a.docx a.pdf`, `oxi pdf merge a.pdf b.pdf -o out.pdf`, `-f` filter chains, YAML/JSON recipes (`oxi run`). | One syntax per tool. |
 | Routing | `--explain` prints the planned route and cost; `--via` forces an intermediate format. | You choose and chain tools by hand. |
@@ -90,7 +90,7 @@ oxi image trace logo.png -o logo.svg --preset poster --curve spline
 - **Cross-platform ML is experimental and opt-in.** The `ml` family (`--features ml`, behind `-X`) runs four tools in pure Rust through `rten` on Windows, Linux and macOS: `ml.remove-background` (u2netp), `ml.ocr` (ocrs models, about 0.6% character error rate on clean rendered text), `ml.transcribe` (Whisper tiny/base, 0-8% word error rate on synthetic speech) and `ml.upscale` (Real-ESRGAN). Models are not bundled: `oxi models download <name>` fetches them and checks size and SHA-256 against `MODELS.md`. The OCR weights are CC-BY-SA-4.0 and need `--accept-licence`. PP-OCR exports are refused because `ocrs` needs its own model layout.
 - **Format fidelity.** Conversions that lose information are marked lossy in the planner (`--explain` reports whether a route is lossless). Office layout fidelity is below LibreOffice and Microsoft Office for complex documents.
 - **Younger project.** The workspace version is `0.1.0`. Expect gaps, and file a format request or bug report if you hit one.
-- **Size.** `30.1 MiB` is small for a multi-family toolchain, but not small compared with any single-purpose utility; most of it is bundled fonts and the Typst layout engine.
+- **Size.** 31 to 44 MiB is small for a multi-family toolchain, but not small compared with any single-purpose utility; most of it is bundled fonts and the Typst layout engine.
 - **Benchmarks.** One machine, one architecture, simple inputs, 3-run median. Competitor versions are whatever was installed when `bench/compare.py` ran.
 - **Browser build.** The web workbench is bound by browser memory and does not include every native-only tool (for example the Apple Vision tools).
 

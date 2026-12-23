@@ -73,6 +73,7 @@ pub fn write_named_files(dir: &Path, files: &[(&str, &[u8])]) -> oxi::Result<Vec
 
 /// Command and arguments that reveal `path` in the system file manager.
 pub fn reveal_args(path: &Path) -> (String, Vec<String>) {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let shown = path.display().to_string();
     #[cfg(target_os = "macos")]
     {
