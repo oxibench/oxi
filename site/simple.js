@@ -298,6 +298,9 @@
   }
 
   /* ------------------------------------------------ toasts */
+  /** connect.js listens: it counts opened tools and error codes, and offers to report a problem. */
+  const tell = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }));
+
   let toastHost = null;
   const TOAST_ICON = { ok: "i-check", info: "i-info", warn: "i-alert", err: "i-alert" };
   function toast(msg, kindOrOpts) {
@@ -335,7 +338,7 @@
     while (toastHost.children.length > 4) toastHost.firstElementChild.remove();
     requestAnimationFrame(() => node.classList.add("is-on"));
     start();
-    if (kind === "err") playSound("error");
+    if (kind === "err") { playSound("error"); tell("oxi-problem", { text: msg }); }
     return { dismiss };
   }
   function clearToasts() { if (toastHost) toastHost.textContent = ""; }
@@ -834,6 +837,7 @@
       else if (route.station) { window.OXI_NATIVE.wb.show(route.name, toolSec); document.title = `${route.name[0].toUpperCase()}${route.name.slice(1)} · Oxibench`; }
       else renderList(route);
       if (window.OXI_NATIVE) window.OXI_NATIVE.wb.paintTabs();
+      tell("oxi-view", { view: route.name, tool: current.tool ? current.tool.id : null });
       renderSidebar();
       if (!opts.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
     };
@@ -2336,8 +2340,9 @@
           el("span", { class: "sx-status__t" }, el("span", { text }), o.code ? el("code", { class: "sx-status__code", text: o.code }) : null),
           ...(typeof o.progress === "number" ? [el("span", { class: "sx-progress" }, el("i", { style: { width: `${Math.max(0, Math.min(1, o.progress)) * 100}%` } }))] : []),
         );
+        if (kind === "err" && window.OXI_CONNECT) s.append(window.OXI_CONNECT.reportButton(o.code, text));
         s.hidden = false;
-        if (kind === "err") playSound("error");
+        if (kind === "err") { playSound("error"); tell("oxi-problem", { code: o.code, text }); }
         // A run that ended without a result says so where the user can see it: on a phone the banner is far below the button.
         if ((kind === "err" || kind === "warn") && current && current.runAt && Date.now() - current.runAt < 15 * 60e3) { current.runAt = 0; revealResult(s); }
         if (kind === "ok" && o.autoHide !== false) statusTimer = setTimeout(() => { s.hidden = true; }, o.autoHide || 6000);

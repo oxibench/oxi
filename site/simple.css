@@ -1227,3 +1227,32 @@ html:has(.sx.is-editor) .sx-drawer-btn { display: inline-grid; }
 /* The nav "Local only" pill says it from 1280 px; the sidebar line covers narrower windows and the drawer. */
 /* The nav search covers desktop; the sidebar search only shows in the drawer. */
 @media (min-width: 1200px) { #sx-side-search { display: none; } }
+
+/* ---------- Feedback (connect.js) ---------- */
+.sx-side__dev.sx-side__say + .sx-side__dev { margin-top: 0; }
+.sx-saydlg { width: 520px; }
+.sx-say { display: grid; gap: 16px; padding: 20px; justify-items: start; }
+.sx-say[hidden] { display: none; }
+.sx-say > .sx-field, .sx-say > .sx-msg { width: 100%; }
+.sx-say textarea.sx-in { min-height: 120px; font-family: var(--font-sans); }
+.sx-say .sx-check { align-items: flex-start; min-height: 0; font-size: var(--fs-13); line-height: 20px; }
+.sx-say .sx-check input, .prv .sx-check input { accent-color: var(--accent-primary); }
+.sx-say .sx-check input { margin-top: 2px; }
+.sx-say code { overflow-wrap: anywhere; }
+.sx-say__note { margin: 0; font-size: var(--fs-13); color: var(--text-secondary); }
+.sx-say .sx-btns { gap: 8px 16px; }
+.sx-report { color: inherit; text-decoration: underline; text-underline-offset: 3px; font-size: var(--fs-13); flex: none; }
+.app-get { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.app-get[hidden] { display: none; }
+.app-get .fineprint { flex-basis: 100%; }
+
+/* ---------- Privacy page (privacy.html) ---------- */
+.prv { max-width: 680px; margin: 0 auto; padding: 32px 20px 80px; font-size: var(--fs-15); line-height: 24px; color: var(--text-secondary); }
+.prv h1 { margin: 16px 0 12px; font-size: var(--fs-title); line-height: 1.15; color: var(--text-primary); }
+.prv h2 { margin: 32px 0 8px; font-size: var(--fs-18); color: var(--text-primary); }
+.prv p { margin: 0 0 12px; }
+.prv ul { margin: 0 0 12px; padding-left: 20px; list-style: disc; }
+.prv li { margin: 4px 0; }
+.prv b { color: var(--text-primary); }
+.prv__dim { color: var(--text-tertiary); font-size: var(--fs-13); }
+@media (max-width: 480px) { [data-mode="simple"] .footer { padding: 16px 0 24px; } .footer__links { row-gap: 0; } }

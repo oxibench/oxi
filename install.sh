@@ -4,7 +4,7 @@
 #
 # External names. Change them here.
 REPO="oxibench/oxi"
-SITE="https://oxibench.com"
+SITE="https://oxibench.foysalplanck.workers.dev"
 #
 # Release asset contract (must match .github/workflows/release.yml):
 #   oxi-<version>-<rust-target>.tar.gz   Unix archive, member name "oxi"

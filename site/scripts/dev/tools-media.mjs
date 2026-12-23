@@ -4,7 +4,7 @@
 // BarcodeDetector, checks a 6000 × 4000 photo does not freeze the page, and checks layout
 // (no legacy panels, no console errors, no horizontal overflow at 390 px in both themes).
 //
-//   cd /Users/foysalplanck/.t3/projects/oxibench && PORT=8123 node site/scripts/serve.mjs &
+//   PORT=8123 node site/scripts/serve.mjs &
 //   node site/scripts/dev/tools-media.mjs [only-id ...]
 import { launch } from './shell-cdp.mjs';
 

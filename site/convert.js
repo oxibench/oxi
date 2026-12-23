@@ -1048,10 +1048,12 @@
       where.append(errBox(e));
     }
     function errBox(e) {
+      window.dispatchEvent(new CustomEvent("oxi-problem", { detail: { code: (e && e.code) || "E-BROWSER" } }));
       return h("div", { class: "sx-msg sx-msg--err cv-err", role: "alert" },
         h("span", { text: (e && e.message) || String(e) }),
         e && e.hint ? h("span", { class: "cv-err__hint", text: e.hint }) : null,
-        h("code", { class: "cv-err__code", text: (e && e.code) || "E-BROWSER" }));
+        h("code", { class: "cv-err__code", text: (e && e.code) || "E-BROWSER" }),
+        window.OXI_CONNECT ? window.OXI_CONNECT.reportButton((e && e.code) || "E-BROWSER", e && e.message) : null);
     }
 
     /* ---- results */

@@ -1,0 +1,22 @@
+{
+  // The website and its small server, both on Cloudflare's free plan. Deploy with server/deploy.sh.
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "oxibench",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-08",
+  // No invocation logs: they would keep visitors' addresses.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "assets": {
+    "directory": "../target/site",
+    "binding": "ASSETS",
+    // Everything else is a static file: free, unlimited, and up even when the daily request limit is used up.
+    "run_worker_first": ["/api/*", "/download/*", "/stats"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "oxibench", "database_id": "d86b561e-d965-45b8-a69d-06b0aed71505" }],
+  "ratelimits": [
+    { "name": "EVENTS", "namespace_id": "7101", "simple": { "limit": 120, "period": 60 } },
+    { "name": "FEEDBACK", "namespace_id": "7102", "simple": { "limit": 5, "period": 60 } }
+  ],
+  "vars": { "REPO": "oxibench/oxi" }
+  // Secrets, set with `wrangler secret put`: STATS_KEY (opens /stats), GA_ID and GA_SECRET (optional, Google Analytics).
+}

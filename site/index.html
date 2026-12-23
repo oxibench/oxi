@@ -22,8 +22,10 @@
 <meta property="og:site_name" content="Oxibench">
 <meta property="og:title" content="Oxibench · One local engine for every file format">
 <meta property="og:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads, 206 tools across 15 families.">
-<!-- TODO(domain): og:image and twitter:image must be absolute URLs for most link previews. Set them to https://<final-domain>/og-card.png once the domain is decided. -->
-<meta property="og:image" content="og-card.png">
+<!-- Link previews need full addresses. server/deploy.sh puts the site's address in place of the workers.dev one when SITE is set. -->
+<link rel="canonical" href="https://oxibench.foysalplanck.workers.dev/">
+<meta property="og:url" content="https://oxibench.foysalplanck.workers.dev/">
+<meta property="og:image" content="https://oxibench.foysalplanck.workers.dev/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -31,7 +33,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Oxibench · One local engine for every file format">
 <meta name="twitter:description" content="Read, transform and write every common file format on your own machine. Pure Rust, no uploads.">
-<meta name="twitter:image" content="og-card.png">
+<meta name="twitter:image" content="https://oxibench.foysalplanck.workers.dev/og-card.png">
 
 <script src="boot.js"></script>
 </head>
@@ -136,6 +138,7 @@
       <button class="icon-btn sx-side__close" id="sx-side-close" type="button" aria-label="Close tool list"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <nav class="sx-nav" id="sx-nav" aria-label="Tool views and categories"></nav>
+    <button class="sx-side__dev sx-side__say" type="button" data-feedback="problem"><svg aria-hidden="true"><use href="#i-edit"/></svg>Send feedback</button>
     <button class="sx-side__dev" type="button" data-set-mode="advanced"><svg aria-hidden="true"><use href="#i-keys"/></svg>For developers</button>
   </aside>
 
@@ -393,7 +396,12 @@
       <li><b>Watch a folder.</b> New files in it are processed as they arrive, while the app is open.</li>
       <li><b>Apple Vision on a Mac.</b> Text recognition and background removal without a model download.</li>
     </ul>
-    <p class="fineprint reveal">There is no published download yet. Build it from source: see <code>crates/oxi-desktop/packaging/README.md</code>.</p>
+    <div class="app-get" id="app-get" hidden>
+      <a class="btn btn--primary" href="download/mac" data-download="mac" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download for Mac</a>
+      <a class="btn btn--ghost" href="download/mac-intel" data-download="mac-intel" hidden>Mac with an Intel chip</a>
+      <p class="fineprint">The first time, macOS blocks the app because it isn't registered with Apple. Allow it in System Settings, under Privacy &amp; Security.</p>
+    </div>
+    <p class="fineprint reveal" id="app-none">There is no published download yet. Build it from source: see <code>crates/oxi-desktop/packaging/README.md</code>.</p>
   </div>
 </section>
 
@@ -642,6 +650,8 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
     <nav class="footer__links" aria-label="Footer">
       <button class="sx-link" type="button" data-set-mode="advanced">For developers</button>
       <a class="sx-link" href="#app" data-goto-advanced="app">Desktop app</a>
+      <button class="sx-link" type="button" data-feedback="problem">Send feedback</button>
+      <a class="sx-link" href="privacy.html">Privacy</a>
       <a class="sx-link" href="https://github.com/oxibench/oxi">Source</a>
       <a class="sx-link" href="https://github.com/oxibench/oxi/blob/main/SECURITY.md">Security</a>
       <a class="sx-link" href="https://github.com/oxibench/oxi/blob/main/LICENSE-MIT">MIT</a>
@@ -671,6 +681,8 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
         <a href="https://github.com/oxibench/oxi/blob/main/SECURITY.md">Security policy</a>
         <a href="https://github.com/oxibench/oxi/blob/main/CONTRIBUTING.md">Contributing</a>
         <a href="https://github.com/oxibench/oxi/releases">Releases</a>
+        <a href="#top" data-feedback="problem">Send feedback</a>
+        <a href="privacy.html">Privacy</a>
       </div>
       <div>
         <h4>License</h4>
@@ -680,7 +692,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
     </nav>
   </div>
   <div class="wrap footer__base adv-only">
-    <span>No third-party fonts, scripts or trackers.</span>
+    <span>No ads, no cookies, no third-party scripts.</span>
     <a href="#top">Back to top ↑</a>
   </div>
 </footer>
@@ -692,6 +704,7 @@ cargo build --profile cli -p oxi-cli --features full   <span class="c"># + audio
 <script src="editors/loader.js" defer></script>
 <script src="convert.js" defer></script>
 <script src="shell/formats.js" defer></script>
+<script src="connect.js" defer></script>
 <script src="simple.js" defer></script>
 <script src="shell/palette.js" defer></script>
 <script src="offline.js" defer></script>

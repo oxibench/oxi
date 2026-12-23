@@ -53,6 +53,8 @@
       { label: "Open a file…", icon: NAV.file, run: () => { S.go("#/"); setTimeout(() => { const i = document.getElementById("sx-file"); if (i) i.click(); }, 60); } },
       { label: "Switch light / dark theme", icon: NAV.theme, keys: "dark mode night appearance colour color", run: () => S.toggleTheme() },
       { label: "Keyboard shortcuts", hint: "?", icon: NAV.keys, run: () => S.showShortcuts() },
+      { label: "Report a problem", icon: NAV.keys, keys: "feedback bug error help contact support", run: () => window.OXI_CONNECT.open("problem") },
+      { label: "Suggest an idea", icon: NAV.keys, keys: "feedback feature request wish", run: () => window.OXI_CONNECT.open("idea") },
       { label: "Advanced mode (developers)", icon: NAV.adv, run: () => S.setMode("advanced") },
     ];
     if (cur && cur.tool) {

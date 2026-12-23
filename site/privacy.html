@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Oxibench</title>
+<meta name="description" content="What the Oxibench website counts, what it never sees, and how to switch counting off.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="simple.css">
+<script src="privacy.js"></script>
+</head>
+<body>
+<main class="prv">
+  <p><a class="sx-link" href="./">Oxibench</a></p>
+  <h1>Privacy</h1>
+  <p>Your files stay on your device. Every tool runs in your browser, and there is nowhere to upload a file to.</p>
+
+  <h2>What is counted</h2>
+  <p>To learn which tools people use and what breaks, the site sends its own server:</p>
+  <ul>
+    <li>which tool or page was opened, and that a file was saved</li>
+    <li>the code of an error that was shown, such as E-PDF-PASSWORD</li>
+    <li>how long the page has been open</li>
+    <li>the website you came from (its name only), on the first page</li>
+    <li>a random number for this visit, forgotten when you close or reload the page</li>
+  </ul>
+  <p>The server adds your country and whether you use a phone. It keeps daily totals only.</p>
+  <p>It never sends a file, a file name, what you type, or what you search for. There are no cookies and no ads.</p>
+
+  <h2>Google Analytics</h2>
+  <p>The server passes the same counts on to Google Analytics, so they can be read as charts. No Google script runs on this site, and your IP address is not passed on.</p>
+
+  <h2>Switch it off</h2>
+  <p><label class="sx-check"><input type="checkbox" id="count"> Count my visits, without knowing who I am</label></p>
+  <p id="count-note" role="status"></p>
+
+  <h2>Feedback</h2>
+  <p>When you send feedback, your message, your email if you give one, and the details shown in the form are stored until they are dealt with. To have a message deleted, send another one that says so.</p>
+
+  <h2>Others involved</h2>
+  <ul>
+    <li><b>Cloudflare</b> hosts the site and, like any host, sees your IP address when a page loads.</li>
+    <li><b>Hugging Face</b> sends you an AI model file when you press Download on one. It sees your IP address, not your files.</li>
+    <li><b>GitHub</b> hosts the app downloads and the source code.</li>
+  </ul>
+
+  <h2>Desktop app and command line</h2>
+  <p>They count nothing and send nothing. The desktop app goes online only for something you ask for, such as downloading a model.</p>
+  <p class="prv__dim">Last changed 23 December 2026.</p>
+</main>
+</body>
+</html>

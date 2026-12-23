@@ -152,7 +152,7 @@ const files = [];
 // What the worker caches on install: everything the first screen and every tool page need.
 // desktop/* is for the desktop app, which has no worker. Editors (editors/*) are cached the first time they are opened; they still count towards BUILD.
 const isEngineBinary = (f) => f.startsWith('engine/modules/') || f.startsWith('engine/fonts/');
-const precache = files.filter((f) => !isEngineBinary(f) && (!f.startsWith('editors/') || f === 'editors/loader.js') && !f.startsWith('desktop/'));
+const precache = files.filter((f) => !isEngineBinary(f) && (!f.startsWith('editors/') || f === 'editors/loader.js') && !f.startsWith('desktop/') && !/^(privacy\.(html|js)|robots\.txt|sitemap\.xml|install\.(sh|ps1))$/.test(f));
 // Engine binaries with a hash in their name are covered by the name; plain names (--no-hash) are hashed by content.
 const named = (f) => /\.[0-9a-f]{10}\.(?:wasm|wasm\.gz|js)$/.test(f) || /-[0-9a-f]{12,}\.pack$/.test(f);
 const h = crypto.createHash('sha256');

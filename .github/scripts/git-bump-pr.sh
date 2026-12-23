@@ -6,7 +6,7 @@
 #
 # External names. Change them here.
 COMMIT_NAME="oxibench-release"
-COMMIT_EMAIL="release@oxibench.com"
+COMMIT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
 
 set -eu
 

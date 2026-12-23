@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxibench numbers</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#d9dce1, #2b2e35); --dim: light-dark(#5b616b, #9aa0aa); --bar: light-dark(#c2551f, #f27842); --err: light-dark(#b3261e, #ff8a80); }
+body { margin: 0 auto; max-width: 1080px; padding: 24px 20px 64px; font: 15px/22px system-ui, sans-serif; background: light-dark(#f6f7f8, #0b0c0f); color: light-dark(#16181c, #f2f3f5); }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 32px 0 8px; }
+input, select, button { font: inherit; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+button { cursor: pointer; }
+form { display: flex; gap: 8px; margin-top: 24px; } form label { display: grid; gap: 4px; }
+.sums { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 24px 0 0; } .sums div { display: flex; flex-direction: column-reverse; }
+.sums dt { color: var(--dim); } .sums dd { margin: 0; font-size: 28px; line-height: 34px; font-variant-numeric: tabular-nums; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 40px; }
+table { width: 100%; border-collapse: collapse; } td { padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } td + td { text-align: right; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.days { display: flex; align-items: flex-end; gap: 2px; height: 120px; border-bottom: 1px solid var(--line); } .days i { flex: 1; min-height: 1px; background: var(--bar); }
+.ends { display: flex; justify-content: space-between; color: var(--dim); font-size: 13px; }
+article { border-top: 1px solid var(--line); padding: 14px 0; } article p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; } article small, .dim { color: var(--dim); }
+#say { color: var(--err); }
+</style>
+<header><h1>Oxibench numbers</h1>
+<label id="range" hidden>Show <select id="days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">a year</option></select></label></header>
+<form id="login"><label>Key <input id="key" type="password" autocomplete="current-password" required></label><button>Open</button></form>
+<p id="say" role="status"></p>
+<main id="out"></main>
+<script src="/api/stats.js" defer></script>
+</html>

@@ -2,12 +2,13 @@ name: Nightly
 
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.com
+# Site: https://oxibench.foysalplanck.workers.dev
 #
 # Nightly builds from main, the full corpus, and a longer fuzz run.
 # The corpus author gates the full set on OXI_CORPUS=full and/or #[ignore].
 # The fuzz author owns fuzz/Cargo.toml and fuzz/fuzz_targets/<name>.rs.
 
+# The schedule does nothing until the repository variable SCHEDULED is true (set it when the repository is public).
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -34,6 +35,7 @@ defaults:
 jobs:
   build:
     name: nightly (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -86,6 +88,7 @@ jobs:
 
   release:
     name: nightly release
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -116,6 +119,7 @@ jobs:
 
   corpus:
     name: full corpus
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -137,6 +141,7 @@ jobs:
 
   list-fuzz:
     name: list fuzz targets
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

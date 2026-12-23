@@ -1,14 +1,14 @@
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.com
+# Site: https://oxibench.foysalplanck.workers.dev
 # Package identifier: Oxibench.Oxi
 PackageIdentifier: Oxibench.Oxi
 PackageVersion: "@@VERSION@@"
 PackageLocale: en-US
 Publisher: Oxibench
-PublisherUrl: https://oxibench.com
+PublisherUrl: https://oxibench.foysalplanck.workers.dev
 PackageName: oxi
-PackageUrl: https://oxibench.com
+PackageUrl: https://oxibench.foysalplanck.workers.dev
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/oxibench/oxi/blob/main/LICENSE-MIT
 ShortDescription: Read, transform and write every common file format

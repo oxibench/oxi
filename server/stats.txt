@@ -1,0 +1,68 @@
+"use strict";
+// The script of /stats (a .txt file so that wrangler bundles it as text). Messages are shown as text, never as HTML.
+const $ = (id) => document.getElementById(id);
+const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter((k) => k !== null)); return n; };
+const num = (n) => n.toLocaleString();
+let key = sessionStorage.getItem("key") || "";
+
+const api = (query, method) => fetch(`/api/stats${query}`, { method, headers: { Authorization: `Bearer ${key}` } });
+const table = (title, rows, empty) => el("section", {}, el("h2", { textContent: title }),
+  rows.length ? el("table", {}, ...rows.slice(0, 15).map((r) => el("tr", {}, el("td", { textContent: r.key }), el("td", { textContent: num(r.n) })))) : el("p", { className: "dim", textContent: empty }));
+
+function chart(d) {
+  const by = new Map(d.daily.filter((r) => r.name === "visit").map((r) => [r.day, r.n]));
+  const days = Array.from({ length: d.days }, (_, i) => new Date(Date.parse(d.since) + i * 86400000).toISOString().slice(0, 10));
+  const top = Math.max(1, ...by.values());
+  const bars = el("div", { className: "days", role: "img", ariaLabel: `Visits a day, at most ${num(top)}` }, ...days.map((day) => {
+    const n = by.get(day) || 0;
+    const bar = el("i", { title: `${day}: ${num(n)}` });
+    bar.style.height = `${(n / top) * 100}%`;
+    return bar;
+  }));
+  return el("section", {}, el("h2", { textContent: `Visits a day (most: ${num(top)})` }), bars, el("div", { className: "ends" }, el("span", { textContent: days[0] }), el("span", { textContent: days.at(-1) })));
+}
+
+function message(m) {
+  const box = el("article", {},
+    el("small", { textContent: `${m.kind === "idea" ? "Idea" : "Problem"} · ${new Date(m.at).toLocaleString()}` }),
+    el("p", { textContent: m.message }),
+    m.email ? el("p", {}, el("a", { href: `mailto:${encodeURIComponent(m.email)}`, textContent: m.email })) : null,
+    m.about ? el("p", {}, el("small", { textContent: m.about })) : null);
+  const del = el("button", { type: "button", textContent: "Delete" });
+  let sure = false;
+  del.onclick = async () => {
+    if (!sure) { sure = true; del.textContent = "Delete for good?"; return; }
+    const r = await api(`?id=${m.id}`, "DELETE").catch(() => null);
+    if (r && r.ok) box.remove(); else $("say").textContent = "It was not deleted. Try again.";
+  };
+  box.append(del);
+  return box;
+}
+
+async function load() {
+  $("say").textContent = "";
+  const r = await api(`?days=${$("days").value}`, "GET").catch(() => null);
+  const d = r && r.ok ? await r.json() : null;
+  $("login").hidden = Boolean(d);
+  $("range").hidden = !d;
+  if (!d) {
+    if (r && r.status === 401) sessionStorage.removeItem("key");
+    $("say").textContent = r && r.status === 401 ? "That key is not right." : "The numbers did not load. Try again in a minute.";
+    return;
+  }
+  sessionStorage.setItem("key", key);
+  const of = (name) => d.totals.filter((t) => t.name === name);
+  const sum = (name) => of(name).reduce((a, t) => a + t.n, 0);
+  $("out").replaceChildren(
+    el("dl", { className: "sums" }, ...[["Visits", "visit"], ["Files saved", "save"], ["App downloads", "download"], ["Problems shown", "problem"]].map(([label, name]) =>
+      el("div", {}, el("dt", { textContent: label }), el("dd", { textContent: num(sum(name)) })))),
+    el("p", { className: "dim", textContent: `${d.release.version ? `Newest release: ${d.release.version}.` : "No release yet."} Google Analytics: ${d.google ? "on" : "not set up"}.` }),
+    chart(d),
+    el("div", { className: "cols" }, table("Pages and tools opened", of("view"), "Nothing yet."), table("Files saved, by tool", of("save"), "Nothing yet."), table("App downloads", of("download"), "Nothing yet."),
+      table("Problems shown", of("problem"), "None."), table("Where visits come from", of("visit"), "Nothing yet."), table("Countries", of("country"), "Nothing yet.")),
+    el("h2", { textContent: `Messages (${num(d.messages.length)}${d.messages.length === 200 ? " newest" : ""})` }), ...d.messages.map(message), d.messages.length ? null : el("p", { className: "dim", textContent: "No messages yet." }));
+}
+
+$("login").onsubmit = (e) => { e.preventDefault(); key = $("key").value.trim(); load(); };
+$("days").onchange = load;
+if (key) load();

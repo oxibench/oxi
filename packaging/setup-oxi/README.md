@@ -5,7 +5,7 @@ Composite action that downloads a released `oxi` binary, checks its SHA-256 agai
 External names. Change them in `install.sh` and `install.ps1` in this directory (they match the copies at the repository root):
 
 - Repository: `oxibench/oxi`
-- Site: `oxibench.com`
+- Site: `oxibench.foysalplanck.workers.dev`
 - Intended public action: `oxibench/setup-oxi@v1`
 
 From this repository, before that action repository exists:

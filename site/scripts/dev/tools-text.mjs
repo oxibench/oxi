@@ -1,5 +1,5 @@
 // Runs the text/data/crypto/dev/design/calc tool tests against a local server.
-//   cd /Users/foysalplanck/.t3/projects/oxibench && PORT=8124 node site/scripts/serve.mjs &
+//   PORT=8124 node site/scripts/serve.mjs &
 //   BASE=http://localhost:8124/ node site/scripts/dev/tools-text.mjs [data crypto text dev design calc all perf] [--shots=DIR]
 import { launch } from './shell-cdp.mjs';
 import { data } from './tools-text-data.mjs';

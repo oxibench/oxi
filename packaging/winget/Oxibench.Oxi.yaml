@@ -1,6 +1,6 @@
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.com
+# Site: https://oxibench.foysalplanck.workers.dev
 # Package identifier: Oxibench.Oxi
 PackageIdentifier: Oxibench.Oxi
 PackageVersion: "@@VERSION@@"

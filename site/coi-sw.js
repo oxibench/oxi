@@ -44,7 +44,7 @@ const INDEX = `${SCOPE}index.html`;
 // A plain checkout has no stamp: cache the same set the stamped build lists, tolerating misses.
 const DEV_SHELL = [
   "index.html", "styles.css", "simple.css", "convert.css", "boot.js", "offline.js", "app.js", "simple.js", "simple-catalog.js",
-  "simple-engines-media.js", "simple-engines-text.js", "simple-engines-pdf.js", "simple-engine-wasm.js",
+  "simple-engines-media.js", "simple-engines-text.js", "simple-engines-pdf.js", "simple-engine-wasm.js", "connect.js",
   "engine-worker.js", "engine-fetch.js", "shell/formats.js", "shell/palette.js", "editors/loader.js", "convert.js",
   "favicon.svg", "icon-192.png", "icon-512.png", "manifest.webmanifest", "engine/manifest.json",
   "engine/js/client.js", "engine/js/index.js", "engine/js/protocol.js", "engine/js/select.js",
@@ -242,5 +242,7 @@ self.addEventListener("fetch", (event) => {
   // Range requests (media seeking) go straight to the network.
   if (req.headers.has("range")) return;
   if (url.pathname.startsWith(new URL(SCOPE).pathname) === false) return;
+  // Pages and answers of the server (server/worker.js) and the privacy page are not part of the offline app.
+  if (/^(api|download|stats|privacy)(\/|\.html$|$)/.test(url.pathname.slice(new URL(SCOPE).pathname.length))) return;
   event.respondWith(ENGINE_PATH.test(url.pathname) ? engineFetch(req, url) : shellFetch(req, url));
 });

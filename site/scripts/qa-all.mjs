@@ -29,6 +29,8 @@ const dev = (f) => path.join(here, 'dev', f);
 // name, script, args, extra env, time limit (minutes)
 const SUITES = [
   ['shell-check', dev('shell-check.mjs'), [], {}, 5],
+  // Feedback form, anonymous counts, download buttons, privacy page.
+  ['connect', dev('connect.mjs'), [], {}, 3],
   ['shell-ctx', dev('shell-ctx.mjs'), [], {}, 5],
   ['shell-editor', dev('shell-editor.mjs'), [], {}, 5],
   ['tools-text', dev('tools-text.mjs'), [], {}, 25],

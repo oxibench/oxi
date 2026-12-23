@@ -2,12 +2,13 @@ name: Audit
 
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.com
+# Site: https://oxibench.foysalplanck.workers.dev
 #
 # Weekly advisory check and the cargo-geiger unsafe count.
 # The count is reported. It does not fail the job: unsafe in dependencies
 # is allowed, and the count is what a release publishes.
 
+# The schedule does nothing until the repository variable SCHEDULED is true (set it when the repository is public).
 on:
   schedule:
     - cron: "17 7 * * 1"
@@ -27,6 +28,7 @@ defaults:
 jobs:
   advisories:
     name: cargo-deny advisories
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -42,6 +44,7 @@ jobs:
 
   geiger:
     name: cargo-geiger
+    if: github.event_name == 'workflow_dispatch' || vars.SCHEDULED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

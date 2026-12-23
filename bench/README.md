@@ -19,7 +19,7 @@ The benches are Criterion and accept `--save-baseline`, which `.github/scripts/b
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_TARGET_DIR=/Users/foysalplanck/.t3/projects/oxibench/target
+export CARGO_TARGET_DIR="$PWD/target"
 cargo bench --manifest-path bench/Cargo.toml -- --test
 ```
 

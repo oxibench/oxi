@@ -1,5 +1,13 @@
 name: Release
 
+# A tag vX.Y.Z builds the command line tool and the Mac app and publishes a GitHub Release.
+# Run it by hand to build and package everything without publishing.
+#
+# The package registries are off until their accounts exist. To turn one on, add its secret and set the repository
+# variable (Settings, Secrets and variables, Actions, Variables) to true: PUBLISH_PYPI, PUBLISH_NPM, PUBLISH_IMAGES,
+# PUBLISH_HOMEBREW, PUBLISH_SCOOP, PUBLISH_WINGET. crates.io (PUBLISH_CRATES) needs new crate names first:
+# oxi, oxi-cli, oxi-core, oxi-io, oxi-render and oxi-text belong to other people there.
+#
 # External names. Change them here.
 # Every publish job uses a GitHub environment of the same name. Turn on
 # required reviewers for each environment in the repository settings. This
@@ -9,6 +17,7 @@ on:
   push:
     tags:
       - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,7 +30,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   OXI_REPO: oxibench/oxi
-  OXI_SITE: https://oxibench.com
+  OXI_SITE: https://oxibench.foysalplanck.workers.dev
   OXI_GHCR_IMAGE: ghcr.io/oxibench/oxi
   OXI_DOCKERHUB_IMAGE: docker.io/oxibench/oxi
   OXI_HOMEBREW_TAP: oxibench/homebrew-tap
@@ -44,6 +53,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Accept only vMAJOR.MINOR.PATCH
+        if: github.ref_type == 'tag'
         run: |
           version=${GITHUB_REF_NAME#v}
           case $version in
@@ -117,9 +127,62 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
+  browser-engine:
+    name: browser engine for the app
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/browser-engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-engine
+          path: crates/oxi-wasm/dist
+          retention-days: 5
+          if-no-files-found: error
+
+  desktop:
+    name: Mac app (${{ matrix.arch }})
+    needs: browser-engine
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: arm64
+          - os: macos-26-intel
+            arch: x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: desktop-${{ matrix.arch }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-engine
+          path: crates/oxi-wasm/dist
+      # The signature is ad hoc: people allow the app once in System Settings. A Developer ID would remove that step.
+      # The website's download links (server/worker.js) use these file names.
+      - name: Build and zip Oxibench.app
+        run: |
+          crates/oxi-desktop/scripts/package-macos.sh
+          ditto -c -k --keepParent target/desktop/Oxibench.app "Oxibench-mac-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ matrix.arch }}
+          path: Oxibench-mac-*.zip
+          retention-days: 5
+          if-no-files-found: error
+
   package:
     name: package, SBOM, sign, provenance
-    needs: build
+    needs: [build, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -138,8 +201,17 @@ jobs:
         with:
           pattern: bin-*
           path: bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-*
+          path: apps
+          merge-multiple: true
       - name: Pack archives
-        run: .github/scripts/package-binaries.sh "${GITHUB_REF_NAME}" bins dist
+        run: |
+          tag=$GITHUB_REF_NAME
+          [ "$GITHUB_REF_TYPE" = tag ] || tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          .github/scripts/package-binaries.sh "$tag" bins dist
+          cp apps/*.zip dist/
       - name: CycloneDX SBOM for the CLI
         run: |
           cargo cyclonedx --format json --describe binaries --spec-version 1.5 \
@@ -180,6 +252,7 @@ jobs:
   github-release:
     name: GitHub Release
     needs: package
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -214,6 +287,7 @@ jobs:
   image:
     name: image (${{ matrix.arch }})
     needs: guard
+    if: vars.PUBLISH_IMAGES == 'true' && github.ref_type == 'tag'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -253,6 +327,7 @@ jobs:
   wheels:
     name: wheel (${{ matrix.target }})
     needs: guard
+    if: vars.PUBLISH_PYPI == 'true' && github.ref_type == 'tag'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -310,6 +385,7 @@ jobs:
   node-packages:
     name: npm (${{ matrix.target }})
     needs: guard
+    if: vars.PUBLISH_NPM == 'true' && github.ref_type == 'tag'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -359,6 +435,7 @@ jobs:
   wasm-package:
     name: wasm package
     needs: guard
+    if: vars.PUBLISH_NPM == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -390,6 +467,7 @@ jobs:
   publish-crates:
     name: crates.io
     needs: github-release
+    if: vars.PUBLISH_CRATES == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: crates-io
@@ -437,6 +515,7 @@ jobs:
   publish-pypi:
     name: PyPI
     needs: [github-release, wheels]
+    if: vars.PUBLISH_PYPI == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: pypi
@@ -464,6 +543,7 @@ jobs:
   publish-npm:
     name: npm
     needs: [github-release, node-packages]
+    if: vars.PUBLISH_NPM == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: npm
@@ -498,6 +578,7 @@ jobs:
   publish-wasm:
     name: npm wasm
     needs: [github-release, wasm-package]
+    if: vars.PUBLISH_NPM == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: npm
@@ -518,6 +599,7 @@ jobs:
   publish-ghcr:
     name: GHCR
     needs: [github-release, image]
+    if: vars.PUBLISH_IMAGES == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: ghcr
@@ -561,6 +643,7 @@ jobs:
   publish-dockerhub:
     name: Docker Hub
     needs: [github-release, image]
+    if: vars.PUBLISH_DOCKERHUB == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: dockerhub
@@ -593,6 +676,7 @@ jobs:
   publish-homebrew:
     name: Homebrew tap
     needs: github-release
+    if: vars.PUBLISH_HOMEBREW == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: homebrew
@@ -631,6 +715,7 @@ jobs:
   publish-scoop:
     name: Scoop bucket
     needs: github-release
+    if: vars.PUBLISH_SCOOP == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: scoop
@@ -668,6 +753,7 @@ jobs:
   publish-winget:
     name: winget
     needs: github-release
+    if: vars.PUBLISH_WINGET == 'true' && github.ref_type == 'tag'
     runs-on: windows-2025
     timeout-minutes: 30
     environment: winget

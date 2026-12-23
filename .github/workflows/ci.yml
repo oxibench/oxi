@@ -2,7 +2,7 @@ name: CI
 
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.com
+# Site: https://oxibench.foysalplanck.workers.dev
 #
 # Merge gate from docs/architecture.md. Tests run on the default workspace
 # members. Headless browser tests of wasm32 are not in this workflow: the

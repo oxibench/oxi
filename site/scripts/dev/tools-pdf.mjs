@@ -1,5 +1,5 @@
 // Runs every PDF tool test against a local server.
-//   cd /Users/foysalplanck/.t3/projects/oxibench && PORT=8122 node site/scripts/serve.mjs &
+//   PORT=8122 node site/scripts/serve.mjs &
 //   node site/scripts/dev/tools-pdf.mjs [merge split rotate watermark numbers text extract images fromtext] [--shots=DIR]
 import { launch } from './shell-cdp.mjs';
 import * as organize from './tools-pdf-organize.mjs';

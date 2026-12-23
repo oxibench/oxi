@@ -7,7 +7,7 @@
 .DESCRIPTION
   External names. Change them here.
     Repo: oxibench/oxi
-    Site: https://oxibench.com
+    Site: https://oxibench.foysalplanck.workers.dev
 
   Release asset contract (must match .github/workflows/release.yml):
     oxi-<version>-<rust-target>.zip    member name "oxi.exe"
@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 
 # External names. Change them here.
 $Repo = 'oxibench/oxi'
-$Site = 'https://oxibench.com'
+$Site = 'https://oxibench.foysalplanck.workers.dev'
 
 function Write-InstallError {
     param([string]$Message)
