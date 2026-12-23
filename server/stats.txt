@@ -60,7 +60,7 @@ async function load() {
     chart(d),
     el("div", { className: "cols" }, table("Pages and tools opened", of("view"), "Nothing yet."), table("Files saved, by tool", of("save"), "Nothing yet."), table("App downloads", of("download"), "Nothing yet."),
       table("Problems shown", of("problem"), "None."), table("Where visits come from", of("visit"), "Nothing yet."), table("Countries", of("country"), "Nothing yet.")),
-    el("h2", { textContent: `Messages (${num(d.messages.length)}${d.messages.length === 200 ? " newest" : ""})` }), ...d.messages.map(message), d.messages.length ? null : el("p", { className: "dim", textContent: "No messages yet." }));
+    el("h2", { textContent: `Messages (${num(d.messages.length)}${d.messages.length === 200 ? " newest" : ""})` }), ...d.messages.map(message), d.messages.length ? "" : el("p", { className: "dim", textContent: "No messages yet." }));
 }
 
 $("login").onsubmit = (e) => { e.preventDefault(); key = $("key").value.trim(); load(); };

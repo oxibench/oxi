@@ -6,6 +6,15 @@ all-features = false
 
 [advisories]
 yanked = "deny"
+# Checked on 2026-12-23. Remove a line as soon as the crate that pulls it in accepts a fixed version.
+ignore = [
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 comes only through citationberg (typst), which reads typst's own citation styles, never a user's file" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38: as above" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek comes only through x25519-dalek (age), which the advisory says is unaffected; AVX-512 also needs a nightly compiler" },
+    { id = "RUSTSEC-2026-0717", reason = "tao on Linux without a reachable X11 display crashes; the desktop app is not released for Linux" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, no known fault, no replacement yet; used by typst" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained, no known fault, no replacement yet; used by typst" },
+]
 
 [licenses]
 confidence-threshold = 0.9
@@ -27,6 +36,8 @@ allow = [
     # Fonts only.
     "OFL-1.1",
 ]
+# Built only when rav1e itself is fuzzed (cfg(fuzzing)); never part of our builds.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "warn"

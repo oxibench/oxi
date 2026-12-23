@@ -10,7 +10,8 @@ header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify
 h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 32px 0 8px; }
 input, select, button { font: inherit; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
 button { cursor: pointer; }
-form { display: flex; gap: 8px; margin-top: 24px; } form label { display: grid; gap: 4px; }
+[hidden] { display: none !important; }
+form { display: flex; align-items: flex-end; gap: 8px; margin-top: 24px; } form label { display: grid; gap: 4px; }
 .sums { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 24px 0 0; } .sums div { display: flex; flex-direction: column-reverse; }
 .sums dt { color: var(--dim); } .sums dd { margin: 0; font-size: 28px; line-height: 34px; font-variant-numeric: tabular-nums; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 40px; }
