@@ -15,8 +15,12 @@ runs:
   using: composite
   steps:
     - name: Install the pinned toolchain
-      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10 (no version tags)
-      # Channel 1.99.1, rustfmt, clippy and wasm32-unknown-unknown come from rust-toolchain.toml.
+      # Channel, components and the wasm target come from rust-toolchain.toml.
+      shell: bash
+      run: |
+        rustup set profile minimal
+        rustup toolchain install || rustup show
+        rustc --version
 
     - name: Add extra targets
       if: ${{ inputs.targets != '' }}
