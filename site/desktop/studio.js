@@ -389,7 +389,6 @@
    *  onChange after every change of size; sharper() when a page needs more pixels than it was drawn with. */
   function zoomer(stage, onChange, sharper) {
     let at = null, box = null, w = 0, h = 0, unit = 1, page = false; // at: null follows the window ("Fit")
-    const clamp = (z) => Math.min(ZOOMS[ZOOMS.length - 1], Math.max(ZOOMS[0], z));
     const fit = () => Math.min(page ? 1.5 : 1, Math.max(ZOOMS[0], Math.min((stage.clientWidth - 2 * PAD) / (w * unit), (stage.clientHeight - 2 * PAD) / (h * unit))));
     const now = () => (at == null ? fit() : at);
     const dpi = () => (page && at != null && at * devicePixelRatio > 1.9 ? 288 : 144);
@@ -399,27 +398,29 @@
       box.classList.toggle("is-pixels", !page && now() >= 4);
       stage.classList.toggle("is-pan", stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
     }
-    /** z: a number, or null for Fit. The point under (x, y) stays where it is; without one, the middle of the stage does. */
-    function set(z, x, y) {
+    /** Show size z with the point (fx, fy) of the picture under (x, y). */
+    let fx = 0.5, fy = 0.5, was = 0;
+    function show(z, x, y) {
       if (!box) return;
-      const s = stage.getBoundingClientRect(), a = box.getBoundingClientRect(), was = dpi();
-      if (x == null) { x = s.left + s.width / 2; y = s.top + s.height / 2; }
-      const fx = (x - a.left) / a.width, fy = (y - a.top) / a.height;
-      at = z == null ? null : clamp(z);
+      at = z;
       size();
       const b = box.getBoundingClientRect();
       stage.scrollLeft += b.left + fx * b.width - x; stage.scrollTop += b.top + fy * b.height - y;
-      onChange();
-      if (dpi() !== was) sharper();
+      const pct = stage.parentNode && stage.parentNode.querySelector(".wk-pct");
+      if (pct) pct.textContent = `${Math.round(z * 100)}%`;
     }
-    const step = (by, x, y) => { const z = now(); set(by > 0 ? ZOOMS.find((n) => n > z * 1.01) || z : [...ZOOMS].reverse().find((n) => n < z * 0.99) || z, x, y); };
+    const drive = window.OXI_ZOOM(stage, {
+      on: () => Boolean(box), min: () => Math.min(ZOOMS[0], fit()), max: () => ZOOMS[ZOOMS.length - 1], get: now,
+      begin(x, y) { was = dpi(); aim(x, y); },
+      apply(z, x, y) { if (x !== ax || y !== ay) aim(x, y); show(z, x, y); },
+      settle() { onChange(); if (box && dpi() !== was) sharper(); },
+    });
+    let ax = 0, ay = 0;
+    const aim = (x, y) => { if (!box) return; const a = box.getBoundingClientRect(); ax = x; ay = y; fx = (x - a.left) / a.width; fy = (y - a.top) / a.height; };
+    /** z: a number, or null for Fit. The point under (x, y) stays where it is; without one, the middle of the stage does. */
+    const set = (z, x, y) => { if (box) drive.to(z == null ? fit() : z, x, y, true, z == null ? () => { at = null; size(); } : null); };
+    const step = (by, x, y) => { const z = drive.target(); set(by > 0 ? ZOOMS.find((n) => n > z * 1.01) || z : [...ZOOMS].reverse().find((n) => n < z * 0.99) || z, x, y); };
     new ResizeObserver(() => { if (at == null) { size(); if (box) onChange(); } }).observe(stage);
-    // Two fingers on the trackpad: WebKit tells it as gestures, Chromium as a wheel with Ctrl. ⌘ and the wheel too.
-    stage.addEventListener("wheel", (e) => { if (box && (e.ctrlKey || e.metaKey)) { e.preventDefault(); set(now() * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 100), e.clientX, e.clientY); } }, { passive: false });
-    let start = 1;
-    stage.addEventListener("gesturestart", (e) => { e.preventDefault(); start = now(); });
-    stage.addEventListener("gesturechange", (e) => { e.preventDefault(); if (box) set(start * e.scale, e.clientX, e.clientY); });
-    stage.addEventListener("gestureend", (e) => e.preventDefault());
     stage.addEventListener("dblclick", (e) => { if (e.target.closest(".wk-img")) set(at == null ? 1 : null, e.clientX, e.clientY); });
     // Drag the picture around when it is larger than the stage.
     stage.addEventListener("pointerdown", (e) => {
@@ -434,7 +435,7 @@
       set, step, dpi, size,
       /** A new picture: el is what gets the size, img holds the pixels. Null when there is nothing to zoom. */
       use(el, img, isPage) { box = el; if (!el) { stage.classList.remove("is-pan"); return; } page = isPage; w = img.naturalWidth || 800; h = img.naturalHeight || 600; unit = isPage ? 96 / dpi() : /\.svg$/i.test(img.alt) ? 1 : 1 / devicePixelRatio; size(); },
-      reset() { at = null; },
+      reset() { drive.stop(); at = null; },
       get on() { return Boolean(box); },
       bar: () => [ibtn("minus", `Zoom out (${MOD}−)`, () => step(-1), { disabled: now() <= ZOOMS[0] || null }),
         btn(`${Math.round(now() * 100)}%`, () => set(1), "wk-link wk-pct", { title: "Actual size", "aria-label": `Zoom ${Math.round(now() * 100)}%, set actual size` }),

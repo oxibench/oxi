@@ -119,7 +119,7 @@ try {
   await b.key('Enter', { code: 'Enter' }); await sleep(200);
   const turned = await b.ev(`(() => { const x = [...document.querySelectorAll('.ed-pdf button')].find((n) => /rotate right|turn right/i.test(n.getAttribute('aria-label') || n.title || n.textContent)); if (!x) return 'no button'; x.click(); return 'ok'; })()`);
   await sleep(900);
-  const box = await b.ev(`(() => { const s = document.querySelector('.ed-pdf-sheet').getBoundingClientRect(); const i = document.querySelector('.ed-pdf-an-tedit image')?.getBoundingClientRect(); return i ? { x: (i.x + i.width / 2 - s.x) / s.width, y: (i.y + i.height / 2 - s.y) / s.height, wide: s.width > s.height } : null; })()`);
+  const box = await b.ev(`(() => { document.querySelectorAll('.is-baked').forEach((n) => n.classList.remove('is-baked')); const s = document.querySelector('.ed-pdf-sheet').getBoundingClientRect(); const i = document.querySelector('.ed-pdf-an-tedit image')?.getBoundingClientRect(); return i ? { x: (i.x + i.width / 2 - s.x) / s.width, y: (i.y + i.height / 2 - s.y) / s.height, wide: s.width > s.height } : null; })()`);
   // left picture centre (150, 650 up) on a 612 x 792 page, turned right: x = 650 / 792, y = 150 / 612
   check('turning the page keeps the edits on it and in place', turned === 'ok' && box && box.wide && Math.abs(box.x - 650 / 792) < 0.02 && Math.abs(box.y - 150 / 612) < 0.02 && await b.ev(`document.querySelectorAll('.ed-pdf-ann .ed-pdf-an-tedit').length === 2`), { turned, box, n: await b.ev(`document.querySelectorAll('.ed-pdf-ann .ed-pdf-an-tedit').length`) });
   r = await exportPdf(b);

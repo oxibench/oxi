@@ -122,8 +122,9 @@ try {
           for (const bar of document.querySelectorAll('${BARS}')) for (const x of bar.querySelectorAll(':scope > button, :scope > * > button')) add(x, bar.className.split(' ')[0]);
           return out;
         })()`);
-        // Leaving and starting over go last.
-        sels.sort((a, b2) => (a.back - b2.back) || (a.nw - b2.nw) || (a.i - b2.i));
+        // Leaving, starting over and Edit text (it opens the page view, with other tools) go last.
+        const view = (x) => /^Edit text/.test(x.l || '') ? 1 : 0;
+        sels.sort((a, b2) => (a.back - b2.back) || (a.nw - b2.nw) || (view(a) - view(b2)) || (a.i - b2.i));
         const dead = [];
         let tried = 0;
         for (const s of sels) {

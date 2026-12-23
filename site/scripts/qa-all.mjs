@@ -53,6 +53,8 @@ const SUITES = [
   ['pdf-editor-review', dev('pdf-editor-review.mjs'), [], {}, 5],
   // Editing a PDF's own text in place (fonts, positions, hostile files).
   ['pdf-editor-textedit', dev('pdf-editor-textedit.mjs'), [], {}, 6],
+  // Smooth zoom on a short and a long PDF; both ways of opening a PDF give the same editor.
+  ['pdf-editor-zoom', dev('pdf-editor-zoom.mjs'), [], {}, 5],
   ['pdf-editor-pictures', dev('pdf-editor-pictures.mjs'), [], {}, 4],
   ['pdf-editor-crop', dev('pdf-editor-crop.mjs'), [], {}, 5],
   ['real-clicks', dev('real-clicks.mjs'), [], {}, 10],

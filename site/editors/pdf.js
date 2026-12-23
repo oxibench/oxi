@@ -188,9 +188,10 @@
   /* ================================================================ text on the page: positions, and editing it in place
    * The PDF core extracts text without positions, so the editor reads page content itself: every text-showing operator
    * becomes a run with its glyph boxes (user space), font, fill colour and the bytes it occupies in the page's content.
-   * Find paints its matches from these boxes. Edit text replaces a line for real: on export the source file gets an
-   * incremental update in which the old glyphs are gone (their advance is kept, so the rest of the line does not move)
-   * and the new text is drawn with the original font when every glyph it needs is in it, else the closest standard font.
+   * Find paints its matches from these boxes. Edit text changes a line for real: the source file gets an incremental
+   * update in which the changed words' glyphs are gone and the new ones are drawn in the same place of the page's content,
+   * so font, size, colour and everything around them stay. Letters that were not touched keep their own codes and spacing.
+   * New words use the original font when it holds their letters, else those words use the closest standard font.
    * Hostile files: content size, operator, run, glyph, nesting and font counts are capped; odd input makes text
    * read-only, it never throws past `lines()`. */
   const PT = (() => {
@@ -229,6 +230,8 @@
       if (m) return (m[1] + ACCENTS[m[2]]).normalize("NFC");
       return null;
     }
+    const STD = { sans: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"], serif: ["Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"], mono: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] };
+    const stdName = (fam, bold, italic) => (STD[fam] || STD.sans)[(bold ? 1 : 0) + (italic ? 2 : 0)];
     const bytesInt = (b) => { let v = 0; for (const x of b) v = v * 256 + x; return v; };
     function utf16(b) {
       if (b.length === 1) return String.fromCharCode(b[0]);
@@ -275,7 +278,19 @@
       }
       return { map, spaces };
     }
-    const cleanBase = (s) => String(s || "").replace(/^[A-Z]{6}\+/, "");
+    const cleanBase = (s) => String(s || "").replace(/^[A-Z]{6}\+/, "").replace(/-Identity-[HV]$/, "");
+    /** Which glyphs of an embedded TrueType font have an outline: (glyph id) => boolean, or null when it cannot be read. */
+    async function glyfTable(doc, stm, budget) {
+      try {
+        const d = await I().decodeStream(doc, stm, budget);
+        const v = new DataView(d.buffer, d.byteOffset, d.byteLength), t = {};
+        for (let i = 0, n = Math.min(64, v.getUint16(4)); i < n; i++) t[String.fromCharCode(...d.subarray(12 + i * 16, 16 + i * 16))] = v.getUint32(20 + i * 16);
+        if (t.loca === undefined || t.head === undefined || t.maxp === undefined) return null;
+        const long = v.getInt16(t.head + 50) === 1, n = v.getUint16(t.maxp + 4), loca = t.loca;
+        const at = (g) => (long ? v.getUint32(loca + g * 4) : v.getUint16(loca + g * 2) * 2);
+        return (g) => { try { return g < n && at(g + 1) > at(g); } catch { return false; } };
+      } catch { return null; }
+    }
     async function makeFont(doc, ref, budget) {
       const C = I(), R = (v) => doc.resolve(v);
       const font = R(ref);
@@ -288,10 +303,13 @@
       let desc = R(font.get("FontDescriptor"));
       if (f.type === "Type0") {
         f.twoByte = true;
+        const en = R(font.get("Encoding"));
+        f.vertical = en instanceof C.PdfName && /-V$/.test(en.v);
         const dfs = R(font.get("DescendantFonts"));
         const df = Array.isArray(dfs) ? R(dfs[0]) : null;
         if (df instanceof C.PdfDict) {
           desc = R(df.get("FontDescriptor"));
+          f.gidMap = R(df.get("CIDToGIDMap")) instanceof C.PdfStream;
           const dw = R(df.get("DW"));
           if (isNum(dw)) f.dw = dw;
           const W = R(df.get("W"));
@@ -332,9 +350,12 @@
       if (desc instanceof C.PdfDict) {
         flags = Number(R(desc.get("Flags"))) || 0; weight = Number(R(desc.get("FontWeight"))) || 0; angle = Number(R(desc.get("ItalicAngle"))) || 0;
         f.embedded = ["FontFile", "FontFile2", "FontFile3"].some((k) => desc.has(k));
+        if (f.type === "Type0" && desc.has("FontFile2") && !f.gidMap) f.outlines = await glyfTable(doc, R(desc.get("FontFile2")), budget);
       }
+      const ws = f.cidW ? [...f.cidW.values()] : f.widths || [], used = new Set(ws.filter((v) => v > 0));
+      const fixed = (used.size === 1 && ws.filter((v) => v > 0).length > 3) || (f.type === "Type0" && f.dw > 0 && f.dw !== 1000 && ws.every((v) => v === f.dw));
       const nm = f.base;
-      f.family = /courier|mono|consol|menlo|typewriter/i.test(nm) || flags & 1 ? "mono"
+      f.family = /courier|mono|monaco|consol|menlo|typewriter/i.test(nm) || flags & 1 || (fixed && !/sans|serif|arial|helvetica|times/i.test(nm)) ? "mono"
         : /sans|arial|helvetica|verdana|calibri|segoe|roboto|inter|gothic/i.test(nm) ? "sans"
           : /times|serif|georgia|garamond|roman|minion|cambria|palatino|book|baskerville|caslon|didot|bodoni/i.test(nm) || flags & 2 ? "serif" : "sans";
       f.bold = /bold|black|heavy|semibold|demi/i.test(nm) || weight >= 600 || Boolean(flags & 262144);
@@ -369,11 +390,26 @@
       return out;
     }
     const HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+    // the other standard fonts, codes 32 to 126
+    const STDW = {
+      "Helvetica-Bold": "278 333 474 556 556 889 722 278 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 556 278 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 333 611 556 778 556 556 500 389 280 389 584",
+      "Times-Roman": "250 333 408 500 500 833 778 333 333 333 500 564 250 333 250 278 500 500 500 500 500 500 500 500 500 500 278 278 564 564 564 444 921 722 667 667 722 611 556 722 722 333 389 722 611 889 722 722 556 722 667 556 611 722 722 944 722 722 611 333 278 333 469 500 333 444 500 444 500 444 333 500 500 278 278 500 278 778 500 500 500 500 333 389 278 500 500 722 500 500 444 480 200 480 541",
+      "Times-Bold": "250 333 555 500 500 1000 833 333 333 333 500 570 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 570 570 570 500 930 722 667 722 722 667 611 778 778 389 500 778 667 944 722 778 611 778 722 556 667 722 722 1000 722 722 667 333 278 333 581 500 333 500 556 444 556 444 333 500 556 278 333 556 278 833 556 500 556 556 444 389 333 556 500 722 500 500 444 394 220 394 520",
+      "Times-Italic": "250 333 420 500 500 833 778 333 333 333 500 675 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 675 675 675 500 920 611 611 667 722 611 611 722 722 333 444 667 556 833 667 722 611 722 611 500 556 722 611 833 611 556 556 389 278 389 422 500 333 500 500 444 500 444 278 500 500 278 278 444 278 722 500 500 500 500 389 389 278 500 444 667 444 444 389 400 275 400 541",
+      "Times-BoldItalic": "250 389 555 500 500 833 778 333 333 333 500 570 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 570 570 570 500 832 667 667 667 722 667 667 722 778 389 500 667 611 889 722 722 611 722 667 556 611 722 667 889 667 611 611 333 278 333 570 500 333 500 500 444 500 444 333 500 556 278 278 500 278 778 556 500 500 500 389 389 278 556 444 667 500 444 389 348 220 348 570",
+    };
+    /** The width of a WinAnsi byte in a standard font, in ems. An accented letter is as wide as its plain one. */
+    function stdW(name, byte) {
+      if (/^Courier/.test(name)) return 0.6;
+      if (typeof STDW[name] === "string") STDW[name] = STDW[name].split(" ").map(Number);
+      const t = STDW[name] || HELV;
+      if (byte > 126) { const c = winByte(byte), b = c.normalize("NFD").charCodeAt(0); if (b >= 32 && b <= 126) return t[b - 32] / 1000; const o = { "–": 500, "—": 1000, "…": 1000, "‘": 222, "’": 222, "“": 333, "”": 333, "•": 350, "\u00a0": t[0] }[c]; return (o || 556) / 1000; }
+      return (t[byte - 32] || 0) / 1000;
+    }
     function glyphW(font, code, len) {
       if (font.twoByte || len > 1) return ((font.cidW && font.cidW.has(code) ? font.cidW.get(code) : font.dw) || 0) / 1000;
       if (font.widths) { const v = font.widths[code - font.first]; return (isNum(v) && v > 0 ? v : font.type === "Type3" ? 0 : 500) * font.scale; }
-      if (font.family === "mono") return 0.6;
-      return (code >= 32 && code <= 126 ? HELV[code - 32] : 556) / 1000;
+      return code >= 32 ? stdW(stdName(font.family, font.bold, font.italic), code) : 0;
     }
     function cmykRgb(c, m, y, k) { return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]; }
 
@@ -410,15 +446,24 @@
         fonts.set(key, f);
         return f;
       }
+      /** How many numbers a named colour space takes, for the preview: 1, 3 or 4, or 0 when it is not a plain one. */
+      const spaceOf = (res, name) => {
+        const cd = res instanceof C.PdfDict ? R(res.get("ColorSpace")) : null, v = cd instanceof C.PdfDict ? R(cd.get(name)) : null;
+        const kind = Array.isArray(v) ? R(v[0]) : v;
+        if (!(kind instanceof C.PdfName)) return 0;
+        if (kind.v === "ICCBased") { const x = R(v[1]); const n = x instanceof C.PdfStream ? R(x.dict.get("N")) : 0; return [1, 3, 4].includes(n) ? n : 0; }
+        return { DeviceGray: 1, CalGray: 1, DeviceRGB: 3, CalRGB: 3, DeviceCMYK: 4 }[kind.v] || 0;
+      };
       const forms = new Map(); // chain key ("/12/40": form XObject object numbers from the page down) -> {num, name, data, dict, res, parent, dup}
       const images = [];
-      async function run(bytes, res, ctm0, depth, inForm, seen, chain) {
+      async function run(bytes, res, ctm0, depth, inForm, seen, chain, mc0) {
         if (depth > LIM.depth) return;
         const lx = new C.Lexer(bytes, 0);
         let st = { ctm: ctm0.slice(), fill: [0, 0, 0], fcs: 1, font: null, fname: "", fs: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
         const stack = [];
         let tm = [1, 0, 0, 1, 0, 0], tlm = tm.slice();
         let ops = [], opStart = -1;
+        const mc = [...(mc0 || [])]; // open marked content: null, or {chain, s, e, tag, dict} when it carries its own copy of the text
         const num = (i) => (isNum(ops[ops.length - i]) ? ops[ops.length - i] : 0);
         const show = (items, kind, s0, e0, extra) => {
           if (!st.font || runs.length >= LIM.runs || glyphCount >= LIM.glyphs) { if (runs.length >= LIM.runs || glyphCount >= LIM.glyphs) truncated = true; return; }
@@ -444,7 +489,7 @@
             }
           }
           if (!gl.length) return;
-          runs.push({ i: runs.length, kind, s: s0, e: e0, m: m0, up: [m0[2], m0[3]], size: Math.hypot(m0[2], m0[3]), adv, fs, th, tc: st.tc, tw: st.tw, font: f, fname: st.fname, tr: st.tr, fill: st.fill.slice(), inForm, chain, glyphs: gl, text: gl.map((g) => g.ch).join(""), extra });
+          runs.push({ i: runs.length, kind, s: s0, e: e0, m: m0, up: [m0[2], m0[3]], size: Math.hypot(m0[2], m0[3]), adv, fs, th, tc: st.tc, tw: st.tw, font: f, fname: st.fname, tr: st.tr, fill: st.fill.slice(), inForm, chain, mc: mc.filter(Boolean), glyphs: gl, text: gl.map((g) => g.ch).join(""), extra });
         };
         for (let guard = 0; guard < 50000000; guard++) {
           lx.skipWs();
@@ -464,6 +509,7 @@
               }
               ops.push(arr);
             } else if (t.t === "<<") {
+              const from = at;
               let dpt = 1;
               for (let g = 0; g < 100000 && dpt > 0; g++) {
                 const before = lx.pos;
@@ -472,7 +518,7 @@
                 if (x.t === "kw" && !/^(true|false|null)$/.test(x.v)) { lx.pos = before; break; } // unclosed: stop at the next operator
                 if (x.t === "<<") dpt++; else if (x.t === ">>") dpt--;
               }
-              ops.push(null);
+              ops.push({ from, to: lx.pos });
             } else if (t.t === "str" || t.t === "num" || t.t === "name") ops.push(t.t === "name" ? new C.PdfName(t.v) : t.v);
             if (ops.length > 4096) ops.splice(0, ops.length - 64);
             continue;
@@ -517,7 +563,19 @@
             case "g": st.fill = [num(1), num(1), num(1)]; break;
             case "rg": st.fill = [num(3), num(2), num(1)]; break;
             case "k": st.fill = cmykRgb(num(4), num(3), num(2), num(1)); break;
-            case "cs": { const v = ops[ops.length - 1]; st.fcs = v instanceof C.PdfName ? ({ DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 }[v.v] || 0) : 0; st.fill = [0, 0, 0]; break; }
+            case "BMC": if (mc.length < 512) mc.push(null); break;
+            case "EMC": mc.pop(); break;
+            case "BDC": {
+              const tag = ops[ops.length - 2], v = ops[ops.length - 1];
+              let d = null;
+              try {
+                if (v instanceof C.PdfName) { const pr = res instanceof C.PdfDict ? R(res.get("Properties")) : null; d = pr instanceof C.PdfDict ? R(pr.get(v.v)) : null; }
+                else if (v && v.to) d = C.parseValue(new C.Lexer(bytes.subarray(v.from, v.to), 0), 0);
+              } catch { d = null; }
+              if (mc.length < 512) mc.push(d instanceof C.PdfDict && (d.has("ActualText") || d.has("E")) && tag instanceof C.PdfName ? { chain, s: s0, e: e0, tag: tag.v, dict: d } : null);
+              break;
+            }
+            case "cs": { const v = ops[ops.length - 1]; st.fcs = v instanceof C.PdfName ? ({ DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 }[v.v] || spaceOf(res, v.v)) : 0; st.fill = [0, 0, 0]; break; }
             case "sc": case "scn": {
               const nums = ops.filter(isNum);
               if (st.fcs === 1 && nums.length >= 1) st.fill = [num(1), num(1), num(1)];
@@ -550,7 +608,7 @@
                   const effRes = fres instanceof C.PdfDict ? fres : res;
                   if (forms.has(ck)) forms.get(ck).dup = true;
                   else if (forms.size < LIM.forms) forms.set(ck, { num: key, ref: ref instanceof C.PdfRef ? ref : null, name: nm instanceof C.PdfName ? nm.v : "", data: fd, dict: x.dict, res: effRes, parent: chain, dup: key === null || !(nm instanceof C.PdfName) });
-                  await run(fd, effRes, mul(fm, st.ctm), depth + 1, true, seen, forms.has(ck) ? ck : `${ck}!`);
+                  await run(fd, effRes, mul(fm, st.ctm), depth + 1, true, seen, forms.has(ck) ? ck : `${ck}!`, mc);
                   if (key !== null) seen.delete(key);
                 }
               }
@@ -593,41 +651,54 @@
         b.items.sort((x, y) => x.along - y.along);
         let cur = null, lastEnd = -Infinity;
         for (const it of b.items) {
-          const g0 = it.r.glyphs, end = g0[g0.length - 1].e;
-          const startA = it.along, endA = end[0] * it.u[0] + end[1] * it.u[1];
+          const g0 = it.r.glyphs, startA = it.along;
           const sz = Math.max(it.r.size, cur ? cur.size : 0);
-          if (!cur || startA - lastEnd > 1.6 * sz || startA < lastEnd - 3 * sz) { cur = { runs: [], u: it.u, size: it.r.size }; lines.push(cur); lastEnd = -Infinity; }
+          // the same words drawn again on top (a fake bold, a shadow): one line, changed together
+          if (cur && cur.runs.some((r) => r.text === it.r.text && Math.hypot(r.glyphs[0].o[0] - g0[0].o[0], r.glyphs[0].o[1] - g0[0].o[1]) < 0.15 * sz)) continue;
+          // spaces at the end of a run do not count: a column or a table cell ends where its last letter does
+          let k = g0.length - 1;
+          while (k >= 0 && !g0[k].ch.trim()) k--;
+          const endA = k < 0 ? startA : g0[k].e[0] * it.u[0] + g0[k].e[1] * it.u[1];
+          if (!cur || startA - lastEnd > sz || startA < lastEnd - 3 * sz) { cur = { runs: [], u: it.u, size: it.r.size }; lines.push(cur); lastEnd = -Infinity; }
           cur.runs.push(it.r);
           cur.size = Math.max(cur.size, it.r.size);
           lastEnd = Math.max(lastEnd, endA);
         }
       }
       for (const ln of lines) {
-        const chars = [];
-        let prevEnd = null;
-        const u = ln.u;
-        for (const r of ln.runs) {
-          for (const g of r.glyphs) {
-            if (prevEnd) {
-              const gap = (g.o[0] - prevEnd[0]) * u[0] + (g.o[1] - prevEnd[1]) * u[1];
-              const last = chars[chars.length - 1];
-              if (gap > 0.18 * r.size && last && !/\s/.test(last.ch) && !/^\s/.test(g.ch)) chars.push({ ch: " ", o: prevEnd, e: g.o, up: r.up, gap: true });
-            }
-            if (g.ch) chars.push({ ch: g.ch, o: g.o, e: g.e, up: r.up });
-            prevEnd = g.e;
-          }
-        }
-        ln.chars = chars;
-        ln.text = chars.map((c) => c.ch).join("").replace(/\s+$/, "");
+        ln.chars = charsOf(ln.runs);
+        ln.text = textOf(ln.chars);
         const r0 = ln.runs[0];
         ln.m = r0.m;
         ln.font = r0.font;
         ln.fill = r0.fill;
-        ln.editable = ln.runs.every((r) => !r.dup && r.fs !== 0) && ln.text.trim().length > 0 && ln.runs.length <= 400;
+        // why a line cannot be changed: its letters are unknown, it is read right to left or downwards, or it is drawn in several places at once
+        ln.why = !ln.text.trim() ? (ln.chars.some((c) => !c.ch) ? "letters" : "empty") : RTL.test(ln.text) ? "rtl" : ln.runs.some((r) => r.font.vertical) ? "vertical" : ln.runs.some((r) => r.dup) ? "shared" : ln.runs.some((r) => !r.fs || !r.th) || ln.runs.length > 400 ? "odd" : "";
+        ln.editable = !ln.why;
         ln.inForm = ln.runs.some((r) => r.inForm);
       }
       return lines.filter((l) => l.chars.length);
     }
+    const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/;
+    /** The letters of a line's runs, in order, with a space where there is only a gap: {ch, o, e, up, r, gi | gap}. */
+    function charsOf(runs) {
+      const m = runs[0].m, L0 = Math.hypot(m[0], m[1]) || 1, u = [m[0] / L0, m[1] / L0];
+      const chars = [];
+      let prevEnd = null;
+      for (const r of runs) {
+        r.glyphs.forEach((g, gi) => {
+          if (prevEnd) {
+            const gap = (g.o[0] - prevEnd[0]) * u[0] + (g.o[1] - prevEnd[1]) * u[1];
+            const last = chars[chars.length - 1];
+            if (gap > 0.18 * r.size && last && !/\s/.test(last.ch) && !/^\s/.test(g.ch)) chars.push({ ch: " ", o: prevEnd, e: g.o, up: r.up, r, gap: true });
+          }
+          chars.push({ ch: g.ch, o: g.o, e: g.e, up: r.up, r, gi });
+          prevEnd = g.e;
+        });
+      }
+      return chars;
+    }
+    const textOf = (chars) => chars.map((c) => c.ch).join("").replace(/\s+$/, "");
     /** A quad (user space) around glyphs a..b of a line, as [x,y] corners. */
     function quad(chars, a, b) {
       const c0 = chars[a], c1 = chars[b];
@@ -720,41 +791,129 @@
       }
       return null;
     }
-    const STD = { sans: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"], serif: ["Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"], mono: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] };
-    const stdName = (fam, bold, italic) => (STD[fam] || STD.sans)[(bold ? 1 : 0) + (italic ? 2 : 0)];
-    /** For one edit: encode the new text with the original font when every character was drawn with it on this page,
-     *  else with the matching standard font. Returns {how: "original"|"standard", font, ops (TJ array body), lost}. */
-    function encodeText(text, runs, fontKey) {
+    /** Letters → glyph codes of a run's font: what the page draws with it, then what the font says it holds. */
+    function codesOf(f, runs) {
+      if (f.rev) return f.rev;
       const rev = new Map();
-      for (const r of runs) if (r.font && r.font.key === fontKey) for (const g of r.glyphs) if (g.ch && g.ch.length === 1 && !rev.has(g.ch)) rev.set(g.ch, { code: g.code, len: g.len });
-      const chars = [...text];
-      const f = runs.find((r) => r.font && r.font.key === fontKey)?.font;
-      // a font that is not embedded and uses the standard encoding is drawn by the reader from its own copy: any WinAnsi letter works
-      if (f && !f.embedded && !f.twoByte && !f.diffs && !f.mac && !f.map && /^(Type1|TrueType|MMType1)$/.test(f.type)) {
-        const bytes = [];
-        let lost = 0;
-        for (const c of chars) { const b = toWinByte(c); if (b < 0) { lost++; bytes.push(63); } else bytes.push(b); }
-        return { how: "original", body: hex(bytes), lost };
-      }
-      if (f && f.type !== "Type3" && chars.every((c) => c === " " || rev.has(c))) {
-        const parts = [];
-        let cur = [];
-        for (const c of chars) {
-          if (c === " " && !rev.has(" ")) { if (cur.length) parts.push(hex(cur)); cur = []; parts.push("-250"); continue; }
-          const g = rev.get(c);
-          if (g.len === 2) cur.push((g.code >> 8) & 255, g.code & 255); else if (g.len === 1) cur.push(g.code & 255); else return encodeStd();
+      const add = (ch, code, len) => { if (ch && !rev.has(ch)) rev.set(ch, { code, len, w: glyphW(f, code, len) }); };
+      for (const r of runs) if (r.font === f) for (const g of r.glyphs) add(g.ch, g.code, g.len);
+      if (f.type === "Type0") {
+        // only codes the subset has a width for (and an outline, where that can be checked): a map may list more than the font holds
+        if (f.map) for (const [k, ch] of f.map) { const len = Math.floor(k / 0x100000000), code = k % 0x100000000; if ((f.cidW ? f.cidW.has(code) : Boolean(f.outlines)) && (!ch.trim() || !f.outlines || f.outlines(code))) add(ch, code, len); }
+      } else if (f.type !== "Type3") {
+        const std = !f.embedded && !f.diffs && !f.mac && !f.map; // the reader draws it from its own copy of the font: any WinAnsi letter works
+        for (let c = 32; c < 256; c++) {
+          if (!std && !(f.widths && f.widths[c - f.first] > 0)) continue;
+          if (f.embedded && f.map && !f.map.has(c + 0x100000000) && !f.map.has(c + 2 * 0x100000000)) continue;
+          const g = decodeShow(f, Uint8Array.of(c))[0];
+          if (g && !/[\u0080-\u009f]/.test(g.ch)) add(g.ch, c, 1);
         }
-        if (cur.length) parts.push(hex(cur));
-        return { how: "original", body: parts.join(" "), lost: 0 };
       }
-      return encodeStd();
-      function encodeStd() {
-        const bytes = [];
-        let lost = 0;
-        for (const c of chars) { const b = toWinByte(c); if (b < 0) { lost++; bytes.push(63); } else bytes.push(b); }
-        return { how: "standard", body: hex(bytes), lost };
-      }
+      f.rev = rev;
+      return rev;
     }
+    /** A word as glyphs of a font: [{code, len, w}], or the letters it lacks. Ligatures it has are only used when the plain letters are missing. */
+    function encodeWith(rev, word) {
+      const out = [], miss = [], cs = [...word];
+      for (let i = 0; i < cs.length;) {
+        let hit = null, n = 1;
+        for (; n <= 3 && i + n <= cs.length; n++) { hit = rev.get(cs.slice(i, i + n).join("")); if (hit) break; }
+        if (hit) { out.push(hit); i += n; } else { miss.push(cs[i]); i++; }
+      }
+      return miss.length ? { miss } : { out };
+    }
+    /**
+     * Change a line to new text. Only the words between the common start and end change; every other glyph keeps its code
+     * and its spacing, and what follows the change moves by the difference. chars: charsOf(runs). fontName(run, standard
+     * font) names a font in the run's resources. Returns {ops: Map(run → its new operator), how, lost, miss, std, grow (user
+     * units the line became longer)}.
+     */
+    function rewrite(chars, text, all, fontName) {
+      const pos = [];
+      let len = 0;
+      for (const c of chars) { pos.push(len); len += c.ch.length; }
+      pos.push(len);
+      const old = textOf(chars);
+      let cp = 0, cs = 0;
+      const most = Math.min(old.length, text.length);
+      while (cp < most && old[cp] === text[cp]) cp++;
+      let i0 = 0;
+      while (i0 < chars.length && pos[i0 + 1] <= cp && pos[i0] < old.length) i0++;
+      cp = pos[i0];
+      while (cs < most - cp && old[old.length - 1 - cs] === text[text.length - 1 - cs]) cs++;
+      let i1 = chars.length;
+      while (i1 > i0 && pos[i1 - 1] >= old.length - cs) i1--;
+      let mid = text.slice(pos[i0], text.length - Math.max(0, old.length - pos[i1]));
+      const real = (c) => c && !c.gap;
+      const from = chars.slice(i0, i1).find(real) || chars.slice(0, i0).reverse().find(real) || chars.slice(i1).find(real);
+      const sr = from.r, f = sr.font, rev = codesOf(f, all);
+      const std = stdName(f.family, f.bold, f.italic);
+      // letters the font lacks: their whole word goes to the standard font, also the part of it that was not touched
+      const lacks = (w) => Boolean(encodeWith(rev, w).miss);
+      const words = mid.split(/(\s+)/);
+      const same = (c) => real(c) && c.r.font === f && c.ch.trim() && !/\s/.test(c.ch);
+      if (words[0] && !/^\s/.test(mid) && lacks(words[0])) while (i0 > 0 && same(chars[i0 - 1])) { i0--; mid = chars[i0].ch + mid; }
+      const tail = mid.split(/\s+/).pop();
+      if (tail && lacks(tail)) while (i1 < chars.length && same(chars[i1])) { mid += chars[i1].ch; i1++; }
+
+      const m = sr.m, L0 = Math.hypot(m[0], m[1]) || 1, u = [m[0] / L0, m[1] / L0], A = (o) => o[0] * u[0] + o[1] * u[1];
+      const em = (r) => Math.hypot(r.m[0], r.m[1]); // one em along the line, in user units
+      const per = (r) => em(r) / (r.fs * r.th); // one unit of text space
+      const parts = []; // the new words: {glyphs, w} in the original font, {bytes, w} in the standard one, {w} for a gap
+      const miss = new Set();
+      let lost = 0, usedStd = false;
+      const gapW = (() => { const g = chars.filter((c) => c.gap).map((c) => A(c.e) - A(c.o)).sort((a, b) => a - b); return g.length ? g[g.length >> 1] : 0.25 * em(sr); })();
+      for (const w of mid.split(/(\s+)/)) {
+        if (!w) continue;
+        const e = encodeWith(rev, w);
+        if (e.out) { for (const g of e.out) g.adv = (g.w * sr.fs + sr.tc + (g.len === 1 && g.code === 32 ? sr.tw : 0)) * sr.th * per(sr); parts.push({ glyphs: e.out }); } else if (!w.trim()) parts.push({ w: gapW * w.length });
+        else {
+          const bytes = [];
+          for (const c of e.miss) if (c.trim()) miss.add(c);
+          for (const c of w) { const b = toWinByte(c); if (b < 0) { lost++; bytes.push(63); } else bytes.push(b); }
+          usedStd = true;
+          parts.push({ bytes, w: bytes.reduce((n, b) => n + stdW(std, b), 0) * em(sr) });
+        }
+      }
+      const width = parts.reduce((n, q) => n + (q.glyphs ? q.glyphs.reduce((a, g) => a + g.adv, 0) : q.w), 0);
+      const at = i1 > i0 ? A(chars[i0].o) : i0 > 0 ? A(chars[i0 - 1].e) : A(chars[0].o);
+      const grow = at + width - (i1 > i0 ? A(chars[i1 - 1].e) : at);
+      const place = new Map(); // glyph → where it goes, and whether it comes after the change
+      chars.forEach((c, i) => { if (!c.gap && (i < i0 || i >= i1)) place.set(c.r.glyphs[c.gi], { x: A(c.o) + (i >= i1 ? grow : 0), after: i >= i1 }); });
+      const ops = new Map();
+      for (const r of new Set(chars.map((c) => c.r))) {
+        const one = em(r), home = A(r.glyphs[0].o), out = [];
+        let pen = home, arr = [], hx = [];
+        const flushHex = () => { if (hx.length) { arr.push(hex(hx)); hx = []; } };
+        const flush = () => { flushHex(); if (arr.length) out.push(`[${arr.join(" ")}] TJ`); arr = []; };
+        const go = (x) => { if (Math.abs(x - pen) > 0.0005 * one) { flushHex(); arr.push(fmtN(-((x - pen) / one) * 1000)); } pen = x; };
+        const put = (g, adv) => { for (let k = g.len - 1; k >= 0; k--) hx.push(Math.floor(g.code / 256 ** k) & 255); pen += adv; };
+        const newWords = () => {
+          let x = at;
+          for (const q of parts) {
+            if (q.glyphs) { for (const g of q.glyphs) { go(x); put(g, g.adv); x += g.adv; } } else if (q.bytes) {
+              go(x); flush();
+              out.push(`${fmtName(fontName(r, std))} ${fmtN(r.fs)} Tf${r.tc ? " 0 Tc" : ""}${r.tw ? " 0 Tw" : ""} [${hex(q.bytes)}] TJ ${fmtName(r.fname)} ${fmtN(r.fs)} Tf${r.tc ? ` ${fmtN(r.tc)} Tc` : ""}${r.tw ? ` ${fmtN(r.tw)} Tw` : ""}`);
+              pen += q.w; x += q.w;
+            } else x += q.w;
+          }
+        };
+        let done = r !== sr;
+        for (const g of r.glyphs) {
+          const p = place.get(g);
+          if (!p) continue;
+          if (!done && p.after) { newWords(); done = true; }
+          go(p.x); put(g, A(g.e) - A(g.o));
+        }
+        if (!done) newWords();
+        go(home + r.adv * per(r)); // the pen ends where it did, so nothing after this run moves
+        flush();
+        ops.set(r, `${r.kind === "'" ? "T* " : r.kind === "\"" ? `${fmtN(r.extra.aw)} Tw ${fmtN(r.extra.ac)} Tc T* ` : ""}${out.join(" ") || "[] TJ"}`);
+      }
+      return { ops, how: !mid ? "removed" : usedStd ? "standard" : "original", lost, miss: [...miss], std, base: f.base, grow };
+    }
+    /** What changing a line would do, without doing it: {how, lost, miss, std, base, grow}. */
+    const tryLine = (ln, all, text) => rewrite(ln.chars, text, all, () => "F");
     /** Find the runs an edit was made on, in a fresh reading of the (possibly form-filled) file: same text, same origin. */
     function matchRuns(runs, want) {
       const out = [];
@@ -764,6 +923,31 @@
         const r = ok(byIdx) ? byIdx : runs.find(ok);
         if (!r) return null;
         out.push(r);
+      }
+      return out;
+    }
+    /** Tags for screen readers may hold a replacement text of their own (/ActualText): where it repeats words that changed, take it out. */
+    function dropStructText(doc, cat, gone) {
+      const C = I(), R = (v) => doc.resolve(v), out = [];
+      const root = R(cat.get("StructTreeRoot"));
+      const texts = gone.map((g) => ({ num: g.page.ref ? g.page.ref.num : -1, t: g.text.replace(/\s+/g, "") })).filter((g) => g.t);
+      if (!(root instanceof C.PdfDict) || !texts.length) return out;
+      const seen = new Set(), stack = [cat.get("StructTreeRoot")];
+      for (let n = 0; stack.length && n < 200000; n++) {
+        const v = stack.pop();
+        if (v instanceof C.PdfRef) { if (seen.has(v.num)) continue; seen.add(v.num); }
+        const d = R(v);
+        if (Array.isArray(d)) { for (const x of d.slice(0, 100000)) if (x instanceof C.PdfRef || x instanceof C.PdfDict) stack.push(x); continue; }
+        if (!(d instanceof C.PdfDict)) continue;
+        if (d.has("K")) stack.push(d.get("K"));
+        const at = R(d.get("ActualText"));
+        if (!(at instanceof C.PdfString) || !(v instanceof C.PdfRef)) continue;
+        const b = at.bytes, t = (b[0] === 0xfe && b[1] === 0xff ? utf16(b.subarray(2)) : String.fromCharCode(...b.subarray(0, 20000))).replace(/\s+/g, "");
+        const pg = d.get("Pg");
+        if (!t || !texts.some((g) => (!(pg instanceof C.PdfRef) || pg.num === g.num) && (t.includes(g.t) || g.t.includes(t)))) continue;
+        const nd = new C.PdfDict();
+        for (const [k, x] of d.map) if (k !== "ActualText") nd.set(k, x);
+        out.push([v, nd]);
       }
       return out;
     }
@@ -991,6 +1175,8 @@
       const report = [];
       const out = [];
       const variants = [];
+      const gone = []; // the words that changed, by page: their copies in the accessibility tree go too
+      const stdRefs = new Map();
       const R = (v) => doc.resolve(v);
       const cat = doc.catalog();
       const pagesRef = cat.get("Pages");
@@ -1008,48 +1194,49 @@
           const repl = new Map(); // chain key ("" = the page) -> [{s, e, t}]
           const addRepl = (ck, r) => { if (!repl.has(ck)) repl.set(ck, []); repl.get(ck).push(r); };
           const newX = new Map(); // chain key -> [[name, ref]] new XObject entries
-          const tail = [];
           const fontsDict = new C.PdfDict();
           const fd0 = R(res.get("Font"));
           if (fd0 instanceof C.PdfDict) for (const [k, v] of fd0.map) fontsDict.set(k, v);
           let fN = 0, xN = 0;
+          const newF = new Map(); // chain key -> Map(standard font → [name, ref])
+          const fontName = (r, base) => {
+            const ck = r.chain || "";
+            if (!newF.has(ck)) newF.set(ck, new Map());
+            const m = newF.get(ck);
+            if (!m.has(base)) {
+              if (!stdRefs.has(base)) {
+                const fr = alloc();
+                objs.push([fr, ser(new C.PdfDict({ Type: new C.PdfName("Font"), Subtype: new C.PdfName("Type1"), BaseFont: new C.PdfName(base), Encoding: new C.PdfName("WinAnsiEncoding") }), 0)]);
+                stdRefs.set(base, fr);
+              }
+              const fr0 = ck ? a.forms.get(ck)?.res : res;
+              const have = fr0 instanceof C.PdfDict ? R(fr0.get("Font")) : null;
+              let name = `OxiTE${++fN}`;
+              while (have instanceof C.PdfDict && have.has(name)) name = `OxiTE${++fN}`;
+              m.set(base, [name, stdRefs.get(base)]);
+            }
+            return m.get(base)[0];
+          };
+          const spans = new Set(); // marked content that carries the old words a second time (ActualText)
           for (const ed of plan.edits || []) {
             const rs = matchRuns(a.runs, ed.runs);
             if (!rs || rs.some((r) => r.dup)) throw moved("text");
-            for (const r of rs) {
-              const n = r.fs && r.th ? -(r.adv * 1000) / (r.fs * r.th) : 0;
-              const tj = `[${fmtN(n)}] TJ`;
-              addRepl(r.chain || "", { s: r.s, e: r.e, t: r.kind === "'" ? `T* ${tj}` : r.kind === "\"" ? `${fmtN(r.extra.aw)} Tw ${fmtN(r.extra.ac)} Tc T* ${tj}` : tj });
+            const w = rewrite(charsOf(rs), ed.text, a.runs, fontName);
+            for (const r of a.runs) {
+              // the run itself, and any copy of it drawn on the same spot (a fake bold, a shadow, hidden text)
+              const src = rs.find((x) => x === r || (!r.dup && x.text === r.text && x.i !== r.i && Math.hypot(x.glyphs[0].o[0] - r.glyphs[0].o[0], x.glyphs[0].o[1] - r.glyphs[0].o[1]) < 0.15 * x.size));
+              if (!src) continue;
+              const t = src === r ? w.ops.get(r) : rewrite(charsOf(rs.map((x) => (x === src ? r : x))), ed.text, a.runs, fontName).ops.get(r);
+              addRepl(r.chain || "", { s: r.s, e: r.e, t });
+              for (const x of r.mc) spans.add(x);
             }
-            if (!ed.text) { report.push({ how: "removed", lost: 0 }); continue; }
-            const first = rs.slice().sort((x, y) => {
-              const u = [x.m[0], x.m[1]];
-              return (x.glyphs[0].o[0] * u[0] + x.glyphs[0].o[1] * u[1]) - (y.glyphs[0].o[0] * u[0] + y.glyphs[0].o[1] * u[1]);
-            })[0];
-            const enc = encodeText(ed.text, a.runs, first.font.key);
-            let fname = first.fname;
-            if (enc.how === "standard") {
-              const base = stdName(ed.fam || first.font.family, ed.bold ?? first.font.bold, ed.italic ?? first.font.italic);
-              fname = `OxiTE${++fN}`;
-              while (fontsDict.has(fname)) fname = `OxiTE${++fN}`;
-              const fr = alloc();
-              objs.push([fr, ser(new C.PdfDict({ Type: new C.PdfName("Font"), Subtype: new C.PdfName("Type1"), BaseFont: new C.PdfName(base), Encoding: new C.PdfName("WinAnsiEncoding") }), 0)]);
-              fontsDict.set(fname, fr);
-            } else if (first.chain) {
-              // the font is named in the drawing's own resources: the page draws the new words, so it gets the same font object
-              const fres = a.forms.get(first.chain)?.res;
-              const fdict = fres instanceof C.PdfDict ? R(fres.get("Font")) : null;
-              const fv = fdict instanceof C.PdfDict ? fdict.get(first.fname) : undefined;
-              if (fv === undefined) throw moved("text");
-              fname = `OxiTF${++fN}`;
-              while (fontsDict.has(fname)) fname = `OxiTF${++fN}`;
-              fontsDict.set(fname, fv);
-            }
-            report.push({ how: enc.how, lost: enc.lost, font: enc.how === "standard" ? stdName(ed.fam || first.font.family, ed.bold ?? first.font.bold, ed.italic ?? first.font.italic) : first.font.base });
-            const col = (ed.color || first.fill).map((x) => fmtN(Math.round(clamp(Number(x) || 0, 0, 1) * 1000) / 1000)).join(" ");
-            const fs = first.fs || 1;
-            const tcw = enc.how === "original" ? `${fmtN(first.tc / fs)} Tc ${fmtN(first.tw / fs)} Tw` : "0 Tc 0 Tw";
-            tail.push(`q BT ${fmtName(fname)} 1 Tf ${tcw} 100 Tz 0 Ts 0 Tr ${col} rg ${first.m.map(fmtN).join(" ")} Tm [${enc.body}] TJ ET Q`);
+            gone.push({ page: pg, text: ed.orig || rs.map((r) => r.text).join("") });
+            report.push({ how: w.how, lost: w.lost, font: w.how === "standard" ? w.std : w.base });
+          }
+          for (const x of spans) {
+            const nd = new C.PdfDict();
+            for (const [k, v] of x.dict.map) if (k !== "ActualText" && k !== "E") nd.set(k, v);
+            addRepl(x.chain, { s: x.s, e: x.e, t: `${fmtName(x.tag)} ${ser(nd, 0)} BDC` });
           }
           // pictures of the page: each change touches one place it is drawn (a picture used twice stays elsewhere)
           const changed = new Set(); // the places changed below
@@ -1111,6 +1298,12 @@
             const fres = new C.PdfDict();
             if (f.res instanceof C.PdfDict) for (const [k, v] of f.res.map) fres.set(k, v);
             fres.set("XObject", xobjWith(f.res, ck));
+            if (newF.has(ck)) {
+              const fd = new C.PdfDict(), f0 = R(fres.get("Font"));
+              if (f0 instanceof C.PdfDict) for (const [k, v] of f0.map) fd.set(k, v);
+              for (const [nm, ref] of newF.get(ck).values()) fd.set(nm, ref);
+              fres.set("Font", fd);
+            }
             const nd = new C.PdfDict();
             for (const [k, v] of f.dict.map) if (!["Length", "Filter", "DecodeParms", "Resources"].includes(k)) nd.set(k, v);
             nd.set("Resources", fres);
@@ -1120,17 +1313,15 @@
             objs.push([r, null, { dict: ser(nd, 0).slice(2, -2), ...(z ? { Filter: "FlateDecode", data: z } : { data }) }]);
             copyRef.set(ck, r);
           }
-          if (repl.has("") || tail.length) {
-            const body = spliced(a.data, repl.get(""));
-            const pre = latin1("q\n"), post = latin1(`\nQ\n${tail.join("\n")}\n`);
-            const all = new Uint8Array(pre.length + body.length + post.length);
-            all.set(pre, 0); all.set(body, pre.length); all.set(post, pre.length + body.length);
+          if (repl.has("")) {
+            const all = spliced(a.data, repl.get(""));
             const z = await zlib(all).catch(() => null);
             const cref = alloc();
             objs.push([cref, null, z ? { Filter: "FlateDecode", data: z } : { data: all }]);
             contents = cref;
           }
           if (copyRef.size || newX.has("") || drop.size) res.set("XObject", xobjWith(res0, ""));
+          if (newF.has("")) for (const [nm, ref] of newF.get("").values()) fontsDict.set(nm, ref);
           res.set("Font", fontsDict);
         }
         const nd = new C.PdfDict();
@@ -1166,13 +1357,14 @@
         nr.set("Count", (isNum(cnt) ? cnt : pages.length) + variants.length);
         objs.push([pagesRef, ser(nr, 0)]);
       }
+      for (const [ref, nd] of dropStructText(doc, cat, gone)) objs.push([ref, ser(nd, 0)]);
       const res = writeUpdate(doc, bytes, objs, next, prev);
       // read it back: the update must parse and have the pages we expect
       const check = await C.openDoc(res);
       if (check.pages().length !== pages.length + variants.length) throw Object.assign(new Error("The changed PDF did not read back correctly."), { code: "E-PDFED-VERIFY" });
       return { bytes: res, idx: out, fonts: report };
     }
-    return { pageLines, viewMap, quad, patch, boxes, pruneFields, encode: encodeText, analyze: async (bytes, idx) => { const doc = await I().openDoc(bytes); const pg = doc.pages()[idx]; const a = await analyze(doc, pg); return { runs: a.runs.length, lines: toLines(a.runs).map((l) => l.text), truncated: a.truncated }; }, stdName };
+    return { pageLines, viewMap, quad, patch, boxes, pruneFields, tryLine, analyze: async (bytes, idx) => { const doc = await I().openDoc(bytes); const pg = doc.pages()[idx]; const a = await analyze(doc, pg); return { runs: a.runs.length, lines: toLines(a.runs).map((l) => l.text), truncated: a.truncated }; }, stdName };
   })();
   EDITORS.pdfText = PT;
 
@@ -1584,8 +1776,8 @@
         }
         batch.sort((a, b) => a.idx - b.idx);
         R.queue = R.queue.filter((w) => !batch.includes(w));
-        const src = S.sources.get(first.src);
-        if (!src || src.kind !== "pdf") return R.pump();
+        const src = S.sources.get(first.src) || realById.get(first.src);
+        if (!src || src.kind !== "pdf" || !src.bytes) return R.pump();
         R.busy = true;
         for (const w of batch) R.inflight.add(R.key(w.src, w.idx, w.dpi));
         try {
@@ -1614,6 +1806,8 @@
         for (const fn of R.listeners) fn();
         if (!disposed) setTimeout(() => R.pump(), 0);
       },
+      /** Forget the pictures of a file. */
+      drop(src) { for (const [k, url] of R.cache) if (k.startsWith(`${src}:`)) { R.cache.delete(k); URL.revokeObjectURL(url); } for (const k of [...R.pages.keys()]) if (k.startsWith(`${src}:`)) R.pages.delete(k); },
       evict() {
         if (R.cache.size <= 600) return;
         const keep = R.wantedKeys || new Set();
@@ -1906,7 +2100,7 @@
     function fillOverlay(svgEl, page, ps) {
       svgEl.setAttribute("viewBox", `0 0 ${ps.w} ${ps.h}`);
       svgEl.textContent = "";
-      for (const a of page.annots) svgEl.append(annotSvg(a));
+      for (const a of page.annots) { const n = annotSvg(a); n._a = a; svgEl.append(n); }
     }
 
     /* ================================================================ interface skeleton */
@@ -1939,7 +2133,10 @@
     ui.segEdit = h("button", { type: "button", class: "ed-pdf-seg-btn", onClick: () => { const id = S.cur || [...S.sel][0] || S.focusId || S.pages[0]?.id; if (id) openPage(id); } }, ico("pencil", 16), h("span", { text: "Edit page" }));
     ui.zoomOut = iconBtn("zoomOut", "Zoom out (−)", () => zoomBy(-1));
     ui.zoomIn = iconBtn("zoomIn", "Zoom in (+)", () => zoomBy(1));
-    ui.zoomLabel = h("button", { type: "button", class: "ed-pdf-zoomlabel", title: "Fit page (0)", "aria-label": "Fit page", onClick: () => { S.scale = 0; refreshPageView(); refreshTop(); } });
+    ui.zoomLabel = h("button", { type: "button", class: "ed-pdf-zoomlabel", title: "Fit page (0)", "aria-label": "Fit page", onClick: () => zoomFit() });
+    const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+    ui.editText = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--ghost ed-pdf-edittext", title: "Edit text (E): change the PDF’s own words", "aria-label": "Edit text", onClick: () => editText() }, ico("editText", 16), h("span", { text: "Edit text" }));
+    if (!isPhone()) ui.editText.setAttribute("data-fr-pin", ""); // on a phone it is first in the tool strip
     ui.findBtn = iconBtn("search", "Find text (⌘F)", () => openFind(), { class: "ed-pdf-findbtn" });
     ui.findBtn.setAttribute("data-fr-pin", ""); // stays in the bar longer than the view switch and zoom: phones keep it
     // The shared editor header (editors/frame.js, DESIGN.md §4.1): back · name · status · undo redo · view, zoom · add new · help · more · export.
@@ -1948,7 +2145,7 @@
       editor: "pdf", root, ctx, title: "PDF editor", name: ui.name, ext: h("span", { class: "ed-pdf-ext", text: ".pdf" }), meta: ui.meta,
       back: { run: goBack },
       undo: { run: () => undo() }, redo: { run: () => redo() },
-      extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn), ui.findBtn],
+      extra: [h("div", { class: "ed-pdf-seg", role: "group", "aria-label": "View" }, ui.segPages, ui.segEdit), ui.editText, h("div", { class: "ed-pdf-group ed-pdf-zoomgroup", role: "group", "aria-label": "Zoom" }, ui.zoomOut, ui.zoomLabel, ui.zoomIn), ui.findBtn],
       open: { run: () => pickFiles(S.pages.length ? insertAfterSelection() : 0), text: "Add", label: "Add PDFs or pictures as pages" },
       newDoc: { run: () => newDocument(), label: "New document", title: "New document", cls: "ed-pdf-newbtn" },
       help: { run: () => openShortcuts() },
@@ -1968,10 +2165,12 @@
     ui.pv = h("div", { class: "ed-pdf-pv", tabindex: "-1" });
     ui.sheet = h("div", { class: "ed-pdf-sheet" });
     ui.pframe = h("div", { class: "ed-pdf-pframe" }, ui.sheet);
-    ui.pv.append(ui.pframe);
+    ui.pbox = h("div", { class: "ed-pdf-pbox" }, ui.pframe); // the size the page takes; while zooming the page itself is only scaled
+    ui.pv.append(ui.pbox);
     ui.qbar = h("div", { class: "ed-pdf-qbar", role: "toolbar", "aria-label": "Selected mark" });
-    ui.zoomPill = h("div", { class: "ed-pdf-zoompill" }, iconBtn("zoomOut", "Zoom out", () => zoomBy(-1)), iconBtn("fit", "Fit page", () => { S.scale = 0; refreshPageView(); refreshTop(); }), iconBtn("zoomIn", "Zoom in", () => zoomBy(1)));
+    ui.zoomPill = h("div", { class: "ed-pdf-zoompill" }, iconBtn("zoomOut", "Zoom out", () => zoomBy(-1)), iconBtn("fit", "Fit page", () => zoomFit()), iconBtn("zoomIn", "Zoom in", () => zoomBy(1)));
     ui.renderNote = h("div", { class: "ed-pdf-note", role: "status", hidden: true });
+    ui.editNote = h("div", { class: "ed-pdf-editnote", role: "status", hidden: true });
     ui.veil = h("div", { class: "ed-pdf-veil", "aria-hidden": "true" }, h("div", {}, ico("fileIn", 28), h("b", { text: "Drop to add pages" }), h("span", { text: "PDFs and pictures" })));
 
     const emptyInput = h("input", { type: "file", multiple: true, accept: "application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif", hidden: true });
@@ -1986,7 +2185,7 @@
 
     ui.engMeter = EP.meter({ stage: true, quiet: true });
     ui.find = h("div", { class: "ed-pdf-find", role: "search", hidden: true });
-    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.find, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.engMeter, ui.veil, emptyInput);
+    ui.stage = h("main", { class: "ed-pdf-stage" }, ui.find, ui.org, ui.pv, ui.empty, ui.qbar, ui.zoomPill, ui.renderNote, ui.editNote, ui.engMeter, ui.veil, emptyInput);
     ui.inspector = h("aside", { class: "ed-pdf-inspector", "aria-label": "Properties" });
     ui.sheetHandle = h("button", { type: "button", class: "ed-pdf-sheethandle", "aria-label": "Close properties", onClick: () => { S.sheet = false; refreshInspector(); } }, h("span"));
     ui.strip = h("div", { class: "ed-pdf-strip", role: "tablist", "aria-label": "Pages" });
@@ -2001,6 +2200,7 @@
       return `${plural(n, "page")}${files > 1 ? ` · ${files} files` : ""}`;
     }
     function zoomPct() { return Math.round((currentScale() / (96 / 72)) * 100); }
+    function paintZoom() { ui.zoomLabel.textContent = S.view === "page" ? `${zoomPct()}%` : `${Math.round((S.thumbW / 168) * 100)}%`; }
     function refreshTop() {
       const has = S.pages.length > 0;
       root.dataset.empty = has ? "false" : "true";
@@ -2017,10 +2217,12 @@
       ui.redo.disabled = !canRedo();
       ui.undo.title = canUndo() ? `Undo ${hist.list[hist.i].label} (${FR.MOD}Z)` : `Undo (${FR.MOD}Z)`;
       ui.redo.title = canRedo() ? `Redo ${hist.list[hist.i + 1].label} (${FR.SHIFT}${FR.MOD}Z)` : `Redo (${FR.SHIFT}${FR.MOD}Z)`;
-      ui.zoomLabel.textContent = S.view === "page" ? `${zoomPct()}%` : `${Math.round((S.thumbW / 168) * 100)}%`;
+      paintZoom();
       ui.zoomOut.disabled = !has;
       ui.zoomIn.disabled = !has;
       ui.findBtn.disabled = !has;
+      ui.editText.disabled = !has;
+      ui.editText.setAttribute("aria-pressed", String(S.view === "page" && S.tool === "edittext"));
       ui.findBtn.setAttribute("aria-pressed", String(Boolean(F.open)));
     }
     function toolBtn(icon, label, key, onClick, pressed, disabled) {
@@ -2033,6 +2235,8 @@
         const ids = selectedIds();
         const n = ids.length;
         ui.tools.append(
+          toolBtn("editText", "Edit text", "E", () => editText(), undefined, !has),
+          h("span", { class: "ed-pdf-tool-sep" }),
           toolBtn("filePlus", "Add file", "⌘O", () => pickFiles(insertAfterSelection()), undefined, false),
           toolBtn("plus", "Blank page", "", () => insertBlank(insertAfterSelection()), undefined, !has),
           h("span", { class: "ed-pdf-tool-sep" }),
@@ -2056,6 +2260,7 @@
     }
     function setView(v) {
       if (v === "page" && !S.cur) return;
+      pageZoom.finish(); gridZoom.finish();
       S.view = v;
       S.editing = null;
       if (v === "organize") { S.tool = "select"; S.annSel = null; }
@@ -2064,6 +2269,7 @@
     }
     function openPage(id) {
       if (!pageById(id)) return;
+      pageZoom.finish(); gridZoom.finish();
       S.cur = id;
       S.view = "page";
       S.annSel = null;
@@ -2075,7 +2281,15 @@
     function gotoPageDelta(d) {
       const i = pageIndex(S.cur);
       const next = S.pages[clamp(i + d, 0, S.pages.length - 1)];
-      if (next && next.id !== S.cur) { S.cur = next.id; S.annSel = null; S.editing = null; selectOnly([next.id]); refresh({ structure: true }); ui.pv.scrollTop = 0; }
+      if (next && next.id !== S.cur) { pageZoom.finish(); S.cur = next.id; S.annSel = null; S.editing = null; selectOnly([next.id]); refresh({ structure: true }); ui.pv.scrollTop = 0; }
+    }
+    /** Edit text from anywhere: on the open page, else on the selected or first one. Again: back to Select. */
+    function editText() {
+      if (S.view === "page") { chooseTool(S.tool === "edittext" ? "select" : "edittext"); return; }
+      const id = [...S.sel][0] || S.cur || S.pages[0]?.id;
+      if (!id) return;
+      S.tool = "edittext";
+      openPage(pageById(id) ? id : S.pages[0].id);
     }
     function chooseTool(id) {
       if (S.view !== "page") return;
@@ -2093,10 +2307,61 @@
     }
 
     /* ================================================================ paper (a page picture with its marks) */
+    const NONE = new Set();
+    /** Show a picture of a page. One of the same page replaces the last only once it is decoded, so a sharper picture never
+     *  flashes. eds: the text edits it already has in it (their stand-ins are hidden). */
+    function setPicture(pp, url, of, eds) {
+      const same = pp.of === of && pp.url && !pp.img.hidden;
+      if (pp.next && pp.next.url === url) return;
+      pp.next = null;
+      if (pp.url === url) { if (pp.eds !== eds) { pp.eds = eds; markBaked(pp); } return; }
+      if (!same) { pp.url = url; pp.of = of; pp.eds = eds; pp.img.src = url; markBaked(pp); return; }
+      const img = pp.img.cloneNode(false), next = { url };
+      pp.next = next;
+      img.src = url;
+      img.decode().catch(() => {}).then(() => {
+        if (pp.next !== next) return;
+        pp.next = null;
+        img.style.cssText = pp.img.style.cssText;
+        pp.img.replaceWith(img);
+        pp.img = img; pp.url = url; pp.eds = eds;
+        markBaked(pp);
+      });
+    }
+    /** Hide the stand-ins of text edits that the picture shows for real. */
+    function markBaked(pp) {
+      if (pp === ui.paper) { for (const n of annNodes.values()) n.classList.toggle("is-baked", pp.eds.has(n._a)); } else if (pp.ov) for (const n of pp.ov.children) n.classList.toggle("is-baked", pp.eds.has(n._a));
+    }
+    /* A page whose own text was changed is drawn from the changed file, a one-page PDF made the way the export makes it, so
+     * what the editor shows is what the file will hold. */
+    const REAL = new Map(); // "source:page:edits" → {id, kind, bytes, eds, err}
+    const realById = new Map();
+    let realChain = Promise.resolve(), realN = 0;
+    const teditsOf = (p) => (p.annots.length ? p.annots.filter((a) => a.type === "tedit") : []);
+    function realOf(page) {
+      const src = srcOf(page), eds = teditsOf(page);
+      if (!eds.length || !src || src.kind !== "pdf") return null;
+      const key = `${src.id}:${page.idx}:${sigOf(eds)}`;
+      let r = REAL.get(key);
+      if (!r) {
+        r = { id: `~${++realN}`, kind: "pdf", bytes: null, eds: new Set(eds), err: null };
+        REAL.set(key, r); realById.set(r.id, r);
+        realChain = realChain.then(async () => {
+          if (disposed || !S.pages.some((p) => p.annots.length && p.src === src.id && sigOf(teditsOf(p)) === sigOf(eds))) { REAL.delete(key); realById.delete(r.id); return; }
+          try {
+            const done = await PT.patch(src.bytes, [planOf(page.idx, eds, false)]);
+            r.bytes = new Uint8Array(await L.build({ sources: { a: done.bytes }, images: {}, pages: [{ kind: "pdf", src: "a", idx: done.idx[0], rot: 0, annots: [] }], opts: {} }));
+          } catch (e) { r.err = e; if (e && e.code) toast(e.message); }
+          scheduleWant();
+        });
+        if (REAL.size > 60) { const [k0, r0] = REAL.entries().next().value; REAL.delete(k0); realById.delete(r0.id); R.drop(r0.id); }
+      } else if (![...r.eds].every((a) => eds.includes(a))) r.eds = new Set(eds); // the same edits, read back from history or a session
+      return r;
+    }
     function buildPaper(withOverlay) {
       const img = h("img", { class: "ed-pdf-paper-img", alt: "", draggable: "false", decoding: "async" });
       const paper = h("div", { class: "ed-pdf-paper" }, img);
-      const o = { paper, img, ov: null, ovKey: null };
+      const o = { paper, img, ov: null, ovKey: null, url: "", of: "", eds: NONE };
       if (withOverlay) { o.ov = s("svg", { class: "ed-pdf-paper-ov", preserveAspectRatio: "none", "aria-hidden": "true" }); paper.append(o.ov); }
       return o;
     }
@@ -2119,17 +2384,30 @@
       let url = null;
       if (page.blank || !src) { pp.img.hidden = true; } else if (src.kind === "image") { url = S.assets.get(src.asset)?.url || null; pp.img.hidden = !url; } else {
         const need = R.ladder(k * 72 * DPR, Math.max(16, Math.floor(4096 / (Math.max(base.w, base.h) / 72))));
-        const best = R.best(src.id, page.idx, need);
-        url = best ? best.url : null;
+        const eds = teditsOf(page), real = realOf(page);
+        let of = `${src.id}:${page.idx}`, baked = NONE, best = null;
+        if (real && real.bytes) {
+          best = R.best(real.id, 0, need);
+          if ((!best || best.d < need) && !R.failed.has(R.key(real.id, 0, need))) want.push({ src: real.id, idx: 0, dpi: need, prio });
+          if (best) baked = real.eds;
+        }
+        if (!best && real && !real.err && pp.of === of && pp.eds.size && [...pp.eds].every((a) => eds.includes(a))) { url = pp.url; baked = pp.eds; } // one more edit: keep the picture that has the others
+        else {
+          if (!best) {
+            best = R.best(src.id, page.idx, need);
+            if (!best || (best.d < need && (!real || real.err))) want.push({ src: src.id, idx: page.idx, dpi: need, prio });
+          }
+          url = best ? best.url : null;
+        }
         pp.img.hidden = !url;
-        if (!best || best.d < need) want.push({ src: src.id, idx: page.idx, dpi: need, prio });
+        if (url) setPicture(pp, url, of, baked);
       }
-      if (url && pp.img.getAttribute("src") !== url) pp.img.setAttribute("src", url);
+      if (url && src.kind === "image" && pp.url !== url) { pp.url = url; pp.of = ""; pp.eds = NONE; pp.next = null; pp.img.src = url; }
       pp.paper.classList.toggle("is-loading", Boolean(src && src.kind === "pdf" && !url));
       if (pp.ov) {
         const key = `${page.annots.length ? page.annots : "x"}|${ps.w}x${ps.h}`;
         const ref = page.annots;
-        if (pp.ovRef !== ref || pp.ovSize !== `${ps.w}x${ps.h}`) { fillOverlay(pp.ov, page, ps); pp.ovRef = ref; pp.ovSize = `${ps.w}x${ps.h}`; }
+        if (pp.ovRef !== ref || pp.ovSize !== `${ps.w}x${ps.h}`) { fillOverlay(pp.ov, page, ps); markBaked(pp); pp.ovRef = ref; pp.ovSize = `${ps.w}x${ps.h}`; }
         void key;
       }
       return k;
@@ -2201,6 +2479,7 @@
       if (before) animateFlip(before);
     }
     function layoutThumbs() {
+      if (gridZoom.live) return;
       const { tw, th } = thumbBox();
       const want = [];
       for (const [id, t] of thumbs) {
@@ -2245,6 +2524,7 @@
     function updateWanted() {
       if (disposed) return;
       const want = [];
+      if (Z.on || gridZoom.live) return; // the end of the zoom comes back here with the size it needs
       if (S.view === "organize") {
         const { tw, th } = thumbBox();
         for (const [id, t] of thumbs) if (visible.has(id) && t.page) fillPaper(t.pp, t.page, tw - 18, th - 18, want, 5);
@@ -2534,13 +2814,11 @@
     }
 
     /* ================================================================ page view */
-    const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
     const annNodes = new Map();
     let shownPage = null;
     const stripThumbs = new Map();
 
-    function currentScale() {
-      if (S.scale > 0) return S.scale;
+    function fitScale() {
       const p = pageById(S.cur);
       if (!p) return 1;
       const fr = frameOf(p);
@@ -2549,64 +2827,90 @@
       const hh = Math.max(120, (ui.pv.clientHeight || ui.stage.clientHeight || 600) - pad);
       return clamp(Math.min(w / fr.W, hh / fr.H) * fr.k, 0.2, 4);
     }
-    function zoomBy(dir) {
-      if (S.view === "organize") {
-        let i = THUMB_STEPS.findIndex((v) => v >= S.thumbW);
-        if (i < 0) i = THUMB_STEPS.length - 1;
-        i = clamp(i + dir, 0, THUMB_STEPS.length - 1);
-        S.thumbW = THUMB_STEPS[i];
+    const currentScale = () => (S.scale > 0 ? S.scale : fitScale());
+    /* Zooming the page: the page is laid out once at Z.k; until the zoom ends every frame only scales it (a transform) and
+     * sets the scroll position, so nothing is laid out, drawn or rendered again on the way. settleZoom() lays it out at the
+     * new size, in the same place, and asks for a sharper picture of this one page. */
+    const Z = { on: false, k: 1, w: 0, h: 0, l: 0, t: 0, x: 0, y: 0 };
+    const pageZoom = window.OXI_ZOOM(ui.pv, {
+      on: () => S.view === "page" && Boolean(pageById(S.cur)) && Boolean(ui.paper),
+      min: () => Math.min(0.25, fitScale()), max: () => 6, get: () => currentScale(), pinch: () => cancelGesture(),
+      begin() {
+        const r = ui.pframe.getBoundingClientRect();
+        Object.assign(Z, { on: true, k: currentScale(), w: r.width, h: r.height, l: r.left, t: r.top, pad: parseFloat(getComputedStyle(ui.pv).paddingLeft) || 0 });
+        ui.pbox.classList.add("is-zooming");
+      },
+      apply(k, x, y) {
+        const v = ui.pv.getBoundingClientRect(), vl = v.left + ui.pv.clientLeft, vt = v.top + ui.pv.clientTop, vw = ui.pv.clientWidth, vh = ui.pv.clientHeight;
+        const r = k / currentScale(), w = (Z.w * k) / Z.k, hh = (Z.h * k) / Z.k;
+        // where the page goes so that the point under (x, y) stays; a page smaller than the view sits in its middle
+        const spot = (at, p0, start, room, size) => (size + 2 * Z.pad <= room ? start + (room - size) / 2 : clamp(at - (at - p0) * r, start + room - Z.pad - size, start + Z.pad));
+        Z.l = spot(x, Z.l, vl, vw, w); Z.t = spot(y, Z.t, vt, vh, hh);
+        S.scale = k;
+        ui.pbox.style.width = `${w}px`; ui.pbox.style.height = `${hh}px`;
+        ui.pv.scrollLeft = vl + Z.pad - Z.l; ui.pv.scrollTop = vt + Z.pad - Z.t;
+        // scroll positions are whole pixels: the page itself takes the rest
+        const b = ui.pbox.getBoundingClientRect();
+        ui.pframe.style.transform = `translate(${Z.l - b.left}px, ${Z.t - b.top}px) scale(${k / Z.k})`;
+        paintZoom();
+      },
+      settle() {
+        ui.pbox.classList.remove("is-zooming");
+        ui.pframe.style.transform = "";
+        Z.on = false;
+        if (disposed || S.view !== "page") return;
+        const l = Z.l, t = Z.t;
+        refreshPageView();
+        const b = ui.pframe.getBoundingClientRect();
+        ui.pv.scrollLeft += b.left - l; ui.pv.scrollTop += b.top - t;
+        refreshTop();
+      },
+    });
+    function zoomFit(still) {
+      if (S.view !== "page") { gridZoom.to(168, null, null, true); return; }
+      const back = () => { S.scale = 0; };
+      if (still || !ui.paper) { back(); refreshPageView(); refreshTop(); } else pageZoom.to(fitScale(), null, null, true, back);
+    }
+    /* The page grid: the same way. The grid is scaled in place while the size changes; at the end the pages are dealt out
+     * again at the new size and the page under the pointer stays under it. */
+    const G = { w: 168, id: null, dy: 0, base: 168 };
+    const gridZoom = window.OXI_ZOOM(ui.org, {
+      on: () => S.view === "organize" && S.pages.length > 0,
+      min: () => THUMB_STEPS[0], max: () => THUMB_STEPS[THUMB_STEPS.length - 1], get: () => S.thumbW,
+      begin(x, y) {
+        G.base = S.thumbW; G.id = null;
+        let bd = Infinity;
+        for (const [id, t] of thumbs) { if (!visible.has(id)) continue; const r = t.el.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; G.id = id; G.dy = (y - r.top) / (r.height || 1); } }
+        const g = ui.grid.getBoundingClientRect();
+        G.y = y;
+        ui.grid.style.transformOrigin = `${x - g.left}px ${y - g.top}px`;
+        ui.grid.style.willChange = "transform";
+        ui.org.style.overflowX = "hidden"; // the scaled grid is wider than the view for a moment: no scroll bar for that
+      },
+      apply(w) { S.thumbW = Math.round(w); ui.grid.style.transform = `scale(${w / G.base})`; paintZoom(); },
+      settle() {
+        for (const k of ["transform", "transformOrigin", "willChange"]) ui.grid.style[k] = "";
+        ui.org.style.overflowX = "";
+        if (disposed) return;
         store.set("oxi.pdfed.thumbW", S.thumbW);
         syncGrid();
+        const t = thumbs.get(G.id);
+        if (t && S.view === "organize") { const r = t.el.getBoundingClientRect(); ui.org.scrollTop += r.top + G.dy * r.height - G.y; }
         refreshTop();
-      } else {
-        zoomTo(clamp(currentScale() * (dir > 0 ? 1.2 : 1 / 1.2), 0.25, 6));
-      }
-    }
-    function zoomTo(k, anchorClient) {
-      const old = currentScale();
-      const p = pageById(S.cur);
-      const sr = ui.sheet.getBoundingClientRect();
-      const ax = anchorClient ? anchorClient.x : ui.pv.getBoundingClientRect().left + ui.pv.clientWidth / 2;
-      const ay = anchorClient ? anchorClient.y : ui.pv.getBoundingClientRect().top + ui.pv.clientHeight / 2;
-      const ptx = (ax - sr.left) / old, pty = (ay - sr.top) / old;
-      S.scale = k;
-      refreshPageView();
-      if (p) {
-        const nr = ui.sheet.getBoundingClientRect();
-        ui.pv.scrollLeft += nr.left + ptx * k - ax;
-        ui.pv.scrollTop += nr.top + pty * k - ay;
-      }
-      refreshTop();
-    }
-    listen(ui.pv, "wheel", (e) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      zoomTo(clamp(currentScale() * Math.exp(-e.deltaY * 0.0022), 0.25, 6), { x: e.clientX, y: e.clientY });
-    }, { passive: false });
-    // pinch with two fingers
-    const pvPtrs = new Map();
-    let pinch = null;
-    ui.pv.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "touch") return;
-      pvPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pvPtrs.size === 2) { const [a, b] = [...pvPtrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: currentScale() }; cancelGesture(); }
+      },
     });
-    ui.pv.addEventListener("pointermove", (e) => {
-      if (!pvPtrs.has(e.pointerId)) return;
-      pvPtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pinch && pvPtrs.size === 2) {
-        const [a, b] = [...pvPtrs.values()];
-        const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (pinch.d > 10) zoomTo(clamp(pinch.k * (d / pinch.d), 0.25, 6), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-      }
-    });
-    const pvUp = (e) => { pvPtrs.delete(e.pointerId); if (pvPtrs.size < 2) pinch = null; };
-    ui.pv.addEventListener("pointerup", pvUp);
-    ui.pv.addEventListener("pointercancel", pvUp);
+    cleanups.push(() => { pageZoom.destroy(); gridZoom.destroy(); });
+    function zoomBy(dir) {
+      if (S.view === "organize") {
+        const now = gridZoom.target();
+        const next = dir > 0 ? THUMB_STEPS.find((v) => v > now + 1) : [...THUMB_STEPS].reverse().find((v) => v < now - 1);
+        if (next) gridZoom.to(next, null, null, true);
+      } else pageZoom.by(dir > 0 ? 1.2 : 1 / 1.2, null, null, true);
+    }
 
     function refreshPageView() {
       const p = pageById(S.cur);
-      if (S.view !== "page" || !p) return;
+      if (S.view !== "page" || !p || Z.on) return; // while zooming the page is only scaled; settle() comes back here
       if (!ui.paper) {
         ui.paper = buildPaper(false);
         ui.ann = s("svg", { class: "ed-pdf-ann", preserveAspectRatio: "none" });
@@ -2629,6 +2933,7 @@
       const kf = k / fr.k;
       ui.pframe.style.width = `${fr.W * kf}px`;
       ui.pframe.style.height = `${fr.H * kf}px`;
+      ui.pbox.style.width = ui.pframe.style.width; ui.pbox.style.height = ui.pframe.style.height;
       ui.sheet.style.left = `${fr.ox * kf}px`;
       ui.sheet.style.top = `${fr.oy * kf}px`;
       ui.pframe.classList.toggle("has-box", fr.W !== ps.w || fr.H !== ps.h || fr.ox !== 0 || fr.oy !== 0);
@@ -2639,9 +2944,10 @@
       drawHandles();
       positionEditor();
       refreshQbar();
-      ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y pinch-zoom";
+      ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y";
       ui.ann.style.cursor = S.tool === "select" ? "" : S.tool === "text" || S.tool === "edittext" ? "text" : "crosshair";
-      if (S.tool !== "edittext" || (TX.ed && !TX.ed.inp && (TX.ed.k !== currentScale() || TX.ed.rot !== p.rot))) closeLineEditor();
+      if (S.tool !== "edittext" || (TX.ed && TX.ed.rot !== p.rot)) closeLineEditor();
+      else if (TX.ed && TX.ed.k !== k) { TX.ed.k = k; TX.ed.place(k); }
       paintTextLayer();
       scheduleWant();
     }
@@ -2674,6 +2980,7 @@
           n = nn;
         }
         n.style.opacity = S.editing === a.id ? "0" : "";
+        n.classList.toggle("is-baked", Boolean(ui.paper) && ui.paper.eds.has(a));
         seen.add(a.id);
         ordered.push(n);
       }
@@ -2883,15 +3190,19 @@
       if (!g) return;
       const showEdit = S.view === "page" && S.tool === "edittext";
       const q = F.open ? F.q.trim() : "";
+      if (!showEdit) { TX.note = ""; ui.editNote.hidden = true; }
       if (!p || S.view !== "page" || (!showEdit && !q)) { g.textContent = ""; ui.ann.classList.remove("is-edittext"); return; }
       const pl = await linesOf(p);
       if (seq !== TX.seq || disposed) return;
       g.textContent = "";
       ui.ann.classList.toggle("is-edittext", showEdit);
-      if (!pl) { if (showEdit && !TX.none) { TX.none = true; refreshInspector(true); } return; }
-      const wasNone = TX.none;
-      TX.none = !pl.lines.some((l) => l.editable) && !pl.images.length;
-      if (showEdit && wasNone !== TX.none && !TX.ed) refreshInspector(true);
+      if (showEdit) {
+        const note = whyNoText(p, pl);
+        ui.editNote.hidden = !note;
+        ui.editNote.textContent = note;
+        if (note !== TX.note) { TX.note = note; if (!TX.ed) refreshInspector(true); }
+      }
+      if (!pl) return;
       const vm = PT.viewMap(pl.geo, p.rot);
       if (showEdit) {
         pl.images.forEach((im) => {
@@ -2901,8 +3212,8 @@
         for (let i = 0; i < pl.lines.length; i++) {
           const ln = pl.lines[i];
           if (!ln.editable) continue;
-          const b = lineGeom(ln, vm);
           const done = editOf(p, ln);
+          const b = grown(lineGeom(ln, vm), done);
           g.append(s("rect", { x: b.x0 - 1, y: b.y0 - 1, width: b.x1 - b.x0 + 2, height: b.y1 - b.y0 + 2, rx: 1.5, class: `ed-pdf-tl-line${done ? " is-done" : ""}`, "data-line": i }));
         }
       }
@@ -2943,21 +3254,42 @@
         else if (first) first.classList.add("is-cur");
       }
     }
+    /** The box of a changed line, as long as its new words are. */
+    const grown = (b, a) => (a && a.grow && !b.ang ? { ...b, x1: Math.max(b.x0 + 6, b.x1 + a.grow) } : b);
+    /** Why a page has no text to change ("" when it has some): said over the page, so a click is never answered with nothing. */
+    function whyNoText(p, pl) {
+      if (p.blank) return "This is a blank page. Use the Text tool to write on it.";
+      if (!pl) { const sc = srcOf(p); return sc && sc.kind === "image" ? "This page is a picture, so it has no text that can be edited." : "The text of this page cannot be read, so it cannot be edited."; }
+      if (pl.lines.some((l) => l.editable)) return "";
+      const why = pl.lines.find((l) => l.why && l.why !== "empty");
+      if (why) return `${WHY[why.why]} No text on this page can be edited.`;
+      const area = (pl.geo.crop[2] - pl.geo.crop[0]) * (pl.geo.crop[3] - pl.geo.crop[1]);
+      const pics = pl.images.reduce((n, im) => n + Math.abs(im.ctm[0] * im.ctm[3] - im.ctm[1] * im.ctm[2]), 0);
+      const hidden = pl.runs.some((r) => (r.tr === 3 || r.tr === 7) && r.text.trim());
+      if (pics > 0.4 * area || (hidden && pics)) return `This page is a scan: a picture of text, not real text, so it cannot be edited.${hidden ? " Its hidden search text stays as it is." : ""}`;
+      return "This page has no text to edit.";
+    }
+    const WHY = {
+      letters: "This text’s font does not say which letters it draws.", rtl: "Right-to-left text cannot be edited yet.", vertical: "Vertical text cannot be edited yet.",
+      shared: "This text is part of a drawing that is used more than once.", odd: "This text is set in a way that cannot be edited.",
+    };
     /** A click with the Edit text tool: open the line under the pointer (a little slack on touch). */
     async function pickTextLine(pt) {
       const p = pageById(S.cur);
       const pl = await linesOf(p);
-      if (!pl || pageById(S.cur) !== p) return;
+      if (pageById(S.cur) !== p) return;
+      if (!pl) { toast(whyNoText(p, pl)); return; }
       const vm = PT.viewMap(pl.geo, p.rot);
       const slack = TOUCH ? 6 : 2;
-      let best = null, bd = Infinity;
+      let best = null, bd = Infinity, stuck = null;
       for (const ln of pl.lines) {
-        if (!ln.editable) continue;
-        const b = lineGeom(ln, vm);
+        const b = grown(lineGeom(ln, vm), editOf(p, ln));
+        if (!ln.editable) { if (WHY[ln.why] && pt[0] >= b.x0 && pt[0] <= b.x1 && pt[1] >= b.y0 && pt[1] <= b.y1) stuck = ln; continue; }
         const dx = Math.max(b.x0 - pt[0], 0, pt[0] - b.x1), dy = Math.max(b.y0 - pt[1], 0, pt[1] - b.y1);
         const d = Math.hypot(dx, dy);
         if (d <= slack && d < bd) { bd = d; best = ln; }
       }
+      if (!best && stuck) { closeLineEditor(); toast(WHY[stuck.why]); return; }
       if (!best) {
         // no line here: the picture on top under the pointer, if any
         const pic = pl.images.slice().reverse().find((im) => {
@@ -2969,8 +3301,8 @@
         });
         if (pic) { openPictureBar(p, pl, pic); return; }
       }
-      if (!best) { closeLineEditor(); toast(pl.lines.some((l) => l.editable) || pl.images.length ? "Click on a line of text or a picture to change it." : "This page has no text or pictures that can be changed."); return; }
-      openLineEditor(p, pl, best);
+      if (!best) { closeLineEditor(); toast(whyNoText(p, pl) || `${TOUCH ? "Tap" : "Click"} a line of text or a picture to change it.`); return; }
+      openLineEditor(p, pl, best, pt);
     }
     function closeLineEditor() {
       const ed = TX.ed;
@@ -2983,7 +3315,6 @@
       closeLineEditor();
       const q = picGeom(im, PT.viewMap(pl.geo, p.rot));
       const ex = picEditOf(p, im);
-      const k = currentScale();
       const change = (img, label) => {
         const cur = pageById(p.id);
         if (!cur || S.cur !== p.id) return;
@@ -3001,19 +3332,24 @@
       };
       const btn = (text, act, kind, fn) => h("button", { type: "button", class: `ed-pdf-btn ed-pdf-btn--${kind} ed-pdf-btn--sm`, "data-pic-act": act, onClick: fn }, text);
       const bar = h("div", { class: "ed-pdf-tedit-bar", role: "group", "aria-label": "Picture in the PDF" },
-        h("p", { class: "ed-pdf-tedit-info", text: ex ? (ex.img ? "Picture replaced" : "Picture removed") : `Picture, ${im.w} × ${im.h} px` }),
+        h("p", { class: "ed-pdf-tedit-info", text: ex ? (ex.img ? "Picture replaced" : "Picture removed") : /scan/.test(whyNoText(p, pl)) ? "This page is a scan, a picture of text. Its words cannot be edited." : `Picture, ${im.w} × ${im.h} px` }),
         btn("Replace…", "replace", "primary", () => choosePicture((asset) => change(asset.id, "Replace picture"))),
         ex && !ex.img ? null : btn("Remove", "remove", "ghost", () => change(null, "Remove picture")),
         ex ? btn("Restore original", "restore", "ghost", () => { closeLineEditor(); removeAnnot(ex.id); commit("Restore picture"); toast("The original picture is back."); }) : null);
-      const wrap = h("div", { class: "ed-pdf-tedit" }, h("div", { class: "ed-pdf-tedit-pic", style: `left:${q.x0 * k}px;top:${q.y0 * k}px;width:${(q.x1 - q.x0) * k}px;height:${(q.y1 - q.y0) * k}px` }), bar);
+      const frame = h("div", { class: "ed-pdf-tedit-pic" });
+      const wrap = h("div", { class: "ed-pdf-tedit" }, frame, bar);
       ui.sheet.append(wrap);
-      TX.ed = { wrap, inp: null, p: p.id, k, rot: p.rot };
-      const bh = bar.offsetHeight || 40, ph = pageSize(p).h * k;
-      bar.style.left = `${Math.max(0, Math.min(q.x0 * k, pageSize(p).w * k - bar.offsetWidth))}px`;
-      bar.style.top = `${q.y0 * k - bh - 8 >= 0 ? q.y0 * k - bh - 8 : Math.min(q.y1 * k + 8, ph - bh - 8)}px`;
+      const place = (k) => {
+        Object.assign(frame.style, { left: `${q.x0 * k}px`, top: `${q.y0 * k}px`, width: `${(q.x1 - q.x0) * k}px`, height: `${(q.y1 - q.y0) * k}px` });
+        const bh = bar.offsetHeight || 40, ph = pageSize(p).h * k;
+        bar.style.left = `${Math.max(0, Math.min(q.x0 * k, pageSize(p).w * k - bar.offsetWidth))}px`;
+        bar.style.top = `${q.y0 * k - bh - 8 >= 0 ? q.y0 * k - bh - 8 : Math.min(q.y1 * k + 8, ph - bh - 8)}px`;
+      };
+      TX.ed = { wrap, inp: null, p: p.id, k: currentScale(), rot: p.rot, place };
+      place(TX.ed.k);
       bar.querySelector("button").focus({ preventScroll: true });
     }
-    function openLineEditor(p, pl, ln) {
+    function openLineEditor(p, pl, ln, pt) {
       closeLineEditor();
       const vm = PT.viewMap(pl.geo, p.rot);
       const b = lineGeom(ln, vm);
@@ -3027,23 +3363,41 @@
       const doneBtn = h("button", { type: "button", class: "ed-pdf-btn ed-pdf-btn--primary ed-pdf-btn--sm", onClick: () => save() }, "Done");
       const bar = h("div", { class: "ed-pdf-tedit-bar" }, info, restoreBtn, doneBtn);
       const wrap = h("div", { class: "ed-pdf-tedit" }, inp, bar);
-      const k = currentScale();
       const st = inp.style;
-      st.left = `${b.x0 * k - 3}px`; st.top = `${b.y0 * k - 2}px`;
-      st.minWidth = `${(b.x1 - b.x0) * k + 8}px`; st.height = `${(b.y1 - b.y0) * k + 4}px`;
-      st.fontSize = `${ln.size * k}px`; st.fontFamily = TEXT_FAMILY[fam] || TEXT_FAMILY.sans; st.fontWeight = bold ? "700" : "400"; st.fontStyle = italic ? "italic" : "normal";
+      st.fontFamily = TEXT_FAMILY[fam] || TEXT_FAMILY.sans; st.fontWeight = bold ? "700" : "400"; st.fontStyle = italic ? "italic" : "normal";
       st.color = color; st.background = bg;
-      bar.style.left = `${Math.max(0, b.x0 * k - 3)}px`;
+      let k = currentScale();
+      const cv = document.createElement("canvas").getContext("2d");
+      const fontAt = (px) => `${st.fontStyle} ${st.fontWeight} ${px}px ${st.fontFamily}`;
+      cv.font = fontAt(100);
+      const plainW = (cv.measureText(ln.text).width / 100) * ln.size; // the line in the stand-in font, in points
+      const flat = Math.hypot(b.x1 - b.x0, b.y1 - b.y0) && !b.ang;
+      const space = flat ? clamp((b.x1 - b.x0 - plainW) / Math.max(1, [...ln.text].length), -0.12 * ln.size, 0.4 * ln.size) : 0; // so the stand-in takes the room of the original
       const fit = () => { inp.style.width = "0px"; inp.style.width = `${Math.max((b.x1 - b.x0) * k + 8, inp.scrollWidth + 6)}px`; };
-      const describe = () => {
-        const enc = PT.encode(inp.value, pl.runs, ln.runs[0].font.key);
-        const name = enc.how === "original" ? (ln.font.base || "the original font") : PT.stdName(fam, bold, italic);
-        info.textContent = enc.how === "original" ? `Font: ${name} (the original)` : `Font: ${name}, the closest standard font${ln.font.base ? ` to ${ln.font.base}` : ""}${enc.lost ? `. ${plural(enc.lost, "character")} cannot be written with it and will show as ?` : ""}`;
-        info.classList.toggle("is-warn", enc.lost > 0);
-        return { enc, name };
+      const place = (k2) => {
+        k = k2;
+        st.left = `${b.x0 * k - 3}px`; st.top = `${b.y0 * k - 2}px`;
+        st.minWidth = `${(b.x1 - b.x0) * k + 8}px`; st.height = `${(b.y1 - b.y0) * k + 4}px`;
+        st.fontSize = `${ln.size * k}px`; st.letterSpacing = `${space * k}px`;
+        fit();
+        // the bar goes above the line, so the lines below stay readable; below it when there is no room above
+        const bh = bar.offsetHeight || 40;
+        bar.style.left = `${Math.max(0, Math.min(b.x0 * k - 3, pageSize(p).w * k - bar.offsetWidth))}px`;
+        bar.style.top = `${b.y0 * k - 2 - bh - 8 >= 0 ? b.y0 * k - 2 - bh - 8 : b.y1 * k + 8}px`;
       };
-      inp.addEventListener("input", () => { fit(); describe(); });
+      const describe = () => {
+        const w = PT.tryLine(ln, pl.runs, inp.value.replace(/[\r\n\t]+/g, " "));
+        info.textContent = w.how === "standard"
+          ? `Font: ${w.std}, the closest standard font to ${w.base || "the original"}${w.miss.length ? `, which has no ${listOf(w.miss)} here` : ""}${w.lost ? `. ${plural(w.lost, "character")} cannot be written with it and will show as ?` : ""}`
+          : `Font: ${w.base || "the original font"} (the original)`;
+        const g = grown(b, w), hit = w.grow > 1 && flat && pl.lines.some((l) => { if (l === ln || !l.text.trim()) return false; const o = lineGeom(l, vm); return o.x0 >= b.x1 - 1 && o.x0 < g.x1 && o.y0 < b.y1 - 2 && o.y1 > b.y0 + 2; });
+        if (hit) info.textContent += ". This line now runs into the text beside it.";
+        info.classList.toggle("is-warn", w.how === "standard" || hit);
+        return w;
+      };
+      inp.addEventListener("input", () => { describe(); place(k); });
       inp.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && /^[-+=_0]$/.test(e.key)) return; // zoom
         e.stopPropagation();
         if (e.key === "Enter") { e.preventDefault(); save(); }
         else if (e.key === "Escape") { e.preventDefault(); closeLineEditor(); ui.pv.focus({ preventScroll: true }); }
@@ -3052,45 +3406,60 @@
       function save() {
         if (!TX.ed || TX.ed.inp !== inp) return;
         const text = inp.value.replace(/[\r\n\t]+/g, " ");
-        const { enc, name } = describe();
+        const w = describe();
         closeLineEditor();
-        if (text === ln.text) {
-          if (ex) { removeAnnot(ex.id); commit("Restore text"); }
-          return;
-        }
+        if (text === (ex ? ex.text : ln.text)) return;
+        if (text === ln.text) { removeAnnot(ex.id); commit("Restore text"); return; }
         const a = {
           id: ex ? ex.id : newId(), type: "tedit",
           runs: ln.runs.map((r) => ({ i: r.i, text: r.text, o: [Math.round(r.glyphs[0].o[0] * 1000) / 1000, Math.round(r.glyphs[0].o[1] * 1000) / 1000] })),
           orig: ln.text, text, fam, bold, italic, color, bg,
           box: { x0: round1(b.x0), y0: round1(b.y0), x1: round1(b.x1), y1: round1(b.y1) }, at: [round1(b.at[0]), round1(b.at[1])], ang: b.ang, vsize: round1(ln.size * 10) / 10,
-          how: enc.how, lost: enc.lost, font: name,
+          how: w.how, lost: w.lost, font: w.how === "standard" ? w.std : w.base, grow: round1(w.grow),
         };
         if (ex) updateAnnot(a); else addAnnot(a);
         commit(text ? "Edit PDF text" : "Delete PDF text");
+        if (w.how === "standard") toast(`${w.base || "The original font"} has no ${listOf(w.miss) || "such letters"} in this PDF, so ${w.lost ? "" : "the changed words are in "}${w.std}${w.lost ? ` is used, and ${plural(w.lost, "character")} it lacks will show as ?` : ", the closest match"}.`);
         ui.pv.focus({ preventScroll: true });
       }
       ui.sheet.append(wrap);
-      TX.ed = { wrap, inp, p: p.id };
-      fit();
+      TX.ed = { wrap, inp, p: p.id, k, rot: p.rot, place };
       describe();
-      // the bar goes above the line, so the lines below stay readable; below it when there is no room above
-      const bh = bar.offsetHeight || 40;
-      bar.style.top = `${b.y0 * k - 2 - bh - 8 >= 0 ? b.y0 * k - 2 - bh - 8 : b.y1 * k + 8}px`;
-      inp.focus();
-      inp.select();
+      place(k);
+      inp.focus({ preventScroll: true });
+      // the caret goes where the click was
+      let at = inp.value.length;
+      if (pt && flat) {
+        cv.font = fontAt(ln.size);
+        const x = pt[0] - b.x0;
+        let bd = Infinity, off = 0;
+        if (ex) for (let i = 0, w = 0; i <= ex.text.length; i++) { w = cv.measureText(ex.text.slice(0, i)).width + space * i; if (Math.abs(w - x) < bd) { bd = Math.abs(w - x); at = i; } }
+        else for (const c of ln.chars) { const d = Math.abs(vm(c.o)[0] - pt[0]); if (d < bd && off <= ln.text.length) { bd = d; at = off; } off += c.ch.length; }
+        if (!ex && Math.abs(b.x1 - pt[0]) < bd) at = ln.text.length;
+      }
+      inp.setSelectionRange(at, at);
     }
+    const listOf = (cs) => { const l = cs.slice(0, 6).map((c) => `“${c}”`); return cs.length > 6 ? `${l.join(", ")} and more` : l.length > 1 ? `${l.slice(0, -1).join(", ")} or ${l[l.length - 1]}` : l[0] || ""; };
     /** Export: give each source file its text edits (and crops) for real, as an incremental update, before the build reads it.
      *  Pages that share a source page but differ get their own changed copy of it (a variant page). */
     let idxOver = null;
     const idxOf = (p) => (idxOver && idxOver.has(p.id) ? idxOver.get(p.id) : p.idx);
+    const sigOf = (eds) => (eds.length ? JSON.stringify(eds.map((a) => [a.runs.map((r) => r.i), a.text, a.pic ? [a.pic.i, a.img] : 0])) : "");
+    const planOf = (idx, eds, variant) => ({
+      idx, variant, edits: eds.filter((a) => !a.pic).map((a) => ({ runs: a.runs, text: a.text, orig: a.orig })),
+      images: eds.filter((a) => a.pic).map((a) => {
+        const as = a.img ? S.assets.get(a.img) : null;
+        if (a.img && !as) throw Object.assign(new Error("A picture you added is no longer stored in this browser. Replace it again."), { code: "E-PDFED-IMAGE" });
+        return { key: a.pic, img: as ? as.pdf : null, fit: "fit" };
+      }),
+    });
     async function applyPatches(pages, map) {
       idxOver = new Map();
       const groups = new Map(); // src id -> Map(idx -> [{p, sig}])
       for (const p of pages) {
         const sc = p.blank ? null : srcOf(p);
         if (!sc || sc.kind !== "pdf") continue;
-        const eds = p.annots.filter((a) => a.type === "tedit");
-        const sig = eds.length ? JSON.stringify(eds.map((a) => [a.runs.map((r) => r.i), a.text, a.fam, a.bold, a.italic, a.color, a.pic ? [a.pic.i, a.img] : 0])) : "";
+        const eds = teditsOf(p), sig = sigOf(eds);
         if (!groups.has(sc.id)) groups.set(sc.id, new Map());
         const gm = groups.get(sc.id);
         if (!gm.has(p.idx)) gm.set(p.idx, []);
@@ -3105,12 +3474,7 @@
           const plain = list.some((x) => !x.sig);
           sigs.forEach((sig, k) => {
             const it = list.find((x) => x.sig === sig);
-            plans.push({ idx, variant: plain || k > 0, edits: it.eds.filter((a) => !a.pic).map((a) => ({ runs: a.runs, text: a.text, fam: a.fam, bold: a.bold, italic: a.italic, color: rgbOfHex(a.color) })),
-              images: it.eds.filter((a) => a.pic).map((a) => {
-                const as = a.img ? S.assets.get(a.img) : null;
-                if (a.img && !as) throw Object.assign(new Error("A picture you added is no longer stored in this browser. Replace it again."), { code: "E-PDFED-IMAGE" });
-                return { key: a.pic, img: as ? as.pdf : null, fit: "fit" };
-              }) });
+            plans.push(planOf(idx, it.eds, plain || k > 0));
             owners.push(list.filter((x) => x.sig === sig).map((x) => x.p.id));
           });
         }
@@ -3458,7 +3822,7 @@
       drawHandles();
       refreshQbar();
       refreshInspector();
-      if (ui.ann) ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y pinch-zoom";
+      if (ui.ann) ui.ann.style.touchAction = S.tool !== "select" || S.annSel ? "none" : "pan-x pan-y";
     }
     function refreshQbar() {
       ui.qbar.textContent = "";
@@ -3568,7 +3932,7 @@
       window.addEventListener("pointercancel", g.cancel);
     }
     function onAnnDown(e) {
-      if (e.button > 0 || pinch || (e.pointerType === "touch" && pvPtrs.size > 1)) return;
+      if (e.button > 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
       const p = pageById(S.cur);
       if (!p) return;
       if (S.editing) finishEdit();
@@ -3888,7 +4252,7 @@
         if (!t) {
           const pp = buildPaper(true);
           const num = h("span", { class: "ed-pdf-strip-num" });
-          const el = h("button", { type: "button", class: "ed-pdf-strip-item", role: "tab", dataset: { id: p.id }, onClick: () => { if (S.cur !== p.id) { S.cur = p.id; S.annSel = null; S.editing = null; selectOnly([p.id]); refresh({ structure: true }); ui.pv.scrollTop = 0; } } }, h("span", { class: "ed-pdf-strip-box" }, pp.paper), num);
+          const el = h("button", { type: "button", class: "ed-pdf-strip-item", role: "tab", dataset: { id: p.id }, onClick: () => { if (S.cur !== p.id) { pageZoom.finish(); S.cur = p.id; S.annSel = null; S.editing = null; selectOnly([p.id]); refresh({ structure: true }); ui.pv.scrollTop = 0; } } }, h("span", { class: "ed-pdf-strip-box" }, pp.paper), num);
           t = { el, pp, num };
           stripThumbs.set(p.id, t);
         }
@@ -4042,11 +4406,10 @@
         return out;
       }
       if (S.tool === "edittext") {
-        void TX.none;
         const eds = p.annots.filter((a) => a.type === "tedit");
         out.push(section("Edit text",
-          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. Letters missing from its font use the closest standard font. ${TOUCH ? "Tap" : "Click"} a picture to replace or remove it.` }),
-          TX.none ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: "This page has no text or pictures that can be changed." }) : null,
+          h("p", { class: "ed-pdf-hint", text: `${TOUCH ? "Tap" : "Click"} a line of the page’s own text to change it. Letters missing from its font use the closest standard font, for that word only. ${TOUCH ? "Tap" : "Click"} a picture to replace or remove it.` }),
+          TX.note ? h("p", { class: "ed-pdf-hint ed-pdf-hint--strong", text: TX.note }) : null,
           eds.length ? h("ul", { class: "ed-pdf-tedit-list", "aria-label": "Changed on this page" }, ...eds.map((a) => h("li", {},
             h("span", { class: "ed-pdf-tedit-was", text: a.pic ? "Picture" : a.orig }), h("span", { class: "ed-pdf-tedit-now", text: a.pic ? (a.img ? `Replaced${S.assets.get(a.img)?.name ? ` with ${S.assets.get(a.img).name}` : ""}` : "(removed)") : a.text || "(removed)" }),
             a.lost ? h("span", { class: "ed-pdf-tedit-warn", text: `${plural(a.lost, "character")} will show as ?` }) : null,
@@ -4160,7 +4523,7 @@
     }
     function openShortcuts() {
       if (TOUCH) {
-        const g = [["Tap a page", "Select it"], ["Tap the circle on a page", "Add it to or remove it from the selection"], ["Drag a page's grip", "Reorder pages"], ["Double-tap a page", "Open it to write on it"], ["Pinch", "Zoom the page"], ["Drag a mark", "Move it. Drag its handles to resize"], ["Double-tap text", "Edit it"]];
+        const g = [["Tap a page", "Select it"], ["Tap the circle on a page", "Add it to or remove it from the selection"], ["Drag a page's grip", "Reorder pages"], ["Double-tap a page", "Open it to write on it"], ["Pinch", "Zoom the page"], ["Drag a mark", "Move it. Drag its handles to resize"], ["Double-tap text you added", "Edit it"], ["Edit text", "Tap a line of the PDF’s own text to change it"]];
         dialog({
           title: "Touch gestures", cls: "ed-pdf-dlg--wide",
           body: h("div", { class: "ed-pdf-keys" }, h("section", {}, h("dl", {}, g.map(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])))),
@@ -4170,7 +4533,7 @@
       }
       const rows = [
         ["Pages", [["Select all", "⌘A"], ["Range / add to selection", "⇧ click · ⌘ click"], ["Move selected pages", "Drag · ⌥ + arrows"], ["Rotate right / left", "R · ⇧R"], ["Delete", "Del"], ["Duplicate", "⌘D"], ["Open the page", "Double-click · Enter"]]],
-        ["Writing on a page", [["Select · Text · Draw · Highlight", "V · T · P · H"], ["Rectangle · Ellipse · Line · Arrow", "U · O · L · A"], ["Redact · White-out", "X · W"], ["Image · Signature · Date", "I · S · D"], ["Nudge a mark", "Arrows · ⇧ arrows"], ["Delete a mark", "Del"], ["Previous / next page", "PgUp · PgDn"], ["Zoom", "+ · − · 0 (fit) · ⌘ scroll"], ["Back to all pages", "Esc"]]],
+        ["Writing on a page", [["Edit the PDF’s own text", "E"], ["Select · Text · Draw · Highlight", "V · T · P · H"], ["Rectangle · Ellipse · Line · Arrow", "U · O · L · A"], ["Redact · White-out", "X · W"], ["Image · Signature · Date", "I · S · D"], ["Nudge a mark", "Arrows · ⇧ arrows"], ["Delete a mark", "Del"], ["Previous / next page", "PgUp · PgDn"], ["Zoom", "⌘ + · ⌘ − · ⌘ 0 (fit) · ⌘ scroll · pinch"], ["Back to all pages", "Esc"]]],
         ["Everywhere", [["Undo · Redo", "⌘Z · ⇧⌘Z · Ctrl+Y"], ["Add files", "⌘O"], ["Export", "⌘E"], ["This list", "?"]]],
       ];
       dialog({
@@ -5032,6 +5395,8 @@
       if (!S.pages.length) return;
       if (mod && key === "a" && S.view === "organize") { e.preventDefault(); S.sel = new Set(S.pages.map((p) => p.id)); S.anchor = S.pages[0].id; refreshSelection(); return; }
       if (mod && key === "d") { e.preventDefault(); if (S.view === "page" && S.annSel) duplicateAnnot(); else duplicatePages(targetIds()); return; }
+      // the page, not the whole window
+      if (mod && !e.altKey && /^[-+=_0]$/.test(k)) { e.preventDefault(); if (k === "0") zoomFit(); else zoomBy(k === "-" || k === "_" ? -1 : 1); return; }
       if (mod) return;
       if (k === "?" ) { e.preventDefault(); openShortcuts(); return; }
       if (k === "Escape") {
@@ -5049,7 +5414,8 @@
       if (key === "r" && !e.altKey) { e.preventDefault(); rotatePages(targetIds(), e.shiftKey ? -90 : 90); return; }
       if (k === "+" || k === "=") { e.preventDefault(); zoomBy(1); return; }
       if (k === "-" || k === "_") { e.preventDefault(); zoomBy(-1); return; }
-      if (k === "0" && S.view === "page") { S.scale = 0; refreshPageView(); refreshTop(); return; }
+      if (k === "0") { e.preventDefault(); zoomFit(); return; }
+      if (S.view === "organize" && key === "e" && !e.altKey) { e.preventDefault(); editText(); return; }
       if (S.view === "page") {
         if (k === "PageDown") { e.preventDefault(); gotoPageDelta(1); return; }
         if (k === "PageUp") { e.preventDefault(); gotoPageDelta(-1); return; }

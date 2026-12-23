@@ -21,7 +21,7 @@ const LOOK = `(() => {
     if (s.borderTopStyle === 'outset' || (s.backgroundColor === 'rgb(239, 239, 239)' && s.borderTopLeftRadius === '0px') || (s.backgroundColor === 'rgb(107, 107, 107)' && s.borderTopLeftRadius === '0px')) out.push('default look: ' + name(e));
   }
   for (const e of document.querySelectorAll('svg')) if (e.querySelector(':scope > use') && seen(e) && e.getBoundingClientRect().width > 80) out.push('icon ' + Math.round(e.getBoundingClientRect().width) + ' px in ' + name(e.parentElement));
-  for (const e of document.querySelectorAll('[role=menu],[role=dialog],[role=listbox],dialog[open]')) if (seen(e)) { const r = e.getBoundingClientRect(); if (r.left < -1 || r.right > W + 1) out.push('past the edge: ' + name(e)); }
+  for (const e of document.querySelectorAll('[role=menu],[role=dialog],[role=listbox],dialog[open]')) if (seen(e) && !e.style.transform) { /* mid-zoom */ const r = e.getBoundingClientRect(); if (r.left < -1 || r.right > W + 1) out.push('past the edge: ' + name(e)); }
   if (document.documentElement.scrollWidth > W + 1) out.push('page scrolls sideways');
   return [...new Set(out)];
 })()`;

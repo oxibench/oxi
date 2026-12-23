@@ -2,7 +2,7 @@
 
 MCP server for [Oxibench](https://github.com/oxibench/oxi). It speaks newline-delimited JSON-RPC 2.0 on stdin and stdout (protocol `2024-11-05` and `2025-03-26`) and calls the same engine as the `oxi` CLI. There is no format logic in this crate.
 
-By default (`--mode compact`) `tools/list` returns five tools, about 4.7 KB. `--mode full` returns six built-in tools plus one MCP tool per user-facing registry tool (118 tools on the default macOS build); `--families pdf,image` narrows the registry part.
+By default (`--mode compact`) `tools/list` returns five tools, about 4.7 KB. `--mode full` returns six built-in tools plus one MCP tool per user-facing registry tool (119 tools in all on the default macOS build); `--families pdf,image` narrows the registry part.
 
 | Tool | Mode | What it does |
 | --- | --- | --- |

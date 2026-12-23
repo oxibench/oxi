@@ -78,7 +78,7 @@ oxi image trace logo.png -o logo.svg --preset poster --curve spline
 
 `oxi mcp --allow-dir ./workspace` starts a stdio MCP server built into the CLI.
 
-- **Small discovery cost.** The compact default exposes 5 tools (`oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool`, `oxi_explain`) in `4,718 B`. The full catalog is 118 tools in `166,052 B` on the default macOS build. That is `-97.2%` of the prompt tokens spent on tool definitions. Agents find the right tool with `oxi_search_tools` instead of loading every schema.
+- **Small discovery cost.** The compact default exposes 5 tools (`oxi_probe`, `oxi_convert`, `oxi_search_tools`, `oxi_run_tool`, `oxi_explain`) in `4,718 B`. The full catalog is 119 tools in `167,743 B` on the default macOS build. That is `-97.2%` of the prompt tokens spent on tool definitions. Agents find the right tool with `oxi_search_tools` instead of loading every schema.
 - **Jailed paths.** Every path is checked against `--allow-dir`. With no allowed directory every path is refused. Symlinks that leave the jail, `..` traversal and `-` (stdin/stdout) are refused before the engine opens anything.
 - **Structured results.** Replies are JSON (paths, sizes, probe reports, plans). File bytes are never echoed into the model's context.
 - `dry_run` plans a job and writes nothing.

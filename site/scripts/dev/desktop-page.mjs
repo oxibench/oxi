@@ -302,13 +302,15 @@ if (!fs.existsSync(built)) {
     const wide = () => p.ev(`Math.round(document.querySelector('.wk-img').getBoundingClientRect().width * devicePixelRatio)`);
     const pct = () => text('.wk-pct');
     const zoom = (name) => p.click(`document.querySelector('[aria-label^="${name}"]')`);
+    const rest = () => sleep(700); // it glides to its size
     const full = await wide();
     check(full === 300 && await pct() === '100%', 'zoom: a small picture shows at its own size', `${full} ${await pct()}`);
-    await zoom('Zoom out');
+    await zoom('Zoom out'); await rest();
     check(await wide() === 225 && await pct() === '75%', 'zoom: out makes it smaller', `${await wide()} ${await pct()}`);
-    await zoom('Zoom in'); await zoom('Zoom in'); await zoom('Zoom in');
+    await zoom('Zoom in'); await zoom('Zoom in'); await zoom('Zoom in'); await rest();
     check(await wide() === 600 && await pct() === '200%', 'zoom: in makes it larger', `${await wide()} ${await pct()}`);
     await p.ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', metaKey: true, ctrlKey: !/Mac/.test(navigator.platform), bubbles: true, cancelable: true })); 1`);
+    await rest();
     check(await pct() === '100%' && await p.ev(`[...document.querySelectorAll('.wk-bar button')].find((b) => b.textContent === 'Fit').getAttribute('aria-pressed') === 'true'`), 'zoom: ⌘0 fits it to the window again', await pct());
   });
 

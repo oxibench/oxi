@@ -193,7 +193,7 @@ Expose Oxibench's full toolset (`112` user-facing tools plus 6 built-ins, `118` 
 
 ```sh
 oxi mcp --allow-dir ./workspace               # compact default: 5 tools (4,718 B — 97.2% smaller)
-oxi mcp --allow-dir ./workspace --mode full   # full catalog (118 tools, 166,052 B)
+oxi mcp --allow-dir ./workspace --mode full   # full catalog (119 tools, 167,743 B)
 oxi mcp --allow-dir ./workspace --mode full --families pdf,image
 ```
 

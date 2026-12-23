@@ -965,7 +965,7 @@
     "convert-any": "Drop any file and turn it into another format: documents, images, audio, video, data.",
     "image-editor": "Crop, adjust, add text and layers.",
     "video-editor": "Cut clips, add titles and music.",
-    "pdf-editor": "Reorder pages, annotate, sign.",
+    "pdf-editor": "Edit text, reorder pages, sign.",
     "audio-editor": "Cut, fade and clean up sound.",
     "sheet-editor": "Formulas, sort and filter for CSV and Excel.",
     "doc-editor": "Write Word, Markdown and HTML documents.",

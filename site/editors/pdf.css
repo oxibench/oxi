@@ -154,8 +154,11 @@
 /* ------------------------------------------------ page view */
 .ed-pdf-pv { position: absolute; inset: 0; display: flex; overflow: auto; padding: 24px; background: var(--bg-sunken); overscroll-behavior: contain; outline: none; }
 /* The paper: the page itself, or its crop / new paper size with the page clipped inside. */
-.ed-pdf-pframe { position: relative; flex: none; margin: auto; background: var(--ed-paper); box-shadow: var(--shadow-3); }
+.ed-pdf-pbox { position: relative; flex: none; margin: auto; }
+.ed-pdf-pframe { position: relative; transform-origin: 0 0; background: var(--ed-paper); box-shadow: var(--shadow-3); }
 .ed-pdf-pframe.has-box { overflow: hidden; }
+.ed-pdf-pbox.is-zooming .ed-pdf-pframe { will-change: transform; }
+.ed-pdf-pv, .ed-pdf-org { touch-action: pan-x pan-y; }
 .ed-pdf-sheet { position: absolute; left: 0; top: 0; background: var(--ed-paper); }
 .ed-pdf-sheet > .ed-pdf-paper { position: absolute; left: 0; top: 0; box-shadow: none; transition: none; }
 .ed-pdf-ann { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; user-select: none; -webkit-user-select: none; }
@@ -463,6 +466,11 @@ select.ed-pdf-ff { padding: 0 0.15em; }
 .ed-pdf-tl-line.is-done { stroke-dasharray: none; opacity: 0.35; }
 .ed-pdf-tl-pic { fill: transparent; stroke: var(--accent-primary); stroke-width: 1; stroke-dasharray: 5 3; opacity: 0.7; vector-effect: non-scaling-stroke; }
 .ed-pdf-tl-pic.is-done { stroke-dasharray: none; opacity: 0.45; }
+.ed-pdf-an-tedit.is-baked { display: none; } /* the page picture has the new words */
+.ed-pdf-editnote { position: absolute; left: 50%; top: 12px; z-index: 8; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px)); padding: 9px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-primary); font-size: 13px; line-height: 1.4; box-shadow: var(--shadow-2); }
+.ed-pdf-editnote[hidden] { display: none; }
+.ed-pdf-edittext { gap: 6px; white-space: nowrap; }
+.ed-pdf .ed-pdf-edittext[aria-pressed="true"]:not(:disabled) { background: var(--accent-surface); border-color: var(--accent-border); color: var(--accent-text); }
 .ed-pdf-tedit-pic { position: absolute; z-index: 6; box-sizing: border-box; outline: 2px solid var(--accent-primary); pointer-events: none; }
 @media (hover: hover) { .ed-pdf-ann.is-edittext:hover .ed-pdf-tl-line { opacity: 0.85; } }
 .ed-pdf-tedit-in {
@@ -470,11 +478,12 @@ select.ed-pdf-ff { padding: 0 0.15em; }
   outline: 2px solid var(--accent-primary); outline-offset: 1px; box-shadow: var(--shadow-2); white-space: pre;
 }
 .ed-pdf-tedit-bar {
-  position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: min(440px, 92vw); padding: 6px 6px 6px 10px;
+  position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; width: max-content; max-width: min(440px, 92vw); padding: 6px 6px 6px 10px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-2);
 }
-.ed-pdf-tedit-info { flex: 0 1 auto; margin-right: 6px; }
-.ed-pdf-tedit-bar[role="group"] { width: max-content; }
+.ed-pdf-tedit-info { flex: 1 1 auto; min-width: 0; margin: 0 6px 0 0; }
+.ed-pdf-tedit-bar .ed-pdf-btn { flex: none; }
+.ed-pdf-tedit-bar[role="group"] { flex-wrap: wrap; }
 .ed-pdf-tedit-bar[role="group"] .ed-pdf-tedit-info { flex: 1 1 180px; margin: 0; color: var(--text-secondary); font: 12px/1.35 var(--font-sans); }
 .ed-pdf-tedit-info.is-warn { color: var(--warning); }
 .ed-pdf-tedit-list { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }

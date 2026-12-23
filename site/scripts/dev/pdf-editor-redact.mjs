@@ -46,7 +46,7 @@ await b.shot(`${OUT}/redact-1-page.png`);
 await b.key('v');
 await b.click(...at(0.3, 0.298)); await sleep(250);
 const insp2 = await b.ev(`document.querySelector('.ed-pdf-inspector').textContent`);
-check('selected redaction: inspector copy', /Redaction/.test(insp2) && /gone from the file/.test(insp2), insp2.slice(0, 200));
+check('selected redaction: inspector copy', /Redaction/.test(insp2) && /removed for good/.test(insp2), insp2.slice(0, 200));
 await b.key('Escape');
 // control: white-out over the same words on page 3
 await b.key('PageDown'); await b.key('PageDown'); await sleep(900);

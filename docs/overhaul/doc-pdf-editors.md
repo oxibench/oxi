@@ -292,3 +292,16 @@ Found by using the editor (scrolled, zoomed, long names, small window). Checks: 
 
 - PDF: the match count and the page count are no longer cut off; the split dialog has space between fields and shows only the field of the chosen way.
 - Document: the word goal bar, template focus ring and crop box used a colour that does not exist; text-colour and highlight swatches are visible in dark; "Hollow dots" stays on one line; the More menu says "List style".
+
+## PDF: zoom and Edit text (2026-12-23)
+
+- **Zoom** runs through one driver, `site/editors/zoom.js` (`OXI_ZOOM`), for the page, the page grid and the desktop app's Studio.
+  While zooming, what is on the screen is only scaled, at most once per frame. Layout, the header and a sharper picture of the open page wait until it rests (140 ms).
+  Before, every wheel event laid out the header several times (about 60 ms each on 150 pages) and drew the marks, form and text layers again.
+  ⌘/Ctrl with +, − and 0 zoom the page, not the browser. Checks: `pdf-editor-zoom.mjs`.
+- **Edit text** has a named button in the header, is first in the tool strip of the page grid, and has the key E in both views. Before, it showed only after a single page was opened.
+- A line ends at a column or table cell. Only the words that differ are written again, each in the font, size and colour it had; only a word with a letter its font lacks gets the closest standard font, and the editor says so.
+- The page picture comes from the changed file itself, so the preview is what is exported.
+- Second copies of old words go too: words drawn twice for a bold look, and `ActualText` in the page and the structure tree.
+- Not editable, and the editor says why: scans (hidden search text stays as it is), right-to-left and vertical text, fonts that do not say which letters they draw, text in a drawing used more than once, files that had to be repaired.
+  A longer line does not wrap to the next one; the editor warns when it runs into the text beside it. Letters outside Western European that the PDF's font lacks are written as "?".

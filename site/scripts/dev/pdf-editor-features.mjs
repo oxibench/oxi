@@ -133,8 +133,8 @@ await b.shot(`${OUT}/feat-restored.png`);
 
 // --- New puts the document away
 await b.ev(`document.querySelector('.ed-pdf-newbtn').click()`);
-await b.until(`document.querySelector('.ed-fr-dlg [data-id=go]')`, 3000);
-await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]').click()`);
+await sleep(700); // it asks only when the document has changes that were not exported
+await b.ev(`document.querySelector('.ed-fr-dlg [data-id=go]')?.click()`);
 await sleep(500);
 check('New empties the editor', (await count()) === 0 && (await b.ev(`document.querySelector('.ed-pdf').dataset.empty`)) === 'true');
 
