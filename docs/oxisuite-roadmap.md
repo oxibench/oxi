@@ -63,7 +63,7 @@ Phase 0 is real and measured. Everything else in this document is not.
 
 **Oxibench v0.1.0** (release notes still marked Unreleased in `CHANGELOG.md`):
 
-- **Engine and shells:** `oxi` CLI, Dioxus desktop app (`oxi-ui`, packageable as `Oxibench.app`), static WASM web workbench in `site/`, Python / Node / C11 bindings, and a compact MCP server that registers 5 tools.
+- **Engine and shells:** `oxi` CLI, native desktop app (`oxi-desktop`, packageable as `Oxibench.app`), static WASM web workbench in `site/`, Python / Node / C11 bindings, and a compact MCP server that registers 5 tools.
 - **Registry:** 212 registered tools, 111 user-facing, across `pdf`, `image`, `office`, `slides`, `sheet`, `archive`, `data`, `font`, `crypto`, `text`, `apple` and the opt-in `audio`, `video`, `ml` families.
 - **Engine invariants:** `#![forbid(unsafe_code)]`, hard input limits on by default, no network in engine crates, `xtask check-deps` enforcing no cross-family imports and permissive licences only.
 - **IRs:** `Raster`, `Vector`, `Pages`, `Doc`, `Table`, `Audio`, `Archive`, `Data`. There is no video IR and no 3D or geometry IR yet.

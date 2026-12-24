@@ -59,7 +59,7 @@ oxibench/
 │  ├─ oxi-node/            napi-rs prebuilt addons
 │  ├─ oxi-wasm/            wasm-bindgen, worker protocol, per-family modules
 │  ├─ oxi-mcp/             MCP server
-│  └─ oxi-ui/              Dioxus app for web and desktop
+│  └─ oxi-desktop/         native desktop app (wry + tao)
 ├─ corpus/                 test files (git-lfs) with a license per file
 ├─ fuzz/                   cargo-fuzz target per parser
 ├─ bench/                  criterion and comparison scripts

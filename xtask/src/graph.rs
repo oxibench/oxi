@@ -379,8 +379,8 @@ mod tests {
     #[test]
     fn shell_may_use_tokio_and_office_may_use_the_bridge() {
         let g = graph(vec![
-            node("oxi-ui", "MIT", true, vec![edge("dioxus"), edge("tokio")]),
-            node("dioxus", "MIT OR Apache-2.0", false, vec![]),
+            node("oxi-desktop", "MIT", true, vec![edge("tao"), edge("tokio")]),
+            node("tao", "MIT OR Apache-2.0", false, vec![]),
             node("tokio", "MIT", false, vec![]),
             node("oxi-office", "MIT", true, vec![edge("oxi-typst-bridge")]),
             node("oxi-typst-bridge", "MIT", true, vec![]),

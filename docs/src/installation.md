@@ -90,21 +90,21 @@ cargo build --locked --profile wasm --target wasm32-unknown-unknown -p oxi-wasm
 
 That default module is the `core` feature: detection, plus data, text and crypto.
 
-## Desktop workbench
+## Desktop app
 
 ```sh
-cargo run -p oxi-ui --features desktop
+cargo run -p oxi-desktop
 ```
 
-The Dioxus desktop app links the default families, plus `apple` on macOS. `--features web` with `--target wasm32-unknown-unknown` builds the browser version.
+`oxi-desktop` embeds the web app (`site/`) in a native `wry` + `tao` window backed by the native engine (default families plus `audio`, `video`, and `apple` on macOS). Add `--features ml` to include local pure-Rust AI models.
 
-Per-platform packagers, each producing a launchable app from the same `oxi-ui --features desktop` build:
+To package the macOS app bundle (requires the built browser engine in `crates/oxi-wasm/dist`, `node`, and Xcode command line tools):
 
-| Platform | Command | Output | Notes |
-| --- | --- | --- | --- |
-| macOS | `packaging/macos/bundle.sh` | `dist/Oxibench.app` | ad-hoc signed |
-| Linux | `packaging/linux/bundle.sh` | `dist/oxibench-linux/` and `.tar.gz` | needs GTK 3 and WebKit2GTK 4.1; `--install-desktop` adds a launcher entry and icon under `~/.local` |
-| Windows | `packaging\windows\bundle.ps1` | `dist\Oxibench-windows-<arch>.zip` | needs the WebView2 runtime (preinstalled on Windows 11) |
+```sh
+crates/oxi-desktop/scripts/package-macos.sh
+```
+
+This writes an ad-hoc signed bundle to `target/desktop/Oxibench.app`. Prebuilt Windows and Linux desktop builds are not yet published.
 
 The `apple` family exists only on macOS; the other families behave the same on all three platforms.
 

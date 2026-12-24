@@ -70,15 +70,13 @@ for (const tool of tools()) {
 
 An input is a path, a `Buffer` or `Uint8Array`, a `Readable`, or `{ data, name }`. Omit the output and the promise resolves to buffers. `{ type: "stream" }` is a `Readable`. Aborting the `signal` rejects with `E-CANCELLED` and `exitCode` 130.
 
-## Desktop workbench
+## Desktop app
 
-`crates/oxi-ui` is a Dioxus app over the same engine, with the default families plus `apple` on macOS. Its option forms are generated from each tool's schema, so a new tool appears without UI code. The theme is Graphite and Oxide Copper, dark by default with a light variant.
+`crates/oxi-desktop` wraps `site/` in a native `wry` + `tao` window over the native engine, linking the default families plus `audio`, `video`, and `apple` on macOS (add `--features ml` for local AI models). See `docs/desktop.md` for the bridge contract.
 
 ```sh
-cargo run -p oxi-ui --features desktop
+cargo run -p oxi-desktop
 ```
-
-The `web` feature builds the same app for the browser (`wasm32-unknown-unknown`).
 
 ## MCP
 

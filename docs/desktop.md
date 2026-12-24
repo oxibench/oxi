@@ -1,6 +1,6 @@
 # Desktop app
 
-One window with a workbench (Studio, Batch, Watch, Models, a developer panel) in front of the web app (`site/`), whose tools and editors sit behind the last tab, All tools. One code base: the workbench is `site/desktop/`, drawn with the site's own parts. Crate: `crates/oxi-desktop`. It replaces the Studio window of `crates/oxi-ui` (kept in the tree until the owner agrees to delete it).
+One window with a workbench (Studio, Batch, Watch, Models, a developer panel) in front of the web app (`site/`), whose tools and editors sit behind the last tab, All tools. One code base: the workbench is `site/desktop/`, drawn with the site's own parts. Crate: `crates/oxi-desktop`. It replaced the earlier Dioxus desktop prototype.
 
 ## Shape
 

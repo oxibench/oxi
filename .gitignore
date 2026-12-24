@@ -7,3 +7,4 @@ fuzz/corpus/
 fuzz/artifacts/
 .wrangler/
 __pycache__/
+/video/

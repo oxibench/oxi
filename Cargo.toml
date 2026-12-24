@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# Shells that need extra toolchains (maturin, napi, wasm, dioxus) are built explicitly.
+# Shells that need extra toolchains (maturin, napi, wasm) are built explicitly.
 default-members = [
     "crates/oxi-core", "crates/oxi-io", "crates/oxi-schema", "crates/oxi-detect",
     "crates/oxi-render", "crates/oxi-pdf", "crates/oxi-image", "crates/oxi-office", "crates/oxi-slides",
