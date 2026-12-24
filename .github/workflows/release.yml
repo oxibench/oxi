@@ -383,7 +383,7 @@ jobs:
   github-release:
     name: GitHub Release
     needs: package
-    if: ${{ github.ref_type == 'tag' || (inputs.release_tag || '') != '' }}
+    if: ${{ !cancelled() && needs.package.result == 'success' && (github.ref_type == 'tag' || (inputs.release_tag || '') != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
