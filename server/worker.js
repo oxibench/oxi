@@ -11,7 +11,22 @@
 import statsPage from "./stats.html";
 import statsScript from "./stats.txt";
 
-const DOWNLOADS = { mac: "Oxibench-mac-arm64.zip", "mac-intel": "Oxibench-mac-x64.zip" };
+const DOWNLOADS = {
+  mac: "Oxibench-mac-arm64.zip",
+  "mac-intel": "Oxibench-mac-x64.zip",
+  "mac-dmg": "Oxibench-mac-arm64.dmg",
+  "mac-intel-dmg": "Oxibench-mac-x64.dmg",
+  windows: "Oxibench-windows-x64-setup.exe",
+  "windows-arm64": "Oxibench-windows-arm64-setup.exe",
+  "windows-zip": "Oxibench-windows-x64.zip",
+  "windows-arm64-zip": "Oxibench-windows-arm64.zip",
+  linux: "Oxibench-linux-x64.AppImage",
+  "linux-deb": "Oxibench-linux-x64.deb",
+  "linux-tar": "Oxibench-linux-x64.tar.gz",
+  "linux-arm64": "Oxibench-linux-arm64.AppImage",
+  "linux-arm64-deb": "Oxibench-linux-arm64.deb",
+  "linux-arm64-tar": "Oxibench-linux-arm64.tar.gz",
+};
 const EVENTS = { view: "page_view", save: "file_saved", problem: "problem_shown", install: "web_app_installed" };
 const TOOL = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const CODE = /^E-[A-Z0-9][A-Z0-9-]{0,47}$/;

@@ -73,6 +73,9 @@
     <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5.5L13 5v9.5H4Z M9.5 1.5V5H13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
     <symbol id="i-paste" viewBox="0 0 16 16"><path d="M5.5 2.5h-1A1.5 1.5 0 0 0 3 4v8.5A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V4a1.5 1.5 0 0 0-1.5-1.5h-1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="5.5" y="1.5" width="5" height="2.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
     <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.5 9.4 6.6 14.5 8l-5.1 1.4L8 14.5 6.6 9.4 1.5 8l5.1-1.4Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="i-os-apple" viewBox="0 0 16 16"><path fill="currentColor" d="M11.18 8.43c-.02-1.74 1.42-2.58 1.49-2.62-.82-1.19-2.08-1.35-2.53-1.37-1.06-.11-2.09.63-2.63.63-.55 0-1.38-.62-2.28-.6-1.16.02-2.24.68-2.84 1.72-1.22 2.12-.31 5.25.87 6.96.58.84 1.27 1.78 2.18 1.74.88-.03 1.21-.56 2.27-.56 1.05 0 1.35.56 2.28.54.94-.01 1.54-.85 2.11-1.69.67-.97.94-1.92.95-1.97-.02-.01-1.85-.71-1.87-2.78ZM9.45 3.31c.48-.59.81-1.4.72-2.22-.69.03-1.56.47-2.06 1.05-.44.51-.84 1.35-.73 2.14.78.06 1.58-.39 2.07-.97Z"/></symbol>
+    <symbol id="i-os-win" viewBox="0 0 16 16"><path fill="currentColor" d="M1.5 2.8 6.9 2v5.3H1.5V2.8Zm6.3-.9L14.5 1v6.3H7.8V1.9ZM1.5 8.2h5.4v5.3l-5.4-.8V8.2Zm6.3 0h6.7v6.3l-6.7-1V8.2Z"/></symbol>
+    <symbol id="i-os-linux" viewBox="0 0 16 16"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 6l2.5 2L5 10M8.5 10H11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </defs>
 </svg>
 
@@ -138,6 +141,7 @@
       <button class="icon-btn sx-side__close" id="sx-side-close" type="button" aria-label="Close tool list"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <nav class="sx-nav" id="sx-nav" aria-label="Tool views and categories"></nav>
+    <a class="sx-side__dev sx-side__app" id="sx-side-app" href="./download/mac" hidden><svg aria-hidden="true"><use href="#i-download"/></svg><span>Desktop app</span></a>
     <button class="sx-side__dev sx-side__say" type="button" data-feedback="problem"><svg aria-hidden="true"><use href="#i-edit"/></svg>Send feedback</button>
     <button class="sx-side__dev" type="button" data-set-mode="advanced"><svg aria-hidden="true"><use href="#i-keys"/></svg>For developers</button>
   </aside>
@@ -186,6 +190,11 @@
       <div class="sx-block">
         <div class="sx-block__head"><h2>Browse by category</h2></div>
         <div class="sx-cats" id="sx-cats"></div>
+      </div>
+
+      <div class="sx-block sx-appdl" id="sx-app-dl" hidden>
+        <div class="sx-block__head"><h2>Desktop app</h2><span class="sx-block__sub" id="sx-app-ver">Native window, full engine</span></div>
+        <div class="sx-appdl__card" id="sx-app-card"></div>
       </div>
 
     </section>
@@ -397,9 +406,11 @@
       <li><b>Apple Vision on a Mac.</b> Text recognition and background removal without a model download.</li>
     </ul>
     <div class="app-get" id="app-get" hidden>
-      <a class="btn btn--primary" href="download/mac" data-download="mac" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download for Mac</a>
-      <a class="btn btn--ghost" href="download/mac-intel" data-download="mac-intel" hidden>Mac with an Intel chip</a>
-      <p class="fineprint">The first time, macOS blocks the app because it isn't registered with Apple. Allow it in System Settings, under Privacy &amp; Security.</p>
+      <a class="btn btn--primary" href="./download/mac" data-download="mac" hidden><svg aria-hidden="true"><use href="#i-os-apple"/></svg>Download for Mac</a>
+      <a class="btn btn--ghost" href="./download/mac-intel" data-download="mac-intel" hidden>Mac with an Intel chip</a>
+      <a class="btn btn--primary" href="./download/windows" data-download="windows" hidden><svg aria-hidden="true"><use href="#i-os-win"/></svg>Download for Windows</a>
+      <a class="btn btn--primary" href="./download/linux" data-download="linux" hidden><svg aria-hidden="true"><use href="#i-os-linux"/></svg>Download for Linux</a>
+      <p class="fineprint">The first time, macOS or Windows may show a warning because the app is not code-signed yet. Allow it once to open.</p>
     </div>
     <p class="fineprint reveal" id="app-none">There is no published download yet. Build it from source: see <code>crates/oxi-desktop/packaging/README.md</code>.</p>
   </div>

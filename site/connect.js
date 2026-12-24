@@ -179,17 +179,137 @@
   }
 
   /* ------------------------------------------------ desktop downloads */
-  const box = document.getElementById("app-get");
-  const section = document.getElementById("app");
-  if (box && section && !local) {
-    new IntersectionObserver((seenNow, watch) => {
-      if (!seenNow.some((x) => x.isIntersecting)) return;
-      watch.disconnect();
-      fetch("api/release").then((r) => r.json()).then(({ files }) => {
-        const shown = [...box.querySelectorAll("[data-download]")].filter((a) => files.includes(a.dataset.download));
-        for (const a of shown) a.hidden = false;
-        if (shown.length) { box.hidden = false; document.getElementById("app-none").hidden = true; }
-      }).catch(() => { /* the note about building it stays */ });
-    }, { rootMargin: "400px" }).observe(section);
+  const DL = {
+    mac: { label: "Download for Mac", short: "Oxibench.app", sub: "Oxibench.app · Apple Silicon (.zip)", list: "Mac Apple Silicon (.app zip)", os: "mac", icon: "i-os-apple" },
+    "mac-dmg": { label: "Disk image (.dmg)", short: "Mac .dmg", sub: "Apple Silicon (.dmg)", list: "Mac Apple Silicon (.dmg)", os: "mac", icon: "i-os-apple" },
+    "mac-intel": { label: "Download for Mac (Intel)", short: "Mac (Intel)", sub: "Oxibench.app · Intel (.zip)", list: "Mac Intel (.app zip)", os: "mac", icon: "i-os-apple" },
+    "mac-intel-dmg": { label: "Intel disk image (.dmg)", short: "Intel .dmg", sub: "Intel (.dmg)", list: "Mac Intel (.dmg)", os: "mac", icon: "i-os-apple" },
+    windows: { label: "Download for Windows", short: "Windows .exe", sub: "Installer .exe · 64-bit", list: "Windows x64 installer (.exe)", os: "windows", icon: "i-os-win" },
+    "windows-zip": { label: "Portable (.zip)", short: "Portable (.zip)", sub: "No install · 64-bit", list: "Windows x64 portable (.zip)", os: "windows", icon: "i-os-win" },
+    "windows-arm64": { label: "Download for Windows (ARM64)", short: "Windows ARM64 (.exe)", sub: "Installer .exe · ARM64", list: "Windows ARM64 installer (.exe)", os: "windows", icon: "i-os-win" },
+    "windows-arm64-zip": { label: "ARM64 portable (.zip)", short: "ARM64 (.zip)", sub: "No install · ARM64", list: "Windows ARM64 portable (.zip)", os: "windows", icon: "i-os-win" },
+    linux: { label: "Download for Linux", short: "Linux .AppImage", sub: "AppImage · x86_64", list: "Linux x64 (.AppImage)", os: "linux", icon: "i-os-linux" },
+    "linux-deb": { label: "Debian / Ubuntu (.deb)", short: "Debian / Ubuntu (.deb)", sub: "Package .deb · x86_64", list: "Linux x64 (.deb)", os: "linux", icon: "i-os-linux" },
+    "linux-tar": { label: "Portable (.tar.gz)", short: "Portable (.tar.gz)", sub: "Archive .tar.gz · x86_64", list: "Linux x64 (.tar.gz)", os: "linux", icon: "i-os-linux" },
+    "linux-arm64": { label: "Download for Linux (ARM64)", short: "Linux ARM64 .AppImage", sub: "AppImage · ARM64", list: "Linux ARM64 (.AppImage)", os: "linux", icon: "i-os-linux" },
+    "linux-arm64-deb": { label: "ARM64 .deb", short: "ARM64 (.deb)", sub: "Package .deb · ARM64", list: "Linux ARM64 (.deb)", os: "linux", icon: "i-os-linux" },
+    "linux-arm64-tar": { label: "ARM64 .tar.gz", short: "ARM64 (.tar.gz)", sub: "Archive .tar.gz · ARM64", list: "Linux ARM64 (.tar.gz)", os: "linux", icon: "i-os-linux" },
+  };
+  const OS_META = {
+    mac: { title: "macOS", icon: "i-os-apple", side: "Download for Mac", note: "First launch: macOS blocks unsigned apps once. Allow Oxibench in System Settings under Privacy and Security (or Control-click and choose Open).", keys: ["mac", "mac-dmg", "mac-intel", "mac-intel-dmg"] },
+    windows: { title: "Windows", icon: "i-os-win", side: "Download for Windows", note: "First launch: if Windows SmartScreen warns because the app is not code-signed yet, click More info and then Run anyway. No admin rights needed.", keys: ["windows", "windows-zip", "windows-arm64", "windows-arm64-zip"] },
+    linux: { title: "Linux", icon: "i-os-linux", side: "Download for Linux", note: "AppImage: run chmod +x on the file, then open it. Needs GTK 3 and WebKitGTK 4.1 (preinstalled on most desktops, or installed by the .deb).", keys: ["linux", "linux-deb", "linux-tar", "linux-arm64", "linux-arm64-deb", "linux-arm64-tar"] },
+  };
+  const svgIcon = (id) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    svg.setAttribute("aria-hidden", "true");
+    use.setAttribute("href", `#${id}`);
+    svg.append(use);
+    return svg;
+  };
+  function detectPlatform() {
+    const ua = navigator.userAgent || "";
+    const plat = navigator.platform || "";
+    const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    const base = (p, arch) => {
+      if (mobile) return { os: "other", arch: "" };
+      if (/mac/i.test(p)) return { os: "mac", arch: arch === "x86" ? "x64" : "arm64" };
+      if (/win/i.test(p)) return { os: "windows", arch: /arm|aarch64/i.test(arch || ua) ? "arm64" : "x64" };
+      if (/linux|x11/i.test(p)) return { os: "linux", arch: /arm|aarch64/i.test(arch || ua) ? "arm64" : "x64" };
+      return { os: "other", arch: "" };
+    };
+    const uad = navigator.userAgentData;
+    if (uad && typeof uad.getHighEntropyValues === "function") {
+      return Promise.race([
+        uad.getHighEntropyValues(["platform", "architecture"]).then((v) => base(v.platform || plat || ua, v.architecture || "")).catch(() => base(plat || ua, "")),
+        new Promise((resolve) => setTimeout(() => resolve(base(plat || ua, "")), 300)),
+      ]);
+    }
+    return Promise.resolve(base(plat || ua, ""));
+  }
+  function pickButtons(plat, avail) {
+    const has = (k) => avail.includes(k);
+    if (plat.os === "mac") {
+      const order = plat.arch === "x64" ? ["mac-intel", "mac-intel-dmg", "mac"] : ["mac", "mac-dmg", "mac-intel"];
+      const list = order.filter(has);
+      return { os: "mac", primary: list[0] || null, secondary: list.slice(1) };
+    }
+    if (plat.os === "windows") {
+      const order = plat.arch === "arm64" ? ["windows-arm64", "windows-arm64-zip", "windows"] : ["windows", "windows-zip", "windows-arm64"];
+      const list = order.filter(has);
+      return { os: "windows", primary: list[0] || null, secondary: list.slice(1) };
+    }
+    if (plat.os === "linux") {
+      const order = plat.arch === "arm64" ? ["linux-arm64", "linux-arm64-deb", "linux-arm64-tar", "linux"] : ["linux", "linux-deb", "linux-tar", "linux-arm64"];
+      const list = order.filter(has);
+      return { os: "linux", primary: list[0] || null, secondary: list.slice(1) };
+    }
+    const list = ["mac", "windows", "linux"].filter(has);
+    return { os: "other", primary: list[0] || null, secondary: list.slice(1) };
+  }
+  function renderDownloads(target, release, plat, withLead) {
+    const avail = (release.files || []).filter((k) => Object.hasOwn(DL, k));
+    if (!avail.length) return false;
+    const picked = pickButtons(plat, avail);
+    const primary = picked.primary || avail[0];
+    const pInfo = DL[primary];
+    const row = h("div", { class: "app-dl__row" },
+      h("a", { class: "btn btn--primary app-dl__pri", href: `./download/${primary}`, "data-download": primary },
+        svgIcon(pInfo.icon),
+        h("span", { class: "app-dl__txt" }, h("span", { text: pInfo.label }), h("small", { text: pInfo.sub }))),
+      ...picked.secondary.map((k) => {
+        const d = DL[k];
+        const cls = picked.os === "other" ? "btn btn--ghost app-dl__sec" : "btn btn--ghost btn--sm app-dl__sec";
+        return h("a", { class: cls, href: `./download/${k}`, "data-download": k },
+          svgIcon(d.icon), h("span", { text: picked.os === "other" ? d.label : d.short }));
+      }));
+    const note = OS_META[picked.os] ? h("p", { class: "app-dl__note", text: OS_META[picked.os].note }) : null;
+    const groups = Object.entries(OS_META).map(([key, meta]) => {
+      const items = meta.keys.filter((k) => avail.includes(k));
+      if (!items.length) return null;
+      return h("div", { class: "app-dl__grp", "data-os": key },
+        h("h3", {}, svgIcon(meta.icon), h("span", { text: meta.title })),
+        h("ul", {}, ...items.map((k) => h("li", {}, h("a", { href: `./download/${k}`, "data-download": k }, DL[k].list)))));
+    }).filter(Boolean);
+    const relUrl = release.version ? `https://github.com/oxibench/oxi/releases/tag/v${release.version}` : "https://github.com/oxibench/oxi/releases";
+    const all = h("details", { class: "app-dl__all" },
+      h("summary", { text: "All platforms and formats" }),
+      h("div", { class: "app-dl__groups" }, ...groups),
+      h("p", { class: "app-dl__foot" }, "Checksums and signatures on ", h("a", { href: relUrl, target: "_blank", rel: "noopener noreferrer", text: "GitHub Releases" }), "."));
+    target.replaceChildren(...(withLead ? [h("p", { class: "sx-appdl__lead", text: "Same tools and editors in a native window, with batch runs, watched folders, and direct file saving." })] : []), row, ...(note ? [note] : []), all);
+    return true;
+  }
+  const hasDownloadSlot = document.getElementById("app-get") || document.getElementById("sx-app-dl") || document.getElementById("sx-side-app");
+  if (hasDownloadSlot && (!local || setting() === "test")) {
+    Promise.all([
+      fetch("api/release").then((r) => (r.ok ? r.json() : { files: [] })),
+      detectPlatform(),
+    ]).then(([release, plat]) => {
+      const avail = (release && Array.isArray(release.files) ? release.files : []).filter((k) => Object.hasOwn(DL, k));
+      if (!avail.length) return;
+      const box = document.getElementById("app-get");
+      if (box && renderDownloads(box, release, plat, false)) {
+        box.hidden = false;
+        const none = document.getElementById("app-none");
+        if (none) none.hidden = true;
+      }
+      const homeBlock = document.getElementById("sx-app-dl");
+      const homeCard = document.getElementById("sx-app-card");
+      if (homeBlock && homeCard && renderDownloads(homeCard, release, plat, true)) {
+        const ver = document.getElementById("sx-app-ver");
+        if (ver && release.version) ver.textContent = `v${release.version} · Native window, full engine`;
+        homeBlock.hidden = false;
+      }
+      const sideApp = document.getElementById("sx-side-app");
+      if (sideApp) {
+        const picked = pickButtons(plat, avail);
+        const key = picked.primary || avail[0];
+        const meta = OS_META[picked.os];
+        sideApp.href = `./download/${key}`;
+        sideApp.replaceChildren(svgIcon(meta ? meta.icon : "i-download"), h("span", { text: meta ? meta.side : "Desktop app" }));
+        sideApp.hidden = false;
+      }
+    }).catch(() => { /* the note about building it stays */ });
   }
 })();

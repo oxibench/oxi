@@ -24,7 +24,7 @@ const fake = http.createServer((req, res) => {
     let s = '';
     req.on('data', (d) => { s += d; }).on('end', () => { google.push({ url: req.url, headers: req.headers, body: JSON.parse(s) }); res.writeHead(204).end(); });
   } else if (req.url.endsWith('/releases/latest')) res.writeHead(302, { Location: released ? '/x/releases/tag/v1.2.3' : '/x/releases' }).end();
-  else res.writeHead(req.url.endsWith('/v1.2.3/Oxibench-mac-arm64.zip') ? 302 : 404, { Location: '/file' }).end();
+  else res.writeHead(/\/v1\.2\.3\/(Oxibench-mac-arm64\.zip|Oxibench-windows-x64-setup\.exe|Oxibench-linux-x64\.AppImage)$/.test(req.url) ? 302 : 404, { Location: '/file' }).end();
 });
 await new Promise((r) => fake.listen(PORT + 1, '127.0.0.1', r));
 const mock = `http://127.0.0.1:${PORT + 1}`;
@@ -68,10 +68,14 @@ try {
   ok(many.includes(429), 'too many messages in a minute are refused', many);
   // downloads
   const rel = await (await fetch(`${base}/api/release`)).json();
-  ok(rel.version === '1.2.3' && rel.files.join() === 'mac', 'only files of the release are offered', rel);
+  ok(rel.version === '1.2.3' && rel.files.sort().join() === 'linux,mac,windows', 'only files of the release are offered', rel);
   const get = (p, ua = 'Mozilla/5.0', method = 'GET') => fetch(base + p, { method, redirect: 'manual', headers: { 'User-Agent': ua } });
   const dl = await get('/download/mac');
   ok(dl.status === 302 && dl.headers.get('location') === 'https://github.com/oxibench/oxi/releases/download/v1.2.3/Oxibench-mac-arm64.zip', 'a download goes to GitHub', dl.headers.get('location'));
+  const dlWin = await get('/download/windows');
+  ok(dlWin.status === 302 && dlWin.headers.get('location') === 'https://github.com/oxibench/oxi/releases/download/v1.2.3/Oxibench-windows-x64-setup.exe', 'windows download goes to GitHub', dlWin.headers.get('location'));
+  const dlLin = await get('/download/linux');
+  ok(dlLin.status === 302 && dlLin.headers.get('location') === 'https://github.com/oxibench/oxi/releases/download/v1.2.3/Oxibench-linux-x64.AppImage', 'linux download goes to GitHub', dlLin.headers.get('location'));
   await get('/download/mac', 'Googlebot/2.1'); await get('/download/mac', 'curl', 'HEAD');
   ok((await get('/download/mac-intel')).headers.get('location') === `${base}/?mode=advanced#app`, 'a missing file goes to the page');
   ok((await get('/download/constructor')).status === 404, 'an unknown file is 404');
@@ -82,7 +86,7 @@ try {
   let s = await stats();
   const n = (name, key) => (s.totals.find((t) => t.name === name && t.key === key) || {}).n;
   ok(n('view', 'pdf-merge') === 1 && n('save', 'pdf-merge') === 1 && n('problem', 'E-PDF-PASSWORD pdf-merge') === 1 && n('visit', 'news.example.com') === 1, 'the totals are right', s.totals);
-  ok(n('download', 'mac') === 1, 'one real download; the bot and the HEAD request are not counted', n('download', 'mac'));
+  ok(n('download', 'mac') === 1 && n('download', 'windows') === 1 && n('download', 'linux') === 1, 'one real download per platform; the bot and the HEAD request are not counted', s.totals.filter((t) => t.name === 'download'));
   const msg = s.messages.find((m) => m.message === nasty);
   ok(msg && msg.email === 'a@example.com', 'the message is in the inbox');
   ok((await fetch(`${base}/api/stats?id=${msg.id}`, { method: 'DELETE', headers: { Authorization: 'Bearer test-key' } })).status === 204, 'a message can be deleted');

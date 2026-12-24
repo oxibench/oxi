@@ -36,7 +36,7 @@
 Oxibench is one Rust engine for reading, changing and writing files, with several ways to use it:
 
 - **[Website](https://oxibench.foysalplanck.workers.dev).** More than 150 tools and six editors (PDF, image, video, audio, spreadsheet, document). Everything runs in the browser tab, and it works offline after the first visit.
-- **Mac app.** The same tools with your real files: save back to the same file, run steps on a whole folder, watch a folder, and use Apple's text recognition.
+- **Desktop app.** The same tools with your real files on macOS, Windows and Linux: save back to the same file, run steps on a whole folder, watch a folder, and use Apple's text recognition on a Mac.
 - **Command line.** `oxi report.pdf report.docx`, and about 100 more tools.
 - **For AI agents and developers.** An MCP server, and bindings for Python, Node.js, C and WebAssembly.
 
@@ -63,10 +63,10 @@ Each tool has its own page and opens ready to use, without an account.
 | | |
 | :--- | :--- |
 | **Browser** | [oxibench.foysalplanck.workers.dev](https://oxibench.foysalplanck.workers.dev). Nothing to install. |
-| **Mac app** | Take `Oxibench-mac-arm64.zip` (Apple chip) or `Oxibench-mac-x64.zip` (Intel) from [Releases](https://github.com/oxibench/oxi/releases). The app is not registered with Apple, so macOS blocks it the first time: allow it in System Settings, under Privacy & Security. |
+| **macOS** | `Oxibench-mac-arm64.zip` / `.dmg` (Apple Silicon) or `Oxibench-mac-x64.zip` / `.dmg` (Intel) from [Releases](https://github.com/oxibench/oxi/releases). Ad-hoc signed: allow it once in System Settings, Privacy & Security. |
+| **Windows** | `Oxibench-windows-x64-setup.exe` or portable `.zip` (plus ARM64 builds) from [Releases](https://github.com/oxibench/oxi/releases). No admin rights needed; if SmartScreen warns, click More info, then Run anyway. |
+| **Linux** | `Oxibench-linux-x64.AppImage`, `.deb` or `.tar.gz` (plus ARM64 builds) from [Releases](https://github.com/oxibench/oxi/releases). Needs GTK 3 and WebKitGTK 4.1. |
 | **Command line** | macOS, Linux and Windows: see [below](#command-line-file-converter). |
-
-There is no Windows or Linux build of the desktop app yet. The website works there.
 
 ## Command line file converter
 

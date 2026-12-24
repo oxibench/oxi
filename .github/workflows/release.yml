@@ -142,7 +142,7 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  desktop:
+  desktop-macos:
     name: Mac app (${{ matrix.arch }})
     needs: browser-engine
     runs-on: ${{ matrix.os }}
@@ -159,7 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: desktop-${{ matrix.arch }}
+          cache-key: desktop-macos-${{ matrix.arch }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -169,20 +169,97 @@ jobs:
           path: crates/oxi-wasm/dist
       # The signature is ad hoc: people allow the app once in System Settings. A Developer ID would remove that step.
       # The website's download links (server/worker.js) use these file names.
-      - name: Build and zip Oxibench.app
+      - name: Build Oxibench.app, zip, and dmg
         run: |
           crates/oxi-desktop/scripts/package-macos.sh
           ditto -c -k --keepParent target/desktop/Oxibench.app "Oxibench-mac-${{ matrix.arch }}.zip"
+          mkdir -p target/dmg-stage
+          cp -R target/desktop/Oxibench.app target/dmg-stage/Oxibench.app
+          ln -s /Applications target/dmg-stage/Applications
+          hdiutil create -volname "Oxibench" -srcfolder target/dmg-stage -ov -format UDZO "Oxibench-mac-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-${{ matrix.arch }}
-          path: Oxibench-mac-*.zip
+          name: app-mac-${{ matrix.arch }}
+          path: |
+            Oxibench-mac-*.zip
+            Oxibench-mac-*.dmg
+          retention-days: 5
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Windows app (${{ matrix.arch }})
+    needs: browser-engine
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: desktop-windows-${{ matrix.arch }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-engine
+          path: crates/oxi-wasm/dist
+      - name: Build Windows installer (.exe) and portable (.zip)
+        shell: pwsh
+        run: pwsh -File crates/oxi-desktop/scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -OutDir dist-win
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-win-${{ matrix.arch }}
+          path: dist-win/*
+          retention-days: 5
+          if-no-files-found: error
+
+  desktop-linux:
+    name: Linux app (${{ matrix.arch }})
+    needs: browser-engine
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install desktop window and packaging dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev desktop-file-utils file
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: desktop-linux-${{ matrix.arch }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-engine
+          path: crates/oxi-wasm/dist
+      - name: Build Linux AppImage, deb, and tar.gz
+        run: crates/oxi-desktop/scripts/package-linux.sh ${{ matrix.arch }} dist-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-linux-${{ matrix.arch }}
+          path: dist-linux/*
           retention-days: 5
           if-no-files-found: error
 
   package:
     name: package, SBOM, sign, provenance
-    needs: [build, desktop]
+    needs: [build, desktop-macos, desktop-windows, desktop-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -211,7 +288,7 @@ jobs:
           tag=$GITHUB_REF_NAME
           [ "$GITHUB_REF_TYPE" = tag ] || tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           .github/scripts/package-binaries.sh "$tag" bins dist
-          cp apps/*.zip dist/
+          find apps -type f -exec cp {} dist/ \;
       - name: CycloneDX SBOM for the CLI
         run: |
           cargo cyclonedx --format json --describe binaries --spec-version 1.5 \

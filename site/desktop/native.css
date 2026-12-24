@@ -1,6 +1,6 @@
 /* Oxibench · styles for the desktop app only: the title bar, the stations (Studio, Batch, Watch, Models) and the developer panel. */
 .is-native { --nav-h: 48px; }
-.is-native :is(#app, #sx-install, .footer, .footer__links a[href="#app"], .install-notes__app, .sx-side__dev:not(.sx-side__say), .nav-local) { display: none; }
+.is-native :is(#app, #sx-app-dl, .sx-side__app, #sx-install, .footer, .footer__links a[href="#app"], .install-notes__app, .sx-side__dev:not(.sx-side__say), .nav-local) { display: none; }
 
 .is-native .sx-hero :is(.sx-hero__title, .sx-hero__lede) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* the app needs no pitch */
 

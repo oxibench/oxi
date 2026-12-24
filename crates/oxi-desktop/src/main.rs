@@ -1,5 +1,7 @@
 //! Oxibench desktop entry point.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

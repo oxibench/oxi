@@ -12,6 +12,7 @@ const ok = (name, cond, extra) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${nam
 const fake = `window.__sent = []; window.__answer = { status: 201, body: {} };
   const real = window.fetch;
   window.fetch = (u, o) => { const p = String(u && u.url || u); if (!/^api\\//.test(p)) return real(u, o);
+    if (p === 'api/release') return Promise.resolve(new Response(JSON.stringify(window.__release || { version: null, files: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     window.__sent.push({ path: p, body: o && o.body ? JSON.parse(o.body) : null });
     if (window.__answer === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
     return Promise.resolve(new Response(p === 'api/event' ? null : JSON.stringify(window.__answer.body), { status: p === 'api/event' ? 204 : window.__answer.status })); };`;
@@ -130,9 +131,24 @@ p = await open({ width: 1200, height: 900, theme: 'light' }, '?mode=advanced#app
 await p.sleep(500);
 await p.pic('app-none');
 ok('no download is offered without a release', await p.ev(`${q('#app-get')}.hidden`));
-await p.ev(`for (const e of document.querySelectorAll('#app-get, #app-get [hidden]')) e.hidden = false; document.getElementById('app-none').hidden = true; document.getElementById('app').scrollIntoView(); 0`);
-await p.sleep(800);
-await p.pic('app-get');
+const fakeRelease = `window.__release = { version: "0.1.0", files: ["mac", "mac-dmg", "mac-intel", "windows", "windows-zip", "windows-arm64", "linux", "linux-deb", "linux-tar"] };`;
+const dlCheck = async (label, ua, plat, wantKey, wantLabel) => {
+  const dp = await open({ width: 1280, height: 900, theme: 'light' }, '?mode=simple#/', `${TEST}\n${fakeRelease}\nObject.defineProperty(navigator, 'userAgentData', { value: undefined, configurable: true }); Object.defineProperty(navigator, 'userAgent', { value: ${JSON.stringify(ua)}, configurable: true }); Object.defineProperty(navigator, 'platform', { value: ${JSON.stringify(plat)}, configurable: true });`);
+  await dp.wait(`!${q('#sx-app-dl')}.hidden && !${q('#sx-side-app')}.hidden && !${q('#app-get')}.hidden`);
+  const got = await dp.ev(`({
+    homePri: ${q('#sx-app-card .app-dl__pri')}?.getAttribute('data-download'),
+    homeTxt: ${q('#sx-app-card .app-dl__pri')}?.textContent || '',
+    advPri: ${q('#app-get .app-dl__pri')}?.getAttribute('data-download'),
+    sideHref: ${q('#sx-side-app')}?.getAttribute('href'),
+    sideTxt: ${q('#sx-side-app')}?.textContent || '',
+    allCount: document.querySelectorAll('#sx-app-card .app-dl__grp a').length,
+    err: 0
+  })`);
+  ok(`${label}: primary button, sidebar, and all-platforms list`, got.homePri === wantKey && got.advPri === wantKey && got.homeTxt.includes(wantLabel) && got.sideHref === `./download/${wantKey}` && got.sideTxt.includes(wantLabel) && got.allCount === 9 && dp.errors.length === 0, got);
+};
+await dlCheck('macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15', 'MacIntel', 'mac', 'Download for Mac');
+await dlCheck('Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0', 'Win32', 'windows', 'Download for Windows');
+await dlCheck('Linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0', 'Linux x86_64', 'linux', 'Download for Linux');
 
 b.close();
 console.log(fails ? `\n${fails} failed` : '\nall passed');

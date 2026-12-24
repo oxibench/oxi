@@ -98,13 +98,11 @@ cargo run -p oxi-desktop
 
 `oxi-desktop` embeds the web app (`site/`) in a native `wry` + `tao` window backed by the native engine (default families plus `audio`, `video`, and `apple` on macOS). Add `--features ml` to include local pure-Rust AI models.
 
-To package the macOS app bundle (requires the built browser engine in `crates/oxi-wasm/dist`, `node`, and Xcode command line tools):
+To package the desktop app (requires the built browser engine in `crates/oxi-wasm/dist` and `node`):
 
-```sh
-crates/oxi-desktop/scripts/package-macos.sh
-```
-
-This writes an ad-hoc signed bundle to `target/desktop/Oxibench.app`. Prebuilt Windows and Linux desktop builds are not yet published.
+- **macOS:** `crates/oxi-desktop/scripts/package-macos.sh` writes an ad-hoc signed bundle to `target/desktop/Oxibench.app` (releases also ship `.zip` and `.dmg`).
+- **Windows:** `pwsh -File crates/oxi-desktop/scripts/package-windows.ps1 -Arch x64` writes `Oxibench-windows-x64-setup.exe` and portable `.zip` (and ARM64).
+- **Linux:** `crates/oxi-desktop/scripts/package-linux.sh x64` writes `.AppImage`, `.deb`, and portable `.tar.gz` (and ARM64).
 
 The `apple` family exists only on macOS; the other families behave the same on all three platforms.
 

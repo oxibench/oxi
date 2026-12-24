@@ -2,11 +2,11 @@
 
 All notable changes to **Oxibench** are documented in this file.
 
-## [0.1.0] — Unreleased
+## [0.1.0] — 2026-12-24
 
 ### Added
 - **Website**: six editors (PDF with in-place text editing, image, video, audio, spreadsheet, document), more than 150 tools, offline use, a feedback form, anonymous cookie-free counts that can be switched off, and a privacy page.
-- **Mac app** (`crates/oxi-desktop`): the website's tools on the native engine, with real files, batch runs, watched folders and Apple Vision.
+- **Desktop app** (`crates/oxi-desktop`): the website's tools on the native engine for macOS (`.app` `.zip` and `.dmg`), Windows (`-setup.exe` installer and portable `.zip`, x64 and ARM64), and Linux (`.AppImage`, `.deb`, and portable `.tar.gz`, x64 and ARM64), with real files, batch runs, watched folders, Apple Vision on macOS, and OS-aware direct download buttons on the website.
 - **Core Engine & 15 Format Families** (`oxi-core`, `oxi-detect`, `oxi-render`, `oxi-typst-bridge`, `oxi`):
   - Shortest-path IR conversion planner (`--explain`, `--via`, `--dry-run`, `--deterministic`, `--strip-metadata`) across 220 registered tools in the default macOS build (112 user-facing) covering PDF, Image, Office, Slides, Sheet, Archive, Data, Font, Crypto, Text, Audio, Video, ML, and native macOS Apple Vision/ImageIO.
   - True vector `PDF → SVG` (`pdf.convert.pdf-svg` first page + `pdf.to-svg` multi-page) and lossless vector `SVG → PDF` (`svg -> <vector> -> <pages> -> pdf`).

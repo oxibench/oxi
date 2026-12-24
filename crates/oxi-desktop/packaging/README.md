@@ -1,21 +1,24 @@
 # Packaging
 
+Release builds are packaged automatically by `.github/workflows/release.yml` for macOS, Windows and Linux (x64 and ARM64) and published on GitHub Releases and the website.
+
 ## macOS
 
-`crates/oxi-desktop/scripts/package-macos.sh` builds `target/desktop/Oxibench.app`. The signature is ad hoc. On another Mac the first start is blocked until the person allows it in System Settings, Privacy & Security. A Developer ID certificate and notarization would remove that step.
+`crates/oxi-desktop/scripts/package-macos.sh` builds `target/desktop/Oxibench.app`. Release workflows also create `Oxibench-mac-<arch>.zip` and `Oxibench-mac-<arch>.dmg`. The signature is ad hoc. On another Mac the first start is blocked until the person allows it in System Settings, Privacy & Security. A Developer ID certificate and notarization would remove that step.
 
-## Linux (not built or tested yet)
+## Linux
 
-Needs GTK 3 and WebKitGTK 4.1 with their development packages.
+Needs GTK 3 and WebKitGTK 4.1 with their development packages, plus `dpkg-deb` and `file`.
 
-1. `cargo build --release -p oxi-desktop --features ml`
-2. `crates/oxi-desktop/scripts/stage-site.sh stage/share/oxibench/site`
-3. Install `target/release/oxi-desktop` as `<prefix>/bin/oxi-desktop`, the site as `<prefix>/share/oxibench/site`, `packaging/oxibench.desktop` in `<prefix>/share/applications` and `site/icons/icon-512.png` as `<prefix>/share/icons/hicolor/512x512/apps/oxibench.png`.
+`crates/oxi-desktop/scripts/package-linux.sh <x64|arm64> [out-dir]` builds:
+- `Oxibench-linux-<arch>.AppImage`
+- `Oxibench-linux-<arch>.deb`
+- `Oxibench-linux-<arch>.tar.gz` (portable archive with an `install.sh` for `~/.local`)
 
-## Windows (not built or tested yet)
+## Windows
 
-Needs the WebView2 runtime, which Windows 11 has.
+Needs the WebView2 runtime, which Windows 11 includes, and Inno Setup 6 (`ISCC.exe`) for the installer.
 
-1. `cargo build --release -p oxi-desktop --features ml`
-2. Run `scripts/stage-site.sh` from Git Bash and put the result next to `oxi-desktop.exe` as `site`.
-3. "Open with" works through the usual `oxi-desktop.exe "%1"`; a second start passes its files to the running window. There is no installer yet.
+`pwsh -File crates/oxi-desktop/scripts/package-windows.ps1 -Arch <x64|arm64> -OutDir dist-win` builds:
+- `Oxibench-windows-<arch>-setup.exe` (per-user installer, no admin rights required)
+- `Oxibench-windows-<arch>.zip` (portable folder with `Oxibench.exe` and `site/`)
