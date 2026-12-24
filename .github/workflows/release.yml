@@ -18,9 +18,20 @@ on:
     tags:
       - "v[0-9]*.[0-9]*.[0-9]*"
   workflow_dispatch:
+    inputs:
+      from_run_id:
+        description: "Reuse build and app artifacts from an existing Release run ID (skips compilation)"
+        required: false
+        type: string
+        default: ""
+      release_tag:
+        description: "Existing stable vX.Y.Z tag to publish when packaging via workflow_dispatch"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -53,23 +64,25 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Accept only vMAJOR.MINOR.PATCH
-        if: github.ref_type == 'tag'
+        if: ${{ github.ref_type == 'tag' || (inputs.release_tag || '') != '' }}
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${TAG#v}
           case $version in
             .* | *. | *..* | *.*.*.*)
-              echo "refusing ${GITHUB_REF_NAME}" >&2
+              echo "refusing ${TAG}" >&2
               exit 1
               ;;
             *.*.*) ;;
             *)
-              echo "refusing ${GITHUB_REF_NAME}" >&2
+              echo "refusing ${TAG}" >&2
               exit 1
               ;;
           esac
           case $version in
             *[!0-9.]*)
-              echo "refusing ${GITHUB_REF_NAME}" >&2
+              echo "refusing ${TAG}" >&2
               exit 1
               ;;
           esac
@@ -77,6 +90,7 @@ jobs:
   build:
     name: build (${{ matrix.target }})
     needs: guard
+    if: ${{ (inputs.from_run_id || '') == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -130,6 +144,7 @@ jobs:
   browser-engine:
     name: browser engine for the app
     needs: guard
+    if: ${{ (inputs.from_run_id || '') == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -145,6 +160,7 @@ jobs:
   desktop-macos:
     name: Mac app (${{ matrix.arch }})
     needs: browser-engine
+    if: ${{ (inputs.from_run_id || '') == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -189,6 +205,7 @@ jobs:
   desktop-windows:
     name: Windows app (${{ matrix.arch }})
     needs: browser-engine
+    if: ${{ (inputs.from_run_id || '') == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -224,6 +241,7 @@ jobs:
   desktop-linux:
     name: Linux app (${{ matrix.arch }})
     needs: browser-engine
+    if: ${{ (inputs.from_run_id || '') == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -259,15 +277,30 @@ jobs:
 
   package:
     name: package, SBOM, sign, provenance
-    needs: [build, desktop-macos, desktop-windows, desktop-linux]
+    needs: [guard, build, desktop-macos, desktop-windows, desktop-linux]
+    if: >-
+      !cancelled() &&
+      needs.guard.result == 'success' &&
+      (
+        (inputs.from_run_id || '') != '' ||
+        (
+          needs.build.result == 'success' &&
+          needs.desktop-macos.result == 'success' &&
+          needs.desktop-windows.result == 'success' &&
+          needs.desktop-linux.result == 'success'
+        )
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: sbom
@@ -275,26 +308,47 @@ jobs:
         with:
           tool: cargo-cyclonedx@0.5.10
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ (inputs.from_run_id || '') == '' }}
         with:
           pattern: bin-*
           path: bins
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ (inputs.from_run_id || '') == '' }}
         with:
           pattern: app-*
           path: apps
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ (inputs.from_run_id || '') != '' }}
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.from_run_id }}
+          pattern: bin-*
+          path: bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ (inputs.from_run_id || '') != '' }}
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.from_run_id }}
+          pattern: app-*
+          path: apps
+          merge-multiple: true
       - name: Pack archives
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || '' }}
         run: |
-          tag=$GITHUB_REF_NAME
-          [ "$GITHUB_REF_TYPE" = tag ] || tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag=$RELEASE_TAG
+          if [ -z "$tag" ]; then
+            tag=$GITHUB_REF_NAME
+            [ "$GITHUB_REF_TYPE" = tag ] || tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          fi
           .github/scripts/package-binaries.sh "$tag" bins dist
           find apps -type f -exec cp {} dist/ \;
       - name: CycloneDX SBOM for the CLI
         run: |
           cargo cyclonedx --format json --describe binaries --spec-version 1.5 \
-            --manifest-path crates/oxi-cli/Cargo.toml \
-            --override-filename oxi
-          found=$(find crates/oxi-cli -maxdepth 1 -type f -name 'oxi*.json' | head -n 1)
+            --manifest-path crates/oxi-cli/Cargo.toml
+          found=$(find crates/oxi-cli -maxdepth 1 -type f -name '*.cdx.json' | head -n 1)
           if [ -z "$found" ]; then
             echo "cargo-cyclonedx did not write an SBOM next to crates/oxi-cli" >&2
             exit 1
@@ -329,7 +383,7 @@ jobs:
   github-release:
     name: GitHub Release
     needs: package
-    if: github.ref_type == 'tag'
+    if: ${{ github.ref_type == 'tag' || (inputs.release_tag || '') != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -353,7 +407,8 @@ jobs:
       - name: Publish the release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          name: oxi ${{ github.ref_name }}
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: oxi ${{ inputs.release_tag || github.ref_name }}
           body_path: RELEASE_NOTES.md
           files: dist/*
           fail_on_unmatched_files: true
