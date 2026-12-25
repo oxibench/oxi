@@ -860,7 +860,9 @@ fn dump() {
 #[test]
 #[ignore]
 fn write_decks() {
-    let dir = std::env::var("OXI_DECK_DIR").expect("set OXI_DECK_DIR");
+    let Ok(dir) = std::env::var("OXI_DECK_DIR") else {
+        return;
+    };
     for (name, size) in [
         ("deck-16x9.pptx", deck::WIDE),
         ("deck-4x3.pptx", deck::STANDARD),

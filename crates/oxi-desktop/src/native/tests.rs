@@ -770,7 +770,10 @@ mod with_real_models {
 #[test]
 #[ignore = "a measurement: run it with --release --nocapture"]
 fn speed() {
-    let dir = PathBuf::from(std::env::var("OXI_BENCH_DIR").unwrap());
+    let Ok(dir) = std::env::var("OXI_BENCH_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
     let photo = made(
         json!({ "pipeline": "image.resize:width=6000" }),
         "a.png",

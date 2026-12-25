@@ -34,5 +34,11 @@ if [ ! -f "fuzz/fuzz_targets/${name}.rs" ]; then
   exit 1
 fi
 
+host=$(rustc -vV | sed -n 's/^host: //p')
+if [ -z "$host" ]; then
+  echo "could not determine rustc host triple" >&2
+  exit 1
+fi
+
 cd fuzz
-cargo fuzz run "$name" -- -max_total_time="$seconds" -timeout=30
+cargo fuzz run --target "$host" "$name" -- -max_total_time="$seconds" -timeout=30
