@@ -27,6 +27,8 @@
   </p>
 </div>
 
+https://github.com/user-attachments/assets/c209cfab-e1fb-47fd-8de0-e4b97402c265
+
 <p align="center">
   <img src="docs/assets/web-home.png" alt="The Oxibench website: a box to drop any file on, the six editors and the most used PDF and image tools" width="100%">
 </p>
