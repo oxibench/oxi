@@ -16,11 +16,11 @@ rar = ["dep:rars"]
 banzai = "0.3.2"
 bzip2-rs = "0.1.2"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
-lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 oxi-core.workspace = true
 rars = { version = "0.13.4", default-features = false, features = ["encryption"], optional = true }
 ruzstd = "0.9.1"
-sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["compress", "aes256"] }
+sevenz-rust2 = { version = "0.29.0", default-features = false, features = ["compress", "aes256"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "aes-crypto"] }
 
 [lints]
