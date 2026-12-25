@@ -10,7 +10,7 @@
 "use strict";
 
 (function () {
-  const SITE = "https://oxibench.foysalplanck.workers.dev/";
+  const SITE = "https://oxibench.com/";
   const NATIVE = window.OXI_NATIVE || null;
   const CODE = /^E-[A-Z0-9][A-Z0-9-]{0,47}$/;
   const setting = () => { try { return localStorage.getItem("oxi-count"); } catch { return "off"; } };

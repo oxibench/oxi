@@ -9,7 +9,7 @@ set -eu
 
 # The website's address, the one place to change it. Every link preview, canonical link, sitemap entry and install
 # script in the staged copy follows it. For a domain of your own: https://example.com, without a slash at the end.
-SITE=${SITE:-https://oxibench.foysalplanck.workers.dev}
+SITE=${SITE:-https://oxibench.com}
 
 old=https://oxibench.foysalplanck.workers.dev # the first address: stays as it is, --redirect-old needs it
 cd "$(dirname "$0")/.."

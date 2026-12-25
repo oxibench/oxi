@@ -1,6 +1,6 @@
 # External names. Change them here.
 REPO = "oxibench/oxi".freeze
-SITE = "https://oxibench.foysalplanck.workers.dev".freeze
+SITE = "https://oxibench.com".freeze
 # Tap repository: oxibench/homebrew-tap, which Homebrew calls oxibench/tap.
 # Until the formula is in homebrew-core: brew install oxibench/tap/oxi
 # SHA256 values are placeholders. The release workflow fills them.

@@ -1,8 +1,8 @@
 {
-  "_comment": "REPO=oxibench/oxi SITE=https://oxibench.foysalplanck.workers.dev BUCKET=oxibench/scoop-bucket. Hash values are placeholders, not real checksums.",
+  "_comment": "REPO=oxibench/oxi SITE=https://oxibench.com BUCKET=oxibench/scoop-bucket. Hash values are placeholders, not real checksums.",
   "version": "@@VERSION@@",
   "description": "Read, transform and write every common file format",
-  "homepage": "https://oxibench.foysalplanck.workers.dev",
+  "homepage": "https://oxibench.com",
   "license": "MIT OR Apache-2.0",
   "architecture": {
     "64bit": {

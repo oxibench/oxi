@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: No GitHub account, or something private
-    url: https://oxibench.foysalplanck.workers.dev/?feedback=problem
+    url: https://oxibench.com/?feedback=problem
     about: Write to us on the website. Only the maintainers can read it.
   - name: Security vulnerability
     url: https://github.com/oxibench/oxi/security/advisories/new

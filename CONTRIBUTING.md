@@ -4,7 +4,7 @@ Found a bug or have an idea? [Open an issue](https://github.com/oxibench/oxi/iss
 
 Oxibench is MIT OR Apache-2.0. One copyleft dependency in the default build would break that, so `cargo deny` enforces the license list in `deny.toml`.
 
-External names used by the installers and release workflows live at the top of each of those files. The repository is `oxibench/oxi` and the site is `oxibench.foysalplanck.workers.dev`.
+External names used by the installers and release workflows live at the top of each of those files. The repository is `oxibench/oxi` and the site is `oxibench.com`.
 
 ## Developer Certificate of Origin
 
@@ -85,7 +85,7 @@ Do not open a public issue for a vulnerability. Read `SECURITY.md` and use the r
 Download `install.sh`, read it, then run it. The script checks SHA-256 and does not use `sudo`. It does not download another script and execute it.
 
 ```sh
-curl -fsSL -o install.sh https://oxibench.foysalplanck.workers.dev/install.sh
+curl -fsSL -o install.sh https://oxibench.com/install.sh
 sh install.sh
 ```
 

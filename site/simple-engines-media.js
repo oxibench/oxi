@@ -3117,7 +3117,7 @@
     } else {
       title = "Content";
       stem = "qr-code";
-      const txt = el("textarea", { rows: "3", value: "https://oxibench.foysalplanck.workers.dev", spellcheck: "false", "aria-label": "URL or text" });
+      const txt = el("textarea", { rows: "3", value: "https://oxibench.com", spellcheck: "false", "aria-label": "URL or text" });
       content.append(fieldOf(el, "URL or any text", txt));
       getPayload = () => { if (!txt.value) throw fail("Type a URL or some text.", "E-QR-INPUT"); return txt.value; };
     }

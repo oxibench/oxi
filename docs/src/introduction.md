@@ -1,6 +1,6 @@
 # Oxibench documentation
 
-Oxibench is one memory-safe Rust engine that reads, transforms and writes common file formats. To use the tools without installing anything, open the [website](https://oxibench.foysalplanck.workers.dev). This book covers the command line, the MCP server and the bindings. Shells call that engine and hold no format logic of their own. The shells in this repository are the `oxi` CLI, a C ABI crate, Python, Node, WASM, an MCP server (`oxi mcp` or `oxi-mcp`) and the desktop app (`oxi-desktop`).
+Oxibench is one memory-safe Rust engine that reads, transforms and writes common file formats. To use the tools without installing anything, open the [website](https://oxibench.com). This book covers the command line, the MCP server and the bindings. Shells call that engine and hold no format logic of their own. The shells in this repository are the `oxi` CLI, a C ABI crate, Python, Node, WASM, an MCP server (`oxi mcp` or `oxi-mcp`) and the desktop app (`oxi-desktop`).
 
 A tool is a unit that implements `oxi_core::Tool`. Its id looks like `pdf.compress` or `image.decode.png`. Options are declared once with `#[derive(ToolOptions)]`. The CLI flags, the recipe keys and the tables in the [tool reference](tools/index.md) all come from that schema.
 

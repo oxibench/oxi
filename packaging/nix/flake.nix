@@ -7,7 +7,7 @@
     let
       # External names. Change them here.
       repo = "oxibench/oxi";
-      site = "https://oxibench.foysalplanck.workers.dev";
+      site = "https://oxibench.com";
       version = "@@VERSION@@";
       # PLACEHOLDER. This is the SHA-256 of 32 zero bytes, not a release artifact.
       placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";

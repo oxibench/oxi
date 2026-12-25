@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const SITE = 'https://oxibench.foysalplanck.workers.dev'; // server/deploy.sh puts another address in its place everywhere
+export const SITE = 'https://oxibench.com'; // server/deploy.sh puts another address in its place everywhere
 const BRAND = 'Oxibench';
 
 /* ------------------------------------------------------------------ sources */

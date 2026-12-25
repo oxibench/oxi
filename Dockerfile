@@ -2,7 +2,7 @@
 #
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.foysalplanck.workers.dev
+# Site: https://oxibench.com
 # GHCR image: ghcr.io/oxibench/oxi
 # Docker Hub image: docker.io/oxibench/oxi
 #
@@ -37,7 +37,7 @@ RUN set -eu; \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 ARG OXI_REPO=oxibench/oxi
-ARG OXI_SITE=https://oxibench.foysalplanck.workers.dev
+ARG OXI_SITE=https://oxibench.com
 LABEL org.opencontainers.image.source="https://github.com/${OXI_REPO}" \
       org.opencontainers.image.url="${OXI_SITE}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \

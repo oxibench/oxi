@@ -41,7 +41,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   OXI_REPO: oxibench/oxi
-  OXI_SITE: https://oxibench.foysalplanck.workers.dev
+  OXI_SITE: https://oxibench.com
   OXI_GHCR_IMAGE: ghcr.io/oxibench/oxi
   OXI_DOCKERHUB_IMAGE: docker.io/oxibench/oxi
   OXI_HOMEBREW_TAP: oxibench/homebrew-tap

@@ -549,7 +549,7 @@ A developer should be able to install `oxi` in one command from whatever package
 
 | Audience | Channel | Command |
 | --- | --- | --- |
-| Any developer | Install script | `curl -fsSL https://oxibench.foysalplanck.workers.dev/install.sh \| sh` |
+| Any developer | Install script | `curl -fsSL https://oxibench.com/install.sh \| sh` |
 | Rust | crates.io | `cargo install oxi` |
 | macOS and Linux | Homebrew | `brew install oxi` |
 | Windows | winget, Scoop | `winget install oxi` |
@@ -559,7 +559,7 @@ A developer should be able to install `oxi` in one command from whatever package
 | Python | PyPI | `pip install oxibench` |
 | JavaScript | npm | `npm i @oxibench/oxi` |
 | Browser | npm | `npm i @oxibench/wasm` |
-| Everyone else | Desktop installers, web app | oxibench.foysalplanck.workers.dev |
+| Everyone else | Desktop installers, web app | oxibench.com |
 
 GitHub Releases carries static binaries for every target, with checksums, Sigstore signatures, SBOM and provenance.
 

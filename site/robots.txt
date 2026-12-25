@@ -3,4 +3,4 @@ Disallow: /api/
 Disallow: /stats
 Disallow: /download/
 
-Sitemap: https://oxibench.foysalplanck.workers.dev/sitemap.xml
+Sitemap: https://oxibench.com/sitemap.xml

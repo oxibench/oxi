@@ -1,6 +1,6 @@
 # External names. Change them here.
 # Repository: oxibench/oxi
-# Site: https://oxibench.foysalplanck.workers.dev
+# Site: https://oxibench.com
 #
 # nfpm config for deb and rpm. `arch` is amd64; packaging/nfpm/package.sh
 # rewrites it to arm64 when the Rust target is aarch64.
@@ -13,9 +13,9 @@ platform: linux
 version: "@@VERSION@@"
 section: utils
 priority: optional
-maintainer: "The Oxibench contributors <https://oxibench.foysalplanck.workers.dev>"
+maintainer: "The Oxibench contributors <https://oxibench.com>"
 vendor: Oxibench
-homepage: https://oxibench.foysalplanck.workers.dev
+homepage: https://oxibench.com
 license: MIT OR Apache-2.0
 description: Read, transform and write every common file format
 contents:

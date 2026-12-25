@@ -12,8 +12,8 @@
   </p>
 
   <p>
-    <strong><a href="https://oxibench.foysalplanck.workers.dev">Open Oxibench in your browser</a></strong> ·
-    <a href="https://oxibench.foysalplanck.workers.dev/tools">All tools</a> ·
+    <strong><a href="https://oxibench.com">Open Oxibench in your browser</a></strong> ·
+    <a href="https://oxibench.com/tools">All tools</a> ·
     <a href="https://github.com/oxibench/oxi/releases">Downloads</a> ·
     <a href="#command-line-file-converter">Command line</a> ·
     <a href="#mcp-server-for-ai-agents">MCP server</a> ·
@@ -35,7 +35,7 @@
 
 Oxibench is one Rust engine for reading, changing and writing files, with several ways to use it:
 
-- **[Website](https://oxibench.foysalplanck.workers.dev).** More than 150 tools and six editors (PDF, image, video, audio, spreadsheet, document). Everything runs in the browser tab, and it works offline after the first visit.
+- **[Website](https://oxibench.com).** More than 150 tools and six editors (PDF, image, video, audio, spreadsheet, document). Everything runs in the browser tab, and it works offline after the first visit.
 - **Desktop app.** The same tools with your real files on macOS, Windows and Linux: save back to the same file, run steps on a whole folder, watch a folder, and use Apple's text recognition on a Mac.
 - **Command line.** `oxi report.pdf report.docx`, and about 100 more tools.
 - **For AI agents and developers.** An MCP server, and bindings for Python, Node.js, C and WebAssembly.
@@ -50,19 +50,19 @@ Each tool has its own page and opens ready to use, without an account.
 
 | | |
 | :--- | :--- |
-| **[PDF](https://oxibench.foysalplanck.workers.dev/pdf-tools)** | [Merge PDF](https://oxibench.foysalplanck.workers.dev/merge-pdf), [Split PDF](https://oxibench.foysalplanck.workers.dev/split-pdf), [Compress PDF](https://oxibench.foysalplanck.workers.dev/compress-pdf), [PDF to Word](https://oxibench.foysalplanck.workers.dev/pdf-to-word), [PDF to JPG](https://oxibench.foysalplanck.workers.dev/pdf-to-jpg), [Protect PDF](https://oxibench.foysalplanck.workers.dev/protect-pdf), [OCR a scan](https://oxibench.foysalplanck.workers.dev/ocr-pdf) |
-| **[Images](https://oxibench.foysalplanck.workers.dev/image-tools)** | [Compress image](https://oxibench.foysalplanck.workers.dev/compress-image), [Resize image](https://oxibench.foysalplanck.workers.dev/resize-image), [HEIC to JPG](https://oxibench.foysalplanck.workers.dev/heic-to-jpg), [PNG to WebP](https://oxibench.foysalplanck.workers.dev/png-to-webp), [Remove background](https://oxibench.foysalplanck.workers.dev/remove-background) |
-| **[Audio and video](https://oxibench.foysalplanck.workers.dev/video-audio-tools)** | [Trim video](https://oxibench.foysalplanck.workers.dev/trim-video), [Compress video](https://oxibench.foysalplanck.workers.dev/compress-video), [Video to GIF](https://oxibench.foysalplanck.workers.dev/video-to-gif), [Video to MP3](https://oxibench.foysalplanck.workers.dev/video-to-mp3), [Transcribe audio](https://oxibench.foysalplanck.workers.dev/transcribe-audio) |
-| **[Documents and data](https://oxibench.foysalplanck.workers.dev/document-tools)** | [Word to PDF](https://oxibench.foysalplanck.workers.dev/word-to-pdf), [Markdown to PDF](https://oxibench.foysalplanck.workers.dev/markdown-to-pdf), [Excel to CSV](https://oxibench.foysalplanck.workers.dev/excel-to-csv), [CSV to JSON](https://oxibench.foysalplanck.workers.dev/csv-to-json), [JSON formatter](https://oxibench.foysalplanck.workers.dev/json-formatter) |
-| **[Editors](https://oxibench.foysalplanck.workers.dev/file-editors)** | [PDF editor](https://oxibench.foysalplanck.workers.dev/pdf-editor), [Image editor](https://oxibench.foysalplanck.workers.dev/image-editor), [Video editor](https://oxibench.foysalplanck.workers.dev/video-editor), [Audio editor](https://oxibench.foysalplanck.workers.dev/audio-editor), [Spreadsheet editor](https://oxibench.foysalplanck.workers.dev/spreadsheet-editor), [Document editor](https://oxibench.foysalplanck.workers.dev/document-editor) |
+| **[PDF](https://oxibench.com/pdf-tools)** | [Merge PDF](https://oxibench.com/merge-pdf), [Split PDF](https://oxibench.com/split-pdf), [Compress PDF](https://oxibench.com/compress-pdf), [PDF to Word](https://oxibench.com/pdf-to-word), [PDF to JPG](https://oxibench.com/pdf-to-jpg), [Protect PDF](https://oxibench.com/protect-pdf), [OCR a scan](https://oxibench.com/ocr-pdf) |
+| **[Images](https://oxibench.com/image-tools)** | [Compress image](https://oxibench.com/compress-image), [Resize image](https://oxibench.com/resize-image), [HEIC to JPG](https://oxibench.com/heic-to-jpg), [PNG to WebP](https://oxibench.com/png-to-webp), [Remove background](https://oxibench.com/remove-background) |
+| **[Audio and video](https://oxibench.com/video-audio-tools)** | [Trim video](https://oxibench.com/trim-video), [Compress video](https://oxibench.com/compress-video), [Video to GIF](https://oxibench.com/video-to-gif), [Video to MP3](https://oxibench.com/video-to-mp3), [Transcribe audio](https://oxibench.com/transcribe-audio) |
+| **[Documents and data](https://oxibench.com/document-tools)** | [Word to PDF](https://oxibench.com/word-to-pdf), [Markdown to PDF](https://oxibench.com/markdown-to-pdf), [Excel to CSV](https://oxibench.com/excel-to-csv), [CSV to JSON](https://oxibench.com/csv-to-json), [JSON formatter](https://oxibench.com/json-formatter) |
+| **[Editors](https://oxibench.com/file-editors)** | [PDF editor](https://oxibench.com/pdf-editor), [Image editor](https://oxibench.com/image-editor), [Video editor](https://oxibench.com/video-editor), [Audio editor](https://oxibench.com/audio-editor), [Spreadsheet editor](https://oxibench.com/spreadsheet-editor), [Document editor](https://oxibench.com/document-editor) |
 
-[See all tools](https://oxibench.foysalplanck.workers.dev/tools), or drop a file on the [file converter](https://oxibench.foysalplanck.workers.dev/file-converter) to see what it can become.
+[See all tools](https://oxibench.com/tools), or drop a file on the [file converter](https://oxibench.com/file-converter) to see what it can become.
 
 ## Get Oxibench
 
 | | |
 | :--- | :--- |
-| **Browser** | [oxibench.foysalplanck.workers.dev](https://oxibench.foysalplanck.workers.dev). Nothing to install. |
+| **Browser** | [oxibench.com](https://oxibench.com). Nothing to install. |
 | **macOS** | `Oxibench-mac-arm64.zip` / `.dmg` (Apple Silicon) or `Oxibench-mac-x64.zip` / `.dmg` (Intel) from [Releases](https://github.com/oxibench/oxi/releases). Ad-hoc signed: allow it once in System Settings, Privacy & Security. |
 | **Windows** | `Oxibench-windows-x64-setup.exe` or portable `.zip` (plus ARM64 builds) from [Releases](https://github.com/oxibench/oxi/releases). No admin rights needed; if SmartScreen warns, click More info, then Run anyway. |
 | **Linux** | `Oxibench-linux-x64.AppImage`, `.deb` or `.tar.gz` (plus ARM64 builds) from [Releases](https://github.com/oxibench/oxi/releases). Needs GTK 3 and WebKitGTK 4.1. |
@@ -72,7 +72,7 @@ Each tool has its own page and opens ready to use, without an account.
 
 ```sh
 # macOS and Linux. Checks the download's SHA-256 and never uses sudo.
-curl -fsSLO https://oxibench.foysalplanck.workers.dev/install.sh
+curl -fsSLO https://oxibench.com/install.sh
 less install.sh        # read it first
 sh install.sh
 
@@ -210,13 +210,13 @@ if (hasTool("apple.ocr")) console.log("Apple Vision OCR ready");
 
 ## Feedback
 
-- **Something broke, or you have an idea:** use Send feedback on the [website](https://oxibench.foysalplanck.workers.dev/?feedback=problem) or [open an issue](https://github.com/oxibench/oxi/issues/new/choose).
+- **Something broke, or you have an idea:** use Send feedback on the [website](https://oxibench.com/?feedback=problem) or [open an issue](https://github.com/oxibench/oxi/issues/new/choose).
 - **A security problem:** report it privately, see [SECURITY.md](SECURITY.md).
 - **You want to help:** see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Privacy
 
-The engine, the command line tool and the desktop app count nothing and send nothing. The website counts anonymously which tools are opened and which error codes appear, without cookies, and you can switch that off. It never sends files, file names or text. Details: [Privacy](https://oxibench.foysalplanck.workers.dev/privacy).
+The engine, the command line tool and the desktop app count nothing and send nothing. The website counts anonymously which tools are opened and which error codes appear, without cookies, and you can switch that off. It never sends files, file names or text. Details: [Privacy](https://oxibench.com/privacy).
 
 ## Benchmarks
 

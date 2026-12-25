@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://oxibench.foysalplanck.workers.dev"
+Homepage = "https://oxibench.com"
 Repository = "https://github.com/oxibench/oxi"
 Issues = "https://github.com/oxibench/oxi/issues"
 

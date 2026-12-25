@@ -1,6 +1,6 @@
 # External names. Change them here.
 REPO='oxibench/oxi'
-SITE='https://oxibench.foysalplanck.workers.dev'
+SITE='https://oxibench.com'
 # sha256sums below are placeholders. Replace them before publishing to the AUR.
 
 pkgname=oxi-bin

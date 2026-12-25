@@ -140,7 +140,7 @@ ok('the app shortcuts point at pages', manifest.shortcuts.every((s) => byPath.ha
 {
   const left = [];
   let named = 0;
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (!/\.(wasm|gz|png|woff2|pack|heic)$/.test(e.name)) { const t = fs.readFileSync(f, 'utf8'); if (t.includes('workers.dev')) left.push(path.relative(moved, f)); if (t.includes('https://example.com')) named++; } } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (!/\.(wasm|gz|png|woff2|pack|heic)$/.test(e.name)) { const t = fs.readFileSync(f, 'utf8'); if (t.includes('workers.dev') || t.includes(SITE.replace(/^https:\/\//, ''))) left.push(path.relative(moved, f)); if (t.includes('https://example.com')) named++; } } };
   walk(moved);
   ok(`with SITE set, no file keeps the old address (${named} files name the new one)`, left.length === 0 && named > 200, left);
 }

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Convert, inspect and edit PDF, image, Office, spreadsheet, audio, video and archive files in the browser, in a Web Worker",
   "keywords": ["pdf", "converter", "file-converter", "image", "docx", "xlsx", "archive", "wasm", "webassembly", "web-worker"],
-  "homepage": "https://oxibench.foysalplanck.workers.dev",
+  "homepage": "https://oxibench.com",
   "bugs": "https://github.com/oxibench/oxi/issues",
   "repository": {
     "type": "git",
