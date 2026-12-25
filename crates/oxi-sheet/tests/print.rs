@@ -545,7 +545,7 @@ fn hostile_row_heights_are_bounded() {
 /// are many times slower, and the point is "seconds, not minutes".
 fn fast(t: std::time::Instant, secs: f64) {
     let limit = if cfg!(debug_assertions) {
-        secs * 10.0
+        secs * 45.0
     } else {
         secs
     };

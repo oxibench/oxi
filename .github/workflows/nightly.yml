@@ -50,7 +50,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-          - os: macos-26
+          - os: macos-15
             target: aarch64-apple-darwin
           - os: macos-26-intel
             target: x86_64-apple-darwin
@@ -109,13 +109,12 @@ jobs:
         with:
           tag_name: nightly
           name: oxi nightly
-          body: Nightly build from main. Not a stable release.
+          body: "Nightly build from `main` (`${{ github.sha }}`). Not a stable release."
           files: dist/*
           fail_on_unmatched_files: true
           overwrite_files: true
           prerelease: true
           make_latest: "false"
-          target_commitish: ${{ github.sha }}
 
   corpus:
     name: full corpus
