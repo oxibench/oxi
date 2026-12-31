@@ -105,7 +105,7 @@ jobs:
           .github/scripts/package-binaries.sh nightly bins dist
           .github/scripts/write-checksums.sh dist
       - name: Update the nightly pre-release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: nightly
           name: oxi nightly
@@ -128,7 +128,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: nightly-corpus
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9.152
       # Corpus author: files live in corpus/ (git-lfs). Full-corpus tests are
@@ -175,7 +175,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10 (no version tags)
         with:
           toolchain: nightly
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-binstall@1.29.0
       - name: Install cargo-fuzz
