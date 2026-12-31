@@ -39,11 +39,11 @@ clap_complete = "4"
 clap_mangen = "0.3"
 ctrlc = "3"
 miette = { version = "7", default-features = false }
-mimalloc = { version = "0.1", optional = true }
+mimalloc = { version = "3.7", optional = true }
 oxi.workspace = true
 oxi-ml = { workspace = true, optional = true }
 oxi-mcp = { path = "../oxi-mcp", version = "0.1.0", optional = true }
-rpassword = "7"
+rpassword = "8"
 serde_json = "1"
 
 # On macOS, enable native Apple Vision OCR, Lift Subject, barcodes, and ImageIO HEIC.
