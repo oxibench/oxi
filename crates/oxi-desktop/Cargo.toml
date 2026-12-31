@@ -25,10 +25,10 @@ ml = ["oxi/ml"]
 serde_json.workspace = true
 getrandom = "0.4.4"
 percent-encoding = "2.3"
-wry = { version = "0.53.5", optional = true }
-tao = { version = "0.34.8", optional = true }
+wry = { version = "0.57.4", optional = true }
+tao = { version = "0.37.3", optional = true }
 # GTK is already there for the window on Linux; the portal dialogs would bring in an async runtime.
-rfd = { version = "0.15", default-features = false, features = ["gtk3"], optional = true }
+rfd = { version = "0.17", default-features = false, features = ["gtk3"], optional = true }
 # The engine; its `default` has neither audio nor video.
 oxi = { workspace = true, features = ["audio", "video"] }
 
@@ -38,4 +38,4 @@ oxi = { workspace = true, features = ["default"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 oxi = { workspace = true, features = ["default", "apple"] }
 # The menu bar.
-muda = { version = "0.17.2", default-features = false, optional = true }
+muda = { version = "0.22.3", default-features = false, optional = true }
